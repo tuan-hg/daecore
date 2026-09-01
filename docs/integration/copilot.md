@@ -76,10 +76,11 @@ receives only the MCP side of the integration.
 ## Removing
 
 ```bash
-daecore uninstall --scope user
+daecore uninstall
 ```
 
-Or by hand: delete the content between the `daecore-setup:begin` /
+This removes the whole installation. To remove only this host wiring, delete
+the content between the `daecore-setup:begin` /
 `daecore-setup:end` markers plus the template-marker line above it, and delete
 the `mcpServers.daecore` object from each managed `mcp-config.json`. A file whose only
 content was the Daecore section is removed outright by `daecore uninstall`.

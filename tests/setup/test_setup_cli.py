@@ -652,7 +652,7 @@ def test_recovery_receipt_survives_a_standalone_setup_lifecycle(monkeypatch, cap
     from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
 
     recovery = RecoveryResult(
-        RecoveryStatus.RECOVERED,
+        RecoveryStatus.ROLLED_BACK,
         True,
         'staged host changes were restored before setup',
         transaction_id='tx-setup-recovery',
@@ -681,15 +681,17 @@ def test_recovery_receipt_survives_a_standalone_setup_lifecycle(monkeypatch, cap
     assert rendered.count('  Ready —') == 1
 
 
-def test_terminal_scoped_recovery_does_not_print_an_applied_receipt(monkeypatch, capsys):
+def test_previously_completed_rollback_does_not_print_an_applied_receipt(
+    monkeypatch, capsys,
+):
     from daecore import term
     from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
 
     recovery = RecoveryResult(
-        RecoveryStatus.RECOVERED,
+        RecoveryStatus.ROLLED_BACK,
         True,
-        'scoped uninstall recovery is complete',
-        transaction_id='tx-old-complete',
+        'prepared uninstall staging was already rolled back',
+        transaction_id='tx-rolled-back',
         applied=False,
     )
     monkeypatch.setattr(

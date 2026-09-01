@@ -225,33 +225,24 @@ def erasure_ledger_path(home: Path) -> Path:
 
 
 def _resolve_master_key(config) -> bytes:
-    from daecore.security import sqlcipher_keystore as _keystore
+    from daecore.security.key_material import resolve_master
 
     try:
-        verdict = _keystore.resolve_key(
+        return resolve_master(
             config=config,
-            encryption_required=True,
-            create=False,
-            existing_store=True,
-        )
+            home=daecore_home_for(config),
+        ).key
     except Exception as exc:
         raise ErasureAuthorityError(
             'the erasure authority cannot resolve the installation key '
             f'({type(exc).__name__}: {exc}); refusing to treat erasure state '
             'as empty'
         ) from exc
-    if verdict.key is None:
-        raise ErasureAuthorityError(
-            'the erasure authority received no installation key '
-            f'(backend={verdict.backend.value}); refusing to treat erasure '
-            'state as empty'
-        )
-    return verdict.key
 
 
 @lru_cache(maxsize=4)
 def _fingerprint_key(master_key: bytes) -> bytes:
-    from daecore.security.keys import derive_erasure_fingerprint_key
+    from daecore.security.key_material import derive_erasure_fingerprint_key
 
     return derive_erasure_fingerprint_key(master_key)
 
@@ -313,7 +304,10 @@ class ErasureAuthority:
         master_key: bytes | None = None,
         key_config: Any | None = None,
         create: bool = False,
+        read_only: bool = False,
     ) -> ErasureAuthority:
+        if create and read_only:
+            raise ValueError('a read-only erasure authority cannot be created')
         path = erasure_ledger_path(home)
         if master_key is not None:
             key = master_key
@@ -329,15 +323,16 @@ class ErasureAuthority:
             return cls(conn=None, master_key=key, path=path)
         if not exists:
             require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
-        from daecore.security.keys import derive_erasure_ledger_key
+        from daecore.security.key_material import derive_erasure_ledger_key
         from daecore.storage.encrypted import open_encrypted_db
 
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
+            if not read_only:
+                path.parent.mkdir(parents=True, exist_ok=True)
             conn = open_encrypted_db(
                 path,
                 derive_erasure_ledger_key(key),
-                mode='active',
+                mode='recovery-ro' if read_only else 'active',
                 durability='full',
             )
         except Exception as exc:

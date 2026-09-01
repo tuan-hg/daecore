@@ -276,10 +276,11 @@ class Runner:
         """Read the provisioned backend without minting new key material."""
         probe = (
             'import json; '
-            'from daecore.security.sqlcipher_keystore import resolve_key; '
-            'verdict=resolve_key(create=False); '
-            'print(json.dumps({"backend":verdict.backend.value,'
-            '"key_present":verdict.key is not None}))'
+            'from daecore.security.key_material import provider_status; '
+            'status=provider_status(); '
+            'print(json.dumps({"backend":status.provider.value '
+            'if status.provider else None,'
+            '"key_present":status.available}))'
         )
         outcome = self._launch(
             (str(self.box.venv_python), '-c', probe),

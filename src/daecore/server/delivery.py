@@ -132,16 +132,12 @@ class _KeyState:
     @staticmethod
     def _resolve() -> bytes | None:
         try:
-            from daecore.security import sqlcipher_keystore
-            from daecore.security.keys import derive_delivery_receipt_key
-
-            verdict = sqlcipher_keystore.resolve_key(
-                create=False,
-                existing_store=True,
+            from daecore.security.key_material import (
+                derive_delivery_receipt_key,
+                resolve_master,
             )
-            if verdict.key is None:
-                return None
-            return derive_delivery_receipt_key(verdict.key)
+
+            return derive_delivery_receipt_key(resolve_master().key)
         except Exception:  # noqa: BLE001 — key unavailability is a soft state
             return None
 

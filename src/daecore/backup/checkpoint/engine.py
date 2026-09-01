@@ -34,17 +34,17 @@ from daecore.backup.checkpoint.contracts import (
     parse_timestamp,
     require_aware,
     retained_checkpoint_ids,
-    validate_checkpoint_id,
 )
 from daecore.backup.core import BackupRestoreError, backup_encrypted_store
 from daecore.memory.access_lock import store_access
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
+from daecore.security.key_material import derive_meta_key
 from daecore.sqlite_identity import require_database_integrity, semantic_database_digest
 from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
 from daecore.storage.encrypted_meta_schema import validate_encrypted_meta_schema
-from daecore.storage.meta_store import derive_meta_key, open_meta_store
+from daecore.storage.meta_store import open_meta_store
 from daecore.storage.schema import sha256_file
 from daecore.time_utils import utc_now
 
@@ -234,7 +234,7 @@ def _inspect_meta(path: Path, master_key: bytes) -> _MetaIdentity:
 
 def _inspect_project(path: Path, project_id: str, master_key: bytes) -> _ProjectIdentity:
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_project_key
+    from daecore.security.key_material import derive_project_key
 
     backend = SqlcipherBackend(
         path.parent,
@@ -501,6 +501,27 @@ def _checkpoint_declares_current_schemas(path: Path) -> bool:
     )
 
 
+def _refuse_existing_entry(target: Path) -> None:
+    """Refuse any entry already occupying the checkpoint destination.
+
+    ``lstat`` is used rather than ``exists`` so a symlink or junction pointing
+    at a missing path still counts as an occupied name: publishing through it
+    would write outside the destination the operator named.
+    """
+    try:
+        target.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise CheckpointError(
+            f"checkpoint destination cannot be inspected: {exc}"
+        ) from exc
+    raise CheckpointError(
+        f"checkpoint destination already exists: {target}. Every checkpoint is "
+        "immutable at its destination; choose a new path."
+    )
+
+
 class CanonicalCheckpointEngine:
     """The single checkpoint engine used by explicit, managed, and mutation flows."""
 
@@ -539,6 +560,12 @@ class CanonicalCheckpointEngine:
             effect=Effect.MUTATE,
         ):
             with self._home_lease():
+                from daecore.security.key_material import home_identity
+
+                # Every checkpoint, including an intentionally empty one,
+                # must be bound to one installation before it can be approved
+                # as a complete replacement later.
+                home_identity(create=True, home=self.home)
                 if self.master_key is not None and (self.home / "meta.enc").is_file():
                     store = open_meta_store(
                         self.home,
@@ -658,7 +685,7 @@ class CanonicalCheckpointEngine:
             }
 
         project_manifests: list[dict[str, Any]] = []
-        from daecore.security.keys import derive_project_key
+        from daecore.security.key_material import derive_project_key
 
         for project in source.projects:
             assert self.master_key is not None
@@ -744,81 +771,36 @@ class CanonicalCheckpointEngine:
         return manifest, manifest_digest
 
     @staticmethod
-    def _recover_interrupted_replacement(target: Path) -> bool:
-        """Restore or retire the one predecessor bound to ``target``.
+    def _publish(stage: Path, target: Path) -> None:
+        """Move the verified staging directory onto an unoccupied name.
 
-        Forced directory replacement briefly moves the previous sealed
-        checkpoint to a UUID-named sibling. If the process stops in that
-        window, the name is sufficient recovery lineage: only an exact,
-        sealed sibling for this target is eligible.
+        Every checkpoint is immutable at its destination, so publication never
+        replaces or merges into anything. Nonexistence is rechecked here, at
+        the commit boundary, rather than trusted from planning time: a
+        destination that appeared in between must refuse rather than be
+        overwritten.
+
+        ``os.rename`` is used rather than ``os.replace`` because it refuses an
+        existing destination on Windows and a non-empty one everywhere. It is
+        not a complete interlock: POSIX ``rename(2)`` will still replace an
+        empty directory that appeared after the recheck. Concurrency is the
+        home lease's job -- ``_create`` holds it across staging and
+        publication -- and an empty directory holds no checkpoint to lose, so
+        that residual window destroys nothing.
         """
-        parent = target.parent
-        if not parent.is_dir():
-            return False
-        prefix = f".{target.name}.replace-"
-        candidates: list[Path] = []
+        _refuse_existing_entry(target)
         try:
-            children = tuple(parent.iterdir())
+            os.rename(stage, target)
         except OSError as exc:
-            raise CheckpointError("checkpoint destination is unreadable") from exc
-        for candidate in children:
-            if not candidate.name.startswith(prefix):
-                continue
-            suffix = candidate.name[len(prefix):]
-            if len(suffix) != 32 or any(ch not in "0123456789abcdef" for ch in suffix):
-                continue
-            if not candidate.is_dir() or candidate.is_symlink():
-                raise CheckpointError("checkpoint replacement predecessor is unsafe")
-            load_manifest(candidate)
-            candidates.append(candidate)
-        if not candidates:
-            return False
-        if len(candidates) != 1:
-            raise CheckpointError("checkpoint replacement has ambiguous predecessors")
-
-        rollback = candidates[0]
-        if target.exists():
-            load_manifest(target)
-            shutil.rmtree(rollback, ignore_errors=True)
-        else:
-            os.replace(rollback, target)
-        return True
-
-    @staticmethod
-    def _publish(stage: Path, target: Path, *, force: bool) -> None:
-        from daecore.testing.crashpoints import crashpoint
-
-        if target.exists():
-            if not force:
-                raise CheckpointError("checkpoint target already exists")
-            if not target.is_dir() or target.is_symlink():
-                raise CheckpointError("checkpoint target is not a replaceable directory")
-            load_manifest(target)
-            rollback = target.parent / f".{target.name}.replace-{uuid.uuid4().hex}"
-            os.replace(target, rollback)
-            # The target name is momentarily unoccupied and the only copy of the
-            # predecessor is its parked sibling. Dying here must leave a ring
-            # that recovery restores to that predecessor.
-            crashpoint('checkpoint-predecessor-parked')
-            try:
-                os.replace(stage, target)
-            except BaseException:
-                os.replace(rollback, target)
-                raise
-            # Publication already committed when the new directory reached
-            # ``target``. A stale handle (especially on Windows) may delay
-            # removing the predecessor, but must not turn a verified publish
-            # into a reported failure.
-            shutil.rmtree(rollback, ignore_errors=True)
-            return
-        os.replace(stage, target)
+            raise CheckpointError(
+                f"checkpoint destination was claimed during publication: {exc}"
+            ) from exc
 
     def _create(
         self,
         target: Path,
         *,
         trigger: CheckpointTrigger,
-        force: bool,
         expires_at: datetime | None,
         source: _SourceState | None = None,
         checkpoint_id: str | None = None,
@@ -828,9 +810,7 @@ class CanonicalCheckpointEngine:
 
         target_parent = target.parent
         target_parent.mkdir(parents=True, exist_ok=True)
-        self._recover_interrupted_replacement(target)
-        if target.exists() and not force:
-            raise CheckpointError("checkpoint target already exists")
+        _refuse_existing_entry(target)
         created_at = (
             self._now()
             if created_at is None
@@ -867,7 +847,7 @@ class CanonicalCheckpointEngine:
             # published. Dying here must leave the previous ring intact and the
             # stage reclaimable, never a half-visible checkpoint.
             crashpoint('checkpoint-verified-pre-publish')
-            self._publish(stage, target, force=force)
+            self._publish(stage, target)
             # The checkpoint directory is live but no ledger event names it.
             # Dying here must not let a later read treat it as verified.
             crashpoint('checkpoint-published-pre-event')
@@ -933,10 +913,15 @@ class CanonicalCheckpointEngine:
         self,
         target: Path | str,
         *,
-        force: bool = False,
         expires_at: datetime | None = None,
     ) -> CheckpointResult:
-        """Create and independently verify an operator-selected checkpoint."""
+        """Create and independently verify an operator-selected checkpoint.
+
+        The destination must not already exist. A checkpoint is immutable
+        recovery material: replacing one in place would destroy the only
+        verified copy of the state it captured at the moment a person is most
+        likely to need it.
+        """
         with domain_authority_scope(
             internal_operation_type=_CREATE_OPERATION,
             authority=Authority.CANONICAL_STORE,
@@ -947,7 +932,6 @@ class CanonicalCheckpointEngine:
                 return self._create(
                     Path(target),
                     trigger=CheckpointTrigger.EXPLICIT,
-                    force=force,
                     expires_at=expires_at,
                 )
 
@@ -983,44 +967,6 @@ class CanonicalCheckpointEngine:
         return tuple(
             sorted(entries, key=lambda item: (item.created_at, item.checkpoint_id), reverse=True)
         )
-
-    def recover_managed_publications(self) -> int:
-        """Recover interrupted replacements in the managed checkpoint ring."""
-        if not self.managed_root.is_dir():
-            return 0
-        marker = ".replace-"
-        try:
-            names = tuple(item.name for item in self.managed_root.iterdir())
-        except OSError as exc:
-            raise CheckpointError("managed checkpoint inventory is unreadable") from exc
-        target_names: set[str] = set()
-        for name in names:
-            if not name.startswith(".") or marker not in name:
-                continue
-            target_name, suffix = name[1:].rsplit(marker, 1)
-            if len(suffix) != 32 or any(
-                character not in "0123456789abcdef"
-                for character in suffix
-            ):
-                continue
-            try:
-                target_names.add(validate_checkpoint_id(target_name))
-            except CheckpointError:
-                continue
-        if not target_names:
-            return 0
-        with domain_authority_scope(
-            internal_operation_type=_CREATE_OPERATION,
-            authority=Authority.CANONICAL_STORE,
-            effect=Effect.MUTATE,
-        ):
-            with self._home_lease():
-                return sum(
-                    self._recover_interrupted_replacement(
-                        self.managed_root / target_name
-                    )
-                    for target_name in sorted(target_names)
-                )
 
     def _prune_managed(self, *, now: datetime) -> None:
         inventory = self.managed_inventory()
@@ -1067,7 +1013,6 @@ class CanonicalCheckpointEngine:
             applicable = self.refresh_applicability()
             if not applicable or not changed or not idle:
                 return None
-            self.recover_managed_publications()
             with self._home_lease():
                 now = self._now()
                 inventory = self.managed_inventory()
@@ -1100,7 +1045,6 @@ class CanonicalCheckpointEngine:
                 result = self._create(
                     target,
                     trigger=CheckpointTrigger.MANAGED,
-                    force=False,
                     expires_at=None,
                     source=source,
                     checkpoint_id=checkpoint_id,
@@ -1109,22 +1053,27 @@ class CanonicalCheckpointEngine:
                 self._prune_managed(now=now)
                 return result
 
-    def restore_explicit(
-        self,
-        config: Any,
-        checkpoint: Path | str,
-        *,
-        force: bool = False,
+    def plan_explicit_restore(
+        self, config: Any, checkpoint: Path | str,
     ):
-        """Restore a sealed checkpoint through the offline recovery boundary."""
-        from .restore import restore_checkpoint
+        """Build the immutable replacement plan shown before approval."""
+        from .restore import plan_restore
 
-        return restore_checkpoint(
+        return plan_restore(
             config,
             checkpoint,
             home=self.home,
             master_key=self.master_key,
-            force=force,
+        )
+
+    def restore_explicit(self, config: Any, plan):
+        """Apply one previously proved restore plan through the offline boundary."""
+        from .restore import restore_checkpoint
+
+        return restore_checkpoint(
+            config,
+            plan,
+            home=self.home,
         )
 
     def ensure_pre_mutation(
@@ -1173,7 +1122,6 @@ class CanonicalCheckpointEngine:
                 result = self._create(
                     target,
                     trigger=CheckpointTrigger.PRE_MUTATION,
-                    force=False,
                     expires_at=expires_at,
                     source=source,
                     checkpoint_id=checkpoint_id,

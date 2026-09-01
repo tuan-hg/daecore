@@ -11,17 +11,25 @@ pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
 
 def _install_key(monkeypatch, home: Path, master: bytes) -> bytes:
-    from daecore.security.keys import derive_index_key
+    from daecore.security.key_material import derive_index_key
     from daecore.storage import index_key
 
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv('DAECORE_HOME', str(home))
     monkeypatch.setattr(
-        'daecore.security.sqlcipher_keystore.resolve_key',
+        'daecore.security.key_material.resolve_master',
         lambda **_kwargs: SimpleNamespace(
             key=master,
-            backend=SimpleNamespace(value='test'),
-            warning=None,
+            provider=SimpleNamespace(value='test'),
+            strong=True,
+        ),
+    )
+    monkeypatch.setattr(
+        'daecore.security.key_material.bootstrap_master',
+        lambda **_kwargs: SimpleNamespace(
+            key=master,
+            provider=SimpleNamespace(value='test'),
+            strong=True,
         ),
     )
     index_key.clear_index_key_cache()
@@ -29,7 +37,7 @@ def _install_key(monkeypatch, home: Path, master: bytes) -> bytes:
 
 
 def test_index_key_is_deterministic_and_domain_separated() -> None:
-    from daecore.security.keys import derive_index_key, derive_project_key
+    from daecore.security.key_material import derive_index_key, derive_project_key
 
     master = bytes(range(32))
     assert derive_index_key(master) == derive_index_key(master)
@@ -130,11 +138,19 @@ def test_generation_open_encrypts_outside_home_directory(
     base.parent.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(system_home))
     monkeypatch.setattr(
-        'daecore.security.sqlcipher_keystore.resolve_key',
+        'daecore.security.key_material.resolve_master',
         lambda **_kwargs: SimpleNamespace(
             key=b'g' * 32,
-            backend=SimpleNamespace(value='test'),
-            warning=None,
+            provider=SimpleNamespace(value='test'),
+            strong=True,
+        ),
+    )
+    monkeypatch.setattr(
+        'daecore.security.key_material.bootstrap_master',
+        lambda **_kwargs: SimpleNamespace(
+            key=b'g' * 32,
+            provider=SimpleNamespace(value='test'),
+            strong=True,
         ),
     )
     index_key.clear_index_key_cache()

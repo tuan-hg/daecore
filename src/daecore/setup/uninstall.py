@@ -5,11 +5,10 @@ sentinel-marked host wiring, the side-by-side runtime, the index, model
 caches, config/registry, and backups — leaving only the *orphaned memory
 bundle* under `~/.daecore/`: the encrypted store(s), the sealed-key material
 (`.keystore/`, whose on-disk key is the only copy of the SQLCipher key on the
-TPM/DPAPI branch), and an `orphaned.json` manifest. The OS keychain is left
-intact so the bundle stays decryptable, and a later `daecore install`
-auto-adopts it. `--purge` additionally removes the bundle and this home's
-keychain entries — nothing of this home survives; a legacy shared keychain
-entry, if present, is retained and reported.
+OS-sealed-storage branch), and an `orphaned.json` manifest. The OS credential
+store is left intact so the bundle stays decryptable, and a later
+`daecore install` auto-adopts it. `--purge` additionally removes the bundle and
+this home's key material — nothing of this home survives.
 
 Two removal surfaces live here:
 
@@ -18,8 +17,9 @@ Two removal surfaces live here:
   as `daecore setup`. Foreign entries in shared host files are never touched.
   The installation authority is removed by home reduction, not by host-wiring
   cleanup.
-- Home reduction (`reduce_home_to_bundle` / `remove_bundle` /
-  `remove_home_root`): preserve-by-allowlist over the home, keyed on the shared
+- Home reduction (`reduce_home_to_bundle` / `remove_bundle_payload` /
+  `remove_bundle_custody` / `remove_home_root`): preserve-by-allowlist over the
+  home, keyed on the shared
   store-recognition set (`daecore.paths.memory_store_dirs`) so the reducer can
   never delete a layout the presence probe calls a store.
 
@@ -57,9 +57,9 @@ from daecore.setup.merge.json_patch import (
 # the recognised memory store(s), the sealed-key material, and this manifest.
 BUNDLE_MANIFEST_FILENAME = 'orphaned.json'
 MANIFEST_SCHEMA = 1
-# `.keystore/` holds the on-disk sealed master key (TPM/DPAPI branch). On that
-# branch it is the ONLY copy of the SQLCipher key, so deleting it would orphan
-# `store.enc` permanently — it MUST be preserved alongside the store.
+# `.keystore/` holds the on-disk sealed master key on the OS-sealed-storage
+# branch. There it is the ONLY copy of the SQLCipher key, so deleting it would
+# orphan `store.enc` permanently — it MUST be preserved alongside the store.
 _KEYSTORE_DIRNAME = '.keystore'
 _PROJECTS_DIRNAME = 'projects'
 _RUNTIME_DIRNAME = 'runtime'
@@ -110,17 +110,14 @@ class UninstallReport:
     detail: str = ''
 
 
-def build_uninstall_plan(*, scope: str = 'all') -> list[UninstallItem]:
+def build_uninstall_plan() -> list[UninstallItem]:
     """Enumerate every Daecore-owned removal target.
 
-    All supported host integration is user-scoped, so host-wiring removal is
-    the same target set for every scope: `scope='user'` removes only host
-    wiring, while `'all'` (the default) additionally lets the caller proceed
-    to system home reduction. Both derive the exact rows from the host
-    inventory, so uninstall unwinds precisely what setup installs.
+    All supported host integration is user-scoped, so the host-wiring rows
+    are derived from the host inventory and uninstall unwinds precisely
+    what setup installs. Reducing the installation home is the caller's
+    next step, not a separate target set.
     """
-    if scope not in ('user', 'all'):
-        raise ValueError(f'unknown scope {scope!r}; expected user/all')
     return resolve_uninstall_plan(_user_scope_targets())
 
 
@@ -556,8 +553,9 @@ def _is_daecore_keystore(path: Path) -> bool:
     try:
         if not path.is_dir():
             return False
-        from daecore.security.tpm_windows import SEALED_FILENAME
-        return (path / SEALED_FILENAME).exists() or any(path.glob('*.sealed'))
+        from daecore.security.key_material import owns_keystore_dir
+
+        return owns_keystore_dir(path)
     except OSError:
         return False
 
@@ -816,8 +814,8 @@ def reduce_home_to_bundle(
     Preserve exactly three things: every recognised memory store
     (``paths.memory_store_dirs`` — the SHARED store-recognition set, so the
     reducer can never eat a layout the presence probe calls a store), the
-    sealed-key material (``.keystore/`` — on the TPM/DPAPI branch the only copy
-    of the store's key), and the ``orphaned.json`` manifest. Everything else
+    sealed-key material (``.keystore/`` — where a sealing provider owns this
+    home, the only copy of the store's key), and the ``orphaned.json`` manifest. Everything else
     under the home is removed: index, model caches, config/registry, backups,
     logs, and the assurance store.
 
@@ -937,22 +935,17 @@ def reduce_home_to_bundle(
     return reports
 
 
-def remove_bundle(
+def remove_bundle_payload(
     daecore_home: Path | None = None,
     *,
     dry_run: bool = False,
 ) -> list[UninstallReport]:
-    """Delete the orphaned bundle itself — the ``--purge`` extra beyond reduce.
+    """Delete encrypted payload bytes while their key still exists.
 
-    Removes every recognised memory store, the sealed-key material, and the
-    manifest so nothing decryptable survives on disk. The OS-keychain entries
-    (a separate store) are removed by the caller via
-    ``keychain_common.delete_all_keys``. Best-effort per path.
-
-    Keystore/manifest deletions are gated on the same ownership predicates the reducer uses
-    (:func:`_is_daecore_keystore` / :func:`_is_daecore_manifest`) rather than
-    trusted by bare filename alone — belt-and-suspenders so a foreign-looking
-    artifact sitting at the expected path is never removed on name alone.
+    This is the irreversible first half of purge. It removes every recognised
+    memory store and the erasure authority, but deliberately leaves key
+    material and the manifest untouched. A failed payload removal therefore
+    cannot strand surviving ciphertext without its only key.
 
     A store directory that is itself a link (the operator relocated it by
     symlink/junction) is unlinked as a link — the contents at the physical
@@ -979,12 +972,6 @@ def remove_bundle(
             target / f'{ERASURE_LEDGER_FILENAME}-shm',
         ) if path.exists()
     )
-    keystore = target / _KEYSTORE_DIRNAME
-    if keystore.exists() and _is_daecore_keystore(keystore):
-        targets.append(keystore)
-    manifest = target / BUNDLE_MANIFEST_FILENAME
-    if manifest.exists() and _is_daecore_manifest(manifest):
-        targets.append(manifest)
     for path in targets:
         linked_to: Path | None = None
         if _is_fs_link(path):
@@ -1013,6 +1000,30 @@ def remove_bundle(
     return reports
 
 
+def remove_bundle_custody(
+    daecore_home: Path | None = None,
+    *,
+    dry_run: bool = False,
+) -> list[UninstallReport]:
+    """Remove the owned custody directory and orphan manifest after keys.
+
+    The caller may reach this only after payload absence is proven and the
+    frozen key-deletion plan completed. Ownership is verified from content,
+    never from the two filenames alone.
+    """
+    target = Path(daecore_home if daecore_home is not None else home())
+    if not target.exists():
+        return []
+    targets: list[Path] = []
+    keystore = target / _KEYSTORE_DIRNAME
+    if keystore.exists() and _is_daecore_keystore(keystore):
+        targets.append(keystore)
+    manifest = target / BUNDLE_MANIFEST_FILENAME
+    if manifest.exists() and _is_daecore_manifest(manifest):
+        targets.append(manifest)
+    return [_remove_path(path, dry_run=dry_run) for path in targets]
+
+
 def remove_home_root(
     daecore_home: Path | None = None, *, dry_run: bool = False,
 ) -> UninstallReport:
@@ -1021,9 +1032,10 @@ def remove_home_root(
     present, is retained and reported. This includes the now-empty
     ``projects/`` and the home dir. Best-effort: a busy runtime remnant on
     Windows reports ``error`` with
-    the pipx hint rather than raising. It runs AFTER :func:`remove_bundle`, so
-    the store + sealed key are already gone even if this final rmtree cannot
-    finish (the running interpreter's venv).
+    the pipx hint rather than raising. It runs only after payload absence,
+    exact key deletion, and custody-directory removal have been proved, so a
+    failure here is residual empty-home/runtime cleanup rather than stranded
+    ciphertext.
     """
     target = daecore_home if daecore_home is not None else home()
     item = UninstallItem(
@@ -1055,78 +1067,166 @@ def remove_home_root(
     return UninstallReport(item=item, status='removed', detail=f'removed {target}')
 
 
-def _resolve_store_key(config: Any = None) -> bytes | None:
-    """Best-effort SQLCipher key via the keystore chain (TPM → keychain →
-    machine-derived), GET-ONLY.
+@dataclass(frozen=True)
+class BundleStoreProof:
+    """One encrypted store proved readable through the product schema."""
 
-    ``create=False`` so counting records during an uninstall never seals or
-    mints fresh key material: a TPM-broken host would otherwise fall through to
-    the keychain tier and strand a fresh, store-mismatched `daecore.main` entry
-    while the operator is trying to REMOVE Daecore. None on any failure — the
-    caller degrades gracefully (count is a manifest nicety, never load-bearing).
-    """
-    try:
-        from daecore.security.sqlcipher_keystore import resolve_key
-        return resolve_key(config=config, create=False).key
-    except Exception:  # noqa: BLE001 — count is best-effort; never raise
-        return None
+    relative_path: str
+    physical_path: Path
+    identity: tuple[int, int, int, int]
+    record_count: int
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            'relative_path': self.relative_path,
+            'physical_path': str(self.physical_path),
+            'identity': list(self.identity),
+            'record_count': self.record_count,
+        }
 
 
-def count_bundle_records(
+@dataclass(frozen=True)
+class BundleAdoptionProof:
+    """Read-only proof that a later install can adopt the preserved bundle."""
+
+    home: Path
+    home_id: str | None
+    provider: str | None
+    stores: tuple[BundleStoreProof, ...]
+    erasure_present: bool
+    erasure_marker_count: int
+
+    @property
+    def record_count(self) -> int:
+        return sum(store.record_count for store in self.stores)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            'home': str(self.home),
+            'home_id': self.home_id,
+            'provider': self.provider,
+            'stores': [store.as_dict() for store in self.stores],
+            'erasure_present': self.erasure_present,
+            'erasure_marker_count': self.erasure_marker_count,
+            'record_count': self.record_count,
+        }
+
+
+def _bundle_file_identity(path: Path) -> tuple[int, int, int, int]:
+    stat_result = path.stat()
+    return (
+        stat_result.st_dev,
+        stat_result.st_ino,
+        stat_result.st_size,
+        stat_result.st_mtime_ns,
+    )
+
+
+def prove_bundle_adoptable(
     daecore_home: Path | None = None, *, config: Any = None,
-) -> int | None:
-    """Best-effort total generated-memory record count across the bundle.
+) -> BundleAdoptionProof:
+    """Prove every preserved encrypted authority is readable and current.
 
-    Opens each ``projects/<id>/store.enc`` with the per-project key derived
-    from the resolved master (``derive_project_key(master, <dir name>)`` —
-    the same derivation the store itself uses; the raw master never opens a
-    project store), runs ``SELECT COUNT(*) FROM records``, and CLOSES before
-    returning (so no handle is left to block the reducer on Windows). Returns
-    None on ANY failure
-    (no key, driver missing, locked/corrupt store): the count is a nicety for
-    the manifest and the "restored N records" line, and uninstall must never
-    fail on the crypto stack. Stop the daemon before calling so its own handle
-    is released.
+    A standard uninstall promises that a later install can adopt the bundle.
+    That promise is load-bearing: an unavailable key, corrupt SQLCipher page,
+    or unsupported store schema refuses before any host or home mutation.
+    Empty homes are valid and need no key.
     """
-    target = daecore_home if daecore_home is not None else home()
-    total = 0
-    found = False
+    from daecore.memory.erasure_ledger import (
+        ErasureAuthority,
+        erasure_ledger_path,
+    )
+    from daecore.paths import memory_store_dirs
+    from daecore.security.key_material import (
+        derive_project_key,
+        home_identity,
+        resolve_master,
+    )
+    from daecore.storage.encrypted import (
+        open_encrypted_db,
+        verify_page_integrity,
+    )
+    from daecore.storage.encrypted_schema import validate_encrypted_schema
 
-    projects = target / _PROJECTS_DIRNAME
-    key = _resolve_store_key(config) if projects.is_dir() else None
-    if key is not None:
-        # Guard the driver import + dir listing too (not just per-store) so an
-        # ImportError or PermissionError degrades to None instead of raising
-        # past this best-effort contract into the CLI's crash boundary.
+    target = Path(daecore_home if daecore_home is not None else home())
+    store_dirs = tuple(sorted(memory_store_dirs(target)))
+    erasure_path = erasure_ledger_path(target)
+    erasure_present = erasure_path.is_file()
+    try:
+        home_id = home_identity(create=False, home=target)
+    except Exception as exc:
+        raise RuntimeError(f'home identity is not readable: {exc}') from exc
+    if not store_dirs and not erasure_present:
+        return BundleAdoptionProof(
+            target.resolve(strict=False), home_id, None, (), False, 0,
+        )
+
+    try:
+        master = resolve_master(config=config, home=target)
+    except Exception as exc:
+        raise RuntimeError(
+            f'the encrypted memory bundle cannot resolve its key: '
+            f'{type(exc).__name__}: {exc}'
+        ) from exc
+
+    proved: list[BundleStoreProof] = []
+    for store_dir in store_dirs:
+        store_path = store_dir / 'store.enc'
+        connection = None
         try:
-            from daecore.security.keys import derive_project_key
-            from daecore.storage.encrypted import open_encrypted_db
-            children = sorted(projects.iterdir())
-        except Exception:  # noqa: BLE001 — driver missing / listing denied
-            children = []
-        for child in children:
-            store = child / 'store.enc'
-            if store.exists():
-                conn = None
-                try:
-                    conn = open_encrypted_db(
-                        store,
-                        derive_project_key(key, child.name),
-                        mode='recovery-ro',
-                    )
-                    row = conn.execute('SELECT COUNT(*) FROM records').fetchone()
-                    total += int(row[0])
-                    found = True
-                except Exception:  # noqa: BLE001 — best-effort per store
-                    continue
-                finally:
-                    if conn is not None:
-                        try:
-                            conn.close()
-                        except Exception:  # noqa: BLE001
-                            pass
+            connection = open_encrypted_db(
+                store_path,
+                derive_project_key(master.key, store_dir.name),
+                mode='recovery-ro',
+            )
+            if not verify_page_integrity(connection):
+                raise RuntimeError('SQLCipher page integrity check failed')
+            validate_encrypted_schema(connection)
+            row = connection.execute('SELECT COUNT(*) FROM records').fetchone()
+            count = int(row[0])
+        except Exception as exc:
+            raise RuntimeError(
+                f'encrypted memory store {store_path} is not adoptable: '
+                f'{type(exc).__name__}: {exc}'
+            ) from exc
+        finally:
+            if connection is not None:
+                connection.close()
+        proved.append(BundleStoreProof(
+            relative_path=str(store_dir.relative_to(target)),
+            physical_path=store_dir.resolve(strict=False),
+            identity=_bundle_file_identity(store_path),
+            record_count=count,
+        ))
 
-    return total if found else None
+    marker_count = 0
+    if erasure_present:
+        authority = None
+        try:
+            authority = ErasureAuthority.open(
+                target,
+                master_key=master.key,
+                create=False,
+                read_only=True,
+            )
+            marker_count = authority.marker_count()
+        except Exception as exc:
+            raise RuntimeError(
+                f'erasure authority {erasure_path} is not adoptable: '
+                f'{type(exc).__name__}: {exc}'
+            ) from exc
+        finally:
+            if authority is not None:
+                authority.close()
+
+    return BundleAdoptionProof(
+        target.resolve(strict=False),
+        home_id,
+        master.provider.value,
+        tuple(proved),
+        erasure_present,
+        marker_count,
+    )
 
 
 def write_orphaned_manifest(

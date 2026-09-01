@@ -158,8 +158,8 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
         INTERNAL_OPERATION_TYPES['key-material-provision'],
         initiator=Initiator.INTERNAL,
     ):
-        from daecore.security import sqlcipher_keystore
-        sqlcipher_keystore.resolve_key(encryption_required=True)
+        from daecore.security import key_material
+        key_material.bootstrap_master()
 
     with operation_scope(
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES['projection-outbox'],

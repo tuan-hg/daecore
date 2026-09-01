@@ -1,7 +1,10 @@
 """Offline restore replaces canonical state or rolls the whole home back."""
 from __future__ import annotations
 
+import shutil
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,8 +14,10 @@ from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
     _config,
     _offline_restore_host,
     _read_project,
+    _restore,
     _seed_governed_state,
     _seed_project,
+    _share_home_identity,
     seeded_reference,
 )
 
@@ -31,6 +36,7 @@ def test_checkpoint_restore_replaces_canonical_state_and_rebuilds_derived_index(
         _seed_project(source_home, "source-record", "from checkpoint")
         _seed_governed_state(source_home)
         CanonicalCheckpointEngine(source_home, MASTER_KEY).create_explicit(checkpoint)
+        _share_home_identity(source_home, destination_home)
         _seed_project(destination_home, "destination-record", "replace me")
         _seed_governed_state(destination_home)
     derived_index = destination_home / "index.db"
@@ -43,13 +49,9 @@ def test_checkpoint_restore_replaces_canonical_state_and_rebuilds_derived_index(
 
     monkeypatch.setattr(restore_module, "_rebuild_derived_index", _rebuild)
 
-    result = CanonicalCheckpointEngine(
-        destination_home,
-        MASTER_KEY,
-    ).restore_explicit(
-        _config(destination_home),
-        checkpoint,
-        force=True,
+    engine = CanonicalCheckpointEngine(destination_home, MASTER_KEY)
+    result = _restore(
+        engine, _config(destination_home), checkpoint,
     )
 
     records = _read_project(destination_home)
@@ -62,31 +64,6 @@ def test_checkpoint_restore_replaces_canonical_state_and_rebuilds_derived_index(
     assert result.replaced_existing is True
     assert result.index_rebuilt is True
     assert result.index_chunk_count == 7
-
-
-def test_checkpoint_restore_requires_force_before_replacing_canonical_state(
-    tmp_path,
-) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
-
-    source_home = tmp_path / "source"
-    destination_home = tmp_path / "destination"
-    checkpoint = tmp_path / "checkpoint"
-    with _canonical_mutation():
-        _seed_project(source_home, "source-record", "from checkpoint")
-        CanonicalCheckpointEngine(source_home, MASTER_KEY).create_explicit(checkpoint)
-        _seed_project(destination_home, "destination-record", "keep me")
-
-    with pytest.raises(CheckpointError, match="--force"):
-        CanonicalCheckpointEngine(destination_home, MASTER_KEY).restore_explicit(
-            _config(destination_home),
-            checkpoint,
-            force=False,
-        )
-
-    records = _read_project(destination_home)
-    assert set(records) == {seeded_reference("keep me")}
-    assert records[seeded_reference("keep me")].content == "keep me"
 
 
 def test_checkpoint_restore_rolls_back_canonical_and_index_when_rebuild_fails(
@@ -102,6 +79,7 @@ def test_checkpoint_restore_rolls_back_canonical_and_index_when_rebuild_fails(
     with _canonical_mutation():
         _seed_project(source_home, "source-record", "from checkpoint")
         CanonicalCheckpointEngine(source_home, MASTER_KEY).create_explicit(checkpoint)
+        _share_home_identity(source_home, destination_home)
         _seed_project(destination_home, "destination-record", "keep me")
     derived_index = destination_home / "index.db"
     derived_index.write_bytes(b"original-derived-index")
@@ -114,10 +92,9 @@ def test_checkpoint_restore_rolls_back_canonical_and_index_when_rebuild_fails(
     monkeypatch.setattr(restore_module, "_rebuild_derived_index", _fail_rebuild)
 
     with pytest.raises(CheckpointError, match="rebuild failed"):
-        CanonicalCheckpointEngine(destination_home, MASTER_KEY).restore_explicit(
-            _config(destination_home),
-            checkpoint,
-            force=True,
+        engine = CanonicalCheckpointEngine(destination_home, MASTER_KEY)
+        _restore(
+            engine, _config(destination_home), checkpoint,
         )
 
     records = _read_project(destination_home)
@@ -133,13 +110,11 @@ def test_empty_checkpoint_restore_needs_no_registry_or_derived_index(tmp_path) -
     destination_home = tmp_path / "destination"
     checkpoint = tmp_path / "checkpoint"
     CanonicalCheckpointEngine(source_home, MASTER_KEY).create_explicit(checkpoint)
+    _share_home_identity(source_home, destination_home)
 
-    result = CanonicalCheckpointEngine(
-        destination_home,
-        MASTER_KEY,
-    ).restore_explicit(
-        _config(destination_home),
-        checkpoint,
+    engine = CanonicalCheckpointEngine(destination_home, MASTER_KEY)
+    result = _restore(
+        engine, _config(destination_home), checkpoint,
     )
 
     assert result.project_count == 0
@@ -149,26 +124,134 @@ def test_empty_checkpoint_restore_needs_no_registry_or_derived_index(tmp_path) -
     assert result.index_chunk_count == 0
 
 
-def test_empty_checkpoint_cannot_erase_existing_state_without_force(tmp_path) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
+def test_an_empty_checkpoint_declares_that_it_would_leave_nothing(tmp_path) -> None:
+    """The one case where "replace" and "erase" are the same act, said plainly.
+
+    An empty checkpoint restores to an empty installation. Nothing in the
+    engine forbids that -- a person may legitimately want it -- so the
+    disclosure has to reach them before they approve, in the plan the command
+    surface renders.
+    """
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.cli.backup_commands import _restore_plan_lines
 
     source_home = tmp_path / "empty-source"
     destination_home = tmp_path / "destination"
     checkpoint = tmp_path / "empty-checkpoint"
     CanonicalCheckpointEngine(source_home, MASTER_KEY).create_explicit(checkpoint)
+    _share_home_identity(source_home, destination_home)
     with _canonical_mutation():
-        _seed_project(destination_home, "destination-record", "keep me")
+        _seed_project(destination_home, "destination-record", "about to go")
 
-    with pytest.raises(CheckpointError, match="--force"):
-        CanonicalCheckpointEngine(destination_home, MASTER_KEY).restore_explicit(
-            _config(destination_home),
-            checkpoint,
-            force=False,
+    engine = CanonicalCheckpointEngine(destination_home, MASTER_KEY)
+    restore_plan = engine.plan_explicit_restore(_config(destination_home), checkpoint)
+    plan = _restore_plan_lines(restore_plan)
+
+    contents = [line for line in plan if line.startswith("contains:")]
+    assert len(contents) == 1
+    assert "records=0" in contents[0]
+    assert "leaves this installation empty" in contents[0]
+
+
+def test_restore_refuses_if_the_approved_checkpoint_is_replaced(
+    tmp_path,
+) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
+
+    home = tmp_path / 'home'
+    approved = tmp_path / 'approved'
+    replacement = tmp_path / 'replacement'
+    with _canonical_mutation():
+        _seed_project(home, 'first', 'approved checkpoint')
+        engine = CanonicalCheckpointEngine(home, MASTER_KEY)
+        engine.create_explicit(approved)
+        _seed_project(home, 'second', 'replacement checkpoint')
+        engine.create_explicit(replacement)
+    config = _config(home)
+    plan = engine.plan_explicit_restore(config, approved)
+    shutil.rmtree(approved)
+    shutil.copytree(replacement, approved)
+
+    with pytest.raises(CheckpointError, match='changed after.*approved'):
+        engine.restore_explicit(config, plan)
+
+
+def test_restore_refuses_if_the_live_preimage_changes_after_approval(
+    tmp_path,
+) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
+
+    home = tmp_path / 'home'
+    checkpoint = tmp_path / 'checkpoint'
+    with _canonical_mutation():
+        _seed_project(home, 'first', 'checkpoint body')
+        engine = CanonicalCheckpointEngine(home, MASTER_KEY)
+        engine.create_explicit(checkpoint)
+    config = _config(home)
+    plan = engine.plan_explicit_restore(config, checkpoint)
+    with _canonical_mutation():
+        _seed_project(home, 'second', 'arrived after approval')
+
+    with pytest.raises(CheckpointError, match='live installation changed'):
+        engine.restore_explicit(config, plan)
+
+
+def test_empty_home_recovers_key_custody_from_the_checkpoint_identity(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint import restore as restore_module
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.security import key_material as km
+    from daecore.security.key_material import _dpapi
+    from tests._helpers.records import make_created_event, make_record
+
+    entries: dict[tuple[str, str], str] = {}
+    fake_keyring = SimpleNamespace(
+        get_password=lambda service, account: entries.get((service, account)),
+        set_password=lambda service, account, value: entries.__setitem__(
+            (service, account), value,
+        ),
+        delete_password=lambda service, account: entries.pop(
+            (service, account), None,
+        ),
+    )
+    monkeypatch.setitem(sys.modules, 'keyring', fake_keyring)
+    monkeypatch.setattr(_dpapi, 'available', lambda: False)
+    monkeypatch.setattr(
+        km, 'provisioning_order', lambda: (km.ProviderId.OS_KEYCHAIN,),
+    )
+
+    source = tmp_path / 'source'
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+    master = km.bootstrap_master(home=source)
+    checkpoint = tmp_path / 'checkpoint'
+    with _canonical_mutation():
+        backend = SqlcipherBackend(
+            source / 'projects' / 'default',
+            km.derive_memory_key(master.key),
         )
+        record = make_record('checkpoint custody recovery')
+        try:
+            backend.commit_remember(record, make_created_event(record.id))
+        finally:
+            backend.close()
+        CanonicalCheckpointEngine(source, master.key).create_explicit(checkpoint)
 
-    records = _read_project(destination_home)
-    assert set(records) == {seeded_reference("keep me")}
-    assert records[seeded_reference("keep me")].content == "keep me"
+    destination = tmp_path / 'restored-home'
+    config = _config(destination)
+    monkeypatch.setenv('DAECORE_HOME', str(destination))
+    monkeypatch.setattr(
+        restore_module, '_rebuild_derived_index', lambda *_a, **_k: 0,
+    )
+    engine = CanonicalCheckpointEngine(destination, None)
+    plan = engine.plan_explicit_restore(config, checkpoint)
+    result = engine.restore_explicit(config, plan)
+
+    assert result.record_count == 1
+    assert km.provider_record_path(destination).is_file()
+    assert km.resolve_master(config=config, home=destination).key == master.key
 
 
 def test_restore_recovery_adapter_restores_only_its_bound_snapshot(tmp_path) -> None:
@@ -281,13 +364,9 @@ def test_checkpoint_restore_cannot_resurrect_completed_erasures(
         restore_module, "_rebuild_derived_index", lambda *_a, **_k: 0,
     )
 
-    result = CanonicalCheckpointEngine(
-        destination_home,
-        MASTER_KEY,
-    ).restore_explicit(
-        _config(destination_home),
-        checkpoint,
-        force=True,
+    engine = CanonicalCheckpointEngine(destination_home, MASTER_KEY)
+    result = _restore(
+        engine, _config(destination_home), checkpoint,
     )
 
     records = _read_project(destination_home)
@@ -302,7 +381,7 @@ def test_checkpoint_restore_cannot_resurrect_completed_erasures(
     # otherwise deleting the ledger afterwards would read as a fresh
     # installation and disarm the rollback detector.
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_project_key
+    from daecore.security.key_material import derive_project_key
 
     backend = SqlcipherBackend(
         destination_home / "projects" / "default",
@@ -324,7 +403,7 @@ def test_restore_uses_incarnation_identity_not_creation_time(
     from daecore.backup.checkpoint.restore import _enforce_erasure_authority
     from daecore.memory.erasure_ledger import ErasureAuthority, ErasureTarget
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_project_key
+    from daecore.security.key_material import derive_project_key
     from tests._helpers.erasure import seal_erasure
 
     home = tmp_path / "home"
@@ -387,17 +466,13 @@ def test_checkpoint_restore_fails_closed_when_the_erasure_ledger_is_unreadable(
         restore_module, "_rebuild_derived_index", lambda *_a, **_k: 0,
     )
 
-    with pytest.raises(CheckpointError, match="rolled back"):
-        CanonicalCheckpointEngine(
-            destination_home,
-            MASTER_KEY,
-        ).restore_explicit(
-            _config(destination_home),
-            checkpoint,
-            force=True,
+    with pytest.raises(CheckpointError, match="erasure authority"):
+        engine = CanonicalCheckpointEngine(destination_home, MASTER_KEY)
+        _restore(
+            engine, _config(destination_home), checkpoint,
         )
 
-    # The failed restore left the predecessor state coherent.
+    # Planning refused before mutation, so the predecessor remains coherent.
     records = _read_project(destination_home)
     assert seeded_reference("restore fail closed") in records
 

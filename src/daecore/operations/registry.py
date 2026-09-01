@@ -56,7 +56,7 @@ _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     "store relocate": ("preview", "apply"),
     "memory reclassify": ("preview", "apply"),
     "doctor": ("standard", "deep"),
-    "uninstall": ("preview", "host", "system"),
+    "uninstall": ("preview", "system"),
     "sync": (
         "manual", "auto", "off", "status",
         "connect.preview", "connect.apply",
@@ -481,20 +481,11 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # Runtime replacement.
     "update": _UPDATE_REPLACE,
     "restart": _RUNTIME_REPLACE,
-    # Uninstall splits by blast radius: a dry run is read-only, a scoped run
-    # unwires host integration on the live lane, and full-system removal is
-    # an OFFLINE destructive operation that binds the exclusive admission
+    # Uninstall splits by blast radius: a dry run is read-only, and removal
+    # is an OFFLINE destructive operation that binds the exclusive admission
     # lease before its committed destructive window.
     "uninstall": {
         "preview": _READ,
-        "host": {
-            "claims": _claims(
-                (Authority.CONTROL_PLANE, Effect.MUTATE),
-                (Authority.CONFIGURATION, Effect.MUTATE),
-                (Authority.HOST_INTEGRATION, Effect.MUTATE),
-            ),
-            "recovery": RecoveryKind.RETRY_FROM_START,
-        },
         "system": _offline_spec(
             "uninstall",
             claims=_claims(
@@ -1068,11 +1059,6 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
         # row is an exact ceiling so a future expansion closes the exemption
         # at construction instead of silently widening it.
         "daecore.cli.uninstall.preview": WhileDisabledRule(_READ_PERMITTED),
-        "daecore.cli.uninstall.host": WhileDisabledRule(_permits(
-            (Authority.CONTROL_PLANE, Effect.MUTATE),
-            (Authority.CONFIGURATION, Effect.MUTATE),
-            (Authority.HOST_INTEGRATION, Effect.MUTATE),
-        )),
         "daecore.cli.uninstall.system": WhileDisabledRule(_permits(
             (Authority.CONTROL_PLANE, Effect.MUTATE),
             (Authority.CONFIGURATION, Effect.DESTROY),
@@ -1200,8 +1186,7 @@ def operation_type_for_cli(args: Any) -> str:
     if path == "uninstall":
         if bool(getattr(args, "dry_run", False)):
             return f"{base}.preview"
-        scope = str(getattr(args, "scope", "all") or "all")
-        return f"{base}.system" if scope == "all" else f"{base}.host"
+        return f"{base}.system"
     return known[0]
 
 

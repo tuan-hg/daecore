@@ -33,7 +33,7 @@ class MetaStoreTests(unittest.TestCase):
 
     def test_derive_meta_key_deterministic(self) -> None:
         """Same master must always yield the same meta key."""
-        from daecore.storage.meta_store import derive_meta_key
+        from daecore.security.key_material import derive_meta_key
         k1 = derive_meta_key(self._master)
         k2 = derive_meta_key(self._master)
         self.assertEqual(k1, k2)
@@ -75,7 +75,7 @@ class MetaStoreTests(unittest.TestCase):
         unifies the two derivations.
         """
         from daecore.cli.daemon_commands import derive_project_key
-        from daecore.storage.meta_store import derive_meta_key
+        from daecore.security.key_material import derive_meta_key
         meta_key = derive_meta_key(self._master)
         # Project id 'meta-store' is deliberately chosen to maximize
         # collision risk in case a future refactor reused the salt.
@@ -113,8 +113,9 @@ class MetaStoreTests(unittest.TestCase):
             store.close()
 
     def test_interrupted_first_provisioning_retries_only_an_empty_store(self) -> None:
+        from daecore.security.key_material import derive_meta_key
         from daecore.storage.encrypted import open_encrypted_db
-        from daecore.storage.meta_store import derive_meta_key, open_meta_store
+        from daecore.storage.meta_store import open_meta_store
 
         interrupted = open_encrypted_db(
             self._tmp / "meta.enc",
@@ -129,12 +130,12 @@ class MetaStoreTests(unittest.TestCase):
             store.close()
 
     def test_existing_schema_version_is_validated_without_self_heal(self) -> None:
+        from daecore.security.key_material import derive_meta_key
         from daecore.storage.encrypted import open_encrypted_db
         from daecore.storage.encrypted_meta_schema import (
             EncryptedMetaSchemaMismatchError,
         )
         from daecore.storage.meta_store import (
-            derive_meta_key,
             open_meta_store,
         )
 

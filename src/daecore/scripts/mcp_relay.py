@@ -2791,6 +2791,14 @@ def _native_maintenance_artifact_refusal() -> dict | None:
     return _native_maintenance_manifest_refusal()
 
 
+UNINSTALL_JOURNAL_SCHEMA_VERSION = 2
+"""Current uninstall journal schema mirrored from the product authority.
+
+The relay cannot import the owner: it runs before ``daecore`` is importable,
+which is the reason this exact literal is mirrored here.
+"""
+
+
 def _native_uninstall_failure(reason: str) -> dict:
     return {
         'kind': 'daecore.lifecycle.uninstall-recovery',
@@ -2816,7 +2824,7 @@ def _native_uninstall_spawn_refusal() -> dict | None:
     expected_hash = payload.get('plan_hash') if isinstance(payload, dict) else None
     if (
         not isinstance(payload, dict)
-        or payload.get('schema_version') != 1
+        or payload.get('schema_version') != UNINSTALL_JOURNAL_SCHEMA_VERSION
         or not isinstance(intent, dict)
         or not isinstance(expected_hash, str)
     ):
@@ -2831,21 +2839,53 @@ def _native_uninstall_spawn_refusal() -> dict | None:
     ).encode('utf-8')).hexdigest()
     if actual_hash != expected_hash:
         return _native_uninstall_failure('uninstall journal plan hash mismatch')
-    scope = intent.get('scope')
     purge = intent.get('purge')
-    system_removal = intent.get('system_removal')
     phase = payload.get('phase')
     disposition = payload.get('disposition')
     completed = payload.get('completed_steps')
+    if not isinstance(purge, bool):
+        return _native_uninstall_failure(
+            'uninstall journal removal intent is invalid',
+        )
+    if 'scope' in intent or 'system_removal' in intent:
+        return _native_uninstall_failure(
+            'current uninstall journal contains retired scope fields',
+        )
+    system_home = intent.get('system_home')
+    store_targets = intent.get('store_targets')
     if (
-        scope not in {'user', 'project', 'all'}
-        or not isinstance(purge, bool)
-        or not isinstance(system_removal, bool)
-        or system_removal is not (scope == 'all')
-        or (purge and scope != 'all')
+        not isinstance(system_home, str)
+        or not Path(system_home).is_absolute()
+        or not isinstance(store_targets, list)
     ):
         return _native_uninstall_failure(
-            'uninstall journal scope or removal intent is invalid',
+            'uninstall journal store ownership is invalid',
+        )
+    for target in store_targets:
+        if (
+            not isinstance(target, dict)
+            or not isinstance(target.get('logical_path'), str)
+            or not target['logical_path']
+            or not isinstance(target.get('physical_path'), str)
+            or not Path(target['physical_path']).is_absolute()
+            or target.get('terminal_state') != 'absent'
+        ):
+            return _native_uninstall_failure(
+                'uninstall journal store ownership is invalid',
+            )
+    if not purge and store_targets:
+        return _native_uninstall_failure(
+            'non-purge uninstall journal carries destructive store targets',
+        )
+    key_plan = intent.get('key_deletion')
+    bundle_proof = intent.get('bundle_proof')
+    if purge and (not isinstance(key_plan, dict) or bundle_proof is not None):
+        return _native_uninstall_failure(
+            'purge journal lacks its exact key-deletion intent',
+        )
+    if not purge and (key_plan is not None or not isinstance(bundle_proof, dict)):
+        return _native_uninstall_failure(
+            'uninstall journal lacks its bundle-preservation proof',
         )
     if (
         not isinstance(payload.get('transaction_id'), str)
@@ -2872,18 +2912,17 @@ def _native_uninstall_spawn_refusal() -> dict | None:
             return _native_uninstall_failure(
                 'recoverable uninstall journal disposition is invalid',
             )
-        if scope in {'user', 'project'}:
-            return None
         status = 'pending'
         retryable = True
-        reason = 'committed full uninstall requires automatic recovery'
+        reason = 'a committed uninstall requires automatic recovery'
     elif phase == 'complete':
-        expected = 'purged' if purge else 'uninstalled' if scope == 'all' else 'scoped_complete'
-        if disposition not in {'rolled_back', expected}:
+        expected = 'purged' if purge else 'uninstalled'
+        terminal = {'rolled_back', expected}
+        if disposition not in terminal:
             return _native_uninstall_failure(
                 'uninstall journal disposition is inconsistent with intent',
             )
-        if disposition in {'rolled_back', 'scoped_complete'}:
+        if disposition == 'rolled_back':
             return None
         status = 'uninstalled'
         retryable = False
@@ -2896,7 +2935,6 @@ def _native_uninstall_spawn_refusal() -> dict | None:
         'spawn_allowed': False,
         'retryable': retryable,
         'transaction_id': payload.get('transaction_id'),
-        'scope': 'all',
         'disposition': disposition,
         'reason': reason,
     }

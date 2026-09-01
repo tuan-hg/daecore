@@ -11,8 +11,10 @@ from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
     _config,
     _offline_restore_host,
     _read_project,
+    _restore,
     _seed_governed_state,
     _seed_project,
+    _share_home_identity,
     seeded_reference,
 )
 
@@ -47,6 +49,7 @@ def test_a_failed_restore_leaves_the_checkpoint_restorable(
     with _canonical_mutation():
         _seed_project(source_home, "source-record", "from checkpoint")
         CanonicalCheckpointEngine(source_home, MASTER_KEY).create_explicit(checkpoint)
+        _share_home_identity(source_home, destination_home)
         _seed_project(destination_home, "destination-record", "keep me")
     sealed = _checkpoint_inventory(checkpoint)
 
@@ -55,8 +58,9 @@ def test_a_failed_restore_leaves_the_checkpoint_restorable(
 
     monkeypatch.setattr(restore_module, "_rebuild_derived_index", _fail_rebuild)
     with pytest.raises(Exception, match="rebuild failed"):
-        CanonicalCheckpointEngine(destination_home, MASTER_KEY).restore_explicit(
-            _config(destination_home), checkpoint, force=True,
+        engine = CanonicalCheckpointEngine(destination_home, MASTER_KEY)
+        _restore(
+            engine, _config(destination_home), checkpoint,
         )
 
     assert _checkpoint_inventory(checkpoint) == sealed
@@ -66,8 +70,9 @@ def test_a_failed_restore_leaves_the_checkpoint_restorable(
     monkeypatch.setattr(
         restore_module, "_rebuild_derived_index", lambda _config, *, required: None,
     )
-    result = CanonicalCheckpointEngine(destination_home, MASTER_KEY).restore_explicit(
-        _config(destination_home), checkpoint, force=True,
+    engine = CanonicalCheckpointEngine(destination_home, MASTER_KEY)
+    result = _restore(
+        engine, _config(destination_home), checkpoint,
     )
 
     assert result.project_count == 1

@@ -132,9 +132,9 @@ def test_retired_forget_spellings_are_unparseable(argv: list[str]) -> None:
             },
         ),
         (
-            ['daecore', 'store', 'backup', '--force', 'full-backup'],
+            ['daecore', 'store', 'backup', '--json', 'full-backup'],
             'cmd_backup',
-            {'cmd': 'store', 'store_cmd': 'backup', 'path': 'full-backup', 'force': True},
+            {'cmd': 'store', 'store_cmd': 'backup', 'path': 'full-backup', 'json': True},
         ),
         (
             [
@@ -142,14 +142,14 @@ def test_retired_forget_spellings_are_unparseable(argv: list[str]) -> None:
                 'store',
                 'restore',
                 'checkpoint',
-                '--force',
+                '--yes',
             ],
             'cmd_restore',
             {
                 'cmd': 'store',
                 'store_cmd': 'restore',
                 'path': 'checkpoint',
-                'force': True,
+                'yes': True,
             },
         ),
         (

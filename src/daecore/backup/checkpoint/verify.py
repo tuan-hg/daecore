@@ -31,10 +31,10 @@ from daecore.backup.checkpoint.contracts import (
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
+from daecore.security.key_material import derive_meta_key
 from daecore.sqlite_identity import require_database_integrity, semantic_database_digest
 from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
 from daecore.storage.encrypted_meta_schema import validate_encrypted_meta_schema
-from daecore.storage.meta_store import derive_meta_key
 from daecore.storage.schema import sha256_file
 
 _VERIFY_OPERATION = INTERNAL_OPERATION_TYPES["recovery-checkpoint-verify"]
@@ -402,7 +402,7 @@ def _verify_meta(path: Path, master_key: bytes, expected: dict[str, Any]) -> Non
 
 def _verify_project(path: Path, master_key: bytes, expected: dict[str, Any]) -> None:
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_project_key
+    from daecore.security.key_material import derive_project_key
 
     backend = SqlcipherBackend(
         path.parent,

@@ -467,3 +467,82 @@ def test_execute_prune_default_audit_path_uses_daecore_home(tmp_path, monkeypatc
 
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])
+
+
+def test_a_candidate_that_changed_since_planning_is_skipped(tmp_path):
+    """A preview a person approved must not delete something else."""
+    from daecore.storage.janitor import PruneAction, execute_prune
+
+    victim = tmp_path / "quarantine" / "index.db.gen-0007"
+    victim.parent.mkdir(parents=True)
+    victim.write_bytes(b"planned bytes")
+    action = PruneAction(
+        path=victim,
+        kind="quarantined_generation",
+        reason="quarantined",
+        bytes=13,
+        preimage=(False, 13, 1),
+    )
+
+    report = execute_prune([action])
+
+    assert report['deleted'] == 0
+    assert report['skipped'] == 1
+    assert victim.exists()
+
+
+def test_a_candidate_the_planner_could_not_identify_is_skipped(tmp_path):
+    """No preimage means no proof, which is not a licence to delete."""
+    from daecore.storage.janitor import PruneAction, execute_prune
+
+    victim = tmp_path / "quarantine" / "index.db.gen-0008"
+    victim.parent.mkdir(parents=True)
+    victim.write_bytes(b"unidentified")
+    action = PruneAction(
+        path=victim,
+        kind="quarantined_generation",
+        reason="quarantined",
+        bytes=12,
+        preimage=None,
+    )
+
+    report = execute_prune([action])
+
+    assert report['deleted'] == 0
+    assert report['skipped'] == 1
+    assert victim.exists()
+
+
+def test_directory_preimage_detects_an_in_place_nested_rewrite(tmp_path):
+    from daecore.storage.janitor import PruneAction, _path_preimage, execute_prune
+
+    victim = tmp_path / '.store.rollback.999999.1'
+    nested = victim / 'nested' / 'payload.bin'
+    nested.parent.mkdir(parents=True)
+    nested.write_bytes(b'planned')
+    nested_stat = nested.stat()
+    root_stat = victim.stat()
+    preimage = _path_preimage(victim)
+    assert preimage is not None
+    action = PruneAction(
+        path=victim,
+        kind='crash_orphan',
+        reason='crashed writer',
+        bytes=7,
+        preimage=preimage,
+    )
+
+    nested.write_bytes(b'changed')
+    os.utime(
+        nested,
+        ns=(nested_stat.st_atime_ns, nested_stat.st_mtime_ns),
+    )
+    os.utime(
+        victim,
+        ns=(root_stat.st_atime_ns, root_stat.st_mtime_ns),
+    )
+
+    report = execute_prune([action])
+
+    assert report == {'deleted': 0, 'skipped': 1, 'bytes_reclaimed': 0}
+    assert nested.read_bytes() == b'changed'

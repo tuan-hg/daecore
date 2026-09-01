@@ -43,14 +43,14 @@ def _fp_args(tmp_path, monkeypatch):
     )
     # These probes exercise real store/index I/O; resolve keys from a fixed
     # test verdict so no real TPM/OS keychain is ever consulted.
-    from daecore.security import sqlcipher_keystore as keystore
+    from daecore.security import key_material as keystore
+    from daecore.security.key_material import MasterKey, ProviderId
     from daecore.storage import index_key
-    monkeypatch.setattr(
-        keystore, 'resolve_key',
-        lambda **_kwargs: keystore.KeystoreVerdict(
-            backend=keystore.KeystoreBackend.TPM, key=b'k' * 32,
-        ),
-    )
+    # Both entry points must yield the same key: pinning only one lets a
+    # bootstrap mint a different master and the store then fails to open.
+    pinned = MasterKey(b'k' * 32, ProviderId.WINDOWS_DPAPI)
+    monkeypatch.setattr(keystore, 'resolve_master', lambda *_a, **_k: pinned)
+    monkeypatch.setattr(keystore, 'bootstrap_master', lambda *_a, **_k: pinned)
     index_key.clear_index_key_cache()
     return Namespace()
 

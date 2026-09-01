@@ -49,7 +49,7 @@ def _is_breach_exception(exc: BaseException) -> bool:
 def inspect_page_integrity(
     home: Path | str,
     *,
-    key_verdict_supplier=None,
+    master_supplier=None,
 ) -> PageIntegrityReport:
     """Verify every project store without writing breach or ledger state."""
     root = Path(home) / "projects"
@@ -69,29 +69,23 @@ def inspect_page_integrity(
     if not stores:
         return PageIntegrityReport(0, 0, 0, 0, True, True)
 
-    if key_verdict_supplier is None:
-        from daecore.security.sqlcipher_keystore import resolve_key
+    if master_supplier is None:
+        from daecore.security.key_material import resolve_master
 
-        def key_verdict_supplier():
-            return resolve_key(
-                config=None,
-                encryption_required=False,
-                create=False,
-                existing_store=True,
-            )
+        def master_supplier():
+            return resolve_master(home=Path(home))
     try:
-        verdict = key_verdict_supplier()
+        master = master_supplier()
     except Exception:
         return PageIntegrityReport(len(stores), 0, 0, 0, False, False)
-    master_key = getattr(verdict, "key", None)
-    backend = getattr(getattr(verdict, "backend", None), "value", None)
-    strong = backend in {"tpm", "os_keychain"}
+    master_key = getattr(master, "key", None)
+    strong = bool(getattr(master, "strong", False))
     if not isinstance(master_key, bytes | bytearray) or len(master_key) != 32:
         return PageIntegrityReport(len(stores), 0, 0, 0, False, strong)
     if not strong:
         return PageIntegrityReport(len(stores), 0, 0, 0, True, False)
 
-    from daecore.security.keys import derive_project_key
+    from daecore.security.key_material import derive_project_key
     from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
 
     verified = 0

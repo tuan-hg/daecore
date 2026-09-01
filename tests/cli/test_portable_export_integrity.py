@@ -29,7 +29,7 @@ def test_export_refuses_an_incomplete_memory_read(
     )
     monkeypatch.setattr(
         portable_commands,
-        'resolve_key',
+        'resolve_master',
         lambda **_kwargs: SimpleNamespace(key=bytes(range(32))),
     )
     monkeypatch.setattr(

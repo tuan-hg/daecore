@@ -10,7 +10,6 @@ from __future__ import annotations
 from argparse import ArgumentTypeError
 
 from daecore.cli.parser.handlers import LazyHandler as lazy
-from daecore.cli.parser.visibility import _unstable_json_help
 
 
 def _positive_days(value: str) -> int:
@@ -122,12 +121,11 @@ def _wire_store(store_sub):
         'backup',
         help='Create an encrypted canonical-state checkpoint directory',
     )
-    backup_p.add_argument(
-        '--force',
-        action='store_true',
-        help='Replace an existing verified checkpoint directory',
-    )
     backup_p.add_argument('path', help='Output backup directory path')
+    backup_p.add_argument(
+        '--json', action='store_true',
+        help='Emit one stable machine-readable result object',
+    )
     backup_p.set_defaults(store_func=lazy('backup_commands', 'cmd_backup'))
     restore_p = store_sub.add_parser(
         'restore',
@@ -135,27 +133,36 @@ def _wire_store(store_sub):
     )
     restore_p.add_argument('path', help='Checkpoint directory path')
     restore_p.add_argument(
-        '--force',
-        action='store_true',
-        help='Replace existing canonical state',
+        '--yes', action='store_true',
+        help='Approve the resolved replacement plan non-interactively',
     )
-    restore_p.set_defaults(store_func=lazy('backup_commands', 'cmd_restore'))
-    relocate_p = store_sub.add_parser('relocate', help='Move DAECORE_HOME to a local-only path')
-    relocate_p.add_argument('--to', required=True, help='New DAECORE_HOME path')
-    relocate_p.add_argument('--from-path', help='Override current Daecore home path')
-    relocate_p.add_argument('--dry-run', action='store_true')
-    relocate_p.add_argument(
-        '--update-profile',
-        action='store_true',
+    restore_p.add_argument(
+        '--json', action='store_true',
         help=(
-            'Persist DAECORE_HOME into the operator shell profile '
-            '(Windows: setx; POSIX: ~/.bashrc + ~/.zshrc). Default OFF — '
-            'use the marker file instructions instead.'
+            'Emit one stable machine-readable result object. Non-interactive, '
+            'so an actual restore also requires --yes.'
         ),
     )
+    restore_p.set_defaults(store_func=lazy('backup_commands', 'cmd_restore'))
+    relocate_p = store_sub.add_parser(
+        'relocate',
+        help='Move the active Daecore home to a local-only path',
+    )
+    relocate_p.add_argument('--to', required=True, help='New Daecore home path')
     relocate_p.add_argument(
-        '--format', choices=['text', 'json'], default='text',
-        help=_unstable_json_help(),
+        '--dry-run', action='store_true',
+        help='Render the resolved plan without moving or activating anything',
+    )
+    relocate_p.add_argument(
+        '--yes', action='store_true',
+        help='Approve the resolved relocation plan non-interactively',
+    )
+    relocate_p.add_argument(
+        '--json', action='store_true',
+        help=(
+            'Emit one stable machine-readable result object. Non-interactive, '
+            'so an actual relocation also requires --yes.'
+        ),
     )
     relocate_p.set_defaults(
         store_func=lazy('relocate_commands.move', 'cmd_relocate_home'),

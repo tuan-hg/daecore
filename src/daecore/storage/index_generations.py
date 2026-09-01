@@ -577,7 +577,7 @@ def verify_index_file(
     2026-07-07 corruption shipped behind an exit-0 refresh, so the exit code
     of the build is explicitly not trusted as the success signal.
     """
-    from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+    from daecore.security.key_material import KeyMaterialUnavailableError
     from daecore.storage.index_key import IndexKeyUnavailable
 
     try:
@@ -588,7 +588,7 @@ def verify_index_file(
             row = conn.execute('PRAGMA quick_check').fetchone()
         finally:
             conn.close()
-    except (IndexKeyUnavailable, KeystoreUnavailableError):
+    except (IndexKeyUnavailable, KeyMaterialUnavailableError):
         # Key resolution failing is an environmental condition, not evidence
         # about the artifact. Wrapping it as corruption would make callers
         # delete a legitimately-built generation over a transient keystore

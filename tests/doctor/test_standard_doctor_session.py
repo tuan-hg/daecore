@@ -41,3 +41,31 @@ def test_locked_authority_keeps_all_nine_rows_and_does_not_modify_home(tmp_path)
     assert before == after
     storage = next(area for area in result.areas if area.name == "Storage & encryption")
     assert any(check.reason_code == "store_locked" for check in storage.checks)
+
+
+def test_default_doctor_resolver_opens_current_custody(
+    tmp_path, monkeypatch,
+) -> None:
+    from daecore.config import load_config
+    from daecore.doctor.standard.session import run_standard_doctor
+    from daecore.security.key_material import bootstrap_master
+    from daecore.storage.meta_store import open_meta_store
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    config = load_config(repo_root=tmp_path)
+    master = bootstrap_master(config=config, home=tmp_path)
+    meta = open_meta_store(tmp_path, master.key)
+    meta.assurance_ledger().head()
+    meta.close()
+
+    result = run_standard_doctor(
+        home_dir=tmp_path,
+        config_override=config,
+    )
+
+    checks = [check for area in result.areas for check in area.checks]
+    assert checks
+    assert all(
+        check.reason_code != "store_locked"
+        for check in checks
+    )

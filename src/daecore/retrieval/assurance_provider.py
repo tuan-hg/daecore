@@ -69,7 +69,7 @@ def inspect_retrieval_generation(
 ) -> RetrievalInspection:
     """Validate one stable served generation without query-side telemetry."""
     from daecore import storage
-    from daecore.security.keys import derive_index_key
+    from daecore.security.key_material import derive_index_key
     from daecore.storage.index_generations import capture_generation_snapshot
 
     snapshot = capture_generation_snapshot(config.index_path)
@@ -213,7 +213,7 @@ def inspect_retrieval_generation_deep(
         read_publication_inventory_json,
         read_publication_state,
     )
-    from daecore.security.keys import derive_index_key
+    from daecore.security.key_material import derive_index_key
     from daecore.sqlite_identity import require_database_integrity
     from daecore.storage.index_generations import capture_generation_snapshot
     from daecore.storage.ingestion_reports import read_ingestion_report_summaries

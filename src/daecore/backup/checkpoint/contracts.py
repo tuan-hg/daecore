@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
@@ -62,6 +62,27 @@ class CheckpointRestoreResult:
     # Records the permanent erasure authority removed after verification:
     # checkpoint history predating a completed erasure cannot republish it.
     erasure_refused_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class RestorePlan:
+    """The exact checkpoint and live preimage approved for one restore."""
+
+    path: Path
+    checkpoint_id: str
+    created_at: str
+    manifest_digest: str
+    destination_home: Path
+    destination_home_id: str | None
+    live_preimage_digest: str
+    erasure_generation: int
+    erasure_marker_count: int
+    meta_included: bool
+    project_count: int
+    record_count: int
+    key_envelope_count: int
+    custody_binding_required: bool
+    master_key: bytes | None = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +220,7 @@ __all__ = [
     "CheckpointInventoryEntry",
     "CheckpointResult",
     "CheckpointRestoreResult",
+    "RestorePlan",
     "CheckpointTrigger",
     "ScratchVerification",
     "canonical_json_bytes",

@@ -425,8 +425,8 @@ class OutboxDrainer:
                 from daecore.inference.model.registry import (
                     ModelStagingInProgress,
                 )
-                from daecore.security.sqlcipher_keystore import (
-                    KeystoreUnavailableError,
+                from daecore.security.key_material import (
+                    KeyMaterialUnavailableError,
                 )
                 from daecore.storage.index_generations import (
                     GenerationLeaseHeldError,
@@ -445,7 +445,7 @@ class OutboxDrainer:
                     exc,
                     GenerationLeaseHeldError
                     | IndexKeyUnavailable
-                    | KeystoreUnavailableError
+                    | KeyMaterialUnavailableError
                     | ModelStagingInProgress,
                 ):
                     break

@@ -432,9 +432,35 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'backup.checkpoint',
             'src/daecore/cli/relocation_state.py:RELOCATION_STATE_SCHEMA_VERSION':
                 'backup.relocation-state',
+            'src/daecore/setup/uninstall.py:MANIFEST_SCHEMA': 'setup.uninstall-manifest',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='mirrored-exact',
+        disposition='current',
+        test_owner='tests/daemon/test_uninstall_transaction.py', rows={
             'src/daecore/daemon/uninstall_transaction.py:JOURNAL_SCHEMA_VERSION':
                 'setup.uninstall-journal',
-            'src/daecore/setup/uninstall.py:MANIFEST_SCHEMA': 'setup.uninstall-manifest',
+            'src/daecore/scripts/mcp_relay.py:UNINSTALL_JOURNAL_SCHEMA_VERSION':
+                'setup.uninstall-journal',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility='additive-only',
+        disposition='current',
+        test_owner='tests/cli/test_checkpoint_cli.py', rows={
+            'src/daecore/cli/backup_commands.py:BACKUP_SCHEMA_VERSION':
+                'storage-custody.backup-result',
+            'src/daecore/cli/backup_commands.py:RESTORE_SCHEMA_VERSION':
+                'storage-custody.restore-result',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility='additive-only',
+        disposition='current',
+        test_owner='tests/cli/test_cli_store_output.py', rows={
+            'src/daecore/cli/relocate_commands/move.py:RELOCATE_SCHEMA_VERSION':
+                'storage-custody.relocate-result',
         },
     ),
     **_group(
@@ -633,8 +659,8 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/cli/relocate_commands/recovery.py:writer:schema_version=1': 1,
         'src/daecore/cli/relocation_state.py:reader:schema_version=1': 2,
         'src/daecore/operations/rollback_snapshot.py:reader:schema_version=1': 1,
-        'src/daecore/security/home_identity.py:reader:version=1': 1,
-        'src/daecore/security/home_identity.py:writer:version=1': 1,
+        'src/daecore/security/key_material/_records.py:reader:version=1': 2,
+        'src/daecore/security/key_material/_records.py:writer:version=1': 2,
         "src/daecore/setup/uninstall.py:writer:_daecore_setup_version='0'": 1,
     }),
     **_literal_group(disposition='cli-finalization', rows={
@@ -670,7 +696,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         "src/daecore/scripts/mcp_relay.py:writer:version='0'": 1,
     }),
     **_literal_group(disposition='native-free-mirrors', rows={
-        'src/daecore/scripts/mcp_relay.py:reader:schema_version=1': 2,
+        'src/daecore/scripts/mcp_relay.py:reader:schema_version=1': 1,
     }),
     **_literal_group(
         disposition='current-digest-input',

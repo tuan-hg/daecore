@@ -126,7 +126,6 @@ def _resolve_memory_store_key(
     location = resolve_memory_store_location(config_or_root)
     home = location.home
     from daecore.paths import retired_plaintext_memory_residues
-    from daecore.security import sqlcipher_keystore as _keystore
 
     plaintext_residues = retired_plaintext_memory_residues(home)
     if plaintext_residues:
@@ -143,83 +142,28 @@ def _resolve_memory_store_key(
         # resolve a key (which seals/mints material) and do NOT create the
         # store. Signal "nothing to open" so the caller reads it as absent.
         raise StoreNotProvisionedError(str(memory_store_dir))
-    from daecore.security.keys import derive_memory_key
+    from daecore.security.key_material import (
+        bootstrap_master,
+        derive_memory_key,
+        resolve_master,
+    )
     try:
-        # Never mint a key over an EXISTING store, regardless of what the
-        # caller passed for `create`. A bare `MemoryStore(config)` defaults
-        # create=True, which is correct for fresh provisioning
-        # (store_exists=False) but would otherwise let a higher-priority
-        # tier that only became available AFTER the store was sealed (e.g.
-        # TPM appearing on a store first keyed via the OS keychain) MINT a
-        # fresh key, win the tier order, and render the existing store.enc
-        # PERMANENTLY unreadable. Forcing get-only whenever the store
-        # already exists closes this gap for every caller, not only
-        # explicit create=False probes -- fresh provisioning
-        # (store_exists=False) still mints normally.
-        effective_create = create and not store_exists
-        verdict = None
-        if effective_create:
-            # A master key may already be provisioned before the first memory
-            # row or store file exists (install and the index bootstrap both do
-            # this). Resolve that key get-only first. Treating an absent
-            # store.enc as proof that no key exists needlessly asks an offline
-            # read/build path for mutation authority and can mint over a
-            # deliberately pre-provisioned authority.
-            try:
-                existing = _keystore.resolve_key(
-                    config=config_or_root,
-                    encryption_required=True,
-                    create=False,
-                    existing_store=False,
-                )
-            except _keystore.KeystoreUnavailableError:
-                existing = None
-            if (
-                existing is not None
-                and existing.key is not None
-                and existing.backend in {
-                    _keystore.KeystoreBackend.TPM,
-                    _keystore.KeystoreBackend.OS_KEYCHAIN,
-                }
-            ):
-                # Only persisted secure backends prove that installation key
-                # material predates the store. MACHINE_DERIVED is recomputed
-                # on every get-only call, so accepting it here would bypass
-                # the authorized provisioning path on every fresh weak-key
-                # development home.
-                verdict = existing
-        if effective_create and verdict is None:
-            with domain_authority_scope(
-                internal_operation_type=(
-                    INTERNAL_OPERATION_TYPES["key-material-provision"]
-                ),
-                authority=Authority.KEY_MATERIAL,
-                effect=Effect.MUTATE,
-            ):
-                verdict = _keystore.resolve_key(
-                    config=config_or_root,
-                    encryption_required=True,
-                    create=True,
-                    existing_store=False,
-                )
-        elif verdict is None:
-            verdict = _keystore.resolve_key(
-                config=config_or_root,
-                encryption_required=True,
-                create=False,
-                existing_store=store_exists,
-            )
+        # An existing store never mints. ``bootstrap_master`` refuses to mint
+        # over a home that already holds a provider record or encrypted
+        # artifacts, and admits its mutation operation only on the branch that
+        # actually provisions — so a provider that became usable after the
+        # store was sealed can never win and strand it, and an ordinary read
+        # never claims mutation authority.
+        if create and not store_exists:
+            master = bootstrap_master(config=config_or_root, home=home)
+        else:
+            master = resolve_master(config=config_or_root, home=home)
     except Exception as exc:
         raise EcsRequiredButUnavailableError(
             f"mandatory encrypted memory at {home} cannot resolve its key: "
             f"{type(exc).__name__}: {exc}"
         ) from exc
-    if verdict.key is None:
-        raise EcsRequiredButUnavailableError(
-            f"mandatory encrypted memory at {home} received no key "
-            f"(backend={verdict.backend.value}, warning={verdict.warning!r})"
-        )
-    memory_key = derive_memory_key(verdict.key)
+    memory_key = derive_memory_key(master.key)
     return memory_store_dir, memory_key
 
 

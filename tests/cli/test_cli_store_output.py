@@ -141,8 +141,11 @@ def test_encrypted_export_confirmation_uses_term_prompt(monkeypatch, tmp_path):
     monkeypatch.setattr(portable_commands, "_stdout_is_tty", lambda: True)
     monkeypatch.setattr(portable_commands, "_stdin_is_tty", lambda: True)
     monkeypatch.setattr(
+        portable_commands, "_daecore_home_dir", lambda _config: tmp_path,
+    )
+    monkeypatch.setattr(
         portable_commands,
-        "resolve_key",
+        "resolve_master",
         lambda **_kwargs: SimpleNamespace(key=b"k" * 32),
     )
     monkeypatch.setattr(
@@ -177,8 +180,11 @@ def test_encrypted_export_prompt_interrupts_before_archive_build(monkeypatch, tm
     monkeypatch.setattr(portable_commands, "_stdout_is_tty", lambda: True)
     monkeypatch.setattr(portable_commands, "_stdin_is_tty", lambda: True)
     monkeypatch.setattr(
+        portable_commands, "_daecore_home_dir", lambda _config: tmp_path,
+    )
+    monkeypatch.setattr(
         portable_commands,
-        "resolve_key",
+        "resolve_master",
         lambda **_kwargs: SimpleNamespace(key=b"k" * 32),
     )
     monkeypatch.setattr(
@@ -208,24 +214,51 @@ def test_encrypted_export_prompt_interrupts_before_archive_build(monkeypatch, tm
     assert not archive.exists()
 
 
+def _relocate_args(tmp_path, **overrides):
+    fields = {
+        "to": str(tmp_path / "target"),
+        "dry_run": True,
+        "json": True,
+        "yes": False,
+    }
+    fields.update(overrides)
+    return SimpleNamespace(**fields)
+
+
+def _patch_relocate_seams(monkeypatch, tmp_path, payload):
+    """Pin the two routed seams the JSON path calls, and the resolved home."""
+    from daecore.cli import relocate_commands
+
+    plan = SimpleNamespace(
+        allowed=True,
+        source=tmp_path / "source",
+        target=tmp_path / "target",
+        reason="",
+    )
+    result = SimpleNamespace(
+        moved=False,
+        dry_run=True,
+        recovery_required=False,
+        successful=True,
+        to_dict=lambda: payload,
+    )
+    monkeypatch.setattr(
+        relocate_commands.move, "daecore_home", lambda: tmp_path / "source"
+    )
+    monkeypatch.setattr(relocate_commands, "plan_relocate_home", lambda *_a, **_k: plan)
+    monkeypatch.setattr(relocate_commands, "relocate_home", lambda *_a, **_k: result)
+    return result
+
+
 def test_relocate_json_payload_uses_data_emitter(monkeypatch, tmp_path):
     from daecore.cli import data, relocate_commands
 
-    payload = {"moved": False, "dry_run": True, "target": str(tmp_path / "target")}
-    result = SimpleNamespace(moved=False, dry_run=True, to_dict=lambda: payload)
+    payload = {"schema_version": 1, "ok": True, "moved": False, "dry_run": True}
+    _patch_relocate_seams(monkeypatch, tmp_path, payload)
     emitted: list[dict[str, object]] = []
-    monkeypatch.setattr(relocate_commands, "relocate_home", lambda *_args, **_kwargs: result)
     monkeypatch.setattr(data, "emit_json", lambda value, **_kwargs: emitted.append(value))
 
-    rc = relocate_commands.cmd_relocate_home(
-        SimpleNamespace(
-            from_path=str(tmp_path / "source"),
-            to=str(tmp_path / "target"),
-            update_profile=False,
-            dry_run=True,
-            format="json",
-        )
-    )
+    rc = relocate_commands.cmd_relocate_home(_relocate_args(tmp_path))
 
     assert rc == exit_codes.OK
     assert emitted == [payload]
@@ -234,23 +267,42 @@ def test_relocate_json_payload_uses_data_emitter(monkeypatch, tmp_path):
 def test_relocate_json_payload_is_pipe_clean(monkeypatch, tmp_path, capsys):
     from daecore.cli import relocate_commands
 
-    payload = {"moved": False, "dry_run": True, "target": str(tmp_path / "target")}
-    result = SimpleNamespace(moved=False, dry_run=True, to_dict=lambda: payload)
-    monkeypatch.setattr(relocate_commands, "relocate_home", lambda *_args, **_kwargs: result)
+    payload = {"schema_version": 1, "ok": True, "moved": False, "dry_run": True}
+    _patch_relocate_seams(monkeypatch, tmp_path, payload)
 
-    rc = relocate_commands.cmd_relocate_home(
-        SimpleNamespace(
-            from_path=str(tmp_path / "source"),
-            to=str(tmp_path / "target"),
-            update_profile=False,
-            dry_run=True,
-            format="json",
-        )
-    )
+    rc = relocate_commands.cmd_relocate_home(_relocate_args(tmp_path))
 
     captured = capsys.readouterr()
     assert rc == exit_codes.OK
     assert json.loads(captured.out) == payload
-    assert "\x1b[" not in captured.out
+    assert "[" not in captured.out
     assert "lifecycle:" not in captured.out
     assert captured.err == ""
+
+
+def test_relocate_json_refuses_a_live_move_without_an_approval(
+    monkeypatch, tmp_path, capsys
+):
+    """--json cannot carry an approval, so a live move must refuse, not proceed."""
+    from daecore.cli import relocate_commands
+
+    moved: list[bool] = []
+    monkeypatch.setattr(
+        relocate_commands.move, "daecore_home", lambda: tmp_path / "source"
+    )
+    monkeypatch.setattr(
+        relocate_commands,
+        "_relocate_home_fenced",
+        lambda *_a, **_k: moved.append(True),
+    )
+
+    rc = relocate_commands.cmd_relocate_home(
+        _relocate_args(tmp_path, dry_run=False, yes=False)
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == exit_codes.USAGE
+    assert payload["ok"] is False
+    assert payload["moved"] is False
+    assert "--yes" in payload["detail"]
+    assert moved == []

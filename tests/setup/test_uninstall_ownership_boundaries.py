@@ -20,7 +20,7 @@ def _ambient_operation_authority():
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
 
-    with operation_scope('daecore.cli.uninstall.host', initiator=Initiator.CLI):
+    with operation_scope('daecore.cli.uninstall.system', initiator=Initiator.CLI):
         yield
 
 
@@ -42,7 +42,7 @@ def fake_home(monkeypatch, tmp_path):
 
 
 def _unwire():
-    return apply_uninstall(build_uninstall_plan(scope='user'), dry_run=False)
+    return apply_uninstall(build_uninstall_plan(), dry_run=False)
 
 
 def _report_for(reports, target: Path):
@@ -135,7 +135,7 @@ def test_removal_never_reaches_a_retired_host_surface(fake_home):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body, encoding='utf-8')
 
-    planned = {item.target_path for item in build_uninstall_plan(scope='all')}
+    planned = {item.target_path for item in build_uninstall_plan()}
     _unwire()
 
     assert planned.isdisjoint(leftovers)

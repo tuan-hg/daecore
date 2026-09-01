@@ -76,7 +76,7 @@ class CmdServeLockWiringTests:
         monkeypatch.setattr(cli_daemon, '_load_daemon_boot_state', invalid_config)
         monkeypatch.setattr(
             cli_daemon,
-            'bootstrap_master_key',
+            'bootstrap_master',
             lambda _config: pytest.fail('startup must stop before key access'),
         )
         _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
@@ -106,10 +106,12 @@ class CmdServeLockWiringTests:
             workspace_id='ws-a', display_name='a', root_path=str(root),
         ))
         write_authority(tmp_path, workspace_ids=('ws-a',))
+        from daecore.security.key_material import MasterKey, ProviderId
+
         monkeypatch.setattr(
             cli_daemon,
-            'bootstrap_master_key',
-            lambda _config: None,
+            'bootstrap_master',
+            lambda **_kwargs: MasterKey(b'k' * 32, ProviderId.OS_KEYCHAIN),
         )
         _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
 
@@ -204,7 +206,7 @@ class CmdServeLockWiringTests:
         monkeypatch.setattr(cli_daemon, 'read_virtualization_ack', lambda: None)
         monkeypatch.setattr(
             cli_daemon,
-            'bootstrap_master_key',
+            'bootstrap_master',
             lambda _config: pytest.fail('key bootstrap must run after filesystem guards'),
         )
         _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)

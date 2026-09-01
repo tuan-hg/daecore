@@ -99,7 +99,7 @@ def _setup_authority():
 
 @contextmanager
 def _uninstall_authority():
-    with operation_scope('daecore.cli.uninstall.host', initiator=Initiator.CLI):
+    with operation_scope('daecore.cli.uninstall.system', initiator=Initiator.CLI):
         yield
 
 
@@ -250,7 +250,7 @@ def test_uninstall_accepts_a_host_stripped_marker_only_with_hash_proof(user_env)
     target.write_text(json.dumps(doc, indent=2), encoding='utf-8')
 
     with _uninstall_authority():
-        reports = apply_uninstall(build_uninstall_plan(scope='all'), dry_run=False)
+        reports = apply_uninstall(build_uninstall_plan(), dry_run=False)
 
     report = next(item for item in reports if item.item.target_path == target)
     assert report.status == 'removed'
@@ -293,7 +293,7 @@ def test_uninstall_unwinds_every_target_and_keeps_seeded_user_prose(user_env):
     _install()
 
     with _uninstall_authority():
-        reports = apply_uninstall(build_uninstall_plan(scope='all'), dry_run=False)
+        reports = apply_uninstall(build_uninstall_plan(), dry_run=False)
 
     assert {report.item.target_path for report in reports} == _expected_targets(user_env)
     assert {report.status for report in reports} == {'removed'}
@@ -329,7 +329,7 @@ def test_uninstall_deletes_wholly_owned_surfaces_instead_of_empty_husks(user_env
     assert all(path.is_file() for path in wholly_owned)
 
     with _uninstall_authority():
-        apply_uninstall(build_uninstall_plan(scope='all'), dry_run=False)
+        apply_uninstall(build_uninstall_plan(), dry_run=False)
 
     for path in wholly_owned:
         assert not path.exists(), path
@@ -351,7 +351,7 @@ def test_setup_after_uninstall_converges_to_a_fresh_install(user_env):
     plan is all-NOOP."""
     _install()
     with _uninstall_authority():
-        apply_uninstall(build_uninstall_plan(scope='all'), dry_run=False)
+        apply_uninstall(build_uninstall_plan(), dry_run=False)
 
     _plans, report = _install()
 
@@ -364,14 +364,14 @@ def test_setup_after_uninstall_converges_to_a_fresh_install(user_env):
 def test_second_uninstall_over_a_removed_install_changes_nothing(user_env):
     _install()
     with _uninstall_authority():
-        apply_uninstall(build_uninstall_plan(scope='all'), dry_run=False)
+        apply_uninstall(build_uninstall_plan(), dry_run=False)
         before = {
             path: path.read_bytes()
             for path in _expected_targets(user_env)
             if path.is_file()
         }
 
-        reports = apply_uninstall(build_uninstall_plan(scope='all'), dry_run=False)
+        reports = apply_uninstall(build_uninstall_plan(), dry_run=False)
 
     assert not any(report.status == 'removed' for report in reports)
     assert {

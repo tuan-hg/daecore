@@ -24,7 +24,7 @@ class AssuranceAuthorityError(RuntimeError):
 @dataclass(frozen=True, slots=True)
 class AssuranceAuthority:
     home: Path
-    key_verdict: Any
+    master: Any
     meta_store: Any
     ledger: Any
     integrity: Any
@@ -44,15 +44,10 @@ def resolve_assurance_home(
     return home()
 
 
-def _resolve_key(*, existing_store: bool):
-    from daecore.security.sqlcipher_keystore import resolve_key
+def _resolve_master(*, home: Path, config: Any | None = None):
+    from daecore.security.key_material import resolve_master
 
-    return resolve_key(
-        config=None,
-        encryption_required=False,
-        create=False,
-        existing_store=existing_store,
-    )
+    return resolve_master(config=config, home=home)
 
 
 @contextmanager
@@ -60,7 +55,7 @@ def open_assurance_authority(
     *,
     home_dir: Path | str | None = None,
     config_override: Any | None = None,
-    key_resolver=_resolve_key,
+    key_resolver=_resolve_master,
     store_opener=None,
     read_only: bool = True,
 ) -> Iterator[AssuranceAuthority]:
@@ -80,13 +75,13 @@ def open_assurance_authority(
         )
 
     try:
-        key_verdict = key_resolver(existing_store=True)
-    except Exception as exc:  # key backends have implementation-specific failures
+        master = key_resolver(home=home, config=config_override)
+    except Exception as exc:  # key providers have implementation-specific failures
         raise AssuranceAuthorityError(
             AuthorityState.LOCKED,
             "the assurance authority is locked",
         ) from exc
-    master_key = getattr(key_verdict, "key", None)
+    master_key = getattr(master, "key", None)
     if not isinstance(master_key, bytes | bytearray) or len(master_key) != 32:
         raise AssuranceAuthorityError(
             AuthorityState.LOCKED,
@@ -124,7 +119,7 @@ def open_assurance_authority(
             meta_store=store,
             master_key=bytes(master_key),
         )
-        yield AssuranceAuthority(home, key_verdict, store, ledger, integrity)
+        yield AssuranceAuthority(home, master, store, ledger, integrity)
     finally:
         store.close()
 

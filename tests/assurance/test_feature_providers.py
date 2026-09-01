@@ -324,7 +324,7 @@ def test_retrieval_inspector_classifies_a_configuration_hash_mismatch(
 
     from daecore import storage
     from daecore.retrieval.assurance_provider import inspect_retrieval_generation
-    from daecore.security import keys
+    from daecore.security import key_material as keys
     from daecore.storage import index_generations
 
     generation_path = tmp_path / 'index.db.gen-0028'

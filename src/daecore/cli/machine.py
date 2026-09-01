@@ -110,17 +110,23 @@ DIRECT_CONTRACTED: frozenset[str] = frozenset({
     'search',
     'reports audit',
     'reports monitoring',
-})
-"""Stable command-owned schemas that deliberately do not use ``ok``."""
-
-UNSTABLE: frozenset[str] = frozenset({
+    # Storage custody owns complete typed plan/result schemas. They carry
+    # ``schema_version`` and ``ok`` inside their own object rather than through
+    # the shared envelope, because a custody result is a full record of what
+    # was captured, replaced, moved, or refused.
+    'store backup',
+    'store restore',
     'store relocate',
 })
+"""Stable command-owned schemas that deliberately do not use the shared
+envelope helpers."""
+
+UNSTABLE: frozenset[str] = frozenset()
 """Surfaces that emit JSON best-effort and declare themselves unstable in help.
 
-Finalized against the live parser walk. Membership here is a deliberate
-"not yet contracted", not an oversight — the negative test still requires
-each surface to be listed."""
+Empty: every JSON-capable leaf now belongs to a stable contract. Membership
+here would be a deliberate "not yet contracted", not an oversight — the
+negative test still requires each surface to be listed somewhere."""
 
 __all__ = [
     'CONTRACTED',

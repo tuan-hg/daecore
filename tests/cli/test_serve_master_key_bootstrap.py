@@ -1,8 +1,10 @@
-"""Tests for bootstrap_master_key and derive_project_key.
+"""Key-material behaviour owned by `daecore serve`.
 
-Tests directly exercise the cmd_serve helpers without spinning up the
-daemon: monkeypatch resolve_key, drive the bootstrap helper, assert the
-in-process key cache populates and is lazy/deterministic.
+Provider selection, minting refusals, home identity and domain-key
+derivation belong to the interface and are proved in
+``tests/security/key_material/``. What is proved here is what only serve
+can show: the config-driven artifact probe over an encrypted index, and
+the diagnostic plane serve keeps when no key opens the store.
 """
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ def _config():
     return types.SimpleNamespace()
 
 
-class BootstrapMasterKeyTests(unittest.TestCase):
+class ServeKeyMaterialTests(unittest.TestCase):
     def setUp(self) -> None:
         # Every test uses its own tempdir so DAECORE_HOME is isolated
         # from the operator's live ~/.daecore.
@@ -45,194 +47,16 @@ class BootstrapMasterKeyTests(unittest.TestCase):
         env_patch = mock.patch.dict(os.environ, strict_env, clear=True)
         env_patch.start()
         self.addCleanup(env_patch.stop)
-        # Reset the module-level project key cache so a previous test
-        # cannot poison this one.
-        from daecore.cli.daemon_commands import _PROJECT_KEY_CACHE
-        _PROJECT_KEY_CACHE.clear()
-
     def _cleanup(self) -> None:
         import shutil
         shutil.rmtree(self._tmp, ignore_errors=True)
-        from daecore.cli.daemon_commands import _PROJECT_KEY_CACHE
-        _PROJECT_KEY_CACHE.clear()
-
-    def test_bootstrap_fetches_key_from_keystore(self) -> None:
-        from daecore.cli import daemon_commands
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreBackend,
-            KeystoreVerdict,
-        )
-        sentinel_key = bytes(range(32))
-        captured = {}
-
-        def fake_resolve(**kwargs):
-            captured.update(kwargs)
-            return KeystoreVerdict(
-                backend=KeystoreBackend.TPM, key=sentinel_key,
-            )
-
-        # Monkeypatch the module-level resolve_key import inside the
-        # bootstrap helper.
-        from daecore.security import sqlcipher_keystore
-        original = sqlcipher_keystore.resolve_key
-        sqlcipher_keystore.resolve_key = fake_resolve
-        try:
-            key = daemon_commands.bootstrap_master_key(_config())
-            self.assertEqual(key, sentinel_key)
-            self.assertIs(captured.get('create'), True)
-            self.assertIs(captured.get('existing_store'), False)
-        finally:
-            sqlcipher_keystore.resolve_key = original
-
-    def test_existing_encrypted_store_refuses_to_mint_replacement_key(self) -> None:
-        from daecore.cli import daemon_commands
-        from daecore.security import sqlcipher_keystore
-        from daecore.security.home_identity import home_id_path
-        from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
-
-        store = self._tmp / 'projects' / 'p' / 'store.enc'
-        store.parent.mkdir(parents=True)
-        store.write_bytes(b'encrypted-store-placeholder')
-        set_calls = []
-        fake_keyring = types.SimpleNamespace(
-            get_password=lambda _service, _account: None,
-            set_password=lambda *args: set_calls.append(args),
-        )
-
-        with mock.patch.dict(sys.modules, {'keyring': fake_keyring}), mock.patch.object(
-            sqlcipher_keystore, '_try_tpm_backend', return_value=None,
-        ):
-            with self.assertRaisesRegex(
-                KeystoreUnavailableError,
-                'existing encrypted store was found',
-            ):
-                daemon_commands.bootstrap_master_key(_config())
-
-        self.assertEqual(set_calls, [])
-        self.assertFalse(home_id_path().exists())
-        self.assertFalse(any(self._tmp.glob('.keystore/*.sealed')))
-
-    def test_encrypted_artifacts_present_fails_closed_on_enumeration_error(self) -> None:
-        # An OSError while globbing a probe root (permissions, transient
-        # I/O, a path segment that is a file instead of a directory, ...)
-        # must be treated as "artifacts present", never as "continue to
-        # the next probe" -- refusing to mint over a store this function
-        # could not positively rule out is the safe default.
-        from daecore.security.keys import encrypted_artifacts_present
-
-        class _ExplodingHome:
-            """Path-like stand-in whose glob() always raises, regardless
-            of which probe root/pattern combination is tried."""
-
-            def __truediv__(self, _other):
-                return self
-
-            def exists(self):
-                return False
-
-            def glob(self, _pattern):
-                raise OSError('simulated enumeration failure')
-
-        self.assertTrue(encrypted_artifacts_present(_ExplodingHome()))
-
-    def test_fresh_encrypted_home_mints_key_and_identity(self) -> None:
-        from daecore.cli import daemon_commands
-        from daecore.security import sqlcipher_keystore
-        from daecore.security.home_identity import home_id_path
-
-        values = {}
-        set_calls = []
-
-        def get_password(service, account):
-            return values.get((service, account))
-
-        def set_password(service, account, password):
-            set_calls.append((service, account, password))
-            values[(service, account)] = password
-
-        fake_keyring = types.SimpleNamespace(
-            get_password=get_password,
-            set_password=set_password,
-        )
-
-        with mock.patch.dict(sys.modules, {'keyring': fake_keyring}), mock.patch.object(
-            sqlcipher_keystore, '_try_tpm_backend', return_value=None,
-        ):
-            key = daemon_commands.bootstrap_master_key(_config())
-
-        self.assertIsNotNone(key)
-        self.assertEqual(len(key), 32)
-        self.assertEqual(len(set_calls), 1)
-        self.assertTrue(home_id_path().exists())
-
-    def test_bootstrap_refuses_on_keystore_unavailable(self) -> None:
-        from daecore.cli import daemon_commands
-        from daecore.security import sqlcipher_keystore
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreUnavailableError,
-        )
-
-        def fake_resolve(**kwargs):
-            raise KeystoreUnavailableError(
-                'F-encstore-machine-derived-tier-refused: synthetic test'
-            )
-
-        original = sqlcipher_keystore.resolve_key
-        sqlcipher_keystore.resolve_key = fake_resolve
-        try:
-            with self.assertRaises(KeystoreUnavailableError):
-                daemon_commands.bootstrap_master_key(_config())
-        finally:
-            sqlcipher_keystore.resolve_key = original
-
-    # NOTE: the former "no-op when encryption disabled" test is retired:
-    # at-rest encryption is unconditional and the config flag it keyed on
-    # was dissolved with the coordinate restructure.
-
-    def test_existing_store_rejects_wrong_resolved_master_key(self) -> None:
-        from daecore.security.keys import (
-            derive_project_key,
-            validate_master_key_against_existing_artifacts,
-        )
-        from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
-        from daecore.storage.encrypted import open_encrypted_db
-
-        project_dir = self._tmp / 'projects' / 'p1'
-        store_path = project_dir / 'store.enc'
-        correct_master = bytes(range(32))
-        conn = open_encrypted_db(
-            store_path,
-            derive_project_key(correct_master, 'p1'),
-            durability='full',
-        )
-        try:
-            conn.execute('CREATE TABLE proof (value TEXT)')
-            conn.execute("INSERT INTO proof VALUES ('ok')")
-            conn.commit()
-        finally:
-            conn.close()
-
-        config = types.SimpleNamespace(
-            memory_root=self._tmp / 'memory',
-            index_path=self._tmp / 'index.db',
-        )
-        with self.assertRaisesRegex(
-            KeystoreUnavailableError,
-            'rejected the resolved master key',
-        ):
-            validate_master_key_against_existing_artifacts(
-                config,
-                b'x' * 32,
-            )
-
-        validate_master_key_against_existing_artifacts(config, correct_master)
 
     def test_existing_encrypted_index_rejects_wrong_resolved_master_key(self) -> None:
-        from daecore.security.keys import (
+        from daecore.security.key_material import (
+            KeyMaterialUnavailableError,
             derive_index_key,
-            validate_master_key_against_existing_artifacts,
+            validate_master,
         )
-        from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
         from daecore.storage.encrypted import open_encrypted_db
 
         index_path = self._tmp / 'index.db'
@@ -254,22 +78,19 @@ class BootstrapMasterKeyTests(unittest.TestCase):
             index_path=index_path,
         )
         with self.assertRaisesRegex(
-            KeystoreUnavailableError,
+            KeyMaterialUnavailableError,
             'rejected the resolved master key',
         ):
-            validate_master_key_against_existing_artifacts(
-                config,
-                b'y' * 32,
-            )
+            validate_master(b'y' * 32, config)
 
-        validate_master_key_against_existing_artifacts(config, correct_master)
+        validate_master(correct_master, config)
 
     def test_serve_keeps_diagnostic_plane_for_store_with_missing_key(
         self,
     ) -> None:
         from daecore.cli import daemon_commands
         from daecore.security import lock_state
-        from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+        from daecore.security.key_material import KeyMaterialUnavailableError
 
         store = self._tmp / 'projects' / 'default' / 'store.enc'
         store.parent.mkdir(parents=True)
@@ -287,7 +108,7 @@ class BootstrapMasterKeyTests(unittest.TestCase):
             config=None,
         )
         lease = mock.MagicMock()
-        missing = KeystoreUnavailableError('test key unavailable')
+        missing = KeyMaterialUnavailableError('test key unavailable')
         lock_state.clear_locked()
         try:
             with mock.patch.object(
@@ -301,7 +122,7 @@ class BootstrapMasterKeyTests(unittest.TestCase):
             ), mock.patch.object(
                 daemon_commands, '_ensure_daemon_store_filesystems', return_value=None,
             ), mock.patch.object(
-                daemon_commands, 'bootstrap_master_key', side_effect=missing,
+                daemon_commands, 'bootstrap_master', side_effect=missing,
             ), mock.patch(
                 'daecore.daemon.lock.acquire_exclusive',
                 side_effect=lambda _path: nullcontext(),
@@ -338,39 +159,3 @@ class BootstrapMasterKeyTests(unittest.TestCase):
             )
         finally:
             lock_state.clear_locked()
-
-    def test_lazy_project_key_derivation(self) -> None:
-        from daecore.cli.daemon_commands import _PROJECT_KEY_CACHE
-        master = bytes(range(32))
-        _PROJECT_KEY_CACHE.set_master(master)
-        first = _PROJECT_KEY_CACHE.get_project_key('demo-project')
-        second = _PROJECT_KEY_CACHE.get_project_key('demo-project')
-        self.assertEqual(first, second)
-        self.assertEqual(len(first), 32)
-        # Different project id → different derived key (salt is the id).
-        other = _PROJECT_KEY_CACHE.get_project_key('other-project')
-        self.assertNotEqual(first, other)
-
-    def test_project_key_derivation_deterministic(self) -> None:
-        from daecore.cli.daemon_commands import (
-            _PROJECT_KEY_CACHE,
-            derive_project_key,
-        )
-        master = bytes([7] * 32)
-        # Same (master, project_id) → same 32-byte derivation, every
-        # call, every process, every restart. The daemon restart story
-        # depends on this — no persisted intermediary.
-        direct = derive_project_key(master, 'p1')
-        _PROJECT_KEY_CACHE.set_master(master)
-        cached_first = _PROJECT_KEY_CACHE.get_project_key('p1')
-        # Round-trip via a fresh cache must produce the same bytes.
-        _PROJECT_KEY_CACHE.clear()
-        _PROJECT_KEY_CACHE.set_master(master)
-        cached_second = _PROJECT_KEY_CACHE.get_project_key('p1')
-        self.assertEqual(direct, cached_first)
-        self.assertEqual(cached_first, cached_second)
-        self.assertEqual(len(direct), 32)
-
-
-if __name__ == '__main__':  # pragma: no cover
-    unittest.main()

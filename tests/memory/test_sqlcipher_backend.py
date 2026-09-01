@@ -388,20 +388,23 @@ class SqlcipherBackendTests(unittest.TestCase):
         """Pin the store master key for MemoryStore-level tests."""
         from unittest.mock import patch
 
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreBackend,
-            KeystoreVerdict,
+        from daecore.security.key_material import (
+            MasterKey,
+            ProviderId,
         )
 
         patcher = patch(
-            'daecore.security.sqlcipher_keystore.resolve_key',
-            lambda **_kwargs: KeystoreVerdict(
-                backend=KeystoreBackend.OS_KEYCHAIN,
-                key=b'k' * 32,
-            ),
+            'daecore.security.key_material.resolve_master',
+            lambda **_kwargs: MasterKey(b'k' * 32, ProviderId.OS_KEYCHAIN),
         )
         patcher.start()
         self.addCleanup(patcher.stop)
+        bootstrap_patcher = patch(
+            'daecore.security.key_material.bootstrap_master',
+            lambda **_kwargs: MasterKey(b'k' * 32, ProviderId.OS_KEYCHAIN),
+        )
+        bootstrap_patcher.start()
+        self.addCleanup(bootstrap_patcher.stop)
 
     def test_memory_store_dispatches_to_sqlcipher_backend(self) -> None:
         """End-to-end smoke: MemoryStore round-trips through the encrypted store.

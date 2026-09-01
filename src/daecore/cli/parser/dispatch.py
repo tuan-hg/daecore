@@ -390,6 +390,7 @@ def _dispatch() -> int:
         descriptor is not None
         and descriptor.idempotency is Idempotency.READ_ONLY
     )
+    removes_telemetry_home = operation_type == 'daecore.cli.uninstall.system'
     with operation_scope(
         operation_type,
         initiator=Initiator.CLI,
@@ -399,8 +400,10 @@ def _dispatch() -> int:
             else None
         ),
         trace_expected_refusals=not observation_only,
-        trace_routine_lifecycle=not observation_only,
-        trace_failures=not observation_only,
+        trace_routine_lifecycle=(
+            not observation_only and not removes_telemetry_home
+        ),
+        trace_failures=not observation_only and not removes_telemetry_home,
     ):
         # Claiming the daily release notice rewrites update state. Exempt
         # inspection commands must remain genuinely read-only while the kill

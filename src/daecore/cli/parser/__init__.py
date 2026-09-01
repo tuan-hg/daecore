@@ -54,7 +54,6 @@ from daecore.cli.parser.visibility import (  # noqa: F401
     _STORE_COMMAND_VISIBILITY,
     _TOP_LEVEL_VISIBILITY,
     _TRUTHY_ENV,
-    _UNSTABLE_JSON_NOTICE,
     _USER_SCOPE_ONLY_COMMANDS,
     CommandSurfaceError,
     DiscoveryKind,
@@ -62,6 +61,5 @@ from daecore.cli.parser.visibility import (  # noqa: F401
     VisibilityClass,
     _is_visible,
     _show_dev_commands,
-    _unstable_json_help,
     classification_for,
 )

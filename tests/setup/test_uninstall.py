@@ -47,6 +47,31 @@ def fake_home(monkeypatch, tmp_path):
     else:
         monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
         monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'xdg-state'))
+    from daecore.setup import uninstall
+
+    def _proved_bundle(target, *, config=None):
+        del config
+        root = Path(target).resolve(strict=False)
+        store = root / 'projects' / 'default' / 'store.enc'
+        stores = ()
+        if store.is_file():
+            stat_result = store.stat()
+            stores = (uninstall.BundleStoreProof(
+                relative_path=str(Path('projects') / 'default'),
+                physical_path=store.parent.resolve(strict=False),
+                identity=(
+                    stat_result.st_dev,
+                    stat_result.st_ino,
+                    stat_result.st_size,
+                    stat_result.st_mtime_ns,
+                ),
+                record_count=0,
+            ),)
+        return uninstall.BundleAdoptionProof(
+            root, None, 'test-provider', stores, False, 0,
+        )
+
+    monkeypatch.setattr(uninstall, 'prove_bundle_adoptable', _proved_bundle)
     return home
 
 
@@ -158,27 +183,20 @@ def _seed_install(home: Path) -> dict[str, Path]:
 # === Host-wiring plan ===
 
 
-def test_both_scopes_unwire_the_same_registry_derived_targets(fake_home):
-    """All supported integration is user-scoped, so `user` and `all` remove
-    the same host wiring; `all` differs only by continuing to system removal."""
+def test_the_plan_is_exactly_the_registry_derived_host_targets(fake_home):
+    """All supported integration is user-scoped; the plan is that inventory."""
     expected = set(_targets(fake_home).values())
 
-    user = {item.target_path for item in build_uninstall_plan(scope='user')}
-    every = {item.target_path for item in build_uninstall_plan(scope='all')}
+    plan = build_uninstall_plan()
 
-    assert len(build_uninstall_plan(scope='all')) == 9
-    assert user == every == expected
-
-
-def test_retired_project_scope_is_refused(fake_home):
-    with pytest.raises(ValueError, match='expected user/all'):
-        build_uninstall_plan(scope='project')
+    assert len(plan) == 9
+    assert {item.target_path for item in plan} == expected
 
 
 def test_json_removal_drops_only_the_owned_mcp_entry(fake_home):
     paths = _seed_install(fake_home)
 
-    apply_uninstall(build_uninstall_plan(scope='all'), dry_run=False)
+    apply_uninstall(build_uninstall_plan(), dry_run=False)
 
     for key in ('claude_mcp', 'cursor_mcp', 'copilot_mcp'):
         doc = json.loads(paths[key].read_text(encoding='utf-8'))
@@ -189,7 +207,7 @@ def test_json_removal_drops_only_the_owned_mcp_entry(fake_home):
 def test_hook_array_removal_keeps_the_users_other_session_hook(fake_home):
     paths = _seed_install(fake_home)
 
-    apply_uninstall(build_uninstall_plan(scope='all'), dry_run=False)
+    apply_uninstall(build_uninstall_plan(), dry_run=False)
 
     hooks = json.loads(paths['cursor_hooks'].read_text(encoding='utf-8'))
     assert hooks['version'] == 1
@@ -203,7 +221,7 @@ def test_toml_removal_takes_the_whole_owned_subtree_and_spares_peers(fake_home):
     transport-less, which Codex rejects as an invalid config."""
     paths = _seed_install(fake_home)
 
-    apply_uninstall(build_uninstall_plan(scope='all'), dry_run=False)
+    apply_uninstall(build_uninstall_plan(), dry_run=False)
 
     config = paths['codex_config'].read_text(encoding='utf-8')
     assert '[mcp_servers.daecore]' not in config
@@ -221,7 +239,7 @@ def test_markdown_removal_closes_the_seam_between_prose_on_both_sides(fake_home)
     template-marker comment. Line content is pinned; blank-line count is not."""
     paths = _seed_install(fake_home)
 
-    apply_uninstall(build_uninstall_plan(scope='all'), dry_run=False)
+    apply_uninstall(build_uninstall_plan(), dry_run=False)
 
     text = paths['codex_agents'].read_text(encoding='utf-8')
     assert [line for line in text.splitlines() if line.strip()] == [
@@ -238,7 +256,7 @@ def test_dry_run_reports_the_removals_without_touching_disk(fake_home):
     paths = _seed_install(fake_home)
     before = {name: path.read_bytes() for name, path in paths.items()}
 
-    reports = apply_uninstall(build_uninstall_plan(scope='all'), dry_run=True)
+    reports = apply_uninstall(build_uninstall_plan(), dry_run=True)
 
     assert {name: path.read_bytes() for name, path in paths.items()} == before
     removed = [report for report in reports if report.status == 'removed']
@@ -250,7 +268,7 @@ def test_stale_later_target_aborts_before_the_first_unlink(fake_home):
     """Plan-wide compare-and-swap: a target edited after approval must stop
     the run before an earlier target is already gone."""
     paths = _seed_install(fake_home)
-    items = resolve_uninstall_plan(build_uninstall_plan(scope='all'))
+    items = resolve_uninstall_plan(build_uninstall_plan())
     paths['codex_config'].write_text(
         paths['codex_config'].read_text(encoding='utf-8') + '\n# edited\n',
         encoding='utf-8',
@@ -271,7 +289,7 @@ def test_stale_later_target_aborts_before_the_first_unlink(fake_home):
 def test_memory_store_is_never_a_host_wiring_target(fake_home):
     _seed_install(fake_home)
 
-    apply_uninstall(build_uninstall_plan(scope='user'), dry_run=False)
+    apply_uninstall(build_uninstall_plan(), dry_run=False)
 
     store = fake_home / '.daecore' / 'projects' / 'default' / 'store.enc'
     assert store.read_bytes() == b'encrypted-store-fixture'
@@ -282,7 +300,6 @@ def test_memory_store_is_never_a_host_wiring_target(fake_home):
 
 def _uninstall_args(**overrides) -> SimpleNamespace:
     defaults = dict(
-        scope='all',
         dry_run=False,
         purge=False,
         yes=True,
@@ -507,7 +524,6 @@ def test_cmd_uninstall_purge_declined_keeps_home(fake_home, monkeypatch):
     assert (fake_home / '.daecore').exists()
 
 
-@pytest.mark.full_system_uninstall
 def test_cmd_uninstall_purge_confirmed_wipes_home(fake_home, monkeypatch):
     _seed_install(fake_home)
     _never_stop_daemon(monkeypatch)
@@ -583,7 +599,6 @@ def test_cmd_uninstall_purge_wrong_composite_token_refuses_before_mutation(
     assert (fake_home / '.daecore').exists()
 
 
-@pytest.mark.full_system_uninstall
 def test_cmd_uninstall_purge_composite_confirmation_wipes_home(
     fake_home, monkeypatch,
 ):
@@ -650,18 +665,15 @@ def test_cmd_uninstall_self_delete_failure_degrades_to_warning(
 
 
 def test_parser_maps_uninstall_variants_to_distinct_operations():
-    """Dry runs are read-only, scoped runs stay live, full removal is the
-    offline destructive variant — the parser must route each precisely."""
+    """A dry run is read-only; a real run is the offline destructive variant."""
     from daecore.cli.parser import build_parser
     from daecore.operations.registry import operation_type_for_cli
 
     parser = build_parser()
     preview = parser.parse_args(['uninstall', '--dry-run'])
-    scoped = parser.parse_args(['uninstall', '--scope', 'user'])
     system = parser.parse_args(['uninstall'])
 
     assert operation_type_for_cli(preview).endswith('uninstall.preview')
-    assert operation_type_for_cli(scoped).endswith('uninstall.host')
     assert operation_type_for_cli(system).endswith('uninstall.system')
 
 
@@ -669,18 +681,15 @@ def test_parser_maps_uninstall_variants_to_distinct_operations():
 def _ambient_operation_authority(request):
     """Direct handler calls reach guarded host/configuration writers that
     refuse without the registered operation; run under it like dispatch.
-    The host variant carries the mutation claims those writers require.
-    Tests marked `full_system_uninstall` run under the offline system
-    variant instead — exactly what CLI dispatch admits for a full removal —
-    so `_cmd_uninstall` binds its exclusive admission lease to it and the
-    destroy-claim gates open at the committed cutover boundary."""
+
+    Uninstall is installation-wide, so there is one admitted variant: the
+    offline destructive one CLI dispatch admits. `_cmd_uninstall` binds its
+    exclusive admission lease to it and the destroy-claim gates open at the
+    committed cutover boundary."""
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
 
-    operation = (
-        'daecore.cli.uninstall.system'
-        if request.node.get_closest_marker('full_system_uninstall')
-        else 'daecore.cli.uninstall.host'
-    )
-    with operation_scope(operation, initiator=Initiator.CLI):
+    with operation_scope(
+        'daecore.cli.uninstall.system', initiator=Initiator.CLI,
+    ):
         yield

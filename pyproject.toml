@@ -80,13 +80,13 @@ dependencies = [
     # Shared interactive styling imports prompt_toolkit directly rather than
     # only through questionary.
     "prompt-toolkit>=2.0,<4",
-    # OS keychain backend for at-rest encryption keystore: dispatches to
+    # OS keychain backend for at-rest encryption keys: dispatches to
     # Windows Credential Manager / macOS Keychain Services / freedesktop
-    # Secret Service. Required so the OS-keychain tier in
-    # `daecore.security.sqlcipher_keystore` is reachable on default
-    # install; without it the chain falls through to the machine-derived weak
-    # tier, which mandatory encryption refuses unless
-    # `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1` is explicitly set.
+    # Secret Service. Required so the `os-keychain` provider in
+    # `daecore.security.key_material` is reachable on a default install. On a
+    # host where no provider can hold a key, mandatory encryption refuses
+    # rather than falling back; the machine-derived development key is
+    # reachable only behind `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1`.
     "keyring>=24.0",
     # HKDF key derivation, transparency signatures, and metadata encryption
     # import cryptography directly on default runtime paths.
@@ -303,7 +303,6 @@ markers = [
     "contract: contract tests pinning cross-module discriminators (enums, name registries, action vocabularies)",
     "property: hypothesis-driven property tests over Tier-1 invariants",
     "own_operation_authority: test sequences its own operation scopes instead of the module's ambient authority fixture",
-    "full_system_uninstall: test drives a full-system uninstall; ambient authority uses the offline system variant",
 ]
 # Suppress DeprecationWarning noise from third-party deps (sentence-
 # transformers, optimum, transformers); those warnings are upstream-owned.

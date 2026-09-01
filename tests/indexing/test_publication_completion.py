@@ -205,19 +205,10 @@ def _retrieval_inspection(cfg):
     from daecore.retrieval.assurance_provider import (
         inspect_retrieval_generation_deep,
     )
-    from daecore.security.sqlcipher_keystore import resolve_key
+    from daecore.security.key_material import resolve_master
 
-    verdict = resolve_key(
-        config=cfg,
-        encryption_required=False,
-        create=False,
-        existing_store=True,
-    )
-    assert verdict.key is not None
-    return inspect_retrieval_generation_deep(
-        cfg,
-        verdict.key,
-    )
+    master = resolve_master()
+    return inspect_retrieval_generation_deep(cfg, master.key)
 
 
 def _interrupt_publication(cfg) -> None:

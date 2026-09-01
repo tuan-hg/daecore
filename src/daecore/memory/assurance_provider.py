@@ -326,7 +326,7 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
         return MemoryInspection(present=False)
 
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_memory_key
+    from daecore.security.key_material import derive_memory_key
 
     backend = SqlcipherBackend(
         store_dir,
@@ -368,7 +368,7 @@ def inspect_memory_lifecycle_deep(home: Path, master_key: bytes) -> MemoryInspec
         return MemoryInspection(present=False)
 
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_memory_key
+    from daecore.security.key_material import derive_memory_key
 
     backend = SqlcipherBackend(
         store_dir,

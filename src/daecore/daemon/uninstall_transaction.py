@@ -28,12 +28,13 @@ from daecore.daemon.lifecycle_gate import (
 )
 from daecore.time_utils import utc_now
 
-JOURNAL_SCHEMA_VERSION = 1
+JOURNAL_SCHEMA_VERSION = 2
+"""Schema written today. Uninstall is installation-wide, so the intent no
+longer carries a scope or a system-removal flag."""
 INSTALL_TRANSACTION_ENV_VAR = 'DAECORE_INSTALL_TRANSACTION_ID'
 _RECOVERABLE_PHASES = {'committed', 'applying', 'verifying', 'recovery_failed'}
 _TERMINAL_DISPOSITIONS = {
     'rolled_back',
-    'scoped_complete',
     'uninstalled',
     'purged',
 }
@@ -51,7 +52,6 @@ class RecoveryStatus(str, Enum):
     NONE = 'none'
     PENDING = 'pending'
     ROLLED_BACK = 'rolled_back'
-    RECOVERED = 'recovered'
     UNINSTALLED = 'uninstalled'
     FAILED = 'failed'
 
@@ -68,10 +68,6 @@ class UninstallTransaction:
     updated_at: str
     disposition: str | None = None
     last_error: str | None = None
-
-    @property
-    def full_system(self) -> bool:
-        return self.intent.get('scope') == 'all'
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -94,7 +90,6 @@ class RecoveryResult:
     spawn_allowed: bool
     reason: str
     transaction_id: str | None = None
-    scope: str | None = None
     disposition: str | None = None
     applied: bool = False
 
@@ -105,7 +100,6 @@ class RecoveryResult:
             'spawn_allowed': self.spawn_allowed,
             'reason': self.reason,
             'transaction_id': self.transaction_id,
-            'scope': self.scope,
             'disposition': self.disposition,
             'applied': self.applied,
         }
@@ -170,7 +164,8 @@ def _write_transaction(record: UninstallTransaction) -> None:
 def _record_from_dict(value: Any) -> UninstallTransaction:
     if not isinstance(value, dict):
         raise TransactionIntegrityError('uninstall journal root is not an object')
-    if value.get('schema_version') != JOURNAL_SCHEMA_VERSION:
+    schema_version = value.get('schema_version')
+    if schema_version != JOURNAL_SCHEMA_VERSION:
         raise TransactionIntegrityError('unsupported uninstall journal schema')
     intent = value.get('intent')
     if not isinstance(intent, dict):
@@ -200,7 +195,7 @@ def _record_from_dict(value: Any) -> UninstallTransaction:
     if last_error is not None and not isinstance(last_error, str):
         raise TransactionIntegrityError('uninstall recovery error is invalid')
     record = UninstallTransaction(
-        schema_version=JOURNAL_SCHEMA_VERSION,
+        schema_version=schema_version,
         transaction_id=transaction_id,
         plan_hash=plan_hash,
         phase=phase,
@@ -216,39 +211,20 @@ def _record_from_dict(value: Any) -> UninstallTransaction:
 
 
 def _expected_terminal_dispositions(record: UninstallTransaction) -> set[str]:
-    if record.full_system:
-        completed = 'purged' if bool(record.intent.get('purge')) else 'uninstalled'
-    else:
-        completed = 'scoped_complete'
+    completed = 'purged' if bool(record.intent.get('purge')) else 'uninstalled'
     return {'rolled_back', completed}
 
 
 def _validate_record_semantics(record: UninstallTransaction) -> None:
     """Reject phase/disposition combinations that could reopen startup."""
-    scope = record.intent.get('scope')
     purge = record.intent.get('purge')
-    system_removal = record.intent.get('system_removal')
-    if scope not in {'user', 'project', 'all'}:
-        raise TransactionIntegrityError('uninstall journal scope is invalid')
     if not isinstance(purge, bool):
         raise TransactionIntegrityError('uninstall journal purge intent is invalid')
-    if system_removal is not (scope == 'all'):
+    if 'scope' in record.intent or 'system_removal' in record.intent:
         raise TransactionIntegrityError(
-            'uninstall journal system-removal intent is inconsistent',
+            'current uninstall journal contains retired scope fields'
         )
-    if purge and scope != 'all':
-        raise TransactionIntegrityError('uninstall journal purge scope is invalid')
     store_targets = record.intent.get('store_targets')
-    if store_targets is None:
-        if purge:
-            raise TransactionIntegrityError(
-                'purge journal lacks frozen physical store targets; '
-                'automatic recovery cannot certify deletion',
-            )
-        # Journals written before physical-target freezing are still safe to
-        # resume for an ordinary uninstall because their terminal state
-        # preserves the memory bundle rather than claiming its destruction.
-        store_targets = []
     if not isinstance(store_targets, list):
         raise TransactionIntegrityError('uninstall journal store targets are invalid')
     for target in store_targets:
@@ -270,6 +246,131 @@ def _validate_record_semantics(record: UninstallTransaction) -> None:
         raise TransactionIntegrityError(
             'non-purge uninstall journal contains destructive store targets'
         )
+    system_home_raw = record.intent.get('system_home')
+    if not isinstance(system_home_raw, str) or not Path(system_home_raw).is_absolute():
+        raise TransactionIntegrityError('uninstall journal system home is invalid')
+    system_home = Path(system_home_raw)
+    key_plan = record.intent.get('key_deletion')
+    bundle_proof = record.intent.get('bundle_proof')
+    if purge:
+        if not isinstance(key_plan, dict):
+            raise TransactionIntegrityError(
+                'purge journal lacks its frozen key-deletion plan'
+            )
+        if bundle_proof is not None:
+            raise TransactionIntegrityError(
+                'purge journal carries a memory-preservation proof'
+            )
+        try:
+            from daecore.security.key_material import key_deletion_plan_from_dict
+
+            parsed_key_plan = key_deletion_plan_from_dict(
+                key_plan, home=system_home,
+            )
+        except (TypeError, ValueError) as exc:
+            raise TransactionIntegrityError(
+                f'purge key-deletion plan is invalid: {exc}'
+            ) from exc
+        if parsed_key_plan.home_id != record.intent.get('home_id'):
+            raise TransactionIntegrityError(
+                'purge key-deletion plan home identity is inconsistent'
+            )
+    else:
+        if key_plan is not None:
+            raise TransactionIntegrityError(
+                'non-purge journal contains a key-deletion plan'
+            )
+        if not isinstance(bundle_proof, dict):
+            raise TransactionIntegrityError(
+                'uninstall journal lacks its bundle-adoption proof'
+            )
+        expected_keys = {
+            'home', 'home_id', 'provider', 'stores', 'erasure_present',
+            'erasure_marker_count', 'record_count',
+        }
+        if set(bundle_proof) != expected_keys:
+            raise TransactionIntegrityError(
+                'uninstall bundle proof fields are invalid'
+            )
+        if bundle_proof.get('home') != str(system_home.resolve(strict=False)):
+            raise TransactionIntegrityError(
+                'uninstall bundle proof belongs to another home'
+            )
+        if (
+            bundle_proof.get('home_id') is not None
+            and not isinstance(bundle_proof.get('home_id'), str)
+        ):
+            raise TransactionIntegrityError(
+                'uninstall bundle proof home identity is invalid'
+            )
+        if (
+            bundle_proof.get('provider') is not None
+            and not isinstance(bundle_proof.get('provider'), str)
+        ):
+            raise TransactionIntegrityError(
+                'uninstall bundle proof provider is invalid'
+            )
+        stores = bundle_proof.get('stores')
+        if not isinstance(stores, list):
+            raise TransactionIntegrityError(
+                'uninstall bundle store proof is invalid'
+            )
+        counted = 0
+        for store in stores:
+            if not isinstance(store, dict) or set(store) != {
+                'relative_path', 'physical_path', 'identity', 'record_count',
+            }:
+                raise TransactionIntegrityError(
+                    'uninstall bundle store proof is invalid'
+                )
+            relative = store.get('relative_path')
+            physical = store.get('physical_path')
+            identity = store.get('identity')
+            count = store.get('record_count')
+            if (
+                not isinstance(relative, str)
+                or not relative
+                or Path(relative).is_absolute()
+                or '..' in Path(relative).parts
+                or not isinstance(physical, str)
+                or not Path(physical).is_absolute()
+                or not isinstance(identity, list)
+                or len(identity) != 4
+                or not all(isinstance(part, int) for part in identity)
+                or not isinstance(count, int)
+                or isinstance(count, bool)
+                or count < 0
+            ):
+                raise TransactionIntegrityError(
+                    'uninstall bundle store proof is invalid'
+                )
+            if Path(physical).resolve(strict=False) != (
+                system_home / relative
+            ).resolve(strict=False):
+                raise TransactionIntegrityError(
+                    'uninstall bundle store proof lies outside this home'
+                )
+            counted += count
+        marker_count = bundle_proof.get('erasure_marker_count')
+        declared_count = bundle_proof.get('record_count')
+        if (
+            not isinstance(bundle_proof.get('erasure_present'), bool)
+            or not isinstance(marker_count, int)
+            or isinstance(marker_count, bool)
+            or marker_count < 0
+            or declared_count != counted
+        ):
+            raise TransactionIntegrityError(
+                'uninstall bundle proof counts are invalid'
+            )
+        manifest = record.intent.get('manifest')
+        if (
+            not isinstance(manifest, dict)
+            or manifest.get('record_count') != declared_count
+        ):
+            raise TransactionIntegrityError(
+                'uninstall manifest count disagrees with the bundle proof'
+            )
     if record.phase == 'prepared':
         if record.disposition != 'staged' or record.completed_steps:
             raise TransactionIntegrityError(
@@ -350,26 +451,21 @@ def _host_descriptor(item: Any) -> dict[str, Any]:
 def build_uninstall_intent(
     *,
     items: list[Any],
-    scope: str,
     purge: bool,
     system_home: Path,
     home_id: str | None,
     manifest_version: str,
     manifest_created_at: str,
     record_count: int | None,
+    key_deletion: dict[str, Any] | None = None,
+    bundle_proof: dict[str, Any] | None = None,
     store_targets: tuple[tuple[Path, Path], ...] = (),
 ) -> dict[str, Any]:
     """Freeze one non-secret, recovery-sufficient uninstall intent."""
-    if scope not in {'user', 'project', 'all'}:
-        raise ValueError(f'unknown uninstall scope {scope!r}')
-    if purge and scope != 'all':
-        raise ValueError('purge requires full-system scope')
     if home_id is not None and not isinstance(home_id, str):
         raise ValueError('home_id must be a string or None')
     return {
-        'scope': scope,
         'purge': bool(purge),
-        'system_removal': scope == 'all',
         'system_home': str(system_home.resolve(strict=False)),
         'store_targets': [
             {
@@ -380,6 +476,8 @@ def build_uninstall_intent(
             for logical, physical in store_targets
         ] if purge else [],
         'home_id': home_id,
+        'key_deletion': key_deletion if purge else None,
+        'bundle_proof': None if purge else bundle_proof,
         'manifest': {
             'version': str(manifest_version),
             'created_at': str(manifest_created_at),
@@ -430,6 +528,10 @@ def begin_uninstall_transaction(intent: dict[str, Any]) -> UninstallTransaction:
         updated_at=now,
         disposition='staged',
     )
+    # Reject an incomplete current intent before it becomes the durable
+    # admission barrier. Writing first and discovering the defect on the next
+    # read strands every command behind a journal no product path can resume.
+    _validate_record_semantics(record)
     _write_transaction(record)
     return record
 
@@ -648,14 +750,12 @@ def verify_host_postimages(intent: dict[str, Any]) -> tuple[bool, str]:
 def _terminal_result(
     record: UninstallTransaction, *, applied: bool = False,
 ) -> RecoveryResult:
-    scope = str(record.intent.get('scope') or '') or None
     if record.disposition in {'uninstalled', 'purged'}:
         return RecoveryResult(
             RecoveryStatus.UNINSTALLED,
             False,
             'Daecore is uninstalled; install must rebuild the home before startup',
             record.transaction_id,
-            scope,
             record.disposition,
             applied,
         )
@@ -665,18 +765,11 @@ def _terminal_result(
             True,
             'prepared uninstall staging was rolled back before mutation',
             record.transaction_id,
-            scope,
             record.disposition,
             applied,
         )
-    return RecoveryResult(
-        RecoveryStatus.RECOVERED,
-        True,
-        'scoped uninstall recovery is complete',
-        record.transaction_id,
-        scope,
-        record.disposition,
-        applied,
+    raise TransactionIntegrityError(
+        'completed uninstall journal has no current terminal disposition'
     )
 
 
@@ -700,15 +793,13 @@ def inspect_uninstall_transaction() -> RecoveryResult:
             True,
             'uninstall staging is prepared but not committed',
             record.transaction_id,
-            str(record.intent.get('scope') or ''),
             record.disposition,
         )
     return RecoveryResult(
         RecoveryStatus.PENDING,
-        not record.full_system,
+        False,
         'a committed uninstall requires automatic recovery',
         record.transaction_id,
-        str(record.intent.get('scope') or ''),
         record.disposition,
     )
 
@@ -730,9 +821,9 @@ def recover_uninstall_transaction(
 ) -> RecoveryResult:
     """Rollback prepared staging or roll a committed plan forward.
 
-    Full-system recovery owns both maintenance and host-writer leases and
-    fences daemon startup. Scoped recovery owns only the host-writer lease, so
-    the intact shared daemon remains available throughout convergence.
+    Recovery owns both the maintenance and host-writer leases and fences
+    daemon startup. Every uninstall is installation-wide, so there is no
+    lesser variant that could leave a daemon serving through convergence.
     """
     try:
         record = read_uninstall_transaction()
@@ -753,22 +844,35 @@ def recover_uninstall_transaction(
 
     lifecycle_lease = None
     host_lease = None
+    operation_stack = None
+    operation_context = None
     try:
-        if record.full_system:
-            lifecycle_attempt = acquire_lifecycle_lease(
-                LifecycleMode.MAINTENANCE,
-                operation='uninstall-recovery',
+        from contextlib import ExitStack
+
+        from daecore.operations.contract import Initiator
+        from daecore.operations.lease import acquire_operation_admission_lease
+        from daecore.operations.runtime import operation_scope
+
+        operation_stack = ExitStack()
+        operation_context = operation_stack.enter_context(operation_scope(
+            'daecore.cli.uninstall.system',
+            initiator=Initiator.RECOVERY,
+            trace_routine_lifecycle=False,
+            trace_failures=False,
+        ))
+        lifecycle_attempt = acquire_lifecycle_lease(
+            LifecycleMode.MAINTENANCE,
+            operation='uninstall-recovery',
+        )
+        lifecycle_lease = lifecycle_attempt.lease
+        if lifecycle_lease is None:
+            return RecoveryResult(
+                RecoveryStatus.PENDING,
+                False,
+                lifecycle_attempt.decision.reason,
+                record.transaction_id,
+                record.disposition,
             )
-            lifecycle_lease = lifecycle_attempt.lease
-            if lifecycle_lease is None:
-                return RecoveryResult(
-                    RecoveryStatus.PENDING,
-                    False,
-                    lifecycle_attempt.decision.reason,
-                    record.transaction_id,
-                    str(record.intent.get('scope') or ''),
-                    record.disposition,
-                )
         host_attempt = acquire_host_config_lease(
             operation='uninstall-recovery',
         )
@@ -776,12 +880,24 @@ def recover_uninstall_transaction(
         if host_lease is None:
             return RecoveryResult(
                 RecoveryStatus.PENDING,
-                not record.full_system,
+                False,
                 host_attempt.decision.reason,
                 record.transaction_id,
-                str(record.intent.get('scope') or ''),
                 record.disposition,
             )
+        admission = acquire_operation_admission_lease(
+            exclusive=True, timeout_sec=30.0,
+        )
+        if admission is None:
+            return RecoveryResult(
+                RecoveryStatus.PENDING,
+                False,
+                'active operations did not release admission for uninstall recovery',
+                record.transaction_id,
+                record.disposition,
+            )
+        operation_context.bind_admission_lease(admission)
+        operation_context._set_offline_phase('cutover')
 
         # Another process may have completed the transaction while this one
         # waited for the lease. Re-read under authority before transitioning.
@@ -814,10 +930,9 @@ def recover_uninstall_transaction(
             fail_uninstall_transaction(record.transaction_id, reason=detail)
             return RecoveryResult(
                 RecoveryStatus.FAILED,
-                not record.full_system,
+                False,
                 detail,
                 record.transaction_id,
-                str(record.intent.get('scope') or ''),
                 'recovery_required',
             )
         _publish_transition(
@@ -825,11 +940,7 @@ def recover_uninstall_transaction(
             phase='verifying',
             disposition='recovery_required',
         )
-        disposition = (
-            'purged' if bool(record.intent.get('purge'))
-            else 'uninstalled' if record.full_system
-            else 'scoped_complete'
-        )
+        disposition = 'purged' if bool(record.intent.get('purge')) else 'uninstalled'
         completed = complete_uninstall_transaction(
             record.transaction_id,
             disposition=disposition,
@@ -844,13 +955,14 @@ def recover_uninstall_transaction(
             pass
         return RecoveryResult(
             RecoveryStatus.FAILED,
-            not record.full_system,
+            False,
             reason,
             record.transaction_id,
-            str(record.intent.get('scope') or ''),
             'recovery_required',
         )
     finally:
+        if operation_stack is not None:
+            operation_stack.close()
         if host_lease is not None:
             host_lease.release()
         if lifecycle_lease is not None:
@@ -878,7 +990,6 @@ def completed_uninstall_allows_install_start(
     return bool(
         record is not None
         and record.transaction_id == transaction_id
-        and record.full_system
         and record.phase == 'complete'
         and record.disposition in {'uninstalled', 'purged'}
         and require_home.is_dir()
@@ -893,8 +1004,8 @@ def clear_completed_uninstall(
     """Clear one exact tombstone after install has proved live readiness.
 
     Both external writer leases are acquired for the compare-and-unlink so a
-    concurrent scoped or full uninstall cannot replace the journal between
-    validation and removal.
+    concurrent uninstall cannot replace the journal between validation and
+    removal.
     """
     lifecycle_attempt = acquire_lifecycle_lease(
         LifecycleMode.MAINTENANCE,

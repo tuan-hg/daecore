@@ -51,7 +51,11 @@ def _make_generational_index(tmp_path, monkeypatch):
     from daecore import storage
     from daecore.storage import index_key
 
-    monkeypatch.setattr(index_key, 'resolve_index_key', lambda: TEST_KEY)
+    monkeypatch.setattr(
+        index_key,
+        'resolve_index_key',
+        lambda *, index_path=None, home_dir=None: TEST_KEY,
+    )
     base = tmp_path / 'index.db'
     gen = ig.generation_path(base, 1)
     conn = storage.open_db(gen, encryption_key=TEST_KEY)

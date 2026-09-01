@@ -77,7 +77,7 @@ _DRIVER = textwrap.dedent(
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
-    from daecore.security.keys import derive_project_key
+    from daecore.security.key_material import derive_project_key
     from daecore.storage.meta_store import open_meta_store
 
     HOME = Path(sys.argv[1])
@@ -213,7 +213,7 @@ _DRIVER = textwrap.dedent(
     elif ACTION == "checkpoint":
         with _canonical():
             result = CanonicalCheckpointEngine(HOME, KEY).create_explicit(
-                Path(ARGS[0]), force=len(ARGS) > 1 and ARGS[1] == "force"
+                Path(ARGS[0])
             )
         _emit({
             "checkpoint_id": result.checkpoint_id,
@@ -228,15 +228,13 @@ _DRIVER = textwrap.dedent(
         except Exception as exc:
             _emit({"verified": False, "error": f"{type(exc).__name__}: {exc}"})
     elif ACTION == "restore":
-        from daecore.backup.checkpoint.restore import restore_checkpoint
-
         key = None if len(ARGS) > 1 and ARGS[1] == "wrong-key" else KEY
         if key is None:
             key = b"w" * 32
         try:
-            result = restore_checkpoint(
-                _config(), Path(ARGS[0]), home=HOME, master_key=key, force=True
-            )
+            engine = CanonicalCheckpointEngine(HOME, key)
+            plan = engine.plan_explicit_restore(_config(), Path(ARGS[0]))
+            result = engine.restore_explicit(_config(), plan)
             _emit({"restored": True, "records": result.record_count, "error": None})
         except Exception as exc:
             _emit({
@@ -276,20 +274,6 @@ def _child(
 
 
 # --- on-disk observation ----------------------------------------------------
-
-def _ring_names(ring: Path) -> list[str]:
-    """List the ring from the directory, not from the producer's inventory."""
-    if not ring.is_dir():
-        return []
-    return sorted(item.name for item in ring.iterdir())
-
-
-def _parked_predecessors(ring: Path, target_name: str) -> list[str]:
-    prefix = f'.{target_name}.replace-'
-    return sorted(
-        name for name in _ring_names(ring) if name.startswith(prefix)
-    )
-
 
 def _manifest_id(checkpoint: Path) -> str:
     payload = json.loads((checkpoint / 'manifest.json').read_text(encoding='utf-8'))
@@ -386,46 +370,6 @@ def test_crash_before_publication_leaves_the_previous_ring_untouched(
     assert result(_child(seeded, 'verify-checkpoint', str(second)))['verified']
 
 
-def test_crash_while_the_predecessor_is_parked_restores_it(seeded: Path) -> None:
-    """The target name is momentarily unoccupied during a forced replacement.
-
-    This is the only window in which a checkpoint an operator already has can
-    disappear. Recovery is name-based lineage: the parked sibling carries the
-    target's name, and the next create restores it before doing anything else.
-    """
-    ring = seeded.parent / 'ring'
-    target = ring / 'checkpoint-replaceable'
-    result(_child(seeded, 'checkpoint', str(target)))
-    established = _manifest_id(target)
-
-    result(_child(seeded, 'mutate', 'memory-beta'))
-    done = _child(
-        seeded,
-        'checkpoint',
-        str(target),
-        'force',
-        crash_at='checkpoint-predecessor-parked',
-    )
-    assert_crashed(done, 'checkpoint-predecessor-parked')
-
-    assert not target.exists(), (
-        'the crash was armed at the wrong side of the rename'
-    )
-    parked = _parked_predecessors(ring, target.name)
-    assert len(parked) == 1, _ring_names(ring)
-
-    # The predecessor is recovered by the ordinary next create, which runs
-    # `_recover_interrupted_replacement` before it resolves its own target.
-    recreated = result(_child(seeded, 'checkpoint', str(target), 'force'))
-    assert target.exists()
-    assert _parked_predecessors(ring, target.name) == [], _ring_names(ring)
-    assert recreated['record_count'] == 2, recreated
-    assert result(_child(seeded, 'verify-checkpoint', str(target)))['verified']
-    assert _manifest_id(target) != established, (
-        'the forced replacement did not actually replace anything'
-    )
-
-
 def test_a_published_checkpoint_without_its_event_is_not_reported_verified(
     seeded: Path,
 ) -> None:
@@ -454,11 +398,16 @@ def test_a_published_checkpoint_without_its_event_is_not_reported_verified(
     assert 'checkpoint.created' not in state['events'], state['events']
 
     # The bytes are genuinely sound — the missing evidence is the ledger's, not
-    # the archive's — so an operator's rerun records it without rebuilding.
+    # the archive's — so verification still reads them back.
     assert result(_child(seeded, 'verify-checkpoint', str(target)))['verified']
-    result(_child(seeded, 'checkpoint', str(target), 'force'))
+
+    # A published checkpoint is never re-published over, so the ledger entry
+    # comes from the operator's next checkpoint rather than from overwriting
+    # this one. The unattested directory is left exactly as it is.
+    result(_child(seeded, 'checkpoint', str(ring / 'checkpoint-recorded')))
     after = _inspect(seeded)
     assert 'checkpoint.verified' in after['events'], after['events']
+    assert target.exists(), 'the unattested checkpoint must not be disturbed'
 
 
 # --- restore ----------------------------------------------------------------

@@ -15,11 +15,19 @@ def _install_key(monkeypatch, home) -> None:
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv('DAECORE_HOME', str(home))
     monkeypatch.setattr(
-        'daecore.security.sqlcipher_keystore.resolve_key',
+        'daecore.security.key_material.resolve_master',
         lambda **_kwargs: SimpleNamespace(
             key=b'r' * 32,
-            backend=SimpleNamespace(value='test'),
-            warning=None,
+            provider=SimpleNamespace(value='test'),
+            strong=True,
+        ),
+    )
+    monkeypatch.setattr(
+        'daecore.security.key_material.bootstrap_master',
+        lambda **_kwargs: SimpleNamespace(
+            key=b'r' * 32,
+            provider=SimpleNamespace(value='test'),
+            strong=True,
         ),
     )
     index_key.clear_index_key_cache()

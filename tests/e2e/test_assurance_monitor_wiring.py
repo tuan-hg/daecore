@@ -48,7 +48,11 @@ def test_daemon_monitor_persists_provider_truth_to_encrypted_authority(
         assert row is not None
         assert row["verdict"] == "pass"
         assert row["evidence_digest"] == snapshot.evidence_digest
-        assert not any(path.suffix == ".json" for path in tmp_path.rglob("*"))
+        json_paths = {
+            path.relative_to(tmp_path).as_posix()
+            for path in tmp_path.rglob("*.json")
+        }
+        assert json_paths == {".keystore/home-id.json"}
         assert (tmp_path / "meta.enc").is_file()
     finally:
         stop.set()

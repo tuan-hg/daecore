@@ -135,7 +135,7 @@ def build_assurance_provider_set(
     *,
     home: Path | str,
     config: Any,
-    key_verdict: Any,
+    master: Any,
     meta_store: Any,
     ledger: Any,
     catalog: Any,
@@ -143,7 +143,7 @@ def build_assurance_provider_set(
     integrity_owner: Any,
     workspace_count: int,
     scratch_root: Path | str | None = None,
-    key_verdict_supplier: Callable[[], Any] | None = None,
+    master_supplier: Callable[[], Any] | None = None,
 ) -> AssuranceProviderSet:
     """Construct exact registries and refuse catalog/provider drift."""
     from daecore.assurance.control_provider import MonitoringRepairProvider
@@ -173,17 +173,17 @@ def build_assurance_provider_set(
     )
 
     resolved_home = Path(home)
-    master_key = bytes(key_verdict.key)
+    master_key = bytes(master.key)
     providers = (
         RuntimeConfigurationProvider(resolved_home),
         ModelInferenceProvider(config),
         AccelerationProvider(),
         StorageEncryptionProvider(
             resolved_home,
-            key_verdict_supplier=(
-                key_verdict_supplier
-                if key_verdict_supplier is not None
-                else lambda: key_verdict
+            master_supplier=(
+                master_supplier
+                if master_supplier is not None
+                else lambda: master
             ),
         ),
         StorageIntegrityProvider(

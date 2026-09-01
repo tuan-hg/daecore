@@ -44,19 +44,6 @@ def _uninstall_authority():
         yield
 
 
-@pytest.fixture(autouse=True)
-def _isolate_legacy_keychain_probe(monkeypatch):
-    """Keep uninstall tests away from the real OS credential manager."""
-    from daecore.security import keychain_common
-
-    monkeypatch.setattr(
-        keychain_common,
-        'legacy_entries_present',
-        lambda bases=keychain_common.ALL_KEYCHAIN_ACCOUNTS: dict.fromkeys(
-            bases, False,
-        ),
-    )
-
 def _make_home(tmp: Path, *, keystore: bool = True) -> Path:
     """Build a realistic Daecore home: an encrypted store + sealed key + a pile
     of system artifacts that the reducer must remove."""
@@ -70,7 +57,17 @@ def _make_home(tmp: Path, *, keystore: bool = True) -> Path:
     if keystore:
         ks = home / '.keystore'
         ks.mkdir()
-        (ks / 'tpm-windows.sealed').write_bytes(b'SEALED')
+        home_id = '0123456789abcdef0123456789abcdef'
+        (ks / 'home-id.json').write_text(json.dumps({
+            'version': 1,
+            'home_id': home_id,
+        }), encoding='utf-8')
+        (ks / 'provider.json').write_text(json.dumps({
+            'version': 1,
+            'home_id': home_id,
+            'provider': 'windows-dpapi',
+        }), encoding='utf-8')
+        (ks / 'windows-dpapi.sealed').write_bytes(b'SEALED')
     # System artifacts — all must be swept.
     (home / 'index.db.gen-0001').write_bytes(b'IDX')
     (home / 'config.toml').write_text('[x]')
@@ -116,12 +113,71 @@ def _make_link(link: Path, target: Path) -> bool:
         return False
 
 
-def _uninstall_args(*, purge: bool, yes: bool, tmp: Path, dry_run: bool = False, scope: str = 'all'):
+def _stub_key_deletion(monkeypatch, outcomes, *, calls=None):
+    """Pin the interface's deletion pair to a fixed outcome for one run."""
+    from daecore.security import key_material
+    from daecore.security.key_material import KeyDeletionOutcome
+
+    def _plan(**_kwargs):
+        return key_material.KeyDeletionPlan(None, ())
+
+    def _execute(_plan):
+        if calls is not None:
+            calls['n'] += 1
+        return KeyDeletionOutcome(
+            tuple(outcomes.items()),
+            complete=all(state != 'failed' for state in outcomes.values()),
+        )
+
+    # ``_apply_uninstall_plan`` imports these inside the function, so the
+    # interface module is the only binding a patch can reach.
+    monkeypatch.setattr(key_material, 'plan_key_deletion', _plan)
+    monkeypatch.setattr(key_material, 'execute_key_deletion', _execute)
+    monkeypatch.setattr(
+        key_material, 'revalidate_key_deletion_plan',
+        lambda _plan, **_kwargs: None,
+    )
+
+
+def _stub_bundle_proof(monkeypatch, *, record_count: int = 0):
+    """Give command-mechanics tests a stable, already-proved fake bundle.
+
+    The synthetic ``b'ENC'`` files in this module are intentionally not valid
+    SQLCipher stores. Direct proof behavior has dedicated tests below; command
+    tests that exercise approval, journaling, or cleanup use this typed proof
+    instead of weakening the production validator.
+    """
+    from daecore.setup.uninstall import BundleAdoptionProof, BundleStoreProof
+
+    def _prove(target, *, config=None):
+        del config
+        root = Path(target).resolve(strict=False)
+        store = root / 'projects' / 'default' / 'store.enc'
+        stores = ()
+        if store.is_file():
+            stat_result = store.stat()
+            stores = (BundleStoreProof(
+                relative_path=str(Path('projects') / 'default'),
+                physical_path=store.parent.resolve(strict=False),
+                identity=(
+                    stat_result.st_dev,
+                    stat_result.st_ino,
+                    stat_result.st_size,
+                    stat_result.st_mtime_ns,
+                ),
+                record_count=record_count,
+            ),)
+        return BundleAdoptionProof(root, None, 'test-provider', stores, False, 0)
+
+    monkeypatch.setattr(uninstall, 'prove_bundle_adoptable', _prove)
+
+
+def _uninstall_args(*, purge: bool, yes: bool, tmp: Path, dry_run: bool = False):
     # project_root MUST be the tmp dir, never the real cwd — otherwise
     # apply_uninstall would strip Daecore sections from the live repo's
     # AGENTS.md / .mcp.json.
     return argparse.Namespace(
-        project_root=str(tmp), scope=scope, dry_run=dry_run, purge=purge, yes=yes,
+        project_root=str(tmp), dry_run=dry_run, purge=purge, yes=yes,
         # This fixture exercises mechanics, not the purge confirmation matrix.
         confirm_purge='PURGE' if purge and yes else None,
     )
@@ -142,8 +198,8 @@ def test_reduce_preserves_store_and_keystore_removes_system(tmp_path):
     # Bundle survives — the whole store dir + the sealed key.
     assert (home / 'projects' / 'default' / 'store.enc').exists()
     assert (home / 'projects' / 'default' / 'store.enc-wal').exists()
-    # CRITICAL: the on-disk sealed key is the ONLY copy on the TPM branch.
-    assert (home / '.keystore' / 'tpm-windows.sealed').exists()
+    # CRITICAL: the on-disk sealed key is the only copy for this provider.
+    assert (home / '.keystore' / 'windows-dpapi.sealed').exists()
 
     # System is swept.
     for gone in ('index.db.gen-0001', 'config.toml', 'daemon_events.jsonl',
@@ -319,19 +375,19 @@ def test_reduce_refuses_foreign_orphaned_json(tmp_path):
 
 def test_reduce_proceeds_with_daecore_keystore_dir(tmp_path):
     # Content-verify must ACCEPT a real `.keystore` DIRECTORY with sealed key
-    # material so genuine TPM-tier homes still reduce.
+    # material so genuine Windows DPAPI homes still reduce.
     target = tmp_path / 'daecore-home'
     target.mkdir()
     ks = target / '.keystore'
     ks.mkdir()
-    (ks / 'tpm-windows.sealed').write_bytes(b'SEALED')
+    (ks / 'windows-dpapi.sealed').write_bytes(b'SEALED')
     (target / 'stray.tmp').write_text('sweepable', encoding='utf-8')
     reports = uninstall.reduce_home_to_bundle(
         target, dry_run=False, remove_runtime=_runtime_remover(),
     )
     assert not any('no Daecore-authored artifact' in (r.detail or '') for r in reports)
     assert not (target / 'stray.tmp').exists()
-    assert (ks / 'tpm-windows.sealed').exists()  # sealed key preserved as bundle
+    assert (ks / 'windows-dpapi.sealed').exists()
 
 
 def test_reduce_empty_directory_is_noop_not_error(tmp_path):
@@ -414,7 +470,7 @@ def test_cmd_uninstall_foreign_home_fails_and_preserves_everything(
     monkeypatch.setattr('daecore.paths.home', lambda: foreign)
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    _stub_bundle_proof(monkeypatch)
     import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
 
@@ -482,12 +538,16 @@ def test_cmd_uninstall_purge_refused_home_is_not_wiped(tmp_path, monkeypatch):
     monkeypatch.setattr('daecore.paths.home', lambda: foreign)
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    _stub_bundle_proof(monkeypatch)
     import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
-    import daecore.security.keychain_common as _kc
+    import daecore.cli.setup_commands as _sc
     keychain_calls = []
-    monkeypatch.setattr(_kc, 'delete_all_keys', lambda: keychain_calls.append(1) or {})
+    monkeypatch.setattr(
+        _sc, 'execute_key_deletion',
+        lambda plan: keychain_calls.append(1) or None,
+        raising=False,
+    )
 
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path))
 
@@ -591,7 +651,7 @@ def test_purge_linked_store_removes_link_and_warns(tmp_path):
     if not _make_link(link, external):
         pytest.skip('platform cannot create directory links')
 
-    reports = uninstall.remove_bundle(home, dry_run=False)
+    reports = uninstall.remove_bundle_payload(home, dry_run=False)
 
     assert (external / 'store.enc').exists()
     assert not uninstall._is_fs_link(link)
@@ -651,32 +711,40 @@ def test_manifest_written_last_survives_reduce(tmp_path):
 
 
 # --------------------------------------------------------------------------
-# Record count — best-effort
+# Bundle-adoption proof
 # --------------------------------------------------------------------------
 
-def test_count_null_when_no_key(tmp_path, monkeypatch):
+def test_bundle_proof_refuses_when_the_key_is_unavailable(tmp_path, monkeypatch):
     home = _make_home(tmp_path)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    assert uninstall.count_bundle_records(home) is None  # never raises
+    import daecore.security.key_material as key_material
+
+    def _unavailable(*_args, **_kwargs):
+        raise key_material.KeyMaterialUnavailableError('provider unavailable')
+
+    monkeypatch.setattr(key_material, 'resolve_master', _unavailable)
+
+    with pytest.raises(RuntimeError, match='cannot resolve its key'):
+        uninstall.prove_bundle_adoptable(home)
 
 
 # --------------------------------------------------------------------------
 # --purge: bundle removal + keychain
 # --------------------------------------------------------------------------
 
-def test_remove_bundle_deletes_store_keystore_manifest(tmp_path):
+def test_purge_helpers_delete_payload_then_owned_custody(tmp_path):
     home = _make_home(tmp_path)
     uninstall.write_orphaned_manifest(
         home, version='1.0.0', record_count=1,
         created_at='2026-07-09T00:00:00+00:00',
     )
-    uninstall.remove_bundle(home, dry_run=False)
+    uninstall.remove_bundle_payload(home, dry_run=False)
+    uninstall.remove_bundle_custody(home, dry_run=False)
     assert not (home / 'projects' / 'default' / 'store.enc').exists()
     assert not (home / '.keystore').exists()
     assert uninstall.read_orphaned_manifest(home) is None
 
 
-def test_remove_bundle_default_path_gates_foreign_shaped_keystore_and_manifest(tmp_path):
+def test_custody_cleanup_gates_foreign_shaped_keystore_and_manifest(tmp_path):
     # A foreign-looking `.keystore` directory (no sealed key material inside —
     # some unrelated tool's cache dir that merely shares the name) and a
     # foreign `orphaned.json` (JSON with no `schema` marker) must NOT be
@@ -694,124 +762,14 @@ def test_remove_bundle_default_path_gates_foreign_shaped_keystore_and_manifest(t
     (ks / 'not-a-key.txt').write_text('unrelated', encoding='utf-8')
     (target / 'orphaned.json').write_text('{"note": "not daecore"}', encoding='utf-8')
 
-    uninstall.remove_bundle(target, dry_run=False)
+    uninstall.remove_bundle_payload(target, dry_run=False)
+    uninstall.remove_bundle_custody(target, dry_run=False)
 
     assert not (proj / 'store.enc').exists()  # store still removed
     assert (ks / 'not-a-key.txt').exists()  # foreign keystore-shaped dir survives
     assert (target / 'orphaned.json').exists()  # foreign manifest survives
     assert (target / 'orphaned.json').read_text(encoding='utf-8') == '{"note": "not daecore"}'
 
-
-def test_delete_all_keys_covers_every_account(
-    monkeypatch, key_material_management_authority,
-):
-    from daecore.security import keychain_common
-    deleted = []
-    fake = types.SimpleNamespace(
-        get_password=lambda service, account: 'aa' * 32,
-        delete_password=lambda service, account: deleted.append((service, account)),
-    )
-    monkeypatch.setitem(sys.modules, 'keyring', fake)
-    home_id = 'a' * 32
-    outcomes = keychain_common.delete_all_keys(home_id=home_id)
-    # Outcomes stay keyed by the BASE account family regardless of namespacing.
-    assert outcomes == dict.fromkeys(keychain_common.ALL_KEYCHAIN_ACCOUNTS, 'removed')
-    # The RAW keyring accounts actually deleted are namespaced to this home
-    # (Finding #4 -- keychain_common._namespaced_account) so a second Daecore
-    # home on this machine can never lose its key to this home's purge.
-    assert {a for _s, a in deleted} == {
-        f'daecore.main.{home_id}',
-        f'daecore.recovery.{home_id}',
-        f'daecore.audit_vault.{home_id}',
-    }
-
-
-def test_delete_all_keys_best_effort_on_error(
-    monkeypatch, key_material_management_authority,
-):
-    # A backend that refuses deletion reports 'failed' — never a raise (uninstall
-    # must finish), never a silent empty result. Deletion STOPS at the first
-    # failure, so the primary key (attempted last) is left 'skipped'.
-    from daecore.security import keychain_common
-
-    def boom(service, account):
-        raise RuntimeError('transport down')
-
-    fake = types.SimpleNamespace(
-        get_password=lambda service, account: 'aa' * 32, delete_password=boom,
-    )
-    monkeypatch.setitem(sys.modules, 'keyring', fake)
-    outcomes = keychain_common.delete_all_keys(home_id='a' * 32)
-    assert 'failed' in outcomes.values()
-    assert set(outcomes.values()) <= {'failed', 'skipped'}
-    # The primary decryption key is attempted LAST and the run stopped at the
-    # first failure, so MAIN was never touched (the store stays decryptable).
-    assert outcomes[keychain_common.KEYCHAIN_ACCOUNT_MAIN] == 'skipped'
-
-
-def test_delete_all_keys_preserves_main_when_an_auxiliary_delete_fails(
-    monkeypatch, key_material_management_authority,
-):
-    # The mixed-outcome data-loss path: if an auxiliary key deletion fails AFTER
-    # another succeeded, MAIN must NOT be removed — else the on-disk store
-    # the caller preserves is undecryptable while the receipt calls it
-    # recoverable. MAIN is attempted last and the sequence stops at the first
-    # failure, so MAIN provably survives.
-    from daecore.security import keychain_common
-
-    deleted: list[str] = []
-
-    def del_pw(service, account):
-        if deleted:  # succeed the first delete, fail the second
-            raise RuntimeError('transport down')
-        deleted.append(account)
-
-    fake = types.SimpleNamespace(
-        get_password=lambda service, account: 'aa' * 32, delete_password=del_pw,
-    )
-    monkeypatch.setitem(sys.modules, 'keyring', fake)
-    home_id = 'a' * 32
-    outcomes = keychain_common.delete_all_keys(home_id=home_id)
-    # The RAW account deleted is namespaced now, so the check must compare
-    # against the namespaced form -- the bare KEYCHAIN_ACCOUNT_MAIN string
-    # is never what gets passed to keyring and would pass vacuously.
-    namespaced_main = keychain_common._namespaced_account(
-        keychain_common.KEYCHAIN_ACCOUNT_MAIN, home_id,
-    )
-    assert namespaced_main not in deleted  # decryption key intact
-    assert outcomes[keychain_common.KEYCHAIN_ACCOUNT_MAIN] == 'skipped'
-
-
-def test_delete_all_keys_absent_entries_never_delete(
-    monkeypatch, key_material_management_authority,
-):
-    from daecore.security import keychain_common
-    calls = []
-    fake = types.SimpleNamespace(
-        get_password=lambda service, account: None,
-        delete_password=lambda service, account: calls.append(account),
-    )
-    monkeypatch.setitem(sys.modules, 'keyring', fake)
-    outcomes = keychain_common.delete_all_keys(home_id='a' * 32)
-    assert set(outcomes.values()) == {'absent'}
-    assert calls == []  # no delete attempted for entries that do not exist
-
-
-def test_delete_all_keys_backend_unavailable(
-    monkeypatch, key_material_management_authority,
-):
-    from daecore.security import keychain_common
-    # None in sys.modules makes `import keyring` raise ImportError.
-    monkeypatch.setitem(sys.modules, 'keyring', None)
-    outcomes = keychain_common.delete_all_keys(home_id='a' * 32)
-    assert outcomes == dict.fromkeys(
-        keychain_common.ALL_KEYCHAIN_ACCOUNTS, 'backend-unavailable',
-    )
-
-
-# --------------------------------------------------------------------------
-# Install adoption
-# --------------------------------------------------------------------------
 
 def test_adopt_announces_and_retains_manifest_until_readiness(tmp_path, monkeypatch, capsys):
     from daecore.setup import install
@@ -863,7 +821,7 @@ def test_cmd_uninstall_default_reduces_and_writes_manifest(tmp_path, monkeypatch
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    _stub_bundle_proof(monkeypatch)
     import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
@@ -881,7 +839,7 @@ def test_cmd_uninstall_default_reduces_and_writes_manifest(tmp_path, monkeypatch
     assert transaction is not None
     assert transaction.phase == 'complete'
     assert transaction.disposition == 'uninstalled'
-    assert transaction.intent['manifest']['record_count'] is None
+    assert transaction.intent['manifest']['record_count'] == 0
     assert {
         'daemon-stopped',
         'host-unwired',
@@ -902,7 +860,7 @@ def test_cmd_uninstall_precommit_failure_leaves_prepared_staging_for_rollback(
 
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    _stub_bundle_proof(monkeypatch)
     monkeypatch.setattr(
         uninstall_transaction,
         'commit_uninstall_transaction',
@@ -933,7 +891,7 @@ def test_cmd_uninstall_postcommit_crash_rolls_exact_plan_forward(
 
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    _stub_bundle_proof(monkeypatch)
     monkeypatch.setattr(activation, 'request_daemon_stop', lambda: False)
     original_apply = setup_commands._apply_uninstall_plan
     attempts = {'count': 0}
@@ -977,7 +935,7 @@ def test_cmd_uninstall_interactive_yes_and_flag_yes_apply_equivalent_plan(
     homes = {name: _make_home(root) for name, root in roots.items()}
     active = {'home': homes['interactive']}
     monkeypatch.setattr('daecore.paths.home', lambda: active['home'])
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    _stub_bundle_proof(monkeypatch)
     monkeypatch.setattr(
         'daecore.daemon.update._current_package_version',
         lambda: '1.2.3',
@@ -1054,19 +1012,17 @@ def test_cmd_uninstall_purge_removes_bundle_and_keychain(tmp_path, monkeypatch):
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    _stub_bundle_proof(monkeypatch)
     import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     calls = {'n': 0}
-
-    def fake_delete():
-        calls['n'] += 1
-        return {'daecore.main': 'removed', 'daecore.recovery': 'absent',
-                'daecore.audit_vault': 'absent'}
-
-    import daecore.security.keychain_common as _kc
-    monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
-    monkeypatch.setattr(_kc, 'delete_all_keys', fake_delete)
+    import daecore.security.key_material as _km
+    monkeypatch.setattr(_km, 'credential_backend_available', lambda: True)
+    _stub_key_deletion(
+        monkeypatch,
+        {'os-keychain:daecore.main': 'removed'},
+        calls=calls,
+    )
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path))
     assert rc == 0
     assert not (home / 'projects' / 'default' / 'store.enc').exists()
@@ -1074,7 +1030,131 @@ def test_cmd_uninstall_purge_removes_bundle_and_keychain(tmp_path, monkeypatch):
     assert calls['n'] == 1  # keychain wiped exactly once
 
 
-def test_cmd_uninstall_purge_corrupt_home_identity_still_writes_receipt(
+def test_cmd_uninstall_purge_linked_store_residue_keeps_keys_and_recovers(
+    tmp_path, monkeypatch,
+):
+    from daecore.cli import setup_commands
+    from daecore.daemon.uninstall_transaction import (
+        RecoveryStatus,
+        read_uninstall_transaction,
+        recover_uninstall_transaction,
+    )
+
+    home = _make_home(tmp_path)
+    logical_store = home / 'projects' / 'default'
+    shutil.rmtree(logical_store)
+    external = tmp_path / 'external-store'
+    external.mkdir()
+    (external / 'store.enc').write_bytes(b'ENC')
+    if not _make_link(logical_store, external):
+        pytest.skip('platform cannot create directory links')
+    monkeypatch.setattr('daecore.paths.home', lambda: home)
+    monkeypatch.setattr(
+        'daecore.daemon.activation.request_daemon_stop', lambda: True,
+    )
+    monkeypatch.setattr(
+        'daecore.daemon.update._current_package_version', lambda: '1.2.3',
+    )
+    calls = {'n': 0}
+    _stub_key_deletion(monkeypatch, {}, calls=calls)
+
+    rc = setup_commands.cmd_uninstall(
+        _uninstall_args(purge=True, yes=True, tmp=tmp_path),
+    )
+
+    assert rc == 1
+    assert (external / 'store.enc').exists()
+    assert (home / '.keystore' / 'windows-dpapi.sealed').exists()
+    assert calls['n'] == 0
+    journal = read_uninstall_transaction()
+    assert journal is not None
+    assert str(external.resolve()) in {
+        target['physical_path'] for target in journal.intent['store_targets']
+    }
+
+    blocked = recover_uninstall_transaction()
+    assert blocked.status is RecoveryStatus.FAILED
+    assert 'physical store target still exists' in blocked.reason
+
+    shutil.rmtree(external)
+    recovered = recover_uninstall_transaction()
+
+    assert recovered.status is RecoveryStatus.UNINSTALLED
+    assert not home.exists()
+
+
+def test_purge_payload_failure_never_deletes_key_material(
+    tmp_path, monkeypatch,
+):
+    from daecore.cli import setup_commands
+    from daecore.setup.uninstall import UninstallItem, UninstallReport
+
+    home = _make_home(tmp_path)
+    monkeypatch.setattr('daecore.paths.home', lambda: home)
+    monkeypatch.setattr(
+        'daecore.daemon.activation.request_daemon_stop', lambda: True,
+    )
+    calls = {'n': 0}
+    _stub_key_deletion(monkeypatch, {}, calls=calls)
+    monkeypatch.setattr(
+        uninstall,
+        'remove_bundle_payload',
+        lambda *_args, **_kwargs: [UninstallReport(
+            item=UninstallItem(
+                target_path=home / 'projects' / 'default',
+                kind='remove-non-bundle',
+                rationale='test payload failure',
+            ),
+            status='error',
+            detail='store is busy',
+        )],
+    )
+
+    rc = setup_commands.cmd_uninstall(
+        _uninstall_args(purge=True, yes=True, tmp=tmp_path),
+    )
+
+    assert rc == 1
+    assert calls['n'] == 0
+    assert (home / 'projects' / 'default' / 'store.enc').exists()
+    assert (home / '.keystore' / 'windows-dpapi.sealed').exists()
+
+
+def test_purge_preflight_checks_credentials_only_when_the_plan_uses_them(
+    tmp_path, monkeypatch, capsys,
+):
+    import daecore.security.key_material as key_material
+    from daecore.cli import setup_commands
+
+    home = _make_home(tmp_path)
+    home_id = 'a' * 32
+    account = f'daecore.main.{home_id}'
+    plan = key_material.KeyDeletionPlan(
+        home_id,
+        (key_material.KeyDeletionTarget(
+            key_material.ProviderId.OS_KEYCHAIN,
+            account,
+            f'os-keychain:{account}',
+            True,
+        ),),
+    )
+    monkeypatch.setattr('daecore.paths.home', lambda: home)
+    monkeypatch.setattr(key_material, 'plan_key_deletion', lambda **_kwargs: plan)
+    monkeypatch.setattr(
+        key_material, 'credential_backend_available', lambda: False,
+    )
+
+    rc = setup_commands.cmd_uninstall(
+        _uninstall_args(purge=True, yes=True, tmp=tmp_path),
+    )
+
+    assert rc == 1
+    assert 'credential store is not responding' in capsys.readouterr().out
+    assert (home / 'index.db.gen-0001').exists()
+    assert (home / 'projects' / 'default' / 'store.enc').exists()
+
+
+def test_cmd_uninstall_purge_corrupt_home_identity_refuses_before_mutation(
     tmp_path,
     monkeypatch,
     capsys,
@@ -1087,7 +1167,7 @@ def test_cmd_uninstall_purge_corrupt_home_identity_still_writes_receipt(
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    _stub_bundle_proof(monkeypatch)
 
     class _FakeKeyring:
         @staticmethod
@@ -1106,296 +1186,10 @@ def test_cmd_uninstall_purge_corrupt_home_identity_still_writes_receipt(
 
     out = capsys.readouterr().out
     assert rc == 1
-    assert 'memory bundle' in out
-    assert 'preserved' in out
-    assert 'purge incomplete' in out
+    assert 'key custody' in out
+    assert 'nothing was removed' in out
     assert home.exists()
     assert (home / 'projects' / 'default' / 'store.enc').exists()
-
-
-def test_cmd_uninstall_purge_reports_retained_legacy_shared_entry(
-    tmp_path, monkeypatch, capsys,
-):
-    from daecore.cli import setup_commands
-
-    home = _make_home(tmp_path)
-    monkeypatch.setattr('daecore.paths.home', lambda: home)
-    import daecore.daemon.activation as _act
-    monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
-    import daecore.security.keychain_common as _kc
-    monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
-    monkeypatch.setattr(_kc, 'delete_all_keys', lambda: {
-        base: 'absent' for base in _kc.ALL_KEYCHAIN_ACCOUNTS
-    })
-    monkeypatch.setattr(_kc, 'legacy_entries_present', lambda: {
-        base: base == _kc.KEYCHAIN_ACCOUNT_MAIN
-        for base in _kc.ALL_KEYCHAIN_ACCOUNTS
-    })
-
-    rc = setup_commands.cmd_uninstall(
-        _uninstall_args(purge=True, yes=True, tmp=tmp_path),
-    )
-
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert 'legacy shared keychain entry retained' in out
-    assert 'OS credential manager' in out
-
-
-def test_cmd_uninstall_purge_linked_store_residue_fails_run(tmp_path, monkeypatch):
-    # --purge must not exit 0 / claim "purged" while store bytes provably survive.
-    # A store dir linked outside the home is unlinked (the link goes) but
-    # its contents remain — the run must report that residue and FAIL.
-    from daecore.cli import setup_commands
-    home = _make_home(tmp_path)
-    real_store = home / 'projects' / 'default'
-    shutil.rmtree(real_store)
-    external = tmp_path / 'ext-store'
-    external.mkdir()
-    (external / 'store.enc').write_bytes(b'ENC')
-    if not _make_link(real_store, external):
-        pytest.skip('platform cannot create directory links')
-    monkeypatch.setattr('daecore.paths.home', lambda: home)
-    import daecore.daemon.activation as _act
-    monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
-    import daecore.security.keychain_common as _kc
-    monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
-    monkeypatch.setattr(_kc, 'delete_all_keys', lambda: {
-        'daecore.main': 'removed', 'daecore.recovery': 'absent',
-        'daecore.audit_vault': 'absent'})
-    rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path))
-    assert rc != 0  # honest failure: store residue survived the purge
-    assert (external / 'store.enc').exists()  # bytes provably survived
-
-    # The logical link is gone now, so rediscovery under ``home`` cannot find
-    # the surviving physical target.  Recovery must retain that approved
-    # target in the journal and remain failed until the bytes are actually
-    # absent; it must never tombstone this transaction as purged.
-    from daecore.daemon.uninstall_transaction import (
-        RecoveryStatus,
-        read_uninstall_transaction,
-        recover_uninstall_transaction,
-    )
-
-    journal = read_uninstall_transaction()
-    assert journal is not None
-    physical_targets = {
-        target['physical_path']
-        for target in journal.intent['store_targets']
-        if target['terminal_state'] == 'absent'
-    }
-    assert str(external.resolve()) in physical_targets
-
-    recovery = recover_uninstall_transaction()
-
-    assert recovery.status is RecoveryStatus.FAILED
-    assert recovery.spawn_allowed is False
-    assert 'physical store target still exists' in recovery.reason
-    assert read_uninstall_transaction().disposition == 'recovery_required'
-
-    # Once the operator removes the frozen physical target, the same durable
-    # transaction can converge.  Recovery does not depend on rediscovering the
-    # now-absent logical link.
-    shutil.rmtree(external)
-    recovery = recover_uninstall_transaction()
-
-    assert recovery.status is RecoveryStatus.UNINSTALLED
-    assert recovery.spawn_allowed is False
-    assert recovery.disposition == 'purged'
-    assert read_uninstall_transaction().disposition == 'purged'
-
-
-def test_cmd_uninstall_refuses_mutation_when_daemon_stop_is_not_proven(
-    tmp_path, monkeypatch,
-):
-    """A false stop result plus a held singleton is failure, not absence."""
-    from daecore.cli import setup_commands
-
-    home = _make_home(tmp_path)
-    monkeypatch.setattr('daecore.paths.home', lambda: home)
-    import daecore.daemon.activation as _act
-    monkeypatch.setattr(_act, 'request_daemon_stop', lambda: False)
-    import daecore.daemon.lock as _daemon_lock
-    monkeypatch.setattr(
-        _daemon_lock,
-        'read_lock_owner',
-        lambda _path: (4242, '2026-07-13T00:00:00+00:00'),
-    )
-    applied: list[str] = []
-    monkeypatch.setattr(
-        uninstall,
-        'apply_uninstall',
-        lambda _items, *, dry_run: applied.append('host-unwired') or [],
-    )
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
-
-    rc = setup_commands.cmd_uninstall(
-        _uninstall_args(purge=False, yes=True, tmp=tmp_path),
-    )
-
-    assert rc != 0
-    assert applied == []
-    assert (home / 'projects' / 'default' / 'store.enc').exists()
-    from daecore.daemon.uninstall_transaction import read_uninstall_transaction
-    journal = read_uninstall_transaction()
-    assert journal is not None
-    assert 'daemon-stopped' not in journal.completed_steps
-
-
-def test_daemon_stop_false_is_safe_only_when_singleton_is_proven_absent(
-    tmp_path, monkeypatch,
-):
-    """No pidfile is not enough; the singleton lock is the absence proof."""
-    import daecore.daemon.activation as _act
-    import daecore.daemon.lock as _daemon_lock
-    from daecore.cli import setup_commands
-
-    monkeypatch.setattr(_act, 'request_daemon_stop', lambda: False)
-    monkeypatch.setattr(_daemon_lock, 'read_lock_owner', lambda _path: None)
-
-    status, detail = setup_commands._stop_daemon_for_uninstall(tmp_path)
-
-    assert status == 'absent'
-    assert detail == 'daemon singleton proven absent'
-
-
-def test_cmd_uninstall_scope_user_unwires_only(tmp_path, monkeypatch, capsys):
-    # A scoped run must never touch the global home: the system, index,
-    # runtime, and store serve every workspace. No daemon stop, no manifest,
-    # no reduction — host unwiring for that scope only.
-    from daecore.cli import setup_commands
-    home = _make_home(tmp_path)
-    monkeypatch.setattr('daecore.paths.home', lambda: home)
-    import daecore.daemon.activation as _act
-    stop_calls = []
-    monkeypatch.setattr(_act, 'request_daemon_stop', lambda: stop_calls.append(1) or True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
-
-    rc = setup_commands.cmd_uninstall(
-        _uninstall_args(purge=False, yes=True, tmp=tmp_path, scope='user'),
-    )
-
-    assert rc == 0
-    assert stop_calls == []                                # daemon untouched
-    assert (home / 'index.db.gen-0001').exists()           # system intact
-    assert (home / 'runtime').exists()
-    assert (home / 'config.toml').exists()
-    assert (home / 'projects' / 'default' / 'store.enc').exists()
-    assert uninstall.read_orphaned_manifest(home) is None  # no manifest
-    out = capsys.readouterr().out
-    assert 'host wiring removed for scope=user' in out
-    assert 'system removed' not in out
-
-
-def test_cmd_uninstall_purge_with_partial_scope_is_usage_error(tmp_path, monkeypatch):
-    # --purge is system-wide by definition; combining it with a partial
-    # scope is a contradiction the parser layer cannot see — refuse before
-    # touching anything.
-    from daecore.cli import exit_codes, setup_commands
-    home = _make_home(tmp_path)
-    monkeypatch.setattr('daecore.paths.home', lambda: home)
-
-    rc = setup_commands.cmd_uninstall(
-        _uninstall_args(purge=True, yes=True, tmp=tmp_path, scope='project'),
-    )
-
-    assert rc == exit_codes.USAGE
-    assert (home / 'projects' / 'default' / 'store.enc').exists()
-    assert (home / 'index.db.gen-0001').exists()
-
-
-def test_cmd_uninstall_purge_preflight_aborts_on_unavailable_backend(
-    tmp_path, monkeypatch, capsys,
-):
-    # The keychain backend must be reachable BEFORE anything is destroyed:
-    # discovering it afterwards would strand credential entries with the
-    # bundle already gone. keyring is a hard dependency, so unavailability
-    # means a broken install.
-    from daecore.cli import setup_commands
-    home = _make_home(tmp_path)
-    monkeypatch.setattr('daecore.paths.home', lambda: home)
-    import daecore.daemon.activation as _act
-    monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
-    import daecore.security.keychain_common as _kc
-    monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: False)
-
-    rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path))
-
-    assert rc != 0
-    # Aborted before ANY destruction.
-    assert (home / 'projects' / 'default' / 'store.enc').exists()
-    assert (home / 'index.db.gen-0001').exists()
-    assert (home / '.keystore').exists()
-    out = capsys.readouterr().out
-    assert 'keychain backend not usable' in out
-    closing = [
-        line.strip()
-        for line in out.splitlines()
-        if line.startswith((
-            '  Success!', '  Needs attention', '  Failed', '  Cancelled',
-        ))
-    ]
-    assert len(closing) == 1
-    assert closing[0].startswith(
-        'Failed — keychain preflight refused purge; nothing was removed  [',
-    )
-    assert 'aborted' not in out
-
-
-def test_cmd_uninstall_purge_midrun_backend_loss_fails_run(tmp_path, monkeypatch, capsys):
-    # Defense in depth behind the preflight: a backend that dies mid-run
-    # still breaks the purge promise — the run must not claim a clean purge.
-    from daecore.cli import setup_commands
-    home = _make_home(tmp_path)
-    monkeypatch.setattr('daecore.paths.home', lambda: home)
-    import daecore.daemon.activation as _act
-    monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
-    import daecore.security.keychain_common as _kc
-    monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
-    monkeypatch.setattr(_kc, 'delete_all_keys', lambda: dict.fromkeys(
-        _kc.ALL_KEYCHAIN_ACCOUNTS, 'backend-unavailable',
-    ))
-
-    rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path))
-
-    assert rc != 0
-    out = capsys.readouterr().out
-    assert 'backend became unavailable' in out
-    # The destructive half is SKIPPED on keychain failure — the bundle is
-    # preserved so nothing is stranded and the run is recoverable.
-    assert (home / 'projects' / 'default' / 'store.enc').exists()
-    assert (home / '.keystore').exists()
-
-
-def test_keychain_backend_available_probes_working_backend(monkeypatch):
-    import keyring
-
-    from daecore.security import keychain_common
-    # Working backend: a probe read returns None (probe account absent) -> True.
-    # Mocked so the test never touches the host's real credential store.
-    monkeypatch.setattr(keyring, 'get_password', lambda *_a, **_k: None)
-    assert keychain_common.keychain_backend_available() is True
-    # Importable but NON-functional at call time (headless: raises only when
-    # actually used) must read as unavailable — bare importability is not proof.
-    def _boom(*_a, **_k):
-        raise RuntimeError('no backend')
-    monkeypatch.setattr(keyring, 'get_password', _boom)
-    assert keychain_common.keychain_backend_available() is False
-    # Library missing entirely -> False.
-    monkeypatch.setitem(sys.modules, 'keyring', None)
-    assert keychain_common.keychain_backend_available() is False
 
 
 def test_cmd_uninstall_purge_keychain_failure_fails_run(tmp_path, monkeypatch, capsys):
@@ -1407,22 +1201,21 @@ def test_cmd_uninstall_purge_keychain_failure_fails_run(tmp_path, monkeypatch, c
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    _stub_bundle_proof(monkeypatch)
     import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
-    import daecore.security.keychain_common as _kc
-    monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
-    monkeypatch.setattr(_kc, 'delete_all_keys', lambda: {
-        'daecore.main': 'failed', 'daecore.recovery': 'absent',
-        'daecore.audit_vault': 'absent',
-    })
+    import daecore.security.key_material as _km
+    monkeypatch.setattr(_km, 'credential_backend_available', lambda: True)
+    _stub_key_deletion(monkeypatch, {'os-keychain:daecore.main': 'failed'})
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path))
     assert rc != 0
     out = capsys.readouterr().out
-    assert 'could not delete' in out
-    assert 'daecore.main' in out
-    # Destructive half skipped on keychain failure -> bundle preserved.
-    assert (home / 'projects' / 'default' / 'store.enc').exists()
+    assert 'key residue remains' in out
+    assert 'os-keychain:daecore.main' in out
+    # Purge was approved: payload is erased first, then provider failure is
+    # reported honestly while the remaining key material stays for retry.
+    assert not (home / 'projects' / 'default' / 'store.enc').exists()
+    assert (home / '.keystore').exists()
 
 
 def test_cmd_uninstall_default_confirm_abort_removes_nothing(
@@ -1431,6 +1224,7 @@ def test_cmd_uninstall_default_confirm_abort_removes_nothing(
     from daecore.cli import setup_commands
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
+    _stub_bundle_proof(monkeypatch)
     monkeypatch.setattr('builtins.input', lambda prompt='': 'n')
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=False, tmp=tmp_path))
     assert rc != 0
@@ -1451,6 +1245,57 @@ def test_cmd_uninstall_default_confirm_abort_removes_nothing(
     assert 'aborted' not in out
 
 
+def test_uninstall_refuses_before_mutation_when_daemon_stop_is_not_proven(
+    tmp_path, monkeypatch,
+):
+    import daecore.daemon.lock as daemon_lock
+    from daecore.cli import setup_commands
+
+    home = _make_home(tmp_path)
+    monkeypatch.setattr('daecore.paths.home', lambda: home)
+    _stub_bundle_proof(monkeypatch)
+    monkeypatch.setattr(
+        'daecore.daemon.activation.request_daemon_stop', lambda: False,
+    )
+    monkeypatch.setattr(
+        daemon_lock,
+        'read_lock_owner',
+        lambda _path: (4242, '2026-07-13T00:00:00+00:00'),
+    )
+    applied = []
+    monkeypatch.setattr(
+        uninstall,
+        'apply_uninstall',
+        lambda _items, *, dry_run: applied.append(dry_run) or [],
+    )
+
+    rc = setup_commands.cmd_uninstall(
+        _uninstall_args(purge=False, yes=True, tmp=tmp_path),
+    )
+
+    assert rc == 1
+    assert applied == []
+    assert (home / 'index.db.gen-0001').exists()
+    assert (home / 'projects' / 'default' / 'store.enc').exists()
+
+
+def test_false_stop_is_safe_only_when_the_singleton_lock_is_proven_absent(
+    tmp_path, monkeypatch,
+):
+    import daecore.daemon.lock as daemon_lock
+    from daecore.cli import setup_commands
+
+    monkeypatch.setattr(
+        'daecore.daemon.activation.request_daemon_stop', lambda: False,
+    )
+    monkeypatch.setattr(daemon_lock, 'read_lock_owner', lambda _path: None)
+
+    status, detail = setup_commands._stop_daemon_for_uninstall(tmp_path)
+
+    assert status == 'absent'
+    assert detail == 'daemon singleton proven absent'
+
+
 def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
     """The unit of correctness: uninstall → bundle → install adopts it."""
     from daecore.cli import setup_commands
@@ -1460,7 +1305,7 @@ def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(uninstall, 'home', lambda: home)
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    _stub_bundle_proof(monkeypatch)
     import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     # Uninstall (default) leaves the bundle + manifest.
@@ -1508,12 +1353,13 @@ def test_reduce_case_insensitive_projects_dir_preserved(tmp_path):
     assert not (home / 'index.db').exists()  # system still swept
 
 
-def test_count_executes_and_closes_connection(tmp_path, monkeypatch):
-    # Pins the real count path (open → COUNT(*) → close) and the Windows lock
-    # guarantee: the connection is CLOSED before the reducer runs.
+def test_bundle_proof_validates_counts_and_closes_connection(tmp_path, monkeypatch):
+    # The proof opens read-only, checks both page and schema integrity, counts,
+    # then closes before the destructive reducer can run on Windows.
     home = _make_home(tmp_path)
     closed = []
     modes = []
+    validated = []
 
     class _FakeConn:
         def execute(self, sql):
@@ -1523,19 +1369,36 @@ def test_count_executes_and_closes_connection(tmp_path, monkeypatch):
         def close(self):
             closed.append(True)
 
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: b'k' * 32)
+    import daecore.security.key_material as key_material
     import daecore.storage.encrypted as _enc
+    import daecore.storage.encrypted_schema as _schema
+
+    monkeypatch.setattr(
+        key_material,
+        'resolve_master',
+        lambda *_args, **_kwargs: key_material.MasterKey(
+            b'k' * 32, key_material.ProviderId.OS_KEYCHAIN,
+        ),
+    )
+    monkeypatch.setattr(_enc, 'verify_page_integrity', lambda _conn: True)
+    monkeypatch.setattr(
+        _schema, 'validate_encrypted_schema', lambda _conn: validated.append(True),
+    )
+
     def fake_open(_path, _key, *, mode='active'):
         modes.append(mode)
         return _FakeConn()
 
     monkeypatch.setattr(_enc, 'open_encrypted_db', fake_open)
-    assert uninstall.count_bundle_records(home) == 5
+    proof = uninstall.prove_bundle_adoptable(home)
+
+    assert proof.record_count == 5
     assert closed == [True]
     assert modes == ['recovery-ro']
+    assert validated == [True]
 
 
-def test_count_opens_with_derived_project_key_not_master(tmp_path, monkeypatch):
+def test_bundle_proof_opens_with_derived_project_key_not_master(tmp_path, monkeypatch):
     # Project stores are keyed with derive_project_key(master, <dir name>) —
     # the same derivation the store itself uses. Opening with the raw master
     # fails on every real store, which silently degrades the count to
@@ -1552,11 +1415,22 @@ def test_count_opens_with_derived_project_key_not_master(tmp_path, monkeypatch):
             close=lambda: None,
         )
 
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: master)
+    import daecore.security.key_material as key_material
     import daecore.storage.encrypted as _enc
+    import daecore.storage.encrypted_schema as _schema
+
+    monkeypatch.setattr(
+        key_material,
+        'resolve_master',
+        lambda *_args, **_kwargs: key_material.MasterKey(
+            master, key_material.ProviderId.OS_KEYCHAIN,
+        ),
+    )
+    monkeypatch.setattr(_enc, 'verify_page_integrity', lambda _conn: True)
+    monkeypatch.setattr(_schema, 'validate_encrypted_schema', lambda _conn: None)
     monkeypatch.setattr(_enc, 'open_encrypted_db', fake_open)
-    from daecore.security.keys import derive_project_key
-    assert uninstall.count_bundle_records(home) == 3
+    from daecore.security.key_material import derive_project_key
+    assert uninstall.prove_bundle_adoptable(home).record_count == 3
     assert seen['key'] == derive_project_key(master, 'default')
     assert seen['key'] != master
     assert seen['mode'] == 'recovery-ro'
@@ -1586,7 +1460,7 @@ def test_cmd_uninstall_manifest_write_failure_fails_run_store_preserved(
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    _stub_bundle_proof(monkeypatch)
     import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     monkeypatch.setattr(uninstall, 'write_orphaned_manifest', lambda *a, **kw: (False, 'disk full'))
@@ -1608,7 +1482,7 @@ def test_cmd_uninstall_renders_sentinel_skip_line(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    _stub_bundle_proof(monkeypatch)
     import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
     orphan = tmp_path / 'stray-hook.js'
@@ -1635,14 +1509,12 @@ def test_cmd_uninstall_purge_removes_the_installation_home(
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    _stub_bundle_proof(monkeypatch)
     import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
-    import daecore.security.keychain_common as _kc
-    monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
-    monkeypatch.setattr(_kc, 'delete_all_keys', lambda: {
-        'daecore.main': 'removed', 'daecore.recovery': 'absent',
-        'daecore.audit_vault': 'absent'})
+    import daecore.security.key_material as _km
+    monkeypatch.setattr(_km, 'credential_backend_available', lambda: True)
+    _stub_key_deletion(monkeypatch, {'os-keychain:daecore.main': 'removed'})
 
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path))
 
@@ -1664,14 +1536,12 @@ def test_cmd_uninstall_purge_removes_owned_keystore_and_manifest(
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     import daecore.daemon.activation as _act
     monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    _stub_bundle_proof(monkeypatch)
     import daecore.daemon.update as _au
     monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
-    import daecore.security.keychain_common as _kc
-    monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
-    monkeypatch.setattr(_kc, 'delete_all_keys', lambda: {
-        'daecore.main': 'removed', 'daecore.recovery': 'absent',
-        'daecore.audit_vault': 'absent'})
+    import daecore.security.key_material as _km
+    monkeypatch.setattr(_km, 'credential_backend_available', lambda: True)
+    _stub_key_deletion(monkeypatch, {'os-keychain:daecore.main': 'removed'})
 
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path))
 

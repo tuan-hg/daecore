@@ -11,7 +11,7 @@ rotation cheap, makes retries idempotent, and avoids ever reopening query
 text on the write path.
 
 Both forms use the one installation-global telemetry key
-(:func:`daecore.security.keys.derive_telemetry_key`), a domain separated
+(:func:`daecore.security.key_material.derive_telemetry_key`), a domain separated
 from every store and index key. The key is resolved lazily from the
 platform keystore (get-only, never minting) and cached per process;
 ``configure_telemetry_key`` overrides resolution for tests and explicit
@@ -89,16 +89,12 @@ class _KeyState:
         # Function-scoped: observability stays module-level independent of the
         # security layer; this is a get-only probe that never mints material.
         try:
-            from daecore.security import sqlcipher_keystore
-            from daecore.security.keys import derive_telemetry_key
-
-            verdict = sqlcipher_keystore.resolve_key(
-                create=False,
-                existing_store=True,
+            from daecore.security.key_material import (
+                derive_telemetry_key,
+                resolve_master,
             )
-            if verdict.key is None:
-                return None
-            return derive_telemetry_key(verdict.key)
+
+            return derive_telemetry_key(resolve_master().key)
         except Exception:  # noqa: BLE001 - key unavailability is a soft state
             return None
 

@@ -13,7 +13,7 @@ def test_production_provider_set_exactly_matches_the_compiled_catalog(tmp_path) 
     providers = build_assurance_provider_set(
         home=tmp_path,
         config=SimpleNamespace(index_path=tmp_path / "index.db"),
-        key_verdict=SimpleNamespace(key=b"k" * 32),
+        master=SimpleNamespace(key=b"k" * 32),
         meta_store=SimpleNamespace(),
         ledger=SimpleNamespace(),
         catalog=catalog,
@@ -44,7 +44,7 @@ def test_storage_provider_ignores_empty_sqlite_wal_creation(tmp_path) -> None:
     providers = build_assurance_provider_set(
         home=home,
         config=SimpleNamespace(index_path=home / "index.db"),
-        key_verdict=SimpleNamespace(key=b"k" * 32),
+        master=SimpleNamespace(key=b"k" * 32),
         meta_store=SimpleNamespace(),
         ledger=SimpleNamespace(),
         catalog=catalog,

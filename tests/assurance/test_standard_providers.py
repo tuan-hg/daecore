@@ -45,7 +45,7 @@ def test_storage_provider_does_not_resolve_or_mint_a_key_without_authority(tmp_p
 
     provider = StorageEncryptionProvider(
         tmp_path,
-        key_verdict_supplier=lambda: (_ for _ in ()).throw(
+        master_supplier=lambda: (_ for _ in ()).throw(
             AssertionError("key resolution must not run")
         ),
     )
@@ -63,11 +63,11 @@ def test_storage_provider_reports_locked_and_weak_key_states(tmp_path) -> None:
     (tmp_path / "meta.enc").write_bytes(b"encrypted")
     locked = StorageEncryptionProvider(
         tmp_path,
-        key_verdict_supplier=lambda: SimpleNamespace(backend=None, key=None),
+        master_supplier=lambda: SimpleNamespace(backend=None, key=None),
     ).observe(_health("storage.encryption.health"))
     weak = StorageEncryptionProvider(
         tmp_path,
-        key_verdict_supplier=lambda: SimpleNamespace(
+        master_supplier=lambda: SimpleNamespace(
             backend=SimpleNamespace(value="machine_derived"),
             key=b"k" * 32,
         ),

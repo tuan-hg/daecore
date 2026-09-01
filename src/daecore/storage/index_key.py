@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 SQLITE_HEADER = b'SQLite format 3\x00'
 
@@ -124,30 +125,36 @@ def plain_sqlite_can_read(path: str | Path) -> bool:
         conn.close()
 
 
-def resolve_index_key() -> bytes:
+def resolve_index_key(
+    *, index_path: Path | None = None, home_dir: Path | None = None,
+) -> bytes:
     """Resolve and cache the domain-separated global index key, get-only."""
     from daecore.paths import home
 
-    cache_key = str(home().resolve(strict=False))
+    resolved_home = home() if home_dir is None else Path(home_dir)
+    resolved_index = None if index_path is None else Path(index_path)
+    cache_key = '|'.join((
+        str(resolved_home.resolve(strict=False)),
+        '' if resolved_index is None else str(resolved_index.resolve(strict=False)),
+    ))
     with _cache_lock:
         cached = _key_cache.get(cache_key)
         if cached is not None:
             return cached
         try:
-            from daecore.security import sqlcipher_keystore as keystore
-            from daecore.security.keys import derive_index_key
-
-            verdict = keystore.resolve_key(
-                encryption_required=True,
-                create=False,
-                existing_store=True,
+            from daecore.security.key_material import (
+                derive_index_key,
+                resolve_master,
             )
-            if verdict.key is None:
-                raise IndexKeyUnavailable(
-                    'F-encstore-index-key-decrypt-fail: the keystore returned '
-                    'no master key for the encrypted retrieval index.'
-                )
-            derived = derive_index_key(verdict.key)
+
+            key_config = (
+                None
+                if resolved_index is None
+                else SimpleNamespace(index_path=resolved_index)
+            )
+            derived = derive_index_key(
+                    resolve_master(config=key_config, home=resolved_home).key
+            )
         except IndexKeyUnavailable:
             raise
         except Exception as exc:
@@ -161,7 +168,6 @@ def resolve_index_key() -> bytes:
 
 def key_for_open(*, logical_base: Path, resolved_path: Path) -> bytes:
     """Return the mandatory key and refuse any plaintext index artifact."""
-    _ = logical_base
     if resolved_path.exists():
         try:
             empty = resolved_path.stat().st_size == 0
@@ -177,7 +183,7 @@ def key_for_open(*, logical_base: Path, resolved_path: Path) -> bytes:
                 f'{resolved_path} has a plaintext SQLite header; '
                 'the current runtime accepts encrypted generations only'
             )
-    return resolve_index_key()
+    return resolve_index_key(index_path=logical_base)
 
 
 def clear_index_key_cache() -> None:

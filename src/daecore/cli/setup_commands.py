@@ -85,7 +85,6 @@ def _confirm_uninstall(
     *,
     purge: bool,
     home_path: Path,
-    scope: str,
     assume_yes: bool,
     confirm_purge: str | None,
     dry_run: bool,
@@ -103,8 +102,7 @@ def _confirm_uninstall(
                 f'daecore uninstall --purge will PERMANENTLY delete the entire '
                 f'Daecore home {home_path} INCLUDING the encrypted memory store '
                 'and its keys, and remove this home\'s OS-keychain entries. '
-                'Nothing of this home survives; a legacy shared keychain entry, '
-                'if present, is retained and reported. This cannot be undone.'
+                'Nothing of this home survives. This cannot be undone.'
             ),
             expected_token='PURGE',
             assume_yes=assume_yes,
@@ -123,23 +121,12 @@ def _confirm_uninstall(
         )
         return decision.exit_code
 
-    if scope != 'all':
-        # A scoped run unwires host integration only — the system and memory
-        # data stay. Say exactly that; the full-removal prompt below would
-        # claim a destruction this run does not perform.
-        prompt = (
-            f'daecore uninstall will unwire Daecore host integration '
-            f'(scope={scope}) — the sentinel-owned hooks and config blocks for '
-            'that scope. The Daecore system and memory data stay installed. '
-            'Proceed? [y/N] '
-        )
-    else:
-        prompt = (
-            f'daecore uninstall will remove the entire Daecore system (scope={scope}) — host '
-            'wiring, the side-by-side runtime, the index, model caches, config/registry, and '
-            'backups — keeping ONLY the encrypted memory bundle for a later `daecore install` '
-            'to adopt. Proceed? [y/N] '
-        )
+    prompt = (
+        'daecore uninstall will remove this entire Daecore installation — host '
+        'wiring, the side-by-side runtime, the index, model caches, config/registry, and '
+        'backups — keeping ONLY the encrypted memory bundle for a later `daecore install` '
+        'to adopt. Proceed? [y/N] '
+    )
     decision = approve_binary(
         prompt=prompt.removesuffix(' [y/N] '),
         assume_yes=assume_yes,
@@ -158,7 +145,29 @@ def _confirm_uninstall(
 
 def cmd_uninstall(args):
     """Render the destructive lifecycle register around uninstall/purge."""
-    from daecore import term
+    from daecore.operations.context import current_operation_context
+
+    if current_operation_context() is None:
+        from daecore.operations.contract import Initiator
+        from daecore.operations.runtime import operation_scope
+
+        operation_type = (
+            'daecore.cli.uninstall.preview'
+            if bool(getattr(args, 'dry_run', False))
+            else 'daecore.cli.uninstall.system'
+        )
+        with operation_scope(
+            operation_type,
+            initiator=Initiator.CLI,
+            trace_routine_lifecycle=False,
+            trace_failures=False,
+        ):
+            return _render_uninstall_lifecycle(args)
+    return _render_uninstall_lifecycle(args)
+
+
+def _render_uninstall_lifecycle(args):
+    """Run the already-admitted uninstall handler with one visible lifecycle."""
 
     with term.lifecycle('Uninstall', stream=sys.stdout) as flow:
         rc = _cmd_uninstall(args, flow=flow)
@@ -180,16 +189,18 @@ def _cmd_uninstall(args, *, flow):
     config/registry, backups, and the assurance store). The OS keychain is
     left intact so the bundle stays decryptable, and a later `daecore install`
     auto-adopts it. `--purge` additionally deletes the bundle and this home's
-    keychain entries — nothing of this home survives; a legacy shared keychain
-    entry, if present, is retained and reported. Consumer chain dispatchers
-    are never touched; the authority file is Daecore-home state and is removed.
+    keychain entries — nothing of this home survives. Consumer chain
+    dispatchers are never touched; the authority file is Daecore-home state
+    and is removed.
     The running interpreter cannot delete its own venv on
     Windows, so the receipt ends with the one manual `pipx uninstall` step.
     """
     from daecore.cli import exit_codes
     from daecore.paths import home
-    from daecore.security.keychain_common import (
-        keychain_backend_available,
+    from daecore.security.key_material import (
+        credential_backend_available,
+        home_identity,
+        plan_key_deletion,
     )
     from daecore.setup.merge import SetupError
     from daecore.setup.uninstall import (
@@ -201,7 +212,6 @@ def _cmd_uninstall(args, *, flow):
         validate_uninstall_plan,
     )
 
-    scope = getattr(args, 'scope', 'all')
     dry_run = bool(getattr(args, 'dry_run', False))
     purge = bool(getattr(args, 'purge', False))
     skip_confirm = bool(getattr(args, 'yes', False))
@@ -210,26 +220,6 @@ def _cmd_uninstall(args, *, flow):
     # have one installation root. DAECORE_HOME relocates that root wholesale;
     # the retired split-memory-home selector has no uninstall semantics.
     system_home = home()
-
-    # Scope semantics: `--scope user` unwires the user-scoped host
-    # integration ONLY. System removal — daemon stop, home reduction,
-    # bundle/manifest, purge — happens exclusively at the full scope.
-    system_removal = scope == 'all'
-    if purge and not system_removal:
-        flow.stage(
-            'preflight',
-            'Validating uninstall scope',
-            detail='purge requires scope=all',
-        )
-        term.step(
-            'fail', '--purge requires a full-system uninstall',
-            detail='--scope user cannot remove the entire system',
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore uninstall --purge', stream=sys.stderr)
-        flow.finish('failed', detail='purge requires scope=all; nothing was removed')
-        return exit_codes.USAGE
-
     # A prior process may have died after committing an uninstall. Converge
     # that exact journaled intent before resolving a new plan; never layer a
     # second destructive transaction over recovery-required state.
@@ -257,7 +247,7 @@ def _cmd_uninstall(args, *, flow):
         return exit_codes.FAILED
     if (
         recovery.applied
-        and recovery.status in {RecoveryStatus.RECOVERED, RecoveryStatus.ROLLED_BACK}
+        and recovery.status is RecoveryStatus.ROLLED_BACK
     ):
         flow.stage(
             'preflight',
@@ -273,7 +263,7 @@ def _cmd_uninstall(args, *, flow):
         )
 
     try:
-        items = resolve_uninstall_plan(build_uninstall_plan(scope=scope))
+        items = resolve_uninstall_plan(build_uninstall_plan())
     except (SetupError, ValueError) as exc:
         term.step('fail', 'uninstall refused', detail=str(exc), stream=sys.stderr)
         flow.finish('failed', detail='uninstall plan refused; nothing changed')
@@ -281,7 +271,7 @@ def _cmd_uninstall(args, *, flow):
     flow.stage(
         'resolved',
         'Resolved uninstall plan',
-        detail=f'{len(items)} host item(s); scope={scope}; '
+        detail=f'{len(items)} host item(s); '
                f'{"purge" if purge else "standard uninstall"}',
     )
     planning_failures = validate_uninstall_plan(items)
@@ -300,105 +290,156 @@ def _cmd_uninstall(args, *, flow):
         )
         return exit_codes.FAILED
 
-    # Purge preflight: the keychain backend must be reachable BEFORE anything
-    # is destroyed. Discovering it afterwards would strand credential entries
-    # with the bundle already gone — aborting up front leaves a coherent
-    # retry. keyring is a hard dependency, so unavailability means a broken
-    # install, not a supported configuration.
-    if purge and not keychain_backend_available():
+    frozen_key_plan = plan_key_deletion(home=system_home) if purge else None
+    if frozen_key_plan is not None and frozen_key_plan.refused:
         flow.stage('preflight', 'Checking keychain and blast radius', detail='refused')
         term.step(
-            'fail', 'keychain',
+            'fail', 'key custody',
+            detail=f'{frozen_key_plan.refusal} Nothing was removed.',
+            stream=sys.stdout,
+        )
+        flow.finish(
+            'failed',
+            detail='key-custody preflight refused purge; nothing was removed',
+        )
+        return exit_codes.FAILED
+    if (
+        frozen_key_plan is not None
+        and frozen_key_plan.requires_credential_backend
+        and not credential_backend_available()
+    ):
+        flow.stage('preflight', 'Checking keychain and blast radius', detail='refused')
+        term.step(
+            'fail', 'credential store',
             detail=(
-                'keychain backend not usable — cannot verify or remove '
-                'credential entries, so `--purge` cannot guarantee nothing '
-                'survives. This means EITHER the `keyring` package is missing OR '
-                'the platform has no working keychain backend (e.g. a headless '
-                'host with no Secret Service). Nothing was removed. Enable/repair '
-                'a keychain backend and retry, or remove the home directory '
-                'manually once you have confirmed no credentials remain.'
+                'this purge includes an operating-system credential entry, '
+                'but the credential store is not responding. Nothing was '
+                'removed. Repair the credential store and retry.'
             ),
             stream=sys.stdout,
         )
         flow.finish(
             'failed',
-            detail='keychain preflight refused purge; nothing was removed',
+            detail='credential-store preflight refused purge; nothing was removed',
         )
         return exit_codes.FAILED
 
     frozen_system_home_safety = None
-    if system_removal:
-        home_refusals: list[tuple[str, str]] = []
-        reduction_refusal = preflight_home_reduction(system_home)
-        if reduction_refusal is not None:
-            home_refusals.append(('system home', reduction_refusal))
-        if home_refusals:
-            flow.stage('preflight', 'Planning home cleanup', detail='refused')
-            for label, refusal in home_refusals:
-                term.step(
-                    'fail',
-                    f'{label} preflight',
-                    detail=f'{refusal}. Nothing was removed.',
-                    stream=sys.stdout,
-                )
-            flow.finish(
-                'failed',
-                detail='home preflight refused uninstall; nothing was removed',
-            )
-            return exit_codes.FAILED
-        try:
-            frozen_system_home_safety = freeze_home_safety(
-                system_home,
-                include_stores=purge,
-            )
-        except OSError as exc:
-            flow.stage('preflight', 'Checking home identity', detail='refused')
+    home_refusals: list[tuple[str, str]] = []
+    reduction_refusal = preflight_home_reduction(system_home)
+    if reduction_refusal is not None:
+        home_refusals.append(('system home', reduction_refusal))
+    if home_refusals:
+        flow.stage('preflight', 'Planning home cleanup', detail='refused')
+        for label, refusal in home_refusals:
             term.step(
-                'fail', 'home preflight',
-                detail=(
-                    f'could not freeze destructive filesystem identity: '
-                    f'{type(exc).__name__}: {exc}. Nothing was removed.'
-                ),
+                'fail',
+                f'{label} preflight',
+                detail=f'{refusal}. Nothing was removed.',
                 stream=sys.stdout,
             )
-            flow.finish(
-                'failed',
-                detail='home identity could not be frozen; nothing was removed',
-            )
-            return exit_codes.FAILED
+        flow.finish(
+            'failed',
+            detail='home preflight refused uninstall; nothing was removed',
+        )
+        return exit_codes.FAILED
+    try:
+        frozen_system_home_safety = freeze_home_safety(
+            system_home,
+            include_stores=purge,
+        )
+    except OSError as exc:
+        flow.stage('preflight', 'Checking home identity', detail='refused')
+        term.step(
+            'fail', 'home preflight',
+            detail=(
+                f'could not freeze destructive filesystem identity: '
+                f'{type(exc).__name__}: {exc}. Nothing was removed.'
+            ),
+            stream=sys.stdout,
+        )
+        flow.finish(
+            'failed',
+            detail='home identity could not be frozen; nothing was removed',
+        )
+        return exit_codes.FAILED
 
     # Freeze every recovery-relevant value before approval. This is an
     # in-memory intent only: the external journal is not written until after
     # approval, revalidation, and lease acquisition.
     from daecore.daemon import update
     from daecore.daemon.uninstall_transaction import build_uninstall_intent
-    from daecore.security.home_identity import load_home_id
-    from daecore.setup.uninstall import count_bundle_records
+    from daecore.setup.uninstall import prove_bundle_adoptable
     from daecore.time_utils import utc_now
 
+    frozen_bundle_proof = None
+    if not purge:
+        try:
+            frozen_bundle_proof = prove_bundle_adoptable(system_home)
+        except (OSError, RuntimeError, ValueError) as exc:
+            flow.stage('preflight', 'Proving the preserved memory bundle', detail='refused')
+            term.step(
+                'fail', 'memory bundle',
+                detail=f'{exc}. Nothing was removed.',
+                stream=sys.stdout,
+            )
+            flow.finish(
+                'failed',
+                detail='the memory bundle could not be proved adoptable',
+            )
+            return exit_codes.FAILED
     try:
-        frozen_home_id = load_home_id(create=False)
-    except Exception:  # noqa: BLE001 - corrupt identity is handled by purge apply
-        frozen_home_id = None
+        frozen_home_id = (
+            frozen_bundle_proof.home_id
+            if frozen_bundle_proof is not None
+            else frozen_key_plan.home_id
+            if frozen_key_plan is not None
+            else home_identity(create=False, home=system_home)
+        )
+    except Exception as exc:
+        flow.stage('preflight', 'Checking home identity', detail='refused')
+        term.step(
+            'fail', 'home identity', detail=f'{exc}. Nothing was removed.',
+            stream=sys.stdout,
+        )
+        flow.finish('failed', detail='home identity is not trustworthy')
+        return exit_codes.FAILED
     frozen_record_count = (
-        count_bundle_records(system_home) if system_removal else None
+        frozen_bundle_proof.record_count
+        if frozen_bundle_proof is not None
+        else None
     )
     frozen_manifest_version = update._current_package_version()
     frozen_manifest_created_at = utc_now().isoformat()
+    frozen_store_targets = tuple(
+        physical
+        for proof in (frozen_system_home_safety,)
+        if proof is not None
+        for _relative, physical, _identity in proof.store_identities
+    ) if purge else ()
     transaction_intent = build_uninstall_intent(
         items=items,
-        scope=scope,
         purge=purge,
         system_home=system_home,
         home_id=frozen_home_id,
         manifest_version=frozen_manifest_version,
         manifest_created_at=frozen_manifest_created_at,
         record_count=frozen_record_count,
+        key_deletion=(
+            frozen_key_plan.as_dict() if frozen_key_plan is not None else None
+        ),
+        bundle_proof=(
+            frozen_bundle_proof.as_dict()
+            if frozen_bundle_proof is not None
+            else None
+        ),
         store_targets=tuple(
-            (proof.target / relative, physical)
-            for proof in (frozen_system_home_safety,)
-            if proof is not None
-            for relative, physical, _identity in proof.store_identities
+            (frozen_system_home_safety.target / relative, physical)
+            for relative, physical, _identity in (
+                frozen_system_home_safety.store_identities
+                if frozen_system_home_safety is not None
+                else ()
+            )
         ),
     )
     flow.stage(
@@ -406,6 +447,20 @@ def _cmd_uninstall(args, *, flow):
         'Reviewing safety and blast radius',
         detail='passed; no mutation performed',
     )
+    if purge and frozen_key_plan is not None:
+        external_count = sum(
+            1 for target in frozen_key_plan.targets if target.external
+        )
+        local_count = len(frozen_key_plan.targets) - external_count
+        term.step(
+            'info',
+            'key material in purge plan',
+            detail=(
+                f'{local_count} home-local item(s), '
+                f'{external_count} credential-store item(s)'
+            ),
+            stream=sys.stdout,
+        )
 
     # Confirmation follows complete read-only preflight. `--yes` only answers
     # the ordinary binary question; purge's unattended path additionally
@@ -426,7 +481,6 @@ def _cmd_uninstall(args, *, flow):
     rc = _confirm_uninstall(
         purge=purge,
         home_path=system_home,
-        scope=scope,
         assume_yes=skip_confirm,
         confirm_purge=confirm_purge,
         dry_run=dry_run,
@@ -465,15 +519,14 @@ def _cmd_uninstall(args, *, flow):
 
     apply_kwargs = {
         'items': items,
-        'scope': scope,
         'dry_run': dry_run,
         'purge': purge,
-        'system_removal': system_removal,
         'system_home': system_home,
         'frozen_record_count': frozen_record_count,
         'frozen_manifest_version': frozen_manifest_version,
         'frozen_manifest_created_at': frozen_manifest_created_at,
-        'frozen_home_id': frozen_home_id,
+        'frozen_key_plan': frozen_key_plan,
+        'frozen_store_targets': frozen_store_targets,
     }
     # Dry-runs never acquire a lease or write a transaction journal.
     if dry_run:
@@ -506,39 +559,33 @@ def _cmd_uninstall(args, *, flow):
         verify_store_terminal_states,
     )
 
-    operation = (
-        'purge' if purge else 'uninstall' if system_removal
-        else f'uninstall-{scope}'
-    )
+    operation = 'purge' if purge else 'uninstall'
     flow.stage(
         'apply',
         'Entering uninstall exclusion',
         detail=(
             'block daemon respawn and host writers through the destructive window'
-            if system_removal
-            else f'serialize host-configuration writers (scope={scope})'
         ),
     )
     lifecycle_lease = None
     host_lease = None
     try:
-        if system_removal:
-            lifecycle_attempt = acquire_lifecycle_lease(
-                LifecycleMode.MAINTENANCE,
-                operation=operation,
+        lifecycle_attempt = acquire_lifecycle_lease(
+            LifecycleMode.MAINTENANCE,
+            operation=operation,
+        )
+        lifecycle_lease = lifecycle_attempt.lease
+        if lifecycle_lease is None:
+            with term.suspend_live_output(stream=sys.stderr):
+                data.emit(json.dumps({
+                    'kind': 'daecore.lifecycle.maintenance',
+                    **lifecycle_attempt.decision.as_dict(),
+                }, sort_keys=True), stream=sys.stderr)
+            flow.finish(
+                'failed',
+                detail='another lifecycle operation owns the control plane',
             )
-            lifecycle_lease = lifecycle_attempt.lease
-            if lifecycle_lease is None:
-                with term.suspend_live_output(stream=sys.stderr):
-                    data.emit(json.dumps({
-                        'kind': 'daecore.lifecycle.maintenance',
-                        **lifecycle_attempt.decision.as_dict(),
-                    }, sort_keys=True), stream=sys.stderr)
-                flow.finish(
-                    'failed',
-                    detail='another lifecycle operation owns the control plane',
-                )
-                return exit_codes.FAILED
+            return exit_codes.FAILED
         host_attempt = acquire_host_config_lease(operation=operation)
         host_lease = host_attempt.lease
     except (LifecycleGateError, OSError) as exc:
@@ -572,52 +619,51 @@ def _cmd_uninstall(args, *, flow):
     held_admission_lease = None
     bound_admission = False
     try:
-        if system_removal:
-            # Full-system removal is an OFFLINE operation: hold the exclusive
-            # admission lease across the destructive window so no new store,
-            # index, or host operation is admitted while the home is being
-            # taken apart. Live holders finish first (the acquire waits for
-            # them); afterwards ordinary admissions refuse with a retryable
-            # after-maintenance decision until this process completes or the
-            # journal-led recovery converges. Under CLI dispatch the admitted
-            # `uninstall.system` context is offline-postured and the lease is
-            # bound to it; a direct handler call without that context still
-            # gets the identical cross-process exclusion.
-            from daecore.operations.context import current_operation_context
-            from daecore.operations.contract import Posture as _Posture
-            from daecore.operations.lease import (
-                acquire_operation_admission_lease,
-            )
+        # Full-system removal is an OFFLINE operation: hold the exclusive
+        # admission lease across the destructive window so no new store,
+        # index, or host operation is admitted while the home is being
+        # taken apart. Live holders finish first (the acquire waits for
+        # them); afterwards ordinary admissions refuse with a retryable
+        # after-maintenance decision until this process completes or the
+        # journal-led recovery converges. Under CLI dispatch the admitted
+        # `uninstall.system` context is offline-postured and the lease is
+        # bound to it; a direct handler call without that context still
+        # gets the identical cross-process exclusion.
+        from daecore.operations.context import current_operation_context
+        from daecore.operations.contract import Posture as _Posture
+        from daecore.operations.lease import (
+            acquire_operation_admission_lease,
+        )
 
-            operation_context = current_operation_context()
-            held_admission_lease = acquire_operation_admission_lease(
-                exclusive=True,
-                timeout_sec=30.0,
+        operation_context = current_operation_context()
+        held_admission_lease = acquire_operation_admission_lease(
+            exclusive=True,
+            timeout_sec=30.0,
+        )
+        if held_admission_lease is None:
+            flow.finish(
+                'failed',
+                detail=(
+                    'active installation operations did not release '
+                    'admission for uninstall'
+                ),
             )
-            if held_admission_lease is None:
-                flow.finish(
-                    'failed',
-                    detail=(
-                        'active installation operations did not release '
-                        'admission for uninstall'
-                    ),
+            return exit_codes.FAILED
+        if (
+            operation_context is not None
+            and operation_context.descriptor.minimum_posture
+            is _Posture.OFFLINE
+        ):
+            try:
+                operation_context.bind_admission_lease(
+                    held_admission_lease,
                 )
-                return exit_codes.FAILED
-            if (
-                operation_context is not None
-                and operation_context.descriptor.minimum_posture
-                is _Posture.OFFLINE
-            ):
-                try:
-                    operation_context.bind_admission_lease(
-                        held_admission_lease,
-                    )
-                except Exception:
-                    held_admission_lease.release()
-                    held_admission_lease = None
-                    raise
+            except Exception:
+                held_admission_lease.release()
                 held_admission_lease = None
-                bound_admission = True
+                raise
+            held_admission_lease = None
+            bound_admission = True
         # The leases close the last plan/apply race. Revalidate once more
         # under authority, then durably publish prepared -> committed before
         # the daemon stop or first host write.
@@ -653,6 +699,53 @@ def _cmd_uninstall(args, *, flow):
                 detail='approved home identity changed; nothing was removed',
             )
             return exit_codes.FAILED
+        if frozen_key_plan is not None:
+            from daecore.security.key_material import revalidate_key_deletion_plan
+
+            key_refusal = revalidate_key_deletion_plan(
+                frozen_key_plan, home=system_home,
+            )
+            if key_refusal is not None:
+                term.step(
+                    'fail',
+                    'approved key plan is stale',
+                    detail=f'{key_refusal}; nothing was removed',
+                    stream=sys.stderr,
+                )
+                flow.finish(
+                    'failed',
+                    detail='approved key material changed; nothing was removed',
+                )
+                return exit_codes.FAILED
+        if frozen_bundle_proof is not None:
+            from daecore.setup.uninstall import prove_bundle_adoptable
+
+            try:
+                locked_bundle_proof = prove_bundle_adoptable(system_home)
+            except (OSError, RuntimeError, ValueError) as exc:
+                term.step(
+                    'fail',
+                    'memory bundle changed before uninstall',
+                    detail=f'{exc}; nothing was removed',
+                    stream=sys.stderr,
+                )
+                flow.finish(
+                    'failed',
+                    detail='the approved memory bundle is no longer adoptable',
+                )
+                return exit_codes.FAILED
+            if locked_bundle_proof != frozen_bundle_proof:
+                term.step(
+                    'fail',
+                    'approved memory bundle is stale',
+                    detail='the store changed after approval; nothing was removed',
+                    stream=sys.stderr,
+                )
+                flow.finish(
+                    'failed',
+                    detail='approved memory bundle changed; nothing was removed',
+                )
+                return exit_codes.FAILED
         transaction = begin_uninstall_transaction(transaction_intent)
         transaction = commit_uninstall_transaction(transaction)
         if bound_admission:
@@ -685,10 +778,7 @@ def _cmd_uninstall(args, *, flow):
                     stream=sys.stderr,
                 )
         if apply_rc == 0:
-            disposition = (
-                'purged' if purge else 'uninstalled' if system_removal
-                else 'scoped_complete'
-            )
+            disposition = 'purged' if purge else 'uninstalled'
             complete_uninstall_transaction(
                 transaction.transaction_id,
                 disposition=disposition,
@@ -703,9 +793,7 @@ def _cmd_uninstall(args, *, flow):
             'complete' if apply_rc == 0 else 'failed',
             detail=(
                 'Daecore home and memory removed' if purge and apply_rc == 0
-                else 'system removed; recoverable memory bundle retained'
-                if system_removal and apply_rc == 0
-                else f'host wiring removed for scope={scope}'
+                else 'installation removed; recoverable memory bundle retained'
                 if apply_rc == 0
                 else 'post-uninstall checks found remaining state'
             ),
@@ -753,25 +841,27 @@ def _cmd_uninstall(args, *, flow):
 def _apply_uninstall_plan(
     *,
     items,
-    scope: str,
     dry_run: bool,
     purge: bool,
-    system_removal: bool,
     system_home: Path,
     frozen_record_count: int | None = None,
     frozen_manifest_version: str | None = None,
     frozen_manifest_created_at: str | None = None,
-    frozen_home_id: str | None = None,
+    frozen_key_plan=None,
+    frozen_store_targets: tuple[Path, ...] = (),
     checkpoint=None,
     completed_steps: tuple[str, ...] = (),
 ):
     """Apply one already-resolved and approved uninstall action plan."""
     from daecore.cli import exit_codes
-    from daecore.security.keychain_common import delete_all_keys, legacy_entries_present
+    from daecore.security.key_material import (
+        execute_key_deletion,
+    )
     from daecore.setup.uninstall import (
         apply_uninstall,
         reduce_home_to_bundle,
-        remove_bundle,
+        remove_bundle_custody,
+        remove_bundle_payload,
         remove_home_root,
         validate_uninstall_plan,
         write_orphaned_manifest,
@@ -794,43 +884,38 @@ def _apply_uninstall_plan(
             )
         return exit_codes.FAILED
 
-    # 1. Stop the daemon so it releases any handle inside the home tree —
-    #    only the full uninstall touches the home, so a scoped run leaves the
-    #    daemon alone.
-    if system_removal:
-        if dry_run:
-            term.step('skip', 'stop daemon', detail='dry-run', stream=sys.stdout)
-        elif 'daemon-stopped' in completed:
-            term.step('skip', 'stop daemon', detail='already completed', stream=sys.stdout)
-        else:
-            stop_status, stop_detail = _stop_daemon_for_uninstall(system_home)
-            if stop_status == 'failed':
-                term.step(
-                    'fail', 'stop daemon', detail=stop_detail, stream=sys.stderr,
-                )
-                return exit_codes.FAILED
+    # 1. Stop the daemon so it releases any handle inside the home tree.
+    if dry_run:
+        term.step('skip', 'stop daemon', detail='dry-run', stream=sys.stdout)
+    elif 'daemon-stopped' in completed:
+        term.step('skip', 'stop daemon', detail='already completed', stream=sys.stdout)
+    else:
+        stop_status, stop_detail = _stop_daemon_for_uninstall(system_home)
+        if stop_status == 'failed':
             term.step(
-                'ok' if stop_status == 'stopped' else 'skip', 'stop daemon',
-                detail=stop_detail, stream=sys.stdout,
+                'fail', 'stop daemon', detail=stop_detail, stream=sys.stderr,
             )
-            complete_step('daemon-stopped')
+            return exit_codes.FAILED
+        term.step(
+            'ok' if stop_status == 'stopped' else 'skip', 'stop daemon',
+            detail=stop_detail, stream=sys.stdout,
+        )
+        complete_step('daemon-stopped')
 
     # 2. Record count for the manifest + receipt — best-effort, taken AFTER the
     #    daemon is stopped (handle released) and closed before the reduce runs.
     record_count = frozen_record_count
 
-    # 3. Host-config scope cleanup — the sentinel-preserving contract.
+    # 3. Host-config cleanup — the sentinel-preserving contract.
     host_reports = apply_uninstall(items, dry_run=dry_run)
     host_errors = any(report.status == 'error' for report in host_reports)
     if not dry_run and not host_errors:
         complete_step('host-unwired')
 
-    # 4. Reduce the installation home to the bundle (full scope only); `runtime/` is
-    #    routed through the busy-interpreter-tolerant remover so the running
-    #    Windows venv can't crash the sweep.
-    if not system_removal:
-        system_reports = []
-    elif not dry_run and 'home-reduced' in completed:
+    # 4. Reduce the installation home to the bundle; `runtime/` is routed
+    #    through the busy-interpreter-tolerant remover so the running Windows
+    #    venv can't crash the sweep.
+    if not dry_run and 'home-reduced' in completed:
         system_reports = []
     else:
         system_reports = reduce_home_to_bundle(
@@ -846,53 +931,124 @@ def _apply_uninstall_plan(
         r.item.kind == 'refuse-home-reduction' for r in system_reports
     )
 
-    # 5. `--purge` deletes this home's keychain entries + bundle; the default
-    #    writes the manifest LAST so the reduce pass can never eat it. A legacy
-    #    shared keychain entry, if present, is retained and reported. A refused
-    #    reduction stops the purge extras too — remove_home_root would
-    #    otherwise rmtree the very directory the guard just protected.
-    keychain_outcomes: dict[str, str] = {}
-    legacy_keychain_entries: dict[str, bool] = {}
-    keychain_failed = False
+    # 5. Purge crosses irreversible boundaries in data-safe order: encrypted
+    #    payload first while its key still exists, then the exact frozen key
+    #    targets, then the custody directory and home root. A failure before
+    #    payload absence is proved leaves every key intact.
+    key_outcomes: dict[str, str] = {}
+    payload_failed = False
+    key_material_failed = False
+    custody_failed = False
     manifest_ok = True
     manifest_detail = ''
     if purge and not reduction_refused:
-        # Delete the keychain material FIRST — before the on-disk bundle. A
-        # backend that fails at call time (despite the preflight) then leaves
-        # the bundle intact and the run recoverable, rather than stranding
-        # credential entries with the store already gone. On a keychain failure
-        # the destructive half is SKIPPED entirely so nothing is stranded.
-        if not dry_run and 'keychain-removed' not in completed:
-            keychain_outcomes = (
-                delete_all_keys(home_id=frozen_home_id)
-                if frozen_home_id is not None
-                else delete_all_keys()
-            )
-            legacy_keychain_entries = legacy_entries_present()
-            keychain_failed = any(
-                s in ('failed', 'backend-unavailable')
-                for s in keychain_outcomes.values()
-            )
-            if not keychain_failed:
-                complete_step('keychain-removed')
-        if not keychain_failed:
-            bundle_already_removed = not dry_run and 'bundle-removed' in completed
-            if not bundle_already_removed:
-                system_reports.extend(remove_bundle(system_home, dry_run=dry_run))
-            # Final wipe so nothing of this home survives. A legacy shared
-            # keychain entry, if present, is retained and reported. This runs
-            # AFTER remove_bundle so the store + sealed key are already gone
-            # even if a busy runtime remnant blocks this last rmtree.
-            if not bundle_already_removed:
-                system_reports.append(remove_home_root(system_home, dry_run=dry_run))
-                bundle_errors = any(
-                    r.status == 'error'
-                    or r.item.kind == 'purge-store-residue'
-                    for r in system_reports
+        blocking_cleanup = host_errors or any(
+            report.status in {'error', 'skip'} for report in system_reports
+        )
+        if blocking_cleanup and not dry_run:
+            payload_failed = True
+        else:
+            if dry_run:
+                system_reports.extend(
+                    remove_bundle_payload(system_home, dry_run=True)
                 )
-                if not dry_run and not bundle_errors:
-                    complete_step('bundle-removed')
-    elif system_removal and not reduction_refused:
+            elif 'payload-removed' not in completed:
+                payload_reports = remove_bundle_payload(system_home, dry_run=False)
+                system_reports.extend(payload_reports)
+                payload_failed = any(
+                    report.status == 'error'
+                    or report.item.kind == 'purge-store-residue'
+                    for report in payload_reports
+                )
+                if not payload_failed:
+                    from daecore.memory.erasure_ledger import (
+                        ERASURE_LEDGER_FILENAME,
+                    )
+
+                    remaining_payload = []
+                    for path in frozen_store_targets:
+                        try:
+                            path.lstat()
+                        except FileNotFoundError:
+                            continue
+                        except OSError as exc:
+                            remaining_payload.append(
+                                f'{path} ({type(exc).__name__}: {exc})'
+                            )
+                        else:
+                            remaining_payload.append(str(path))
+                    remaining_payload.extend(
+                        str(path)
+                        for path in (
+                            system_home / ERASURE_LEDGER_FILENAME,
+                            system_home / f'{ERASURE_LEDGER_FILENAME}-wal',
+                            system_home / f'{ERASURE_LEDGER_FILENAME}-shm',
+                        )
+                        if path.exists()
+                    )
+                    if remaining_payload:
+                        payload_failed = True
+                        term.step(
+                            'fail',
+                            'encrypted payload',
+                            detail=(
+                                'still present: ' + ', '.join(remaining_payload)
+                            ),
+                            stream=sys.stderr,
+                        )
+                if not payload_failed:
+                    complete_step('payload-removed')
+
+            if not payload_failed and not dry_run:
+                if 'key-material-removed' not in completed:
+                    if frozen_key_plan is None or frozen_key_plan.refused:
+                        key_material_failed = True
+                    else:
+                        from daecore.operations.contract import Authority, Effect
+                        from daecore.operations.registry import (
+                            INTERNAL_OPERATION_TYPES,
+                        )
+                        from daecore.operations.runtime import (
+                            domain_authority_scope,
+                        )
+
+                        with domain_authority_scope(
+                            internal_operation_type=INTERNAL_OPERATION_TYPES[
+                                'key-material-management'
+                            ],
+                            authority=Authority.KEY_MATERIAL,
+                            effect=Effect.DESTROY,
+                        ):
+                            deletion = execute_key_deletion(frozen_key_plan)
+                        key_outcomes = deletion.as_dict()
+                        key_material_failed = not deletion.complete
+                        if not key_material_failed:
+                            complete_step('key-material-removed')
+
+                if not key_material_failed:
+                    if 'custody-removed' not in completed:
+                        custody_reports = remove_bundle_custody(
+                            system_home, dry_run=False,
+                        )
+                        system_reports.extend(custody_reports)
+                        custody_failed = any(
+                            report.status == 'error'
+                            for report in custody_reports
+                        )
+                        if not custody_failed:
+                            complete_step('custody-removed')
+                    if not custody_failed and 'home-removed' not in completed:
+                        home_report = remove_home_root(system_home, dry_run=False)
+                        system_reports.append(home_report)
+                        custody_failed = home_report.status == 'error'
+                        if not custody_failed:
+                            complete_step('home-removed')
+            elif dry_run:
+                system_reports.extend(
+                    remove_bundle_custody(system_home, dry_run=True)
+                )
+                system_reports.append(remove_home_root(system_home, dry_run=True))
+    elif not reduction_refused:
         if not dry_run and 'manifest-written' in completed:
             manifest_ok = True
             manifest_detail = 'already completed'
@@ -920,13 +1076,13 @@ def _apply_uninstall_plan(
     term.step(
         'info' if dry_run else 'ok', 'host wiring',
         detail=(
-            f'would unwire {host_removed} artifact(s) (scope={scope})'
+            f'would unwire {host_removed} artifact(s)'
             if dry_run
-            else f'{host_removed} artifact(s) unwired (scope={scope})'
+            else f'{host_removed} artifact(s) unwired'
         ),
         stream=sys.stdout,
     )
-    if system_removal and not reduction_refused:
+    if not reduction_refused:
         term.step(
             'info' if dry_run else 'ok',
             'system removal' if dry_run else 'system removed',
@@ -949,34 +1105,36 @@ def _apply_uninstall_plan(
                 'info', 'memory bundle',
                 detail='would purge store, keys, and manifest', stream=sys.stdout,
             )
-        elif keychain_failed:
-            # The destructive half was SKIPPED to avoid stranding credentials
-            # (keys could not be fully removed) — report honestly: the bundle is
-            # preserved and the run is recoverable once the backend is healthy.
-            k_failed = sorted(a for a, s in keychain_outcomes.items() if s == 'failed')
-            if k_failed:
-                term.step(
-                    'fail', 'keychain',
-                    detail=(
-                        f'could not delete: {", ".join(k_failed)} — on-disk '
-                        'bundle left intact (nothing stranded); retry once the '
-                        'keyring backend is healthy'
-                    ),
-                    stream=sys.stdout,
-                )
-            else:
-                term.step(
-                    'fail', 'keychain',
-                    detail=(
-                        'backend became unavailable — entries not removed; '
-                        'on-disk bundle left intact (nothing stranded), retry '
-                        'after repairing the keyring backend'
-                    ),
-                    stream=sys.stdout,
-                )
+        elif payload_failed:
             term.step(
-                'warn', 'memory bundle',
-                detail='preserved — purge aborted before destroying the store',
+                'fail', 'encrypted payload',
+                detail=(
+                    'purge stopped before key deletion; key material was '
+                    'retained so any surviving encrypted data remains readable'
+                ),
+                stream=sys.stdout,
+            )
+        elif key_material_failed:
+            failed = sorted(
+                label for label, state in key_outcomes.items()
+                if state == 'failed'
+            )
+            term.step(
+                'fail', 'key material',
+                detail=(
+                    'encrypted payload is gone, but key residue remains'
+                    + (f': {", ".join(failed)}' if failed else '')
+                    + '; repair the provider and retry cleanup'
+                ),
+                stream=sys.stdout,
+            )
+        elif custody_failed:
+            term.step(
+                'fail', 'home cleanup',
+                detail=(
+                    'memory payload and planned keys were removed, but '
+                    'non-content home residue remains; retry cleanup'
+                ),
                 stream=sys.stdout,
             )
         else:
@@ -984,32 +1142,17 @@ def _apply_uninstall_plan(
                 'ok', 'memory bundle',
                 detail='purged — store, keys, and manifest removed', stream=sys.stdout,
             )
-            if not dry_run:
-                k_removed = sorted(a for a, s in keychain_outcomes.items() if s == 'removed')
-                if k_removed:
-                    n = len(k_removed)
-                    term.step(
-                        'ok', 'keychain',
-                        detail=f'{n} entr{"y" if n == 1 else "ies"} removed',
-                        stream=sys.stdout,
-                    )
-                else:
-                    term.step(
-                        'ok', 'keychain',
-                        detail='no entries present (TPM / machine-derived branch)',
-                        stream=sys.stdout,
-                    )
-        if not dry_run and any(legacy_keychain_entries.values()):
+            removed = sum(state == 'removed' for state in key_outcomes.values())
             term.step(
-                'warn', 'legacy keychain',
+                'ok', 'key material',
                 detail=(
-                    'legacy shared keychain entry retained — it may serve '
-                    'other Daecore homes on this machine; on a single-install '
-                    'machine, remove it manually from the OS credential manager'
+                    f'{removed} planned item(s) removed'
+                    if key_outcomes
+                    else 'no persistent key material was present'
                 ),
                 stream=sys.stdout,
             )
-    elif system_removal and not reduction_refused:
+    elif not reduction_refused:
         count_txt = (
             f'{record_count} records' if record_count is not None
             else 'record count unavailable'
@@ -1041,35 +1184,37 @@ def _apply_uninstall_plan(
             stream=sys.stdout,
         )
 
-    # Honest exit: a failed (or unverifiable) keychain deletion — computed above,
-    # which also SKIPPED the destructive half so nothing is stranded — an
-    # unwritten manifest, OR a store whose bytes provably survived the purge (a
-    # store dir linked outside the home: the link is removed but its contents
-    # remain) all break the verb's contract. For purge, nothing of this home
-    # survives; a legacy shared keychain entry, if present, is retained and
-    # reported. For default uninstall, `install` must adopt the bundle. Any of
-    # these failures therefore fails the run even though the sweep finished.
+    # Honest exit: every irreversible boundary has its own failure bit. A
+    # linked physical store also fails even when its logical link was removed.
     store_residue = purge and any(
         r.item.kind == 'purge-store-residue' for r in system_reports
     )
-    ok = not errors and manifest_ok and not keychain_failed and not store_residue
+    ok = (
+        not errors
+        and manifest_ok
+        and not payload_failed
+        and not key_material_failed
+        and not custody_failed
+        and not store_residue
+    )
     if not dry_run and ok:
         complete_step('final-state-verified')
     if dry_run:
-        verdict = 'would uninstall' if system_removal else 'would unwire host integration'
+        verdict = 'would uninstall'
     elif purge:
         verdict = (
-            'purge incomplete — keychain namespace could not be removed; '
-            'memory bundle preserved'
-            if keychain_failed else
+            'purge incomplete — encrypted payload could not be fully removed'
+            if payload_failed else
+            'purge incomplete — key material remains after payload erasure'
+            if key_material_failed else
+            'purge incomplete — non-content home residue remains'
+            if custody_failed else
             'purge incomplete — store residue survived; see the warning above'
             if store_residue else
             'uninstalled and purged'
         )
-    elif system_removal:
-        verdict = 'uninstalled'
     else:
-        verdict = f'host integration unwired (scope={scope})'
+        verdict = 'uninstalled'
     term.step(
         'ok' if ok else 'fail',
         'uninstall result',
@@ -1082,16 +1227,11 @@ def _apply_uninstall_plan(
                 'This Daecore home was fully removed. Run `pipx uninstall daecore` to remove the runtime '
                 'seed, then `daecore install` for a fresh bootstrap.'
             )
-        elif system_removal:
+        else:
             note = (
                 'Memory bundle preserved — `daecore install` will adopt it. Other workspaces '
                 'were de-registered from the global registry. Run `pipx uninstall daecore` to '
                 'remove the runtime seed.'
-            )
-        else:
-            note = (
-                'The Daecore system and memory data remain installed. Run '
-                '`daecore uninstall` without --scope for full removal.'
             )
         term.step(
             'info',
@@ -1163,13 +1303,43 @@ def _recover_uninstall_transaction(record, checkpoint):
     intent = record.intent
     try:
         items = reconstruct_host_plan(intent)
-        scope = str(intent['scope'])
         purge = bool(intent['purge'])
-        system_removal = bool(intent['system_removal'])
         system_home = Path(str(intent['system_home']))
         manifest = intent['manifest']
         if not isinstance(manifest, dict):
             raise ValueError('manifest intent is not an object')
+        from daecore.security.key_material import (
+            credential_backend_available,
+            key_deletion_plan_from_dict,
+        )
+        from daecore.setup.uninstall import prove_bundle_adoptable
+
+        frozen_key_plan = None
+        frozen_store_targets = tuple(
+            Path(str(target['physical_path']))
+            for target in intent['store_targets']
+        )
+        if purge:
+            frozen_key_plan = key_deletion_plan_from_dict(
+                intent['key_deletion'], home=system_home,
+            )
+            if frozen_key_plan.refused:
+                raise ValueError(frozen_key_plan.refusal)
+            if (
+                frozen_key_plan.requires_credential_backend
+                and not credential_backend_available()
+                and 'payload-removed' not in record.completed_steps
+            ):
+                raise ValueError(
+                    'the credential store is unavailable; encrypted payload '
+                    'was left in place for a safe retry'
+                )
+        else:
+            current_bundle_proof = prove_bundle_adoptable(system_home)
+            if current_bundle_proof.as_dict() != intent['bundle_proof']:
+                raise ValueError(
+                    'the preserved memory bundle diverged from the committed proof'
+                )
     except Exception as exc:  # noqa: BLE001 - corrupt journals fail closed
         return 1, f'cannot reconstruct committed uninstall intent: {exc}'
 
@@ -1178,29 +1348,27 @@ def _recover_uninstall_transaction(record, checkpoint):
     with contextlib.redirect_stdout(captured_out), contextlib.redirect_stderr(captured_err):
         rc = _apply_uninstall_plan(
             items=items,
-            scope=scope,
             dry_run=False,
             purge=purge,
-            system_removal=system_removal,
             system_home=system_home,
             frozen_record_count=manifest.get('record_count'),
             frozen_manifest_version=str(manifest.get('version') or 'unknown'),
             frozen_manifest_created_at=str(manifest.get('created_at') or ''),
-            frozen_home_id=(
-                str(intent['home_id']) if intent.get('home_id') is not None else None
-            ),
+            frozen_key_plan=frozen_key_plan,
+            frozen_store_targets=frozen_store_targets,
             checkpoint=checkpoint,
             completed_steps=record.completed_steps,
         )
     if rc != 0:
+        if purge:
+            stores_ok, stores_detail = verify_store_terminal_states(intent)
+            if not stores_ok:
+                return 1, stores_detail
         return 1, 'committed uninstall apply did not converge'
 
     hosts_ok, hosts_detail = verify_host_postimages(intent)
     if not hosts_ok:
         return 1, hosts_detail
-    if not system_removal:
-        return 0, 'scoped host wiring converged and verified'
-
     if purge:
         if system_home.exists():
             return 1, f'purge postcondition failed: {system_home} still exists'

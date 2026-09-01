@@ -85,24 +85,16 @@ def _copy_existing(source: Path, target: Path) -> bool:
 
 
 def resolve_encrypted_master_key(config) -> bytes:
-    from daecore.security.sqlcipher_keystore import resolve_key
+    from daecore.security.key_material import resolve_master
 
     try:
-        verdict = resolve_key(
-            config=config,
-            encryption_required=True,
-            create=False,
-            existing_store=True,
+        return bytes(
+            resolve_master(config=config, home=_daecore_home(config)).key
         )
     except Exception as exc:
         raise BackupRestoreError(
             f'could not resolve encrypted-store key for backup/restore: {exc}'
         ) from exc
-    if verdict.key is None:
-        raise BackupRestoreError(
-            'keystore returned no encrypted-store key for backup/restore'
-        )
-    return bytes(verdict.key)
 
 
 def _index_sidecars(path: Path) -> list[Path]:

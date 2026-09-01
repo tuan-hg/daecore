@@ -364,18 +364,15 @@ This stops the daemon, unwires host integration, and removes the side-by-side
 runtime, index, model caches, config/registry, and backups. The OS keychain is
 left intact so the bundle stays decryptable.
 
-To unwire host integration ONLY — leaving the Daecore system and memory data
-installed — pass `--scope user`:
+Uninstall is always installation-wide. It unwires the host target set derived
+from the same inventory setup installs from: sentinel-owned sections and
+entries go while sibling user content is preserved, and a wholly owned file
+whose only content was the Daecore section is deleted rather than left as an
+empty husk.
 
-```bash
-daecore uninstall --scope user
-```
-
-Both scopes unwire the identical host target set, derived from the same
-inventory setup installs from; `all` (the default) additionally removes the
-system. Sentinel-owned sections and entries go while sibling user content is
-preserved, and a wholly owned file whose only content was the Daecore section
-is deleted rather than left as an empty husk.
+To unwire host integration on its own, without removing the installation, edit
+the sentinel-marked sections out of the host files directly — the integration
+pages under `docs/integration/` name the file for each host.
 
 To remove everything, including the memory bundle and its OS-keychain entries
 (nothing survives; not reversible):
@@ -394,7 +391,11 @@ answer.
 
 Full uninstall and purge enter maintenance mode before stopping the daemon.
 Relays, launchers, and clients defer daemon spawning until host unwiring,
-keychain work, home reduction, and final verification are complete.
+home reduction, and final verification are complete. Purge freezes the exact
+store and key targets before approval. It removes and proves the encrypted
+payload absent while the key still exists, then deletes only the approved key
+material and custody records. A failed payload removal therefore leaves its key
+available; a failed key deletion is reported as residue rather than success.
 The process-external lease remains effective if the Daecore home is removed
 and safely recovers a stale owner after a crashed uninstaller. After a
 completed purge, automatic and explicitly in-process MCP launcher modes return

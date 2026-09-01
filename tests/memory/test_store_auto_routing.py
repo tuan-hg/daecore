@@ -66,8 +66,20 @@ class StoreConstructionTests(unittest.TestCase):
     def _cleanup(self) -> None:
         shutil.rmtree(self._home, ignore_errors=True)
 
+    def _patched_master(self, master_key: bytes):
+        """Pin both key-material entries to one master for this construction."""
+        from contextlib import ExitStack
+
+        from daecore.security import key_material as km
+
+        pinned = km.MasterKey(master_key, km.ProviderId.OS_KEYCHAIN)
+        stack = ExitStack()
+        stack.enter_context(patch.object(km, 'resolve_master', lambda **_k: pinned))
+        stack.enter_context(patch.object(km, 'bootstrap_master', lambda *_a, **_k: pinned))
+        return stack
+
     def _create_encrypted_store(self, master_key: bytes) -> None:
-        from daecore.security.keys import derive_project_key
+        from daecore.security.key_material import derive_project_key
         from daecore.storage.encrypted import open_encrypted_db
         from daecore.storage.encrypted_schema import init_encrypted_schema
 
@@ -81,38 +93,13 @@ class StoreConstructionTests(unittest.TestCase):
             conn.close()
 
     def test_fresh_home_provisions_encrypted_store(self) -> None:
-        """Fresh home: bare MemoryStore(config) provisions store.enc, mints
-        normally (create=True rides through), and leaves no plaintext residue."""
+        """A fresh home provisions store.enc and leaves no plaintext residue."""
         from daecore.memory.sqlcipher_backend import SqlcipherBackend
         from daecore.memory.store import MemoryStore
-        from daecore.security import sqlcipher_keystore as _keystore
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreBackend,
-            KeystoreVerdict,
-        )
 
-        sentinel_master = b'\x08' * 32
-        captured: dict = {}
-
-        def fake_resolve(**kwargs):
-            captured.update(kwargs)
-            if kwargs.get('create') is False:
-                return KeystoreVerdict(
-                    backend=KeystoreBackend.UNAVAILABLE, key=None,
-                )
-            return KeystoreVerdict(
-                backend=KeystoreBackend.TPM, key=sentinel_master,
-            )
-
-        original = _keystore.resolve_key
-        _keystore.resolve_key = fake_resolve
+        store = MemoryStore(self._config)
         try:
-            store = MemoryStore(self._config)
             _remember_typed(store, 'fresh encrypted default probe', ['observation'])
-        finally:
-            _keystore.resolve_key = original
-
-        try:
             self.assertIsInstance(store.backend, SqlcipherBackend)
             self.assertTrue(
                 (self._home / 'projects' / 'default' / 'store.enc').is_file(),
@@ -121,79 +108,19 @@ class StoreConstructionTests(unittest.TestCase):
                 (self._memory_dir / 'records.jsonl').exists(),
                 'fresh encrypted homes must not create plaintext residue',
             )
-            self.assertIs(
-                captured.get('create'), True,
-                'a genuinely fresh home (no existing store.enc) must still '
-                'mint normally',
-            )
-            self.assertIs(captured.get('existing_store'), False)
         finally:
             store.backend.close()
 
-    def test_preprovisioned_master_is_reused_before_store_creation(self) -> None:
-        """A sealed master key can predate the first memory store file."""
+    def test_a_master_provisioned_before_the_store_file_is_reused(self) -> None:
+        """A key may legitimately predate the first memory store file."""
         from daecore.memory.store import _resolve_memory_store_key
-        from daecore.security import sqlcipher_keystore as _keystore
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreBackend,
-            KeystoreVerdict,
-        )
+        from daecore.security import key_material as km
 
-        calls = []
-
-        def fake_resolve(**kwargs):
-            calls.append(kwargs)
-            return KeystoreVerdict(
-                backend=KeystoreBackend.TPM,
-                key=b'\x17' * 32,
-            )
-
-        original = _keystore.resolve_key
-        _keystore.resolve_key = fake_resolve
-        try:
+        with self._patched_master(b'\x17' * 32):
             store_dir, key = _resolve_memory_store_key(self._config)
-        finally:
-            _keystore.resolve_key = original
 
         self.assertEqual(store_dir, self._home / 'projects' / 'default')
-        self.assertEqual(len(key), 32)
-        self.assertEqual([call['create'] for call in calls], [False])
-        self.assertIs(calls[0]['existing_store'], False)
-        self.assertFalse((store_dir / 'store.enc').exists())
-
-    def test_machine_derived_probe_does_not_bypass_key_provisioning(self) -> None:
-        """A computed weak key is not evidence of persisted key material."""
-        from daecore.memory.store import _resolve_memory_store_key
-        from daecore.security import sqlcipher_keystore as _keystore
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreBackend,
-            KeystoreVerdict,
-        )
-
-        calls = []
-
-        def fake_resolve(**kwargs):
-            calls.append(kwargs)
-            if kwargs['create'] is False:
-                return KeystoreVerdict(
-                    backend=KeystoreBackend.MACHINE_DERIVED,
-                    key=b'\x18' * 32,
-                )
-            return KeystoreVerdict(
-                backend=KeystoreBackend.TPM,
-                key=b'\x19' * 32,
-            )
-
-        original = _keystore.resolve_key
-        _keystore.resolve_key = fake_resolve
-        try:
-            store_dir, key = _resolve_memory_store_key(self._config)
-        finally:
-            _keystore.resolve_key = original
-
-        self.assertEqual(store_dir, self._home / 'projects' / 'default')
-        self.assertEqual(len(key), 32)
-        self.assertEqual([call['create'] for call in calls], [False, True])
+        self.assertEqual(key, km.derive_project_key(b'\x17' * 32, 'default'))
         self.assertFalse((store_dir / 'store.enc').exists())
 
     def test_create_false_raises_for_unprovisioned_global_store(self) -> None:
@@ -209,154 +136,57 @@ class StoreConstructionTests(unittest.TestCase):
             (self._home / 'projects' / 'default' / 'store.enc').exists()
         )
 
-    def test_create_false_forwards_get_only_to_keystore_for_existing_store(self) -> None:
-        """An EXISTING-store read under create=False must resolve the key
-        GET-ONLY. `create=False` has to be forwarded to `keystore.resolve_key`
-        so a higher-priority tier that only became available AFTER the store was
-        sealed (e.g. TPM appearing on a store first keyed via the OS keychain)
-        cannot MINT a fresh key, win the tier order, and lock the store out. The
-        store-absent short-circuit does not cover this: here the store exists, so
-        resolution actually runs and the create flag must ride through."""
-        from daecore.memory.store import _resolve_memory_store_key
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreBackend,
-            KeystoreVerdict,
-        )
-
-        # Provision the one global memory store so the create=False
-        # store-absent short-circuit does not fire.
-        project_dir = self._home / 'projects' / 'default'
-        project_dir.mkdir(parents=True, exist_ok=True)
-        (project_dir / 'store.enc').touch()
-
-        captured: dict = {}
-
-        def fake_resolve(**kwargs):
-            captured.update(kwargs)
-            return KeystoreVerdict(
-                backend=KeystoreBackend.OS_KEYCHAIN, key=b'\x05' * 32,
-            )
-
-        from daecore.security import sqlcipher_keystore as _keystore
-        original = _keystore.resolve_key
-        _keystore.resolve_key = fake_resolve
-        try:
-            result = _resolve_memory_store_key(self._config, create=False)
-        finally:
-            _keystore.resolve_key = original
-
-        self.assertIsNotNone(result, 'existing store must resolve, not bail')
-        self.assertIs(
-            captured.get('create'), False,
-            'create=False must be forwarded to keystore.resolve_key so an '
-            'existing-store read is get-only and never mints a replacement key',
-        )
-        self.assertIs(
-            captured.get('existing_store'), True,
-            'an existing routed store must be identified to the keychain tier',
-        )
-
-    def test_default_create_true_forces_get_only_over_existing_store(self) -> None:
-        """F1 regression: a bare MemoryStore(config) (create=True default)
-        over an EXISTING store.enc must never mint a replacement key, even
-        in the scenario where the resolver would otherwise mint (namespaced
-        + legacy both miss). Forwarding the caller's create=True unchanged
-        here would let a higher-priority tier that only became available
-        AFTER the store was sealed MINT a fresh key, win the tier order,
-        and render the existing store.enc PERMANENTLY unreadable. The fix
-        forces get-only whenever the store already exists, regardless of
-        what the caller passed -- so construction must fail closed
-        (EcsRequiredButUnavailableError) rather than mint."""
-        from daecore.memory.store import (
-            EcsRequiredButUnavailableError,
-            MemoryStore,
-        )
-        from daecore.security import sqlcipher_keystore as _keystore
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreBackend,
-            KeystoreVerdict,
-        )
-
-        master_key = b'\x30' * 32
-        self._create_encrypted_store(master_key)
-
-        captured: dict = {}
-
-        def fake_resolve(**kwargs):
-            captured.update(kwargs)
-            # A genuinely get-only resolution finding nothing (namespaced
-            # and legacy keychain entries both miss) -- the realistic
-            # outcome of a get-only resolve on a host where the fix did
-            # NOT force create=False would instead be a MINT.
-            return KeystoreVerdict(backend=KeystoreBackend.UNAVAILABLE, key=None)
-
-        original = _keystore.resolve_key
-        _keystore.resolve_key = fake_resolve
-        try:
-            with self.assertRaises(EcsRequiredButUnavailableError):
-                MemoryStore(self._config)
-        finally:
-            _keystore.resolve_key = original
-
-        self.assertIs(
-            captured.get('create'), False,
-            'a default MemoryStore(config) (create=True) over an EXISTING '
-            'store must force create=False through to resolve_key -- '
-            'minting a fresh key over an existing store would render it '
-            'permanently unreadable',
-        )
-        self.assertIs(captured.get('existing_store'), True)
-
-    def test_default_create_true_over_existing_store_reaches_real_resolver_get_only(
+    def test_construction_over_an_existing_store_fails_closed_rather_than_minting(
         self,
     ) -> None:
-        """Same regression, exercised through the REAL sqlcipher_keystore.
-        resolve_key (not mocked at the store.py boundary): both the TPM and
-        OS-keychain tiers are stubbed to fall through (no real keychain /
-        DPAPI touched), so resolve_key would normally escalate to the
-        MACHINE_DERIVED tier and then refuse (encryption required, weak
-        tier not allowed without the explicit opt-out env var) -- this
-        proves the create=False force threads all the way through the real
-        resolver's tier chain, not just a store.py-level mock."""
+        """Minting over a sealed store would make it permanently unreadable.
+
+        A bare ``MemoryStore(config)`` defaults to ``create=True``. Over an
+        existing ``store.enc`` whose key cannot be resolved, construction must
+        refuse rather than provision a replacement.
+        """
         from daecore.memory.store import (
             EcsRequiredButUnavailableError,
             MemoryStore,
         )
-        from daecore.security import sqlcipher_keystore as sk
+        from daecore.security import key_material as km
 
-        master_key = b'\x41' * 32
-        self._create_encrypted_store(master_key)
+        self._create_encrypted_store(b'\x30' * 32)
 
-        keychain_calls: list = []
+        def refuse(*_args, **_kwargs):
+            raise km.KeyMaterialUnavailableError('synthetic: provider unavailable')
 
-        def _tpm_none(**kwargs):
-            return None
-
-        def _keychain_none(**kwargs):
-            keychain_calls.append(kwargs)
-            return None
-
-        # The suite exports the weak-tier opt-out globally; this test pins the
-        # STRICT default, so clear it for the resolver call.
-        import os
-        from unittest.mock import patch as _patch
-
-        strict_env = {
-            k: v for k, v in os.environ.items()
-            if k != 'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'
-        }
-        with _patch.dict(os.environ, strict_env, clear=True), \
-                patch.object(sk, '_try_tpm_backend', _tpm_none), \
-                patch.object(sk, '_try_os_keychain_backend', _keychain_none):
+        with patch.object(km, 'resolve_master', refuse), \
+                patch.object(km, 'bootstrap_master', refuse):
             with self.assertRaises(EcsRequiredButUnavailableError):
                 MemoryStore(self._config)
 
-        self.assertTrue(keychain_calls, 'the OS keychain tier must be consulted')
-        self.assertIs(
-            keychain_calls[-1].get('create'), False,
-            'a default MemoryStore(config) (create=True) over an EXISTING '
-            'store must reach the real resolver with create=False',
+        self.assertTrue(
+            (self._home / 'projects' / 'default' / 'store.enc').is_file(),
+            'the existing store must survive a refused construction',
         )
+
+    def test_an_existing_store_reads_through_get_only_resolution(self) -> None:
+        """An existing store resolves; it never enters the provisioning path."""
+        from daecore.memory.store import _resolve_memory_store_key
+        from daecore.security import key_material as km
+
+        master = b'\x41' * 32
+        self._create_encrypted_store(master)
+        minted: list[str] = []
+
+        def never(*_args, **_kwargs):
+            minted.append('bootstrap')
+            raise AssertionError('an existing store must never provision')
+
+        with patch.object(
+            km, 'resolve_master',
+            lambda **_k: km.MasterKey(master, km.ProviderId.OS_KEYCHAIN),
+        ), patch.object(km, 'bootstrap_master', never):
+            _store_dir, key = _resolve_memory_store_key(self._config)
+
+        self.assertEqual(key, km.derive_project_key(master, 'default'))
+        self.assertEqual(minted, [])
 
 
 class GlobalMemoryStoreRoutingTests(unittest.TestCase):
@@ -450,8 +280,20 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
     def _cleanup(self) -> None:
         shutil.rmtree(self._home, ignore_errors=True)
 
+    def _patched_master(self, master_key: bytes):
+        """Pin both key-material entries to one master for this construction."""
+        from contextlib import ExitStack
+
+        from daecore.security import key_material as km
+
+        pinned = km.MasterKey(master_key, km.ProviderId.OS_KEYCHAIN)
+        stack = ExitStack()
+        stack.enter_context(patch.object(km, 'resolve_master', lambda **_k: pinned))
+        stack.enter_context(patch.object(km, 'bootstrap_master', lambda *_a, **_k: pinned))
+        return stack
+
     def _seed_encrypted_store(self, master_key: bytes) -> None:
-        from daecore.security.keys import derive_project_key
+        from daecore.security.key_material import derive_project_key
         from daecore.storage.encrypted import open_encrypted_db
         from daecore.storage.encrypted_schema import init_encrypted_schema
 
@@ -470,34 +312,22 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
         the resulting connection is refused."""
         from daecore.memory.sqlcipher_backend import SqlcipherBackend
         from daecore.memory.store import MemoryStore
-        from daecore.security import sqlcipher_keystore as _keystore
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreBackend,
-            KeystoreVerdict,
-        )
         from daecore.storage import encrypted as _encrypted
         from daecore.storage import fs_safety
 
         master_key = b'\x50' * 32
         self._seed_encrypted_store(master_key)
 
-        def fake_resolve(**kwargs):
-            return KeystoreVerdict(backend=KeystoreBackend.TPM, key=master_key)
-
         def _refuse(*_args, **_kwargs):
             raise fs_safety.StoreFsUnsafeError('synthetic: unsafe for active use')
 
-        original_resolve = _keystore.resolve_key
-        _keystore.resolve_key = fake_resolve
-        try:
+        with self._patched_master(master_key):
             with patch.object(fs_safety, 'ensure_active_store_fs', _refuse):
                 # Active (default) construction is refused by the guard.
                 with self.assertRaises(fs_safety.StoreFsUnsafeError):
                     MemoryStore(self._config)
                 # recovery_ro bypasses the guard and opens read-only.
                 store = MemoryStore(self._config, recovery_ro=True)
-        finally:
-            _keystore.resolve_key = original_resolve
 
         try:
             self.assertIsInstance(store.backend, SqlcipherBackend)
@@ -508,30 +338,28 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
             store.backend.close()
 
     def test_recovery_ro_never_mints_over_absent_store(self) -> None:
-        """recovery_ro over a project with no store.enc yet must fail
-        closed before ever consulting the keystore -- never mint."""
+        """recovery_ro over a project with no store.enc must fail closed
+        before ever consulting key material -- never mint."""
         from daecore.memory.store import (
             MemoryStore,
             StoreNotProvisionedError,
         )
-        from daecore.security import sqlcipher_keystore as _keystore
+        from daecore.security import key_material as km
 
         calls: list = []
 
-        def fake_resolve(**kwargs):
-            calls.append(kwargs)
-            raise AssertionError('resolve_key must not be called in this scenario')
+        def never(*_args, **_kwargs):
+            calls.append('consulted')
+            raise AssertionError('key material must not be consulted here')
 
-        original = _keystore.resolve_key
-        _keystore.resolve_key = fake_resolve
-        try:
+        with patch.object(km, 'resolve_master', never), \
+                patch.object(km, 'bootstrap_master', never):
             with self.assertRaises(StoreNotProvisionedError):
                 MemoryStore(self._config, recovery_ro=True)
-        finally:
-            _keystore.resolve_key = original
+
         self.assertEqual(
             calls, [],
-            'recovery_ro over an absent store must never consult the keystore',
+            'recovery_ro over an absent store must never consult key material',
         )
 
     def test_safe_home_default_recovery_ro_false_behavior_unchanged(self) -> None:
@@ -539,24 +367,12 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
         unaffected: active mode, normal writes succeed."""
         from daecore.memory.sqlcipher_backend import SqlcipherBackend
         from daecore.memory.store import MemoryStore
-        from daecore.security import sqlcipher_keystore as _keystore
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreBackend,
-            KeystoreVerdict,
-        )
 
         master_key = b'\x51' * 32
         self._seed_encrypted_store(master_key)
 
-        def fake_resolve(**kwargs):
-            return KeystoreVerdict(backend=KeystoreBackend.TPM, key=master_key)
-
-        original = _keystore.resolve_key
-        _keystore.resolve_key = fake_resolve
-        try:
+        with self._patched_master(master_key):
             store = MemoryStore(self._config)
-        finally:
-            _keystore.resolve_key = original
         try:
             self.assertIsInstance(store.backend, SqlcipherBackend)
             self.assertEqual(store.backend._mode, 'active')

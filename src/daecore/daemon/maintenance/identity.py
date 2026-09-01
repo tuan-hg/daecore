@@ -133,7 +133,7 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
         return absent()
     except EcsRequiredButUnavailableError as exc:
         from daecore.memory.store import GLOBAL_MEMORY_STORE_ID
-        from daecore.security.keys import encrypted_artifacts_present
+        from daecore.security.key_material import encrypted_artifacts_present
 
         # `or "."`: memory_root can be present-but-None (repo_root-only
         # configs pass the guard above) and must degrade like an absent
@@ -276,8 +276,8 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
             conn.close()
     except Exception as exc:
         if generation_token(index_path) == snapshot.token:
-            from daecore.security.sqlcipher_keystore import (
-                KeystoreUnavailableError,
+            from daecore.security.key_material import (
+                KeyMaterialUnavailableError,
             )
 
             # Same locked-vs-unreadable distinction as the store capture: a
@@ -289,7 +289,7 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
                 semantic_sha256=_raw_index_family_sha256(snapshot.path),
                 schema_version=(
                     "locked"
-                    if isinstance(exc, KeystoreUnavailableError)
+                    if isinstance(exc, KeyMaterialUnavailableError)
                     else "unreadable"
                 ),
                 config_hash=None,

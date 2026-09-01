@@ -53,7 +53,7 @@ def test_session_holds_and_releases_one_campaign_lease(
     def authority(**_kwargs):
         integrity = object()
         yield SimpleNamespace(
-            key_verdict=SimpleNamespace(key=b"k" * 32, backend="test"),
+            master=SimpleNamespace(key=b"k" * 32, backend="test"),
             ledger=SimpleNamespace(),
             meta_store=SimpleNamespace(),
             integrity=integrity,
@@ -121,7 +121,7 @@ def test_active_campaign_returns_typed_interrupted_result_without_waiting(
     @contextmanager
     def authority(**_kwargs):
         yield SimpleNamespace(
-            key_verdict=SimpleNamespace(key=b"k" * 32, backend="test"),
+            master=SimpleNamespace(key=b"k" * 32, backend="test"),
             ledger=SimpleNamespace(),
             meta_store=SimpleNamespace(),
         )

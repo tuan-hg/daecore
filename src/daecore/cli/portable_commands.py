@@ -5,7 +5,7 @@ TTY, keychain re-authentication, and explicit confirmation. Import validates
 that archive and re-encrypts its content under the destination key.
 
 The encrypted path is operator-explicit-only; the daemon's cached RSS
-master key is not used. Each invocation calls :func:`resolve_key`
+master key is not used. Each invocation calls :func:`resolve_master`
 freshly so the keychain re-authentication is the only sanction for the
 decrypt.
 
@@ -44,9 +44,10 @@ from daecore.operations.rollback_snapshot import (
     rollback_journal_hash,
 )
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
-from daecore.security.sqlcipher_keystore import (
-    KeystoreUnavailableError,
-    resolve_key,
+from daecore.security.key_material import (
+    KeyMaterialUnavailableError,
+    bootstrap_master,
+    resolve_master,
 )
 
 
@@ -185,7 +186,7 @@ def _cmd_export_encrypted(args, config, *, flow) -> int:
     Sovereignty gate order (each step refuses on failure):
       1. TTY presence / explicit ``--non-interactive --confirm-decrypt-export``
          pairing.
-      2. Fresh ``resolve_key(encryption_required=True)`` call; daemon
+      2. Fresh ``resolve_master()`` call; daemon
          RSS-cached keys must not short-circuit this.
       3. Confirmation-sentence prompt on stdin (skipped only in the
          explicit non-interactive case after step 1 cleared).
@@ -231,31 +232,23 @@ def _cmd_export_encrypted(args, config, *, flow) -> int:
         )
         return exit_codes.FAILED
 
-    # Gate 2: fresh resolve_key. The verdict ignores any prior cache
-    # (the function is imported at module top and called via the
-    # module-level name so tests can monkeypatch it cleanly).
+    # Gate 2: fresh resolution. It ignores any prior cache (the function is
+    # imported at module top and called via the module-level name so tests can
+    # monkeypatch it cleanly).
     try:
-        verdict = resolve_key(
-            config=config,
-            encryption_required=True,
-            create=False,
-            existing_store=True,
+        master_key = bytes(
+            resolve_master(
+                config=config,
+                home=_daecore_home_dir(config),
+            ).key
         )
-    except KeystoreUnavailableError as exc:
+    except KeyMaterialUnavailableError as exc:
         _render_failure(
             'encrypted export key access failed',
             str(exc),
             fix='daecore doctor',
         )
         return exit_codes.FAILED
-    if verdict.key is None:
-        _render_failure(
-            'encrypted export key access failed',
-            'keychain re-authentication produced no key',
-            fix='daecore doctor',
-        )
-        return exit_codes.FAILED
-    master_key = bytes(verdict.key)
 
     # Gate 3: confirmation sentence. Skipped only when the
     # non-interactive flag-pair is active (already validated above).
@@ -440,7 +433,7 @@ def _write_project_jsonls(
     guard.
     """
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_memory_key
+    from daecore.security.key_material import derive_memory_key
     from daecore.storage.fs_safety import StoreFsUnsafeError
 
     staging_project_dir.mkdir(parents=True, exist_ok=True)
@@ -754,33 +747,22 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
     # Existing encrypted artifacts require a read-only key lookup before
     # approval. A fresh destination cannot prove key creation without
     # mutating the keychain, so that exact action remains part of apply.
-    from daecore.security.keys import encrypted_artifacts_present
+    from daecore.security.key_material import encrypted_artifacts_present
 
     existing_store = encrypted_artifacts_present(daecore_home)
     dest_master: bytes | None = None
     if existing_store:
         try:
-            verdict = resolve_key(
-                config=config,
-                encryption_required=True,
-                create=False,
-                existing_store=True,
+            dest_master = bytes(
+                resolve_master(config=config, home=daecore_home).key
             )
-        except KeystoreUnavailableError as exc:
+        except KeyMaterialUnavailableError as exc:
             _render_failure(
                 'encrypted import key access failed',
                 str(exc),
                 fix='daecore doctor',
             )
             return exit_codes.FAILED
-        if verdict.key is None:
-            _render_failure(
-                'encrypted import key access failed',
-                'keychain returned no key for destination home',
-                fix='daecore doctor',
-            )
-            return exit_codes.FAILED
-        dest_master = bytes(verdict.key)
 
     flow.stage(
         'approval',
@@ -977,26 +959,18 @@ def _apply_encrypted_import(
     # fresh destination with no key yet defers creation to the cutover
     # window below, where a failure has nothing of value to roll back.
     if dest_master is None:
-        from daecore.security.keys import encrypted_artifacts_present
+        from daecore.security.key_material import encrypted_artifacts_present
 
         existing_preflight = encrypted_artifacts_present(daecore_home)
         try:
-            verdict = resolve_key(
-                config=config,
-                encryption_required=True,
-                create=False,
-                existing_store=existing_preflight,
+            dest_master = bytes(
+                resolve_master(config=config, home=daecore_home).key
             )
-        except KeystoreUnavailableError as exc:
-            raise PortableImportError(
-                f'encrypted import key access failed: {exc}'
-            ) from exc
-        if verdict.key is not None:
-            dest_master = bytes(verdict.key)
-        elif existing_preflight:
-            raise PortableImportError(
-                'keychain returned no key for destination home'
-            )
+        except KeyMaterialUnavailableError as exc:
+            if existing_preflight:
+                raise PortableImportError(
+                    f'encrypted import key access failed: {exc}'
+                ) from exc
 
     staging = Path(tempfile.mkdtemp(prefix='daecore-import-stage-'))
     snapshot: dict[str, Any] | None = None
@@ -1027,26 +1001,26 @@ def _apply_encrypted_import(
                     Authority.KEY_MATERIAL,
                     Effect.MUTATE,
                 )
-                from daecore.security.keys import encrypted_artifacts_present
+                from daecore.security.key_material import encrypted_artifacts_present
 
                 existing_now = encrypted_artifacts_present(daecore_home)
                 if dest_master is None:
                     try:
-                        verdict = resolve_key(
-                            config=config,
-                            encryption_required=True,
-                            create=not existing_now,
-                            existing_store=existing_now,
+                        dest_master = bytes(
+                            resolve_master(
+                                config=config,
+                                home=daecore_home,
+                            ).key
+                            if existing_now
+                            else bootstrap_master(
+                                config=config,
+                                home=daecore_home,
+                            ).key
                         )
-                    except KeystoreUnavailableError as exc:
+                    except KeyMaterialUnavailableError as exc:
                         raise PortableImportError(
                             f'encrypted import key access failed: {exc}'
                         ) from exc
-                    if verdict.key is None:
-                        raise PortableImportError(
-                            'keychain returned no key for destination home'
-                        )
-                    dest_master = bytes(verdict.key)
                 # Extract, checksum-verify, and re-encrypt every project under
                 # the destination key — minutes on a large archive, one
                 # indeterminate blocking op, so a live spinner. A raise inside
@@ -1436,7 +1410,7 @@ def _restore_projects(
     )
     from daecore.memory.schema import MemoryEdge, MemoryEvent, MemoryRecord
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_memory_key
+    from daecore.security.key_material import derive_memory_key
 
     total_records = 0
     projects_src = staging / 'projects'

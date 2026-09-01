@@ -562,7 +562,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         return 1
     if (
         recovery.applied
-        and recovery.status in {RecoveryStatus.RECOVERED, RecoveryStatus.ROLLED_BACK}
+        and recovery.status is RecoveryStatus.ROLLED_BACK
     ):
         flow.stage(
             'preflight',

@@ -91,7 +91,6 @@ def _maintenance_refusal(
 
 _UNINSTALL_OPERATION_TYPES = frozenset({
     "daecore.cli.uninstall.preview",
-    "daecore.cli.uninstall.host",
     "daecore.cli.uninstall.system",
 })
 

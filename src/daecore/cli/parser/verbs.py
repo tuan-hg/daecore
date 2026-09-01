@@ -149,16 +149,7 @@ def _wire_lifecycle_verbs(sub):
     )
     uninstall_p = sub.add_parser(
         'uninstall',
-        help='Remove Daecore setup while preserving memory',
-    )
-    uninstall_p.add_argument(
-        '--scope',
-        choices=('user', 'all'),
-        default='all',
-        help=(
-            'What to remove: `user` unwires host integration only; `all` '
-            '(default) additionally removes the Daecore system.'
-        ),
+        help='Remove this Daecore installation while preserving memory',
     )
     uninstall_p.add_argument(
         '--purge',

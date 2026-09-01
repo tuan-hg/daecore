@@ -1,62 +1,148 @@
 """Public CLI behavior owned by the canonical checkpoint engine."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from daecore.backup import BackupRestoreError
 from daecore.backup.checkpoint import CheckpointRestoreResult, CheckpointResult
 from daecore.cli import backup_commands, exit_codes
 
+PLAN_LINES = ["checkpoint: <path>", "contains: stores=1, records=2"]
+
+
+def _backup_args(tmp_path, **overrides):
+    fields = {"config": None, "path": str(tmp_path / "backup"), "json": False}
+    fields.update(overrides)
+    return SimpleNamespace(**fields)
+
+
+def _restore_args(tmp_path, **overrides):
+    fields = {
+        "config": None,
+        "path": str(tmp_path / "checkpoint"),
+        "json": False,
+        "yes": True,
+    }
+    fields.update(overrides)
+    return SimpleNamespace(**fields)
+
+
+def _engine_stub(monkeypatch, config=None, **members):
+    """Pin the engine and config seams both commands resolve through."""
+    resolved = SimpleNamespace() if config is None else config
+    monkeypatch.setattr(backup_commands, "_load_config", lambda _args: resolved)
+    members.setdefault(
+        'plan_explicit_restore',
+        lambda _config, path: SimpleNamespace(path=Path(path)),
+    )
+    monkeypatch.setattr(
+        backup_commands,
+        "_checkpoint_engine",
+        lambda _config: SimpleNamespace(**members),
+    )
+    monkeypatch.setattr(
+        backup_commands, "_restore_plan_lines", lambda *_a, **_k: list(PLAN_LINES)
+    )
+    return resolved
+
+
+def _stub_manifest(monkeypatch):
+    """``_run_backup`` reads the written manifest back for its ``created_at``."""
+    from daecore.backup.checkpoint import verify
+
+    monkeypatch.setattr(
+        verify, "load_manifest", lambda _path: ({"created_at": "now"}, "d" * 64)
+    )
+
+
+def _checkpoint_result(path):
+    return CheckpointResult(
+        path=path,
+        checkpoint_id="cp-test",
+        manifest_digest="a" * 64,
+        source_digest="b" * 64,
+        meta_included=True,
+        project_count=1,
+        record_count=2,
+        key_envelope_count=1,
+        empty=False,
+    )
+
+
+def _restore_result(path):
+    return CheckpointRestoreResult(
+        path=path,
+        checkpoint_id="cp-test",
+        manifest_digest="a" * 64,
+        meta_restored=True,
+        project_count=1,
+        record_count=2,
+        key_envelope_count=1,
+        replaced_existing=True,
+        index_rebuilt=True,
+        index_chunk_count=14,
+    )
+
+
+# --- backup ------------------------------------------------------------------
+
 
 def test_cmd_backup_creates_canonical_checkpoint(monkeypatch, tmp_path, capsys):
-    config = SimpleNamespace()
     backup_dir = tmp_path / "backup"
-    calls: dict[str, object] = {}
+    calls: list = []
 
-    def _create(path_arg, *, force):
-        calls["create"] = (path_arg, force)
-        return CheckpointResult(
-            path=path_arg,
-            checkpoint_id="cp-test",
-            manifest_digest="a" * 64,
-            source_digest="b" * 64,
-            meta_included=True,
-            project_count=1,
-            record_count=2,
-            key_envelope_count=1,
-            empty=False,
-        )
+    def _create(path_arg):
+        calls.append(path_arg)
+        return _checkpoint_result(path_arg)
 
-    def _engine(config_arg):
-        calls["config"] = config_arg
-        return SimpleNamespace(create_explicit=_create)
+    config = _engine_stub(monkeypatch, create_explicit=_create)
+    _stub_manifest(monkeypatch)
 
-    monkeypatch.setattr(backup_commands, "_load_config", lambda _args: config)
-    monkeypatch.setattr(backup_commands, "_checkpoint_engine", _engine)
+    assert backup_commands.cmd_backup(_backup_args(tmp_path)) == exit_codes.OK
 
-    args = SimpleNamespace(config=None, path=str(backup_dir), force=True)
-    assert backup_commands.cmd_backup(args) == exit_codes.OK
-    assert calls == {"config": config, "create": (backup_dir, True)}
+    assert calls == [backup_dir]
+    assert config is not None
     out = capsys.readouterr().out
-    assert f"backup written to {backup_dir}" in out
+    assert f"checkpoint written to {backup_dir}" in out
+    assert "stores=1, records=2, key_envelopes=1" in out
     assert out.count("lifecycle: Backup") == 1
     assert out.count("  Success! —") == 1
+
+
+def test_backup_json_emits_one_versioned_object(monkeypatch, tmp_path, capsys):
+    backup_dir = tmp_path / "backup"
+    _engine_stub(
+        monkeypatch, create_explicit=lambda path_arg: _checkpoint_result(path_arg)
+    )
+    _stub_manifest(monkeypatch)
+
+    rc = backup_commands.cmd_backup(_backup_args(tmp_path, json=True))
+
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert rc == exit_codes.OK
+    assert payload["schema_version"] == backup_commands.BACKUP_SCHEMA_VERSION
+    assert payload["ok"] is True
+    assert payload["destination"] == str(backup_dir)
+    assert payload["included"] == {
+        "canonical_meta": True,
+        "canonical_stores": 1,
+        "records": 2,
+        "key_envelopes": 1,
+    }
+    assert payload["excluded"] == list(backup_commands.EXCLUDED_SURFACES)
+    assert captured.err == ""
 
 
 def test_backup_failure_has_designed_error_and_next_action(monkeypatch, tmp_path, capsys):
     def _fail(*_args, **_kwargs):
         raise BackupRestoreError("snapshot could not be verified")
 
-    monkeypatch.setattr(backup_commands, "_load_config", lambda _args: SimpleNamespace())
-    monkeypatch.setattr(
-        backup_commands,
-        "_checkpoint_engine",
-        lambda _config: SimpleNamespace(create_explicit=_fail),
-    )
+    _engine_stub(monkeypatch, create_explicit=_fail)
 
-    rc = backup_commands.cmd_backup(
-        SimpleNamespace(config=None, path=str(tmp_path / "backup"), force=False)
-    )
+    rc = backup_commands.cmd_backup(_backup_args(tmp_path))
 
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
@@ -72,16 +158,9 @@ def test_backup_filesystem_refusal_points_to_relocation(monkeypatch, tmp_path, c
     def _refuse(*_args, **_kwargs):
         raise StoreFsUnsafeError("rule=cloud-tag; remediation: relocate first")
 
-    monkeypatch.setattr(backup_commands, "_load_config", lambda _args: SimpleNamespace())
-    monkeypatch.setattr(
-        backup_commands,
-        "_checkpoint_engine",
-        lambda _config: SimpleNamespace(create_explicit=_refuse),
-    )
+    _engine_stub(monkeypatch, create_explicit=_refuse)
 
-    rc = backup_commands.cmd_backup(
-        SimpleNamespace(config=None, path=str(tmp_path / "backup"), force=False)
-    )
+    rc = backup_commands.cmd_backup(_backup_args(tmp_path))
 
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
@@ -89,45 +168,120 @@ def test_backup_filesystem_refusal_points_to_relocation(monkeypatch, tmp_path, c
     assert "fix: daecore store relocate" in captured.err
 
 
-def test_cmd_restore_uses_checkpoint_engine_then_rebuilds_derived_index(
+# --- restore -----------------------------------------------------------------
+
+
+def test_cmd_restore_replaces_canonical_state_then_rebuilds_derived_index(
     monkeypatch,
     tmp_path,
     capsys,
 ) -> None:
-    config = SimpleNamespace()
     checkpoint = tmp_path / "checkpoint"
     calls: list[tuple] = []
 
-    def _restore(config_arg, path_arg, *, force):
-        calls.append(("restore", config_arg, path_arg, force))
-        return CheckpointRestoreResult(
-            path=path_arg,
-            checkpoint_id="cp-test",
-            manifest_digest="a" * 64,
-            meta_restored=True,
-            project_count=1,
-            record_count=2,
-            key_envelope_count=1,
-            replaced_existing=True,
-            index_rebuilt=True,
-            index_chunk_count=14,
-        )
+    def _restore(config_arg, plan_arg):
+        calls.append((config_arg, plan_arg.path))
+        return _restore_result(plan_arg.path)
 
-    monkeypatch.setattr(backup_commands, "_load_config", lambda _args: config)
-    monkeypatch.setattr(
-        backup_commands,
-        "_checkpoint_engine",
-        lambda _config: SimpleNamespace(restore_explicit=_restore),
-    )
-    args = SimpleNamespace(config=None, path=str(checkpoint), force=True)
-    assert backup_commands.cmd_restore(args) == exit_codes.OK
+    config = _engine_stub(monkeypatch, restore_explicit=_restore)
 
-    assert calls == [
-        ("restore", config, checkpoint, True),
-    ]
+    assert backup_commands.cmd_restore(_restore_args(tmp_path)) == exit_codes.OK
+
+    assert calls == [(config, checkpoint)]
     output = capsys.readouterr().out
     assert "canonical state=yes" in output
     assert "derived index=yes" in output
+    for line in PLAN_LINES:
+        assert line in output
+
+
+def test_restore_declined_at_the_prompt_replaces_nothing(monkeypatch, tmp_path, capsys):
+    """The approval is the only gate on a complete replacement, so it must hold."""
+    from daecore.cli import approval
+
+    restored: list[object] = []
+    _engine_stub(
+        monkeypatch, restore_explicit=lambda *a, **k: restored.append(a) or None
+    )
+    monkeypatch.setattr(
+        approval,
+        "approve_binary",
+        lambda **_kwargs: approval.ApprovalDecision(
+            status=approval.ApprovalStatus.DECLINED, detail="declined at the prompt"
+        ),
+    )
+
+    rc = backup_commands.cmd_restore(_restore_args(tmp_path, yes=False))
+
+    captured = capsys.readouterr()
+    assert rc == exit_codes.FAILED
+    assert restored == []
+    assert "restore not approved" in captured.err
+    assert "nothing was replaced" in captured.out
+
+
+def test_restore_json_refuses_without_an_explicit_approval(monkeypatch, tmp_path, capsys):
+    restored: list[object] = []
+    _engine_stub(
+        monkeypatch, restore_explicit=lambda *a, **k: restored.append(a) or None
+    )
+
+    rc = backup_commands.cmd_restore(_restore_args(tmp_path, json=True, yes=False))
+
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == exit_codes.USAGE
+    assert payload["ok"] is False
+    assert "--yes" in payload["detail"]
+    assert restored == []
+
+
+def test_restore_json_emits_one_versioned_object(monkeypatch, tmp_path, capsys):
+    checkpoint = tmp_path / "checkpoint"
+    _engine_stub(
+        monkeypatch,
+        restore_explicit=lambda _c, plan_arg: _restore_result(plan_arg.path),
+    )
+
+    rc = backup_commands.cmd_restore(_restore_args(tmp_path, json=True, yes=True))
+
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert rc == exit_codes.OK
+    assert payload["schema_version"] == backup_commands.RESTORE_SCHEMA_VERSION
+    assert payload["ok"] is True
+    assert payload["checkpoint"] == str(checkpoint)
+    assert payload["restored"] == {
+        "canonical_meta": True,
+        "canonical_stores": 1,
+        "records": 2,
+    }
+    assert payload["index_rebuilt"] is True
+    assert captured.err == ""
+
+
+def test_restore_unreadable_checkpoint_refuses_before_the_prompt(
+    monkeypatch, tmp_path, capsys
+):
+    """A checkpoint that cannot be read is not something to approve replacing."""
+    from daecore.backup.checkpoint import CheckpointError
+
+    restored: list[object] = []
+    _engine_stub(
+        monkeypatch, restore_explicit=lambda *a, **k: restored.append(a) or None
+    )
+
+    def _unreadable(*_args, **_kwargs):
+        raise CheckpointError("manifest digest does not match")
+
+    monkeypatch.setattr(backup_commands, "_restore_plan_lines", _unreadable)
+
+    rc = backup_commands.cmd_restore(_restore_args(tmp_path))
+
+    captured = capsys.readouterr()
+    assert rc == exit_codes.FAILED
+    assert restored == []
+    assert "checkpoint unreadable" in captured.err
+    assert "manifest digest does not match" in captured.err
 
 
 def test_restore_filesystem_refusal_points_to_relocation(monkeypatch, tmp_path, capsys):
@@ -136,16 +290,9 @@ def test_restore_filesystem_refusal_points_to_relocation(monkeypatch, tmp_path, 
     def _refuse(*_args, **_kwargs):
         raise StoreFsUnsafeError("rule=unc; remediation: relocate first")
 
-    monkeypatch.setattr(backup_commands, "_load_config", lambda _args: SimpleNamespace())
-    monkeypatch.setattr(
-        backup_commands,
-        "_checkpoint_engine",
-        lambda _config: SimpleNamespace(restore_explicit=_refuse),
-    )
+    _engine_stub(monkeypatch, restore_explicit=_refuse)
 
-    rc = backup_commands.cmd_restore(
-        SimpleNamespace(config=None, path=str(tmp_path / "checkpoint"), force=False)
-    )
+    rc = backup_commands.cmd_restore(_restore_args(tmp_path))
 
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
@@ -155,20 +302,65 @@ def test_restore_filesystem_refusal_points_to_relocation(monkeypatch, tmp_path, 
 
 def test_restore_checkpoint_error_is_a_designed_failure(monkeypatch, tmp_path, capsys):
     def _refuse(*_args, **_kwargs):
-        raise BackupRestoreError("canonical state already exists")
+        raise BackupRestoreError("checkpoint manifest is not signed")
 
-    monkeypatch.setattr(backup_commands, "_load_config", lambda _args: SimpleNamespace())
-    monkeypatch.setattr(
-        backup_commands,
-        "_checkpoint_engine",
-        lambda _config: SimpleNamespace(restore_explicit=_refuse),
-    )
+    _engine_stub(monkeypatch, restore_explicit=_refuse)
 
-    rc = backup_commands.cmd_restore(
-        SimpleNamespace(config=None, path=str(tmp_path / "checkpoint"), force=False)
-    )
+    rc = backup_commands.cmd_restore(_restore_args(tmp_path))
 
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
-    assert "canonical state already exists" in captured.err
-    assert "fix: daecore doctor" in captured.err
+    assert "checkpoint manifest is not signed" in captured.err
+    assert "fix: daecore status" in captured.err
+
+
+def test_an_unreadable_manifest_after_publication_is_a_designed_failure(
+    monkeypatch, tmp_path, capsys
+):
+    """A checkpoint that publishes but cannot be read back is a failed backup.
+
+    Reading it back outside the failure boundary would turn that into a raw
+    traceback, and on the --json path into no object at all.
+    """
+    from daecore.backup.checkpoint import CheckpointError, verify
+
+    _engine_stub(
+        monkeypatch, create_explicit=lambda path_arg: _checkpoint_result(path_arg)
+    )
+
+    def _unreadable(_path):
+        raise CheckpointError("manifest digest does not match")
+
+    monkeypatch.setattr(verify, "load_manifest", _unreadable)
+
+    rc = backup_commands.cmd_backup(_backup_args(tmp_path, json=True))
+
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == exit_codes.FAILED
+    assert payload["ok"] is False
+    assert "manifest digest does not match" in payload["detail"]
+
+
+def test_a_meta_only_checkpoint_reports_canonical_state_captured(
+    monkeypatch, tmp_path, capsys
+):
+    """Zero project stores is not zero canonical state."""
+    from daecore.backup.checkpoint import CheckpointResult
+
+    meta_only = CheckpointResult(
+        path=tmp_path / "backup",
+        checkpoint_id="cp-test",
+        manifest_digest="a" * 64,
+        source_digest="b" * 64,
+        meta_included=True,
+        project_count=0,
+        record_count=0,
+        key_envelope_count=0,
+        empty=False,
+    )
+    _engine_stub(monkeypatch, create_explicit=lambda _p: meta_only)
+    _stub_manifest(monkeypatch)
+
+    assert backup_commands.cmd_backup(_backup_args(tmp_path)) == exit_codes.OK
+
+    assert "canonical state=yes" in capsys.readouterr().out

@@ -7,7 +7,7 @@ Holds encrypted installation-wide state that cannot live in a project store:
   - per-segment Merkle roots (``merkle_roots``).
 
 The store is **master-key wrapped**: the daemon resolves the master via
-:func:`security.sqlcipher_keystore.resolve_key`, derives a meta-store
+:func:`security.key_material.resolve_master`, derives a meta-store
 key via HKDF (salt ``meta-store``, info pinned in this module), and
 opens ``meta.enc`` with that derived key.  Per-project ``store.enc``
 files use a different HKDF salt (the project id), so a leaked project
@@ -34,23 +34,6 @@ from daecore.storage.encrypted_meta_schema import (
 META_STORE_FILENAME = 'meta.enc'
 """Filename for the daemon-global encrypted meta-store under ``~/.daecore/``."""
 
-META_KEY_HKDF_SALT = b'meta-store'
-"""HKDF salt for the meta-store key derivation.
-
-Distinct from any project id so a leaked project key never collides
-with the meta-store key.  Bytes literal is the entire salt; the info
-string (below) further pins the protocol version.
-"""
-
-META_KEY_HKDF_INFO = b'daecore-archon-meta-key-v1'
-"""HKDF info string for the meta-store key derivation.
-
-This byte string is persisted cryptographic protocol, not public vocabulary.
-It must remain unchanged for every v1 store; schema evolution is handled by
-the encrypted meta-schema version instead of silently deriving a new key.
-"""
-
-
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
 
 
@@ -64,32 +47,6 @@ def _requires_meta_effect(effect: Effect):
         return guarded
 
     return decorate
-
-
-def derive_meta_key(master_key: bytes) -> bytes:
-    """Derive the meta-store SQLCipher key from the master via HKDF.
-
-    Mirrors :func:`security.keys.derive_project_key` shape so the
-    two derivations share a verifiable pattern.  Same master + same
-    HKDF parameters yield the same 32-byte meta key, so the daemon can
-    re-derive on restart without persisting any intermediary.
-    """
-    from cryptography.hazmat.primitives import hashes
-    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-
-    if not isinstance(master_key, bytes | bytearray):
-        raise TypeError('master_key must be bytes-like')
-    if len(master_key) != 32:
-        raise ValueError(
-            f'master_key must be 32 bytes; got {len(master_key)}'
-        )
-    hkdf = HKDF(
-        algorithm=hashes.SHA256(),
-        length=32,
-        salt=META_KEY_HKDF_SALT,
-        info=META_KEY_HKDF_INFO,
-    )
-    return hkdf.derive(bytes(master_key))
 
 
 class MetaStore:
@@ -355,10 +312,12 @@ def open_meta_store(
     """Factory: derive the meta key + return an open MetaStore.
 
     Caller supplies the resolved master key from
-    :func:`security.sqlcipher_keystore.resolve_key`. Use this rather
+    :func:`security.key_material.resolve_master`. Use this rather
     than constructing :class:`MetaStore` directly so the HKDF derivation
     cannot diverge across call sites.
     """
+    from daecore.security.key_material import derive_meta_key
+
     meta_key = derive_meta_key(master_key)
     return MetaStore(
         Path(home),
@@ -370,10 +329,7 @@ def open_meta_store(
 
 __all__ = [
     'EncryptedDbUnavailable',
-    'META_KEY_HKDF_INFO',
-    'META_KEY_HKDF_SALT',
     'META_STORE_FILENAME',
     'MetaStore',
-    'derive_meta_key',
     'open_meta_store',
 ]

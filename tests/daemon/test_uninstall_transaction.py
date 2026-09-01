@@ -48,19 +48,30 @@ def _resolved_markdown_item(path: Path) -> UninstallItem:
 def _intent(
     tmp_path: Path,
     *,
-    scope: str = 'all',
     purge: bool = False,
 ) -> dict:
     item = _resolved_markdown_item(tmp_path / 'AGENTS.md')
+    system_home = (tmp_path / 'system-home').resolve(strict=False)
     return build_uninstall_intent(
         items=[item],
-        scope=scope,
         purge=purge,
-        system_home=tmp_path / 'system-home',
+        system_home=system_home,
         home_id='a' * 32,
         manifest_version='1.0.0',
         manifest_created_at='2026-07-13T00:00:00+00:00',
-        record_count=7,
+        record_count=0,
+        key_deletion=(
+            {'home_id': 'a' * 32, 'targets': []} if purge else None
+        ),
+        bundle_proof=None if purge else {
+            'home': str(system_home),
+            'home_id': 'a' * 32,
+            'provider': None,
+            'stores': [],
+            'erasure_present': False,
+            'erasure_marker_count': 0,
+            'record_count': 0,
+        },
     )
 
 
@@ -80,6 +91,29 @@ def test_journal_persists_hashes_and_intent_but_no_host_payload_or_secrets(
     assert 'payload' not in host
     assert 'must-not-enter-journal' not in raw
     assert transaction.transaction_id == payload['transaction_id']
+
+
+def test_incomplete_current_intent_refuses_before_journal_publication(
+    tmp_path: Path,
+) -> None:
+    """A malformed current plan must not become a system-wide admission barrier."""
+    from daecore.daemon.uninstall_transaction import TransactionIntegrityError
+
+    intent = build_uninstall_intent(
+        items=[],
+        purge=False,
+        system_home=tmp_path / 'system-home',
+        home_id=None,
+        manifest_version='1.0.0',
+        manifest_created_at='2026-07-13T00:00:00+00:00',
+        record_count=0,
+        bundle_proof=None,
+    )
+
+    with pytest.raises(TransactionIntegrityError, match='bundle-adoption proof'):
+        begin_uninstall_transaction(intent)
+
+    assert not uninstall_journal_path().exists()
 
 
 def test_prepared_transaction_rolls_back_without_running_executor(
@@ -131,50 +165,28 @@ def test_committed_full_transaction_rolls_forward_once_and_tombstones_uninstalle
     assert calls == [transaction.transaction_id]
 
 
-def test_committed_scoped_transaction_recovers_without_fencing_daemon(
-    tmp_path: Path,
-) -> None:
-    from daecore.daemon.lifecycle_gate import (
-        LifecycleMode,
-        acquire_host_config_lease,
-        acquire_lifecycle_lease,
-    )
-
-    transaction = begin_uninstall_transaction(_intent(tmp_path, scope='project'))
+def test_current_journal_rejects_retired_scope_fields(tmp_path: Path) -> None:
+    transaction = begin_uninstall_transaction(_intent(tmp_path))
     commit_uninstall_transaction(transaction)
+    path = uninstall_journal_path()
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    payload['intent']['scope'] = 'user'
+    payload['intent']['system_removal'] = False
+    payload['plan_hash'] = hashlib.sha256(
+        json.dumps(
+            payload['intent'],
+            sort_keys=True,
+            separators=(',', ':'),
+            ensure_ascii=False,
+        ).encode('utf-8')
+    ).hexdigest()
+    path.write_text(json.dumps(payload), encoding='utf-8')
 
-    observed: dict[str, bool] = {}
+    result = recover_uninstall_transaction()
 
-    def recover_scoped(_record, _checkpoint):
-        competing_writer = acquire_host_config_lease(operation='setup')
-        observed['writer_excluded'] = competing_writer.lease is None
-        startup = acquire_lifecycle_lease(LifecycleMode.STARTUP, operation='serve')
-        observed['daemon_available'] = startup.lease is not None
-        if startup.lease is not None:
-            startup.lease.release()
-        return 0, 'host wiring converged'
-
-    result = recover_uninstall_transaction(
-        executor=recover_scoped,
-    )
-
-    assert result.status is RecoveryStatus.RECOVERED
-    assert result.spawn_allowed is True
-    assert result.applied is True
-    assert observed == {'writer_excluded': True, 'daemon_available': True}
-    record = read_uninstall_transaction()
-    assert record is not None
-    assert record.disposition == 'scoped_complete'
-
-    writer_after_recovery = acquire_host_config_lease(operation='setup')
-    assert writer_after_recovery.lease is not None
-    writer_after_recovery.lease.release()
-
-    already_complete = recover_uninstall_transaction(
-        executor=lambda *_args: pytest.fail('terminal recovery must not rerun'),
-    )
-    assert already_complete.status is RecoveryStatus.RECOVERED
-    assert already_complete.applied is False
+    assert result.status is RecoveryStatus.FAILED
+    assert result.spawn_allowed is False
+    assert 'retired scope fields' in result.reason
 
 
 def test_failed_committed_recovery_remains_durable_and_fences_full_startup(
@@ -224,7 +236,7 @@ def test_plan_hash_tampering_fails_closed(
     commit_uninstall_transaction(transaction)
     path = uninstall_journal_path()
     payload = json.loads(path.read_text(encoding='utf-8'))
-    payload['intent']['scope'] = 'project'
+    payload['intent']['purge'] = True
     path.write_text(json.dumps(payload), encoding='utf-8')
 
     result = recover_uninstall_transaction()
@@ -245,23 +257,10 @@ def _rewrite_journal_without_store_targets() -> None:
     path.write_text(json.dumps(payload), encoding='utf-8')
 
 
-def test_legacy_non_purge_journal_without_store_targets_remains_recoverable(
-    tmp_path: Path,
-) -> None:
+def test_current_journal_requires_frozen_store_targets(tmp_path: Path) -> None:
+    from daecore.scripts import mcp_relay
+
     transaction = begin_uninstall_transaction(_intent(tmp_path))
-    commit_uninstall_transaction(transaction)
-    _rewrite_journal_without_store_targets()
-
-    record = read_uninstall_transaction()
-
-    assert record is not None
-    assert record.intent.get('store_targets') is None
-
-
-def test_legacy_purge_journal_without_frozen_store_targets_fails_closed(
-    tmp_path: Path,
-) -> None:
-    transaction = begin_uninstall_transaction(_intent(tmp_path, purge=True))
     commit_uninstall_transaction(transaction)
     _rewrite_journal_without_store_targets()
 
@@ -269,7 +268,8 @@ def test_legacy_purge_journal_without_frozen_store_targets_fails_closed(
 
     assert result.status is RecoveryStatus.FAILED
     assert result.spawn_allowed is False
-    assert 'frozen physical store targets' in result.reason
+    assert 'store targets are invalid' in result.reason
+    assert mcp_relay._native_uninstall_spawn_refusal() is not None
 
 
 def test_full_terminal_disposition_mismatch_fails_closed(
@@ -284,9 +284,8 @@ def test_full_terminal_disposition_mismatch_fails_closed(
     path = uninstall_journal_path()
     payload = json.loads(path.read_text(encoding='utf-8'))
     # The intent hash still matches. Phase/disposition consistency is a
-    # separate integrity invariant: a full uninstall cannot complete as a
-    # scoped transaction and thereby reopen daemon startup.
-    payload['disposition'] = 'scoped_complete'
+    # separate integrity invariant: an unknown terminal cannot reopen startup.
+    payload['disposition'] = 'unknown-terminal'
     path.write_text(json.dumps(payload), encoding='utf-8')
 
     result = recover_uninstall_transaction()
@@ -349,7 +348,8 @@ from daecore.daemon.uninstall_transaction import begin_uninstall_transaction, bu
 lifecycle = acquire_lifecycle_lease(LifecycleMode.MAINTENANCE, operation="hard-kill-test")
 host = acquire_host_config_lease(operation="hard-kill-test")
 assert lifecycle.lease is not None and host.lease is not None
-intent = build_uninstall_intent(items=[], scope="all", purge=False, system_home=Path({str(tmp_path / 'home')!r}), home_id=None, manifest_version="1.0.0", manifest_created_at="2026-07-13T00:00:00+00:00", record_count=None)
+system_home = Path({str(tmp_path / 'home')!r}).resolve(strict=False)
+intent = build_uninstall_intent(items=[], purge=False, system_home=system_home, home_id=None, manifest_version="1.0.0", manifest_created_at="2026-07-13T00:00:00+00:00", record_count=0, bundle_proof={{"home": str(system_home), "home_id": None, "provider": None, "stores": [], "erasure_present": False, "erasure_marker_count": 0, "record_count": 0}})
 transaction = begin_uninstall_transaction(intent)
 if {commit!r}:
     commit_uninstall_transaction(transaction)
@@ -407,7 +407,7 @@ time.sleep(60)
                 'daemon-stopped',
                 'host-unwired',
                 'home-reduced',
-                'keychain-removed',
+                'payload-removed',
             ),
         ),
         (
@@ -416,8 +416,8 @@ time.sleep(60)
                 'daemon-stopped',
                 'host-unwired',
                 'home-reduced',
-                'keychain-removed',
-                'bundle-removed',
+                'payload-removed',
+                'key-material-removed',
             ),
         ),
         (
@@ -426,8 +426,10 @@ time.sleep(60)
                 'daemon-stopped',
                 'host-unwired',
                 'home-reduced',
-                'keychain-removed',
-                'bundle-removed',
+                'payload-removed',
+                'key-material-removed',
+                'custody-removed',
+                'home-removed',
                 'final-state-verified',
             ),
         ),
@@ -491,3 +493,11 @@ def _assert_external_journal() -> None:
         value = os.environ.get(env_name)
         if value:
             assert not path.is_relative_to(Path(value).resolve(strict=False))
+
+
+def test_the_current_schema_is_readable_and_the_relay_agrees() -> None:
+    """The native relay and product owner must accept the same one schema."""
+    from daecore.daemon.uninstall_transaction import JOURNAL_SCHEMA_VERSION
+    from daecore.scripts.mcp_relay import UNINSTALL_JOURNAL_SCHEMA_VERSION
+
+    assert UNINSTALL_JOURNAL_SCHEMA_VERSION == JOURNAL_SCHEMA_VERSION

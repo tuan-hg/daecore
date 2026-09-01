@@ -31,7 +31,7 @@ def test_reduce_preserves_the_encrypted_erasure_authority(tmp_path):
     assert (home / 'projects' / 'default' / 'store.enc').exists()
 
     # --purge is the opposite promise: nothing of this home survives.
-    reports = uninstall.remove_bundle(home, dry_run=False)
+    reports = uninstall.remove_bundle_payload(home, dry_run=False)
     assert not (home / 'erasure.enc').exists()
     assert not (home / 'erasure.enc-wal').exists()
     assert any(r.item.target_path == home / 'erasure.enc' for r in reports)

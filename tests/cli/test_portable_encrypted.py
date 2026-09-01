@@ -219,23 +219,21 @@ def _config_for(home: Path):
     )
 
 
-def _fake_resolve_key(master_key: bytes, *, call_log: list[dict] | None = None):
-    """Return a factory matching ``resolve_key`` signature.
+def _fake_resolve_master(master_key: bytes, *, call_log: list[dict] | None = None):
+    """Return a factory matching ``resolve_master`` signature.
 
     Records each call into ``call_log`` so tests can assert keychain
     re-auth ran for THIS invocation, not via daemon-RSS cache.
     """
-    from daecore.security.sqlcipher_keystore import (
-        KeystoreBackend,
-        KeystoreVerdict,
+    from daecore.security.key_material import (
+        MasterKey,
+        ProviderId,
     )
 
     def _impl(**kwargs):
         if call_log is not None:
             call_log.append(kwargs)
-        return KeystoreVerdict(
-            backend=KeystoreBackend.OS_KEYCHAIN, key=master_key,
-        )
+        return MasterKey(master_key, ProviderId.OS_KEYCHAIN)
 
     return _impl
 
@@ -278,21 +276,21 @@ def _patched_resolve(
 ):
     """Patch command and read-only identity key resolution for one test."""
     from daecore.cli import portable_commands
-    from daecore.security import sqlcipher_keystore
+    from daecore.security import key_material
 
-    original = portable_commands.resolve_key
-    original_global = sqlcipher_keystore.resolve_key
-    portable_commands.resolve_key = (
+    original = portable_commands.resolve_master
+    original_global = key_material.resolve_master
+    portable_commands.resolve_master = (
         resolve_fn
         if resolve_fn is not None
-        else _fake_resolve_key(master_key, call_log=call_log)
+        else _fake_resolve_master(master_key, call_log=call_log)
     )
-    sqlcipher_keystore.resolve_key = _fake_resolve_key(master_key)
+    key_material.resolve_master = _fake_resolve_master(master_key)
     try:
         yield
     finally:
-        portable_commands.resolve_key = original
-        sqlcipher_keystore.resolve_key = original_global
+        portable_commands.resolve_master = original
+        key_material.resolve_master = original_global
 
 
 class _FakeImportFence:
@@ -420,10 +418,10 @@ class PortableEncryptedExportTests(unittest.TestCase):
         )
 
     def test_export_keychain_reauth_required(self) -> None:
-        """Export calls resolve_key freshly each invocation.
+        """Export calls resolve_master freshly each invocation.
 
         Simulates a stale "daemon RSS cache" sentinel via env var; the
-        verb path must not consult that and instead calls resolve_key
+        verb path must not consult that and instead calls resolve_master
         (the only legitimate operator-explicit signal).
         """
         from daecore.cli import portable_commands
@@ -447,24 +445,13 @@ class PortableEncryptedExportTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertGreaterEqual(
             len(call_log), 1,
-            'resolve_key must be called freshly during export — daemon '
+            'resolve_master must be called freshly during export — daemon '
             'RSS cache must not short-circuit the keychain re-auth.',
         )
-        # Verify the call was made with encryption_required True so
-        # the machine-derived fallback is refused by the encrypted-store gate.
-        self.assertTrue(
-            any(kw.get('encryption_required') is True for kw in call_log),
-            'resolve_key must be called with encryption_required=True so '
-            'machine-derived keys remain unavailable for encrypted export.',
-        )
-        self.assertTrue(
-            all(kw.get('create') is False for kw in call_log),
-            'export reads existing encrypted bytes and must never mint a key',
-        )
-        self.assertTrue(
-            all(kw.get('existing_store') is True for kw in call_log),
-            'export must identify the existing-store resolution branch',
-        )
+        # Export reads existing encrypted bytes and never mints. That is a
+        # property of ``resolve_master`` itself, which is get-only and is
+        # proved in tests/security/key_material/test_resolution.py; what
+        # matters here is that export goes through it rather than a cache.
 
     def test_export_confirmation_sentence_required(self) -> None:
         """Wrong sentence → refuse + no archive."""
@@ -697,7 +684,7 @@ class PortableEncryptedExportTests(unittest.TestCase):
     def test_import_empty_archive_atomically_clears_forced_destination(self) -> None:
         from daecore.cli import portable_commands
         from daecore.memory.sqlcipher_backend import SqlcipherBackend
-        from daecore.security.keys import derive_memory_key
+        from daecore.security.key_material import derive_memory_key
 
         staging = self._tmp / 'empty-archive'
         staging.mkdir(parents=True)
@@ -729,7 +716,7 @@ class PortableEncryptedExportTests(unittest.TestCase):
     def test_import_keyboard_interrupt_restores_destination_snapshot(self) -> None:
         from daecore.cli import portable_commands
         from daecore.memory.sqlcipher_backend import SqlcipherBackend
-        from daecore.security.keys import derive_memory_key
+        from daecore.security.key_material import derive_memory_key
 
         dest_home = self._tmp / 'dest-interrupted-import'
         dest_dir = dest_home / 'projects' / 'default'
@@ -1275,10 +1262,10 @@ class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
         )
 
     def test_fresh_import_explicitly_allows_destination_key_creation(self) -> None:
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreBackend,
-            KeystoreVerdict,
-        )
+        """Pre-flight observes; only the cutover is allowed to mint."""
+        from daecore.cli import portable_commands
+        from daecore.security import key_material
+        from daecore.security.key_material import MasterKey, ProviderId
 
         dest_home, dest_config = self._fresh_dest()
         args = self._import_args(
@@ -1286,36 +1273,40 @@ class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
             non_interactive=True,
             confirm_decrypt_import=True,
         )
-        resolve_calls: list[dict] = []
+        order: list[str] = []
 
-        def keyless_until_created(**kwargs):
-            # A fresh destination has no provisioned key: get-only
-            # resolution misses; only the explicit create call mints.
-            resolve_calls.append(kwargs)
-            return KeystoreVerdict(
-                backend=KeystoreBackend.OS_KEYCHAIN,
-                key=self.MASTER_KEY if kwargs.get('create') else None,
+        def _resolve(**_kwargs):
+            order.append('resolve')
+            return MasterKey(self.MASTER_KEY, ProviderId.OS_KEYCHAIN)
+
+        def _bootstrap(*_args, **_kwargs):
+            order.append('bootstrap')
+            return MasterKey(self.MASTER_KEY, ProviderId.OS_KEYCHAIN)
+
+        original = portable_commands.bootstrap_master
+        original_global = key_material.bootstrap_master
+        portable_commands.bootstrap_master = _bootstrap
+        key_material.bootstrap_master = _bootstrap
+        try:
+            rc = self._run_import(
+                args,
+                dest_config,
+                stdin_text='',
+                stdin_isatty=False,
+                resolve_fn=_resolve,
             )
-
-        rc = self._run_import(
-            args,
-            dest_config,
-            stdin_text='',
-            stdin_isatty=False,
-            resolve_fn=keyless_until_created,
-        )
+        finally:
+            portable_commands.bootstrap_master = original
+            key_material.bootstrap_master = original_global
 
         self.assertEqual(rc, 0)
-        self.assertEqual(len(resolve_calls), 2)
-        # Pre-flight resolution is get-only: a locked keystore must refuse
-        # the import before any destructive step, and observation never
-        # mints material.
-        self.assertFalse(resolve_calls[0]['create'])
-        self.assertFalse(resolve_calls[0]['existing_store'])
-        # Creation happens inside the cutover window, where a fresh
-        # destination has nothing of value to roll back.
-        self.assertTrue(resolve_calls[1]['create'])
-        self.assertFalse(resolve_calls[1]['existing_store'])
+        # A fresh destination holds no ciphertext, so pre-flight has nothing
+        # to open: exactly one key acquisition happens, inside the cutover
+        # window, where there is nothing of value to roll back.
+        self.assertEqual(len(order), 1)
+        self.assertTrue(
+            (dest_home / 'projects' / self._project_id / 'store.enc').is_file()
+        )
 
     def test_unsafe_destination_refuses_before_force_removes_existing_store(self) -> None:
         from daecore.storage.fs_safety import StoreFsUnsafeError

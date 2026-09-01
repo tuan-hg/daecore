@@ -10,7 +10,7 @@ from daecore.inference.providers import (
     query_path_providers,
     rerank_providers,
 )
-from tests.security.test_providers import _IsolatedHome
+from tests.inference.test_providers import _IsolatedHome
 
 
 class FailSafeFloorTests(_IsolatedHome):

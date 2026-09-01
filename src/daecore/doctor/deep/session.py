@@ -49,9 +49,10 @@ def _scratch_capacity(scratch_root: Path | str | None) -> int:
     return int(shutil.disk_usage(probe).free)
 
 
-def _key_backend_name(key_verdict: Any) -> str:
-    backend = getattr(key_verdict, "backend", None)
-    value = getattr(backend, "value", backend)
+def _key_provider_name(master: Any) -> str:
+    """The content-free provider name for one resolved master."""
+    provider = getattr(master, "provider", None)
+    value = getattr(provider, "value", provider)
     return "unknown" if value is None else str(value)
 
 
@@ -189,12 +190,12 @@ def run_deep_doctor(
             try:
                 checkpoint_engine = CanonicalCheckpointEngine(
                     home,
-                    bytes(authority.key_verdict.key),
+                    bytes(authority.master.key),
                 )
                 provider_set = build_assurance_provider_set(
                     home=home,
                     config=config,
-                    key_verdict=authority.key_verdict,
+                    master=authority.master,
                     meta_store=authority.meta_store,
                     ledger=authority.ledger,
                     catalog=catalog,
@@ -217,7 +218,7 @@ def run_deep_doctor(
                     authority.meta_store,
                     authority.ledger,
                     monitor,
-                    master_key=bytes(authority.key_verdict.key),
+                    master_key=bytes(authority.master.key),
                     integrity_owner=authority.integrity,
                 )
                 index_base = Path(
@@ -226,8 +227,8 @@ def run_deep_doctor(
                 identity = DeepSubjectIdentity(
                     home,
                     catalog_digest=catalog.digest,
-                    master_key=bytes(authority.key_verdict.key),
-                    key_backend=_key_backend_name(authority.key_verdict),
+                    master_key=bytes(authority.master.key),
+                    key_backend=_key_provider_name(authority.master),
                     index_base=index_base,
                 )
 

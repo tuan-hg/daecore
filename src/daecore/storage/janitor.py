@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import ctypes
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -102,12 +103,90 @@ class PruneAction:
     ``bytes`` is the recursive size on disk (a single file's size for a
     file-kind action; the sum of every file under it for a directory-kind
     action) -- used only for reporting, never for the prune decision.
+
+    ``preimage`` freezes what the planner saw. Execution re-reads it and skips
+    any path that changed in between, so a preview a person reviewed can never
+    delete something else by the time they approve it.
     """
 
     path: Path
     kind: str  # 'reclassify_backup' | 'quarantined_generation' | 'crash_orphan'
     reason: str
     bytes: int
+    preimage: tuple | None = None
+
+
+def _path_preimage(path: Path) -> tuple | None:
+    """An exact content and structure identity for one planned path.
+
+    Returns None when the path cannot be stat'd, which execution treats as a
+    changed candidate and skips.
+    """
+    try:
+        stat = path.lstat()
+        if path.is_symlink():
+            return ('symlink', os.readlink(path), int(stat.st_mtime_ns))
+        if not path.is_dir():
+            digest = hashlib.sha256()
+            with path.open('rb') as handle:
+                while chunk := handle.read(1024 * 1024):
+                    digest.update(chunk)
+            after = path.stat()
+            if (
+                after.st_size != stat.st_size
+                or after.st_mtime_ns != stat.st_mtime_ns
+            ):
+                return None
+            return (
+                'file',
+                stat.st_size,
+                int(stat.st_mtime_ns),
+                digest.hexdigest(),
+            )
+
+        digest = hashlib.sha256()
+        digest.update(b'directory\0')
+        for root, directories, files in os.walk(path, topdown=True, followlinks=False):
+            directories.sort()
+            files.sort()
+            root_path = Path(root)
+            for name in tuple(directories) + tuple(files):
+                child = root_path / name
+                relative = child.relative_to(path).as_posix().encode(
+                    'utf-8', errors='surrogateescape',
+                )
+                child_stat = child.lstat()
+                digest.update(len(relative).to_bytes(8, 'big'))
+                digest.update(relative)
+                digest.update(int(child_stat.st_mtime_ns).to_bytes(8, 'big', signed=True))
+                if child.is_symlink():
+                    target = os.readlink(child).encode(
+                        'utf-8', errors='surrogateescape',
+                    )
+                    digest.update(b'link\0' + len(target).to_bytes(8, 'big') + target)
+                    if name in directories:
+                        directories.remove(name)
+                    continue
+                if child.is_dir():
+                    digest.update(b'dir\0')
+                    continue
+                digest.update(b'file\0')
+                digest.update(child_stat.st_size.to_bytes(8, 'big'))
+                with child.open('rb') as handle:
+                    while chunk := handle.read(1024 * 1024):
+                        digest.update(chunk)
+                after = child.stat()
+                if (
+                    after.st_size != child_stat.st_size
+                    or after.st_mtime_ns != child_stat.st_mtime_ns
+                ):
+                    return None
+        after_root = path.stat()
+        if after_root.st_mtime_ns != stat.st_mtime_ns:
+            return None
+        return ('directory', int(stat.st_mtime_ns), digest.hexdigest())
+    except OSError:
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -484,20 +563,28 @@ def plan_prune(home: Path, *, now: float | None = None) -> list[PruneAction]:
         _plan_quarantined_generation_families(quarantined_families, now)
     )
 
-    return [a for a in actions if not _is_hard_excluded(a.path)]
+    return [
+        dataclasses.replace(action, preimage=_path_preimage(action.path))
+        for action in actions
+        if not _is_hard_excluded(action.path)
+    ]
 
 
 def execute_prune(actions: Sequence[PruneAction], *, audit_path: Path | None = None) -> dict:
-    """Delete every planned path.
+    """Delete exactly the planned paths that are still what the planner saw.
 
-    A ``PermissionError``/``OSError`` on any single path is caught and
-    counted as skipped -- one locked or already-vanished path must never
-    abort the rest of the sweep; it is simply retried on the next run.
-    Every successfully deleted path is appended to *audit_path* as one
-    JSON line (fields: ts, path, kind, reason, bytes) before moving to the
-    next action, fsync'd, so a crash mid-sweep leaves an accurate record
-    of what was actually removed rather than merely attempted. Defaults
-    to ``<home>/prune_audit.jsonl`` (the canonical DAECORE_HOME) when
+    Each path is revalidated against its frozen preimage immediately before
+    deletion. A candidate that grew, shrank, was rewritten, changed kind, or
+    vanished is counted as skipped and left alone: the reviewed plan is the
+    authority, and a path that changed after review was never reviewed.
+
+    A ``PermissionError``/``OSError`` on any single path is likewise counted as
+    skipped -- one locked path must never abort the rest of the sweep; it is
+    simply retried on the next run. Every successfully deleted path is appended
+    to *audit_path* as one JSON line (fields: ts, path, kind, reason, bytes)
+    before moving to the next action, fsync'd, so a crash mid-sweep leaves an
+    accurate record of what was actually removed rather than merely attempted.
+    Defaults to ``<home>/prune_audit.jsonl`` (the canonical DAECORE_HOME) when
     *audit_path* is not given; that file is itself append-only and never
     rotated -- see ``_NEVER_TOUCH_NAMES``.
     """
@@ -511,6 +598,15 @@ def execute_prune(actions: Sequence[PruneAction], *, audit_path: Path | None = N
     bytes_reclaimed = 0
 
     for action in actions:
+        if _is_hard_excluded(action.path):
+            skipped += 1
+            continue
+        # An action with no preimage is one the planner could not identify.
+        # It is skipped for the same reason a changed one is: there is nothing
+        # to prove the path is still what the preview showed.
+        if action.preimage is None or _path_preimage(action.path) != action.preimage:
+            skipped += 1
+            continue
         try:
             if action.path.is_dir() and not action.path.is_symlink():
                 shutil.rmtree(action.path)

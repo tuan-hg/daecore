@@ -733,11 +733,11 @@ def _exercise_platform_key_storage(drive: runner.Runner) -> bool:
     key_present = (
         payload.get('key_present') is True if isinstance(payload, dict) else False
     )
-    sealed = drive.box.home / '.keystore' / 'tpm-windows.sealed'
+    sealed = drive.box.home / '.keystore' / 'windows-dpapi.sealed'
     platform_proof = (
-        backend == 'tpm' and sealed.is_file()
+        backend == 'windows-dpapi' and sealed.is_file()
         if sys.platform == 'win32'
-        else backend in {'tpm', 'os_keychain'}
+        else backend == 'os_keychain'
     )
     passed = bool(outcome.ok and key_present and platform_proof)
     if not passed:

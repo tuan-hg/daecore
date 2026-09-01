@@ -1,7 +1,7 @@
 """Single owner of the mutable master/project-key cache."""
 from __future__ import annotations
 
-from daecore.security.keys import derive_project_key
+from daecore.security.key_material import derive_project_key
 
 
 class _ProjectKeyCache:
@@ -28,7 +28,7 @@ class _ProjectKeyCache:
             if self._master_key is None:
                 raise RuntimeError(
                     'project key requested before master key bootstrap; '
-                    'call bootstrap_master_key(config) first.'
+                    'call bootstrap_master(config=...) first.'
                 )
             cached = self._cache.get(project_id)
             if cached is not None:

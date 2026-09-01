@@ -20,12 +20,12 @@ The live move sequence is:
     staging into place.
 4.  Remove the source, write a sealed final relocation receipt, and remove
     the inert marker last.
-5.  After the fenced coordinator verifies and reopens the relocated identity,
-    ``--update-profile`` writes the operator's shell profile
-    (Windows: ``setx DAECORE_HOME``; POSIX: append to ``~/.bashrc`` and
-    ``~/.zshrc`` if present). Default is OFF — the marker file's
-    ``set_env`` field is the operator-instruction surface.
-6.  Restart the daemon at ``<target>`` with ``DAECORE_HOME`` pointed at
+5.  While the maintenance fence remains closed, verify the relocated identity
+    and activate the destination: ``DAECORE_HOME`` is persisted for future
+    processes (Windows: the user environment key; POSIX: a Daecore-owned
+    block in the shell profile). Activation is not optional -- a home that
+    cannot be activated is refused during planning, before anything moves.
+6.  Reopen, then restart the daemon at ``<target>`` with ``DAECORE_HOME`` pointed at
     the new path.
 
 Each step is fenced behind a module-level helper so tests can
@@ -50,6 +50,14 @@ from types import SimpleNamespace
 
 from daecore import term
 from daecore.cli import data, exit_codes
+from daecore.cli.relocate_commands.activation import (
+    ENV_VAR,
+    ActivationError,
+    ActivationPlan,
+    apply_activation,
+    plan_activation,
+    restore_activation,
+)
 from daecore.cli.relocation_state import (
     RelocationResidual,
     RelocationStateError,
@@ -72,6 +80,14 @@ _DAEMON_STOP_TIMEOUT = 5.0
 _DAEMON_POLL_INTERVAL = 0.1
 
 
+RELOCATE_SCHEMA_VERSION = 1
+"""Stable machine contract for `store relocate`.
+
+Bumped only when an existing field changes meaning, name, type, or
+nullability; new fields are additive.
+"""
+
+
 @dataclass(frozen=True)
 class RelocatePlan:
     source: Path
@@ -80,6 +96,29 @@ class RelocatePlan:
     reason: str
     action_hint: str
     residual: RelocationResidual | None = None
+    activation: ActivationPlan | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        """The one shape both the human preview and ``--json`` render from."""
+        return {
+            "source": str(self.source),
+            "target": str(self.target),
+            "allowed": self.allowed,
+            "reason": self.reason,
+            "action_hint": self.action_hint,
+            "activation": (
+                None
+                if self.activation is None
+                else {
+                    "supported": self.activation.supported,
+                    "writable": self.activation.writable,
+                    "predecessor": self.activation.predecessor,
+                    "intended": self.activation.intended,
+                    "targets": list(self.activation.targets),
+                    "detail": self.activation.detail,
+                }
+            ),
+        }
 
 
 @dataclass(frozen=True)
@@ -93,12 +132,21 @@ class RelocateResult:
     marker: Path | None = None
     daemon_stopped: bool = False
     daemon_restarted: bool = False
-    profile_updated: bool = False
+    activated: bool = False
     recovery_required: bool = False
     superseded_journal_id: str | None = None
+    plan: RelocatePlan | None = None
+
+    @property
+    def successful(self) -> bool:
+        if self.dry_run:
+            return self.plan is not None and self.plan.allowed
+        return self.moved and self.activated and not self.recovery_required
 
     def to_dict(self) -> dict[str, object]:
         return {
+            "schema_version": RELOCATE_SCHEMA_VERSION,
+            "ok": self.successful,
             "source": str(self.source),
             "target": str(self.target),
             "moved": self.moved,
@@ -108,13 +156,20 @@ class RelocateResult:
             "marker": str(self.marker) if self.marker else None,
             "daemon_stopped": self.daemon_stopped,
             "daemon_restarted": self.daemon_restarted,
-            "profile_updated": self.profile_updated,
+            "activated": self.activated,
             "recovery_required": self.recovery_required,
             "superseded_journal_id": self.superseded_journal_id,
+            "plan": None if self.plan is None else self.plan.to_dict(),
         }
 
 
 def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
+    """Resolve the complete relocation plan, including destination activation.
+
+    Moving data without repointing future processes is a stranded
+    installation, so a home that cannot be activated is refused here — before
+    anything is copied — rather than reported as a partial success.
+    """
     import daecore.cli.relocate_commands as _pkg
     source = normalize_relocation_path(source)
     target = normalize_relocation_path(target)
@@ -187,6 +242,23 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
                 f"--to {target}` with the corrected path."
             ),
         )
+    activation = plan_activation(target)
+    if activation.blocked:
+        return RelocatePlan(
+            source=source,
+            target=target,
+            allowed=False,
+            reason=(
+                "the destination cannot be activated for future processes: "
+                f"{activation.detail}"
+            ),
+            action_hint=(
+                "Daecore refuses to move a home it cannot repoint, because "
+                "the next shell would resolve a home that no longer exists. "
+                f"Make the persistent {ENV_VAR} setting writable and retry."
+            ),
+            activation=activation,
+        )
     if residual is not None:
         return RelocatePlan(
             source=source,
@@ -198,13 +270,17 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             ),
             action_hint="The owned residual will be discarded and recopied.",
             residual=residual,
+            activation=activation,
         )
     return RelocatePlan(
         source=source,
         target=target,
         allowed=True,
         reason="target is local-only and available",
-        action_hint="Set DAECORE_HOME to the target path for future shells.",
+        action_hint=(
+            f"{ENV_VAR} will be set to the target for future processes."
+        ),
+        activation=activation,
     )
 
 
@@ -444,51 +520,11 @@ def _write_retired_marker(
     return marker
 
 
-def _update_shell_profile(target: Path) -> bool:
-    """Write DAECORE_HOME=<target> into the operator's shell profile.
-
-    Returns True iff at least one profile was updated. Idempotent: a
-    pre-existing ``export DAECORE_HOME`` line is replaced rather than
-    duplicated. Best-effort; profile-write failures degrade silently.
-    """
-    if os.name == "nt":
-        try:
-            subprocess.run(
-                ["setx", "DAECORE_HOME", str(target)],
-                capture_output=True,
-                check=False,
-                timeout=5.0,
-            )
-            return True
-        except (OSError, subprocess.SubprocessError):
-            return False
-    updated = False
-    line = f'export DAECORE_HOME="{target}"\n'
-    for profile_name in (".bashrc", ".zshrc"):
-        profile = Path.home() / profile_name
-        if not profile.exists():
-            continue
-        try:
-            existing = profile.read_text(encoding="utf-8")
-            kept = [
-                ln
-                for ln in existing.splitlines()
-                if not ln.strip().startswith("export DAECORE_HOME=")
-            ]
-            kept.append(line.rstrip())
-            profile.write_text("\n".join(kept) + "\n", encoding="utf-8")
-            updated = True
-        except OSError:
-            continue
-    return updated
-
-
 def relocate_home(
     source: Path,
     target: Path,
     *,
     dry_run: bool = False,
-    update_profile: bool = False,
     stop_daemon_fn: Callable[[Path], bool] = stop_daemon,
     restart_daemon_fn: Callable[[Path], bool] = restart_daemon,
     before_move: Callable[[], None] | None = None,
@@ -502,11 +538,6 @@ def relocate_home(
         Resolved Daecore home paths.
     dry_run
         Plan-only mode — no daemon ops, no filesystem mutation.
-    update_profile
-        Record that the fenced coordinator should append/replace
-        ``DAECORE_HOME`` after relocated-identity verification (Windows:
-        setx; POSIX: ~/.bashrc + ~/.zshrc). The low-level move does not
-        persist the profile itself.
     stop_daemon_fn, restart_daemon_fn
         Test seams. Production calls use the module-level
         ``stop_daemon`` / ``restart_daemon`` helpers; tests inject mocks
@@ -522,9 +553,13 @@ def relocate_home(
     import daecore.cli.relocate_commands as _pkg
     plan = _pkg.plan_relocate_home(source, target)
     if not plan.allowed:
-        return RelocateResult(plan.source, plan.target, False, dry_run, plan.reason)
+        return RelocateResult(
+            plan.source, plan.target, False, dry_run, plan.reason, plan=plan,
+        )
     if dry_run:
-        return RelocateResult(plan.source, plan.target, False, True, plan.reason)
+        return RelocateResult(
+            plan.source, plan.target, False, True, plan.reason, plan=plan,
+        )
     if plan.residual is not None and before_move is None:
         return RelocateResult(
             plan.source,
@@ -532,6 +567,7 @@ def relocate_home(
             False,
             False,
             "sealed relocation residual cleanup requires offline maintenance",
+            plan=plan,
         )
     source = plan.source
     target = plan.target
@@ -628,7 +664,7 @@ def relocate_home(
         target=target,
         journal_id=move_journal_id,
         payload_sha256=staged_payload_sha256,
-        set_env=update_profile,
+        set_env=True,
     )
     (target / "daecore.retired.json").unlink()
     invalidate_path(target)
@@ -636,11 +672,9 @@ def relocate_home(
     if not marker.is_file() or receipt != read_final_receipt(target):
         raise RelocationStateError("relocation receipt was not durably activated")
 
-    # Profile mutation belongs to the fenced coordinator after reopen
-    # verification. This low-level filesystem primitive only records the
-    # requested disposition in the receipt.
-    profile_updated = False
-
+    # Persisting the home authority belongs to the fenced coordinator, after
+    # the relocated identity verifies. This low-level primitive only records
+    # the intent in the receipt.
     # Daemon restart at the new location. Best-effort — a failed
     # restart shouldn't undo the move that already succeeded.
     daemon_restarted = bool(restart_daemon_fn(target)) if daemon_stopped else False
@@ -656,7 +690,7 @@ def relocate_home(
         marker=marker,
         daemon_stopped=daemon_stopped,
         daemon_restarted=daemon_restarted,
-        profile_updated=profile_updated,
+        plan=plan,
         superseded_journal_id=(
             plan.residual.marker.journal_id
             if plan.residual is not None and plan.residual.marker is not None
@@ -675,47 +709,103 @@ def _maintenance_recovery_pending() -> bool:
         return True
 
 
-def cmd_relocate_home(args) -> int:
-    import daecore.cli.relocate_commands as _pkg
-    source = normalize_relocation_path(Path(args.from_path) if args.from_path else daecore_home())
-    target = normalize_relocation_path(Path(args.to))
-    update_profile = bool(getattr(args, "update_profile", False))
-    dry_run = bool(args.dry_run)
-    as_json = getattr(args, "format", "text") == "json"
-
-    def execute() -> RelocateResult:
-        if dry_run:
-            return _pkg.relocate_home(
-                source,
-                target,
-                dry_run=True,
-                update_profile=update_profile,
-            )
-        return _pkg._relocate_home_fenced(
-            source,
-            target,
-            update_profile=update_profile,
+def _render_plan(plan: RelocatePlan, flow) -> None:
+    """Show the exact resolved plan a person is being asked to approve."""
+    flow.stage(
+        "resolved",
+        "Resolved relocation plan",
+        detail=f"{plan.source} -> {plan.target}",
+    )
+    flow.stage(
+        "preflight",
+        "Checking target filesystem and destination activation",
+        detail=plan.reason,
+    )
+    activation = plan.activation
+    if activation is not None:
+        term.step(
+            "info",
+            "activation",
+            detail=(
+                f"{ENV_VAR}: "
+                f"{activation.predecessor or '(unset)'} -> {activation.intended}"
+            ),
+            persistent=True,
+            stream=sys.stdout,
         )
 
-    if as_json:
-        try:
-            result = execute()
-        except Exception as exc:  # noqa: BLE001 -- machine boundary
-            # A failure after cutover leaves the installation fenced; the
-            # machine-readable result must carry that state, or a consumer
-            # reads a half-moved home as an ordinary "move did not happen".
-            result = RelocateResult(
+
+def cmd_relocate_home(args) -> int:
+    """Move the active Daecore home and activate the destination.
+
+    The move and the activation are one approved plan: relocation refuses
+    before touching data if it cannot repoint future processes, because a home
+    that moved without being activated is stranded rather than relocated.
+    """
+    import daecore.cli.relocate_commands as _pkg
+    from daecore.cli.approval import ApprovalStatus, approve_binary
+
+    source = normalize_relocation_path(daecore_home())
+    target = normalize_relocation_path(Path(args.to))
+    dry_run = bool(args.dry_run)
+    as_json = bool(getattr(args, "json", False))
+    assume_yes = bool(getattr(args, "yes", False))
+
+    if as_json and not dry_run and not assume_yes:
+        # JSON is non-interactive by construction, so it can never carry an
+        # approval; refusing is the only honest answer.
+        data.emit_json(
+            RelocateResult(
                 source=source,
                 target=target,
                 moved=False,
                 dry_run=False,
-                detail=str(exc),
-                recovery_required=_maintenance_recovery_pending(),
+                detail=(
+                    "relocation with --json is non-interactive and requires "
+                    "--yes to approve the resolved plan"
+                ),
+            ).to_dict()
+        )
+        return exit_codes.USAGE
+
+    def apply() -> RelocateResult:
+        if dry_run:
+            return _pkg.relocate_home(source, target, dry_run=True)
+        return _pkg._relocate_home_fenced(source, target)
+
+    def failure_result(exc: BaseException) -> RelocateResult:
+        # A failure after cutover leaves the installation fenced; the result
+        # must carry that state, or a consumer reads a half-moved home as an
+        # ordinary "move did not happen".
+        return RelocateResult(
+            source=source,
+            target=target,
+            moved=False,
+            dry_run=False,
+            detail=str(exc),
+            recovery_required=_maintenance_recovery_pending(),
+        )
+
+    if as_json:
+        plan = _pkg.plan_relocate_home(source, target)
+        if not plan.allowed:
+            data.emit_json(
+                RelocateResult(
+                    source=plan.source,
+                    target=plan.target,
+                    moved=False,
+                    dry_run=dry_run,
+                    detail=plan.reason,
+                    plan=plan,
+                ).to_dict()
             )
+            return exit_codes.FAILED
+        try:
+            result = apply()
+        except Exception as exc:  # noqa: BLE001 -- machine boundary
+            result = failure_result(exc)
         data.emit_json(result.to_dict())
-        # getattr: test seams stub `execute()` with plain result objects
-        # that predate this field; only real failure results carry it.
-        if getattr(result, "recovery_required", False):
+        if result.recovery_required:
             term.fix_hint("daecore status", stream=sys.stderr)
             term.step(
                 "info",
@@ -723,20 +813,11 @@ def cmd_relocate_home(args) -> int:
                 "pre-move backup (<home>.backup-<timestamp>) and rerun",
                 stream=sys.stderr,
             )
-        return 0 if result.moved or result.dry_run else 1
+        return exit_codes.OK if result.successful else exit_codes.FAILED
 
     with term.lifecycle("Storage relocation", stream=sys.stdout) as flow:
         plan = _pkg.plan_relocate_home(source, target)
-        flow.stage(
-            "resolved",
-            "Resolved relocation plan",
-            detail=f"{plan.source} -> {plan.target}",
-        )
-        flow.stage(
-            "preflight",
-            "Checking target filesystem and ownership",
-            detail=plan.reason,
-        )
+        _render_plan(plan, flow)
         if not plan.allowed:
             term.step(
                 "fail",
@@ -744,36 +825,55 @@ def cmd_relocate_home(args) -> int:
                 detail=plan.reason,
                 stream=sys.stderr,
             )
+            term.fix_hint(plan.action_hint, stream=sys.stderr)
             flow.finish("failed", detail=plan.reason)
+            return exit_codes.FAILED
+
+        decision = approve_binary(
+            prompt=(
+                f"Move the complete Daecore home to {plan.target} and set "
+                f"{ENV_VAR} for future processes?"
+            ),
+            assume_yes=assume_yes,
+            dry_run=dry_run,
+        )
+        if decision.status not in {
+            ApprovalStatus.APPROVED, ApprovalStatus.NOT_REQUIRED,
+        }:
+            term.step(
+                "fail",
+                "relocation not approved",
+                detail=decision.detail,
+                stream=sys.stderr,
+            )
+            flow.finish("failed", detail="nothing was moved")
             return exit_codes.FAILED
 
         flow.stage(
             "apply",
             "Applying relocation plan",
-            detail="dry-run" if dry_run else "fencing, backing up, moving, verifying, restarting",
+            detail=(
+                "dry-run"
+                if dry_run
+                else "fencing, backing up, moving, verifying, activating"
+            ),
         )
         try:
             if dry_run:
-                result = execute()
+                result = apply()
             else:
                 with term.task("Moving DAECORE_HOME", stream=sys.stdout) as task:
-                    result = execute()
+                    result = apply()
                     task.stop(
                         "ok" if result.moved else "fail",
                         detail=str(target) if result.moved else result.detail,
                     )
         except Exception as exc:  # noqa: BLE001 -- CLI boundary
             term.step(
-                "fail",
-                "relocation failed",
-                detail=str(exc),
-                stream=sys.stderr,
+                "fail", "relocation failed", detail=str(exc), stream=sys.stderr,
             )
             pending = _maintenance_recovery_pending()
-            term.fix_hint(
-                "daecore status",
-                stream=sys.stderr,
-            )
+            term.fix_hint("daecore status", stream=sys.stderr)
             if pending:
                 # The next admitted operation first tries the journal-bound
                 # recovery adapter. Ambiguous artifacts stay closed.
@@ -785,28 +885,40 @@ def cmd_relocate_home(args) -> int:
                 )
             flow.finish(
                 "failed",
-                detail=("relocation requires recovery" if pending else "relocation failed"),
+                detail=(
+                    "relocation requires recovery" if pending else "relocation failed"
+                ),
             )
             return exit_codes.FAILED
 
-        payload = result.to_dict()
-        succeeded = bool(result.moved or result.dry_run)
+        succeeded = result.successful
         term.step(
             "ok" if succeeded else "fail",
             "relocate",
-            detail=payload["detail"],
+            detail=result.detail,
             stream=sys.stdout,
         )
-        term.step("info", "DAECORE_HOME", detail=str(result.target), stream=sys.stdout)
+        term.step("info", ENV_VAR, detail=str(result.target), stream=sys.stdout)
         if result.marker:
             term.step("info", "marker", detail=str(result.marker), stream=sys.stdout)
-        if not update_profile and result.moved:
+        if result.moved and not result.activated:
+            term.step(
+                "warn",
+                "activation incomplete",
+                detail=(
+                    f"the home moved but {ENV_VAR} was not persisted; set it "
+                    "for your user and reopen your shell"
+                ),
+                persistent=True,
+                stream=sys.stderr,
+            )
+        elif succeeded and not dry_run:
             term.step(
                 "info",
-                "profile not modified",
+                "next shell",
                 detail=(
-                    "use --update-profile to write DAECORE_HOME into "
-                    "~/.bashrc, ~/.zshrc, or Windows user env"
+                    "reopen your terminal before the next Daecore command so "
+                    f"it reads {ENV_VAR}={result.target}"
                 ),
                 persistent=True,
                 stream=sys.stdout,
@@ -817,15 +929,12 @@ def cmd_relocate_home(args) -> int:
             detail=(
                 "dry-run remained write-free"
                 if dry_run
-                else f"moved={result.moved}; marker={bool(result.marker)}; "
+                else f"moved={result.moved}; activated={result.activated}; "
                 f"daemon_restarted={result.daemon_restarted}"
             ),
         )
-        flow.finish(
-            "complete" if succeeded else "partial",
-            detail=result.detail,
-        )
-        return 0 if succeeded else 1
+        flow.finish("complete" if succeeded else "partial", detail=result.detail)
+        return exit_codes.OK if succeeded else exit_codes.FAILED
 
 
 def _relocation_identity_config(root: Path):
@@ -837,12 +946,7 @@ def _relocation_identity_config(root: Path):
     )
 
 
-def _relocate_home_fenced(
-    source: Path,
-    target: Path,
-    *,
-    update_profile: bool,
-) -> RelocateResult:
+def _relocate_home_fenced(source: Path, target: Path) -> RelocateResult:
     import daecore.cli.relocate_commands as _pkg
     from daecore.daemon.maintenance.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.manifest import MaintenancePhase
@@ -889,7 +993,6 @@ def _relocate_home_fenced(
                     source,
                     target,
                     dry_run=False,
-                    update_profile=update_profile,
                     stop_daemon_fn=lambda _source: False,
                     restart_daemon_fn=lambda _target: False,
                     before_move=before_move,
@@ -924,18 +1027,70 @@ def _relocate_home_fenced(
             os.environ["DAECORE_HOME"] = str(target)
             fence.daemon_was_running = False
             fence.config = _relocation_identity_config(target)
-            fence.verify_current_and_reopen(
-                evidence={
-                    "schema_version": 1,
-                    "operation_type": operation_type,
-                    "journal_id": journal_id,
-                    "outcome": "home-relocated",
-                    "backup_created": result.backup is not None,
-                    "profile_updated": result.profile_updated,
-                    "superseded_relocation_journal_id": result.superseded_journal_id,
-                }
+            # Activation is the second half of the same approved plan. It
+            # revalidates its own predecessor immediately before writing, so an
+            # authority someone else changed after approval refuses instead of
+            # being overwritten.
+            activation_plan = (
+                result.plan.activation if result.plan is not None else None
             )
-            profile_updated = _pkg._update_shell_profile(target) if update_profile else False
+            evidence = {
+                "schema_version": 1,
+                "operation_type": operation_type,
+                "journal_id": journal_id,
+                "outcome": "home-relocated",
+                "backup_created": result.backup is not None,
+                "superseded_relocation_journal_id": result.superseded_journal_id,
+                "activation_target": str(target),
+            }
+            from daecore.daemon.maintenance.identity import (
+                capture_installation_identity,
+            )
+            from daecore.daemon.maintenance.verification import (
+                installation_identity_sha256,
+                operation_evidence_sha256,
+            )
+
+            selected = capture_installation_identity(fence.config)
+            fence.begin_verification(
+                expected_identity_sha256=installation_identity_sha256(selected),
+                operation_verification_sha256=operation_evidence_sha256(evidence),
+            )
+            activated = activation_plan is None
+            if activation_plan is not None:
+                try:
+                    apply_activation(activation_plan)
+                    activated = True
+                except ActivationError as exc:
+                    # Returning while still VERIFYING makes the fence arm its
+                    # journal-bound rollback. No daemon serves an unactivated
+                    # destination, and the result keeps the physical truth:
+                    # the move did happen.
+                    return replace(
+                        result,
+                        moved=True,
+                        daemon_stopped=daemon_was_running,
+                        daemon_restarted=False,
+                        activated=False,
+                        recovery_required=True,
+                        detail=(
+                            f"{result.detail}; the home moved but {ENV_VAR} "
+                            f"could not be persisted ({exc}). Daecore remains "
+                            "closed until the sealed relocation recovery runs."
+                        ),
+                    )
+            try:
+                fence.reopen()
+            except BaseException as exc:
+                if activation_plan is not None and activated:
+                    try:
+                        restore_activation(activation_plan)
+                    except ActivationError as rollback_exc:
+                        raise ActivationError(
+                            'relocation could not reopen, and its persistent '
+                            f'activation could not be restored ({rollback_exc})'
+                        ) from exc
+                raise
             daemon_restarted = False
             if daemon_was_running and not (target / "disabled").is_file():
                 daemon_restarted = _pkg.restart_daemon(target)
@@ -943,5 +1098,5 @@ def _relocate_home_fenced(
                 result,
                 daemon_stopped=daemon_was_running,
                 daemon_restarted=daemon_restarted,
-                profile_updated=profile_updated,
+                activated=activated,
             )

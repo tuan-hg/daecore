@@ -83,7 +83,7 @@ def test_release_key_storage_requires_a_readable_strong_backend(
 ) -> None:
     home = tmp_path / 'home'
     if verify_installation.sys.platform == 'win32':
-        sealed = home / '.keystore' / 'tpm-windows.sealed'
+        sealed = home / '.keystore' / 'windows-dpapi.sealed'
         sealed.parent.mkdir(parents=True)
         sealed.write_bytes(b'sealed-not-key-bytes')
 
@@ -107,7 +107,11 @@ def test_release_key_storage_requires_a_readable_strong_backend(
         def record(self, name, **fields):
             self.rows.append((name, fields))
 
-    strong = Drive('tpm')
+    strong = Drive(
+        'windows-dpapi'
+        if verify_installation.sys.platform == 'win32'
+        else 'os_keychain'
+    )
     weak = Drive('machine_derived')
 
     assert verify_installation._exercise_platform_key_storage(strong) is True

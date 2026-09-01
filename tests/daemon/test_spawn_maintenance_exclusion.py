@@ -132,7 +132,7 @@ def _write_invalid_uninstall_journal() -> None:
         ensure_ascii=False,
     ).encode('utf-8')).hexdigest()
     path.write_text(json.dumps({
-        'schema_version': 1,
+        'schema_version': 99,
         'transaction_id': 'tampered',
         'plan_hash': plan_hash,
         'phase': 'complete',
@@ -140,13 +140,13 @@ def _write_invalid_uninstall_journal() -> None:
         'completed_steps': [],
         'created_at': '2026-07-13T00:00:00+00:00',
         'updated_at': '2026-07-13T00:00:00+00:00',
-        'disposition': 'scoped_complete',
+        'disposition': 'unknown-terminal',
         'last_error': None,
     }), encoding='utf-8')
 
 
-def _write_semantically_inconsistent_scoped_journal() -> None:
-    """Write a hash-valid record whose scope contradicts its blast radius."""
+def _write_current_journal_with_retired_scope_fields() -> None:
+    """Write a hash-valid current record carrying removed fields."""
     path = uninstall_journal_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     intent = {
@@ -161,7 +161,7 @@ def _write_semantically_inconsistent_scoped_journal() -> None:
         ensure_ascii=False,
     ).encode('utf-8')).hexdigest()
     path.write_text(json.dumps({
-        'schema_version': 1,
+        'schema_version': 2,
         'transaction_id': 'semantic-tamper',
         'plan_hash': plan_hash,
         'phase': 'committed',
@@ -175,14 +175,23 @@ def _write_semantically_inconsistent_scoped_journal() -> None:
 
 
 def _write_completed_purge_journal() -> None:
+    from daecore.daemon.uninstall_transaction import build_uninstall_intent
+    from daecore.security.key_material import KeyDeletionPlan
+
     path = uninstall_journal_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    intent = {
-        'scope': 'all',
-        'purge': True,
-        'system_removal': True,
-        'store_targets': [],
-    }
+    system_home = Path(os.environ['DAECORE_HOME']).resolve(strict=False)
+    intent = build_uninstall_intent(
+        items=[],
+        purge=True,
+        system_home=system_home,
+        home_id=None,
+        manifest_version='1.0.0',
+        manifest_created_at='2026-07-13T00:00:00+00:00',
+        record_count=0,
+        key_deletion=KeyDeletionPlan(None, ()).as_dict(),
+        store_targets=(),
+    )
     plan_hash = hashlib.sha256(json.dumps(
         intent,
         sort_keys=True,
@@ -190,7 +199,7 @@ def _write_completed_purge_journal() -> None:
         ensure_ascii=False,
     ).encode('utf-8')).hexdigest()
     path.write_text(json.dumps({
-        'schema_version': 1,
+        'schema_version': 2,
         'transaction_id': 'completed-purge',
         'plan_hash': plan_hash,
         'phase': 'complete',
@@ -510,7 +519,7 @@ def test_native_free_relay_fails_closed_on_hash_valid_semantic_tamper(
 ) -> None:
     from daecore.scripts import mcp_relay
 
-    _write_semantically_inconsistent_scoped_journal()
+    _write_current_journal_with_retired_scope_fields()
     monkeypatch.setattr(
         mcp_relay, '_daecore_serve_commands', lambda: [[sys.executable]]
     )
@@ -522,6 +531,92 @@ def test_native_free_relay_fails_closed_on_hash_valid_semantic_tamper(
     assert payload['kind'] == 'daecore.lifecycle.uninstall-recovery'
     assert payload['status'] == 'failed'
     assert payload['spawn_allowed'] is False
+
+
+@pytest.mark.parametrize(
+    ('schema_version', 'scope', 'phase', 'disposition'),
+    [
+        (99, None, 'complete', 'uninstalled'),
+        (2, 'project', 'complete', 'uninstalled'),
+        (2, None, 'complete', 'unknown-terminal'),
+        (2, None, 'complete', 'uninstalled'),
+        (2, None, 'complete', 'rolled_back'),
+        (2, None, 'prepared', 'staged'),
+        (2, None, 'committed', 'recovery_required'),
+    ],
+)
+def test_the_relay_and_the_daemon_read_one_journal_the_same_way(
+    schema_version: int,
+    scope: str | None,
+    phase: str,
+    disposition: str,
+    tmp_path: Path,
+) -> None:
+    """Two readers of one file must never disagree about it.
+
+    The relay decides whether to spawn; the daemon then parses the same
+    journal itself. If the relay is the more permissive of the two, it starts
+    a daemon that refuses to read its own lifecycle state -- a startup that
+    fails after the process exists rather than before it. Nothing about their
+    shared shape catches that, so the agreement is asserted directly.
+    """
+    from daecore.daemon.uninstall_transaction import (
+        TransactionIntegrityError,
+        build_uninstall_intent,
+        inspect_uninstall_transaction,
+    )
+    from daecore.scripts import mcp_relay
+
+    system_home = tmp_path / 'system-home'
+    system_home.mkdir()
+    intent: dict[str, object] = build_uninstall_intent(
+        items=[],
+        purge=False,
+        system_home=system_home,
+        home_id=None,
+        manifest_version='1.0.0',
+        manifest_created_at='2026-07-13T00:00:00+00:00',
+        record_count=0,
+        bundle_proof={
+            'home': str(system_home.resolve(strict=False)),
+            'home_id': None,
+            'provider': None,
+            'stores': [],
+            'erasure_present': False,
+            'erasure_marker_count': 0,
+            'record_count': 0,
+        },
+    )
+    if scope is not None:
+        intent['scope'] = scope
+    plan_hash = hashlib.sha256(json.dumps(
+        intent, sort_keys=True, separators=(',', ':'), ensure_ascii=False,
+    ).encode('utf-8')).hexdigest()
+    path = uninstall_journal_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        'schema_version': schema_version,
+        'transaction_id': 'mirror-probe',
+        'plan_hash': plan_hash,
+        'phase': phase,
+        'intent': intent,
+        'completed_steps': [],
+        'created_at': '2026-07-13T00:00:00+00:00',
+        'updated_at': '2026-07-13T00:00:00+00:00',
+        'disposition': disposition,
+    }), encoding='utf-8')
+
+    relay_refused = mcp_relay._native_uninstall_spawn_refusal() is not None
+    try:
+        daemon_refused = not inspect_uninstall_transaction().spawn_allowed
+    except TransactionIntegrityError:
+        daemon_refused = True
+
+    assert relay_refused == daemon_refused, (
+        f'relay refused={relay_refused}, daemon refused={daemon_refused} '
+        f'for schema={schema_version} scope={scope!r} phase={phase!r} '
+        f'disposition={disposition!r}'
+    )
 
 
 def test_restart_refuses_maintenance_before_stop_or_spawn(

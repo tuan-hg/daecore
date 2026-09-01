@@ -38,17 +38,6 @@ from daecore.doctor.standard.runner import StandardDoctorRunner
 from daecore.time_utils import format_time, utc_now
 
 
-def _key_verdict(*, existing_store: bool):
-    from daecore.security.sqlcipher_keystore import resolve_key
-
-    return resolve_key(
-        config=None,
-        encryption_required=False,
-        create=False,
-        existing_store=existing_store,
-    )
-
-
 def _read_intents(home: Path, catalog: AssuranceCatalog) -> IntentRegistry:
     return load_validated_intent_registry(home, catalog.capabilities.values())
 
@@ -128,7 +117,7 @@ def _provider_registry(
     home: Path,
     *,
     catalog: AssuranceCatalog,
-    key_verdict: Any,
+    master: Any,
     meta_store,
     ledger,
     checkpoint_engine,
@@ -139,7 +128,7 @@ def _provider_registry(
     return build_assurance_provider_set(
         home=home,
         config=config,
-        key_verdict=key_verdict,
+        master=master,
         meta_store=meta_store,
         ledger=ledger,
         catalog=catalog,
@@ -154,7 +143,7 @@ def run_standard_doctor(
     home_dir: Path | str | None = None,
     config_override: Any | None = None,
     workspace_root: Path | str | None = None,
-    key_resolver=_key_verdict,
+    key_resolver=None,
     clock=time.monotonic,
 ) -> DoctorResult:
     """Run standard Doctor without provisioning absent or unreadable authority."""
@@ -164,20 +153,23 @@ def run_standard_doctor(
     runtime_context = load_assurance_runtime_context(config_override)
     if workspace_root is not None:
         runtime_context = replace(runtime_context, workspace_count=1)
+    authority_options: dict[str, Any] = {
+        "home_dir": home,
+        "config_override": runtime_context.config,
+    }
+    if key_resolver is not None:
+        authority_options["key_resolver"] = key_resolver
     try:
-        with open_assurance_authority(
-            home_dir=home,
-            key_resolver=key_resolver,
-        ) as authority:
+        with open_assurance_authority(**authority_options) as authority:
             ledger = authority.ledger
             checkpoint_engine = CanonicalCheckpointEngine(
                 home,
-                bytes(authority.key_verdict.key),
+                bytes(authority.master.key),
             )
             providers = _provider_registry(
                 home,
                 catalog=catalog,
-                key_verdict=authority.key_verdict,
+                master=authority.master,
                 meta_store=authority.meta_store,
                 ledger=ledger,
                 checkpoint_engine=checkpoint_engine,

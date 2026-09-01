@@ -40,6 +40,7 @@ def test_public_yes_parser_census_is_exact() -> None:
     # than treating the top-level add_help=False placeholders as their surface.
     assert _yes_paths(build_root_parser()) == {
         'absorb', 'uninstall', 'forget', 'sync',
+        'store restore', 'store relocate',
     }
     assert _yes_paths(build_setup_parser()) == {''}
     assert _yes_paths(build_install_parser()) == {''}

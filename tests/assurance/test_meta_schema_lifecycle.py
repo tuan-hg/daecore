@@ -7,9 +7,9 @@ pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
 
 def _stamp_version(path, master_key: bytes, version: str) -> None:
+    from daecore.security.key_material import derive_meta_key
     from daecore.storage.encrypted import open_encrypted_db
     from daecore.storage.encrypted_meta_schema import META_DDL
-    from daecore.storage.meta_store import derive_meta_key
 
     connection = open_encrypted_db(path / "meta.enc", derive_meta_key(master_key))
     try:
@@ -28,9 +28,10 @@ def test_pre_release_schema_versions_are_refused_without_compatibility(
     tmp_path,
     old_version: str,
 ) -> None:
+    from daecore.security.key_material import derive_meta_key
     from daecore.storage.encrypted import open_encrypted_db
     from daecore.storage.encrypted_meta_schema import EncryptedMetaSchemaMismatchError
-    from daecore.storage.meta_store import derive_meta_key, open_meta_store
+    from daecore.storage.meta_store import open_meta_store
 
     master_key = b"o" * 32
     _stamp_version(tmp_path, master_key, old_version)
@@ -60,9 +61,10 @@ def test_pre_release_schema_versions_are_refused_without_compatibility(
 
 
 def test_unknown_future_schema_is_not_rewritten_or_partially_provisioned(tmp_path) -> None:
+    from daecore.security.key_material import derive_meta_key
     from daecore.storage.encrypted import open_encrypted_db
     from daecore.storage.encrypted_meta_schema import EncryptedMetaSchemaMismatchError
-    from daecore.storage.meta_store import derive_meta_key, open_meta_store
+    from daecore.storage.meta_store import open_meta_store
 
     master_key = b"n" * 32
     _stamp_version(tmp_path, master_key, "99")
@@ -168,9 +170,10 @@ def test_failed_fresh_provisioning_rolls_back_all_managed_tables(
 
 
 def test_current_version_with_wrong_table_shape_fails_closed(tmp_path) -> None:
+    from daecore.security.key_material import derive_meta_key
     from daecore.storage.encrypted import open_encrypted_db
     from daecore.storage.encrypted_meta_schema import EncryptedMetaSchemaMismatchError
-    from daecore.storage.meta_store import derive_meta_key, open_meta_store
+    from daecore.storage.meta_store import open_meta_store
 
     master_key = b"s" * 32
     store = open_meta_store(tmp_path, master_key)
@@ -198,9 +201,10 @@ def test_current_version_with_wrong_table_shape_fails_closed(tmp_path) -> None:
 
 
 def test_current_version_missing_table_is_not_silently_recreated(tmp_path) -> None:
+    from daecore.security.key_material import derive_meta_key
     from daecore.storage.encrypted import open_encrypted_db
     from daecore.storage.encrypted_meta_schema import EncryptedMetaSchemaMismatchError
-    from daecore.storage.meta_store import derive_meta_key, open_meta_store
+    from daecore.storage.meta_store import open_meta_store
 
     master_key = b"t" * 32
     store = open_meta_store(tmp_path, master_key)
@@ -224,9 +228,10 @@ def test_current_version_missing_table_is_not_silently_recreated(tmp_path) -> No
 
 @pytest.mark.parametrize("table", ["checkpoints", "merkle_roots"])
 def test_current_version_validates_proof_table_shapes(tmp_path, table) -> None:
+    from daecore.security.key_material import derive_meta_key
     from daecore.storage.encrypted import open_encrypted_db
     from daecore.storage.encrypted_meta_schema import EncryptedMetaSchemaMismatchError
-    from daecore.storage.meta_store import derive_meta_key, open_meta_store
+    from daecore.storage.meta_store import open_meta_store
 
     master_key = b"u" * 32
     store = open_meta_store(tmp_path, master_key)
@@ -248,9 +253,10 @@ def test_current_version_validates_proof_table_shapes(tmp_path, table) -> None:
 
 
 def test_current_version_refuses_an_unowned_declared_index(tmp_path) -> None:
+    from daecore.security.key_material import derive_meta_key
     from daecore.storage.encrypted import open_encrypted_db
     from daecore.storage.encrypted_meta_schema import EncryptedMetaSchemaMismatchError
-    from daecore.storage.meta_store import derive_meta_key, open_meta_store
+    from daecore.storage.meta_store import open_meta_store
 
     master_key = b"v" * 32
     store = open_meta_store(tmp_path, master_key)

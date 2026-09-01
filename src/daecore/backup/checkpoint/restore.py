@@ -14,10 +14,15 @@ from daecore.backup import core as backup_core
 from daecore.backup.core import BackupRestoreError, backup_encrypted_store
 from daecore.daemon.maintenance.manifest import MaintenancePhase
 from daecore.operations.contract import Authority, Effect
-from daecore.storage.meta_store import derive_meta_key
+from daecore.security.key_material import derive_meta_key
 from daecore.storage.schema import sha256_file
 
-from .contracts import CheckpointError, CheckpointRestoreResult
+from .contracts import (
+    CheckpointError,
+    CheckpointRestoreResult,
+    RestorePlan,
+    digest_json,
+)
 from .verify import _verify_checkpoint, load_manifest
 
 
@@ -33,7 +38,12 @@ def _canonical_state_exists(home: Path) -> bool:
 def _same_home_identity(home: Path, manifest: dict[str, Any]) -> None:
     declared = manifest["identity"]
     live = home / ".keystore" / "home-id.json"
-    if not declared["included"] or not live.is_file():
+    if not declared["included"]:
+        raise CheckpointError(
+            'checkpoint does not carry an installation identity and cannot '
+            'be proved to belong to this installation'
+        )
+    if not live.is_file():
         return
     try:
         payload = json.loads(live.read_text(encoding="utf-8"))
@@ -43,6 +53,180 @@ def _same_home_identity(home: Path, manifest: dict[str, Any]) -> None:
         raise CheckpointError(
             "checkpoint belongs to a different installation identity"
         )
+
+
+def _erasure_state(home: Path, master_key: bytes | None) -> tuple[int, int]:
+    from daecore.memory.erasure_ledger import (
+        ErasureAuthority,
+        erasure_ledger_path,
+    )
+
+    if master_key is None:
+        if erasure_ledger_path(home).exists():
+            raise CheckpointError(
+                'the live erasure ledger exists but its key is unavailable'
+            )
+        return 0, 0
+    try:
+        with ErasureAuthority.open(
+            home,
+            master_key=master_key,
+            create=False,
+            read_only=True,
+        ) as authority:
+            return authority.generation(), authority.marker_count()
+    except Exception as exc:
+        raise CheckpointError(
+            f'the live erasure authority cannot be proved: {exc}'
+        ) from exc
+
+
+def _provider_record_digest(home: Path) -> str | None:
+    from daecore.security.key_material._records import (
+        provider_record_path,
+        read_provider_record,
+    )
+
+    record = read_provider_record(home)
+    if record is None:
+        return None
+    path = provider_record_path(home)
+    try:
+        return sha256_file(path)
+    except OSError as exc:
+        raise CheckpointError('live provider record is unreadable') from exc
+
+
+def _live_preimage(
+    home: Path, master_key: bytes | None,
+) -> tuple[str, int, int]:
+    from .engine import _inspect_source
+
+    source = _inspect_source(home, master_key)
+    generation, marker_count = _erasure_state(home, master_key)
+    return (
+        digest_json({
+            'canonical_and_custody': source.source_digest,
+            'provider_record': _provider_record_digest(home),
+            'erasure_generation': generation,
+            'erasure_marker_count': marker_count,
+        }),
+        generation,
+        marker_count,
+    )
+
+
+def _checkpoint_master(
+    checkpoint: Path,
+    manifest: dict[str, Any],
+    current_master: bytes | None,
+) -> bytes | None:
+    canonical = manifest['canonical']
+    needs_key = bool(canonical['meta']['included'] or canonical['projects'])
+    if not needs_key:
+        return current_master
+    if current_master is not None:
+        _verify_checkpoint(checkpoint, master_key=current_master, scratch_root=None)
+        return current_master
+
+    identity = manifest['identity']
+    if not identity['included']:
+        raise CheckpointError(
+            'checkpoint holds encrypted canonical state but no installation '
+            'identity that can resolve its recovery key'
+        )
+    from daecore.security.key_material import recovery_master_candidates
+
+    envelopes = tuple(
+        checkpoint / str(item['path']) for item in manifest['key_envelopes']
+    )
+    accepted: list[bytes] = []
+    for candidate in recovery_master_candidates(
+        home_id=str(identity['home_id']),
+        sealed_files=envelopes,
+    ):
+        try:
+            _verify_checkpoint(
+                checkpoint,
+                master_key=candidate.key,
+                scratch_root=None,
+            )
+        except CheckpointError:
+            continue
+        accepted.append(candidate.key)
+    unique = set(accepted)
+    if len(unique) != 1:
+        raise CheckpointError(
+            'checkpoint recovery key could not be proved uniquely against '
+            'its encrypted canonical state'
+        )
+    return unique.pop()
+
+
+def plan_restore(
+    config: Any,
+    checkpoint: Path | str,
+    *,
+    home: Path | str,
+    master_key: bytes | None,
+) -> RestorePlan:
+    """Resolve and prove the exact replacement before operator approval."""
+    root = Path(home)
+    source = Path(checkpoint)
+    manifest, manifest_digest = load_manifest(source)
+    _same_home_identity(root, manifest)
+    resolved_master = _checkpoint_master(source, manifest, master_key)
+    verification = _verify_checkpoint(
+        source,
+        master_key=resolved_master,
+        scratch_root=None,
+    )
+    preimage, generation, marker_count = _live_preimage(root, master_key)
+    identity = manifest['identity']
+    return RestorePlan(
+        path=source,
+        checkpoint_id=str(manifest['checkpoint_id']),
+        created_at=str(manifest['created_at']),
+        manifest_digest=manifest_digest,
+        destination_home=root,
+        destination_home_id=(
+            str(identity['home_id']) if identity['included'] else None
+        ),
+        live_preimage_digest=preimage,
+        erasure_generation=generation,
+        erasure_marker_count=marker_count,
+        meta_included=bool(manifest['canonical']['meta']['included']),
+        project_count=verification.project_count,
+        record_count=verification.record_count,
+        key_envelope_count=len(manifest['key_envelopes']),
+        custody_binding_required=(master_key is None and resolved_master is not None),
+        master_key=resolved_master,
+    )
+
+
+def _revalidate_plan(plan: RestorePlan) -> dict[str, Any]:
+    manifest, digest = load_manifest(plan.path)
+    if digest != plan.manifest_digest:
+        raise CheckpointError('checkpoint changed after the restore plan was approved')
+    _verify_checkpoint(
+        plan.path,
+        master_key=plan.master_key,
+        scratch_root=None,
+    )
+    _same_home_identity(plan.destination_home, manifest)
+    preimage, generation, marker_count = _live_preimage(
+        plan.destination_home,
+        plan.master_key,
+    )
+    if (
+        preimage != plan.live_preimage_digest
+        or generation != plan.erasure_generation
+        or marker_count != plan.erasure_marker_count
+    ):
+        raise CheckpointError(
+            'the live installation changed after the restore plan was approved'
+        )
+    return manifest
 
 
 def _copy_declared_file(source: Path, target: Path, expected_sha256: str) -> None:
@@ -119,7 +303,7 @@ def _prepare_stage(
                 derive_meta_key(master_key),
             )
 
-    from daecore.security.keys import derive_project_key
+    from daecore.security.key_material import derive_project_key
 
     staged_projects = stage / "projects"
     staged_projects.mkdir()
@@ -282,6 +466,23 @@ def _verify_live_state(
     return record_count
 
 
+def _bind_restored_custody(
+    config: Any, home: Path, expected_master: bytes | None,
+) -> None:
+    """Finish provider ownership after restoring identity and key envelopes."""
+    if expected_master is None:
+        return
+    import hmac
+
+    from daecore.security.key_material import bootstrap_master
+
+    resolved = bootstrap_master(config=config, home=home)
+    if not hmac.compare_digest(bytes(resolved.key), bytes(expected_master)):
+        raise CheckpointError(
+            'restored key custody does not match the key that verified the checkpoint'
+        )
+
+
 def _enforce_erasure_authority(
     config: Any,
     home: Path,
@@ -298,7 +499,7 @@ def _enforce_erasure_authority(
     """
     from daecore.memory.erasure_ledger import erasure_admission
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
-    from daecore.security.keys import derive_memory_key
+    from daecore.security.key_material import derive_memory_key
     if master_key is None:
         return 0
     try:
@@ -435,24 +636,22 @@ def _clear_breach_after_trusted_restore(home: Path, master_key: bytes | None) ->
 
 def _restore_checkpoint_owned(
     config: Any,
-    checkpoint: Path,
+    plan: RestorePlan,
     *,
-    home: Path,
-    master_key: bytes | None,
-    force: bool,
     journal_id: str,
     fence: Any,
 ) -> CheckpointRestoreResult:
     from daecore.testing.crashpoints import crashpoint
 
-    manifest, manifest_digest = load_manifest(checkpoint)
-    _verify_checkpoint(checkpoint, master_key=master_key, scratch_root=None)
-    _same_home_identity(home, manifest)
+    home = plan.destination_home
+    checkpoint = plan.path
+    master_key = plan.master_key
+    manifest = _revalidate_plan(plan)
+    manifest_digest = plan.manifest_digest
+    # Restore always replaces the complete checkpointed state as one unit.
+    # Approving that replacement is the command surface's job, and it happens
+    # against a rendered plan before this fence is ever entered.
     replaced_existing = _canonical_state_exists(home)
-    if replaced_existing and not force:
-        raise CheckpointError(
-            "canonical state already exists; rerun restore with --force to replace it"
-        )
 
     from daecore.setup.fs_probe import read_virtualization_ack
     from daecore.storage.fs_safety import ensure_active_store_fs
@@ -480,6 +679,8 @@ def _restore_checkpoint_owned(
                 # live result. Dying here must not present an unverified home
                 # as a completed restore.
                 crashpoint('restore-published-pre-verify')
+                if plan.custody_binding_required:
+                    _bind_restored_custody(config, home, master_key)
                 record_count = _verify_live_state(home, manifest, master_key)
                 erasure_refused_count = _enforce_erasure_authority(
                     config, home, master_key,
@@ -539,11 +740,9 @@ def _restore_checkpoint_owned(
 
 def restore_checkpoint(
     config: Any,
-    checkpoint: Path | str,
+    plan: RestorePlan,
     *,
     home: Path | str,
-    master_key: bytes | None,
-    force: bool = False,
 ) -> CheckpointRestoreResult:
     """Restore one checkpoint through the installation's offline fence."""
     from daecore.assurance.access import resolve_assurance_home
@@ -558,7 +757,8 @@ def restore_checkpoint(
     configured_home = resolve_assurance_home(config_override=config)
     if root.resolve(strict=False) != configured_home.resolve(strict=False):
         raise CheckpointError("checkpoint restore home differs from configuration")
-    source = Path(checkpoint)
+    if root.resolve(strict=False) != plan.destination_home.resolve(strict=False):
+        raise CheckpointError('restore plan targets a different Daecore home')
     operation_type = "daecore.cli.store.restore"
     journal_id = uuid.uuid4().hex
     rollback_dir = backup_core._restore_rollback_dir_path(config, journal_id)
@@ -575,10 +775,7 @@ def restore_checkpoint(
                 try:
                     result = _restore_checkpoint_owned(
                         config,
-                        source,
-                        home=root,
-                        master_key=master_key,
-                        force=force,
+                        plan,
                         journal_id=journal_id,
                         fence=fence,
                     )
@@ -588,18 +785,24 @@ def restore_checkpoint(
                         in {MaintenancePhase.FENCED, MaintenancePhase.ROLLBACK}
                         and not isinstance(exc, backup_core._RestoreRecoveryRequired)
                     ):
-                        fence.verify_frozen_and_reopen(
-                            evidence={
-                                "schema_version": 1,
-                                "operation_type": operation_type,
-                                "journal_id": journal_id,
-                                "outcome": (
-                                    "preflight-refused"
-                                    if fence.manifest.phase is MaintenancePhase.FENCED
-                                    else "rolled-back"
-                                ),
-                                "error_type": type(exc).__name__,
-                            },
+                        evidence = {
+                            "schema_version": 1,
+                            "operation_type": operation_type,
+                            "journal_id": journal_id,
+                            "outcome": (
+                                "preflight-refused"
+                                if fence.manifest.phase is MaintenancePhase.FENCED
+                                else "rolled-back"
+                            ),
+                            "error_type": type(exc).__name__,
+                        }
+                        reopen = (
+                            fence.verify_current_and_reopen
+                            if fence.manifest.phase is MaintenancePhase.FENCED
+                            else fence.verify_frozen_and_reopen
+                        )
+                        reopen(
+                            evidence=evidence,
                             finalize=lambda: _discard_restore_artifacts(
                                 rollback_dir,
                                 stage,
@@ -629,4 +832,4 @@ def restore_checkpoint(
         raise CheckpointError(str(exc)) from exc
 
 
-__all__ = ["restore_checkpoint"]
+__all__ = ["plan_restore", "restore_checkpoint"]

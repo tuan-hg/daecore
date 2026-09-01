@@ -67,8 +67,8 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         )
         from daecore.memory.store import EcsRequiredButUnavailableError
         from daecore.operations.errors import OperationRefusedError
+        from daecore.security.key_material import KeyMaterialUnavailableError
         from daecore.security.lock_state import StoreLockedError
-        from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
         from daecore.storage.fs_safety import StoreFsUnsafeError
         from daecore.storage.index_generations import (
             BuildPriorityFenceError,
@@ -102,7 +102,7 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         exc,
         EcsRequiredButUnavailableError
         | IndexKeyUnavailable
-        | KeystoreUnavailableError
+        | KeyMaterialUnavailableError
         | StoreLockedError,
     ):
         term.step(

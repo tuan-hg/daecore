@@ -18,16 +18,17 @@ _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 @pytest.fixture(autouse=True)
 def _pinned_store_key(tmp_path, monkeypatch):
     """Pin the home and master key so every open decrypts deterministically."""
-    from daecore.security.sqlcipher_keystore import KeystoreBackend, KeystoreVerdict
+    from daecore.security.key_material import MasterKey, ProviderId
 
     monkeypatch.delenv('DAECORE_MEMORY_HOME', raising=False)
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     monkeypatch.setattr(
-        'daecore.security.sqlcipher_keystore.resolve_key',
-        lambda **_kwargs: KeystoreVerdict(
-            backend=KeystoreBackend.OS_KEYCHAIN,
-            key=b'm' * 32,
-        ),
+        'daecore.security.key_material.resolve_master',
+        lambda **_kwargs: MasterKey(b'm' * 32, ProviderId.OS_KEYCHAIN),
+    )
+    monkeypatch.setattr(
+        'daecore.security.key_material.bootstrap_master',
+        lambda **_kwargs: MasterKey(b'm' * 32, ProviderId.OS_KEYCHAIN),
     )
 
 def _remember_typed(store, content, types, **kw):

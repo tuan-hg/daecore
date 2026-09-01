@@ -18,7 +18,7 @@ def test_import_cannot_resurrect_completed_erasures(tmp_path):
     from daecore.memory.erasure_ledger import ErasureAuthority, ErasureTarget
     from daecore.memory.schema import MemoryRecord, TierMode, memory_id
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_memory_key
+    from daecore.security.key_material import derive_memory_key
     from tests._helpers.erasure import seal_erasure
     from tests._helpers.operation_authority import offline_store_operation
     from tests._helpers.records import make_created_event
@@ -124,7 +124,7 @@ def test_import_refuses_exact_marked_incarnations_and_scrubs_references(tmp_path
     from daecore.memory.erasure_ledger import ErasureAuthority, ErasureTarget
     from daecore.memory.schema import MemoryRecord, TierMode, memory_id
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_memory_key
+    from daecore.security.key_material import derive_memory_key
     from tests._helpers.erasure import seal_erasure
     from tests._helpers.operation_authority import offline_store_operation
 

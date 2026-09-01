@@ -244,6 +244,14 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
             ),
             stream=sys.stderr,
         )
+        # Automatic cleanup runs in the daemon, which a full disk may be
+        # preventing from starting at all. Name the exact recovery command so
+        # the operator is not left to discover it.
+        term.fix_hint(
+            'daecore store prune  (preview reclaimable recovery artifacts; '
+            'add --apply to delete them)',
+            stream=sys.stderr,
+        )
         return exit_codes.FAILED
     lifecycle = (
         nullcontext(None)

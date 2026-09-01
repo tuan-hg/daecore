@@ -7,7 +7,7 @@ is re-exported here.
 
 Patching through this namespace is honored for the routed collaborator
 seams — the names the domain modules resolve back through the package at
-call time: ``bootstrap_master_key``, ``read_virtualization_ack``,
+call time: ``bootstrap_master``, ``read_virtualization_ack``,
 ``_load_config``, ``_load_daemon_config``, ``_daecore_version``,
 ``_stop_daemon_for_lifecycle``,
 ``_cmd_serve_with_lifecycle_lease``, ``_check_singleton``,
@@ -81,8 +81,8 @@ from daecore.cli.daemon_commands.status import (  # noqa: F401
     cmd_status,
     cmd_version,
 )
-from daecore.security.keys import (  # noqa: F401
-    bootstrap_master_key,
+from daecore.security.key_material import (  # noqa: F401
+    bootstrap_master,
     derive_project_key,
 )
 from daecore.setup.fs_probe import read_virtualization_ack  # noqa: F401

@@ -77,6 +77,7 @@ def test_all_operational_surfaces_are_contracted():
     }
     assert machine.DIRECT_CONTRACTED == {
         'doctor', 'search', 'reports audit', 'reports monitoring',
+        'store backup', 'store restore', 'store relocate',
     }
 
 

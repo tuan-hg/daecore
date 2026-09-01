@@ -323,25 +323,20 @@ def _start_assurance_monitor_loop(
     repair_engine = RepairEngine(ledger, repair_registry)
     checkpoint_engine = CanonicalCheckpointEngine(resolved_home, master_key)
 
-    class _DaemonKeyVerdict:
+    class _DaemonMaster:
+        """The master the daemon already resolved and published under."""
+
         key = bytes(master_key)
 
-    def _current_key_verdict():
+    def _current_master():
         import hmac
 
-        from daecore.security.sqlcipher_keystore import resolve_key
+        from daecore.security.key_material import resolve_master
 
-        verdict = resolve_key(
-            config=runtime_context.config,
-            encryption_required=False,
-            create=False,
-            existing_store=True,
-        )
-        if verdict.key is None or not hmac.compare_digest(
-            bytes(verdict.key), bytes(master_key)
-        ):
+        current = resolve_master(config=config, home=resolved_home)
+        if not hmac.compare_digest(bytes(current.key), bytes(master_key)):
             raise RuntimeError("the active key no longer matches encrypted authority")
-        return verdict
+        return current
 
     from daecore.assurance.integrity.proof import AssuranceIntegrityOwner
 
@@ -354,8 +349,8 @@ def _start_assurance_monitor_loop(
     provider_set = build_assurance_provider_set(
         home=resolved_home,
         config=runtime_context.config,
-        key_verdict=_DaemonKeyVerdict(),
-        key_verdict_supplier=_current_key_verdict,
+        master=_DaemonMaster(),
+        master_supplier=_current_master,
         meta_store=meta_store,
         ledger=ledger,
         catalog=catalog,

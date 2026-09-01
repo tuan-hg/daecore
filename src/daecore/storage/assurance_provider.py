@@ -14,11 +14,12 @@ from daecore.assurance.providers import (
 )
 from daecore.time_utils import utc_now
 
-_EXTERNAL_FAILURES = frozenset({
-    "keychain_unreachable_at_startup",
-    "machine_derived_tier_refused",
-    "tpm_unavailable_after_opt_in",
-})
+_EXTERNAL_FAILURES = frozenset({"keychain_unreachable_at_startup"})
+"""Failure modes owned by the host rather than by stored bytes.
+
+They count as external blocks, not integrity failures: the store is intact
+and the credential backend is not answering.
+"""
 _KNOWN_STATUSES = frozenset({"ACTIVATION", "FAIL", "INFO", "OK", "SKIP", "WARN"})
 
 
@@ -32,11 +33,11 @@ class StorageEncryptionProvider:
         self,
         home: Path,
         *,
-        key_verdict_supplier: Callable[[], Any] | None = None,
+        master_supplier: Callable[[], Any] | None = None,
         clock=utc_now,
     ) -> None:
         self._home = Path(home)
-        self._key_verdict_supplier = key_verdict_supplier or self._resolve_key
+        self._master_supplier = master_supplier or self._resolve_master
         self._clock = clock
 
     def observe(self, health: HealthContract) -> ProviderResult:
@@ -64,22 +65,21 @@ class StorageEncryptionProvider:
                 {"encrypted_meta_stores": 1, "strong_key_tiers": 0},
             )
         try:
-            key_verdict = self._key_verdict_supplier()
+            master = self._master_supplier()
         except Exception:  # noqa: BLE001 - unavailable key is health evidence
             return self._result(
                 ObservationVerdict.FAIL,
                 "store_locked",
                 {"encrypted_meta_stores": 1, "strong_key_tiers": 0},
             )
-        key = getattr(key_verdict, "key", None)
-        backend = getattr(getattr(key_verdict, "backend", None), "value", None)
+        key = getattr(master, "key", None)
         if not isinstance(key, bytes | bytearray) or len(key) != 32:
             return self._result(
                 ObservationVerdict.FAIL,
                 "store_locked",
                 {"encrypted_meta_stores": 1, "strong_key_tiers": 0},
             )
-        strong = backend in {"tpm", "os_keychain"}
+        strong = bool(getattr(master, "strong", False))
         verdict = ObservationVerdict.PASS if strong else ObservationVerdict.WARN
         reason = "encrypted_storage_available" if strong else "weak_key_tier"
         return self._result(
@@ -88,15 +88,10 @@ class StorageEncryptionProvider:
             {"encrypted_meta_stores": 1, "strong_key_tiers": int(strong)},
         )
 
-    def _resolve_key(self):
-        from daecore.security.sqlcipher_keystore import resolve_key
+    def _resolve_master(self):
+        from daecore.security.key_material import resolve_master
 
-        return resolve_key(
-            config=None,
-            encryption_required=False,
-            create=False,
-            existing_store=True,
-        )
+        return resolve_master()
 
     def _result(
         self,

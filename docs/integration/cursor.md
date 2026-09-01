@@ -57,8 +57,8 @@ before replacing anything.
 ## Removing
 
 ```bash
-daecore uninstall --scope user
+daecore uninstall
 ```
 
-This removes only the sentinel-owned Daecore hook script and entries, and
+This removes the whole installation, including the sentinel-owned Daecore hook script and entries, and
 preserves sibling Cursor hooks and MCP servers.

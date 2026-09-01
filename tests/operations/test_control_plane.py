@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import pickle
-import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -401,15 +400,28 @@ def _stage_uninstall_transaction(*, commit: bool) -> None:
         commit_uninstall_transaction,
     )
 
+    system_home = (
+        Path("C:/nonexistent-home")
+        if os.name == "nt"
+        else Path("/nonexistent-home")
+    )
     intent = build_uninstall_intent(
         items=[],
-        scope="all",
         purge=False,
-        system_home=Path("C:/nonexistent-home") if os.name == "nt" else Path("/nonexistent-home"),
+        system_home=system_home,
         home_id=None,
         manifest_version="0.0.0",
         manifest_created_at="2026-07-18T00:00:00+00:00",
-        record_count=None,
+        record_count=0,
+        bundle_proof={
+            'home': str(system_home.resolve(strict=False)),
+            'home_id': None,
+            'provider': None,
+            'stores': [],
+            'erasure_present': False,
+            'erasure_marker_count': 0,
+            'record_count': 0,
+        },
     )
     transaction = begin_uninstall_transaction(intent)
     if commit:
@@ -714,83 +726,44 @@ def test_successful_child_cannot_leave_a_failed_parent_suspended(
     assert parent.active is False
 
 
-def test_key_material_creation_requires_matching_operation_authority(
-    isolated_control: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from daecore.security import sqlcipher_keystore as keystore
-
-    expected = keystore.KeystoreVerdict(
-        backend=keystore.KeystoreBackend.TPM,
-        key=b"k" * 32,
-    )
-    monkeypatch.setattr(keystore, "_try_tpm_backend", lambda **_kwargs: expected)
-    with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        keystore.resolve_key(encryption_required=True, create=True)
-
-    with operation_scope(
-        INTERNAL_OPERATION_TYPES["key-material-provision"],
-        initiator=Initiator.INTERNAL,
-    ):
-        verdict = keystore.resolve_key(encryption_required=True, create=True)
-    assert verdict == expected
-
-
-def test_platform_keychain_creation_requires_operation_authority(
-    isolated_control: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from daecore.security import keychain_common
-
-    fake_keyring = SimpleNamespace(
-        get_password=lambda *_args: None,
-        set_password=lambda *_args: None,
-    )
-    monkeypatch.setitem(sys.modules, "keyring", fake_keyring)
-    with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        keychain_common.resolve_key(create=True, existing_store=False)
-
-
-def test_platform_sealed_key_creation_requires_operation_authority(
+def test_only_minting_claims_key_material_mutation_authority(
     isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from daecore.security import tpm_windows
+    """Provisioning is recorded as a key-material mutation; resolving is not.
 
-    monkeypatch.setattr(tpm_windows, "_sealed_path", lambda: tmp_path / "sealed")
-    with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        tpm_windows.resolve_key(create=True)
+    The claim lives on the interface rather than on each platform adapter:
+    adapters are private to ``daecore.security.key_material`` and no operation
+    can reach one directly.
+    """
+    from daecore.security import key_material as keystore
 
+    # An explicitly empty home: minting is the branch under test, and the
+    # operator's own home must never be what this reads.
+    home = tmp_path / "fresh-home"
+    home.mkdir()
+    monkeypatch.delenv("DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK", raising=False)
+    observed: list[str | None] = []
 
-def test_platform_key_promotion_requires_operation_authority(
-    isolated_control: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from daecore.security import keychain_common
+    def order():
+        context = current_operation_context()
+        observed.append(None if context is None else context.descriptor.operation_type)
+        return ()
 
-    monkeypatch.setitem(
-        sys.modules,
-        "keyring",
-        SimpleNamespace(get_password=lambda *_args: None),
-    )
-    with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        keychain_common.promote_legacy_key()
+    monkeypatch.setattr(keystore, "provisioning_order", order)
 
+    with pytest.raises(keystore.KeyMaterialUnavailableError):
+        keystore.bootstrap_master(home=home)
+    assert observed == [INTERNAL_OPERATION_TYPES["key-material-provision"]]
 
-def test_platform_key_destruction_requires_operation_authority(
-    isolated_control: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from daecore.security import keychain_common
-
-    monkeypatch.setitem(
-        sys.modules,
-        "keyring",
-        SimpleNamespace(get_password=lambda *_args: None),
-    )
-    with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        keychain_common.delete_all_keys(home_id="a" * 32)
+    # A home that already holds ciphertext resolves instead of minting, and
+    # resolution claims no mutation authority at all.
+    (home / "meta.enc").write_bytes(b"ciphertext")
+    observed.clear()
+    with pytest.raises(keystore.KeyMaterialUnavailableError):
+        keystore.bootstrap_master(home=home)
+    assert observed and set(observed) == {None}
 
 
 def test_fresh_encrypted_store_provisions_key_in_a_nested_operation(
@@ -799,23 +772,28 @@ def test_fresh_encrypted_store_provisions_key_in_a_nested_operation(
     tmp_path: Path,
 ) -> None:
     from daecore.memory.store import _resolve_memory_store_key
-    from daecore.security import sqlcipher_keystore as keystore
+    from daecore.security import key_material as keystore
 
     home = tmp_path / "encrypted-home"
     home.mkdir()
     config = SimpleNamespace(memory_root=home / "memory")
     observed: list[str] = []
 
-    def resolve_key(**_kwargs):
+    # Drive the real ``bootstrap_master`` and observe the context it opens,
+    # rather than replacing the function that opens it.
+    def order():
         current = current_operation_context()
         assert current is not None
         observed.append(current.descriptor.operation_type)
-        return keystore.KeystoreVerdict(
-            backend=keystore.KeystoreBackend.TPM,
-            key=b"k" * 32,
-        )
+        return (keystore.ProviderId.OS_KEYCHAIN,)
 
-    monkeypatch.setattr(keystore, "resolve_key", resolve_key)
+    stub = SimpleNamespace(
+        available=lambda: True,
+        get=lambda **_kwargs: None,
+        create=lambda **_kwargs: b"k" * 32,
+    )
+    monkeypatch.setattr(keystore, "provisioning_order", order)
+    monkeypatch.setattr(keystore, "adapter", lambda _provider: stub)
     with operation_scope("daecore.cli.absorb", initiator=Initiator.CLI):
         resolved = _resolve_memory_store_key(config)
 

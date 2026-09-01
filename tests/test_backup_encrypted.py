@@ -94,17 +94,15 @@ class BackupEncryptedTests(unittest.TestCase):
         config = SimpleNamespace(memory_root=self._tmp / 'memory')
         verdict = SimpleNamespace(key=b'\x91' * 32)
         with patch(
-            'daecore.security.sqlcipher_keystore.resolve_key',
+            'daecore.security.key_material.resolve_master',
             return_value=verdict,
         ) as resolve:
             assert core.resolve_encrypted_master_key(config) == verdict.key
 
-        resolve.assert_called_once_with(
-            config=config,
-            encryption_required=True,
-            create=False,
-            existing_store=True,
-        )
+        # Backup and restore never mint. They do pass the installation config
+        # and resolved home so an external encrypted index participates in the
+        # same key proof instead of being mistaken for a fresh installation.
+        resolve.assert_called_once_with(config=config, home=self._tmp)
 
     # ------------------------------------------------------------------
     # test 1: decrypt-equivalent encrypted copy

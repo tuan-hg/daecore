@@ -35,73 +35,38 @@ def _write_empty_managed_checkpoint(path, checkpoint_id, created_at, source_dige
     )
 
 
-def test_successful_replacement_ignores_old_checkpoint_cleanup_failure(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    from daecore.backup import checkpoint
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+def test_publication_refuses_a_destination_that_already_exists(tmp_path) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
     target = tmp_path / "checkpoint"
     stage = tmp_path / ".checkpoint.stage-test"
     _write_empty_managed_checkpoint(target, "old", now, "a" * 64)
     _write_empty_managed_checkpoint(stage, "new", now, "b" * 64)
-    real_rmtree = checkpoint.engine.shutil.rmtree
 
-    def _windows_cleanup(path, *args, **kwargs):
-        if ".replace-" in path.name and not kwargs.get("ignore_errors", False):
-            raise OSError("checkpoint directory is still open")
-        return real_rmtree(path, *args, **kwargs)
-
-    monkeypatch.setattr(checkpoint.engine.shutil, "rmtree", _windows_cleanup)
-
-    CanonicalCheckpointEngine._publish(stage, target, force=True)
+    with pytest.raises(CheckpointError, match="already exists"):
+        CanonicalCheckpointEngine._publish(stage, target)
 
     manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["checkpoint_id"] == "new"
-    assert not tuple(tmp_path.glob(".checkpoint.replace-*"))
+    assert manifest["checkpoint_id"] == "old"
+    assert stage.is_dir()
 
 
-def test_interrupted_replacement_restores_the_sealed_predecessor(tmp_path) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+def test_publication_refuses_a_destination_claimed_after_planning(tmp_path) -> None:
+    """A name that appears between planning and publication still refuses."""
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
     target = tmp_path / "checkpoint"
-    rollback = tmp_path / (".checkpoint.replace-" + "a" * 32)
-    _write_empty_managed_checkpoint(rollback, "old", now, "a" * 64)
+    stage = tmp_path / ".checkpoint.stage-test"
+    _write_empty_managed_checkpoint(stage, "new", now, "b" * 64)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("claimed by something else", encoding="utf-8")
 
-    recovered = CanonicalCheckpointEngine._recover_interrupted_replacement(target)
+    with pytest.raises(CheckpointError, match="already exists"):
+        CanonicalCheckpointEngine._publish(stage, target)
 
-    assert recovered is True
-    assert target.is_dir()
-    assert not rollback.exists()
-    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["checkpoint_id"] == "old"
-
-
-def test_managed_publication_recovery_discovers_hidden_predecessors(tmp_path) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine
-
-    home = tmp_path / "home"
-    managed_root = home / "recovery" / "checkpoints"
-    checkpoint_id = "m-20260815T000000Z-test"
-    rollback = managed_root / f".{checkpoint_id}.replace-{'a' * 32}"
-    _write_empty_managed_checkpoint(
-        rollback,
-        checkpoint_id,
-        datetime(2026, 8, 15, tzinfo=UTC),
-        "b" * 64,
-    )
-
-    recovered = CanonicalCheckpointEngine(
-        home,
-        MASTER_KEY,
-    ).recover_managed_publications()
-
-    assert recovered == 1
-    assert (managed_root / checkpoint_id).is_dir()
-    assert not rollback.exists()
+    assert target.read_text(encoding="utf-8") == "claimed by something else"
 
 
 def _record(record_label: str):
@@ -129,7 +94,7 @@ def _record(record_label: str):
 
 def _seed_project(home, record_id: str = "memory-1"):
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_project_key
+    from daecore.security.key_material import derive_project_key
     from tests._helpers.records import commit_test_records
 
     backend = SqlcipherBackend(
@@ -155,7 +120,7 @@ def _seed_governed_state(home) -> None:
         store.close()
 
 
-def test_explicit_empty_genesis_is_non_provisioning_and_excludes_derived_state(
+def test_explicit_empty_genesis_binds_identity_without_provisioning_a_key_or_store(
     tmp_path,
 ) -> None:
     from daecore.backup.checkpoint import CanonicalCheckpointEngine, verify_checkpoint
@@ -164,13 +129,22 @@ def test_explicit_empty_genesis_is_non_provisioning_and_excludes_derived_state(
     target = tmp_path / "empty-checkpoint"
     result = CanonicalCheckpointEngine(home, None).create_explicit(target)
 
-    assert not home.exists()
+    assert sorted(
+        path.relative_to(home).as_posix()
+        for path in home.rglob('*')
+        if path.is_file()
+    ) == ['.keystore/home-id.json', '.store-access.lock']
     assert result.empty is True
     manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["kind"] == "daecore_canonical_checkpoint"
     assert manifest["canonical"]["meta"]["included"] is False
     assert manifest["canonical"]["projects"] == []
-    assert sorted(path.name for path in target.iterdir()) == [
+    assert sorted(
+        path.relative_to(target).as_posix()
+        for path in target.rglob('*')
+        if path.is_file()
+    ) == [
+        "identity/home-id.json",
         "manifest.json",
         "manifest.sha256",
     ]
@@ -186,7 +160,7 @@ def test_provisioned_empty_stores_remain_non_applicable_but_are_restorable(
 ) -> None:
     from daecore.backup.checkpoint import CanonicalCheckpointEngine, verify_checkpoint
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.keys import derive_project_key
+    from daecore.security.key_material import derive_project_key
     from daecore.storage.meta_store import open_meta_store
 
     home = tmp_path / "home"

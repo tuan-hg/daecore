@@ -38,11 +38,8 @@ def test_disallowed_relocation_never_enters_apply_stage(
 
     rc = relocate_commands.cmd_relocate_home(
         SimpleNamespace(
-            from_path=str(source),
             to=str(target),
-            update_profile=False,
             dry_run=False,
-            format="text",
         )
     )
 
@@ -86,11 +83,8 @@ def test_relocate_dry_run_has_one_connected_lifecycle_verdict(
 
     code = relocate_commands.cmd_relocate_home(
         SimpleNamespace(
-            from_path=str(source),
             to=str(target),
-            update_profile=False,
             dry_run=True,
-            format="text",
         )
     )
 
@@ -100,7 +94,7 @@ def test_relocate_dry_run_has_one_connected_lifecycle_verdict(
     assert rendered.count("  Success! —") == 1
 
 
-def test_relocate_live_move_persists_unmodified_profile_guidance(
+def test_relocate_live_move_renders_one_success_and_reports_activation(
     monkeypatch,
     tmp_path,
     capsys,
@@ -123,6 +117,7 @@ def test_relocate_live_move_persists_unmodified_profile_guidance(
         moved=True,
         dry_run=False,
         detail=f"moved DAECORE_HOME to {target}",
+        activated=True,
     )
     monkeypatch.setattr(relocate_commands, "plan_relocate_home", lambda *_a: plan)
     monkeypatch.setattr(
@@ -133,18 +128,15 @@ def test_relocate_live_move_persists_unmodified_profile_guidance(
 
     code = relocate_commands.cmd_relocate_home(
         SimpleNamespace(
-            from_path=str(source),
             to=str(target),
-            update_profile=False,
             dry_run=False,
-            format="text",
+            yes=True,
+            json=False,
         )
     )
 
     rendered = capsys.readouterr().out
     assert code == 0
-    assert "profile not modified" in rendered
-    assert "--update-profile" in rendered
     assert rendered.count("  Success! —") == 1
 
 
@@ -411,7 +403,6 @@ def test_relocate_home_live_move_stops_and_restarts_daemon(tmp_path):
         source,
         target,
         dry_run=False,
-        update_profile=False,
         stop_daemon_fn=fake_stop,
         restart_daemon_fn=fake_restart,
     )
@@ -433,7 +424,7 @@ def test_relocate_home_live_move_stops_and_restarts_daemon(tmp_path):
     marker_data = json.loads(result.marker.read_text(encoding="utf-8"))
     assert marker_data["source"] == str(source)
     assert marker_data["target"] == str(target)
-    assert marker_data["set_env"] is False
+    assert marker_data["set_env"] is True
     assert "DAECORE_HOME" in marker_data["instruction"]
     assert len(marker_data["receipt_hash"]) == 64
     assert not (target / "daecore.retired.json").exists()
@@ -784,10 +775,16 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
         lambda _host, _port: False,
     )
 
+    activated: list[Path] = []
+    monkeypatch.setattr(
+        relocate_commands.move,
+        "apply_activation",
+        lambda plan: activated.append(plan.intended),
+    )
+
     result = relocate_commands._relocate_home_fenced(
         source,
         target,
-        update_profile=False,
     )
 
     assert result.moved is True
@@ -801,7 +798,49 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     assert read_maintenance_manifest() is None
 
 
-def test_fenced_relocation_does_not_update_profile_before_reopen_verifies(
+def test_activation_failure_keeps_the_physical_move_truth_and_arms_recovery(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.cli import relocate_commands
+    from daecore.cli.relocate_commands.activation import ActivationError
+    from daecore.daemon.maintenance.intent import read_maintenance_intent
+    from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+    from daecore.scripts import mcp_launcher
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    source = tmp_path / 'source-home'
+    source.mkdir()
+    (source / 'operator-note.txt').write_text('preserve\n', encoding='utf-8')
+    target = tmp_path / 'target-home'
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+    monkeypatch.setattr(
+        relocate_commands,
+        'probe_path_safety',
+        lambda path: FsSafetyVerdict('safe', 'ok', 'local', path, False),
+    )
+    monkeypatch.setattr(
+        mcp_launcher, 'daemon_endpoint_alive', lambda *_a, **_k: False,
+    )
+    monkeypatch.setattr(
+        relocate_commands.move,
+        'apply_activation',
+        lambda _plan: (_ for _ in ()).throw(ActivationError('profile refused')),
+    )
+
+    result = relocate_commands._relocate_home_fenced(source, target)
+
+    assert result.moved is True
+    assert result.activated is False
+    assert result.recovery_required is True
+    assert result.successful is False
+    assert not source.exists()
+    assert (target / 'operator-note.txt').is_file()
+    assert read_maintenance_intent() is not None
+    assert read_maintenance_manifest() is not None
+
+
+def test_fenced_relocation_does_not_activate_before_reopen_verifies(
     monkeypatch,
     tmp_path,
 ):
@@ -820,11 +859,11 @@ def test_fenced_relocation_does_not_update_profile_before_reopen_verifies(
         "probe_path_safety",
         lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
     )
-    profile_calls: list[Path] = []
+    activations: list[Path] = []
     monkeypatch.setattr(
-        relocate_commands,
-        "_update_shell_profile",
-        lambda path: profile_calls.append(path) or True,
+        relocate_commands.move,
+        "apply_activation",
+        lambda plan: activations.append(plan.intended) or True,
     )
 
     class FakeFence:
@@ -853,7 +892,7 @@ def test_fenced_relocation_does_not_update_profile_before_reopen_verifies(
         def release_home_local_daemon_lock(self):
             return None
 
-        def verify_current_and_reopen(self, *, evidence):
+        def begin_verification(self, **_kwargs):
             raise RuntimeError("injected verification failure")
 
     monkeypatch.setattr(
@@ -866,13 +905,9 @@ def test_fenced_relocation_does_not_update_profile_before_reopen_verifies(
     )
 
     with pytest.raises(RuntimeError, match="verification failure"):
-        relocate_commands._relocate_home_fenced(
-            source,
-            target,
-            update_profile=True,
-        )
+        relocate_commands._relocate_home_fenced(source, target)
 
-    assert profile_calls == []
+    assert activations == []
 
 
 def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
@@ -923,9 +958,12 @@ def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
         def release_home_local_daemon_lock(self):
             return None
 
-        def verify_current_and_reopen(self, *, evidence):
+        def begin_verification(self, **_kwargs):
             observed["env"] = os.environ["DAECORE_HOME"]
             observed["config"] = self.config.repo_root
+
+        def reopen(self):
+            return None
 
     monkeypatch.setattr(
         fence_module,
@@ -936,10 +974,16 @@ def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
         ),
     )
 
+    activated: list[Path] = []
+    monkeypatch.setattr(
+        relocate_commands.move,
+        "apply_activation",
+        lambda plan: activated.append(plan.intended),
+    )
+
     result = relocate_commands._relocate_home_fenced(
         source,
         target,
-        update_profile=False,
     )
 
     assert result.target == normalized_target
@@ -977,11 +1021,12 @@ def test_relocate_moves_source_from_unsafe_named_path(monkeypatch, tmp_path):
     assert (target / "records.jsonl").exists()
 
 
-def test_relocate_home_default_does_not_mutate_shell_profile(tmp_path, monkeypatch):
-    """`--update-profile=False` (default) leaves shell profile untouched.
+def test_relocate_home_moves_data_without_activating(tmp_path, monkeypatch):
+    """The data move never writes activation state of its own.
 
-    Marker still records ``set_env=False`` so operators get explicit
-    instructions instead of a silent mutation.
+    Activation is applied once, by the fenced coordinator, after the moved
+    home reopens and verifies. A mover that also activated would repoint
+    future processes at a home that had not yet proved itself readable.
     """
     from daecore.cli.relocate_commands import relocate_home
 
@@ -1003,22 +1048,16 @@ def test_relocate_home_default_does_not_mutate_shell_profile(tmp_path, monkeypat
         source,
         target,
         dry_run=False,
-        update_profile=False,
         stop_daemon_fn=lambda _src: False,
         restart_daemon_fn=lambda _tgt: True,
     )
 
     assert result.moved is True
-    assert result.profile_updated is False
+    assert result.activated is False
 
     # Both profile files unchanged.
     assert bashrc.read_text(encoding="utf-8") == "# bashrc\n"
     assert zshrc.read_text(encoding="utf-8") == "# zshrc\n"
-
-    # Marker carries set_env=False so operator sees explicit hint, not
-    # a misleading shell-update claim.
-    marker_data = json.loads(result.marker.read_text(encoding="utf-8"))
-    assert marker_data["set_env"] is False
 
 
 def test_relocate_home_no_daemon_pidfile_still_moves(tmp_path):
@@ -1043,7 +1082,6 @@ def test_relocate_home_no_daemon_pidfile_still_moves(tmp_path):
         source,
         target,
         dry_run=False,
-        update_profile=False,
         stop_daemon_fn=fake_stop,
         restart_daemon_fn=fake_restart,
     )

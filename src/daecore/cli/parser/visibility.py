@@ -16,11 +16,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 
-_UNSTABLE_JSON_NOTICE = (
-    'JSON output is best-effort and not part of the machine contract '
-    '(shape may change).'
-)
-
 # The daemon is a cross-workspace singleton, so one project's sentinel must
 # not decide whether it may run: project scope means "stay quiet in this
 # project", never "stop the daemon every other workspace shares". These verbs
@@ -31,11 +26,6 @@ _USER_SCOPE_ONLY_COMMANDS: frozenset[str] = frozenset({'serve'})
 
 class CommandSurfaceError(RuntimeError):
     """The built parser declares less than the surface contract requires."""
-
-
-def _unstable_json_help(default: str | None = None) -> str:
-    lead = f'Output format (default: {default}).' if default else 'Output format.'
-    return f'{lead} {_UNSTABLE_JSON_NOTICE}'
 
 
 class VisibilityClass(str, Enum):
@@ -97,8 +87,13 @@ _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'restore': VisibilityClass.OPERATOR,
     'export': VisibilityClass.OPERATOR,
     'import': VisibilityClass.OPERATOR,
-    'prune': VisibilityClass.OPERATOR,
-    'relocate': VisibilityClass.OPERATOR,
+    # Cleanup and whole-home movement are recovery operations, not routine
+    # storage management. The daily janitor and post-refresh sweep own normal
+    # cleanup, and nothing but a filesystem-safety refusal should move a home.
+    # Both stay invocable by exact name; the failure that establishes the need
+    # prints the complete runnable command.
+    'prune': VisibilityClass.INTERNAL,
+    'relocate': VisibilityClass.INTERNAL,
 }
 
 # `store import` is a group of its own. It had no policy until the surface
@@ -219,6 +214,20 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
     'reports monitoring': RecoveryDisclosure(
         DiscoveryKind.DEVELOPER_HELP,
         'Listed by `daecore reports --help` when developer commands are shown.',
+    ),
+    'store prune': RecoveryDisclosure(
+        DiscoveryKind.FINDING,
+        'A disk-space refusal that blocks progress prints the exact command '
+        'for reclaiming superseded recovery artifacts.',
+        owner='cli/models_commands.py',
+        evidence='daecore store prune',
+    ),
+    'store relocate': RecoveryDisclosure(
+        DiscoveryKind.FINDING,
+        'Every filesystem-safety refusal that establishes the need prints the '
+        'exact command, including install, backup, restore, import, and MCP.',
+        owner='storage/fs_safety.py',
+        evidence='daecore store relocate',
     ),
     'reports telemetry': RecoveryDisclosure(
         DiscoveryKind.DEVELOPER_HELP,

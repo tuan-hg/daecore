@@ -168,12 +168,12 @@ def test_no_empty_test_packages():
     )
 
 
-def test_unstable_json_notice_has_one_parser_authority():
+def test_retired_unstable_json_notice_is_absent_from_the_parser():
     locations = _census.string_constant_locations(
         _census.SRC / 'cli' / 'parser',
         'JSON output is best-effort and not part of the machine contract',
     )
-    assert locations == ['src/daecore/cli/parser/visibility.py']
+    assert locations == []
 
 
 def test_full_suite_collection_guard_accepts_equivalent_root_spellings():

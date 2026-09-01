@@ -1,52 +1,128 @@
-"""Canonical checkpoint backup and rollback-protected restore."""
+"""`daecore store backup` and `daecore store restore`.
+
+Two halves of one custody contract. A backup is an immutable, installation-
+bound encrypted checkpoint written to a destination the operator names; a
+restore replaces this installation's complete checkpointed state from one such
+checkpoint, and nothing less.
+
+Both render from one typed result, so the polished human view and the stable
+``--json`` object can never disagree about what happened.
+"""
 from __future__ import annotations
 
 import sys
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from daecore import term
 from daecore.backup import BackupRestoreError
 from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
 from daecore.backup.core import resolve_encrypted_master_key
-from daecore.cli import exit_codes
+from daecore.cli import data, exit_codes
 from daecore.cli.common import _load_config
 
+BACKUP_SCHEMA_VERSION = 1
+"""Stable machine contract for `store backup`."""
 
-def _yes_no(value: bool) -> str:
-    return 'yes' if value else 'no'
+RESTORE_SCHEMA_VERSION = 1
+"""Stable machine contract for `store restore`."""
 
-
-def _component_step(label: str, included: bool) -> None:
-    """One ``✓/‒ component  yes|no`` line per backup/restore component.
-
-    The ``component=yes`` token is preserved as the detail so a captured
-    transcript stays grep-able for the same substrings the styled line shows.
-    """
-    status = 'ok' if included else 'skip'
-    term.step(
-        status,
-        label,
-        detail=f'{label}={_yes_no(included)}',
-        persistent=True,
-        stream=sys.stdout,
-    )
+EXCLUDED_SURFACES = (
+    'derived search indexes',
+    'model bundles',
+    'query telemetry archives',
+    'source files',
+    'host configuration',
+)
+"""What a checkpoint deliberately leaves out. Each is rebuilt from the restored
+canonical state, independently retained, or owned by its source."""
 
 
-def _render_failure(label: str, exc: Exception, *, fix: str) -> None:
-    term.step('fail', label, detail=str(exc), stream=sys.stderr)
-    term.fix_hint(fix, stream=sys.stderr)
+@dataclass(frozen=True)
+class BackupOutcome:
+    """Everything both views of a backup render from."""
+
+    ok: bool
+    destination: Path
+    detail: str
+    checkpoint_id: str | None = None
+    created_at: str | None = None
+    manifest_digest: str | None = None
+    project_count: int = 0
+    record_count: int = 0
+    key_envelope_count: int = 0
+    verified: bool = False
+    meta_included: bool = False
+    recovery_command: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            'schema_version': BACKUP_SCHEMA_VERSION,
+            'ok': self.ok,
+            'destination': str(self.destination),
+            'detail': self.detail,
+            'checkpoint_id': self.checkpoint_id,
+            'created_at': self.created_at,
+            'manifest_digest': self.manifest_digest,
+            'included': {
+                'canonical_meta': self.meta_included,
+                'canonical_stores': self.project_count,
+                'records': self.record_count,
+                'key_envelopes': self.key_envelope_count,
+            },
+            'excluded': list(EXCLUDED_SURFACES),
+            'verified': self.verified,
+            'recovery_command': self.recovery_command,
+        }
 
 
-def _checkpoint_home(config) -> Path:
-    from daecore.assurance.access import resolve_assurance_home
+@dataclass(frozen=True)
+class RestoreOutcome:
+    """Everything both views of a restore render from."""
 
-    return resolve_assurance_home(config_override=config)
+    ok: bool
+    checkpoint: Path
+    detail: str
+    approved: bool = False
+    replaced_existing: bool = False
+    checkpoint_id: str | None = None
+    manifest_digest: str | None = None
+    project_count: int = 0
+    record_count: int = 0
+    index_rebuilt: bool = False
+    index_chunk_count: int = 0
+    erasure_refused_count: int = 0
+    meta_restored: bool = False
+    recovery_command: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            'schema_version': RESTORE_SCHEMA_VERSION,
+            'ok': self.ok,
+            'checkpoint': str(self.checkpoint),
+            'detail': self.detail,
+            'approved': self.approved,
+            'replaced_existing': self.replaced_existing,
+            'checkpoint_id': self.checkpoint_id,
+            'manifest_digest': self.manifest_digest,
+            'restored': {
+                'canonical_meta': self.meta_restored,
+                'canonical_stores': self.project_count,
+                'records': self.record_count,
+            },
+            'index_rebuilt': self.index_rebuilt,
+            'index_chunk_count': self.index_chunk_count,
+            'erasure_refused_count': self.erasure_refused_count,
+            'recovery_command': self.recovery_command,
+        }
 
 
 def _checkpoint_engine(config) -> CanonicalCheckpointEngine:
-    from daecore.security.keys import encrypted_artifacts_present
+    from daecore.assurance.access import resolve_assurance_home
+    from daecore.security.key_material import encrypted_artifacts_present
 
-    checkpoint_home = _checkpoint_home(config)
+    checkpoint_home = resolve_assurance_home(config_override=config)
     master_key = (
         resolve_encrypted_master_key(config)
         if encrypted_artifacts_present(checkpoint_home)
@@ -55,112 +131,284 @@ def _checkpoint_engine(config) -> CanonicalCheckpointEngine:
     return CanonicalCheckpointEngine(checkpoint_home, master_key)
 
 
+def _component_step(label: str, included: bool) -> None:
+    """One ``✓/‒ component  yes|no`` line per checkpoint component.
+
+    The ``component=yes`` token is preserved as the detail so a captured
+    transcript stays grep-able for the same substrings the styled line shows.
+    """
+    term.step(
+        'ok' if included else 'skip',
+        label,
+        detail=f'{label}={"yes" if included else "no"}',
+        persistent=True,
+        stream=sys.stdout,
+    )
+
+
+# --- backup ------------------------------------------------------------------
+
+
+def _run_backup(config, destination: Path) -> BackupOutcome:
+    """Create one checkpoint and describe the outcome, however it ends."""
+    from daecore.backup.checkpoint.verify import load_manifest
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    try:
+        result = _checkpoint_engine(config).create_explicit(destination)
+        # Read back inside the same boundary: a checkpoint that published but
+        # cannot be read is a failed backup, not an undesigned crash.
+        manifest, _digest = load_manifest(result.path)
+    except StoreFsUnsafeError as exc:
+        return BackupOutcome(
+            False, destination, str(exc),
+            recovery_command='daecore store relocate --to <local path>',
+        )
+    except (BackupRestoreError, CheckpointError, OSError) as exc:
+        return BackupOutcome(
+            False, destination, str(exc),
+            recovery_command=(
+                'daecore store backup <new-path>  (a checkpoint is immutable; '
+                'choose a destination that does not exist)'
+            ),
+        )
+    return BackupOutcome(
+        ok=True,
+        destination=result.path,
+        detail=f'checkpoint written to {result.path}',
+        created_at=manifest.get('created_at'),
+        checkpoint_id=result.checkpoint_id,
+        manifest_digest=result.manifest_digest,
+        project_count=result.project_count,
+        record_count=result.record_count,
+        key_envelope_count=result.key_envelope_count,
+        meta_included=result.meta_included,
+        verified=True,
+    )
+
+
 def cmd_backup(args) -> int:
     config = _load_config(args)
-    from daecore.storage.fs_safety import StoreFsUnsafeError
+    destination = Path(args.path)
+    as_json = bool(getattr(args, 'json', False))
+
+    if as_json:
+        outcome = _run_backup(config, destination)
+        data.emit_json(outcome.to_dict())
+        return exit_codes.OK if outcome.ok else exit_codes.FAILED
+
     with term.lifecycle('Backup', stream=sys.stdout) as flow:
-        flow.stage('resolved', 'Resolving backup target', detail=str(Path(args.path)))
+        flow.stage('resolved', 'Resolving backup destination', detail=str(destination))
         flow.stage(
             'apply',
-            'Validating and checkpointing canonical state',
+            'Checkpointing canonical state',
             detail='encrypted canonical stores + key envelopes; derived index excluded',
         )
-        try:
-            with term.task('Creating canonical snapshot', stream=sys.stdout) as t:
-                result = _checkpoint_engine(config).create_explicit(
-                    Path(args.path),
-                    force=bool(args.force),
-                )
-                t.stop(detail='captured and scratch-verified')
-        except StoreFsUnsafeError as exc:
-            _render_failure(
-                'backup failed',
-                exc,
-                fix='daecore store relocate --to <safe-path>',
+        with term.task('Creating canonical snapshot', stream=sys.stdout) as task:
+            outcome = _run_backup(config, destination)
+            task.stop(
+                'ok' if outcome.ok else 'fail',
+                detail='captured and scratch-verified' if outcome.ok else outcome.detail,
             )
-            flow.finish(
-                'failed',
-                detail='backup destination did not pass filesystem safety checks',
-            )
+        if not outcome.ok:
+            term.step('fail', 'backup failed', detail=outcome.detail, stream=sys.stderr)
+            term.fix_hint(outcome.recovery_command or 'daecore doctor', stream=sys.stderr)
+            flow.finish('failed', detail='no checkpoint was written')
             return exit_codes.FAILED
-        except (BackupRestoreError, CheckpointError) as exc:
-            _render_failure('backup failed', exc, fix='daecore doctor')
-            flow.finish('failed', detail='backup did not produce a receipt')
-            return exit_codes.FAILED
-        flow.stage('verify', 'Verifying backup receipt', detail=str(result.path))
+
+        flow.stage('verify', 'Verifying checkpoint', detail=str(outcome.destination))
         _component_step(
-            'canonical state',
-            result.meta_included or result.project_count > 0,
+            'canonical state', outcome.meta_included or outcome.project_count > 0,
         )
         term.step(
             'info',
             'checkpoint contents',
             detail=(
-                f'projects={result.project_count}, records={result.record_count}, '
-                f'key_envelopes={result.key_envelope_count}'
+                f'stores={outcome.project_count}, records={outcome.record_count}, '
+                f'key_envelopes={outcome.key_envelope_count}'
             ),
+            persistent=True,
             stream=sys.stdout,
         )
         _component_step('derived index', False)
-        flow.finish('complete', detail=f'backup written to {result.path}')
+        flow.finish('complete', detail=outcome.detail)
         return exit_codes.OK
 
 
-def cmd_restore(args) -> int:
-    config = _load_config(args)
+# --- restore -----------------------------------------------------------------
+
+
+def _restore_plan_lines(plan) -> list[str]:
+    """The exact replacement a person is being asked to approve.
+
+    The checkpoint's own signed manifest is read here, before the prompt, so
+    the approval is informed by what the checkpoint actually holds. An empty
+    or near-empty checkpoint is the one case where "replace everything" is
+    indistinguishable from "erase everything", and the person approving it
+    must be able to see that from the plan rather than from the result.
+    """
+    contents = f'stores={plan.project_count}, records={plan.record_count}'
+    if not plan.record_count:
+        contents += ' — this checkpoint holds no memory; restoring it leaves '
+        contents += 'this installation empty'
+    return [
+        f'checkpoint: {plan.path}',
+        f'captured: {plan.created_at} ({plan.checkpoint_id})',
+        f'contains: {contents}',
+        f'installation: {plan.destination_home}',
+        'replaces: the complete checkpointed canonical state of this '
+        'installation, as one unit',
+        'rebuilds: the derived search index, verified before success',
+        'preserves: permanently erased memory stays erased; the checkpoint '
+        'itself is left byte-identical',
+    ]
+
+
+def _plan_restore(config, checkpoint: Path):
+    engine = _checkpoint_engine(config)
+    return engine, engine.plan_explicit_restore(config, checkpoint)
+
+
+def _run_restore(config, engine, plan) -> RestoreOutcome:
     from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    try:
+        result = engine.restore_explicit(config, plan)
+    except StoreFsUnsafeError as exc:
+        return RestoreOutcome(
+            False, plan.path, str(exc), approved=True,
+            recovery_command='daecore store relocate --to <local path>',
+        )
+    except (BackupRestoreError, CheckpointError, OSError) as exc:
+        return RestoreOutcome(
+            False,
+            plan.path,
+            str(exc),
+            approved=True,
+            recovery_command='daecore status',
+        )
+    return RestoreOutcome(
+        ok=True,
+        checkpoint=plan.path,
+        detail=f'restored from {result.path}',
+        approved=True,
+        replaced_existing=result.replaced_existing,
+        checkpoint_id=result.checkpoint_id,
+        manifest_digest=result.manifest_digest,
+        project_count=result.project_count,
+        record_count=result.record_count,
+        meta_restored=result.meta_restored,
+        index_rebuilt=result.index_rebuilt,
+        index_chunk_count=result.index_chunk_count,
+        erasure_refused_count=result.erasure_refused_count,
+    )
+
+
+def cmd_restore(args) -> int:
+    from daecore.cli.approval import ApprovalStatus, approve_binary
+
+    config = _load_config(args)
+    checkpoint = Path(args.path)
+    as_json = bool(getattr(args, 'json', False))
+    assume_yes = bool(getattr(args, 'yes', False))
+
+    if as_json and not assume_yes:
+        # JSON is non-interactive by construction, so it can never carry an
+        # approval for a complete replacement of canonical state.
+        data.emit_json(
+            RestoreOutcome(
+                False,
+                checkpoint,
+                'restore with --json is non-interactive and requires --yes to '
+                'approve the resolved replacement plan',
+            ).to_dict()
+        )
+        return exit_codes.USAGE
+
+    if as_json:
+        try:
+            engine, plan = _plan_restore(config, checkpoint)
+        except (BackupRestoreError, CheckpointError, OSError) as exc:
+            outcome = RestoreOutcome(
+                False,
+                checkpoint,
+                str(exc),
+                recovery_command='daecore status',
+            )
+        else:
+            outcome = _run_restore(config, engine, plan)
+        data.emit_json(outcome.to_dict())
+        return exit_codes.OK if outcome.ok else exit_codes.FAILED
+
     with term.lifecycle('Restore', stream=sys.stdout) as flow:
-        flow.stage('resolved', 'Resolving restore source', detail=str(Path(args.path)))
+        flow.stage('resolved', 'Resolving checkpoint', detail=str(checkpoint))
+        try:
+            engine, plan = _plan_restore(config, checkpoint)
+            plan_lines = _restore_plan_lines(plan)
+        except (BackupRestoreError, CheckpointError, OSError) as exc:
+            term.step('fail', 'checkpoint unreadable', detail=str(exc), stream=sys.stderr)
+            flow.finish('failed', detail='nothing was replaced')
+            return exit_codes.FAILED
+        for line in plan_lines:
+            term.step('info', 'plan', detail=line, persistent=True, stream=sys.stdout)
+
+        decision = approve_binary(
+            prompt=(
+                'Replace this installation\'s complete canonical state from '
+                f'{checkpoint}?'
+            ),
+            assume_yes=assume_yes,
+            dry_run=False,
+        )
+        if decision.status is not ApprovalStatus.APPROVED:
+            term.step(
+                'fail',
+                'restore not approved',
+                detail=decision.detail,
+                stream=sys.stderr,
+            )
+            flow.finish('failed', detail='nothing was replaced')
+            return exit_codes.FAILED
+
         flow.stage(
             'apply',
-            'Validating and restoring snapshot',
-            detail='rollback-protected destination replacement',
+            'Validating and restoring the checkpoint',
+            detail='rollback-protected replacement of canonical state',
         )
-        try:
-            with term.task('Restoring canonical state', stream=sys.stdout) as t:
-                result = _checkpoint_engine(config).restore_explicit(
-                    config,
-                    Path(args.path),
-                    force=bool(args.force),
-                )
-                t.stop(detail='verified and applied')
-        except StoreFsUnsafeError as exc:
-            _render_failure(
-                'restore failed',
-                exc,
-                fix='daecore store relocate --to <safe-path>',
+        with term.task('Restoring canonical state', stream=sys.stdout) as task:
+            outcome = _run_restore(config, engine, plan)
+            task.stop(
+                'ok' if outcome.ok else 'fail',
+                detail='verified and applied' if outcome.ok else outcome.detail,
             )
-            flow.finish(
-                'failed',
-                detail='restore source did not pass filesystem safety checks',
-            )
-            return exit_codes.FAILED
-        except (BackupRestoreError, CheckpointError) as exc:
-            _render_failure('restore failed', exc, fix='daecore doctor')
+        if not outcome.ok:
+            term.step('fail', 'restore failed', detail=outcome.detail, stream=sys.stderr)
+            term.fix_hint(outcome.recovery_command or 'daecore doctor', stream=sys.stderr)
             flow.finish('failed', detail='restore rolled back or was refused')
             return exit_codes.FAILED
-        flow.stage('verify', 'Verifying restore receipt', detail=str(result.path))
+
+        flow.stage('verify', 'Verifying restored state', detail=str(outcome.checkpoint))
         _component_step(
-            'canonical state',
-            result.meta_restored or result.project_count > 0,
+            'canonical state', outcome.meta_restored or outcome.project_count > 0,
         )
-        _component_step('derived index', result.index_rebuilt)
+        _component_step('derived index', outcome.index_rebuilt)
         term.step(
             'info',
             'index contents',
-            detail=f'chunks={result.index_chunk_count}',
+            detail=f'chunks={outcome.index_chunk_count}',
+            persistent=True,
             stream=sys.stdout,
         )
-        if result.erasure_refused_count:
+        if outcome.erasure_refused_count:
             term.step(
                 'info',
                 'permanently erased memory withheld',
                 detail=(
-                    f'{result.erasure_refused_count} checkpoint record(s) '
+                    f'{outcome.erasure_refused_count} checkpoint record(s) '
                     'matched completed erasures and were not restored'
                 ),
                 persistent=True,
                 stream=sys.stdout,
             )
-        flow.finish('complete', detail=f'restored from {result.path}')
+        flow.finish('complete', detail=outcome.detail)
         return exit_codes.OK

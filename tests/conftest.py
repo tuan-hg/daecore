@@ -72,15 +72,56 @@ ROOMY_SNAPSHOT = MemorySnapshot(
 
 @pytest.fixture(autouse=True)
 def _allow_deterministic_test_key(monkeypatch):
-    """Keep encrypted-storage tests independent of the host keychain.
+    """Keep encrypted-storage tests independent of the host's key providers.
 
     Encryption remains mandatory. The suite opts into the documented
     machine-derived development key so an isolated temporary database does not
-    depend on Windows Credential Manager, TPM state, or a developer's shell
-    environment. Security-posture tests explicitly clear this variable when
-    they exercise the production refusal.
+    depend on the OS credential store, sealed-file state, or a developer's
+    shell environment. Emptying the provisioning order is what makes that
+    reachable: with no supported provider offered, provisioning lands on the
+    override instead of writing real sealed files or credential entries for
+    every temporary home.
+
+    Tests that exercise provider selection itself re-patch the order, and
+    security-posture tests clear the variable to exercise the production
+    refusal.
     """
+    from daecore.security import key_material
+
     monkeypatch.setenv("DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK", "1")
+    monkeypatch.setattr(key_material, "provisioning_order", tuple)
+
+
+@pytest.fixture(autouse=True)
+def _fence_home_activation(monkeypatch):
+    """No test may write the developer's real persistent DAECORE_HOME.
+
+    Relocation activation writes user-scoped state outside any temporary
+    directory: the Windows per-user environment key, or the shell profiles
+    under ``Path.home()``. A test that reaches it repoints every future shell
+    at a pytest temp directory that is deleted moments later. The writers are
+    replaced with a loud failure rather than a no-op, so a test that means to
+    exercise activation must say so by patching it deliberately.
+    """
+    from daecore.cli import relocate_commands
+    from daecore.cli.relocate_commands import activation, move
+
+    def _refuse(*_args, **_kwargs):
+        raise AssertionError(
+            'a test reached the real DAECORE_HOME activation writer. Patch '
+            'apply_activation/restore_activation in the test that needs it.'
+        )
+
+    monkeypatch.setattr(activation, 'apply_activation', _refuse)
+    monkeypatch.setattr(activation, 'restore_activation', _refuse)
+    # Every module that binds the writer at import time needs its own
+    # rebinding: patching the owning module does not reach a name another
+    # module already copied. ``move`` is the only live caller; the package
+    # re-exports both names, so a future test reaching them through the
+    # package must hit the fence too.
+    monkeypatch.setattr(move, 'apply_activation', _refuse)
+    monkeypatch.setattr(relocate_commands, 'apply_activation', _refuse)
+    monkeypatch.setattr(relocate_commands, 'restore_activation', _refuse)
 
 
 @pytest.fixture(autouse=True)

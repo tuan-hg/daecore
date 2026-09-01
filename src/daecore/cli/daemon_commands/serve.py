@@ -9,7 +9,7 @@ from daecore import term
 from daecore.cli import data, exit_codes
 from daecore.cli.daemon_commands.key_cache import _PROJECT_KEY_CACHE
 from daecore.daemon.identity import runtime_fingerprint
-from daecore.security.keys import validate_master_key_against_existing_artifacts
+from daecore.security.key_material import validate_master
 
 
 def _ensure_daemon_store_filesystems(_config) -> None:
@@ -118,11 +118,12 @@ def cmd_serve(args):
     )
     from daecore.paths import home
 
-    # A crashed committed full uninstall owns startup semantically even after
-    # its process-scoped OS lease is released. Recover it before competing for
-    # startup; a verified full-uninstall tombstone returns ``uninstalled`` and
-    # deliberately does not revive the daemon. Scoped recovery never fences
-    # startup because it leaves the shared daemon intact.
+    # A crashed committed uninstall owns startup semantically even after its
+    # process-scoped OS lease is released. Recover it before competing for
+    # startup; a verified uninstall tombstone returns ``uninstalled`` and
+    # deliberately does not revive the daemon. Every uninstall is
+    # installation-wide, so any journal still in a recoverable phase fences
+    # startup rather than leaving a daemon serving beside it.
     install_transaction_id = os.environ.pop(INSTALL_TRANSACTION_ENV_VAR, None)
     recovery = recover_uninstall_transaction()
     install_start_allowed = completed_uninstall_allows_install_start(
@@ -351,17 +352,13 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                 raise SystemExit(exit_codes.USAGE) from None
             _bootstrap_cfg = _daemon_cfg
             from daecore.security import lock_state as _lock_state
-            from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+            from daecore.security.key_material import KeyMaterialUnavailableError
             _lock_state.clear_locked()
             try:
-                _master_key = _pkg.bootstrap_master_key(_bootstrap_cfg)
-                if _master_key is not None:
-                    validate_master_key_against_existing_artifacts(
-                        _bootstrap_cfg,
-                        _master_key,
-                    )
-            except KeystoreUnavailableError as exc:
-                from daecore.security.keys import (
+                _master_key = _pkg.bootstrap_master(config=_bootstrap_cfg).key
+                validate_master(_master_key, _bootstrap_cfg)
+            except KeyMaterialUnavailableError as exc:
+                from daecore.security.key_material import (
                     encrypted_artifacts_present_for_config,
                 )
                 _encrypted_existing = encrypted_artifacts_present_for_config(
@@ -379,8 +376,8 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                     'warn', 'daemon started in locked diagnostic mode',
                     detail=(
                         'master key unavailable; health remains available, '
-                        'content tools are refused. Check the OS keychain, then '
-                        'run `daecore doctor`'
+                        'content tools are refused. Check this home\'s key '
+                        'provider, then run `daecore doctor`'
                     ),
                     stream=sys.stderr,
                 )

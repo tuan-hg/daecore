@@ -399,13 +399,21 @@ def test_cmd_serve_returns_uninstalled_tombstone_without_singleton_or_bind(
 
     intent = build_uninstall_intent(
         items=[],
-        scope='all',
         purge=False,
         system_home=tmp_path / 'home',
         home_id=None,
         manifest_version='1.0.0',
         manifest_created_at='2026-07-13T00:00:00+00:00',
-        record_count=None,
+        record_count=0,
+        bundle_proof={
+            'home': str((tmp_path / 'home').resolve(strict=False)),
+            'home_id': None,
+            'provider': None,
+            'stores': [],
+            'erasure_present': False,
+            'erasure_marker_count': 0,
+            'record_count': 0,
+        },
     )
     transaction = begin_uninstall_transaction(intent)
     commit_uninstall_transaction(transaction)
@@ -453,13 +461,13 @@ def test_cmd_serve_accepts_only_the_matching_approved_install_start(
     system_home.mkdir(parents=True)
     intent = build_uninstall_intent(
         items=[],
-        scope='all',
         purge=True,
         system_home=system_home,
         home_id=None,
         manifest_version='1.0.0',
         manifest_created_at='2026-07-13T00:00:00+00:00',
         record_count=None,
+        key_deletion={'home_id': None, 'targets': []},
     )
     transaction = begin_uninstall_transaction(intent)
     commit_uninstall_transaction(transaction)
