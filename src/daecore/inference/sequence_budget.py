@@ -240,15 +240,14 @@ def rerank_contract_identity(
     return {**material, "sha256": hashlib.sha256(encoded).hexdigest()}
 
 
-def tokenize_hf_rerank_pairs(
+def materialize_hf_rerank_pairs(
     tokenizer,
     query: str,
     passages: list[str],
     *,
     profile: RerankSequenceProfile,
-    return_tensors: str = "pt",
 ):
-    """Materialize independently bounded pairs with a Hugging Face tokenizer.
+    """Materialize unpadded independently bounded Hugging Face pair features.
 
     A production bypass/refusal remains fail-closed for training. The governed
     training material must satisfy the served query envelope; this helper never
@@ -301,8 +300,26 @@ def tokenize_hf_rerank_pairs(
             feature["token_type_ids"] = list(pair.type_ids)
         features.append(feature)
 
+    return features
+
+
+def tokenize_hf_rerank_pairs(
+    tokenizer,
+    query: str,
+    passages: list[str],
+    *,
+    profile: RerankSequenceProfile,
+    return_tensors: str = "pt",
+):
+    """Materialize and pad independently bounded Hugging Face pairs."""
+
     return tokenizer.pad(
-        features,
+        materialize_hf_rerank_pairs(
+            tokenizer,
+            query,
+            passages,
+            profile=profile,
+        ),
         padding=True,
         return_tensors=return_tensors,
     )
@@ -326,6 +343,7 @@ __all__ = [
     "RerankQueryOverflow",
     "RerankSequenceProfile",
     "content_tokenizer_fingerprint",
+    "materialize_hf_rerank_pairs",
     "rerank_contract_identity",
     "tokenizer_post_processor_fingerprint",
     "tokenizer_identity_fingerprints",

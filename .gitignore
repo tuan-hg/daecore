@@ -1,4 +1,6 @@
 .venv/
+.env
+.env.*
 
 # Action-integrity-gate artifacts — internal dev/review process, never shipped.
 # `.claude/integrity-gate/` is runtime state (heartbeat, review findings);
