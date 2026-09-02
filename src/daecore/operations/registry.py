@@ -35,6 +35,10 @@ def _op(prefix: str, name: str) -> str:
 # only through the residency rewrite at the dispatch seam.
 REFRESH_OPERATION_TYPE = _op("cli", "refresh")
 REFRESH_OFFLINE_OPERATION_TYPE = f"{REFRESH_OPERATION_TYPE}.offline"
+# A daemon-backed command can return just before its server-side operation
+# releases the shared lease. Deep Doctor waits for one ordinary watcher batch,
+# but not for a genuinely long-running operation, before refusing.
+DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC = 5.0
 
 
 _CLI_PATHS = (
@@ -1237,6 +1241,7 @@ def operation_type_for_cli(args: Any) -> str:
 __all__ = [
     "BACKGROUND_ENTRYPOINT_OPERATION_TYPES",
     "CLI_ENTRYPOINT_OPERATION_TYPES",
+    "DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC",
     "HTTP_ENTRYPOINT_OPERATION_TYPES",
     "INTERNAL_OPERATION_TYPES",
     "MCP_ENTRYPOINT_OPERATION_TYPES",

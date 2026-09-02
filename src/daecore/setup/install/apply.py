@@ -667,6 +667,9 @@ def _apply_doctor_install_plan(
     from daecore.cli.daemon_commands.doctor import cmd_doctor
     from daecore.doctor.deep import run_deep_doctor
     from daecore.doctor.standard.contracts import DoctorVerdict
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC
+    from daecore.operations.runtime import operation_scope, yield_operation_admission
 
     doctor_args = argparse.Namespace(
         json=False,
@@ -674,10 +677,19 @@ def _apply_doctor_install_plan(
         project_root=opts.project_root,
     )
     config = _runtime_config_after_intake(runtime_config)
-    deep = run_deep_doctor(
-        config_override=config,
-        show_progress=False,
-    )
+    # Install owns a live shared admission lease. Deep Doctor needs the
+    # registered exclusive observation posture so the assurance monitor cannot
+    # change its evidence subject midway through the campaign.
+    with yield_operation_admission():
+        with operation_scope(
+            'daecore.cli.doctor.deep',
+            initiator=Initiator.CLI,
+            timeout_sec=DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC,
+        ):
+            deep = run_deep_doctor(
+                config_override=config,
+                show_progress=False,
+            )
     if (
         not deep.completed
         or not deep.evidence_persisted

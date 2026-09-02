@@ -2022,6 +2022,52 @@ class AcceleratorPreflightTests:
         assert rc == 1
         assert 'doctor evidence did not complete' in capsys.readouterr().out
 
+    def test_install_gives_deep_doctor_its_exclusive_operation_posture(
+        self, tmp_path, monkeypatch,
+    ):
+        from daecore.cli.daemon_commands import doctor as doctor_commands
+        from daecore.doctor.standard.contracts import DoctorVerdict
+        from daecore.operations.context import current_operation_context
+        from daecore.operations.contract import Posture
+        from daecore.setup import install
+
+        observed = []
+
+        def run_deep(**_kwargs):
+            context = current_operation_context()
+            assert context is not None
+            observed.append(
+                (context.descriptor.operation_type, context.effective_posture)
+            )
+            return SimpleNamespace(
+                completed=True,
+                evidence_persisted=True,
+                verdict=DoctorVerdict.PASS,
+            )
+
+        def run_standard(_args, **_kwargs):
+            context = current_operation_context()
+            assert context is not None
+            observed.append(
+                (context.descriptor.operation_type, context.effective_posture)
+            )
+            return 0
+
+        monkeypatch.setattr(
+            'daecore.doctor.deep.run_deep_doctor',
+            run_deep,
+        )
+        monkeypatch.setattr(doctor_commands, 'cmd_doctor', run_standard)
+
+        assert install._apply_doctor_install_plan(
+            self._opts(tmp_path, yes=True),
+            install.RuntimeConfigPlan(config=object()),
+        ) == 0
+        assert observed == [
+            ('daecore.cli.doctor.deep', Posture.RESTRICTED_READ),
+            ('daecore.cli.install', Posture.LIVE),
+        ]
+
     def test_refresh_receives_the_exact_frozen_config_object(
         self, tmp_path, monkeypatch,
     ):

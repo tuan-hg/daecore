@@ -11,6 +11,7 @@ import pytest
 from daecore.cli import parser as cli_parser
 from daecore.cli import setup_commands
 from daecore.cli.parser import dispatch as parser_dispatch
+from daecore.operations import registry
 from daecore.operations.contract import Initiator
 from daecore.operations.lease import acquire_operation_admission_lease
 
@@ -144,7 +145,11 @@ def test_deep_dispatch_refuses_when_work_outlives_its_bounded_wait(
 ) -> None:
     _isolate_operation_control(tmp_path, monkeypatch)
     monkeypatch.setattr(sys, "argv", ["daecore", "doctor", "--deep", "--json"])
-    monkeypatch.setattr(parser_dispatch, "_DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC", 0.01)
+    monkeypatch.setattr(
+        registry,
+        "DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC",
+        0.01,
+    )
     _stub_doctor_handler(monkeypatch)
 
     with _active_work_for(0.1):
