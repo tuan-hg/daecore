@@ -1282,9 +1282,10 @@ class _BuildEmbedderLease:
     embedding, so the two sessions need not coexist.
     """
 
-    def __init__(self, *, model_id: str, providers=None):
+    def __init__(self, *, model_id: str, providers=None, cpu_batch_cap: int | None = None):
         self._model_id = model_id
         self._providers = tuple(providers) if providers is not None else None
+        self._cpu_batch_cap = cpu_batch_cap
         self._session = None
         self._admission_session = None
         self.constructions = 0
@@ -1304,10 +1305,20 @@ class _BuildEmbedderLease:
 
     def session(self):
         if self._session is None:
-            self._session = make_embedder(
-                providers=list(self._providers) if self._providers is not None else None,
-                model_id=self._model_id,
+            providers = (
+                list(self._providers) if self._providers is not None else None
             )
+            if self._cpu_batch_cap is None:
+                self._session = make_embedder(
+                    providers=providers,
+                    model_id=self._model_id,
+                )
+            else:
+                self._session = make_embedder(
+                    providers=providers,
+                    model_id=self._model_id,
+                    cpu_batch_cap=self._cpu_batch_cap,
+                )
             self.constructions += 1
         return self._session
 
@@ -4080,7 +4091,11 @@ def _memory_store_watermark(config: Config) -> dict:
     try:
         from daecore.memory.store import MemoryStore
 
-        store = MemoryStore(config)
+        # Publication evidence is a read.  A corpus-only installation must not
+        # gain an empty canonical memory store merely because a build recorded
+        # its completion watermark; doing so creates classifier migration debt
+        # for data that does not exist.
+        store = MemoryStore(config, create=False)
         try:
             snapshot = store.read_identity_snapshot()
         finally:
@@ -4750,6 +4765,11 @@ def _build_global_index_leased(
     embed_lease = _BuildEmbedderLease(
         model_id=config.embedder_model,
         providers=embedder_providers,
+        cpu_batch_cap=(
+            residency.CPU_EMBEDDER_CONSTRAINED_BATCH
+            if residency_decision.rule == residency.CPU_CONSTRAINED_RULE
+            else None
+        ),
     )
     # The prior best throughput under this build's stack, read BEFORE the build
     # overwrites it — a fresh candidate always folds best==last, so a healthy run

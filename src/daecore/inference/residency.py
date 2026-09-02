@@ -44,6 +44,14 @@ CLASSIFIER_IDLE_MB = 571.0      # resident classifier artifact
 # intentionally exceeds the scaled observation from a 1024-token batch of 64;
 # it is an admission bound, not the model artifact size.
 CPU_EMBEDDER_WORKING_MB = 4096.0
+# A processor-only build that cannot afford the normal batch can still make
+# safe forward progress at batch 1.  Keep a separate conservative envelope for
+# that rung instead of lowering the normal-batch estimate for every build.
+# The 3 GiB bound remains well above the accelerator embedder's 1.5 GiB working
+# observation while removing the extra arena headroom reserved for a wider CPU
+# batch.
+CPU_EMBEDDER_CONSTRAINED_WORKING_MB = 3072.0
+CPU_EMBEDDER_CONSTRAINED_BATCH = 1
 
 # Coresident peak: the embedder computes while the classifier sits resident-idle
 # (the pipeline never peaks both working at once). This is the larger of the two
@@ -131,6 +139,7 @@ _MODE_RAM_NEED_MB = {
 # the fence is worth entering, because the daemon's own working set is
 # host RAM this measurement still counted as taken.
 HOST_MEMORY_FLOOR_RULE = "cpu-host-memory-insufficient"
+CPU_CONSTRAINED_RULE = "cpu-sequential-constrained-fit"
 
 # Neutral, number-free, path-free operator sentences. Kept free of raw telemetry
 # so ResidencyEscalationRequired can surface str(decision.reason) directly.
@@ -153,6 +162,7 @@ _REASONS = {
     "override-cpu": "Operator override forces the classifier onto the processor.",
     "override-offline": "Operator override forces the offline maintenance path.",
     "cpu-sequential-fit": "Host memory can run the processor-only embedder and classifier sequentially.",
+    CPU_CONSTRAINED_RULE: "Host memory can run processor-only embedding with a reduced batch.",
     "cpu-host-memory-insufficient": "Host memory is below what a processor-only build needs.",
     "cpu-host-memory-pressure-delta-floor": "Host memory is below the processor-only working estimate, so the incremental build proceeds under explicit memory pressure.",
 }
@@ -175,7 +185,7 @@ _RAM_ESCALATION_RULE = {
 # processor-only embedder for a CPU-target build, the smallest live
 # rung for an accelerator-target one.
 HOST_MEMORY_FLOOR_NEED_MB: dict[str, float] = {
-    HOST_MEMORY_FLOOR_RULE: CPU_EMBEDDER_WORKING_MB,
+    HOST_MEMORY_FLOOR_RULE: CPU_EMBEDDER_CONSTRAINED_WORKING_MB,
     _RAM_ESCALATION_RULE[ResidencyMode.OFFLINE_REQUIRED]: _MODE_RAM_NEED_MB[
         ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER
     ],
@@ -417,6 +427,11 @@ def decide(
         budget = None if available is None else available - ram_reserve_mb
         if budget is not None and budget >= CPU_EMBEDDER_WORKING_MB:
             mode, rule = ResidencyMode.SEQUENTIAL, "cpu-sequential-fit"
+        elif (
+            budget is not None
+            and budget >= CPU_EMBEDDER_CONSTRAINED_WORKING_MB
+        ):
+            mode, rule = ResidencyMode.SEQUENTIAL, CPU_CONSTRAINED_RULE
         elif build_class is BuildClass.DELTA:
             mode, rule = (
                 ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER,
@@ -615,6 +630,9 @@ __all__ = [
     "CLASSIFIER_WORKING_MB",
     "CLASSIFIER_IDLE_MB",
     "CPU_EMBEDDER_WORKING_MB",
+    "CPU_EMBEDDER_CONSTRAINED_BATCH",
+    "CPU_EMBEDDER_CONSTRAINED_WORKING_MB",
+    "CPU_CONSTRAINED_RULE",
     "DEFAULT_VRAM_RESERVE_MB",
     "DEFAULT_RAM_RESERVE_MB",
     "QUANTUM_MB",

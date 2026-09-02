@@ -270,6 +270,10 @@ def test_a_watcher_absent_build_still_reconciles_and_records_evidence(
     }
     from daecore.memory.store import MemoryStore
 
+    store = MemoryStore(cfg)
+    store.remember("A durable memory makes the watermark subject real.")
+    store.close()
+
     with mock.patch.object(
         MemoryStore, "read_identity_snapshot", return_value=dict(snapshot)
     ):
@@ -305,6 +309,10 @@ def test_publication_evidence_tolerates_an_unavailable_memory_watermark(tmp_path
     # watermark is evidence, not a gate.
     _root, cfg = _one_workspace(tmp_path)
     from daecore.memory.store import MemoryStore
+
+    store = MemoryStore(cfg)
+    store.remember("A durable memory makes the watermark subject real.")
+    store.close()
 
     with mock.patch.object(
         MemoryStore,

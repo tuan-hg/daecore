@@ -151,26 +151,36 @@ class TestCoresidentPerfNotDegraded:
 # _BuildEmbedderLease: one lazy dense session, releasable and identity-pinned
 # --------------------------------------------------------------------------
 class _FakeSession:
-    def __init__(self, model_id, providers):
+    def __init__(self, model_id, providers, cpu_batch_cap=None):
         self.model_id = model_id
         self.providers = providers
+        self.cpu_batch_cap = cpu_batch_cap
 
     def embed(self, texts, batch_size=None, parallel=None):
         return [("vec", t) for t in texts]
 
 
 class TestBuildEmbedderLease:
-    def _lease(self, monkeypatch, *, model_id="daecore/embed", providers=("DmlExecutionProvider",)):
+    def _lease(
+        self,
+        monkeypatch,
+        *,
+        model_id="daecore/embed",
+        providers=("DmlExecutionProvider",),
+        cpu_batch_cap=None,
+    ):
         made: list = []
 
-        def _fake_make(providers=None, model_id=None):
-            sess = _FakeSession(model_id, providers)
+        def _fake_make(providers=None, model_id=None, cpu_batch_cap=None):
+            sess = _FakeSession(model_id, providers, cpu_batch_cap)
             made.append(sess)
             return sess
 
         monkeypatch.setattr(indexer, "make_embedder", _fake_make)
         lease = indexer._BuildEmbedderLease(
-            model_id=model_id, providers=providers,
+            model_id=model_id,
+            providers=providers,
+            cpu_batch_cap=cpu_batch_cap,
         )
         return lease, made
 
@@ -199,6 +209,17 @@ class TestBuildEmbedderLease:
         lease.session()
         assert made[0].model_id == "daecore/x"
         assert made[0].providers == ["DmlExecutionProvider"]
+
+    def test_constrained_cpu_cap_is_threaded_to_make_embedder(self, monkeypatch):
+        lease, made = self._lease(
+            monkeypatch,
+            providers=("CPUExecutionProvider",),
+            cpu_batch_cap=1,
+        )
+
+        lease.session()
+
+        assert made[0].cpu_batch_cap == 1
 
     def test_release_drops_the_session_and_rebuilds_on_next_use(self, monkeypatch):
         # SEQUENTIAL relies on this: after release, at most one live session

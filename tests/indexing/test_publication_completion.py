@@ -624,6 +624,10 @@ def test_completion_records_the_memory_watermark_without_consuming_obligations(
     }
     from daecore.memory.store import MemoryStore
 
+    store = MemoryStore(cfg)
+    store.remember("A durable memory makes the watermark subject real.")
+    store.close()
+
     with mock.patch.object(
         MemoryStore, "read_identity_snapshot", return_value=dict(snapshot)
     ):
@@ -634,6 +638,21 @@ def test_completion_records_the_memory_watermark_without_consuming_obligations(
     assert evidence["memory"]["projection_outbox_count"] == 3
     assert evidence["memory"]["projection_outbox_max_seq"] == 77
     assert evidence["memory"]["record_count"] == 5
+
+
+def test_a_corpus_only_build_does_not_create_an_empty_memory_store(tmp_path):
+    from daecore.paths import store_on_disk
+    from daecore.reconcile import plan_current
+
+    _root, cfg = _one_workspace(tmp_path)
+
+    _build(cfg)
+
+    assert store_on_disk(cfg) is False
+    assert all(rule.name != "classifier" for rule in plan_current(cfg))
+    evidence = _completion_evidence(cfg)
+    assert evidence is not None
+    assert evidence["memory"]["unavailable"]
 
 
 def test_completion_leaves_real_outbox_obligations_untouched(tmp_path):

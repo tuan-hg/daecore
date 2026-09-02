@@ -635,6 +635,19 @@ def test_cpu_embedder_admission_uses_host_ram_and_ignores_free_vram():
     assert dec.to_payload()["embedder_target"] == "cpu"
 
 
+def test_cpu_embedder_uses_a_reduced_batch_rung_before_refusing():
+    dec = decide(
+        BuildClass.COLD,
+        snap(vfree=8192, vtotal=8192, ram_avail=5500, ram_total=16384),
+        vram_reserve_mb=1024.0,
+        ram_reserve_mb=2048.0,
+        embedder_target="cpu",
+    )
+
+    assert dec.mode is ResidencyMode.SEQUENTIAL
+    assert dec.rule == residency_module.CPU_CONSTRAINED_RULE
+
+
 def test_embedder_target_is_derived_from_requested_execution_providers():
     assert residency_module.embedder_target_for_providers(
         ["CPUExecutionProvider"]
@@ -653,7 +666,7 @@ def test_embedder_target_is_derived_from_requested_execution_providers():
 def test_cpu_embedder_refuses_before_loading_when_host_budget_is_too_small():
     dec = decide(
         BuildClass.COLD,
-        snap(vfree=8192, vtotal=8192, ram_avail=5500, ram_total=16384),
+        snap(vfree=8192, vtotal=8192, ram_avail=5000, ram_total=16384),
         vram_reserve_mb=1024.0,
         ram_reserve_mb=2048.0,
         embedder_target="cpu",

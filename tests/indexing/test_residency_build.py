@@ -27,6 +27,9 @@ _DIM = 768
 _EXHAUSTED = MemorySnapshot(None, None, "none", None, None, "none")
 _MID = MemorySnapshot(8192.0, 4170.0, "nvidia-smi", 16000.0, 8000.0, "psutil")
 _ROOMY = MemorySnapshot(49152.0, 40960.0, "test", 65536.0, 49152.0, "test")
+_CPU_CONSTRAINED = MemorySnapshot(
+    None, None, "cpu", 16384.0, 5500.0, "psutil",
+)
 # Roomy VRAM but a host-RAM budget (2500 - 2048 default reserve = 452 MiB) below
 # EVERY non-offline mode's declared need (floor: 1536 MiB), so decide() descends
 # the whole ladder and rules offline-required / ram-escalation-offline.
@@ -339,7 +342,7 @@ def _build_recording_events(cfg, monkeypatch, *, snapshot):
     events: list = []
     clf = _StubClassifier(events=events)
 
-    def _fake_make(providers=None, model_id=None):
+    def _fake_make(providers=None, model_id=None, cpu_batch_cap=None):
         events.append("embed_construct")
 
         class _E:
@@ -419,6 +422,38 @@ def test_cpu_classifier_mode_uses_sequential_session_lifetimes(tmp_path, monkeyp
 
     assert events.index("clf_release") < events.index("reprobe")
     assert events.index("reprobe") < events.index("embed_construct")
+
+
+def test_constrained_cpu_residency_forces_batch_one_on_the_dense_session(
+    tmp_path,
+    monkeypatch,
+):
+    cfg = _register_one(tmp_path)
+    observed_caps: list[int | None] = []
+
+    def _make_embedder(**kwargs):
+        observed_caps.append(kwargs.get("cpu_batch_cap"))
+        return _StubEmbedder()
+
+    monkeypatch.setattr(indexer, "make_embedder", _make_embedder)
+    monkeypatch.setattr(
+        indexer, "make_admission_embedder", lambda **_kwargs: _StubEmbedder(),
+    )
+    monkeypatch.setattr(
+        indexer,
+        "_embed_providers_for_model",
+        lambda _model: ["CPUExecutionProvider"],
+    )
+    monkeypatch.setattr(
+        indexer, "probe_memory_snapshot", lambda **_kwargs: _CPU_CONSTRAINED,
+    )
+    monkeypatch.setattr(
+        indexer, "_load_ingest_classifier", lambda _cfg, providers=None: None,
+    )
+
+    indexer.build_global_index(cfg, load_registry())
+
+    assert residency.CPU_EMBEDDER_CONSTRAINED_BATCH in observed_caps
 
 
 # --------------------------------------------------------------------------
