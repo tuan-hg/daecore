@@ -658,13 +658,15 @@ def _apply_doctor_install_plan(
     opts: InstallOptions,
     runtime_config: RuntimeConfigPlan,
 ) -> int:
-    """Run final doctor on the approved config's post-intake projection."""
+    """Produce current evidence, then render Doctor on the approved config."""
     import daecore.setup.install as _install
     stale = _install._validate_runtime_config_plan(runtime_config)
     if stale:
         term.step('fail', 'runtime config is stale', detail=stale, stream=sys.stderr)
         return 1
     from daecore.cli.daemon_commands.doctor import cmd_doctor
+    from daecore.doctor.deep import run_deep_doctor
+    from daecore.doctor.standard.contracts import DoctorVerdict
 
     doctor_args = argparse.Namespace(
         json=False,
@@ -672,6 +674,25 @@ def _apply_doctor_install_plan(
         project_root=opts.project_root,
     )
     config = _runtime_config_after_intake(runtime_config)
+    deep = run_deep_doctor(
+        config_override=config,
+        show_progress=False,
+    )
+    if (
+        not deep.completed
+        or not deep.evidence_persisted
+        or deep.verdict is DoctorVerdict.FAILED
+    ):
+        term.step(
+            'fail',
+            'doctor evidence did not complete',
+            detail=(
+                'run `daecore doctor --deep` after resolving the reported '
+                'blocker'
+            ),
+            stream=sys.stdout,
+        )
+        return 1
     return _safe_call(
         lambda args: cmd_doctor(
             args,

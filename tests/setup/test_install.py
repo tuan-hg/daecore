@@ -1899,6 +1899,7 @@ class AcceleratorPreflightTests:
     ):
         from daecore.cli import models_commands
         from daecore.cli.daemon_commands import doctor as doctor_commands
+        from daecore.doctor.standard.contracts import DoctorVerdict
         from daecore.setup import install
 
         for name in (
@@ -1919,6 +1920,14 @@ class AcceleratorPreflightTests:
             doctor_commands, 'cmd_doctor',
             lambda args, **kw: seen.append(('doctor', kw, args.project_root)) or 0,
         )
+        monkeypatch.setattr(
+            'daecore.doctor.deep.run_deep_doctor',
+            lambda **kwargs: seen.append(('deep', kwargs)) or SimpleNamespace(
+                completed=True,
+                evidence_persisted=True,
+                verdict=DoctorVerdict.PASS,
+            ),
+        )
 
         assert install._apply_models_install_plan(plan) == 0
         assert install._apply_doctor_install_plan(
@@ -1928,6 +1937,7 @@ class AcceleratorPreflightTests:
 
         assert seen == [
             ('models', {'config_override': frozen, 'connected': True}),
+            ('deep', {'config_override': frozen, 'show_progress': False}),
             ('doctor', {'config_override': frozen, 'connected': True}, tmp_path),
         ]
 
@@ -1936,6 +1946,7 @@ class AcceleratorPreflightTests:
     ):
         from daecore.cli.daemon_commands import doctor as doctor_commands
         from daecore.config import loader
+        from daecore.doctor.standard.contracts import DoctorVerdict
         from daecore.setup import install
         from daecore.workspace import registry as registry_module
 
@@ -1963,14 +1974,53 @@ class AcceleratorPreflightTests:
             'cmd_doctor',
             lambda _args, **kwargs: seen.append(kwargs['config_override']) or 0,
         )
+        monkeypatch.setattr(
+            'daecore.doctor.deep.run_deep_doctor',
+            lambda **kwargs: seen.append(kwargs['config_override']) or SimpleNamespace(
+                completed=True,
+                evidence_persisted=True,
+                verdict=DoctorVerdict.PASS,
+            ),
+        )
 
         assert install._apply_doctor_install_plan(
             self._opts(tmp_path, yes=True),
             install.RuntimeConfigPlan(config=frozen),
         ) == 0
 
-        assert seen[0].registry_signature == 'after-intake'
+        assert all(item.registry_signature == 'after-intake' for item in seen)
         assert frozen.registry_signature == 'before-intake'
+
+    def test_doctor_refuses_when_deep_evidence_is_incomplete(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        from daecore.cli.daemon_commands import doctor as doctor_commands
+        from daecore.doctor.standard.contracts import DoctorVerdict
+        from daecore.setup import install
+
+        monkeypatch.setattr(
+            'daecore.doctor.deep.run_deep_doctor',
+            lambda **_kwargs: SimpleNamespace(
+                completed=False,
+                evidence_persisted=False,
+                verdict=DoctorVerdict.FAILED,
+            ),
+        )
+        monkeypatch.setattr(
+            doctor_commands,
+            'cmd_doctor',
+            lambda *_args, **_kwargs: pytest.fail(
+                'standard Doctor must not report success after incomplete Deep'
+            ),
+        )
+
+        rc = install._apply_doctor_install_plan(
+            self._opts(tmp_path, yes=True),
+            install.RuntimeConfigPlan(config=object()),
+        )
+
+        assert rc == 1
+        assert 'doctor evidence did not complete' in capsys.readouterr().out
 
     def test_refresh_receives_the_exact_frozen_config_object(
         self, tmp_path, monkeypatch,
