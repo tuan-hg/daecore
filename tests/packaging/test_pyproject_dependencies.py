@@ -41,10 +41,24 @@ def test_direct_runtime_imports_are_declared_directly() -> None:
         'anyio',
         'cryptography',
         'huggingface-hub',
+        'onnxruntime',
         'prompt-toolkit',
         'starlette',
         'tokenizers',
     } <= declared
+
+
+def test_cpu_onnx_runtime_matches_the_execution_profile_contract() -> None:
+    from daecore.inference.accelerator import ONNX_RUNTIME_BASE_REQUIREMENT
+
+    data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+    dependencies = {
+        Requirement(raw).name: Requirement(raw)
+        for raw in data['project']['dependencies']
+    }
+
+    expected = Requirement(ONNX_RUNTIME_BASE_REQUIREMENT)
+    assert dependencies['onnxruntime'].specifier == expected.specifier
 
 
 def test_rich_is_declared_as_base_runtime_dependency() -> None:

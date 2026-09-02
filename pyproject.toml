@@ -115,10 +115,14 @@ dependencies = [
     # degrades the governor to a no-op rather than failing ingest — but declared
     # so a default install actually ships the protection.
     "psutil>=5.9",
+    # The execution-profile contract verifies this exact CPU runtime.  Declare
+    # it directly so a fresh wheel does not inherit a newer transitive version
+    # from fastembed and then require source code to repair its own base
+    # provider before first use.
+    "onnxruntime==1.24.4",
 ]
-# `onnxruntime` is intentionally NOT a base dependency. fastembed pulls the
-# CPU runtime transitively. Accelerated variants write the same import
-# namespace, so only `daecore update --accelerator <mode>` installs them: it
+# Accelerated variants write the same import namespace as the pinned CPU
+# runtime, so only `daecore update --accelerator <mode>` installs them: it
 # builds a fresh runtime, installs the fixed base then the provider overlay,
 # and proves the realized provider before activation.
 #
