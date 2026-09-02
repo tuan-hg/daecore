@@ -47,10 +47,11 @@ CPU_EMBEDDER_WORKING_MB = 4096.0
 # A processor-only build that cannot afford the normal batch can still make
 # safe forward progress at batch 1.  Keep a separate conservative envelope for
 # that rung instead of lowering the normal-batch estimate for every build.
-# The 3 GiB bound remains well above the accelerator embedder's 1.5 GiB working
-# observation while removing the extra arena headroom reserved for a wider CPU
-# batch.
-CPU_EMBEDDER_CONSTRAINED_WORKING_MB = 3072.0
+# The installed CPU runtime peaks below 0.5 GiB for one maximum-length passage
+# at batch 1.  The sequential classifier is the larger measured stage at about
+# 1.4 GiB, so a 2 GiB envelope still leaves more than 500 MiB of stage-local
+# drift while the separate 2 GiB host reserve remains untouched.
+CPU_EMBEDDER_CONSTRAINED_WORKING_MB = 2048.0
 CPU_EMBEDDER_CONSTRAINED_BATCH = 1
 
 # Coresident peak: the embedder computes while the classifier sits resident-idle

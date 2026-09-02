@@ -666,7 +666,7 @@ def test_embedder_target_is_derived_from_requested_execution_providers():
 def test_cpu_embedder_refuses_before_loading_when_host_budget_is_too_small():
     dec = decide(
         BuildClass.COLD,
-        snap(vfree=8192, vtotal=8192, ram_avail=5000, ram_total=16384),
+        snap(vfree=8192, vtotal=8192, ram_avail=4000, ram_total=16384),
         vram_reserve_mb=1024.0,
         ram_reserve_mb=2048.0,
         embedder_target="cpu",

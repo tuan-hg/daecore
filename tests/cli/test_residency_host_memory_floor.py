@@ -29,7 +29,7 @@ from daecore.inference.accelerator import MemorySnapshot
 # The final processor-only floor is the reduced-batch working set plus the
 # unchanged reserve.  A host above this point takes the constrained rung;
 # below it the offline refusal remains final.
-_FLOOR_AVAILABLE_MB = 4600.0
+_FLOOR_AVAILABLE_MB = 3800.0
 _EXPECTED_SHORTFALL_MB = (
     residency.CPU_EMBEDDER_CONSTRAINED_WORKING_MB
     + residency.DEFAULT_RAM_RESERVE_MB
@@ -167,14 +167,20 @@ class TestRefusalRendering:
             subject="refresh",
         )
         assert refusal.title == "refresh cannot run on this host right now"
-        assert "520 MB more must be free" in refusal.detail
+        assert "296 MB more must be free" in refusal.detail
         assert "maintenance" not in refusal.detail
         # Still names the command, but only behind the thing that has to change.
         assert refusal.fix.startswith("free host memory")
         assert refusal.fix != "daecore refresh"
 
-    def test_a_host_above_the_reduced_batch_floor_is_admitted(self):
-        decision = _decide(embedder_target="cpu", ram_available_mb=5636.0)
+    def test_a_host_at_the_reduced_batch_floor_is_admitted(self):
+        decision = _decide(
+            embedder_target="cpu",
+            ram_available_mb=(
+                residency.CPU_EMBEDDER_CONSTRAINED_WORKING_MB
+                + residency.DEFAULT_RAM_RESERVE_MB
+            ),
+        )
 
         assert decision.mode is residency.ResidencyMode.SEQUENTIAL
         assert decision.rule == residency.CPU_CONSTRAINED_RULE
