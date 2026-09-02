@@ -448,9 +448,10 @@ class ErasureAuthority:
             raise ErasureAuthorityError(
                 f'the erasure ledger schema version {schema_stamp!r} is not '
                 f'the supported version {ERASURE_LEDGER_SCHEMA_VERSION}.'
-                ' Use the runtime that owns that schema, or complete the '
-                'reviewed offline conversion before promotion; the ledger '
-                'was left unchanged.'
+                ' This runtime does not convert or interpret predecessor '
+                'ledgers. This pre-release state cannot be upgraded by this '
+                'build; continue with the runtime that owns this ledger and '
+                'do not delete or edit it. The ledger was left unchanged.'
             )
         if indexes != _INDEX_NAMES:
             raise ErasureAuthorityError(
@@ -993,6 +994,38 @@ class ErasureAuthority:
             (protected_request_id, CLOSED_REQUEST_RETENTION - 1),
         )
 
+
+def validate_existing_erasure_authority(
+    config,
+    *,
+    master_key: bytes | None = None,
+) -> None:
+    """Fail before activation when this runtime cannot read durable erasure state.
+
+    An absent ledger is the valid never-erased state and must not resolve key
+    material or create a file.  A present ledger is opened read-only through
+    the same full validator every erasure consumer trusts.  This is a
+    compatibility refusal, not a predecessor reader or conversion path.
+    """
+    authority_home = daecore_home_for(config)
+    path = erasure_ledger_path(authority_home)
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise ErasureAuthorityError(
+            f'the erasure ledger cannot be inspected: {path}: {exc}'
+        ) from exc
+    key_args = (
+        {'master_key': master_key}
+        if master_key is not None
+        else {'key_config': config}
+    )
+    with ErasureAuthority.open(authority_home, read_only=True, **key_args):
+        return
+
+
 class ErasureAdmissionSnapshot:
     def __init__(
         self,
@@ -1219,4 +1252,5 @@ __all__ = [
     'erasure_ledger_path',
     'identity_fingerprint',
     'marker_fingerprint',
+    'validate_existing_erasure_authority',
 ]

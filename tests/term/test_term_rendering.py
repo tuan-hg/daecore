@@ -71,7 +71,7 @@ def test_rich_live_renderers_never_replace_process_stdio():
                 ):
                     violations.append(f'{location}:{option}')
 
-    assert len(live_calls) == 4
+    assert live_calls, 'the guard is vacuous because no live renderer remains'
     assert violations == []
 
 

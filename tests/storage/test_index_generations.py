@@ -197,9 +197,11 @@ def test_unknown_activation_marker_schema_preserves_current_pointer_and_generati
 
 def test_prune_keeps_pointer_generation_even_when_numerically_old(tmp_path):
     base = tmp_path / 'index.db'
-    _touch_generations(base, [1, 3, 4, 5])
     # Point at gen 2 — numerically old (a rollback / crashed-later-build state).
+    # Create the valid encrypted generation before placeholder siblings; empty
+    # files are not ciphertext and must not become key-resolution witnesses.
     _valid_db(generation_path(base, 2))
+    _touch_generations(base, [1, 3, 4, 5])
     commit_generation(base, generation_path(base, 2))
 
     prune_generations(base, keep=2)

@@ -857,20 +857,68 @@ def _validation_error(
     return None
 
 
+def validate_runtime_state_compatibility(config) -> None:
+    """Prove current encrypted installation state before runtime activation."""
+    from daecore.memory.erasure_ledger import (
+        daecore_home_for,
+        erasure_ledger_path,
+        validate_existing_erasure_authority,
+    )
+    from daecore.security.key_material import resolve_master
+    from daecore.storage.meta_store import (
+        META_STORE_FILENAME,
+        validate_existing_meta_store,
+    )
+
+    state_home = daecore_home_for(config)
+    paths = (
+        state_home / META_STORE_FILENAME,
+        erasure_ledger_path(state_home),
+    )
+    present: set[Path] = set()
+    for path in paths:
+        try:
+            path.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise RuntimeError(
+                f'candidate cannot inspect encrypted state at {path}: {exc}'
+            ) from exc
+        present.add(path)
+    if not present:
+        return
+
+    master_key = resolve_master(config=config, home=state_home).key
+    if paths[0] in present:
+        validate_existing_meta_store(state_home, master_key)
+    if paths[1] in present:
+        validate_existing_erasure_authority(config, master_key=master_key)
+
+
 def validate_runtime_candidate(venv_dir: Path) -> None:
     """Fail unless a candidate loads this installation and has clean deps.
 
     The probe runs in the candidate interpreter. The updater itself is still
     executing old in-memory code, so importing in-process would validate the
     wrong runtime. The candidate receives the exact live home and must load its
-    configuration authority and workspace registry before activation;
-    validating an empty bootstrap home would not prove that the promoted
-    runtime can serve the installation it is about to own.
+    configuration authority, current encrypted-state contracts, and workspace
+    registry before activation. State compatibility runs before server import,
+    so a key-access or schema refusal names the real boundary and leaves the
+    active runtime untouched; validating an empty bootstrap home would not
+    prove that the promoted runtime can serve the installation it is about to
+    own.
     """
     sub = 'Scripts' if sys.platform == 'win32' else 'bin'
     suffix = '.exe' if sys.platform == 'win32' else ''
     python = venv_dir / sub / f'python{suffix}'
-    import_probe = (
+    state_probe = (
+        'from daecore.config import _load_daemon_config\n'
+        'from daecore.daemon.update import '
+        'validate_runtime_state_compatibility\n'
+        'validate_runtime_state_compatibility(_load_daemon_config())\n'
+    )
+    server_probe = (
         'from daecore.config import _load_daemon_config\n'
         'from mcp.server.mcpserver import MCPServer\n'
         '_load_daemon_config()\n'
@@ -878,7 +926,8 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
         'assert isinstance(server.mcp, MCPServer), type(server.mcp)\n'
     )
     checks = (
-        ([str(python), '-c', import_probe], 'server import'),
+        ([str(python), '-c', state_probe], 'stored-state compatibility'),
+        ([str(python), '-c', server_probe], 'server import'),
         ([str(python), '-m', 'pip', 'check'], 'dependency check'),
     )
     from daecore.paths import home
@@ -1407,6 +1456,7 @@ __all__ = [
     'update_state_from_payload',
     'update_state_payload',
     'validate_runtime_candidate',
+    'validate_runtime_state_compatibility',
     'version_is_newer',
     'write_update_state',
     'write_pending_update_state',

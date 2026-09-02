@@ -51,8 +51,16 @@ ALLOWED: dict[str, set[str]] = {
     "assurance": {"operations"},
     # Canonical checkpoints cover memory plus assurance state. Restore owns
     # the daemon fence and storage publication boundary; operations provides
-    # journal-bound rollback-snapshot integrity primitives.
-    "backup": {"assurance", "daemon", "memory", "operations", "storage"},
+    # journal-bound rollback-snapshot integrity primitives, while security
+    # derives the keys needed to inspect encrypted checkpoint members.
+    "backup": {
+        "assurance",
+        "daemon",
+        "memory",
+        "operations",
+        "security",
+        "storage",
+    },
     # Operator plane: CLI may wire to any subsystem it fronts. Sentinel
     # probes are call-time imports now — no module-level edge remains.
     "cli": {
@@ -62,11 +70,11 @@ ALLOWED: dict[str, set[str]] = {
         "daemon",
         "doctor",
         "memory",
-        "observability",
         "operations",
         "reports",
         "security",
         "setup",
+        "status",
         "storage",
         "sync",
         "transfer",
@@ -83,13 +91,7 @@ ALLOWED: dict[str, set[str]] = {
     # Doctor reads durable assurance evidence for the fast tier and owns the
     # explicit backup-backed Deep proof session. Feature-specific probes are
     # function-scoped so importing Doctor stays neutral.
-    "doctor": {
-        "assurance",
-        "backup",
-        "config",
-        "daemon",
-        "storage",
-    },
+    "doctor": {"assurance", "backup"},
     "eval": {"memory", "retrieval", "salience"},
     # memory: CLASSIFIER_FACETS in classifier — one half of the
     # documented memory<->inference pair (see 'memory' below).
@@ -134,8 +136,6 @@ ALLOWED: dict[str, set[str]] = {
         "storage",
         "workspace",
     },
-    # operations: key-material mutation guards on the keystore writers.
-    "security": {"operations"},
     # operations: host/configuration mutation guards on setup writers.
     "setup": {
         "agent_use",
@@ -147,8 +147,9 @@ ALLOWED: dict[str, set[str]] = {
     },
     "sync": {"daemon", "memory", "workspace"},
     # Continuity transfer publishes through the offline fence; its recovery
-    # adapter binds the journal-bound rollback-snapshot primitives.
-    "transfer": {"operations"},
+    # adapter binds the journal-bound rollback-snapshot primitives, while its
+    # wire validator uses memory's canonical record/reference rules.
+    "transfer": {"memory", "operations"},
     # operations: canonical-store and recovery-artifact guards on writers.
     "storage": {"assurance", "operations"},
 }

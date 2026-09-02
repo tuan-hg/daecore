@@ -284,6 +284,52 @@ def test_query_schema_v2_rejects_missing_channel_status_and_ambiguous_rows() -> 
     ]
 
 
+def test_current_event_writers_pass_whole_home_verification(
+    tmp_path, monkeypatch,
+) -> None:
+    """The CI contract is non-empty and uses the real writers and verifier."""
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
+    _pin_telemetry_key()
+
+    from daecore.observability.event_log import append_event, append_reindex_event
+    from daecore.observability.query_log import append_recall
+    from daecore.observability.semconv import verify_event_logs
+
+    assert append_event(
+        tmp_path / 'mcp_events.jsonl',
+        'read_audit',
+        'info',
+        tool='recall',
+        records_read=1,
+        duration_ms=2.0,
+    )
+    assert append_recall(
+        tool='recall',
+        query='current event contract',
+        results=[],
+        duration_ms=3,
+        max_results=5,
+        agent_runtime='contract-test',
+        agent_session='session-1',
+    )
+    assert append_reindex_event(
+        'watcher_failed',
+        'error',
+        inserted=0,
+        deleted=0,
+        unchanged=0,
+        chunk_count=0,
+        error='contract probe',
+    )
+
+    report = verify_event_logs(tmp_path)
+
+    assert report.ok, [issue.to_dict() for issue in report.issues]
+    assert report.files_checked == 3
+    assert report.records_checked == 3
+
+
 def test_verify_event_logs_reports_unknown_and_invalid_rows(tmp_path) -> None:
     from daecore.observability.semconv import verify_event_logs
 

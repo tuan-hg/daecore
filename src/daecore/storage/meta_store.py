@@ -327,9 +327,35 @@ def open_meta_store(
     )
 
 
+def validate_existing_meta_store(home: Path | str, master_key: bytes) -> None:
+    """Validate an existing ``meta.enc`` without creating or changing it."""
+    root = Path(home)
+    path = root / META_STORE_FILENAME
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise EncryptedDbUnavailable(
+            f'encrypted meta-store cannot be inspected: {path}: {exc}'
+        ) from exc
+
+    store = open_meta_store(
+        root,
+        master_key,
+        allow_provision=False,
+        read_only=True,
+    )
+    try:
+        store._connection()
+    finally:
+        store.close()
+
+
 __all__ = [
     'EncryptedDbUnavailable',
     'META_STORE_FILENAME',
     'MetaStore',
     'open_meta_store',
+    'validate_existing_meta_store',
 ]

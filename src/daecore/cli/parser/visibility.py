@@ -11,10 +11,11 @@ omission.
 """
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
+
+from daecore import envconf
 
 # The daemon is a cross-workspace singleton, so one project's sentinel must
 # not decide whether it may run: project scope means "stay quiet in this
@@ -228,11 +229,8 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
     ),
 }
 
-_TRUTHY_ENV = {'1', 'true', 'yes', 'on'}
-
-
 def _show_dev_commands() -> bool:
-    return os.environ.get('DAECORE_SHOW_DEV', '').strip().lower() in _TRUTHY_ENV
+    return envconf.get('DAECORE_SHOW_DEV')
 
 
 def classification_for(

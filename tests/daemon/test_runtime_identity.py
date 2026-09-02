@@ -3,6 +3,20 @@ from __future__ import annotations
 
 import hashlib
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _restore_process_runtime_fingerprint():
+    """A fake installed runtime must never survive this test module."""
+    from daecore.daemon import identity
+
+    identity.runtime_fingerprint.cache_clear()
+    try:
+        yield
+    finally:
+        identity.runtime_fingerprint.cache_clear()
+
 
 class _FakeDist:
     version = "0.1.0"

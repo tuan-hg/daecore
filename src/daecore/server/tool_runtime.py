@@ -33,6 +33,7 @@ except ImportError:  # pragma: no cover - exercised only under lightweight test 
             super().__init__(error.message)
             self.error = error
 
+from daecore import envconf  # noqa: E402
 from daecore.server.attribution import (  # noqa: E402
     _PROCESS_SESSION_ID,  # noqa: F401 — shared ctx-less identity, one per process
     extract_agent_attribution,
@@ -48,8 +49,6 @@ MCP_TOOL_MAINTENANCE_ERROR_CODE = -32035
 MCP_TOOL_OPERATION_REFUSED_ERROR_CODE = -32036
 MCP_TOOL_WARMING_ERROR_CODE = -32037
 MCP_TOOL_TIMEOUT_HARD_EXIT_CODE = 124
-_DEFAULT_TIMEOUT_SEC = 30.0
-_DEFAULT_TIMEOUT_HARD_EXIT_SEC = 5.0
 # Retry hint for a first-run bundle download. Deliberately far above the warm
 # hint: a client polling every few seconds against a multi-minute download
 # burns the rate limit and learns nothing new.
@@ -768,11 +767,9 @@ def _resolve_timeout_seconds() -> float:
     """Resolve timeout with env > config > default precedence."""
     if 'DAECORE_MCP_TOOL_TIMEOUT_SEC' in os.environ:
         try:
-            from daecore import envconf
-
             return max(0.0, float(envconf.get('DAECORE_MCP_TOOL_TIMEOUT_SEC')))
         except Exception:  # noqa: BLE001
-            return _DEFAULT_TIMEOUT_SEC
+            return float(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default)
 
     try:
         import daecore.server as _server
@@ -784,7 +781,7 @@ def _resolve_timeout_seconds() -> float:
             return max(0.0, float(cfg_timeout))
     except Exception:  # noqa: BLE001
         pass
-    return _DEFAULT_TIMEOUT_SEC
+    return float(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default)
 
 
 def _resolve_timeout_hard_exit_seconds() -> float:
@@ -795,12 +792,15 @@ def _resolve_timeout_hard_exit_seconds() -> float:
     may keep burning CPU. The daemon therefore gives late finishers a short
     grace period and then lets the OS terminate the process.
     """
-    if 'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC' in os.environ:
-        try:
-            return max(0.0, float(os.environ['DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC']))
-        except Exception:  # noqa: BLE001
-            return _DEFAULT_TIMEOUT_HARD_EXIT_SEC
-    return _DEFAULT_TIMEOUT_HARD_EXIT_SEC
+    try:
+        return max(
+            0.0,
+            float(envconf.get('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC')),
+        )
+    except Exception:  # noqa: BLE001
+        return float(
+            envconf.REGISTRY['DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC'].default
+        )
 
 
 def _extract_ctx(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any | None:

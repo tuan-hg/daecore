@@ -108,6 +108,17 @@ candidate is protected from runtime and model garbage collection while the
 transition is pending; cancelling it (activating any other profile) releases
 that protection.
 
+### Update refuses an encrypted-state schema
+
+**Cause:** the staged runtime found an old pre-release `meta.enc` or
+`erasure.enc` shape that it does not know how to interpret safely. Candidate
+validation opens existing encrypted state read-only before activation, so this
+refusal leaves both the state and the current runtime unchanged.
+
+**Fix:** continue with the runtime that owns that state and do not edit, delete,
+or relabel the encrypted file. This build intentionally ships no predecessor
+reader or conversion command for those unsupported pre-release schemas.
+
 ### Configuration fails because `[embedder]` or `[reranker]` selects a model
 
 **Cause:** model selection is release-managed. Daecore's embedder, reranker,

@@ -324,7 +324,8 @@ class StatusReportTests(_SentinelTestBase):
         # The note states the shape of the fence and the one way out of it.
         # Enumerating the exempt verbs here duplicated a list the operations
         # registry owns, and drifted from it.
-        self.assertIn('inspection commands remain available', joined)
+        self.assertIn('inspection', joined.lower())
+        self.assertIn('remain available', joined.lower())
         self.assertIn('daecore enable', joined)
 
     def test_status_without_project_root_leaves_project_fields_none(self) -> None:

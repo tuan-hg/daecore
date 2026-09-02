@@ -53,7 +53,6 @@ from daecore.cli.parser.visibility import (  # noqa: F401
     _REPORTS_COMMAND_VISIBILITY,
     _STORE_COMMAND_VISIBILITY,
     _TOP_LEVEL_VISIBILITY,
-    _TRUTHY_ENV,
     _USER_SCOPE_ONLY_COMMANDS,
     CommandSurfaceError,
     DiscoveryKind,

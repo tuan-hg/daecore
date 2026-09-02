@@ -1273,8 +1273,8 @@ class _ConversationAttachment:
         self._release_current()
 
 
-# Mirror of daecore.server.tool_runtime._DEFAULT_TIMEOUT_SEC / config.McpConfig
-# .tool_timeout_sec default. Used only as the last-resort fallback below.
+# Native-free mirror of the envconf/config MCP tool-timeout default. The relay
+# cannot import Daecore; parity is pinned by the relay contract tests.
 _DEFAULT_TOOL_TIMEOUT_SEC = 30.0
 # Headroom added to the daemon's effective per-tool timeout to get the relay's
 # HTTP read timeout (see run_relay's docstring for the race this prevents).

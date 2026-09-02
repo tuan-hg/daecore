@@ -414,7 +414,7 @@ def test_crashed_client_lease_expires_and_daemon_shuts_down(tmp_path):
 
 
 _NO_SPAWN_DRIVER = r'''
-import json, socket, subprocess, sys
+import json, socket, subprocess, sys, time
 from pathlib import Path
 
 home = Path(sys.argv[1])
@@ -434,12 +434,16 @@ for label, argv in (
         "exit": done.returncode,
         "pidfile_after": (home / "daemon.pid").exists(),
     }
+deadline = time.monotonic() + 65
+while (home / "daemon.pid").exists() and time.monotonic() < deadline:
+    time.sleep(0.1)
+out["search_daemon_stopped"] = not (home / "daemon.pid").exists()
 print("RESULT " + json.dumps(out))
 '''
 
 
-def test_model_free_commands_never_start_the_daemon(tmp_path):
-    """`version`, offline `status`, and in-process `search` spawn nothing."""
+def test_model_free_commands_respect_the_daemon_demand_boundary(tmp_path):
+    """Inspection stays offline; daemon-backed search starts then releases."""
     home = tmp_path / 'home'
     done = run_driver(_NO_SPAWN_DRIVER, home, timeout=240.0)
     assert done.returncode == 0, describe(done)
@@ -448,6 +452,13 @@ def test_model_free_commands_never_start_the_daemon(tmp_path):
         if line.startswith('RESULT '):
             payload = json.loads(line[len('RESULT '):])
     assert payload is not None, describe(done)
-    for label, row in payload['commands'].items():
-        assert row['pidfile_after'] is False, (label, payload)
-    assert payload['commands']['version']['exit'] == 0, payload
+    assert payload['commands']['version'] == {
+        'exit': 0, 'pidfile_after': False,
+    }, payload
+    assert payload['commands']['status'] == {
+        'exit': 0, 'pidfile_after': False,
+    }, payload
+    assert payload['commands']['search'] == {
+        'exit': 0, 'pidfile_after': True,
+    }, payload
+    assert payload['search_daemon_stopped'] is True, payload

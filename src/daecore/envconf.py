@@ -189,6 +189,20 @@ _REGISTRY: dict[str, EnvVar] = {
         'this marker alone grants nothing (process plumbing, not an operator knob)',
         OwnerCategory.DAEMON,
     ),
+    'DAECORE_RELAY_ERA': EnvVar(
+        'DAECORE_RELAY_ERA', str, None,
+        'Pins the native-free relay to one protocol era for transport drills; '
+        'ordinary hosts auto-negotiate (process plumbing, not an operator knob)',
+        OwnerCategory.DAEMON,
+        documented=False,
+    ),
+    'DAECORE_WMI_SPAWN_COMMAND': EnvVar(
+        'DAECORE_WMI_SPAWN_COMMAND', str, None,
+        'Carries one already-rendered daemon command into the short-lived '
+        'Windows WMI broker child (process plumbing, not an operator knob)',
+        OwnerCategory.DAEMON,
+        documented=False,
+    ),
     'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME': EnvVar(
         'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', bool, False,
         'Allow setup to render MCP host configs from an editable/source runtime',
@@ -372,6 +386,18 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_BANNER_STYLE', str, 'minimal',
         'Banner style: minimal | classic | none', OwnerCategory.UI,
     ),
+    'DAECORE_DEBUG': EnvVar(
+        'DAECORE_DEBUG', bool, False,
+        'Print the full traceback for an unexpected CLI failure; equivalent '
+        'to `--traceback` / `--debug`',
+        OwnerCategory.UI,
+    ),
+    'DAECORE_SHOW_DEV': EnvVar(
+        'DAECORE_SHOW_DEV', bool, False,
+        'Include supported advanced commands in CLI help; internal routes '
+        'remain hidden',
+        OwnerCategory.UI,
+    ),
 
     # === Server / MCP ===
     'DAECORE_MCP_ALLOW_REFRESH': EnvVar(
@@ -392,6 +418,12 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_MCP_TOOL_TIMEOUT_SEC': EnvVar(
         'DAECORE_MCP_TOOL_TIMEOUT_SEC', float, 30.0,
         'Native per-tool MCP execution timeout in seconds; 0 disables',
+        OwnerCategory.SERVER,
+    ),
+    'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC': EnvVar(
+        'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', float, 5.0,
+        'Grace period after a tool timeout before Daecore terminates a worker '
+        'process that is still running; 0 exits immediately',
         OwnerCategory.SERVER,
     ),
 

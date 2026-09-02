@@ -62,7 +62,24 @@ def verify_reopen_state(
     selected = capture_installation_identity(config)
     selected_sha256 = installation_identity_sha256(selected)
     if selected_sha256 != expected_identity_sha256:
-        raise MaintenanceVerificationError("selected installation identity mismatch")
+        changed = ''
+        if (
+            entry_identity is not None
+            and installation_identity_sha256(entry_identity)
+            == expected_identity_sha256
+        ):
+            expected_fields = entry_identity.as_dict()
+            selected_fields = selected.as_dict()
+            names = sorted(
+                name
+                for name, value in expected_fields.items()
+                if name != 'captured_at' and selected_fields.get(name) != value
+            )
+            if names:
+                changed = f" (changed fields: {', '.join(names)})"
+        raise MaintenanceVerificationError(
+            f"selected installation identity mismatch{changed}"
+        )
     if entry_identity is not None:
         # A raw byte hash proves only stability, never health or availability.
         # A candidate may remain in the same degraded state observed at entry

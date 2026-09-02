@@ -4,6 +4,7 @@ from __future__ import annotations
 import shutil
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,7 @@ from daecore.memory.erasure_ledger import (
     erasure_ledger_path,
     identity_fingerprint,
     marker_fingerprint,
+    validate_existing_erasure_authority,
 )
 from tests._helpers.erasure import seal_erasure
 from tests._helpers.evidence_ids import mem_ref
@@ -182,9 +184,73 @@ def test_predecessor_schema_is_named_before_ddl_comparison(tmp_path):
 
     with pytest.raises(
         ErasureAuthorityError,
-        match='schema version.*offline conversion before promotion',
+        match='schema version.*cannot be upgraded by this build',
     ):
         ErasureAuthority.open(home, master_key=_MASTER)
+
+
+def test_update_compatibility_probe_skips_an_absent_ledger_without_a_key(
+    tmp_path, monkeypatch,
+):
+    home = tmp_path / 'home'
+    home.mkdir()
+    config = SimpleNamespace(memory_root=home / 'memory')
+    monkeypatch.setattr(
+        'daecore.memory.erasure_ledger._resolve_master_key',
+        lambda _config: pytest.fail('an absent ledger must not resolve a key'),
+    )
+
+    assert validate_existing_erasure_authority(config) is None
+
+
+def test_update_compatibility_probe_refuses_an_uninspectable_ledger_path(
+    tmp_path, monkeypatch,
+):
+    home = tmp_path / 'home'
+    home.mkdir()
+    path = erasure_ledger_path(home)
+    real_stat = type(path).stat
+
+    def fail_for_ledger(candidate, *args, **kwargs):
+        if candidate == path:
+            raise OSError('access denied')
+        return real_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), 'stat', fail_for_ledger)
+
+    with pytest.raises(
+        ErasureAuthorityError,
+        match='erasure ledger cannot be inspected.*access denied',
+    ):
+        validate_existing_erasure_authority(
+            SimpleNamespace(memory_root=home / 'memory')
+        )
+
+
+def test_update_compatibility_probe_refuses_a_predecessor_ledger(
+    tmp_path, monkeypatch,
+):
+    home = tmp_path / 'home'
+    home.mkdir()
+    _mark(home, _target('predecessor update guard', 'a'))
+    with _write_authority():
+        with ErasureAuthority.open(home, master_key=_MASTER) as authority:
+            authority._conn.execute(
+                "UPDATE erasure_meta SET value = '2' WHERE key = 'schema_version'"
+            )
+            authority._conn.commit()
+    monkeypatch.setattr(
+        'daecore.memory.erasure_ledger._resolve_master_key',
+        lambda _config: _MASTER,
+    )
+
+    with pytest.raises(
+        ErasureAuthorityError,
+        match='schema version.*cannot be upgraded by this build',
+    ):
+        validate_existing_erasure_authority(
+            SimpleNamespace(memory_root=home / 'memory')
+        )
 
 
 def test_active_requests_cannot_claim_the_same_incarnation(tmp_path):

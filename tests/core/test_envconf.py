@@ -31,6 +31,12 @@ class EntryStubVarsTests(unittest.TestCase):
         self.assertNotIn('DAECORE_SEED_VENV', unknown)
         self.assertNotIn('DAECORE_INSTALL_TRANSACTION_ID', unknown)
 
+    def test_internal_relay_process_vars_are_owned_but_not_documented(self):
+        for name in ('DAECORE_RELAY_ERA', 'DAECORE_WMI_SPAWN_COMMAND'):
+            spec = envconf.REGISTRY[name]
+            self.assertIs(spec.owner, OwnerCategory.DAEMON)
+            self.assertFalse(spec.documented)
+
 
 class GetTests(unittest.TestCase):
     def test_returns_default_when_env_unset(self):
@@ -103,6 +109,18 @@ class DaemonDefaultsTests(unittest.TestCase):
         # read timeout, so the daemon's own timeout error always arrives first.
         self.assertEqual(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default, 30.0)
         self.assertLess(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default, 60.0)
+
+    def test_timeout_hard_exit_default_is_five_seconds(self):
+        spec = envconf.REGISTRY['DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC']
+        self.assertEqual(spec.default, 5.0)
+        self.assertTrue(spec.documented)
+
+    def test_cli_diagnostic_switches_are_documented_booleans(self):
+        for name in ('DAECORE_DEBUG', 'DAECORE_SHOW_DEV'):
+            spec = envconf.REGISTRY[name]
+            self.assertIs(spec.type_, bool)
+            self.assertFalse(spec.default)
+            self.assertTrue(spec.documented)
 
 
 class RegistryShapeTests(unittest.TestCase):

@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: release checks now exercise the same boundaries an update and live
+  runtime use (2026-09-01).** Before activation, a staged runtime validates any
+  existing encrypted assurance and erasure stores read-only; an unsupported
+  schema or inaccessible key leaves the current runtime and state untouched.
+  The CI event contract now writes current sealed records through the real
+  producers and requires a non-empty whole-home verification, instead of
+  invoking a retired command against an invalid plaintext fixture. The
+  architecture census also owns every `DAECORE_*` process variable and checks
+  the current package-layer edges.
+
 - **Changed: moving memory to another machine is now a direct authenticated
   transfer; the decrypted portable archive is gone (2026-09-01).** On an empty
   destination, `daecore store import RECEIVE_FILE --listen HOST[:PORT]`

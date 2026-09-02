@@ -86,6 +86,7 @@ applies.
 | `DAECORE_AUTO_REFRESH_ON_STALE` | bool | `False` | Auto-trigger refresh when a read path detects a stale index |
 | `DAECORE_MCP_ALLOW_REFRESH` | bool | `False` | Allow the MCP refresh_archive tool to mutate |
 | `DAECORE_MCP_RATE_LIMIT_PER_MIN` | int | `60` | Per-client per-tool MCP call cap over a rolling minute |
+| `DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC` | float | `5.0` | Grace period after a tool timeout before Daecore terminates a worker process that is still running; 0 exits immediately |
 | `DAECORE_MCP_TOOL_TIMEOUT_SEC` | float | `30.0` | Native per-tool MCP execution timeout in seconds; 0 disables |
 
 ## setup
@@ -100,3 +101,5 @@ applies.
 |---|---|---|---|
 | `DAECORE_BANNER` | bool | `True` | Show CLI banner on subcommand boot |
 | `DAECORE_BANNER_STYLE` | str | `minimal` | Banner style: minimal \| classic \| none |
+| `DAECORE_DEBUG` | bool | `False` | Print the full traceback for an unexpected CLI failure; equivalent to `--traceback` / `--debug` |
+| `DAECORE_SHOW_DEV` | bool | `False` | Include supported advanced commands in CLI help; internal routes remain hidden |

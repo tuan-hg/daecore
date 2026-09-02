@@ -116,12 +116,12 @@ dependencies.
 root leaves   paths · envconf · document_formats · filesystem_walk · json_records
               · evidence_identity · health_readiness · sqlite_identity · time_utils
               · term · _version · _branding
-              · subprocesses · _atomic_file · _exclusive_lock · _integrity
+              · schema_versions · subprocesses · _atomic_file · _exclusive_lock · _integrity
               (import zero daecore code; freely importable by anyone)
 
 control       operations               (operation registry, admission,
                                         authority contexts, recovery adapters)
-              daemon · memory · security · setup · storage ─→ operations
+              daemon · memory · setup · storage ─→ operations
                                         (guarded writers bind admitted
                                         operation authority)
               operations ─→ inference   (resource_posture reads the memory
@@ -134,16 +134,19 @@ assurance     assurance ─→ operations  (durable health contracts, ledger,
               · setup · storage ─→ assurance
                                         (each feature owns and publishes its
                                         bounded health provider)
-              backup ─→ assurance, storage, daemon
+              backup ─→ assurance, daemon, memory, operations, security, storage
                                         (canonical checkpoints include health
-                                        state; restore owns the offline fence)
-              transfer ─→ operations   (continuity transfer between two
+                                        state; restore owns the offline fence;
+                                        checkpoint inspection derives keys)
+              transfer ─→ memory, operations
+                                       (continuity transfer between two
                                         installations; publication runs
                                         through the offline fence on the
-                                        journal-bound rollback primitives)
+                                        journal-bound rollback primitives and
+                                        validates memory's canonical records)
 
 domain        memory ⇄ inference       (documented pair — see exceptions)
-              memory ─→ storage, observability
+              memory ─→ assurance, inference, operations, storage, workspace
 
 retrieval     retrieval ─→ memory, inference, storage, config, parsers,
                            observability
@@ -164,7 +167,7 @@ policy        agent_use  (continuity constitution + stable policy + compiled
 serving       server ─→ retrieval, memory, storage, workspace,
                         daemon, mcp, config, observability
 
-operator      doctor ─→ assurance, backup, config, daemon, storage
+operator      doctor ─→ assurance, backup
                                         (standard reads bounded evidence;
                                         Deep creates a coherent proof session;
                                         feature probes stay lazy)
@@ -172,7 +175,7 @@ operator      doctor ─→ assurance, backup, config, daemon, storage
                                         fingerprint, and planning authority;
                                         execution stays with update and the
                                         owner commands each rule names)
-              cli ─→ doctor, assurance and the subsystems it fronts
+              cli ─→ doctor, assurance, status and the subsystems it fronts
               setup                     (host wiring and template ownership)
 
 evaluation    eval ─→ memory, retrieval, salience

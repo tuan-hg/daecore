@@ -72,6 +72,111 @@ def static_string_call_arguments(
     return found
 
 
+def source_python_files() -> list[Path]:
+    """Live package Python files under the shared census exclusions."""
+    return sorted(
+        path
+        for path in SRC.rglob('*.py')
+        if not _EXCLUDED_PARTS.intersection(path.relative_to(REPO).parts)
+    )
+
+
+def literal_environment_keys_in_file(path: Path) -> set[str]:
+    """Literal ``DAECORE_*`` keys read or written through environment APIs."""
+    tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+    constants: dict[str, str] = {}
+    for statement in _iter_module_level_stmts(tree.body):
+        targets = (
+            statement.targets
+            if isinstance(statement, ast.Assign)
+            else (statement.target,)
+            if isinstance(statement, ast.AnnAssign)
+            else ()
+        )
+        value = getattr(statement, 'value', None)
+        if not isinstance(value, ast.Constant) or not isinstance(value.value, str):
+            continue
+        constants.update(
+            (target.id, value.value)
+            for target in targets
+            if isinstance(target, ast.Name)
+        )
+
+    def resolve(node: ast.AST) -> str | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name):
+            return constants.get(node.id)
+        return None
+
+    def is_os_environ(node: ast.AST) -> bool:
+        return (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == 'os'
+            and node.attr == 'environ'
+        )
+
+    def is_environment_mapping(node: ast.AST) -> bool:
+        if is_os_environ(node):
+            return True
+        if not isinstance(node, ast.Name):
+            return False
+        lowered = node.id.lower()
+        return (
+            lowered == 'env'
+            or lowered.startswith('env_')
+            or lowered.endswith('_env')
+            or 'environ' in lowered
+        )
+
+    names: set[str] = set()
+
+    def add(node: ast.AST) -> None:
+        value = resolve(node)
+        if value is not None and value.startswith('DAECORE_'):
+            names.add(value)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Subscript) and is_environment_mapping(node.value):
+            add(node.slice)
+            continue
+        if isinstance(node, ast.Call) and node.args:
+            function = node.func
+            if (
+                isinstance(function, ast.Attribute)
+                and isinstance(function.value, ast.Name)
+                and function.value.id == 'os'
+                and function.attr == 'getenv'
+            ):
+                add(node.args[0])
+                continue
+            if (
+                isinstance(function, ast.Attribute)
+                and function.attr in {'get', 'pop', 'setdefault'}
+                and (
+                    is_environment_mapping(function.value)
+                    or (
+                        isinstance(function.value, ast.Name)
+                        and function.value.id == 'envconf'
+                    )
+                )
+            ):
+                add(node.args[0])
+                continue
+        if isinstance(node, ast.Compare):
+            operands = (node.left, *node.comparators)
+            for index, operation in enumerate(node.ops):
+                if not isinstance(operation, ast.In | ast.NotIn):
+                    continue
+                left, right = operands[index:index + 2]
+                if is_environment_mapping(right):
+                    add(left)
+                if is_environment_mapping(left):
+                    add(right)
+    return names
+
+
 def eval_python_files() -> list[Path]:
     files = []
     for root in _EVAL_ROOTS:

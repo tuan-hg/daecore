@@ -80,10 +80,11 @@ Encrypted-meta schema 5 removes the producerless `chain_anchors` and
 signed-checkpoint chain and its atomic current Merkle boundary; event, ledger,
 projection, checkpoint, and inclusion proof now share one integrity owner. The
 runtime deliberately refuses schema 4 rather than retaining dormant tables or
-compatibility readers. Promotion over an existing installation requires the
-reviewed one-time conversion, exact schema-5 validation, creation and
-independent verification of a schema-5 managed checkpoint, and then retirement
-of the converter. This handoff has not yet been applied to the operator runtime.
+compatibility readers. The supported local installation completed that cut and
+the one-time converter was removed. Before activating any later candidate,
+`daecore update` opens an existing `meta.enc` read-only through that candidate's
+exact validator; an unsupported predecessor is left unchanged and the active
+runtime stays in place.
 
 Workspace registry schema 2 and native-consent schema 2 are one coordinated
 native-source identity cut. The registry now persists each workspace's stable
@@ -108,8 +109,10 @@ identity-only marker that refuses re-deriving the memory automatically from a
 surviving native mirror. The row records which duty each opaque HMAC serves,
 and separate sealed high-water counts plus the retained request prove that an
 identity marker cannot stand in for a missing incarnation marker. Schema 2 is
-refused before DDL comparison and must be converted before this runtime is
-promoted; no predecessor reader ships.
+an unsupported pre-release state: candidate validation refuses it before
+activation and leaves it unchanged. No converter or predecessor reader ships.
+The supported local cut began without an erasure ledger, so schema 3 is created
+only by the current writer.
 
 Memory converted by a continuity transfer carries one bounded description of
 where its wording came from, stamped `CONTINUITY_PROVENANCE_SCHEMA`. It is an

@@ -42,6 +42,27 @@ def _make_args(tmp_path: Path) -> Namespace:
     )
 
 
+def _make_complete_runtime(home: Path) -> Path:
+    """Create the smallest target accepted by runtime identity validation."""
+    target = home / 'runtime' / 'daecore-test'
+    scripts = target / ('Scripts' if sys.platform == 'win32' else 'bin')
+    scripts.mkdir(parents=True)
+    (scripts / ('python.exe' if sys.platform == 'win32' else 'python')).write_text('')
+    site = (
+        target / 'Lib' / 'site-packages'
+        if sys.platform == 'win32'
+        else target / 'lib' / 'python3.12' / 'site-packages'
+    )
+    package = site / 'daecore'
+    package.mkdir(parents=True)
+    (package / '__init__.py').write_text('')
+    dist = site / 'daecore-1.0.0.dist-info'
+    dist.mkdir()
+    (dist / 'METADATA').write_text('Name: daecore\nVersion: 1.0.0\n')
+    (dist / 'RECORD').write_text('daecore/__init__.py,,\n')
+    return target
+
+
 def _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod):
     """Patch out singleton check, heartbeat, and run_http."""
     monkeypatch.setattr(cli_daemon, '_check_singleton', lambda *_a, **_k: None)
@@ -237,16 +258,12 @@ class LockContractIntegrationTests:
         observation window.
 
         The runtime state machine short-circuits to DOWN when
-        ``current_target()`` is None — so the test seeds a minimal pointer
-        + target directory so the lock-vs-pidfile branch is reachable.
+        ``current_target()`` is None and BROKEN for an incomplete target, so
+        the test seeds a complete managed runtime before exercising the lock.
         """
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
-        # Seed a minimal runtime target so health() reaches the lock-check
-        # branch (the DOWN short-circuit on target=None would otherwise
-        # mask the contract this test exists to verify).
-        fake_target = tmp_path / 'runtime' / 'daecore-test'
-        fake_target.mkdir(parents=True)
+        fake_target = _make_complete_runtime(tmp_path)
         (tmp_path / 'runtime' / 'current').write_text(str(fake_target) + '\n')
 
         from daecore import server as srv_mod

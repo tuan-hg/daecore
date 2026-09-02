@@ -69,17 +69,22 @@ def test_verify_reopen_binds_selected_identity_operation_evidence_and_clean_drif
 def test_verify_reopen_rejects_selected_identity_mismatch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    expected = _identity('c')
     monkeypatch.setattr(
         verification_module,
         "capture_installation_identity",
         lambda _config: _identity("b"),
     )
 
-    with pytest.raises(MaintenanceVerificationError, match="identity mismatch"):
+    with pytest.raises(
+        MaintenanceVerificationError,
+        match='identity mismatch.*runtime_fingerprint',
+    ):
         verify_reopen_state(
             SimpleNamespace(),
-            expected_identity_sha256=installation_identity_sha256(_identity("c")),
+            expected_identity_sha256=installation_identity_sha256(expected),
             operation_verification_sha256="d" * 64,
+            entry_identity=expected,
         )
 
 

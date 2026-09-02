@@ -118,8 +118,11 @@ jobs:
         run: |
           python -m pytest tests/architecture tests/packaging \
             tests/assurance/test_contracts_catalog.py -q
-      - name: Event semantic convention lint
-        run: daecore verify events --home tests/fixtures/event-home
+      - name: Event semantic convention contract
+        run: >-
+          python -m pytest
+          tests/observability/test_semconv.py::test_current_event_writers_pass_whole_home_verification
+          -q
       - name: Operational smoke gate
         run: python -m pytest tests/ -m smoke -q
 

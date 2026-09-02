@@ -288,3 +288,16 @@ def test_the_mcp_entry_point_is_loaded_rather_than_help_probed(
     assert '--help' not in body.split('daecore-mcp')[1][:200], (
         'the MCP check reverted to a --help probe'
     )
+
+
+def test_event_semantics_use_the_internal_validator_not_a_retired_cli(
+    test_workflow,
+) -> None:
+    """CI runs the non-empty writer/reader contract without reviving ``verify``."""
+    body = ' '.join(
+        str(step.get('run', '')) for job, step in _steps(test_workflow)
+        if job == 'architecture'
+    )
+    assert 'daecore verify' not in body
+    assert 'test_current_event_writers_pass_whole_home_verification' in body
+    assert 'tests/fixtures/event-home' not in body

@@ -1,10 +1,9 @@
 """CLI entry: the global exception boundary around dispatch."""
 from __future__ import annotations
 
-import os
 import sys
 
-from daecore.cli.parser.visibility import _TRUTHY_ENV
+from daecore import envconf
 
 
 def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
@@ -220,7 +219,7 @@ def main():
 
 
 def _debug_enabled() -> bool:
-    if os.environ.get('DAECORE_DEBUG', '').strip().lower() in _TRUTHY_ENV:
+    if envconf.get('DAECORE_DEBUG'):
         return True
     return any(flag in sys.argv[1:] for flag in ('--debug', '--traceback'))
 

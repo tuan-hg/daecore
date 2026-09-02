@@ -1,10 +1,14 @@
 """Pre-activation proof runs in the candidate against the live installation."""
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from daecore.daemon import update
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_probe_checks_server_before_dependencies(tmp_path, monkeypatch) -> None:
@@ -17,11 +21,14 @@ def test_probe_checks_server_before_dependencies(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr('subprocess.run', fake_run)
     update.validate_runtime_candidate(tmp_path / 'candidate')
 
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert calls[0][0][1] == '-c'
+    assert 'validate_runtime_state_compatibility' in calls[0][0][2]
     assert '_load_daemon_config()' in calls[0][0][2]
-    assert 'mcp.server.mcpserver' in calls[0][0][2]
-    assert calls[1][0][-3:] == ['-m', 'pip', 'check']
+    assert 'import daecore.server' not in calls[0][0][2]
+    assert 'import daecore.server' in calls[1][0][2]
+    assert 'mcp.server.mcpserver' in calls[1][0][2]
+    assert calls[2][0][-3:] == ['-m', 'pip', 'check']
 
 
 def test_probe_uses_live_home_without_source_import_overrides(
@@ -48,7 +55,7 @@ def test_probe_uses_live_home_without_source_import_overrides(
     update.validate_runtime_candidate(tmp_path / 'candidate')
 
     assert [Path(env['DAECORE_HOME']) for env in environments] == [
-        live_home, live_home,
+        live_home, live_home, live_home,
     ]
     assert all('PYTHONPATH' not in env for env in environments)
     assert all('PYTHONHOME' not in env for env in environments)
@@ -56,6 +63,7 @@ def test_probe_uses_live_home_without_source_import_overrides(
 
 def test_probe_reports_dependency_failure(tmp_path, monkeypatch) -> None:
     results = iter((
+        SimpleNamespace(returncode=0, stdout='', stderr=''),
         SimpleNamespace(returncode=0, stdout='', stderr=''),
         SimpleNamespace(
             returncode=1,
@@ -67,3 +75,120 @@ def test_probe_reports_dependency_failure(tmp_path, monkeypatch) -> None:
 
     with pytest.raises(RuntimeError, match='broken-package requires'):
         update.validate_runtime_candidate(tmp_path / 'candidate')
+
+
+def test_probe_reports_live_state_incompatibility_before_dependency_check(
+    tmp_path, monkeypatch,
+) -> None:
+    calls = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        return SimpleNamespace(
+            returncode=1,
+            stdout=(
+                'the erasure ledger schema version 2 is not the supported '
+                'version 3; the active runtime is unchanged'
+            ),
+            stderr='',
+        )
+
+    monkeypatch.setattr('subprocess.run', fake_run)
+
+    with pytest.raises(RuntimeError, match='schema version 2'):
+        update.validate_runtime_candidate(tmp_path / 'candidate')
+
+    assert len(calls) == 1
+    assert calls[0][1] == '-c'
+
+
+def test_state_compatibility_skips_key_resolution_when_state_is_absent(
+    tmp_path, monkeypatch,
+) -> None:
+    from daecore.security import key_material
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    config = SimpleNamespace(memory_root=home / 'memory')
+    monkeypatch.setattr(
+        key_material,
+        'resolve_master',
+        lambda **_kwargs: pytest.fail('an empty home must not resolve a key'),
+    )
+
+    assert update.validate_runtime_state_compatibility(config) is None
+
+
+@pytest.mark.parametrize(
+    ('artifact', 'expected'),
+    [
+        ('erasure', 'erasure ledger schema version'),
+        ('meta', 'encrypted meta-store schema version mismatch'),
+    ],
+)
+def test_candidate_interpreter_executes_the_state_compatibility_probe(
+    artifact, expected, tmp_path, monkeypatch,
+) -> None:
+    """Execute the generated probe, not a hand-authored subprocess result."""
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    monkeypatch.setenv('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', '1')
+
+    from daecore.security.key_material._machine import derive
+
+    master_key = derive()
+    if artifact == 'erasure':
+        from daecore.memory.erasure_ledger import ErasureAuthority
+        from daecore.operations.contract import Authority, Effect
+        from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+        from daecore.operations.runtime import domain_authority_scope
+
+        with domain_authority_scope(
+            internal_operation_type=INTERNAL_OPERATION_TYPES[
+                'canonical-store-mutation'
+            ],
+            authority=Authority.CANONICAL_STORE,
+            effect=Effect.MUTATE,
+        ):
+            with ErasureAuthority.open(
+                home, master_key=master_key, create=True,
+            ) as authority:
+                authority._conn.execute(
+                    "UPDATE erasure_meta SET value = '2' "
+                    "WHERE key = 'schema_version'"
+                )
+                authority._conn.commit()
+    else:
+        from daecore.storage.meta_store import open_meta_store
+
+        store = open_meta_store(home, master_key)
+        try:
+            conn = store._connection()
+            conn.execute(
+                "UPDATE daecore_meta SET value = '4' "
+                "WHERE key = 'encrypted_meta_schema_version'"
+            )
+            conn.commit()
+        finally:
+            store.close()
+
+    real_run = subprocess.run
+    calls = []
+
+    def execute_candidate(command, **kwargs):
+        calls.append(command)
+        candidate_env = dict(kwargs['env'])
+        # The development interpreter intentionally has no Daecore install.
+        # Point this test adapter at the exact source candidate while leaving
+        # the production probe's PYTHONPATH stripping covered above.
+        candidate_env['PYTHONPATH'] = str(ROOT / 'src')
+        return real_run(command, **{**kwargs, 'env': candidate_env})
+
+    monkeypatch.setattr(subprocess, 'run', execute_candidate)
+    candidate_root = Path(sys.executable).resolve().parents[1]
+
+    with pytest.raises(RuntimeError, match=expected):
+        update.validate_runtime_candidate(candidate_root)
+
+    assert len(calls) == 1
