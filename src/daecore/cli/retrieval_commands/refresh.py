@@ -1260,7 +1260,11 @@ def _cmd_refresh(
         from daecore.memory.facet_restamp import needs_facet_restamp
         from daecore.memory.store import MemoryStore
 
-        memory_store = MemoryStore(config)
+        # This is an advisory read after publication, not a writer.  A fresh
+        # installation with no owned memory must remain store-less; creating
+        # an empty store here manufactures a classifier migration that no user
+        # data actually owes.
+        memory_store = MemoryStore(config, create=False)
         try:
             stale_memory = sum(
                 1

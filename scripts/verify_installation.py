@@ -1029,11 +1029,26 @@ def _exercise_forget(drive: runner.Runner) -> None:
         'zarvintel',
         why='a refused forget still removed the memory it named',
     )
-    drive.assert_names(
+    after_refusal = drive.run('forget', 'status', '--json')
+    after_payload = _json_object(after_refusal)
+    no_request = bool(
+        after_refusal.accepted
+        and isinstance(after_payload, dict)
+        and after_payload.get('requests') == []
+    )
+    if not no_request:
+        drive.retain_for_diagnosis(after_refusal)
+    drive.record(
         'a_refused_forget_schedules_nothing',
-        drive.run('forget', 'status', '--json'),
-        '"requests":[]',
-        why='a refused forget left an operation pending',
+        status=STATUS_PASSED if no_request else STATUS_FAILED,
+        detail=(
+            'the refused request left no pending erasure operation'
+            if no_request
+            else 'a refused forget left an operation pending or returned '
+                 'an invalid status payload'
+        ),
+        data=after_refusal.receipt_evidence(operation='forget_status'),
+        duration_ms=after_refusal.duration_ms,
     )
 
 
@@ -1068,7 +1083,7 @@ def _exercise_custody(drive: runner.Runner) -> bool:
 
     if made:
         restore = drive.run(
-            'store', 'restore', str(checkpoint_dir), '--force',
+            'store', 'restore', str(checkpoint_dir), '--yes',
             timeout=1200,
         )
         store_present = drive.store_provisioned()
@@ -1164,7 +1179,7 @@ def _exercise_interrupted_restore(
     # The crash is the drill, so its exit is the expected answer here and
     # does not belong in a transcript of children that failed.
     torn = drive.run(
-        'store', 'restore', str(checkpoint), '--force',
+        'store', 'restore', str(checkpoint), '--yes',
         timeout=1200,
         crash_at='restore-meta-replaced',
         accept=(97,),

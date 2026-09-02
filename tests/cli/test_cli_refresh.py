@@ -1366,6 +1366,40 @@ def test_cmd_refresh_silent_when_daemon_not_alive(monkeypatch, tmp_path, capsys)
     assert "daemon running on" not in out
 
 
+def test_refresh_advisory_never_provisions_an_empty_memory_store(
+    monkeypatch, tmp_path,
+):
+    """Post-build memory diagnostics are read-only on a fresh installation."""
+    monkeypatch.setattr(
+        retrieval, '_require_registered_workspace', lambda _a: _gate_entry(),
+    )
+    monkeypatch.setattr(
+        retrieval, '_load_config', lambda _a: _make_full_cfg(tmp_path),
+    )
+    monkeypatch.setattr(
+        'daecore.inference.accelerator.accelerator_notice', lambda: None,
+    )
+    _patch_build_global(monkeypatch)
+    monkeypatch.setattr(
+        'daecore.daemon.status.build_snapshot', lambda **_kw: {'alive': False},
+    )
+
+    from daecore.memory import store as memory_store
+
+    observed = []
+
+    def absent_store(_config, *, create=True, **_kwargs):
+        observed.append(create)
+        raise memory_store.StoreNotProvisionedError('no owned memory')
+
+    monkeypatch.setattr(memory_store, 'MemoryStore', absent_store)
+
+    assert retrieval.cmd_refresh(
+        SimpleNamespace(incremental=False, reembed_only=False)
+    ) == 0
+    assert observed == [False]
+
+
 def test_cmd_refresh_never_raises_when_build_snapshot_raises(monkeypatch, tmp_path):
     """A crash in build_snapshot must never propagate — cmd_refresh always returns 0."""
     monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: _gate_entry())

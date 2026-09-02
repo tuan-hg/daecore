@@ -777,6 +777,7 @@ def test_interrupted_restore_proves_the_registered_rollback_side(
 
         def run(self, *args, **kwargs):
             if args[:2] == ('store', 'restore'):
+                checked.append(('restore_args', args))
                 return runner.Outcome(
                     tuple(args), 97, '', '', 1.0, accept=kwargs.get('accept', (0,)),
                 )
@@ -804,8 +805,56 @@ def test_interrupted_restore_proves_the_registered_rollback_side(
         tmp_path / 'checkpoint',
         rollback_token='quolvane',
     )
+    restore_args = next(value for kind, value in checked if kind == 'restore_args')
+    assert '--yes' in restore_args
+    assert '--force' not in restore_args
     assert ('recovered_home_matches_rollback_side', 'quolvane') in checked
     assert ('claim', 'interrupted_restore_side_consistency') not in checked
+
+
+def test_forget_safety_check_parses_pretty_json_instead_of_matching_whitespace(
+    verify_installation,
+) -> None:
+    recorded = {}
+    status_calls = 0
+
+    class FakeDrive:
+        def run(self, *args, **kwargs):
+            nonlocal status_calls
+            if args == ('forget', 'status', '--json'):
+                status_calls += 1
+                return runner.Outcome(
+                    tuple(args), 0,
+                    json.dumps({
+                        'action': 'status', 'ok': True,
+                        'requests': [], 'schema_version': 1,
+                    }, indent=2),
+                    '', 1.0,
+                )
+            if args == ('forget', '--all', '--json'):
+                return runner.Outcome(
+                    tuple(args), 1, 'approval-required', '', 1.0,
+                    accept=kwargs.get('accept', (0,)),
+                )
+            if args[:2] == ('search', 'zarvintel'):
+                return runner.Outcome(tuple(args), 0, 'zarvintel', '', 1.0)
+            raise AssertionError(args)
+
+        def record(self, name, **fields):
+            recorded[name] = fields
+
+        def assert_names(self, _name, outcome, token, **_kwargs):
+            assert outcome.accepted and token in outcome.stdout
+
+        def retain_for_diagnosis(self, outcome):
+            raise AssertionError(f'unexpected failure: {outcome}')
+
+    verify_installation._exercise_forget(FakeDrive())
+
+    assert status_calls == 2
+    assert recorded['a_refused_forget_schedules_nothing']['status'] == (
+        receipt.STATUS_PASSED
+    )
 
 
 @pytest.mark.parametrize(

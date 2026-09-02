@@ -14,7 +14,9 @@ Notable changes to Daecore are recorded here. The format follows
   producers and requires a non-empty whole-home verification, instead of
   invoking a retired command against an invalid plaintext fixture. The
   architecture census also owns every `DAECORE_*` process variable and checks
-  the current package-layer edges.
+  the current package-layer edges. A fresh refresh no longer creates an empty
+  memory store while checking for stale classifier data, so first install does
+  not manufacture a migration that no user memory owes.
 
 - **Changed: moving memory to another machine is now a direct authenticated
   transfer; the decrypted portable archive is gone (2026-09-01).** On an empty
