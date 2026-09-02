@@ -563,6 +563,10 @@ class MemoryStore:
         """Retained delivered-query occurrences naming ``record_id``."""
         return self.backend.query_occurrences_for_record(record_id, limit=limit)
 
+    def has_records(self) -> bool:
+        """Whether any memory identity exists, without decoding record bodies."""
+        return self.backend.has_records()
+
     def delivered_query_count_for(self, record_id: str) -> int:
         """Exact retained delivered-query count naming ``record_id``."""
         return self.backend.query_occurrence_count_for_record(record_id)

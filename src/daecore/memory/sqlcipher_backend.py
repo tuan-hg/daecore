@@ -572,6 +572,11 @@ class SqlcipherBackend:
                 out[record.id] = record
         return out
 
+    def has_records(self) -> bool:
+        """Whether the canonical store contains any memory identity."""
+        conn = self._connection()
+        return conn.execute('SELECT 1 FROM records LIMIT 1').fetchone() is not None
+
     def read_records_exact(self) -> dict[str, MemoryRecord]:
         """Return every stored record or refuse an incomplete read.
 

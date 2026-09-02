@@ -74,6 +74,24 @@ def _seed_store_meta(config, key, value):
             store.close()
 
 
+def _seed_store_record(config):
+    """Create one real memory identity under the canonical mutation owner."""
+    from daecore.memory.store import MemoryStore
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
+        initiator=Initiator.INTERNAL,
+    ):
+        store = MemoryStore(config)
+        try:
+            store.remember('A stored memory requires classifier reconciliation.')
+        finally:
+            store.close()
+
+
 def test_stored_fingerprints_no_index_yields_none_fingerprints(tmp_path, monkeypatch):
     args = _fp_args(tmp_path, monkeypatch)
     fp = rc.stored_fingerprints_for(_load_config(args))
@@ -199,9 +217,23 @@ def test_eligible_rules_index_only_excludes_classifier(tmp_path, monkeypatch):
 def test_eligible_rules_store_only_excludes_index_rules(tmp_path, monkeypatch):
     args = _fp_args(tmp_path, monkeypatch)
     config = _load_config(args)
+    _seed_store_record(config)
     _seed_store_meta(config, 'classifier_version', 'clf-v1')
     names = [r.name for r in rc.eligible_rules(config)]
     assert names == ['classifier']
+
+
+def test_eligible_rules_empty_store_excludes_classifier(tmp_path, monkeypatch):
+    """Daemon startup may provision the authority before any memory exists.
+
+    A database file with zero records has nothing to restamp, so its missing
+    classifier anchor is not operator migration work.
+    """
+    args = _fp_args(tmp_path, monkeypatch)
+    config = _load_config(args)
+    _seed_store_meta(config, 'some_other_key', 'present')
+
+    assert rc.eligible_rules(config) == ()
 
 
 def test_eligible_rules_split_brain_failsafe_still_fires(tmp_path, monkeypatch):

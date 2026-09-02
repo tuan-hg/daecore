@@ -379,9 +379,30 @@ def eligible_rules(
     from daecore.paths import store_on_disk
     from daecore.storage.index_generations import index_exists
 
+    subjects = {rule.subject for rule in rules}
+    store_present = 'store' in subjects and store_on_disk(config)
+    store_has_records = False
+    if store_present:
+        from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+
+        try:
+            store = MemoryStore(config, create=False, recovery_ro=True)
+        except StoreNotProvisionedError:
+            # The file disappeared between the path probe and the open.  That
+            # is absence, not migration debt; the next pass re-observes it.
+            store_present = False
+        else:
+            try:
+                store_has_records = store.has_records()
+            finally:
+                store.close()
+
     present = {
-        'index': index_exists(config.index_path),
-        'store': store_on_disk(config),
+        'index': 'index' in subjects and index_exists(config.index_path),
+        # An empty authority has no records to restamp.  Daemon startup may
+        # provision the database before the first remember, but existence
+        # alone must not manufacture an operator migration.
+        'store': store_present and store_has_records,
     }
     # Strict indexing: construction validates subjects, and an unknown one
     # must fail loudly here too rather than default to "eligible".
