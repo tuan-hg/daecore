@@ -6,8 +6,9 @@ wire is Daecore-owned memory: the source converts its native mirrors before
 hashing, so a member naming imported source-owned evidence is refused rather
 than published into an installation that has no source for it.
 
-Both ends validate the stream with the same validator: exact schemas through
-the production validators, typed-identity derivation, and reference closure.
+Both ends validate the stream with the same validator: production record,
+event, and edge constructors (including the record validator they invoke),
+typed-identity derivation, and reference closure.
 Nothing malformed, dangling, or inconsistent is dropped; the whole transfer
 refuses and names the repair.
 """
@@ -35,9 +36,10 @@ MEMBER_EVENT = 'event'
 MEMBER_EDGE = 'edge'
 MEMBER_ORDER = (MEMBER_RECORD, MEMBER_EVENT, MEMBER_EDGE)
 
-# Every field the native import wrote about the old machine. None of it is
-# authority, or even meaning, once the record is owned here, so a member that
-# still carries one is refused rather than published.
+# Reserved native-import metadata about the old machine. Common domain names
+# such as ``source_path`` are intentionally absent: an owned record may use
+# them in its own evidence without granting native-source authority. Converted
+# records and events are built from explicit allowed shapes before this guard.
 HOST_FIELDS = frozenset({
     '_daecore_chunk_count',
     '_daecore_chunk_hash',
@@ -56,8 +58,6 @@ HOST_FIELDS = frozenset({
     '_daecore_source_kind',
     '_daecore_source_path',
     '_daecore_source_uid',
-    'source_consent_key',
-    'source_path',
 })
 
 REPAIR_DOCTOR = 'daecore doctor --verbose'
@@ -71,6 +71,8 @@ CONVERTED_REFERENCE = re.compile(
 _IMPORTED_REFERENCE = re.compile(
     r'(?<![A-Za-z0-9_])imp_[0-9a-f]{64}(?![0-9a-f])'
 )
+_DROP_CONVERTED_REFERENCE = object()
+_UNAVAILABLE_REFERENCE_TEXT = '[unavailable-evidence-reference]'
 
 
 def member_line(kind: str, data: dict[str, Any]) -> bytes:
@@ -191,6 +193,103 @@ def rewrite_event_references(
             payload.get('event_type'),
             metadata,
             lambda value: rewrite_references(value, mapping),
+        )
+    return rewritten
+
+
+def scrub_converted_references(value: Any, unavailable: set[str]) -> Any:
+    """Remove transfer-rekeyable references whose referent no longer exists."""
+
+    if not unavailable:
+        return value
+    if isinstance(value, str):
+        if value in unavailable:
+            return _DROP_CONVERTED_REFERENCE
+        return CONVERTED_REFERENCE.sub(
+            lambda match: (
+                _UNAVAILABLE_REFERENCE_TEXT
+                if match.group(0) in unavailable
+                else match.group(0)
+            ),
+            value,
+        )
+    if isinstance(value, list):
+        out: list[Any] = []
+        for item in value:
+            rewritten = scrub_converted_references(item, unavailable)
+            if rewritten is not _DROP_CONVERTED_REFERENCE:
+                out.append(rewritten)
+        return out
+    if isinstance(value, tuple):
+        return tuple(scrub_converted_references(list(value), unavailable))
+    if isinstance(value, dict):
+        out: dict[Any, Any] = {}
+        for key, item in value.items():
+            rewritten_key = (
+                scrub_converted_references(key, unavailable)
+                if isinstance(key, str)
+                else key
+            )
+            if rewritten_key is _DROP_CONVERTED_REFERENCE:
+                continue
+            rewritten = scrub_converted_references(item, unavailable)
+            if rewritten is not _DROP_CONVERTED_REFERENCE:
+                if rewritten_key in out and rewritten_key != key:
+                    raise TransferRefusal(
+                        'source_state_inconsistent',
+                        'reference removal would collapse two structured fields',
+                        repair=REPAIR_DOCTOR,
+                    )
+                out[rewritten_key] = rewritten
+        return out
+    return value
+
+
+def scrub_record_converted_references(
+    payload: dict[str, Any],
+    unavailable: set[str],
+) -> dict[str, Any]:
+    """Scrub unavailable converted refs without touching record bodies."""
+
+    if not unavailable:
+        return payload
+    structural = dict(payload)
+    has_content = 'content' in structural
+    content = structural.pop('content', None)
+    has_metadata = 'metadata' in structural
+    metadata = structural.pop('metadata', None)
+    rewritten = scrub_converted_references(structural, unavailable)
+    if not isinstance(rewritten, dict):
+        raise TransferRefusal('payload_invalid', 'record reference scrubbing lost its object')
+    if has_content:
+        rewritten['content'] = content
+    if has_metadata:
+        rewritten['metadata'] = map_record_metadata_references(
+            metadata,
+            lambda value: scrub_converted_references(value, unavailable),
+        )
+    return rewritten
+
+
+def scrub_event_converted_references(
+    payload: dict[str, Any],
+    unavailable: set[str],
+) -> dict[str, Any]:
+    """Scrub unavailable converted refs without touching an annotation body."""
+
+    if not unavailable:
+        return payload
+    structural = dict(payload)
+    has_metadata = 'metadata' in structural
+    metadata = structural.pop('metadata', None)
+    rewritten = scrub_converted_references(structural, unavailable)
+    if not isinstance(rewritten, dict):
+        raise TransferRefusal('payload_invalid', 'event reference scrubbing lost its object')
+    if has_metadata:
+        rewritten['metadata'] = map_event_metadata_references(
+            payload.get('event_type'),
+            metadata,
+            lambda value: scrub_converted_references(value, unavailable),
         )
     return rewritten
 
@@ -672,4 +771,7 @@ __all__ = [
     'rewrite_event_references',
     'rewrite_record_references',
     'rewrite_references',
+    'scrub_converted_references',
+    'scrub_event_converted_references',
+    'scrub_record_converted_references',
 ]

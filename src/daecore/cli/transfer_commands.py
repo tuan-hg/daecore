@@ -114,7 +114,7 @@ def _finish(outcome: TransferOutcome, *, as_json: bool, flow) -> int:
             int(offered.get('converted_native_records') or 0)
             - int(offered.get('combined_native_duplicates') or 0),
         )
-        if converted:
+        if converted and outcome.role == 'destination':
             term.step(
                 'info', 'native memory converted',
                 detail=(

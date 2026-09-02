@@ -168,10 +168,8 @@ def test_a_full_owned_metadata_fifo_accepts_one_more_native_copy() -> None:
         contributors=[note_contributor, phrasing_contributor],
     )
 
-    assert merged['metadata'][ALTERNATE_PHRASINGS_KEY] == [
-        *old_phrasings[1:], incoming_phrasing,
-    ]
-    assert merged['metadata'][ANNOTATIONS_KEY] == [*old_notes[1:], incoming_note]
+    assert merged['metadata'][ALTERNATE_PHRASINGS_KEY] == old_phrasings
+    assert merged['metadata'][ANNOTATIONS_KEY] == old_notes
 
 
 def test_combined_relationship_corruption_is_a_typed_source_refusal() -> None:
@@ -271,6 +269,33 @@ def test_unconverted_imported_links_refuse_but_quoted_note_text_remains_text() -
         MemberValidator().observe('record', _payload([imported]))
 
     assert refused.value.code == 'source_state_inconsistent'
+
+
+def test_member_validation_uses_the_authoritative_record_validator() -> None:
+    from daecore.transfer.contracts import TransferRefusal
+    from daecore.transfer.members import MemberValidator
+    from tests._helpers.evidence_ids import mem_ref
+    from tests._helpers.records import make_record
+
+    payload = make_record('the record body owns its identity').to_dict()
+    payload['id'] = mem_ref('a different body')
+
+    with pytest.raises(TransferRefusal, match='record does not validate'):
+        MemberValidator().observe('record', payload)
+
+
+def test_owned_evidence_may_use_a_plain_source_path_field_name() -> None:
+    """A common domain key is not proof of leaked native-machine state."""
+
+    from daecore.transfer.members import MemberValidator
+    from tests._helpers.records import make_record
+
+    record = make_record('owned evidence can name its own source path')
+    record.evidence = {'source_path': 'operator-notes/decision.md'}
+
+    observed = MemberValidator().observe('record', record.to_dict())
+
+    assert observed.evidence == {'source_path': 'operator-notes/decision.md'}
 
 
 # ---------------------------------------------------------------------------
@@ -495,7 +520,14 @@ def test_relationship_endpoints_collapse_without_duplicates_or_self_edges(homes)
     owned = seeded['owned_ids'][0]
     # Two edges whose endpoints collapse onto the same pair, plus one whose
     # endpoints collapse onto each other.
-    homes.add_source_edges([(first, owned), (second, owned), (first, second)])
+    edge_ids = homes.add_source_edges(
+        [(first, owned), (second, owned), (first, second)],
+    )
+    collapsed_edge = edge_ids[-1]
+    homes.set_source_evidence(owned, {
+        'relationship': collapsed_edge,
+        'description': f'The retired relationship was {collapsed_edge}.',
+    })
     homes.prepare_destination()
 
     outcome, sent = homes.receive()
@@ -509,6 +541,10 @@ def test_relationship_endpoints_collapse_without_duplicates_or_self_edges(homes)
     combined = edges[memory_edge_id(target, owned)]
     assert combined.activation_count == 2
     assert all(edge.source_id != edge.target_id for edge in edges.values())
+    moved_owned = destination['records'][owned]
+    assert 'relationship' not in moved_owned.evidence
+    assert collapsed_edge not in moved_owned.evidence['description']
+    assert '[unavailable-evidence-reference]' in moved_owned.evidence['description']
 
 
 # ---------------------------------------------------------------------------
@@ -728,6 +764,35 @@ def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, 
     )
 
 
+def test_a_second_move_cannot_reintroduce_forgotten_converted_memory(homes, tmp_path) -> None:
+    """Continuity-derived text stays fenced on later hops, not only conversion."""
+
+    from daecore.memory.schema import memory_id
+    from tests.transfer._harness import DESTINATION_USER as SECOND_USER
+    from tests.transfer._harness import TransferHomes
+
+    seeded = homes.seed_source()
+    homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
+    homes.prepare_destination()
+    first, sent = homes.receive()
+    assert first.ok is True, first.to_dict()
+    assert sent['ok'] is True
+
+    target = memory_id(DECIMAL_NOTE)
+    onward = TransferHomes(tmp_path / 'second-move-erasure', source_user=SECOND_USER)
+    onward.source = homes.destination
+    onward.source_codex_root = homes.destination_codex_root
+    onward.prepare_destination()
+    assert onward.seal_destination_erasure(target, 'f' * 64) >= 1
+
+    second, forwarded = onward.receive()
+
+    assert second.ok is True, second.to_dict()
+    assert forwarded['ok'] is True, forwarded
+    assert second.erasure_withheld == 1
+    assert target not in onward.read_store(onward.destination, SECOND_USER)['records']
+
+
 def test_the_old_machines_own_state_never_reaches_the_destination(homes) -> None:
     """A withdrawal event carries the old device's paths; conversion drops them."""
     from daecore.memory.schema import memory_id
@@ -765,6 +830,30 @@ def test_the_old_machines_own_state_never_reaches_the_destination(homes) -> None
     assert 'C:/old-device' not in blob
     assert CODEX_CONSENT_KEY not in blob
     assert HOST_FIELDS
+
+
+def test_a_withheld_native_does_not_validate_events_that_cannot_travel(homes) -> None:
+    """Permanent erasure decides withholding before native-event interpretation."""
+
+    from daecore.memory.schema import MemoryEventType, memory_id
+
+    seeded = homes.seed_source()
+    (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
+    homes.append_source_lifecycle_event(
+        native_id,
+        event_type=MemoryEventType.DELIVERED.value,
+    )
+    target = memory_id(DECIMAL_NOTE)
+    assert homes.seal_source_erasure(target, 'e' * 64) >= 1
+    homes.converge_source_erasure()
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True, sent
+    assert sent['withheld_native_records'] == 1
+    assert target not in _destination_records(homes)
 
 
 # ---------------------------------------------------------------------------

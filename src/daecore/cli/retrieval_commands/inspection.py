@@ -80,8 +80,11 @@ def render_inspection_markdown(payload: dict) -> str:
             '',
         ]
         continuity = record.get('continuity')
-        if continuity:
-            lines += ['## Continuity', '', continuity['summary'], '']
+        continuity_summary = (
+            continuity.get('summary') if isinstance(continuity, dict) else None
+        )
+        if continuity_summary:
+            lines += ['## Continuity', '', str(continuity_summary), '']
         if annotations:
             lines += ['## Annotations', '']
             for annotation in annotations:

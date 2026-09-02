@@ -255,6 +255,45 @@ def test_second_hop_does_not_report_historical_conversions_as_new(capsys) -> Non
     assert completed == [('complete', outcome.detail)]
 
 
+def test_source_completion_does_not_claim_its_own_memory_was_converted(capsys) -> None:
+    from daecore.cli import exit_codes, transfer_commands
+
+    completed: list[tuple[str, str]] = []
+    outcome = TransferOutcome(
+        ok=True,
+        role='source',
+        detail='continuity was sent and verified',
+        offered_counts={
+            'records': 2,
+            'preserved_records': 1,
+            'converted_native_records': 1,
+            'combined_native_duplicates': 0,
+            'events': 2,
+            'edges': 0,
+        },
+        counts={
+            'records': 2,
+            'converted_records': 1,
+            'events': 2,
+            'edges': 0,
+        },
+    )
+
+    rc = transfer_commands._finish(
+        outcome,
+        as_json=False,
+        flow=SimpleNamespace(
+            finish=lambda status, *, detail: completed.append((status, detail)),
+        ),
+    )
+
+    captured = capsys.readouterr()
+    assert rc == exit_codes.OK
+    assert 'native memory converted' not in captured.err
+    assert 'ordinary owned memory here' not in captured.err
+    assert completed == [('complete', outcome.detail)]
+
+
 def test_a_refused_transfer_exits_failed_and_names_the_repair(monkeypatch, capsys) -> None:
     from daecore.cli import transfer_commands
 

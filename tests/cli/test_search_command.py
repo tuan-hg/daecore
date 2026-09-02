@@ -9,6 +9,33 @@ from daecore.cli.retrieval_commands.search import cmd_search
 from daecore.retrieval.contracts import RetrievalResponse
 
 
+def test_inspection_renderer_tolerates_optional_continuity_details() -> None:
+    from daecore.cli.retrieval_commands.inspection import render_inspection_markdown
+
+    rendered = render_inspection_markdown({
+        'reference': 'mem_' + 'a' * 64,
+        'lane': 'owned_memory',
+        'record': {
+            'current': True,
+            'revision_identity': 'b' * 64,
+            'kind': 'memory',
+            'origin': 'authored',
+            'origin_subtype': 'continuity-transfer',
+            'standing': 'owned',
+            'governance': 'owned',
+            'content_types': ['observation'],
+            'classifier_version': None,
+            'tau_version': None,
+            'content': 'Transferred memory.',
+            'continuity': {'converted': True},
+        },
+        'events': {'total': 0, 'returned': 0, 'rows': []},
+    })
+
+    assert 'Transferred memory.' in rendered
+    assert '## Continuity' not in rendered
+
+
 def _args(**updates):
     values = {
         'query': 'why did the daemon restart?',

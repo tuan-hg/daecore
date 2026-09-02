@@ -21,6 +21,11 @@ import binascii
 import json
 from typing import Any
 
+from daecore.memory.continuity_provenance import (
+    CONTINUITY_PROVENANCE_KEY,
+    CONTINUITY_TRANSFER_SUBTYPE,
+    describe_continuity_provenance,
+)
 from daecore.memory.coordinates import governance as _governance
 from daecore.memory.coordinates import standing as _standing
 from daecore.memory.correction import (
@@ -217,12 +222,6 @@ def _continuity_payload(record: MemoryRecord) -> dict[str, Any] | None:
     wording came from without implying a source anyone could still sync,
     correct, or reconnect.
     """
-    from daecore.memory.continuity_provenance import (
-        CONTINUITY_PROVENANCE_KEY,
-        CONTINUITY_TRANSFER_SUBTYPE,
-        describe_continuity_provenance,
-    )
-
     provenance = (record.metadata or {}).get(CONTINUITY_PROVENANCE_KEY)
     if not isinstance(provenance, dict):
         return None

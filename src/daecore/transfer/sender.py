@@ -27,9 +27,13 @@ from daecore.transfer.contracts import (
     TransferRefusal,
     transfer_fingerprint,
 )
-from daecore.transfer.receipt import parse_wire_receipt
+from daecore.transfer.receipt import identity_sha256, parse_wire_receipt
 from daecore.transfer.request import certificate_pem, read_receive_file, transfer_root
-from daecore.transfer.snapshot import capture_source_snapshot, refuse_erasure_after_snapshot
+from daecore.transfer.snapshot import (
+    capture_source_snapshot,
+    expected_publication_after_withholding,
+    refuse_erasure_after_snapshot,
+)
 from daecore.transfer.wire import (
     FRAME_TYPES_FROM_DESTINATION,
     client_context,
@@ -125,6 +129,27 @@ def _elapsed(started: float) -> float:
     return round((time.perf_counter() - started) * 1000, 1)
 
 
+def _require_exact_publication(snapshot: Any, summary: Any) -> dict[str, int]:
+    """Prove the destination published exactly the subset its erasure named."""
+
+    published_counts = summary.receipt.counts
+    withheld = summary.receipt.erasure_withheld
+    expected_counts, expected_record_ids = expected_publication_after_withholding(
+        snapshot,
+        summary.withheld_record_bitmap,
+        withheld,
+    )
+    if not (
+        published_counts == expected_counts
+        and summary.receipt.publication_identity['record_ids_sha256']
+        == identity_sha256(expected_record_ids)
+    ):
+        raise TransferRefusal(
+            'frame_invalid', 'published counts do not match the offered snapshot',
+        )
+    return published_counts
+
+
 def _send_approved(
     config: Any,
     request: ReceiveRequest,
@@ -185,7 +210,6 @@ def _send_approved(
             )
         manifest = snapshot.manifest
         withheld_natives = snapshot.withheld_native_records
-        converted_offered = snapshot.converted_records
         report(
             'snapshot',
             f'{manifest.counts["records"]} record(s) '
@@ -256,29 +280,7 @@ def _send_approved(
             request_id=request.request_id,
             manifest_digest=str(session['manifest_digest']),
         )
-        published_counts = summary.receipt.counts
-        withheld = summary.receipt.erasure_withheld
-        # The destination may withhold any published record its own permanent
-        # erasure refuses, and the source cannot predict which. Every count
-        # is therefore bounded by that number, and exact once it is zero.
-        consistent = (
-            published_counts['records'] == manifest.counts['records'] - withheld
-            and converted_offered - withheld
-            <= published_counts['converted_records']
-            <= converted_offered
-            and published_counts['events'] <= manifest.counts['events']
-            and published_counts['edges'] <= manifest.counts['edges']
-        )
-        if consistent and withheld == 0:
-            consistent = (
-                published_counts['converted_records'] == converted_offered
-                and published_counts['events'] == manifest.counts['events']
-                and published_counts['edges'] == manifest.counts['edges']
-            )
-        if not consistent:
-            raise TransferRefusal(
-                'frame_invalid', 'published counts do not match the offered snapshot',
-            )
+        published_counts = _require_exact_publication(snapshot, summary)
         cleanup = snapshot.staging.remove()
         snapshot = None
         if cleanup:

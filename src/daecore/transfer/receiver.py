@@ -848,6 +848,7 @@ def _publish_and_consume(session: _Session, *, tls: ssl.SSLSocket | None) -> Tra
                 tls, 'receipt', rid,
                 summary=wire_receipt_document(
                     receipt_document(receipt),
+                    withheld_record_bitmap=receipt.wire_withheld_bitmap,
                     request_consumed=outcome.request_consumed,
                     cleanup_incomplete=tuple(wire_cleanup),
                 ),

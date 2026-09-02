@@ -1,6 +1,8 @@
 """Exact publication identity and receipt contracts for continuity transfer."""
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -43,6 +45,20 @@ def identity_sha256(values: Iterable[str]) -> str:
         digest.update(value.encode('utf-8'))
         digest.update(b'\n')
     return digest.hexdigest()
+
+
+def encode_withheld_bitmap(
+    record_ids: Iterable[str],
+    withheld: set[str],
+) -> str:
+    """Encode destination-erasure decisions as one bit per offered record."""
+
+    ordered = tuple(record_ids)
+    bits = bytearray((len(ordered) + 7) // 8)
+    for index, record_id in enumerate(ordered):
+        if record_id in withheld:
+            bits[index // 8] |= 1 << (index % 8)
+    return base64.b64encode(bytes(bits)).decode('ascii')
 
 
 def update_json_digest(digest: Any, row: dict[str, Any]) -> None:
@@ -102,6 +118,9 @@ class PublicationReceipt:
     index_chunk_count: int
     verified: bool
     timings_ms: dict[str, float]
+    # Live-wire only: the durable receipt must not retain the identities that
+    # this destination's permanent-erasure authority withheld.
+    wire_withheld_bitmap: str = ''
 
     @property
     def counts(self) -> dict[str, int]:
@@ -157,6 +176,7 @@ def parse_receipt_document(
 @dataclass(frozen=True)
 class WireReceipt:
     receipt: PublicationReceipt
+    withheld_record_bitmap: bytes
     request_consumed: bool
     cleanup_incomplete: tuple[str, ...]
 
@@ -164,11 +184,13 @@ class WireReceipt:
 def wire_receipt_document(
     document: dict[str, Any],
     *,
+    withheld_record_bitmap: str,
     request_consumed: bool,
     cleanup_incomplete: tuple[str, ...],
 ) -> dict[str, Any]:
     return {
         **document,
+        'withheld_record_bitmap': withheld_record_bitmap,
         'request_consumed': bool(request_consumed),
         'cleanup_incomplete': list(cleanup_incomplete),
     }
@@ -180,7 +202,9 @@ def parse_wire_receipt(
     request_id: str,
     manifest_digest: str,
 ) -> WireReceipt:
-    expected = _RECEIPT_FIELDS | {'request_consumed', 'cleanup_incomplete'}
+    expected = _RECEIPT_FIELDS | {
+        'withheld_record_bitmap', 'request_consumed', 'cleanup_incomplete',
+    }
     if not isinstance(value, dict) or set(value) != expected:
         raise TransferRefusal('frame_invalid', 'receipt frame fields are invalid')
     receipt = parse_receipt_document(
@@ -188,6 +212,15 @@ def parse_wire_receipt(
         request_id=request_id,
         manifest_digest=manifest_digest,
     )
+    encoded_bitmap = value.get('withheld_record_bitmap')
+    if not isinstance(encoded_bitmap, str):
+        raise TransferRefusal('frame_invalid', 'receipt erasure bitmap is invalid')
+    try:
+        withheld_bitmap = base64.b64decode(encoded_bitmap, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise TransferRefusal('frame_invalid', 'receipt erasure bitmap is invalid') from exc
+    if sum(byte.bit_count() for byte in withheld_bitmap) != receipt.erasure_withheld:
+        raise TransferRefusal('frame_invalid', 'receipt erasure bitmap is invalid')
     if type(value.get('request_consumed')) is not bool:
         raise TransferRefusal('frame_invalid', 'receipt consumption state is invalid')
     cleanup = value.get('cleanup_incomplete')
@@ -197,12 +230,18 @@ def parse_wire_receipt(
         or len(cleanup) != len(set(cleanup))
     ):
         raise TransferRefusal('frame_invalid', 'receipt cleanup state is invalid')
-    return WireReceipt(receipt, value['request_consumed'], tuple(cleanup))
+    return WireReceipt(
+        receipt,
+        withheld_bitmap,
+        value['request_consumed'],
+        tuple(cleanup),
+    )
 
 
 __all__ = [
     'PublicationReceipt',
     'WireReceipt',
+    'encode_withheld_bitmap',
     'identity_sha256',
     'parse_receipt_document',
     'parse_wire_receipt',

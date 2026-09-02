@@ -217,8 +217,6 @@ class SqlcipherBackend:
         try:
             if not store_existed:
                 init_encrypted_schema(conn)
-            elif self._mode == 'recovery-ro':
-                validate_encrypted_schema(conn)
             else:
                 validate_encrypted_schema(conn)
             if self._mode != 'recovery-ro':
@@ -436,9 +434,13 @@ class SqlcipherBackend:
         ):
             try:
                 conn.execute('BEGIN IMMEDIATE')
-            except Exception as exc:  # noqa: BLE001 - another open will retry
+            except Exception as exc:  # noqa: BLE001 - translate driver lock errors
                 if 'locked' in str(exc).lower() or 'busy' in str(exc).lower():
-                    return
+                    raise MemoryStoreWriteError(
+                        'the durable reference index needs a one-time rebuild, '
+                        'but another process is using the memory store; retry '
+                        'after that operation finishes'
+                    ) from exc
                 raise
             try:
                 self._rebuild_reference_index_core(conn)

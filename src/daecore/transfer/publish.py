@@ -42,6 +42,7 @@ from daecore.transfer.members import (
 )
 from daecore.transfer.receipt import (
     PublicationReceipt,
+    encode_withheld_bitmap,
     identity_sha256,
     publication_identity_sha256,
     receipt_document,
@@ -261,12 +262,12 @@ def _plan_admission(
     if erasure.marker_count:
         for record_id, incarnation in validator.incarnations.items():
             # Exact-incarnation markers govern every incoming record. The
-            # identity-only marker has one narrower duty: prevent this request
-            # from automatically deriving forgotten words out of a native
-            # mirror. Preserved owned memory is moving under explicit operator
-            # approval and is not that automatic conversion path.
+            # identity-only marker prevents forgotten words from re-entering
+            # through native conversion on this or any earlier transfer hop.
+            # Ordinary authored owned memory still moves under explicit
+            # operator approval; continuity-derived memory remains fenced.
             if erasure.is_refused(record_id, incarnation) or (
-                record_id in validator.newly_converted_record_ids
+                record_id in validator.converted_record_ids
                 and erasure.is_identity_refused(record_id)
             ):
                 refused.add(record_id)
@@ -545,9 +546,10 @@ def _publish_fenced(
                 fence.operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
 
                 publish_started = time.perf_counter()
-                published, withheld = _publish_store(
+                published, admission = _publish_store(
                     config, home=home, state=state, validator=validator, master_key=master_key,
                 )
+                withheld = len(admission.refused)
                 timings['publish'] = _elapsed(publish_started)
                 report(
                     'published',
@@ -593,6 +595,10 @@ def _publish_fenced(
                     index_chunk_count=index_chunk_count,
                     verified=True,
                     timings_ms=timings,
+                    wire_withheld_bitmap=encode_withheld_bitmap(
+                        validator.incarnations,
+                        admission.refused,
+                    ),
                 )
                 document = receipt_document(receipt)
                 # One encrypted write records the publication and its typed
@@ -645,7 +651,7 @@ def _publish_store(
     state: ReceiveRequestState,
     validator: MemberValidator,
     master_key: bytes,
-) -> tuple[_Published, int]:
+) -> tuple[_Published, _Admission]:
     from daecore.memory.erasure_ledger import ErasureAuthorityError, erasure_admission
     from daecore.memory.location import resolve_memory_store_location
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
@@ -680,7 +686,7 @@ def _publish_store(
             'events': counts['events'],
             'edges': counts['edges'],
         }
-        return published, len(admission.refused)
+        return published, admission
     finally:
         backend.close()
 

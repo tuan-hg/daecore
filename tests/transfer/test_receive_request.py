@@ -197,7 +197,6 @@ def test_source_finishes_snapshot_before_opening_the_network(monkeypatch, tmp_pa
             digest=manifest.digest(),
             staging=_Staging(),
             incarnations={},
-            converted_records=0,
             withheld_native_records=0,
         )
 
@@ -592,6 +591,7 @@ def test_wire_receipt_requires_exact_verified_publication_identity() -> None:
         'erasure_withheld': 0,
         'index_chunk_count': 1,
         'verified': True,
+        'withheld_record_bitmap': '',
         'request_consumed': True,
         'cleanup_incomplete': [],
     }
@@ -601,6 +601,7 @@ def test_wire_receipt_requires_exact_verified_publication_identity() -> None:
         manifest_digest='2' * 64,
     )
     assert parsed.receipt.counts == counts
+    assert parsed.withheld_record_bitmap == b''
 
     for changed in (
         {**document, 'verified': False},
@@ -613,6 +614,7 @@ def test_wire_receipt_requires_exact_verified_publication_identity() -> None:
             },
         },
         {**document, 'index_chunk_count': -1},
+        {**document, 'withheld_record_bitmap': 'AQ=='},
     ):
         with pytest.raises(TransferRefusal):
             parse_wire_receipt(
@@ -620,3 +622,84 @@ def test_wire_receipt_requires_exact_verified_publication_identity() -> None:
                 request_id='1' * 64,
                 manifest_digest='2' * 64,
             )
+
+
+def test_source_rejects_a_receipt_that_underpublishes_after_erasure(monkeypatch) -> None:
+    """One withheld record cannot excuse missing unrelated events or edges."""
+
+    from daecore.transfer.contracts import TransferRefusal
+    from daecore.transfer.receipt import identity_sha256
+    from daecore.transfer.sender import _require_exact_publication
+    from tests._helpers.evidence_ids import mem_ref
+
+    survivor = mem_ref('published on destination')
+    expected = {
+        'records': 1,
+        'converted_records': 1,
+        'events': 3,
+        'edges': 1,
+    }
+    monkeypatch.setattr(
+        'daecore.transfer.sender.expected_publication_after_withholding',
+        lambda _snapshot, _bitmap, _count: (expected, [survivor]),
+    )
+    summary = SimpleNamespace(
+        withheld_record_bitmap=b'\x01',
+        receipt=SimpleNamespace(
+            erasure_withheld=1,
+            counts={**expected, 'events': 0, 'edges': 0},
+            publication_identity={
+                'record_ids_sha256': identity_sha256([survivor]),
+            },
+        ),
+    )
+
+    with pytest.raises(TransferRefusal, match='published counts'):
+        _require_exact_publication(SimpleNamespace(), summary)
+
+
+def test_erasure_bitmap_exists_only_on_the_live_wire_receipt() -> None:
+    from daecore.transfer.contracts import PUBLICATION_RECEIPT_SCHEMA_VERSION
+    from daecore.transfer.receipt import (
+        PublicationReceipt,
+        receipt_document,
+        wire_receipt_document,
+    )
+
+    identity = {
+        'schema_version': PUBLICATION_RECEIPT_SCHEMA_VERSION,
+        'counts': {
+            'records': 0,
+            'converted_records': 0,
+            'events': 0,
+            'edges': 0,
+        },
+        'current_count': 0,
+        'record_ids_sha256': 'a' * 64,
+        'current_ids_sha256': 'b' * 64,
+        'record_payloads_sha256': 'c' * 64,
+        'event_payloads_sha256': 'd' * 64,
+        'edge_payloads_sha256': 'e' * 64,
+        'index_memory_count': 0,
+        'index_memory_ids_sha256': 'b' * 64,
+    }
+    receipt = PublicationReceipt(
+        request_id='1' * 64,
+        manifest_digest='2' * 64,
+        publication_identity=identity,
+        erasure_withheld=1,
+        index_chunk_count=0,
+        verified=True,
+        timings_ms={},
+        wire_withheld_bitmap='AQ==',
+    )
+
+    durable = receipt_document(receipt)
+    assert 'withheld_record_bitmap' not in durable
+    wire = wire_receipt_document(
+        durable,
+        withheld_record_bitmap=receipt.wire_withheld_bitmap,
+        request_consumed=True,
+        cleanup_incomplete=(),
+    )
+    assert wire['withheld_record_bitmap'] == 'AQ=='

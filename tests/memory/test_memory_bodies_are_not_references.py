@@ -285,3 +285,42 @@ def test_a_newer_reference_projection_is_refused_without_rewriting(
         ('durable_reference_index_revision',),
     ).fetchone()[0] == str(future)
     recovery.close()
+
+
+def test_reference_projection_upgrade_never_opens_with_a_stale_index(
+    tmp_path,
+    monkeypatch,
+    canonical_store_authority,
+) -> None:
+    from daecore.memory.backend_errors import MemoryStoreWriteError
+    from daecore.memory.sqlcipher_backend import (
+        DURABLE_REFERENCE_INDEX_REVISION,
+        SqlcipherBackend,
+    )
+
+    backend = SqlcipherBackend(tmp_path / 'memory', b'l' * 32)
+    monkeypatch.setattr(
+        backend,
+        '_reference_index_revision',
+        lambda _conn: DURABLE_REFERENCE_INDEX_REVISION - 1,
+    )
+
+    class _LockedConnection:
+        @staticmethod
+        def execute(statement, *_args):
+            assert statement == 'BEGIN IMMEDIATE'
+            raise RuntimeError('database is locked')
+
+    with pytest.raises(MemoryStoreWriteError, match='reference index.*retry'):
+        backend._converge_reference_index(_LockedConnection())
+
+
+def test_malformed_unhashable_supersession_is_left_for_typed_validation() -> None:
+    payload = _payload()
+    payload['superseded_by'] = ['not', 'a', 'reference']
+    payload['superseded_at'] = '2026-09-01T00:00:00Z'
+
+    scrubbed, changed = scrub_record_references(payload, {LINKED})
+
+    assert scrubbed['superseded_by'] == ['not', 'a', 'reference']
+    assert changed is True  # the valid linked-memory field was still scrubbed

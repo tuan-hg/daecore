@@ -247,6 +247,8 @@ def _combined_annotations(
     canonical_body: str,
     canonical_metadata: dict[str, Any],
     contributors: list[dict[str, Any]],
+    *,
+    preserve_canonical: bool = False,
 ) -> tuple[list[Any], list[Any]]:
     """Fold contributor notes through the ordinary bounded live/stale FIFOs.
 
@@ -262,8 +264,14 @@ def _combined_annotations(
         ANNOTATIONS_STALE_KEY,
     )
 
-    live = [dict(item) for item in (canonical_metadata.get(ANNOTATIONS_KEY) or [])]
-    stale = [dict(item) for item in (canonical_metadata.get(ANNOTATIONS_STALE_KEY) or [])]
+    canonical_live = [
+        dict(item) for item in (canonical_metadata.get(ANNOTATIONS_KEY) or [])
+    ]
+    canonical_stale = [
+        dict(item) for item in (canonical_metadata.get(ANNOTATIONS_STALE_KEY) or [])
+    ]
+    incoming_live: list[dict[str, Any]] = []
+    incoming_stale: list[dict[str, Any]] = []
     ordered_contributors = sorted(
         contributors,
         key=lambda payload: (
@@ -275,13 +283,18 @@ def _combined_annotations(
         metadata = payload.get('metadata') or {}
         same_body = str(payload.get('content') or '') == canonical_body
         for item in metadata.get(ANNOTATIONS_KEY) or []:
-            (live if same_body else stale).append(dict(item))
+            (incoming_live if same_body else incoming_stale).append(dict(item))
         for item in metadata.get(ANNOTATIONS_STALE_KEY) or []:
-            stale.append(dict(item))
-    for notes in (live, stale):
+            incoming_stale.append(dict(item))
+    for notes in (incoming_live, incoming_stale):
         notes.sort(key=lambda item: (str(item.get('at') or ''), str(item.get('event_id') or '')))
     seen: set[str] = set()
-    for notes in (live, stale):
+    for notes in (
+        canonical_live,
+        canonical_stale,
+        incoming_live,
+        incoming_stale,
+    ):
         for item in notes:
             event_id = str(item.get('event_id'))
             if event_id in seen:
@@ -295,9 +308,25 @@ def _combined_annotations(
                     repair='daecore doctor --verbose',
                 )
             seen.add(event_id)
-    # Annotation is already a bounded FIFO in ordinary memory writes. Apply
-    # the same rule here: a record sitting at the cap is valid steady state,
-    # not an impossible transfer the operator has no command to repair.
+    if preserve_canonical:
+        # A native duplicate may enrich owned memory, but it must never evict a
+        # note already attached to that owned record. Fill only unused slots,
+        # choosing the newest incoming notes when more arrive than fit.
+        live_room = max(0, ANNOTATIONS_CAP - len(canonical_live))
+        stale_room = max(0, ANNOTATIONS_CAP - len(canonical_stale))
+        live = canonical_live + (incoming_live[-live_room:] if live_room else [])
+        stale = canonical_stale + (incoming_stale[-stale_room:] if stale_room else [])
+        return live, stale
+    # A native-only collapse has no pre-existing owned record to protect, so
+    # it follows the ordinary oldest-first FIFO bound across all contributors.
+    live = sorted(
+        [*canonical_live, *incoming_live],
+        key=lambda item: (str(item.get('at') or ''), str(item.get('event_id') or '')),
+    )
+    stale = sorted(
+        [*canonical_stale, *incoming_stale],
+        key=lambda item: (str(item.get('at') or ''), str(item.get('event_id') or '')),
+    )
     return live[-ANNOTATIONS_CAP:], stale[-ANNOTATIONS_CAP:]
 
 
@@ -305,6 +334,8 @@ def _combined_phrasings(
     canonical_body: str,
     canonical_metadata: dict[str, Any],
     contributors: list[dict[str, Any]],
+    *,
+    preserve_canonical: bool = False,
 ) -> list[str]:
     """Fold distinct secondary wordings through the ordinary bounded FIFO."""
     from daecore.memory.schema import ALTERNATE_PHRASINGS_CAP, ALTERNATE_PHRASINGS_KEY
@@ -313,6 +344,7 @@ def _combined_phrasings(
         str(item) for item in (canonical_metadata.get(ALTERNATE_PHRASINGS_KEY) or [])
     ]
     seen = {canonical_body, *phrasings}
+    incoming: list[str] = []
     for payload in sorted(
         contributors,
         key=lambda item: (
@@ -323,11 +355,14 @@ def _combined_phrasings(
         body = str(payload.get('content') or '')
         if body not in seen:
             seen.add(body)
-            phrasings.append(body)
+            incoming.append(body)
+    if preserve_canonical:
+        room = max(0, ALTERNATE_PHRASINGS_CAP - len(phrasings))
+        return phrasings + (incoming[-room:] if room else [])
     # Near-duplicate remember uses the same FIFO cap. Keeping the newest
     # secondary wordings makes transfer converge with the live writer instead
     # of refusing a valid record already at its cap.
-    return phrasings[-ALTERNATE_PHRASINGS_CAP:]
+    return [*phrasings, *incoming][-ALTERNATE_PHRASINGS_CAP:]
 
 
 def _combined_links(payloads: list[dict[str, Any]]) -> list[str]:
@@ -502,8 +537,18 @@ def merge_native_into_owned(
     subject_id = str(owned['id'])
     body = str(owned['content'])
     metadata = dict(owned.get('metadata') or {})
-    live, stale = _combined_annotations(body, metadata, contributors)
-    phrasings = _combined_phrasings(body, metadata, contributors)
+    live, stale = _combined_annotations(
+        body,
+        metadata,
+        contributors,
+        preserve_canonical=True,
+    )
+    phrasings = _combined_phrasings(
+        body,
+        metadata,
+        contributors,
+        preserve_canonical=True,
+    )
     existing = metadata.get(CONTINUITY_PROVENANCE_KEY)
     try:
         added = validate_continuity_provenance(target.provenance())

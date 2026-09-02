@@ -183,7 +183,7 @@ def _scrub_supersession(
 ) -> tuple[Any, Any, bool]:
     """Keep the validated supersession pair together when its target is erased."""
 
-    if superseded_by in erased:
+    if isinstance(superseded_by, str) and superseded_by in erased:
         return None, None, True
     return superseded_by, superseded_at, False
 

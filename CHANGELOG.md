@@ -33,8 +33,9 @@ Notable changes to Daecore are recorded here. The format follows
   permanently forgot is never re-owned by a move: `forget` now also marks the
   memory's identity, so a surviving native mirror of the same words is
   withheld, every reference to it is scrubbed, and the source says how many it
-  withheld. Deliberately remembering that text again still mints an admissible
-  new incarnation.
+  withheld. Memory originating in native conversion remains fenced on later
+  device moves as well. Deliberately remembering that text again still mints
+  an admissible new incarnation.
 - **Erasure scrubbing does not reinterpret wording as a link.** One rule now scrubs a record
   wherever erasure reaches it, so an alternate phrasing preserved beside a
   memory's body is never rewritten or dropped as though it were a link.

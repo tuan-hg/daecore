@@ -674,6 +674,34 @@ class TransferHomes:
                 store.close()
         return created
 
+    def set_source_evidence(self, record_id: str, evidence: dict[str, Any]) -> None:
+        """Persist structured evidence on one owned source record."""
+
+        from daecore.config import load_config
+        from daecore.memory.schema import MemoryEvent, MemoryEventType
+        from daecore.memory.store import MemoryStore
+        from daecore.time_utils import utc_now
+
+        with self.as_source():
+            store = MemoryStore(load_config())
+            try:
+                record = store.get(record_id)
+                assert record is not None
+                record.evidence = dict(evidence)
+                at = max(utc_now(), record.updated_at)
+                record.updated_at = at
+                event = MemoryEvent(
+                    record_id=record.id,
+                    event_type=MemoryEventType.REINFORCED,
+                    created_at=at,
+                    reason='structured evidence updated for transfer test',
+                    metadata={'lifecycle_credit': False},
+                )
+                with canonical_mutation():
+                    store.backend.commit_record_events([record], [event])
+            finally:
+                store.close()
+
     def backup_destination(self, destination_path: Path) -> Path:
         """Take one same-installation checkpoint through the real backup path."""
         from daecore.cli.backup_commands import _run_backup

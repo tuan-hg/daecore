@@ -575,6 +575,9 @@ class ErasureAuthority:
                 'FROM erasure_markers GROUP BY request_id, generation, marker_kind'
             )
         }
+        marker_generations: dict[str, set[int]] = {}
+        for request_id, marker_generation, _marker_kind in marker_counts:
+            marker_generations.setdefault(request_id, set()).add(marker_generation)
         for request in requests.values():
             items = item_counts.get(request.request_id, 0)
             if request.status in {'pending', 'executing'}:
@@ -608,17 +611,12 @@ class ErasureAuthority:
                         f'forget request {request.request_id} owns an invalid '
                         'number of identity markers'
                     )
-                unexpected_groups = {
-                    key for key in marker_counts
-                    if key[0] == request.request_id
-                    and key[1] != marker_generation
-                }
-                if unexpected_groups:
+                if marker_generations.get(request.request_id, set()) - {marker_generation}:
                     raise ErasureAuthorityError(
                         f'forget request {request.request_id} owns markers at '
                         'another generation'
                     )
-            elif any(key[0] == request.request_id for key in marker_counts):
+            elif request.request_id in marker_generations:
                 raise ErasureAuthorityError(
                     f'non-executing forget request {request.request_id} owns '
                     'permanent markers'

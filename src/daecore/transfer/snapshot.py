@@ -58,6 +58,9 @@ from daecore.transfer.members import (
     rewrite_event_references,
     rewrite_record_references,
     rewrite_references,
+    scrub_converted_references,
+    scrub_event_converted_references,
+    scrub_record_converted_references,
 )
 
 _STAGING_DDL = (
@@ -238,10 +241,66 @@ class SourceSnapshot:
     digest: str
     staging: SenderStaging
     incarnations: dict[str, str]
-    converted_records: int
-    """Published records carrying the continuity-transfer producer."""
     withheld_native_records: int
     """Native records kept back because this device permanently forgot that memory."""
+
+
+def expected_publication_after_withholding(
+    snapshot: SourceSnapshot,
+    withheld_record_bitmap: bytes,
+    withheld_count: int,
+) -> tuple[dict[str, int], list[str]]:
+    """Reproduce exact destination counts from the source's retained snapshot."""
+
+    from daecore.memory.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
+    from daecore.transfer.members import decode_member, iter_member_lines
+
+    offered_ids = tuple(snapshot.incarnations)
+    expected_bytes = (len(offered_ids) + 7) // 8
+    if len(withheld_record_bitmap) != expected_bytes:
+        raise TransferRefusal(
+            'frame_invalid',
+            'the destination erasure bitmap does not match this snapshot',
+        )
+    if offered_ids and len(offered_ids) % 8:
+        used_mask = (1 << (len(offered_ids) % 8)) - 1
+        if withheld_record_bitmap[-1] & ~used_mask:
+            raise TransferRefusal(
+                'frame_invalid',
+                'the destination erasure bitmap has non-canonical padding',
+            )
+    if sum(byte.bit_count() for byte in withheld_record_bitmap) != withheld_count:
+        raise TransferRefusal(
+            'frame_invalid',
+            'the destination erasure bitmap disagrees with its count',
+        )
+    withheld = {
+        record_id
+        for index, record_id in enumerate(offered_ids)
+        if withheld_record_bitmap[index // 8] & (1 << (index % 8))
+    }
+    counts = {'records': 0, 'converted_records': 0, 'events': 0, 'edges': 0}
+    record_ids: list[str] = []
+    chunks = (body for _index, body in snapshot.staging.iter_chunks())
+    for line in iter_member_lines(chunks):
+        kind, data = decode_member(line)
+        if kind == MEMBER_RECORD:
+            record_id = str(data.get('id') or '')
+            if record_id in withheld:
+                continue
+            record_ids.append(record_id)
+            counts['records'] += 1
+            if data.get('origin_subtype') == CONTINUITY_TRANSFER_SUBTYPE:
+                counts['converted_records'] += 1
+        elif kind == MEMBER_EVENT:
+            if str(data.get('record_id') or '') not in withheld:
+                counts['events'] += 1
+        elif (
+            str(data.get('source_id') or '') not in withheld
+            and str(data.get('target_id') or '') not in withheld
+        ):
+            counts['edges'] += 1
+    return counts, record_ids
 
 
 @dataclass
@@ -256,6 +315,7 @@ class _Conversion:
     mapping: dict[str, str]
     natives: dict[str, NativeTarget]
     withheld: set[str]
+    unavailable_references: set[str]
 
     def _offered(self) -> Iterator[NativeTarget]:
         return (
@@ -377,7 +437,7 @@ def capture_source_snapshot(
             raise refusal from exc
         raise
     try:
-        conversion = _Conversion({}, {}, set())
+        conversion = _Conversion({}, {}, set(), set())
         try:
             store = MemoryStore(config, create=False, recovery_ro=True)
         except StoreNotProvisionedError:
@@ -424,6 +484,9 @@ def capture_source_snapshot(
             payload_hash.update(chunk_body)
 
         for kind, data in _published_members(staging, conversion, request=request):
+            # Validate the final post-rewrite/post-scrub payload before it is
+            # packed. This calls the production record validator through
+            # MemoryRecord.from_dict; destination validation repeats it.
             validator.observe(kind, data)
             emitted = packer.add(encode_member(kind, data))
             if emitted is not None:
@@ -462,7 +525,6 @@ def capture_source_snapshot(
             digest=manifest.digest(),
             staging=staging,
             incarnations=dict(validator.incarnations),
-            converted_records=counts['converted_records'],
             withheld_native_records=conversion.withheld_native_records,
         )
     except RecursionError as exc:
@@ -595,10 +657,33 @@ def _stage_body_members(
 
     mapping: dict[str, str] = {}
     natives: dict[str, NativeTarget] = {}
+    withheld: set[str] = set()
+    unavailable_references: set[str] = set()
+    admission_finalized = False
+
+    def _finalize_native_admission() -> None:
+        nonlocal admission_finalized
+        if admission_finalized:
+            return
+        for owned_id in staging.iter_owned_target_ids():
+            native = natives.get(owned_id)
+            if native is not None:
+                native.owned_canonical = True
+        withheld.update(
+            target_id for target_id, native in natives.items()
+            if not native.owned_canonical and admission.is_identity_refused(target_id)
+        )
+        admission_finalized = True
 
     for kind, item in store.backend.iter_transfer_snapshot():
         if kind == 'meta':
             continue
+        if kind != 'record':
+            # The backend emits all records before their events and edges.
+            # Resolve the owned/native overlap and erasure fence before an
+            # event is interpreted, because a withheld native's event does not
+            # need (and must not be allowed) to veto the rest of the transfer.
+            _finalize_native_admission()
         if kind == 'record':
             data = item.to_dict()
             if item.origin is Origin.IMPORTED:
@@ -622,6 +707,8 @@ def _stage_body_members(
             data = item.to_dict()
             target_id = mapping.get(item.record_id)
             if target_id is not None:
+                if target_id in withheld:
+                    continue
                 if classify_native_event(item.event_type.value, item.record_id) == 'drop':
                     continue
                 # Everything a mirror's event carried about the old machine --
@@ -641,10 +728,17 @@ def _stage_body_members(
         elif kind == 'edge':
             source_id = mapping.get(item.source_id, item.source_id)
             destination_id = mapping.get(item.target_id, item.target_id)
-            if source_id == destination_id:
+            if (
+                source_id == destination_id
+                or source_id in withheld
+                or destination_id in withheld
+            ):
                 # Both endpoints collapsed onto one memory. A relationship
                 # between a memory and itself carries no coactivation meaning,
-                # so it is dropped rather than published as a self-edge.
+                # and an edge incident to withheld memory has no surviving
+                # closure. Record the retired edge identity so any structural
+                # reference to it is scrubbed from members that do survive.
+                unavailable_references.add(item.id)
                 continue
             edge_id = memory_edge_id(source_id, destination_id, item.edge_type)
             if edge_id != item.id:
@@ -669,20 +763,13 @@ def _stage_body_members(
                 line=encode_member(MEMBER_EDGE, rekeyed.to_dict()),
             )
 
-    if not natives:
-        return _Conversion(mapping=mapping, natives=natives, withheld=set())
-    for owned_id in staging.iter_owned_target_ids():
-        native = natives.get(owned_id)
-        if native is not None:
-            native.owned_canonical = True
-    # Text this device permanently forgot is never re-owned by a move. A
-    # native duplicate folds onto an owned record only when the operator
-    # deliberately remembered it again, which minted an admissible incarnation.
-    withheld = {
-        target_id for target_id, native in natives.items()
-        if not native.owned_canonical and admission.is_identity_refused(target_id)
-    }
-    return _Conversion(mapping=mapping, natives=natives, withheld=withheld)
+    _finalize_native_admission()
+    return _Conversion(
+        mapping=mapping,
+        natives=natives,
+        withheld=withheld,
+        unavailable_references=unavailable_references,
+    )
 
 
 def _require_live_family(record: Any, ledger: dict[str, dict[str, Any]]) -> None:
@@ -725,6 +812,7 @@ def _published_members(
     mapping = conversion.mapping
     natives = conversion.natives
     withheld = conversion.withheld
+    unavailable_references = conversion.unavailable_references
 
     for group in staging.iter_groups(MEMBER_RECORD):
         source_key, payload = group[0]
@@ -754,6 +842,10 @@ def _published_members(
                     request_id=request.request_id,
                 )
         published = rewrite_record_references(published, mapping)
+        published = scrub_record_converted_references(
+            published,
+            unavailable_references,
+        )
         if withheld:
             published, _changed = scrub_record_references(published, withheld)
         published['linked_memory_ids'] = normalize_links(
@@ -789,6 +881,10 @@ def _published_members(
                 continue
             payload['record_id'] = record_id
             payload = rewrite_event_references(payload, mapping)
+            payload = scrub_event_converted_references(
+                payload,
+                unavailable_references,
+            )
             if withheld:
                 event = MemoryEvent.from_dict(payload)
                 if scrub_event_fields(event, withheld):
@@ -799,6 +895,13 @@ def _published_members(
         payloads = [payload for _source_key, payload in group]
         combined = payloads[0] if len(payloads) == 1 else combine_edges(group)
         combined = rewrite_references(combined, mapping)
+        combined = scrub_converted_references(combined, unavailable_references)
+        if not isinstance(combined, dict):
+            raise TransferRefusal(
+                'source_state_inconsistent',
+                'relationship reference scrubbing did not retain an object',
+                repair=REPAIR_DOCTOR,
+            )
         if combined['source_id'] in withheld or combined['target_id'] in withheld:
             continue
         yield (MEMBER_EDGE, combined)
@@ -836,5 +939,6 @@ __all__ = [
     'SenderStaging',
     'SourceSnapshot',
     'capture_source_snapshot',
+    'expected_publication_after_withholding',
     'refuse_erasure_after_snapshot',
 ]
