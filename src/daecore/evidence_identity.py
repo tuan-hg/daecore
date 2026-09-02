@@ -290,9 +290,13 @@ def derive(kind: EvidenceKind, preimage: str) -> str:
 def mint(kind: EvidenceKind) -> str:
     """Mint a non-repeating reference for a kind with no stable preimage.
 
-    Lifecycle events and correction operations are occurrences, not content:
-    two of them may agree in every observable field and still be different
-    facts, so their identity is entropy rather than a digest.
+    Ordinary lifecycle events and correction operations are occurrences, not
+    content: two of them may agree in every observable field and still be
+    different facts, so their identity is entropy rather than a digest. A
+    replayable operation that already owns a unique durable operation id may
+    instead call :func:`derive` with that id in a domain-separated preimage;
+    this preserves one event occurrence across crash/retry without conflating
+    separate operations.
     """
     return f"{kind.prefix}{secrets.token_hex(_ENTROPY_BYTES)}"
 

@@ -95,16 +95,37 @@ supported installation is converted. `REGISTRY_SIGNATURE_VERSION` separately
 owns the corpus-membership digest recipe, so adding registry metadata does not
 re-key an unchanged workspace population.
 
-Native-consent schema 3 adds the `transferred` lifecycle that continuity
-transfer writes for pathless historical families. Those families remain
-searchable but never reconnect to destination-native files; a local Claude or
-Codex source is a separate consent unit. The runtime reads only schema 3: a
-schema-2 ledger is refused with the conversion named and left unchanged, and
-any other stamp is refused as unsupported. The reviewed operator-only
-converter rewrites a schema-2 ledger in place as schema 3, refusing any other
-stamp and leaving the file unchanged on failure. It remains outside tracked
-and shipped source, runs before this runtime is promoted over an existing
-installation, and is deleted after the supported installation is converted.
+Native-source consent describes the sources this installation can read on this
+machine, and nothing else writes it. A continuity transfer converts the old
+device's native memory into owned memory rather than granting it a source here,
+so it never touches the ledger: schema 2 is the sole current contract, and the
+ledger's bytes are identical through a transfer's success, refusal, rollback,
+and crash recovery.
+
+Erasure-ledger schema 3 seals two marker kinds in one checked table: an
+exact-incarnation marker that refuses restoring the stored row, and an
+identity-only marker that refuses re-deriving the memory automatically from a
+surviving native mirror. The row records which duty each opaque HMAC serves,
+and separate sealed high-water counts plus the retained request prove that an
+identity marker cannot stand in for a missing incarnation marker. Schema 2 is
+refused before DDL comparison and must be converted before this runtime is
+promoted; no predecessor reader ships.
+
+Memory converted by a continuity transfer carries one bounded description of
+where its wording came from, stamped `CONTINUITY_PROVENANCE_SCHEMA`. It is an
+optional record field the ordinary record validator enforces, so adding it
+advanced the record-validator revision rather than the memory payload schema.
+
+Evidence-inspection schema 4 adds the typed continuity description returned
+for converted or native-augmented owned memory. The inspection envelope is an
+exact machine contract, so the new field advances its version even though the
+underlying record metadata is additive.
+
+The durable reference index has its own semantic revision because its table is
+reconstructible while the meaning of a reference can evolve. Revision 2 treats
+canonical content, alternate phrasings, and annotation note text as exact user
+evidence rather than links. A writable open rebuilds an older projection once;
+read-only recovery never rewrites it, and a newer unknown revision is refused.
 
 Record-hold validation has a separate validator revision. Changing parser or
 validator semantics can therefore recheck held rows without pretending the

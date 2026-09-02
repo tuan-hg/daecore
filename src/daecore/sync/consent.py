@@ -21,7 +21,6 @@ from daecore.sync.snapshot import (
     LIFECYCLE_DISCONNECTED,
     LIFECYCLE_DISCONNECTING,
     LIFECYCLE_PENDING,
-    LIFECYCLE_TRANSFERRED,
 )
 
 
@@ -97,14 +96,9 @@ def imported_record_is_eligible(record: Any, state: dict[str, dict[str, Any]] | 
     entry = (state if state is not None else consent_state()).get(consent_key)
     if entry is None:
         return False
-    lifecycle = entry.get('lifecycle')
-    if lifecycle == LIFECYCLE_TRANSFERRED:
-        # Retention and recall were authorized by the transfer. This is
-        # historical evidence, not consent to any source on this machine.
-        return True
     if entry.get('enabled') is not True:
         return False
-    return lifecycle not in {LIFECYCLE_DISCONNECTING, LIFECYCLE_DISCONNECTED}
+    return entry.get('lifecycle') not in {LIFECYCLE_DISCONNECTING, LIFECYCLE_DISCONNECTED}
 
 
 def filter_consent_eligible_records(records: list[Any]) -> list[Any]:
@@ -423,7 +417,6 @@ def _resolve_native(
     _reject_non_ref(source_ref)
     from daecore.memory.native_import import NativeConsentError, consent_state
     from daecore.sync.discovery import NativeDiscoveryError, read_native_discovery
-    from daecore.sync.identity import is_transferred_family_key
     from daecore.workspace.registry import load_registry
 
     try:
@@ -447,19 +440,13 @@ def _resolve_native(
             )
     consent_matches: list[dict[str, Any]] = []
     for key, entry in consent.items():
-        if is_transferred_family_key(key):
-            identity = {
-                'source_id': str(entry.get('source_id') or ''),
-                'source_ref': str(entry.get('source_ref') or ''),
-            }
-        else:
-            identity = consent_identity_fields(
-                kind=str(entry.get('kind') or ''),
-                consent_key=key,
-                workspace_display=names.get(str(entry.get('workspace_id') or '')),
-                workspace_id=entry.get('workspace_id') if isinstance(entry.get('workspace_id'), str) else None,
-                existing=entry,
-            )
+        identity = consent_identity_fields(
+            kind=str(entry.get('kind') or ''),
+            consent_key=key,
+            workspace_display=names.get(str(entry.get('workspace_id') or '')),
+            workspace_id=entry.get('workspace_id') if isinstance(entry.get('workspace_id'), str) else None,
+            existing=entry,
+        )
         if identity['source_ref'] == source_ref:
             consent_matches.append({**entry, **identity, 'consent_key': key})
     matched_ids = {
@@ -482,12 +469,6 @@ def _resolve_native(
     match_discovery = discovery_matches[0] if discovery_matches else None
     if match_consent is None and match_discovery is None:
         raise SourceConsentError(f'unknown source_ref {source_ref!r}')
-    if match_consent is not None and is_transferred_family_key(match_consent['consent_key']):
-        if require_discovery_for_new:
-            raise SourceConsentError(
-                f'source {source_ref} is transferred history and cannot reconnect; '
-                'connect the separately discovered local source shown by `daecore sync status`'
-            )
     needs_local_discovery = match_consent is None
     if needs_local_discovery and require_discovery_for_new and (
         match_discovery is None or not match_discovery.readable
@@ -549,13 +530,11 @@ def _resolve_native(
         if read_mirror_count
         else ()
     )
-    # A historical transferred family never gains local workspace attribution.
-    # A pathless live-source disconnection may recover it from matching local
-    # discovery when the operator reconnects that separate live source.
+    # A pathless disconnection may recover workspace attribution from matching
+    # local discovery when the operator reconnects that live source.
     workspace_id = match_consent.get('workspace_id')
     if (
-        not is_transferred_family_key(match_consent['consent_key'])
-        and (not isinstance(workspace_id, str) or not workspace_id)
+        (not isinstance(workspace_id, str) or not workspace_id)
         and match_discovery is not None
     ):
         workspace_id = match_discovery.workspace_id
@@ -705,16 +684,13 @@ def _next_consent_entry(
 ) -> dict[str, Any]:
     from daecore.memory.native_import.consent import _utc_now
 
-    if previous.get('lifecycle') == LIFECYCLE_TRANSFERRED or str(plan.consent_key).startswith('transferred:'):
-        identity = {'source_id': plan.source_id, 'source_ref': plan.source_ref}
-    else:
-        identity = consent_identity_fields(
-            kind=plan.kind,
-            consent_key=plan.consent_key,
-            workspace_display=plan.display_attribution,
-            workspace_id=plan.workspace_id,
-            existing={**previous, 'source_id': plan.source_id, 'source_ref': plan.source_ref},
-        )
+    identity = consent_identity_fields(
+        kind=plan.kind,
+        consent_key=plan.consent_key,
+        workspace_display=plan.display_attribution,
+        workspace_id=plan.workspace_id,
+        existing={**previous, 'source_id': plan.source_id, 'source_ref': plan.source_ref},
+    )
     now = _utc_now()
     entry = {
         **previous,
@@ -737,10 +713,6 @@ def _next_consent_entry(
         entry['imported_count'] = 0
     else:
         entry.pop('disconnected_at', None)
-    # A historical family can only be disconnected; it never becomes a live
-    # source. Its transfer timestamp remains provenance after that removal.
-    if not str(plan.consent_key).startswith('transferred:'):
-        entry.pop('transferred_at', None)
     return entry
 
 

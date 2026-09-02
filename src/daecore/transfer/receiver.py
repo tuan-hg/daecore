@@ -639,9 +639,8 @@ def _exchange(session: _Session, tls: ssl.SSLSocket) -> None:
     session.report(
         'manifest',
         f'{manifest.counts["records"]} record(s), {manifest.counts["events"]} event(s), '
-        f'{manifest.counts["edges"]} edge(s), {manifest.counts["source_families"]} '
-        f'source famil{"y" if manifest.counts["source_families"] == 1 else "ies"} '
-        f'in {manifest.chunk_count} chunk(s), {manifest.total_bytes} byte(s)',
+        f'{manifest.counts["edges"]} edge(s) in {manifest.chunk_count} chunk(s), '
+        f'{manifest.total_bytes} byte(s)',
     )
     approved = session.approve_transfer(
         TransferPresentation(
@@ -884,7 +883,7 @@ def _finish_published(session: _Session) -> TransferOutcome:
     except TransferError as exc:
         raise TransferRefusal(
             'publication_mismatch',
-            'the store, source-family state, or served index no longer matches the '
+            'the store or served index no longer matches the '
             'recorded publication, so this '
             'request can neither finish nor retry; to transfer again, empty this '
             f'installation, delete {request_dir(session.home, request.request_id)} '
@@ -1037,7 +1036,6 @@ def _consume(session: _Session, receipt: PublicationReceipt) -> TransferOutcome:
         verified=receipt.verified,
         request_consumed=request_consumed,
         cleanup_incomplete=tuple(incomplete),
-        source_families=receipt.family_refs,
         timings_ms=timings,
     )
 

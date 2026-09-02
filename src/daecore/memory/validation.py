@@ -10,6 +10,11 @@ from daecore.evidence_identity import (
     derive,
     require_canonical_kind,
 )
+from daecore.memory.continuity_provenance import (
+    CONTINUITY_PROVENANCE_KEY,
+    CONTINUITY_TRANSFER_SUBTYPE,
+    validate_continuity_provenance,
+)
 from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.coordinates import (
     ContentType,
@@ -19,11 +24,13 @@ from daecore.memory.coordinates import (
 )
 from daecore.memory.lifecycle import LIFECYCLE_POLICY_ID
 from daecore.memory.schema import (
+    ALTERNATE_PHRASINGS_KEY,
     MemoryEventType,
     MemoryRecord,
     correction_revision_identity,
     derive_facet_confidence,
     memory_id,
+    validate_alternate_phrasings,
     validate_annotation_collections,
     validate_content_types,
 )
@@ -189,6 +196,10 @@ def validate_record(record: MemoryRecord) -> None:
                     'mirrored memory must not carry owned lifecycle field '
                     f'{field_name!r}'
                 )
+        if record.metadata.get(ALTERNATE_PHRASINGS_KEY):
+            # Phrasings record suppressed owned writes and folded native
+            # duplicates; a mirror has neither, so a survivor is a producer bug.
+            raise RecordValidationError('mirrored memory must not carry alternate phrasings')
     # Deserialization normalizes an absent/null metadata field to ``{}``.
     # Inside the durable record contract, metadata itself is always an object;
     # accepting None only here would fail later at serialization.
@@ -196,6 +207,43 @@ def validate_record(record: MemoryRecord) -> None:
         validate_annotation_collections(record.metadata)
     except (TypeError, ValueError) as exc:
         raise RecordValidationError(f'invalid annotation metadata: {exc}') from exc
+    try:
+        validate_alternate_phrasings(record.metadata, content=record.content)
+    except (TypeError, ValueError) as exc:
+        raise RecordValidationError(f'invalid alternate phrasings: {exc}') from exc
+    _validate_continuity_fields(record)
+
+
+def _validate_continuity_fields(record: MemoryRecord) -> None:
+    """Keep converted-native provenance closed, bounded, and owned-only.
+
+    A record written by continuity transfer must carry exactly one bounded
+    description of the native memory it came from, and no other origin may
+    borrow that producer identity. A pre-existing owned record that merely
+    absorbed native duplicates keeps its own producer and carries the same
+    bounded description.
+    """
+
+    provenance = record.metadata.get(CONTINUITY_PROVENANCE_KEY)
+    converted = record.origin_subtype == CONTINUITY_TRANSFER_SUBTYPE
+    if converted and not record.is_owned:
+        raise RecordValidationError(
+            'only owned memory may carry the continuity-transfer producer'
+        )
+    if converted and provenance is None:
+        raise RecordValidationError(
+            'continuity-transfer memory requires its converted-native provenance'
+        )
+    if provenance is None:
+        return
+    if not record.is_owned:
+        raise RecordValidationError(
+            'mirrored memory must not carry continuity-transfer provenance'
+        )
+    try:
+        validate_continuity_provenance(provenance)
+    except (TypeError, ValueError) as exc:
+        raise RecordValidationError(f'invalid continuity provenance: {exc}') from exc
 
 
 __all__ = [

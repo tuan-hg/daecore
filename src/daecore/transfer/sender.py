@@ -175,6 +175,7 @@ def _send_approved(
             request=request,
             staging_path=staging_path,
             transfer_key=transfer_key,
+            master_key=bytes(master.key),
         )
         timings['snapshot'] = _elapsed(snapshot_started)
         if request.is_expired():
@@ -183,12 +184,18 @@ def _send_approved(
                 'the receive request expired while the source snapshot was prepared; create a new one',
             )
         manifest = snapshot.manifest
+        withheld_natives = snapshot.withheld_native_records
+        converted_offered = snapshot.converted_records
         report(
             'snapshot',
-            f'{manifest.counts["records"]} record(s), {manifest.counts["events"]} event(s), '
-            f'{manifest.counts["edges"]} edge(s), {manifest.counts["source_families"]} '
-            f'source famil{"y" if manifest.counts["source_families"] == 1 else "ies"} '
-            f'in {manifest.chunk_count} chunk(s)',
+            f'{manifest.counts["records"]} record(s) '
+            f'({manifest.counts["converted_native_records"]} native memory converted), '
+            f'{manifest.counts["events"]} event(s), {manifest.counts["edges"]} edge(s) '
+            f'in {manifest.chunk_count} chunk(s)'
+            + (
+                f'; {withheld_natives} native record(s) withheld as forgotten memory'
+                if withheld_natives else ''
+            ),
         )
 
         connect_started = time.perf_counter()
@@ -250,17 +257,28 @@ def _send_approved(
             manifest_digest=str(session['manifest_digest']),
         )
         published_counts = summary.receipt.counts
-        if any(published_counts[key] > manifest.counts[key] for key in published_counts):
-            raise TransferRefusal('frame_invalid', 'published counts exceed the offered snapshot')
-        if (
-            manifest.counts['records'] - published_counts['records']
-            != summary.receipt.erasure_withheld
-            or manifest.counts['owned_records'] - published_counts['owned_records']
-            != summary.receipt.erasure_withheld
-            or published_counts['imported_records'] != manifest.counts['imported_records']
-            or published_counts['source_families'] != manifest.counts['source_families']
-        ):
-            raise TransferRefusal('frame_invalid', 'published erasure count is inconsistent')
+        withheld = summary.receipt.erasure_withheld
+        # The destination may withhold any published record its own permanent
+        # erasure refuses, and the source cannot predict which. Every count
+        # is therefore bounded by that number, and exact once it is zero.
+        consistent = (
+            published_counts['records'] == manifest.counts['records'] - withheld
+            and converted_offered - withheld
+            <= published_counts['converted_records']
+            <= converted_offered
+            and published_counts['events'] <= manifest.counts['events']
+            and published_counts['edges'] <= manifest.counts['edges']
+        )
+        if consistent and withheld == 0:
+            consistent = (
+                published_counts['converted_records'] == converted_offered
+                and published_counts['events'] == manifest.counts['events']
+                and published_counts['edges'] == manifest.counts['edges']
+            )
+        if not consistent:
+            raise TransferRefusal(
+                'frame_invalid', 'published counts do not match the offered snapshot',
+            )
         cleanup = snapshot.staging.remove()
         snapshot = None
         if cleanup:
@@ -283,11 +301,11 @@ def _send_approved(
             chunk_count=manifest.chunk_count,
             total_bytes=manifest.total_bytes,
             erasure_withheld=summary.receipt.erasure_withheld,
+            withheld_native_records=withheld_natives,
             index_chunk_count=summary.receipt.index_chunk_count,
             verified=summary.receipt.verified,
             request_consumed=summary.request_consumed,
             cleanup_incomplete=combined_cleanup,
-            source_families=summary.receipt.family_refs,
             timings_ms=timings,
         )
     except TransferRefusal as refusal:

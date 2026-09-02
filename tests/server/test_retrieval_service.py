@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
 from daecore.retrieval.contracts import RetrievalRequest
 from daecore.server.search.service import _ranking_identity
 from tests._helpers.evidence_ids import corp_ref
@@ -82,7 +83,7 @@ def test_corpus_inspection_never_constructs_the_active_searcher(monkeypatch) -> 
     monkeypatch.setattr(
         'daecore.memory.evidence_inspection.inspect_memory',
         lambda value, **_kwargs: {
-            'schema_version': 3,
+            'schema_version': INSPECTION_SCHEMA_VERSION,
             'kind': 'evidence_inspection',
             'reference': value,
             'lane': 'source_projection',

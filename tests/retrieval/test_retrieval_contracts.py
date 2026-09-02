@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
 from daecore.retrieval.contracts import (
     RETRIEVAL_REQUEST_SCHEMA_VERSION,
     RetrievalContractError,
@@ -233,7 +234,7 @@ def test_inspection_response_refuses_a_success_shaped_empty_payload(tmp_path) ->
 def test_inspection_response_accepts_the_typed_nested_contract(tmp_path) -> None:
     request = RetrievalRequest.inspect('corp_' + 'e' * 64, cwd=str(tmp_path))
     response = RetrievalResponse.success_inspection(request, {
-        'schema_version': 3,
+        'schema_version': INSPECTION_SCHEMA_VERSION,
         'kind': 'evidence_inspection',
         'reference': 'corp_' + 'e' * 64,
         'lane': 'source_projection',
@@ -247,7 +248,7 @@ def test_inspection_response_accepts_the_typed_nested_contract(tmp_path) -> None
 def test_inspection_response_can_expand_the_requested_abbreviation(tmp_path) -> None:
     request = RetrievalRequest.inspect('corp_' + 'e' * 32, cwd=str(tmp_path))
     response = RetrievalResponse.success_inspection(request, {
-        'schema_version': 3,
+        'schema_version': INSPECTION_SCHEMA_VERSION,
         'kind': 'evidence_inspection',
         'reference': 'corp_' + 'e' * 64,
         'lane': 'source_projection',
@@ -263,7 +264,7 @@ def test_inspection_response_must_match_the_requested_reference(tmp_path) -> Non
 
     with pytest.raises(RetrievalContractError, match='does not match'):
         RetrievalResponse.success_inspection(request, {
-            'schema_version': 3,
+            'schema_version': INSPECTION_SCHEMA_VERSION,
             'kind': 'evidence_inspection',
             'reference': 'corp_' + 'f' * 64,
             'lane': 'source_projection',
@@ -277,7 +278,7 @@ def test_inspection_response_lane_must_match_the_reference_kind(tmp_path) -> Non
 
     with pytest.raises(RetrievalContractError, match='kind and lane'):
         RetrievalResponse.success_inspection(request, {
-            'schema_version': 3,
+            'schema_version': INSPECTION_SCHEMA_VERSION,
             'kind': 'evidence_inspection',
             'reference': 'mem_' + 'e' * 64,
             'lane': 'source_projection',
@@ -289,7 +290,7 @@ def test_inspection_response_lane_must_match_the_reference_kind(tmp_path) -> Non
 def test_inspection_response_requires_the_exact_nested_schema(tmp_path) -> None:
     request = RetrievalRequest.inspect('corp_' + 'e' * 64, cwd=str(tmp_path))
     inspection = {
-        'schema_version': 4,
+        'schema_version': INSPECTION_SCHEMA_VERSION + 1,
         'kind': 'evidence_inspection',
         'reference': 'corp_' + 'e' * 64,
         'lane': 'source_projection',

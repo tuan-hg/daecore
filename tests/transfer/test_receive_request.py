@@ -164,6 +164,7 @@ def test_expired_request_is_refused_before_the_operator_is_asked(tmp_path) -> No
 def test_source_finishes_snapshot_before_opening_the_network(monkeypatch, tmp_path) -> None:
     from daecore.transfer import send_continuity
     from daecore.transfer.contracts import sha256_hex
+    from daecore.transfer.snapshot import SourceSnapshot
 
     request, _key = _request(now=datetime.now(tz=UTC))
     target = tmp_path / 'receive.json'
@@ -181,8 +182,9 @@ def test_source_finishes_snapshot_before_opening_the_network(monkeypatch, tmp_pa
         memory_schema_version=1,
         encrypted_schema_version=1,
         counts={
-            'records': 0, 'owned_records': 0, 'imported_records': 0,
-            'events': 0, 'edges': 0, 'source_families': 0,
+            'records': 0, 'preserved_records': 0,
+            'converted_native_records': 0, 'combined_native_duplicates': 0,
+            'events': 0, 'edges': 0,
         },
         chunks=(),
         payload_sha256=sha256_hex(b''),
@@ -190,11 +192,13 @@ def test_source_finishes_snapshot_before_opening_the_network(monkeypatch, tmp_pa
 
     def _snapshot(*_args, **_kwargs):
         order.append('snapshot')
-        return SimpleNamespace(
+        return SourceSnapshot(
             manifest=manifest,
             digest=manifest.digest(),
             staging=_Staging(),
             incarnations={},
+            converted_records=0,
+            withheld_native_records=0,
         )
 
     def _connect(_request):
@@ -237,8 +241,9 @@ def test_manifest_limits_are_enforced_before_any_chunk_is_read(monkeypatch) -> N
         'memory_schema_version': 1,
         'encrypted_schema_version': 1,
         'counts': {
-            'records': 0, 'owned_records': 0, 'imported_records': 0,
-            'events': 0, 'edges': 0, 'source_families': 0,
+            'records': 0, 'preserved_records': 0,
+            'converted_native_records': 0, 'combined_native_duplicates': 0,
+            'events': 0, 'edges': 0,
         },
         'chunks': [],
         'payload_sha256': sha256_hex(b''),
@@ -306,8 +311,9 @@ def test_a_manifest_must_name_this_runtime_payload_and_store_schemas() -> None:
         memory_schema_version=MEMORY_SCHEMA_VERSION,
         encrypted_schema_version=ENCRYPTED_SCHEMA_VERSION,
         counts={
-            'records': 0, 'owned_records': 0, 'imported_records': 0,
-            'events': 0, 'edges': 0, 'source_families': 0,
+            'records': 0, 'preserved_records': 0,
+            'converted_native_records': 0, 'combined_native_duplicates': 0,
+            'events': 0, 'edges': 0,
         },
         chunks=(),
         payload_sha256=sha256_hex(b''),
@@ -562,11 +568,9 @@ def test_wire_receipt_requires_exact_verified_publication_identity() -> None:
 
     counts = {
         'records': 1,
-        'owned_records': 1,
-        'imported_records': 0,
+        'converted_records': 0,
         'events': 1,
         'edges': 0,
-        'source_families': 0,
     }
     identity = {
         'schema_version': PUBLICATION_RECEIPT_SCHEMA_VERSION,
@@ -577,8 +581,6 @@ def test_wire_receipt_requires_exact_verified_publication_identity() -> None:
         'record_payloads_sha256': 'c' * 64,
         'event_payloads_sha256': 'd' * 64,
         'edge_payloads_sha256': 'e' * 64,
-        'families': {},
-        'families_sha256': 'f' * 64,
         'index_memory_count': 1,
         'index_memory_ids_sha256': 'b' * 64,
     }
@@ -590,7 +592,6 @@ def test_wire_receipt_requires_exact_verified_publication_identity() -> None:
         'erasure_withheld': 0,
         'index_chunk_count': 1,
         'verified': True,
-        'source_families': [],
         'request_consumed': True,
         'cleanup_incomplete': [],
     }
@@ -608,10 +609,10 @@ def test_wire_receipt_requires_exact_verified_publication_identity() -> None:
             **document,
             'publication_identity': {
                 **identity,
-                'counts': {**counts, 'imported_records': 1},
+                'counts': {**counts, 'converted_records': 2},
             },
         },
-        {**document, 'source_families': ['codex-history@deadbeef']},
+        {**document, 'index_chunk_count': -1},
     ):
         with pytest.raises(TransferRefusal):
             parse_wire_receipt(
@@ -619,28 +620,3 @@ def test_wire_receipt_requires_exact_verified_publication_identity() -> None:
                 request_id='1' * 64,
                 manifest_digest='2' * 64,
             )
-
-    from daecore.sync.identity import transferred_family_identity
-
-    family = transferred_family_identity(kind='codex', source_id='src_' + '4' * 32)
-    family_counts = {
-        **counts,
-        'records': 2,
-        'imported_records': 1,
-        'source_families': 1,
-    }
-    mismatched_family_ref = {
-        **document,
-        'publication_identity': {
-            **identity,
-            'counts': family_counts,
-            'families': {family['consent_key']: family['source_id']},
-        },
-        'source_families': ['codex-history@deadbeef'],
-    }
-    with pytest.raises(TransferRefusal, match='source references'):
-        parse_wire_receipt(
-            mismatched_family_ref,
-            request_id='1' * 64,
-            manifest_digest='2' * 64,
-        )

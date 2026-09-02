@@ -271,6 +271,13 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='persisted-schema', compatibility='rebuild', disposition='current',
+        test_owner='tests/memory/test_memory_bodies_are_not_references.py', rows={
+            'src/daecore/memory/sqlcipher_backend.py:DURABLE_REFERENCE_INDEX_REVISION':
+                'memory.durable-reference-index',
+        },
+    ),
+    **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/inference/test_model_assets.py', rows={
             'src/daecore/inference/model/assets.py:BUNDLE_SENTINEL_SCHEMA':
@@ -313,6 +320,13 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         test_owner='tests/memory/test_native_import.py', rows={
             'src/daecore/memory/native_import/__init__.py:CONSENT_SCHEMA_VERSION':
                 'memory.native-import-consent',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/memory/test_continuity_provenance.py', rows={
+            'src/daecore/memory/continuity_provenance.py:CONTINUITY_PROVENANCE_SCHEMA':
+                'memory.continuity-provenance',
         },
     ),
     **_group(
@@ -596,8 +610,8 @@ ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
     'daecore.storage-assurance-subject.v2': 'assurance-maintenance',
     'daecore.transport-assurance-subject.v1': 'assurance-maintenance',
     'daecore.transfer.session.v1': 'current',
-    'daecore.transfer.imported.v1': 'current',
-    'daecore.transfer.source-family.v1': 'current',
+    'daecore.transfer.converted-creation.v1': 'current',
+    'daecore.transfer.absorbed-native.v1': 'current',
     'qrel-target.corpus-passage.v1': 'retrieval-evaluation',
     'qrel-target.corpus.v1': 'retrieval-evaluation',
     'qrel-target.memory.v1': 'retrieval-evaluation',
@@ -614,8 +628,8 @@ ANONYMOUS_IDENTITY_TEST_OWNERS: dict[str, str] = {
     'daecore.model-bundle-verified.v2': 'tests/inference/test_model_assets.py',
     'daecore.native-source.v1': 'tests/cli/test_sync_identity.py',
     'daecore.transfer.session.v1': 'tests/transfer/test_transfer_round_trip.py',
-    'daecore.transfer.imported.v1': 'tests/transfer/test_transfer_adoption.py',
-    'daecore.transfer.source-family.v1': 'tests/transfer/test_transfer_adoption.py',
+    'daecore.transfer.converted-creation.v1': 'tests/transfer/test_transfer_conversion.py',
+    'daecore.transfer.absorbed-native.v1': 'tests/transfer/test_transfer_conversion.py',
     'query_result_withdrawal.v1.': 'tests/memory/test_projection_outbox.py',
 }
 
@@ -717,8 +731,6 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     **_literal_group(disposition='source-sync', rows={
         'src/daecore/cli/retrieval_commands/refresh.py:writer:schema_version=1': 4,
         'src/daecore/config/application.py:writer:schema_version=1': 2,
-        # The one predecessor stamp the one-time consent converter accepts.
-        'src/daecore/memory/native_import/consent.py:reader:stored_schema=2': 1,
         'src/daecore/setup/install/planning.py:reader:schema_version=2': 2,
         'src/daecore/setup/plan_file.py:default:version=1': 1,
         'src/daecore/setup/plan_file.py:reader:version=1': 1,
@@ -747,6 +759,10 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
 
 
 NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
+    'src/daecore/memory/sqlcipher_backend.py:reader:revision=0': LiteralExclusion(
+        count=1,
+        reason='absence sentinel before the named reference-index rebuild revision',
+    ),
     'src/daecore/assurance/intent.py:constructor:revision=0': LiteralExclusion(
         1, 'mutable registry revision default',
     ),

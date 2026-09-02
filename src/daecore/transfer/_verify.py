@@ -3,9 +3,8 @@
 Runs as ``python -m daecore.transfer._verify`` with a JSON document on stdin
 naming the installation home and the identities publication expects. The
 process resolves keys from the home like any other Daecore process would,
-reads the canonical store, the native-source ledger, and the served index,
-and prints one JSON verdict. Nothing secret crosses the pipe in either
-direction.
+reads the canonical store and the served index, and prints one JSON verdict.
+Nothing secret crosses the pipe in either direction.
 """
 from __future__ import annotations
 
@@ -19,16 +18,14 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     import hashlib
 
     from daecore.config import load_config
-    from daecore.memory.coordinates import Origin
+    from daecore.memory.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
     from daecore.memory.location import resolve_memory_store_location
-    from daecore.memory.native_import import consent_state
     from daecore.memory.store import MemoryStore
     from daecore.security.key_material import derive_index_key, resolve_master
     from daecore.storage.connections import open_db_readonly
     from daecore.storage.index_generations import resolve_index_path
     from daecore.transfer.receipt import (
         identity_sha256,
-        json_rows_sha256,
         update_json_digest,
         validate_publication_identity,
     )
@@ -43,8 +40,7 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     store = MemoryStore(config, create=False, recovery_ro=True)
     record_ids: list[str] = []
     current_ids: list[str] = []
-    owned_count = 0
-    imported_count = 0
+    converted_count = 0
     meta: dict[str, Any] = {}
     record_digest = hashlib.sha256()
     event_digest = hashlib.sha256()
@@ -55,10 +51,8 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
                 meta = item
             elif kind == 'record':
                 record_ids.append(item.id)
-                if item.origin is Origin.IMPORTED:
-                    imported_count += 1
-                else:
-                    owned_count += 1
+                if item.origin_subtype == CONTINUITY_TRANSFER_SUBTYPE:
+                    converted_count += 1
                 if item.is_current:
                     current_ids.append(item.id)
                 update_json_digest(record_digest, item.to_dict())
@@ -71,11 +65,9 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     counts = expected['counts']
     observed = {
         'records': len(record_ids),
-        'owned_records': owned_count,
-        'imported_records': imported_count,
+        'converted_records': converted_count,
         'events': int(meta.get('event_count', -1)),
         'edges': int(meta.get('edge_count', -1)),
-        'source_families': len(expected['families']),
     }
     for key, value in observed.items():
         if value != int(counts[key]):
@@ -91,16 +83,6 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     ):
         if observed_digest != expected[expected_field]:
             return {'ok': False, 'detail': f'{label} differ from what was published'}
-
-    ledger = consent_state()
-    family_rows: list[dict[str, Any]] = []
-    for consent_key, source_id in sorted(expected['families'].items()):
-        entry = ledger.get(consent_key)
-        if entry is None or entry.get('lifecycle') != 'transferred' or entry.get('source_id') != source_id:
-            return {'ok': False, 'detail': 'a transferred source family is not recorded as transferred'}
-        family_rows.append(entry)
-    if json_rows_sha256(family_rows) != expected['families_sha256']:
-        return {'ok': False, 'detail': 'transferred source-family state differs from publication'}
 
     master = resolve_master(config=config, home=location.home)
     index_path = resolve_index_path(Path(config.index_path))

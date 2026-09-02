@@ -258,11 +258,6 @@ def _status_result() -> SyncResult:
         summary = 'source state needs action'
     elif snapshot.pending_unknown:
         summary = 'source state is readable; some pending work is unknown'
-    elif any(row.get('lifecycle') == 'transferred' for row in sources):
-        summary = (
-            'transferred native memory stays searchable as history; native '
-            'sources on this device are connected separately'
-        )
     elif any(
         row.get('consent') == 'unconsented'
         and row.get('availability') == 'available'

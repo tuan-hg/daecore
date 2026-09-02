@@ -1,10 +1,17 @@
 """Source-side snapshot capture into bounded encrypted staging.
 
-The source store is opened read-only and read inside one transaction. Members
-are serialized into an encrypted staging database under the source's own
-transfer key, validated with the shared member validator, packed into chunks,
-and described by one deterministic manifest. Nothing plaintext touches disk
-and the source store is never mutated.
+The source store is opened read-only and read inside one transaction. Every
+row is serialized into an encrypted staging database under the source's own
+transfer key; a second pass over that staging turns the old device's native
+memory into owned memory, folds the duplicates that content-derived identity
+creates, re-keys the whole reference graph, and packs the result into chunks
+described by one deterministic manifest. Nothing plaintext touches disk and the
+source store is never mutated.
+
+Both passes are ordered scans, not per-record lookups: pass one stages every
+row with the key it will be ordered by, one bulk update rewrites the record and
+relationship group keys, and pass two streams each member kind once, grouping
+consecutive rows that share a published identity.
 """
 from __future__ import annotations
 
@@ -25,31 +32,49 @@ from daecore.transfer.contracts import (
     TransferRefusal,
     sha256_hex,
 )
+from daecore.transfer.convert import (
+    NativeTarget,
+    absorbed_native_event,
+    build_converted_record,
+    classify_native_event,
+    combine_edges,
+    converted_creation_event,
+    merge_native_into_owned,
+    native_event_metadata,
+    native_target_id,
+    normalize_links,
+    sort_key,
+)
 from daecore.transfer.members import (
     MEMBER_EDGE,
     MEMBER_EVENT,
     MEMBER_RECORD,
-    MEMBER_SOURCE_FAMILY,
     REPAIR_DOCTOR,
     REPAIR_SYNC_STATUS,
     ChunkPacker,
     MemberValidator,
     decode_member,
     encode_member,
-    rekey_imported_record,
-    rewrite_transferred_references,
-    strip_host_fields,
+    rewrite_event_references,
+    rewrite_record_references,
+    rewrite_references,
 )
 
 _STAGING_DDL = (
-    'CREATE TABLE IF NOT EXISTS members (seq INTEGER PRIMARY KEY, line BLOB NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS members ('
+    'seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, target_id TEXT NOT NULL, '
+    'source_key TEXT NOT NULL, sort_key TEXT NOT NULL, line BLOB NOT NULL)',
+    'CREATE INDEX IF NOT EXISTS members_by_group ON members (kind, target_id)',
+    'CREATE INDEX IF NOT EXISTS members_by_order ON members (kind, sort_key, target_id, seq)',
     'CREATE TABLE IF NOT EXISTS chunks ('
     'idx INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, '
     'payload BLOB NOT NULL)',
 )
 
-_TRANSFERABLE_FAMILY_LIFECYCLES = frozenset({'current', 'pending', 'transferred'})
-TRANSFERRED_FAMILY_IDENTITY_DOMAIN = 'daecore.transfer.source-family.v1'
+# A native record may travel only while its source family is a live consent
+# unit on this machine. A family mid-disconnect is a decision in progress, and
+# converting its records would carry away memory the operator is removing.
+_TRANSFERABLE_FAMILY_LIFECYCLES = frozenset({'current', 'pending'})
 
 
 class SenderStaging:
@@ -81,19 +106,93 @@ class SenderStaging:
                 failures.append(str(candidate))
         return tuple(failures)
 
-    def append_member(self, line: bytes) -> None:
-        self._conn.execute('INSERT INTO members(line) VALUES (?)', (line,))
+    def append_member(
+        self,
+        kind: str,
+        *,
+        target_id: str,
+        source_key: str,
+        key: str,
+        line: bytes,
+    ) -> None:
+        self._conn.execute(
+            'INSERT INTO members(kind, target_id, source_key, sort_key, line) '
+            'VALUES (?,?,?,?,?)',
+            (kind, target_id, source_key, key, line),
+        )
 
-    def commit(self) -> None:
-        self._conn.commit()
+    def align_record_groups(self) -> None:
+        """Order each identity natives fold onto by its canonical record.
 
-    def iter_members(self) -> Iterator[bytes]:
-        cursor = self._conn.execute('SELECT line FROM members ORDER BY seq')
+        An owned record with that identity orders the group by its own
+        creation instant; otherwise the earliest native does. Groups without
+        a native member are untouched, so an all-owned store pays for one
+        statement that matches nothing.
+        """
+        self._conn.execute(
+            'UPDATE members SET sort_key = COALESCE('
+            '  (SELECT peer.sort_key FROM members AS peer'
+            '   WHERE peer.kind = members.kind AND peer.target_id = members.target_id'
+            '   AND peer.source_key = peer.target_id),'
+            '  (SELECT MIN(peer.sort_key) FROM members AS peer'
+            '   WHERE peer.kind = members.kind AND peer.target_id = members.target_id)'
+            ') WHERE kind = ? AND target_id IN ('
+            '  SELECT target_id FROM members WHERE kind = ? AND source_key != target_id)',
+            (MEMBER_RECORD, MEMBER_RECORD),
+        )
+
+    def align_edge_groups(self) -> None:
+        """Give every relationship that collapsed onto one identity its earliest key."""
+        self._conn.execute(
+            'UPDATE members SET sort_key = ('
+            '  SELECT MIN(peer.sort_key) FROM members AS peer '
+            '  WHERE peer.kind = members.kind AND peer.target_id = members.target_id'
+            ') WHERE kind = ?',
+            (MEMBER_EDGE,),
+        )
+
+    def iter_owned_target_ids(self) -> Iterator[str]:
+        """Stream the identities the source already owns, in one scan.
+
+        A record staged under its own identity is one the source owned; a
+        native record was staged under the identity its body derives. The
+        caller tests each against the identities natives resolved to, so
+        nothing is materialized and no lookup runs per identity.
+        """
+        cursor = self._conn.execute(
+            'SELECT target_id FROM members WHERE kind = ? AND source_key = target_id',
+            (MEMBER_RECORD,),
+        )
         while True:
             row = cursor.fetchone()
             if row is None:
                 return
-            yield bytes(row[0])
+            yield str(row[0])
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def iter_groups(self, kind: str) -> Iterator[list[tuple[str, dict[str, Any]]]]:
+        """Stream one ordered scan, yielding the members of each identity."""
+        cursor = self._conn.execute(
+            'SELECT target_id, source_key, line FROM members WHERE kind = ? '
+            'ORDER BY sort_key, target_id, seq',
+            (kind,),
+        )
+        current: str | None = None
+        group: list[tuple[str, dict[str, Any]]] = []
+        while True:
+            row = cursor.fetchone()
+            if row is None:
+                break
+            target_id = str(row[0])
+            if target_id != current and group:
+                yield group
+                group = []
+            current = target_id
+            group.append((str(row[1]), decode_member(bytes(row[2]))[1]))
+        if group:
+            yield group
 
     def store_chunk(self, index: int, payload: bytes) -> ChunkEntry:
         digest = sha256_hex(payload)
@@ -139,25 +238,44 @@ class SourceSnapshot:
     digest: str
     staging: SenderStaging
     incarnations: dict[str, str]
+    converted_records: int
+    """Published records carrying the continuity-transfer producer."""
+    withheld_native_records: int
+    """Native records kept back because this device permanently forgot that memory."""
 
 
-def _family_member(
-    entry: dict[str, Any],
-    *,
-    identity: dict[str, str],
-    imported_count: int,
-) -> dict[str, Any]:
-    return {
-        **identity,
-        'kind': str(entry['kind']),
-        'consented_at': str(entry['consented_at']),
-        'last_indexed_at': (
-            str(entry['last_indexed_at'])
-            if entry.get('last_indexed_at') is not None
-            else None
-        ),
-        'imported_count': int(imported_count),
-    }
+@dataclass
+class _Conversion:
+    """Everything pass one decided, before anything is packed.
+
+    Only native memory needs a decision, so only native identities are held
+    here; an installation with no native memory carries an empty mapping and
+    pass two publishes every row unchanged.
+    """
+
+    mapping: dict[str, str]
+    natives: dict[str, NativeTarget]
+    withheld: set[str]
+
+    def _offered(self) -> Iterator[NativeTarget]:
+        return (
+            native for target_id, native in self.natives.items()
+            if target_id not in self.withheld
+        )
+
+    @property
+    def converted_native_records(self) -> int:
+        """Native records that become owned memory or fold into it."""
+        return sum(native.count for native in self._offered())
+
+    @property
+    def minted_records(self) -> int:
+        """Owned identities that exist only because native memory converted."""
+        return sum(1 for native in self._offered() if not native.owned_canonical)
+
+    @property
+    def withheld_native_records(self) -> int:
+        return sum(self.natives[target_id].count for target_id in self.withheld)
 
 
 REPAIR_FORGET_STATUS = 'daecore forget status'
@@ -217,12 +335,16 @@ def capture_source_snapshot(
     request: ReceiveRequest,
     staging_path: Path,
     transfer_key: bytes,
+    master_key: bytes,
 ) -> SourceSnapshot:
     """Read one coherent snapshot into encrypted staging and describe it.
 
     Refuses, before any byte leaves the machine, when the store holds held or
-    malformed rows, when an imported record names a family that is missing,
-    disconnecting, or disconnected, or when references do not close.
+    malformed rows, when a native record names a family that is missing,
+    disconnecting, or disconnected, when a combined record cannot satisfy the
+    current bounded contract, or when references do not close. Native
+    memory whose owned identity this installation permanently forgot is kept
+    back rather than converted, so a move never re-owns forgotten text.
     """
     from daecore.memory.backend_errors import MemoryStoreIntegrityError
     from daecore.memory.native_import import NativeConsentError, consent_state
@@ -255,11 +377,7 @@ def capture_source_snapshot(
             raise refusal from exc
         raise
     try:
-        family_counts: dict[str, int] = {}
-        family_identities = _transferred_family_identities(
-            ledger,
-            request_id=request.request_id,
-        )
+        conversion = _Conversion({}, {}, set())
         try:
             store = MemoryStore(config, create=False, recovery_ro=True)
         except StoreNotProvisionedError:
@@ -267,13 +385,8 @@ def capture_source_snapshot(
         try:
             if store is not None:
                 _refuse_unapplied_erasure(config, store)
-                reference_mapping = _stage_body_members(
-                    store,
-                    staging,
-                    ledger,
-                    family_counts,
-                    family_identities,
-                )
+                admission = _source_erasure_admission(config, store, master_key)
+                conversion = _stage_body_members(store, staging, ledger, admission)
                 # An erasure sealed while the snapshot was read would have
                 # travelled as live rows; the read is one transaction, so a
                 # second look after it closes the window.
@@ -288,9 +401,12 @@ def capture_source_snapshot(
         finally:
             if store is not None:
                 store.close()
+        if conversion.natives:
+            staging.align_record_groups()
+            staging.align_edge_groups()
         staging.commit()
 
-        validator = MemberValidator()
+        validator = MemberValidator(request_id=request.request_id)
         packer = ChunkPacker()
         chunks: list[ChunkEntry] = []
         payload_hash = hashlib.sha256()
@@ -307,22 +423,9 @@ def capture_source_snapshot(
             chunks.append(entry)
             payload_hash.update(chunk_body)
 
-        for consent_key in sorted(family_counts):
-            member = _family_member(
-                ledger[consent_key],
-                identity=family_identities[consent_key],
-                imported_count=family_counts[consent_key],
-            )
-            validator.observe(MEMBER_SOURCE_FAMILY, member)
-            emitted = packer.add(encode_member(MEMBER_SOURCE_FAMILY, member))
-            if emitted is not None:
-                _emit(emitted)
-        for line in staging.iter_members():
-            kind, data = decode_member(line)
-            data = rewrite_transferred_references(data, reference_mapping)
-            line = encode_member(kind, data)
+        for kind, data in _published_members(staging, conversion, request=request):
             validator.observe(kind, data)
-            emitted = packer.add(line)
+            emitted = packer.add(encode_member(kind, data))
             if emitted is not None:
                 _emit(emitted)
         tail = packer.flush()
@@ -330,12 +433,22 @@ def capture_source_snapshot(
             _emit(tail)
         validator.finish()
         staging.discard_members()
+        counts = validator.published_counts()
+        converted = conversion.converted_native_records
+        minted = conversion.minted_records
         manifest = TransferManifest(
             request_id=request.request_id,
             recipient_fingerprint=request.recipient_fingerprint,
             memory_schema_version=MEMORY_SCHEMA_VERSION,
             encrypted_schema_version=ENCRYPTED_SCHEMA_VERSION,
-            counts=validator.counts(),
+            counts={
+                'records': counts['records'],
+                'preserved_records': counts['records'] - minted,
+                'converted_native_records': converted,
+                'combined_native_duplicates': converted - minted,
+                'events': counts['events'],
+                'edges': counts['edges'],
+            },
             chunks=tuple(chunks),
             payload_sha256=payload_hash.hexdigest(),
         )
@@ -343,11 +456,14 @@ def capture_source_snapshot(
         # constructor is intentionally light; canonical parsing is the shared
         # contract validator.
         manifest = TransferManifest.from_dict(manifest.as_dict())
+        validator.require_counts(manifest.counts)
         return SourceSnapshot(
             manifest=manifest,
             digest=manifest.digest(),
             staging=staging,
             incarnations=dict(validator.incarnations),
+            converted_records=counts['converted_records'],
+            withheld_native_records=conversion.withheld_native_records,
         )
     except RecursionError as exc:
         staging.remove()
@@ -388,7 +504,10 @@ def _require_source_staging_space(config: Any, parent: Path) -> None:
             f'the source staging space cannot be measured ({type(exc).__name__})',
             repair=REPAIR_DOCTOR,
         ) from exc
-    needed = source_bytes * 2 + DISK_SAFETY_MARGIN_BYTES
+    # Staging holds the serialized members and then the packed chunks beside
+    # them, inside an encrypted database with its own overhead, so the copy is
+    # measured at close to three times the store rather than two.
+    needed = source_bytes * 3 + DISK_SAFETY_MARGIN_BYTES
     if free < needed:
         raise TransferRefusal(
             'insufficient_space',
@@ -408,12 +527,6 @@ def refuse_erasure_after_snapshot(
     frame. It prevents an approval delay or a slow sender from transmitting a
     record whose permanent erasure was ordered after the snapshot read.
     """
-    from daecore.evidence_identity import EvidenceKind
-    from daecore.memory.erasure_ledger import (
-        ErasureAuthorityError,
-        daecore_home_for,
-        erasure_admission,
-    )
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 
     _refuse_scheduled_erasure(config)
@@ -427,16 +540,11 @@ def refuse_erasure_after_snapshot(
         ) from exc
     try:
         floor = store.backend.erasure_generation_floor()
-        admission = erasure_admission(
-            daecore_home_for(config),
-            generation_floor=floor,
-            master_key=master_key,
-        )
+        admission = _source_erasure_admission(config, store, master_key)
         refused = [
             record_id
             for record_id, incarnation_id in snapshot.incarnations.items()
-            if record_id.startswith(EvidenceKind.MEMORY.prefix)
-            and admission.is_refused(record_id, incarnation_id)
+            if admission.is_refused(record_id, incarnation_id)
         ]
         if refused or admission.generation > floor:
             raise TransferRefusal(
@@ -445,27 +553,48 @@ def refuse_erasure_after_snapshot(
                 'create a new receive request and export the current source state',
                 repair=REPAIR_FORGET_STATUS,
             )
+    finally:
+        store.close()
+
+
+def _source_erasure_admission(config: Any, store: Any, master_key: bytes) -> Any:
+    """This installation's permanent erasure authority, proven against its store."""
+    from daecore.memory.erasure_ledger import (
+        ErasureAuthorityError,
+        daecore_home_for,
+        erasure_admission,
+    )
+
+    try:
+        return erasure_admission(
+            daecore_home_for(config),
+            generation_floor=store.backend.erasure_generation_floor(),
+            master_key=master_key,
+        )
     except ErasureAuthorityError as exc:
         raise TransferRefusal(
             'source_state_inconsistent',
-            f'the source erasure authority cannot be rechecked: {exc}',
+            f'the source erasure authority cannot be read: {exc}',
             repair=REPAIR_DOCTOR,
         ) from exc
-    finally:
-        store.close()
+
+
+# ---------------------------------------------------------------------------
+# Pass one: stage every row and decide what each native identity becomes
+# ---------------------------------------------------------------------------
 
 
 def _stage_body_members(
     store: Any,
     staging: SenderStaging,
     ledger: dict[str, dict[str, Any]],
-    family_counts: dict[str, int],
-    family_identities: dict[str, dict[str, str]],
-) -> dict[str, str]:
+    admission: Any,
+) -> _Conversion:
     from daecore.memory.coordinates import Origin
+    from daecore.memory.schema import MemoryEdge, memory_edge_id
 
-    imported_records: dict[str, str] = {}
-    reference_mapping: dict[str, str] = {}
+    mapping: dict[str, str] = {}
+    natives: dict[str, NativeTarget] = {}
 
     for kind, item in store.backend.iter_transfer_snapshot():
         if kind == 'meta':
@@ -473,110 +602,234 @@ def _stage_body_members(
         if kind == 'record':
             data = item.to_dict()
             if item.origin is Origin.IMPORTED:
-                consent_key = (item.metadata or {}).get('_daecore_source_consent_key')
-                family = ledger.get(consent_key) if isinstance(consent_key, str) else None
-                if family is None:
-                    raise TransferRefusal(
-                        'source_state_inconsistent',
-                        f'imported record {item.id} names a source family this '
-                        'installation does not know',
-                        repair=REPAIR_SYNC_STATUS,
-                    )
-                lifecycle = str(family.get('lifecycle'))
-                if lifecycle not in _TRANSFERABLE_FAMILY_LIFECYCLES:
-                    raise TransferRefusal(
-                        'source_state_inconsistent',
-                        f'imported record {item.id} belongs to a source family that is '
-                        f'{lifecycle}; finish that transition before transferring',
-                        repair=f'daecore sync disconnect {family.get("source_ref")}',
-                    )
-                family_counts[consent_key] = family_counts.get(consent_key, 0) + 1
-                transferred_identity = family_identities[consent_key]
-                transferred_key = transferred_identity['consent_key']
-                data, old_id, new_id = rekey_imported_record(
-                    data,
-                    source_id=transferred_identity['source_id'],
-                    transferred_consent_key=transferred_key,
-                )
-                imported_records[old_id] = transferred_key
-                reference_mapping[old_id] = new_id
-            staging.append_member(encode_member(MEMBER_RECORD, data))
+                _require_live_family(item, ledger)
+                target_id = native_target_id(item.content)
+                mapping[item.id] = target_id
+                native = natives.get(target_id)
+                if native is None:
+                    native = natives[target_id] = NativeTarget(target_id)
+                native.observe(record=item, kind=str(item.origin_subtype or ''))
+            else:
+                target_id = item.id
+            staging.append_member(
+                MEMBER_RECORD,
+                target_id=target_id,
+                source_key=item.id,
+                key=sort_key(item.created_at, target_id),
+                line=encode_member(MEMBER_RECORD, data),
+            )
         elif kind == 'event':
             data = item.to_dict()
-            transferred_key = imported_records.get(item.record_id)
-            if transferred_key is not None:
-                data = strip_host_fields(
-                    data,
-                    transferred_consent_key=transferred_key,
-                )
-            staging.append_member(encode_member(MEMBER_EVENT, data))
+            target_id = mapping.get(item.record_id)
+            if target_id is not None:
+                if classify_native_event(item.event_type.value, item.record_id) == 'drop':
+                    continue
+                # Everything a mirror's event carried about the old machine --
+                # its file path, its consent key, its reconciliation epoch --
+                # is host state with no meaning here. Only the closed
+                # annotation shape survives, because a note is user evidence.
+                data['metadata'] = native_event_metadata(item)
+            else:
+                target_id = item.record_id
+            staging.append_member(
+                MEMBER_EVENT,
+                target_id=target_id,
+                source_key=item.event_id,
+                key=sort_key(item.created_at, item.event_id),
+                line=encode_member(MEMBER_EVENT, data),
+            )
         elif kind == 'edge':
-            from daecore.memory.schema import memory_edge_id
+            source_id = mapping.get(item.source_id, item.source_id)
+            destination_id = mapping.get(item.target_id, item.target_id)
+            if source_id == destination_id:
+                # Both endpoints collapsed onto one memory. A relationship
+                # between a memory and itself carries no coactivation meaning,
+                # so it is dropped rather than published as a self-edge.
+                continue
+            edge_id = memory_edge_id(source_id, destination_id, item.edge_type)
+            if edge_id != item.id:
+                mapping[item.id] = edge_id
+            rekeyed = MemoryEdge(
+                id=edge_id,
+                source_id=source_id,
+                target_id=destination_id,
+                edge_type=item.edge_type,
+                weight=item.weight,
+                activation_count=item.activation_count,
+                created_at=item.created_at,
+                updated_at=item.updated_at,
+                last_activated_at=item.last_activated_at,
+                metadata=dict(item.metadata),
+            )
+            staging.append_member(
+                MEMBER_EDGE,
+                target_id=edge_id,
+                source_key=item.id,
+                key=sort_key(item.created_at, edge_id),
+                line=encode_member(MEMBER_EDGE, rekeyed.to_dict()),
+            )
 
-            data = item.to_dict()
-            source_id = reference_mapping.get(item.source_id, item.source_id)
-            target_id = reference_mapping.get(item.target_id, item.target_id)
-            if source_id != item.source_id or target_id != item.target_id:
-                new_edge_id = memory_edge_id(source_id, target_id, item.edge_type)
-                reference_mapping[item.id] = new_edge_id
-                data.update({
-                    'id': new_edge_id,
-                    'source_id': source_id,
-                    'target_id': target_id,
-                })
-            staging.append_member(encode_member(MEMBER_EDGE, data))
-    return reference_mapping
+    if not natives:
+        return _Conversion(mapping=mapping, natives=natives, withheld=set())
+    for owned_id in staging.iter_owned_target_ids():
+        native = natives.get(owned_id)
+        if native is not None:
+            native.owned_canonical = True
+    # Text this device permanently forgot is never re-owned by a move. A
+    # native duplicate folds onto an owned record only when the operator
+    # deliberately remembered it again, which minted an admissible incarnation.
+    withheld = {
+        target_id for target_id, native in natives.items()
+        if not native.owned_canonical and admission.is_identity_refused(target_id)
+    }
+    return _Conversion(mapping=mapping, natives=natives, withheld=withheld)
 
 
-def _transferred_family_identities(
-    ledger: dict[str, dict[str, Any]],
+def _require_live_family(record: Any, ledger: dict[str, dict[str, Any]]) -> None:
+    consent_key = (record.metadata or {}).get('_daecore_source_consent_key')
+    family = ledger.get(consent_key) if isinstance(consent_key, str) else None
+    if family is None:
+        raise TransferRefusal(
+            'source_state_inconsistent',
+            f'native record {record.id} names a source family this installation '
+            'does not know',
+            repair=REPAIR_SYNC_STATUS,
+        )
+    lifecycle = str(family.get('lifecycle'))
+    if lifecycle not in _TRANSFERABLE_FAMILY_LIFECYCLES:
+        raise TransferRefusal(
+            'source_state_inconsistent',
+            f'native record {record.id} belongs to a source family that is '
+            f'{lifecycle}; finish that transition before transferring',
+            repair=f'daecore sync disconnect {family.get("source_ref")}',
+        )
+
+
+# ---------------------------------------------------------------------------
+# Pass two: emit the published members
+# ---------------------------------------------------------------------------
+
+
+def _published_members(
+    staging: SenderStaging,
+    conversion: _Conversion,
     *,
-    request_id: str,
-) -> dict[str, dict[str, str]]:
-    """Mint opaque historical families without binding them to destination files.
-
-    A live provider identity such as Codex is deliberately reusable on every
-    machine. A request-specific namespace prevents the old machine's mirror
-    from colliding with the new machine's independent mirror. Families that
-    are already historical retain their existing identity on later moves.
-    """
-    from daecore.sync.identity import (
-        is_transferred_family_key,
-        transferred_family_identity,
-        validate_transferred_family_identity,
+    request: ReceiveRequest,
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    from daecore.memory.reference_cleanup import (
+        scrub_event_fields,
+        scrub_record_references,
     )
+    from daecore.memory.schema import MemoryEvent
 
-    identities: dict[str, dict[str, str]] = {}
-    for consent_key, entry in ledger.items():
-        if is_transferred_family_key(consent_key):
-            identity = {
-                'consent_key': str(consent_key),
-                'source_id': str(entry.get('source_id') or ''),
-                'source_ref': str(entry.get('source_ref') or ''),
-            }
-            try:
-                validate_transferred_family_identity(
-                    kind=str(entry.get('kind') or ''),
-                    **identity,
-                )
-            except ValueError as exc:
+    mapping = conversion.mapping
+    natives = conversion.natives
+    withheld = conversion.withheld
+
+    for group in staging.iter_groups(MEMBER_RECORD):
+        source_key, payload = group[0]
+        target_id = mapping.get(source_key, source_key)
+        native = natives.get(target_id)
+        if native is None:
+            if len(group) != 1:
                 raise TransferRefusal(
                     'source_state_inconsistent',
-                    f'a transferred source family is malformed: {exc}',
-                    repair=REPAIR_SYNC_STATUS,
-                ) from exc
+                    f'two owned memories share the identity {target_id}',
+                    repair=REPAIR_DOCTOR,
+                )
+            published = payload
+        elif target_id in withheld:
+            continue
         else:
-            material = (
-                f'{TRANSFERRED_FAMILY_IDENTITY_DOMAIN}\n'
-                f'{request_id}\n{entry.get("kind")}\n{entry.get("source_id")}'
-            ).encode()
-            historical_source_id = 'src_' + hashlib.sha256(material).hexdigest()[:32]
-            identity = transferred_family_identity(
-                kind=str(entry.get('kind') or ''),
-                source_id=historical_source_id,
-            )
-        identities[str(consent_key)] = identity
-    return identities
+            contributors = [item for key, item in group if key in mapping]
+            if native.owned_canonical:
+                published = merge_native_into_owned(
+                    _owned_payload(group, target_id), native, contributors=contributors,
+                )
+            else:
+                published = build_converted_record(
+                    native,
+                    winner=_winner(group, native),
+                    contributors=contributors,
+                    request_id=request.request_id,
+                )
+        published = rewrite_record_references(published, mapping)
+        if withheld:
+            published, _changed = scrub_record_references(published, withheld)
+        published['linked_memory_ids'] = normalize_links(
+            published.get('linked_memory_ids'), owner_id=str(published['id']),
+        )
+        yield (MEMBER_RECORD, published)
+
+    # Minted events come first, then the staged stream; both orders are
+    # deterministic, so one request-bound snapshot reproduces exactly.
+    for target_id in sorted(natives):
+        if target_id in withheld:
+            continue
+        native = natives[target_id]
+        yield (
+            MEMBER_EVENT,
+            absorbed_native_event(
+                native,
+                request_id=request.request_id,
+                occurred_at=request.created_at,
+            ) if native.owned_canonical
+            else converted_creation_event(
+                native,
+                request_id=request.request_id,
+            ),
+        )
+
+    for group in staging.iter_groups(MEMBER_EVENT):
+        for _source_key, payload in group:
+            payload = dict(payload)
+            record_id = str(payload['record_id'])
+            record_id = mapping.get(record_id, record_id)
+            if record_id in withheld:
+                continue
+            payload['record_id'] = record_id
+            payload = rewrite_event_references(payload, mapping)
+            if withheld:
+                event = MemoryEvent.from_dict(payload)
+                if scrub_event_fields(event, withheld):
+                    payload = event.to_dict()
+            yield (MEMBER_EVENT, payload)
+
+    for group in staging.iter_groups(MEMBER_EDGE):
+        payloads = [payload for _source_key, payload in group]
+        combined = payloads[0] if len(payloads) == 1 else combine_edges(group)
+        combined = rewrite_references(combined, mapping)
+        if combined['source_id'] in withheld or combined['target_id'] in withheld:
+            continue
+        yield (MEMBER_EDGE, combined)
+
+
+def _owned_payload(
+    group: list[tuple[str, dict[str, Any]]],
+    target_id: str,
+) -> dict[str, Any]:
+    for source_key, payload in group:
+        if source_key == target_id:
+            return payload
+    raise TransferRefusal(
+        'source_state_inconsistent',
+        'an owned memory disappeared between staging and packing',
+        repair=REPAIR_DOCTOR,
+    )
+
+
+def _winner(
+    group: list[tuple[str, dict[str, Any]]],
+    native: NativeTarget,
+) -> dict[str, Any]:
+    for source_key, payload in group:
+        if source_key == native.winner_id:
+            return payload
+    raise TransferRefusal(
+        'source_state_inconsistent',
+        'a native memory disappeared between staging and packing',
+        repair=REPAIR_DOCTOR,
+    )
 
 
 __all__ = [

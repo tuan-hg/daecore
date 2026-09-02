@@ -8,10 +8,10 @@ side of a transfer runs in a separate interpreter through
 approvals and progress can be observed directly. Crash drills run the
 destination in its own interpreter through ``_receiver_process.py``.
 
-Imported memory is produced by the real native import over a Codex memory
-directory. Transfer re-keys that mirror as historical evidence, so a
-different native source on the destination can coexist without overwriting
-the old machine's records.
+Native memory is produced by the real native import over Codex and Claude
+memory directories. Transfer converts those mirrors into owned memory, so the
+destination holds ordinary ``mem_`` records and its own native sources stay
+independent.
 """
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ OWNED_CONTENTS = (
     'Never verify an index rebuild with an exit code; read one record back.',
     'Local custody is one coherent system across backup, restore, and relocate.',
 )
-IMPORTED_CONTENT = 'An imported native note that must keep its imp_ identity.'
+NATIVE_CONTENT = 'A native note that becomes owned memory on the new device.'
 CODEX_CONSENT_KEY = 'imported:codex'
 CLAUDE_CONSENT_KEY = 'imported:claude-code:C--source-workspace'
 CLAUDE_CONTENT = 'Use Decimal for money; a workspace-scoped native note.'
@@ -83,8 +83,11 @@ def canonical_mutation() -> Iterator[None]:
 class TransferHomes:
     """Paths and environments for one source/destination pair."""
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, *, source_user: str = SOURCE_USER) -> None:
         self.root = tmp_path
+        # A second move re-uses a completed destination as its source, and that
+        # home's master is derived from the operator name that created it.
+        self.source_user = source_user
         self.source = tmp_path / 'source-home'
         self.destination = tmp_path / 'destination-home'
         self.receive_file = tmp_path / 'exchange' / 'receive.json'
@@ -128,7 +131,7 @@ class TransferHomes:
 
     @contextlib.contextmanager
     def as_source(self) -> Iterator[None]:
-        with mock.patch.dict(os.environ, self.env_for(self.source, SOURCE_USER)):
+        with mock.patch.dict(os.environ, self.env_for(self.source, self.source_user)):
             yield
 
     @contextlib.contextmanager
@@ -145,6 +148,7 @@ class TransferHomes:
         owned: int = len(OWNED_CONTENTS),
         bulk_records: int = 0,
         bulk_bytes: int = 0,
+        native_files: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Populate the source with owned memory, history, and imported memory."""
         from daecore.config import load_config
@@ -212,23 +216,21 @@ class TransferHomes:
                 store.close()
             imported_ids: list[str] = []
             if imported:
-                imported_ids = self._import_codex_source()
-        source_records = self.read_store(self.source, SOURCE_USER)['records']
+                imported_ids = self._import_codex_source(native_files)
+        source_records = self.read_store(self.source, self.source_user)['records']
         return {
             'owned_ids': sorted(record.id for record in records),
             'imported_ids': sorted(imported_ids),
             'record_ids': sorted([record.id for record in records] + imported_ids),
             'events': len(events) + len(imported_ids),
             'edges': len(edges),
-            'families': 1 if imported else 0,
             'records': records,
-            'imported_semantics': sorted(
-                (source_records[record_id].content, source_records[record_id].incarnation_id)
-                for record_id in imported_ids
+            'native_contents': sorted(
+                source_records[record_id].content for record_id in imported_ids
             ),
         }
 
-    def _import_codex_source(self) -> list[str]:
+    def _import_codex_source(self, native_files: dict[str, str] | None = None) -> list[str]:
         """Connect and mirror one Codex memory directory through the real path."""
         from daecore.config import load_config
         from daecore.memory.native_import import (
@@ -240,7 +242,8 @@ class TransferHomes:
 
         memories = self.source_codex_root / 'memories'
         memories.mkdir(parents=True, exist_ok=True)
-        (memories / 'memory_summary.md').write_text(IMPORTED_CONTENT + '\n', encoding='utf-8')
+        for name, body in (native_files or {'memory_summary.md': NATIVE_CONTENT}).items():
+            (memories / name).write_text(body + '\n', encoding='utf-8')
         source = _codex_source(memories)
         persist_native_discovery([source], complete_scan=True, existing_consent=consent_state())
         plan = plan_connect('codex')
@@ -252,7 +255,7 @@ class TransferHomes:
             outcome = apply_connect(plan)
         assert outcome.reconciled is True, outcome
         assert outcome.lifecycle == 'current', outcome
-        return sorted(self._imported_ids_in(self.source, SOURCE_USER))
+        return sorted(self._imported_ids_in(self.source, self.source_user))
 
     def add_claude_family(self) -> dict[str, Any]:
         """Connect one workspace-scoped Claude family on the source through the real path."""
@@ -271,7 +274,7 @@ class TransferHomes:
         (workspace / 'docs').mkdir(parents=True, exist_ok=True)
         (workspace / 'docs' / 'guide.md').write_text('# Guide\n\nA source corpus document.\n', encoding='utf-8')
         with self.as_source():
-            before = set(self._imported_ids_in(self.source, SOURCE_USER))
+            before = set(self._imported_ids_in(self.source, self.source_user))
             register_workspace(
                 WorkspaceEntry(
                     workspace_id='ws-source',
@@ -303,11 +306,11 @@ class TransferHomes:
                 outcome = apply_connect(plan)
             assert outcome.reconciled is True, outcome
             assert outcome.lifecycle == 'current', outcome
-            after = set(self._imported_ids_in(self.source, SOURCE_USER))
+            after = set(self._imported_ids_in(self.source, self.source_user))
             return {
                 'source_ref': ref,
                 'imported_ids': sorted(after - before),
-                'record_ids': sorted(self.read_store(self.source, SOURCE_USER)['records']),
+                'record_ids': sorted(self.read_store(self.source, self.source_user)['records']),
             }
 
     def connect_local_claude_on_destination(self) -> Any:
@@ -382,29 +385,35 @@ class TransferHomes:
             with canonical_mutation(), mock.patch('daecore.sync.consent._import_sources', side_effect=_import):
                 return apply_connect(plan)
 
-    def disconnect_history_on_destination(self, *, discovered: bool) -> Any:
-        """Disconnect transferred Codex history without touching a local source."""
+    def seed_destination_disconnected_consent(self) -> None:
+        """Write one real current-schema revoked source without creating a mirror."""
         from daecore.memory.native_import import consent_state
-        from daecore.sync.consent import apply_disconnect, plan_disconnect
+        from daecore.memory.native_import.consent import _save_consent_entries
+        from daecore.sync.consent import _next_consent_entry, plan_connect
         from daecore.sync.discovery import persist_native_discovery
 
+        memories = self.destination_codex_root / 'memories'
+        memories.mkdir(parents=True, exist_ok=True)
+        (memories / 'memory_summary.md').write_text(
+            'A revoked local source whose consent bytes transfer must not change.\n',
+            encoding='utf-8',
+        )
+        source = _codex_source(memories)
         with self.as_destination():
-            if discovered:
-                memories = self.destination_codex_root / 'memories'
-                memories.mkdir(parents=True, exist_ok=True)
-                (memories / 'memory_summary.md').write_text(
-                    'A different destination-native Codex memory.\n',
-                    encoding='utf-8',
-                )
-                source = _codex_source(memories)
-                persist_native_discovery([source], complete_scan=True, existing_consent=consent_state())
-            history = next(
-                entry for key, entry in consent_state().items()
-                if key.startswith('transferred:codex:')
+            persist_native_discovery(
+                [source],
+                complete_scan=True,
+                existing_consent=consent_state(),
             )
-            plan = plan_disconnect(history['source_ref'])
-            with canonical_mutation():
-                return apply_disconnect(plan)
+            plan = plan_connect('codex')
+            entry = _next_consent_entry(
+                plan,
+                previous={},
+                enabled=False,
+                lifecycle='disconnected',
+                imported_count=0,
+            )
+            _save_consent_entries({plan.consent_key: entry})
 
     def destination_record_ids(
         self,
@@ -412,19 +421,326 @@ class TransferHomes:
         *,
         excluded_owned: set[str] | None = None,
     ) -> list[str]:
-        """Return the transferred ids after proving semantic source parity."""
+        """Return the published ids after proving the conversion is complete."""
+        from daecore.memory.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
         from daecore.memory.coordinates import Origin
+        from daecore.memory.schema import memory_id
 
         records = self.read_store(self.destination, DESTINATION_USER)['records']
         expected_owned = set(seeded['owned_ids']) - set(excluded_owned or ())
         assert expected_owned.issubset(records)
         assert not set(excluded_owned or ()) & set(records)
-        imported = [record for record in records.values() if record.origin is Origin.IMPORTED]
-        assert sorted(
-            (record.content, record.incarnation_id) for record in imported
-        ) == seeded['imported_semantics']
-        assert not set(seeded['imported_ids']) & {record.id for record in imported}
+        assert not [record for record in records.values() if record.origin is Origin.IMPORTED]
+        converted = {
+            record.id for record in records.values()
+            if record.origin_subtype == CONTINUITY_TRANSFER_SUBTYPE
+        }
+        assert converted == {
+            memory_id(content) for content in seeded['native_contents']
+        } - set(seeded['owned_ids'])
+        assert not set(seeded['imported_ids']) & set(records)
         return sorted(records)
+
+    def add_native_records(
+        self,
+        contents: list[str],
+        *,
+        seeded: dict[str, Any],
+        kind: str = 'codex',
+        consent_key: str = CODEX_CONSENT_KEY,
+        base: datetime | None = None,
+    ) -> list[str]:
+        """Add native mirror records under an already-consented family.
+
+        The real import path owns discovery and parsing, and the round trip
+        proves it end to end. A collapse test needs exact bodies instead, so
+        these rows use the exact persisted shape that path writes.
+        """
+        from daecore.config import load_config
+        from daecore.evidence_identity import EvidenceKind, derive
+        from daecore.memory.coordinates import Origin
+        from daecore.memory.schema import MemoryEvent, MemoryEventType, MemoryRecord
+        from daecore.memory.store import MemoryStore
+        from daecore.time_utils import format_time
+
+        at_base = base or datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
+        created: list[str] = []
+        with self.as_source():
+            store = MemoryStore(load_config())
+            try:
+                records = []
+                events = []
+                for index, content in enumerate(contents):
+                    source_uid = 'native:' + hashlib.sha256(
+                        f'{consent_key}\n{index}\n{content}'.encode()
+                    ).hexdigest()[:32]
+                    record_id = derive(EvidenceKind.IMPORTED, source_uid)
+                    at = at_base + timedelta(minutes=index)
+                    path = f'C:/old-device/{kind}/note-{index}.md'
+                    records.append(MemoryRecord(
+                        id=record_id,
+                        content=content,
+                        origin=Origin.IMPORTED,
+                        origin_subtype=kind,
+                        content_types=['observation'],
+                        workspace_id=None,
+                        tags=['imported', kind, 'memory_summary'],
+                        evidence={'source_path': path, 'provenance': kind},
+                        metadata={
+                            'type': 'constraint',
+                            '_daecore_provenance': kind,
+                            '_daecore_source_path': path,
+                            '_daecore_parser_source_path': path,
+                            '_daecore_source_kind': kind,
+                            '_daecore_source_consent_key': consent_key,
+                            '_daecore_source_uid': source_uid,
+                            '_daecore_imported_at': format_time(at),
+                        },
+                        created_at=at,
+                        updated_at=at,
+                        observed_at=at,
+                    ))
+                    events.append(MemoryEvent(
+                        record_id=record_id,
+                        event_type=MemoryEventType.CREATED,
+                        created_at=at,
+                        reason='native external memory imported',
+                    ))
+                    created.append(record_id)
+                with canonical_mutation():
+                    store.backend.commit_record_events(records, events)
+            finally:
+                store.close()
+        seeded['native_contents'] = sorted(seeded['native_contents'] + list(contents))
+        seeded['imported_ids'] = sorted(seeded['imported_ids'] + created)
+        seeded['record_ids'] = sorted(seeded['record_ids'] + created)
+        seeded['events'] += len(created)
+        return created
+
+    def append_source_refresh_events(self, record_id: str, *, count: int) -> int:
+        """Replay the ``CREATED`` events a re-synced native mirror accumulates."""
+        from daecore.config import load_config
+        from daecore.memory.schema import MemoryEvent, MemoryEventType
+        from daecore.memory.store import MemoryStore
+
+        with self.as_source():
+            store = MemoryStore(load_config())
+            try:
+                record = store.get(record_id)
+                assert record is not None
+                events = [
+                    MemoryEvent(
+                        record_id=record_id,
+                        event_type=MemoryEventType.CREATED,
+                        created_at=record.created_at + timedelta(days=7 * (index + 1)),
+                        reason='native external memory refreshed',
+                    )
+                    for index in range(count)
+                ]
+                with canonical_mutation():
+                    store.backend.commit_record_events([record], events)
+            finally:
+                store.close()
+        return count
+
+    def append_source_lifecycle_event(self, record_id: str, *, event_type: str) -> None:
+        """Write an owned-lifecycle event onto a mirror, which cannot earn one."""
+        from daecore.config import load_config
+        from daecore.memory.schema import MemoryEvent, MemoryEventType
+        from daecore.memory.store import MemoryStore
+
+        with self.as_source():
+            store = MemoryStore(load_config())
+            try:
+                record = store.get(record_id)
+                assert record is not None
+                with canonical_mutation():
+                    store.backend.commit_record_events([record], [MemoryEvent(
+                        record_id=record_id,
+                        event_type=MemoryEventType(event_type),
+                        created_at=record.updated_at,
+                        reason='hand-written event a mirror cannot earn',
+                    )])
+            finally:
+                store.close()
+
+    def withdraw_source_native_record(self, record_id: str) -> None:
+        """Withdraw one native mirror the way source reconciliation does.
+
+        The real writer stamps the old machine's absolute path, its consent
+        key, and its reconciliation epoch into the event metadata, which is
+        exactly the host state a transfer must not carry.
+        """
+        from daecore.config import load_config
+        from daecore.memory.schema import MemoryEvent, MemoryEventType
+        from daecore.memory.store import MemoryStore
+        from daecore.memory.validation import validate_record
+
+        with self.as_source():
+            store = MemoryStore(load_config())
+            try:
+                record = store.get(record_id)
+                assert record is not None
+                at = record.updated_at + timedelta(hours=1)
+                record.invalid_at = at
+                record.updated_at = at
+                validate_record(record)
+                event = MemoryEvent(
+                    record_id=record_id,
+                    event_type=MemoryEventType.SOURCE_WITHDRAWN,
+                    created_at=at,
+                    reason='native external memory source record withdrawn',
+                    metadata={
+                        'source_path': (record.metadata or {})['_daecore_source_path'],
+                        'source_consent_key': (
+                            (record.metadata or {})['_daecore_source_consent_key']
+                        ),
+                        'provenance': 'codex',
+                        'reconciliation_epoch_id': 'epoch-1',
+                        'evidence': 'positive_record_removal',
+                    },
+                )
+                with canonical_mutation():
+                    store.backend.commit_record_events([record], [event])
+            finally:
+                store.close()
+
+    def link_owned_record_to(
+        self,
+        content: str,
+        target_id: str,
+        *,
+        seeded: dict[str, Any],
+    ) -> str:
+        """Add one owned record whose durable link names ``target_id``."""
+        from daecore.config import load_config
+        from daecore.memory.schema import TierMode
+        from daecore.memory.store import MemoryStore
+        from tests._helpers.records import make_created_event, make_record
+
+        with self.as_source():
+            record = make_record(
+                content,
+                tier_mode=TierMode.PINNED_LONG,
+                linked_memory_ids=[target_id],
+            )
+            store = MemoryStore(load_config())
+            try:
+                with canonical_mutation():
+                    store.backend.commit_record_events(
+                        [record], [make_created_event(record.id, at=record.created_at)],
+                    )
+            finally:
+                store.close()
+        seeded['owned_ids'] = sorted(seeded['owned_ids'] + [record.id])
+        seeded['record_ids'] = sorted(seeded['record_ids'] + [record.id])
+        seeded['events'] += 1
+        return record.id
+
+    def add_source_edges(self, pairs: list[tuple[str, str]]) -> list[str]:
+        """Add coactivation relationships between exact source identities."""
+        from daecore.config import load_config
+        from daecore.memory.schema import MemoryEdge, MemoryEdgeType, memory_edge_id
+        from daecore.memory.store import MemoryStore
+
+        base = datetime(2026, 8, 30, 18, 0, tzinfo=UTC)
+        created: list[str] = []
+        with self.as_source():
+            edges: dict[str, Any] = {}
+            for index, (left, right) in enumerate(pairs):
+                edge_id = memory_edge_id(left, right, MemoryEdgeType.COACTIVATED)
+                edges[edge_id] = MemoryEdge(
+                    id=edge_id,
+                    source_id=left,
+                    target_id=right,
+                    edge_type=MemoryEdgeType.COACTIVATED,
+                    weight=1.0,
+                    activation_count=1,
+                    created_at=base + timedelta(minutes=index),
+                    updated_at=base + timedelta(minutes=index),
+                    metadata={},
+                )
+                created.append(edge_id)
+            store = MemoryStore(load_config())
+            try:
+                with canonical_mutation():
+                    existing = store.backend.read_edges()
+                    existing.update(edges)
+                    conn = store.backend._connection()
+                    conn.execute('BEGIN IMMEDIATE')
+                    store.backend._write_edges_core(conn, existing)
+                    conn.commit()
+            finally:
+                store.close()
+        return created
+
+    def backup_destination(self, destination_path: Path) -> Path:
+        """Take one same-installation checkpoint through the real backup path."""
+        from daecore.cli.backup_commands import _run_backup
+        from daecore.config import load_config
+
+        with self.as_destination(), cli_operation('store backup'):
+            outcome = _run_backup(load_config(), destination_path)
+        assert outcome.ok, outcome.detail
+        return Path(outcome.destination)
+
+    def restore_destination(self, checkpoint: Path) -> Any:
+        """Restore that checkpoint through the real restore path."""
+        from daecore.cli.backup_commands import _plan_restore, _run_restore
+        from daecore.config import load_config
+        from tests._helpers.model_stubs import model_free_release_stack
+
+        with self.as_destination(), model_free_release_stack(), cli_operation('store restore'):
+            config = load_config()
+            engine, plan = _plan_restore(config, checkpoint)
+            outcome = _run_restore(config, engine, plan)
+        assert outcome.ok, outcome.detail
+        return outcome
+
+    def destination_edges(self) -> dict[str, Any]:
+        from daecore.config import load_config
+        from daecore.memory.store import MemoryStore
+
+        with mock.patch.dict(os.environ, self.env_for(self.destination, DESTINATION_USER)):
+            store = MemoryStore(load_config(), create=False, recovery_ro=True)
+            try:
+                return {
+                    item.id: item
+                    for kind, item in store.backend.iter_transfer_snapshot()
+                    if kind == 'edge'
+                }
+            finally:
+                store.close()
+
+    def converted_id(self, content: str) -> str:
+        """The owned identity one native body becomes on the destination."""
+        from daecore.memory.schema import memory_id
+
+        return memory_id(content)
+
+    def annotate_source_record(
+        self,
+        record_id: str,
+        note: str,
+        *,
+        evidence_refs: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Append one operator note to a source record through the real verb."""
+        from daecore.config import load_config
+        from daecore.memory.correction import annotate_record
+        from daecore.memory.store import MemoryStore
+
+        with self.as_source():
+            store = MemoryStore(load_config())
+            try:
+                with canonical_mutation():
+                    return annotate_record(
+                        store, record_id, content=note, runtime='test-runtime',
+                        evidence_refs=evidence_refs,
+                        evidence_ref_resolver=lambda ref: ref,
+                    )
+            finally:
+                store.close()
 
     def mutate_source(self, content: str = 'A record written after the snapshot was bound.') -> str:
         from daecore.config import load_config
@@ -443,6 +759,42 @@ class TransferHomes:
             finally:
                 store.close()
         return record.id
+
+    def remember_on_source(self, content: str) -> str:
+        """Write one owned record on the source through the ordinary write path."""
+        from daecore.config import load_config
+        from daecore.memory.store import MemoryStore
+
+        with self.as_source():
+            store = MemoryStore(load_config())
+            try:
+                with canonical_mutation():
+                    return store.remember(content).record.id
+            finally:
+                store.close()
+
+    def supersede_on_source(self, record_id: str, replacement: str) -> str:
+        """Correct one owned record on the source; returns the winner's identity."""
+        from daecore.config import load_config
+        from daecore.memory.correction import supersede_record
+        from daecore.memory.store import MemoryStore
+
+        with self.as_source():
+            store = MemoryStore(load_config())
+            try:
+                with canonical_mutation():
+                    winner = store.remember(replacement).record
+                    supersede_record(
+                        store, record_id,
+                        reason='corrected on the source',
+                        winner=winner,
+                        winner_created=True,
+                        activate_winner=True,
+                        runtime='test-runtime',
+                    )
+                    return winner.id
+            finally:
+                store.close()
 
     def hold_source_record(self, record_id: str) -> None:
         """Quarantine one source record the way payload validation would."""
@@ -671,7 +1023,7 @@ class TransferHomes:
     def start_sender(self, receive_file: Path, *, decision: str = 'approve') -> subprocess.Popen:
         return subprocess.Popen(
             [sys.executable, str(SENDER_SCRIPT), str(receive_file), decision],
-            env=self.env_for(self.source, SOURCE_USER),
+            env=self.env_for(self.source, self.source_user),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=str(ROOT),
@@ -809,6 +1161,7 @@ class TransferHomes:
                 request=request,
                 staging_path=staging,
                 transfer_key=derive_transfer_key(bytes(master.key)),
+                master_key=bytes(master.key),
             )
             try:
                 bodies = [body for _index, body in snapshot.staging.iter_chunks(0)]
@@ -847,6 +1200,13 @@ class TransferHomes:
             'events': meta.get('event_count'),
             'edges': meta.get('edge_count'),
         }
+
+    def ledger_bytes(self, home: Path) -> bytes | None:
+        """The native-source consent file exactly as it sits on disk."""
+        from daecore.memory.native_import import CONSENT_FILENAME
+
+        path = home / CONSENT_FILENAME
+        return path.read_bytes() if path.is_file() else None
 
     def read_ledger(self, home: Path) -> dict[str, dict[str, Any]]:
         from daecore.memory.native_import import CONSENT_FILENAME
@@ -896,10 +1256,10 @@ class TransferHomes:
     def store_sha256(home: Path) -> str:
         return hashlib.sha256((home / 'projects' / 'default' / 'store.enc').read_bytes()).hexdigest()
 
-    def files_containing(self, needle: bytes) -> list[Path]:
-        """Every file under the test root whose bytes carry ``needle``."""
+    def files_containing(self, needle: bytes, *, under: Path | None = None) -> list[Path]:
+        """Every file under ``under`` (default: the test root) carrying ``needle``."""
         found: list[Path] = []
-        for path in self.root.rglob('*'):
+        for path in (under or self.root).rglob('*'):
             if path.is_file():
                 try:
                     if needle in path.read_bytes():
@@ -1019,9 +1379,11 @@ class ProtocolClient:
 
 
 __all__ = [
+    'CLAUDE_CONSENT_KEY',
+    'CLAUDE_CONTENT',
     'CODEX_CONSENT_KEY',
     'DESTINATION_USER',
-    'IMPORTED_CONTENT',
+    'NATIVE_CONTENT',
     'OWNED_CONTENTS',
     'SOURCE_USER',
     'ProtocolClient',

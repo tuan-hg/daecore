@@ -92,22 +92,49 @@ def _finish(outcome: TransferOutcome, *, as_json: bool, flow) -> int:
         data.emit_json(outcome.to_dict())
         return exit_codes.OK if outcome.ok else exit_codes.FAILED
     if outcome.ok:
-        if outcome.offered_counts is not None and outcome.counts != outcome.offered_counts:
+        if outcome.erasure_withheld:
+            offered_records = (outcome.offered_counts or {}).get('records', 0)
+            published_records = (outcome.counts or {}).get('records', 0)
             term.step(
                 'warn', 'destination authority applied',
                 detail=(
-                    f'{outcome.offered_counts["records"]} record(s) were offered; '
-                    f'{(outcome.counts or {}).get("records", 0)} were published and '
-                    f'{outcome.erasure_withheld} were withheld by permanent erasure'
+                    f'{offered_records} memor{"y" if offered_records == 1 else "ies"} '
+                    f'{"was" if offered_records == 1 else "were"} offered; '
+                    f'{published_records} '
+                    f'{"was" if published_records == 1 else "were"} published and '
+                    f'{outcome.erasure_withheld} '
+                    f'{"was" if outcome.erasure_withheld == 1 else "were"} withheld by '
+                    'permanent erasure'
                 ),
                 stream=sys.stderr,
             )
-        if outcome.source_families:
+        offered = outcome.offered_counts or {}
+        converted = max(
+            0,
+            int(offered.get('converted_native_records') or 0)
+            - int(offered.get('combined_native_duplicates') or 0),
+        )
+        if converted:
             term.step(
-                'info', 'historical native memory',
+                'info', 'native memory converted',
                 detail=(
-                    f'{", ".join(outcome.source_families)} remain searchable history. '
-                    'Native sources on the destination are discovered and connected separately.'
+                    f'{converted} memor{"y" if converted == 1 else "ies"} from the old '
+                    "device's Claude, Codex, and other native sources are now ordinary "
+                    'owned memory here and can be annotated, corrected, and forgotten. '
+                    "This machine's own native sources are connected separately. "
+                    'Documents and other source files were not moved: reattach and '
+                    'absorb the sources you want on this machine.'
+                ),
+                stream=sys.stderr,
+            )
+        if outcome.withheld_native_records:
+            withheld = outcome.withheld_native_records
+            term.step(
+                'info', 'forgotten memory withheld',
+                detail=(
+                    f'{withheld} native record{"" if withheld == 1 else "s"} stayed on '
+                    'this device because it permanently forgot that memory; a transfer '
+                    'never re-owns forgotten text'
                 ),
                 stream=sys.stderr,
             )
@@ -187,6 +214,17 @@ def cmd_export(args) -> int:
             detail=request.expires_at.isoformat(timespec='seconds'),
             persistent=True, stream=chrome,
         )
+        term.step(
+            'info', 'what moves',
+            detail=(
+                "Memory Daecore already owns keeps its identity and history. The old "
+                "device's Claude, Codex, and other native memory becomes ordinary "
+                'owned memory on the new machine, where it can be corrected and '
+                'permanently forgotten; it is no longer tied to a source. Documents '
+                'and other corpus files are not moved.'
+            ),
+            persistent=True, stream=chrome,
+        )
         _fingerprint_lines('recipient fingerprint', request.recipient_fingerprint, chrome)
         decision = approve_binary(
             prompt=(
@@ -252,14 +290,30 @@ def cmd_import(args) -> int:
 
     def _approve(presentation: TransferPresentation) -> bool:
         counts = presentation.counts
+        converted = counts['records'] - counts['preserved_records']
         term.step(
             'info', 'offered',
             detail=(
-                f'{counts["records"]} record(s) ({counts["owned_records"]} owned, '
-                f'{counts["imported_records"]} imported), {counts["events"]} event(s), '
-                f'{counts["edges"]} edge(s), {counts["source_families"]} source '
-                f'famil{"y" if counts["source_families"] == 1 else "ies"}, '
+                f'{counts["records"]} memor{"y" if counts["records"] == 1 else "ies"} '
+                f'({counts["preserved_records"]} the source already owned, keeping '
+                f'identity and history; {converted} newly converted from '
+                f'{counts["converted_native_records"]} native record(s); '
+                f'{counts["combined_native_duplicates"]} duplicate native record(s) '
+                'folded onto another converted record or memory the source already '
+                'owned, adding only bounded provenance, notes, and wordings), '
+                f'{counts["events"]} event(s), {counts["edges"]} edge(s), '
                 f'{presentation.total_bytes} byte(s) in {presentation.chunk_count} chunk(s)'
+            ),
+            persistent=True, stream=chrome,
+        )
+        term.step(
+            'info', 'what arrives',
+            detail=(
+                "The old device's Claude, Codex, and other native memory becomes "
+                'ordinary owned memory here: editable, correctable, and permanently '
+                'forgettable, and no longer tied to any source. Documents and other '
+                'corpus files are not moved; reattach and absorb them separately. '
+                "This machine's own native sources stay independent."
             ),
             persistent=True, stream=chrome,
         )
@@ -267,7 +321,8 @@ def cmd_import(args) -> int:
         decision = approve_binary(
             prompt=(
                 'Does the source terminal show exactly this transfer fingerprint? '
-                'Accepting publishes this memory into this empty installation.'
+                'Accepting publishes this memory into this empty installation and '
+                "makes the old device's native memory editable owned memory here."
             ),
             assume_yes=False,
             dry_run=False,

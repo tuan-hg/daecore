@@ -34,7 +34,6 @@ from daecore.transfer.members import (
     MEMBER_EDGE,
     MEMBER_EVENT,
     MEMBER_RECORD,
-    MEMBER_SOURCE_FAMILY,
     REPAIR_DOCTOR,
     REPAIR_SYNC_STATUS,
     MemberValidator,
@@ -44,7 +43,6 @@ from daecore.transfer.members import (
 from daecore.transfer.receipt import (
     PublicationReceipt,
     identity_sha256,
-    json_rows_sha256,
     publication_identity_sha256,
     receipt_document,
     update_json_digest,
@@ -226,7 +224,7 @@ def validate_staged_payload(
         raise TransferRefusal('payload_invalid', 'staged chunks do not cover the manifest')
     if payload_hash.hexdigest() != manifest.payload_sha256:
         raise TransferRefusal('payload_invalid', 'payload digest does not match the manifest')
-    validator = MemberValidator()
+    validator = MemberValidator(request_id=state.request().request_id)
     try:
         for kind, data in _staged_members(state):
             validator.observe(kind, data)
@@ -244,7 +242,6 @@ def validate_staged_payload(
 class _Admission:
     refused: set[str]
     unavailable: set[str]
-    families: dict[str, dict[str, Any]]
 
 
 def _plan_admission(
@@ -254,13 +251,24 @@ def _plan_admission(
 ) -> _Admission:
     """Decide, from identities alone, which members the destination admits."""
     from daecore.evidence_identity import EvidenceKind
-    from daecore.memory.reference_cleanup import owned_record_references, owned_references
+    from daecore.memory.reference_cleanup import (
+        owned_event_references,
+        owned_record_references,
+    )
 
     refused: set[str] = set()
     unavailable: set[str] = set()
     if erasure.marker_count:
         for record_id, incarnation in validator.incarnations.items():
-            if erasure.is_refused(record_id, incarnation):
+            # Exact-incarnation markers govern every incoming record. The
+            # identity-only marker has one narrower duty: prevent this request
+            # from automatically deriving forgotten words out of a native
+            # mirror. Preserved owned memory is moving under explicit operator
+            # approval and is not that automatic conversion path.
+            if erasure.is_refused(record_id, incarnation) or (
+                record_id in validator.newly_converted_record_ids
+                and erasure.is_identity_refused(record_id)
+            ):
                 refused.add(record_id)
         available_owned = {
             record_id for record_id in validator.record_ids
@@ -271,8 +279,8 @@ def _plan_admission(
             if kind == MEMBER_RECORD:
                 unavailable.update(owned_record_references(data) - available_owned)
             elif kind == MEMBER_EVENT:
-                unavailable.update(owned_references(data) - available_owned)
-    return _Admission(refused=refused, unavailable=unavailable, families=dict(validator.families))
+                unavailable.update(owned_event_references(data) - available_owned)
+    return _Admission(refused=refused, unavailable=unavailable)
 
 
 @dataclass
@@ -280,8 +288,7 @@ class _Published:
     record_ids: list[str]
     current_ids: list[str]
     counts: dict[str, int]
-    owned: int = 0
-    imported: int = 0
+    converted: int = 0
     _record_digest: Any = field(default_factory=hashlib.sha256, repr=False)
     _event_digest: Any = field(default_factory=hashlib.sha256, repr=False)
     _edge_digest: Any = field(default_factory=hashlib.sha256, repr=False)
@@ -307,37 +314,23 @@ def _admitted_members(
     admission: _Admission,
     published: _Published,
 ) -> Iterator[tuple[str, Any]]:
-    from daecore.memory.coordinates import Origin
-    from daecore.memory.reference_cleanup import DROP_REFERENCE_VALUE, scrub_owned_references
+    from daecore.memory.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
+    from daecore.memory.reference_cleanup import scrub_event_fields, scrub_record_fields
     from daecore.memory.schema import MemoryEdge, MemoryEvent, MemoryRecord
 
     unavailable = admission.unavailable
     for kind, data in _staged_members(state):
-        if kind == MEMBER_SOURCE_FAMILY:
-            continue
         if kind == MEMBER_RECORD:
             record = MemoryRecord.from_dict(data)
             if record.id in admission.refused:
                 continue
             if unavailable:
-                if record.superseded_by and record.superseded_by in unavailable:
-                    record.superseded_by = None
-                    record.superseded_at = None
-                if record.linked_memory_ids:
-                    linked = [v for v in record.linked_memory_ids if v not in unavailable]
-                    if len(linked) != len(record.linked_memory_ids):
-                        record.linked_memory_ids = linked
-                for field_name in ('tags', 'evidence', 'metadata', 'code_anchors'):
-                    value, changed = scrub_owned_references(getattr(record, field_name), unavailable)
-                    if changed:
-                        setattr(record, field_name, value)
+                scrub_record_fields(record, unavailable)
             published.record_ids.append(record.id)
             if record.is_current:
                 published.current_ids.append(record.id)
-            if record.origin is Origin.IMPORTED:
-                published.imported += 1
-            else:
-                published.owned += 1
+            if record.origin_subtype == CONTINUITY_TRANSFER_SUBTYPE:
+                published.converted += 1
             published.observe('record', record.to_dict())
             yield ('record', record)
         elif kind == MEMBER_EVENT:
@@ -345,12 +338,7 @@ def _admitted_members(
             if event.record_id in admission.refused:
                 continue
             if unavailable:
-                reason, reason_changed = scrub_owned_references(event.reason, unavailable)
-                metadata, metadata_changed = scrub_owned_references(event.metadata, unavailable)
-                if reason_changed:
-                    event.reason = None if reason is DROP_REFERENCE_VALUE else reason
-                if metadata_changed:
-                    event.metadata = metadata
+                scrub_event_fields(event, unavailable)
             published.observe('event', event.to_dict())
             yield ('event', event)
         elif kind == MEMBER_EDGE:
@@ -554,7 +542,6 @@ def _publish_fenced(
             try:
                 fence.mark_cutover()
                 fence.operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
-                fence.operation_context.require(Authority.CONFIGURATION, Effect.MUTATE)
                 fence.operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
 
                 publish_started = time.perf_counter()
@@ -569,7 +556,6 @@ def _publish_fenced(
                 )
                 crashpoint('transfer-published-pre-index')
 
-                families, family_identity = _publish_families(validator)
                 index_started = time.perf_counter()
                 index_chunk_count = _rebuild_index(config)
                 timings['index'] = _elapsed(index_started)
@@ -586,11 +572,6 @@ def _publish_fenced(
                     'record_payloads_sha256': record_payloads,
                     'event_payloads_sha256': event_payloads,
                     'edge_payloads_sha256': edge_payloads,
-                    'families': {
-                        key: str(family['source_id'])
-                        for key, family in validator.families.items()
-                    },
-                    'families_sha256': family_identity,
                     'index_memory_count': len(published.current_ids),
                     'index_memory_ids_sha256': identity_sha256(published.current_ids),
                 }
@@ -612,7 +593,6 @@ def _publish_fenced(
                     index_chunk_count=index_chunk_count,
                     verified=True,
                     timings_ms=timings,
-                    family_refs=families,
                 )
                 document = receipt_document(receipt)
                 # One encrypted write records the publication and its typed
@@ -692,38 +672,17 @@ def _publish_store(
             _admitted_members(state, admission, published),
             erasure_generation=erasure.generation,
         )
-        if counts['records'] != published.owned + published.imported:
+        if counts['records'] != len(published.record_ids):
             raise TransferError('published record count does not match the admitted members')
         published.counts = {
             'records': counts['records'],
-            'owned_records': published.owned,
-            'imported_records': published.imported,
+            'converted_records': published.converted,
             'events': counts['events'],
             'edges': counts['edges'],
-            'source_families': len(admission.families),
         }
         return published, len(admission.refused)
     finally:
         backend.close()
-
-
-def _publish_families(validator: MemberValidator) -> tuple[tuple[str, ...], str]:
-    from daecore.memory.native_import import NativeConsentError, consent_state
-    from daecore.memory.native_import.consent import record_transferred_families
-
-    if not validator.families:
-        return (), json_rows_sha256(())
-    try:
-        refs = record_transferred_families(list(validator.families.values()))
-        ledger = consent_state()
-        rows = [ledger[key] for key in sorted(validator.families)]
-        return refs, json_rows_sha256(rows)
-    except NativeConsentError as exc:
-        raise TransferRefusal(
-            'destination_not_empty',
-            f'native-source consent refused the transferred families: {exc}',
-            repair=REPAIR_SYNC_STATUS,
-        ) from exc
 
 
 def _rebuild_index(config: Any) -> int:

@@ -27,7 +27,7 @@ def _base() -> MemoryRecord:
 
 
 def test_valid_record_passes() -> None:
-    assert MEMORY_RECORD_VALIDATOR_REVISION == 3
+    assert MEMORY_RECORD_VALIDATOR_REVISION == 4
     validate_record(_base())  # no raise
 
 
@@ -287,3 +287,48 @@ def test_null_optional_fields_are_valid() -> None:
     rec.workspace_id = None
     rec.last_activated_at = None
     validate_record(rec)  # no raise — optional fields permitted nullable
+
+
+def test_alternate_phrasings_are_bounded_distinct_wordings() -> None:
+    from daecore.memory.schema import ALTERNATE_PHRASINGS_CAP, ALTERNATE_PHRASINGS_KEY
+
+    rec = _base()
+    rec.metadata[ALTERNATE_PHRASINGS_KEY] = ['C', ' c ']
+    validate_record(rec)
+
+    for bad, message in (
+        ('not a list', 'must be a list'),
+        ([''], 'non-empty strings'),
+        ([{'nested': 'junk'}], 'non-empty strings'),
+        (['same', 'same'], 'distinct wordings'),
+        (['c'], 'distinct wordings'),
+        (['x' * (200 * 1024 + 1)], 'content limit'),
+        ([f'wording {index}' for index in range(ALTERNATE_PHRASINGS_CAP + 1)], 'at most'),
+    ):
+        rec.metadata[ALTERNATE_PHRASINGS_KEY] = bad
+        with pytest.raises(RecordValidationError, match=message):
+            validate_record(rec)
+
+
+def test_mirrored_memory_never_carries_alternate_phrasings() -> None:
+    from daecore.evidence_identity import EvidenceKind, derive
+    from daecore.memory.schema import ALTERNATE_PHRASINGS_KEY
+
+    uid = 'native:abc'
+    at = datetime(2026, 6, 1, tzinfo=UTC)
+    rec = MemoryRecord(
+        id=derive(EvidenceKind.IMPORTED, uid),
+        content='Mirrored.',
+        origin=Origin.IMPORTED,
+        origin_subtype='codex',
+        content_types=['observation'],
+        metadata={IMPORTED_SOURCE_UID_KEY: uid},
+        created_at=at,
+        updated_at=at,
+        observed_at=at,
+    )
+    validate_record(rec)
+
+    rec.metadata[ALTERNATE_PHRASINGS_KEY] = ['mirrored.']
+    with pytest.raises(RecordValidationError, match='alternate phrasings'):
+        validate_record(rec)

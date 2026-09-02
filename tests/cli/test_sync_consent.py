@@ -619,73 +619,18 @@ def test_current_consent_schema_rejects_case_aliases_for_one_source_path(
         consent_state()
 
 
-def test_predecessor_consent_schema_names_the_required_conversion(tmp_path, monkeypatch):
-    predecessor = 2  # the one-time converter binds exactly this schema to the current one
+def test_an_unsupported_consent_schema_is_refused_and_the_file_is_left_alone(
+    tmp_path, monkeypatch,
+):
+    """Schema 2 is the sole contract; anything else refuses without rewriting."""
     home = _wire_home(tmp_path, monkeypatch)
     ledger = home / 'external_imports.json'
     ledger.parent.mkdir(parents=True, exist_ok=True)
-    ledger.write_text(
-        json.dumps({'schema_version': predecessor, 'sources': []}),
-        encoding='utf-8',
-    )
+    for stamp in (1, 3):
+        payload = json.dumps({'schema_version': stamp, 'sources': []})
+        ledger.write_text(payload, encoding='utf-8')
 
-    with pytest.raises(
-        NativeConsentError,
-        match=f'uses schema {predecessor}; convert the installation native-source state',
-    ):
-        consent_state()
+        with pytest.raises(NativeConsentError, match=f'unsupported schema {stamp}'):
+            consent_state()
 
-    assert json.loads(ledger.read_text(encoding='utf-8'))['schema_version'] == predecessor
-
-
-def test_transferred_history_never_binds_to_destination_discovery(tmp_path, monkeypatch):
-    from daecore.memory.native_import import consent_state
-    from daecore.memory.native_import.consent import record_transferred_families
-    from daecore.sync.consent import SourceConsentError, plan_connect
-    from daecore.sync.discovery import persist_native_discovery
-    from daecore.sync.identity import native_source_id, transferred_family_identity
-
-    _wire_home(tmp_path, monkeypatch)
-    history = transferred_family_identity(
-        kind='claude-code',
-        source_id=native_source_id('source-device-claude-family'),
-    )
-    record_transferred_families([{
-        **history,
-        'kind': 'claude-code',
-        'consented_at': '2026-08-30T00:00:00+00:00',
-        'last_indexed_at': None,
-        'imported_count': 1,
-    }])
-    transferred = consent_state()[history['consent_key']]
-    assert transferred['workspace_id'] is None and transferred['source_paths'] == []
-
-    memory = tmp_path / 'claude' / 'memory'
-    memory.mkdir(parents=True)
-    (memory / 'feedback_rules.md').write_text('Prefer exact decimals.', encoding='utf-8')
-    local_consent_key = 'imported:claude-code:C--moved-workspace'
-    discovered = persist_native_discovery(
-        [SimpleNamespace(
-            kind='claude-code',
-            consent_key=local_consent_key,
-            workspace_id='ws-moved',
-            path=memory,
-            files=(),
-            segment_key='',
-            readable=True,
-            scan_complete=True,
-        )],
-        complete_scan=True,
-        workspace_display={'ws-moved': 'moved'},
-        existing_consent=consent_state(),
-    )
-
-    with pytest.raises(SourceConsentError, match='transferred history and cannot reconnect'):
-        plan_connect(transferred['source_ref'])
-
-    local = next(row for row in discovered if row.consent_key == local_consent_key)
-    plan = plan_connect(local.source_ref)
-    assert plan.workspace_id == 'ws-moved'
-    assert plan.paths == (str(memory),)
-    assert plan.source_id == native_source_id(local_consent_key)
-    assert plan.source_id != transferred['source_id']
+        assert ledger.read_text(encoding='utf-8') == payload

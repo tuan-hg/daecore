@@ -34,9 +34,6 @@ LIFECYCLE_STALE = 'stale'
 LIFECYCLE_UNAVAILABLE = 'unavailable'
 LIFECYCLE_DISCONNECTING = 'disconnecting'
 LIFECYCLE_DISCONNECTED = 'disconnected'
-# A family whose mirror arrived through continuity transfer: searchable
-# history that never grants or reconnects a local source.
-LIFECYCLE_TRANSFERRED = 'transferred'
 LIFECYCLE_INVALID = 'invalid'
 LIFECYCLE_UNKNOWN = 'unknown'
 _ACTIONABLE_LIFECYCLES = frozenset({
@@ -422,12 +419,10 @@ def _native_consent_record(
     enabled = entry.get('enabled') is True
     native = watcher.get('native_memory') if isinstance(watcher.get('native_memory'), dict) else {}
     watcher_state = str(native.get('state') or 'unknown')
-    disconnected = lifecycle in {
+    keeps_lifecycle = lifecycle in {
         LIFECYCLE_DISCONNECTING,
         LIFECYCLE_DISCONNECTED,
     }
-    transferred = lifecycle == LIFECYCLE_TRANSFERRED
-    keeps_lifecycle = disconnected or transferred
     if discovered is None:
         availability = 'unavailable'
         if not keeps_lifecycle:
@@ -460,11 +455,6 @@ def _native_consent_record(
         repair = f'daecore sync disconnect {source_arg}'
     elif lifecycle == LIFECYCLE_DISCONNECTED:
         repair = None
-    elif transferred:
-        # This is historical imported evidence from another installation, not
-        # a grant to a source on this machine. Local discovery is a separate
-        # family, so there is intentionally no reconnect action.
-        repair = None
     elif not enabled:
         repair = f'daecore sync connect {source_arg}'
     elif lifecycle == LIFECYCLE_PENDING:
@@ -482,11 +472,7 @@ def _native_consent_record(
         workspace_id=workspace_id if isinstance(workspace_id, str) else None,
         display_attribution=str(display),
         paths=source_paths,
-        consent=(
-            'transferred' if transferred
-            else 'consented' if enabled
-            else 'revoked'
-        ),
+        consent='consented' if enabled else 'revoked',
         enabled='enabled' if enabled else 'disabled',
         availability=availability,
         lifecycle=lifecycle,
@@ -572,7 +558,6 @@ __all__ = [
     'LIFECYCLE_INVALID',
     'LIFECYCLE_PENDING',
     'LIFECYCLE_STALE',
-    'LIFECYCLE_TRANSFERRED',
     'LIFECYCLE_UNAVAILABLE',
     'LIFECYCLE_UNKNOWN',
     'SourceRecord',

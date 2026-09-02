@@ -54,10 +54,10 @@ from daecore.memory.backend_errors import (
 from daecore.memory.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 from daecore.memory.lifecycle import OUTCOME_COMMITTED, OUTCOME_DUPLICATE
 from daecore.memory.reference_cleanup import (
-    DROP_REFERENCE_VALUE,
+    owned_event_references,
     owned_record_references,
-    owned_references,
-    scrub_owned_references,
+    scrub_event_fields,
+    scrub_record_fields,
     scrub_record_references,
 )
 from daecore.memory.schema import (
@@ -101,6 +101,10 @@ _EVENT_INSERT_SQL = (
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
 _RECORD_REVISION_KEY = 'record_revision'
 _ERASURE_FLOOR_KEY = ERASURE_GENERATION_FLOOR_META_KEY
+DURABLE_REFERENCE_INDEX_REVISION = 2
+"""Semantic revision of the reconstructible durable-reference projection."""
+_REFERENCE_INDEX_STATE_KEY = 'durable_reference_index_revision'
+
 
 @dataclass
 class ErasureCommitCounts:
@@ -217,8 +221,10 @@ class SqlcipherBackend:
                 validate_encrypted_schema(conn)
             else:
                 validate_encrypted_schema(conn)
-            if store_existed and self._mode != 'recovery-ro':
-                self._revalidate_stale_holds(conn)
+            if self._mode != 'recovery-ro':
+                if store_existed:
+                    self._revalidate_stale_holds(conn)
+                self._converge_reference_index(conn)
         except BaseException:
             conn.close()
             raise
@@ -335,6 +341,107 @@ class SqlcipherBackend:
                     conn.execute(
                         "DELETE FROM daecore_meta WHERE key = 'classifier_version'"
                     )
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    @staticmethod
+    def _reference_index_revision(conn: Any) -> int:
+        row = conn.execute(
+            'SELECT value FROM runtime_state WHERE key = ?',
+            (_REFERENCE_INDEX_STATE_KEY,),
+        ).fetchone()
+        if row is None:
+            return 0
+        try:
+            revision = int(row[0])
+        except (TypeError, ValueError) as exc:
+            raise MemoryStoreIntegrityError(
+                'durable reference-index revision is malformed'
+            ) from exc
+        if revision < 0:
+            raise MemoryStoreIntegrityError(
+                'durable reference-index revision cannot be negative'
+            )
+        if revision > DURABLE_REFERENCE_INDEX_REVISION:
+            raise MemoryStoreIntegrityError(
+                'the durable reference index was written by a newer runtime'
+            )
+        return revision
+
+    @classmethod
+    def _rebuild_reference_index_core(cls, conn: Any) -> bool:
+        """Rebuild the derived index under the caller's write transaction.
+
+        The index is reconstructible state, so a semantic change advances one
+        durable revision and rebuilds through this permanent mechanism. Invalid
+        payloads contribute no rows: they are already withheld by their own
+        hold/event integrity path and cannot be served as evidence.
+        """
+
+        if cls._reference_index_revision(conn) == DURABLE_REFERENCE_INDEX_REVISION:
+            return False
+        conn.execute('DELETE FROM durable_reference_index')
+        for row in conn.execute('SELECT id, payload FROM records ORDER BY id'):
+            try:
+                payload = json.loads(row['payload'])
+                references = (
+                    owned_record_references(payload)
+                    if isinstance(payload, dict)
+                    else set()
+                )
+            except (TypeError, ValueError, RecursionError):
+                references = set()
+            cls._replace_reference_index_core(
+                conn,
+                owner_kind='record',
+                owner_id=str(row['id']),
+                references=references,
+            )
+        for row in conn.execute('SELECT event_id, payload FROM events ORDER BY rowid'):
+            try:
+                payload = json.loads(row['payload'])
+                references = (
+                    owned_event_references(payload)
+                    if isinstance(payload, dict)
+                    else set()
+                )
+            except (TypeError, ValueError, RecursionError):
+                references = set()
+            cls._replace_reference_index_core(
+                conn,
+                owner_kind='event',
+                owner_id=str(row['event_id']),
+                references=references,
+            )
+        conn.execute(
+            'INSERT INTO runtime_state(key, value) VALUES (?, ?) '
+            'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+            (_REFERENCE_INDEX_STATE_KEY, str(DURABLE_REFERENCE_INDEX_REVISION)),
+        )
+        return True
+
+    def _converge_reference_index(self, conn: Any) -> None:
+        """Bring the derived index to the current body/reference policy once."""
+
+        if self._reference_index_revision(conn) == DURABLE_REFERENCE_INDEX_REVISION:
+            return
+        from daecore.operations.runtime import domain_authority_scope
+
+        with domain_authority_scope(
+            internal_operation_type=_DIRECT_STORE_MUTATION,
+            authority=Authority.CANONICAL_STORE,
+            effect=Effect.MUTATE,
+        ):
+            try:
+                conn.execute('BEGIN IMMEDIATE')
+            except Exception as exc:  # noqa: BLE001 - another open will retry
+                if 'locked' in str(exc).lower() or 'busy' in str(exc).lower():
+                    return
+                raise
+            try:
+                self._rebuild_reference_index_core(conn)
                 conn.commit()
             except BaseException:
                 conn.rollback()
@@ -740,10 +847,7 @@ class SqlcipherBackend:
 
     @staticmethod
     def _event_references_from_payload(payload: dict[str, Any]) -> set[str]:
-        payload = dict(payload)
-        payload.pop('event_id', None)
-        payload.pop('record_id', None)
-        return owned_references(payload)
+        return owned_event_references(payload)
 
     @staticmethod
     def _replace_reference_index_core(
@@ -1159,6 +1263,7 @@ class SqlcipherBackend:
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
+            self._rebuild_reference_index_core(conn)
             current_incarnations: dict[str, str] = {}
             for offset in range(0, len(ordered_targets), 400):
                 batch = ordered_targets[offset:offset + 400]
@@ -1270,26 +1375,7 @@ class SqlcipherBackend:
                         f'reference-indexed survivor {survivor_id!r} cannot '
                         'be decoded for erasure convergence'
                     )
-                changed = False
-                if record.superseded_by in erased:
-                    record.superseded_by = None
-                    record.superseded_at = None
-                    changed = True
-                for field_name in (
-                    'linked_memory_ids',
-                    'tags',
-                    'evidence',
-                    'metadata',
-                    'code_anchors',
-                ):
-                    value = getattr(record, field_name)
-                    rewritten, field_changed = scrub_owned_references(
-                        value, erased,
-                    )
-                    if field_changed:
-                        setattr(record, field_name, rewritten)
-                        changed = True
-                if changed:
+                if scrub_record_fields(record, erased):
                     record.updated_at = utc_now()
                     self._upsert_record_core(conn, record)
                     self._enqueue_projection_core(conn, survivor_id, 'upsert')
@@ -1308,17 +1394,7 @@ class SqlcipherBackend:
                         f'reference-indexed event {event_id!r} cannot be '
                         'decoded for erasure convergence'
                     ) from exc
-                reason, reason_changed = scrub_owned_references(
-                    event.reason, erased,
-                )
-                metadata, metadata_changed = scrub_owned_references(
-                    event.metadata, erased,
-                )
-                if reason_changed:
-                    event.reason = None if reason is DROP_REFERENCE_VALUE else reason
-                if metadata_changed:
-                    event.metadata = metadata
-                if reason_changed or metadata_changed:
+                if scrub_event_fields(event, erased):
                     conn.execute('DELETE FROM events WHERE event_id = ?', (event_id,))
                     self._insert_event_core(conn, event)
 
@@ -2418,6 +2494,7 @@ def _edge_row(edge: MemoryEdge) -> tuple:
 
 
 __all__ = [
+    'DURABLE_REFERENCE_INDEX_REVISION',
     'STORE_FILENAME',
     'EncryptedDbUnavailable',
     'MemoryStoreIntegrityError',

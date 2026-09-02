@@ -62,9 +62,10 @@ from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 from daecore.paths import home
 
 CONSENT_FILENAME = 'external_imports.json'
-# Schema 3 adds the ``transferred`` lifecycle: searchable historical evidence
-# from another installation, with no local-source grant or reconnection path.
-CONSENT_SCHEMA_VERSION = 3
+# Native-source consent describes the sources this installation can read on
+# this machine. Nothing else writes it: continuity transfer converts another
+# device's native memory into owned memory and leaves this ledger untouched.
+CONSENT_SCHEMA_VERSION = 2
 # Source-FILE intake ceiling. A separate policy from the per-record content
 # ceiling, bounded by it: admitting a file larger than one record could hold
 # would guarantee refused chunks. Section parsing can still amplify an admitted

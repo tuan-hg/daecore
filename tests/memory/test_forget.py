@@ -88,7 +88,8 @@ def test_due_execution_deletes_the_exact_incarnation(tmp_path):
         config.memory_root.parent, key_config=config,
     ) as authority:
         assert authority.generation() == 1
-        assert authority.marker_count() == 1
+        # One exact-incarnation marker and one identity marker per target.
+        assert authority.marker_count() == 2
     assert store.backend.erasure_generation_floor() == 1
 
 

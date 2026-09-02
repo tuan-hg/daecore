@@ -125,19 +125,24 @@ def test_sender_decline_reads_nothing_and_the_request_expires(homes, short_lifet
 def test_destination_decline_ends_the_run_and_the_request_can_resume(homes, short_lifetime) -> None:
     homes.seed_source()
     homes.prepare_destination()
+    homes.seed_destination_disconnected_consent()
+    ledger_before = homes.ledger_bytes(homes.destination)
+    assert ledger_before is not None
 
     outcome, sent = homes.receive(approve=False)
 
     assert sent['ok'] is False and sent['refusal_code'] == 'approval_declined'
     assert sent['transfer_fingerprint']
     assert outcome.refusal_code == 'approval_declined'
-    assert homes.read_store(homes.destination, DESTINATION_USER)['provisioned'] is False
+    assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
+    assert homes.ledger_bytes(homes.destination) == ledger_before
     assert homes.receive_file.exists()
     assert len(homes.pending_requests()) == 1
 
     resumed, later = homes.receive()
     assert resumed.ok is True, resumed.to_dict()
     assert later['ok'] is True, later
+    assert homes.ledger_bytes(homes.destination) == ledger_before
     assert homes.pending_requests() == []
 
 
@@ -249,7 +254,7 @@ def test_source_staging_io_failure_is_a_typed_refusal(homes, monkeypatch) -> Non
     request, _key = new_receive_request(endpoint=Endpoint('127.0.0.1', free_port()))
     publish_receive_file(homes.receive_file, request)
 
-    def _disk_full(_self, _line):
+    def _disk_full(_self, _kind, **_fields):
         raise OSError('simulated staging write failure')
 
     monkeypatch.setattr(

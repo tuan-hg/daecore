@@ -75,15 +75,18 @@ def test_erasure_scrubs_record_and_event_references_via_reverse_index(tmp_path):
     execute_due_forgets(config, now=_DUE, store=store)
 
     restored = store.get(survivor.id)
-    assert target.id not in str(restored.to_dict())
-    assert '[erased-memory-reference]' in (
-        restored.metadata['annotations'][0]['content']
-    )
+    assert restored.linked_memory_ids == []
+    assert restored.evidence == {}
+    annotation = restored.metadata['annotations'][0]
+    assert annotation['content'] == f'note cites {target.id}'
+    assert annotation['evidence_refs'] == []
     event_row = store.backend._connection().execute(
         'SELECT reason, payload FROM events WHERE event_id = ?',
         (event.event_id,),
     ).fetchone()
-    assert target.id not in str(tuple(event_row))
+    assert target.id not in str(event_row['reason'])
+    assert '[erased-memory-reference]' in str(event_row['reason'])
+    assert target.id not in str(event_row['payload'])
     assert store.backend._connection().execute(
         'SELECT COUNT(*) FROM durable_reference_index WHERE target_id = ?',
         (target.id,),
@@ -147,3 +150,26 @@ def _ambient_operation_authority():
         initiator=Initiator.SCHEDULER,
     ):
         yield
+
+
+def test_erasure_keeps_a_survivor_alternate_phrasing_that_quotes_the_erased_id(tmp_path):
+    """A wording is a memory body; ordinary forget never rewrites one."""
+    from daecore.memory.schema import ALTERNATE_PHRASINGS_KEY
+
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    target = _remember(store, 'target')
+    wording = f'see {target.id} for the trap'
+    survivor = _remember(
+        store,
+        'survivor',
+        linked_memory_ids=[target.id],
+        metadata={ALTERNATE_PHRASINGS_KEY: [wording, target.id]},
+    )
+    _schedule(config, target)
+
+    execute_due_forgets(config, now=_DUE, store=store)
+
+    restored = store.get(survivor.id)
+    assert restored.linked_memory_ids == []
+    assert restored.metadata[ALTERNATE_PHRASINGS_KEY] == [wording, target.id]

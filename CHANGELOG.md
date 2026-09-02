@@ -12,24 +12,37 @@ Notable changes to Daecore are recorded here. The format follows
   creates a single-use, content-free receive file and waits; on the source,
   `daecore store export RECEIVE_FILE` validates it, has the operator confirm
   the recipient fingerprint before any memory is read, and streams one
-  coherent snapshot of owned and consented imported memory with its history
-  over TLS 1.3 pinned to the request. The destination confirms a transfer
+  coherent snapshot of its memory with its history over TLS 1.3 pinned to the
+  request. The destination confirms a transfer
   fingerprint both terminals show, stages the payload encrypted, publishes it
   as one journaled offline operation, rebuilds its index, verifies the result
   in a fresh process, then consumes the request and deletes its private key.
   Interrupted transfers resume by re-running the same command; the same
   request accepts only the same snapshot; permanent erasures on the
-  destination are honored. Transferred native-agent memory stays searchable
-  as pathless history under new historical `imp_` identities. Native sources
-  discovered on the new device are consented and mirrored separately, so its
-  different Claude or Codex history cannot overwrite the old device's evidence.
+  destination are honored. The old device's Claude, Codex, and other agent
+  memory becomes ordinary Daecore memory on the new machine, because there is
+  no source there to refresh or correct it: it can be annotated, corrected,
+  merged, pinned, and permanently forgotten, it goes dormant on the ordinary
+  schedule measured from when the old device first saw it, and it says where
+  its wording came from. Near-identical notes become one memory through the
+  same bounded note and alternate-wording FIFOs used by ordinary writes. The
+  new machine's own Claude and Codex sources are consented
+  and mirrored separately and never overwrite what arrived, and the transfer
+  never writes their consent. Documents and other absorbed sources do not
+  move; reattach and absorb them on the new machine. Memory this installation
+  permanently forgot is never re-owned by a move: `forget` now also marks the
+  memory's identity, so a surviving native mirror of the same words is
+  withheld, every reference to it is scrubbed, and the source says how many it
+  withheld. Deliberately remembering that text again still mints an admissible
+  new incarnation.
+- **Erasure scrubbing does not reinterpret wording as a link.** One rule now scrubs a record
+  wherever erasure reaches it, so an alternate phrasing preserved beside a
+  memory's body is never rewritten or dropped as though it were a link.
   `store export --format portable`, `--exclude-conversations`, `--non-interactive`,
   `--confirm-decrypt-export`, `store import archive`, `--force`, and
   `--confirm-decrypt-import` are unparseable; tar archives, decrypted
   manifests, merge, and replacement of a non-empty destination are removed
-  with no alias. The native-source consent ledger moves to schema 3; a
-  reviewed operator-only conversion outside tracked and shipped source
-  precedes promotion.
+  with no alias.
 
 - **Fixed: update and Doctor now preserve the real command result when a
   Windows terminal handle disappears (2026-08-31).** A final console flush can

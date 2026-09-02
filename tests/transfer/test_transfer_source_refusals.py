@@ -62,6 +62,28 @@ def test_a_malformed_record_refuses_the_transfer_and_names_the_repair(homes) -> 
     assert homes.read_store(homes.destination, DESTINATION_USER)['provisioned'] is False
 
 
+def test_an_owned_lifecycle_event_on_a_native_record_refuses_the_transfer(homes) -> None:
+    """A mirror cannot earn reaffirmation, so its history cannot be converted."""
+    seeded = homes.seed_source()
+    homes.prepare_destination()
+    (record_id,) = homes.add_native_records(
+        ['A native note carrying an event a mirror cannot earn.'], seeded=seeded,
+    )
+    homes.append_source_lifecycle_event(record_id, event_type='reaffirmed')
+    before = homes.store_sha256(homes.source)
+
+    outcome, sent = homes.receive()
+
+    assert sent['ok'] is False
+    assert sent['refusal_code'] == 'source_state_inconsistent'
+    assert 'reaffirmed' in sent['detail']
+    assert sent['recovery_command'] == 'daecore doctor --verbose'
+    assert _staging_left(homes) == []
+    assert homes.store_sha256(homes.source) == before
+    assert outcome.refusal_code == 'request_expired'
+    assert homes.read_store(homes.destination, DESTINATION_USER)['provisioned'] is False
+
+
 def test_an_imported_family_mid_disconnect_refuses_the_transfer(homes) -> None:
     homes.seed_source()
     homes.prepare_destination()

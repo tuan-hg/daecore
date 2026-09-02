@@ -79,6 +79,9 @@ def render_inspection_markdown(payload: dict) -> str:
             record['content'],
             '',
         ]
+        continuity = record.get('continuity')
+        if continuity:
+            lines += ['## Continuity', '', continuity['summary'], '']
         if annotations:
             lines += ['## Annotations', '']
             for annotation in annotations:

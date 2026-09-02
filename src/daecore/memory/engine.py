@@ -35,6 +35,8 @@ from daecore.memory.lifecycle import (
 from daecore.memory.policy import may_earn_lifecycle_events
 from daecore.memory.remember import RememberDisposition, RememberWriteResult
 from daecore.memory.schema import (
+    ALTERNATE_PHRASINGS_CAP,
+    ALTERNATE_PHRASINGS_KEY,
     MAX_MEMORY_CONTENT_BYTES,
     MemoryEvent,
     MemoryEventType,
@@ -149,11 +151,6 @@ _PRODUCER_HISTORY_CAP = 32
 # the origin list is a bounded sample).
 _CORROBORATION_ORIGINS_CAP = 64
 
-# Distinct incoming phrasings preserved on a near-dup suppress. The
-# incoming content is NEVER destroyed on a suppress-and-reinforce: it is kept
-# verbatim as an alternate phrasing of the matched record, capped FIFO so a
-# hot record reinforced from many reworded writes can't bloat its metadata.
-_ALTERNATE_PHRASINGS_CAP = 32
 
 def _apply_facet_restamp(record: MemoryRecord, change: FacetRestamp) -> None:
     """Rewrite exactly the classifier-owned fields of one authoritative record.
@@ -429,12 +426,12 @@ class Engine:
             # Preserve the suppressed write's exact wording. De-duplicate so a
             # repeated near-dup write does not append the same phrasing twice;
             # cap FIFO so a hot record cannot bloat its metadata.
-            phrasings = list(target.metadata.get('alternate_phrasings') or [])
+            phrasings = list(target.metadata.get(ALTERNATE_PHRASINGS_KEY) or [])
             if alternate_phrasing not in phrasings:
                 phrasings.append(alternate_phrasing)
-                if len(phrasings) > _ALTERNATE_PHRASINGS_CAP:
-                    phrasings = phrasings[-_ALTERNATE_PHRASINGS_CAP:]
-                target.metadata['alternate_phrasings'] = phrasings
+                if len(phrasings) > ALTERNATE_PHRASINGS_CAP:
+                    phrasings = phrasings[-ALTERNATE_PHRASINGS_CAP:]
+                target.metadata[ALTERNATE_PHRASINGS_KEY] = phrasings
         if exact_duplicate and may_earn_lifecycle_events(target):
             event = MemoryEvent(
                 record_id=target.id,

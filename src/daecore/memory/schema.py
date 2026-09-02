@@ -45,7 +45,7 @@ from daecore.time_utils import (
 # Independent payload-validator revision for record-hold revalidation. Schema
 # and validator semantics move separately: a validator-only fix must still
 # cause held rows to be reconsidered without pretending the payload changed.
-MEMORY_RECORD_VALIDATOR_REVISION = 3
+MEMORY_RECORD_VALIDATOR_REVISION = 4
 
 # An annotation is one additive note about an otherwise coherent memory. The
 # note is denormalized onto the record for O(1) recall rendering and linked to
@@ -55,6 +55,13 @@ MEMORY_RECORD_VALIDATOR_REVISION = 3
 ANNOTATIONS_KEY = 'annotations'
 ANNOTATIONS_STALE_KEY = 'annotations_stale'
 ANNOTATIONS_CAP = 16
+# Exact incoming wording preserved when a near-duplicate write is suppressed,
+# and when continuity transfer folds normalized-equivalent native memories onto
+# one owned identity. These are memory BODIES, not structural references: like
+# ``content`` they are exempt from reference collection and rewriting, and the
+# cap is FIFO so a hot record cannot bloat.
+ALTERNATE_PHRASINGS_KEY = 'alternate_phrasings'
+ALTERNATE_PHRASINGS_CAP = 32
 ANNOTATION_CONTENT_MAX = 512
 ANNOTATION_EVIDENCE_REFS_MAX = 32
 ANNOTATION_ENTRY_FIELDS = frozenset({
@@ -165,6 +172,41 @@ def validate_annotation_collections(metadata: object) -> None:
                     'one annotation event cannot appear more than once on a record'
                 )
             seen_event_ids.add(event_id)
+
+
+def validate_alternate_phrasings(metadata: object, *, content: str) -> None:
+    """Enforce the alternate-phrasing shape anywhere record metadata is durably embedded.
+
+    Every phrasing is one exact wording kept beside the canonical body: a
+    non-empty string within the memory content limit, distinct from the body
+    and from every other phrasing, at most ``ALTERNATE_PHRASINGS_CAP`` of them.
+    """
+
+    if not isinstance(metadata, dict):
+        raise ValueError('memory metadata must be an object')
+    raw_phrasings = metadata.get(ALTERNATE_PHRASINGS_KEY, [])
+    if not isinstance(raw_phrasings, list):
+        raise ValueError(f'{ALTERNATE_PHRASINGS_KEY} must be a list')
+    if len(raw_phrasings) > ALTERNATE_PHRASINGS_CAP:
+        raise ValueError(
+            f'{ALTERNATE_PHRASINGS_KEY} must contain at most '
+            f'{ALTERNATE_PHRASINGS_CAP} wordings'
+        )
+    seen: set[str] = set()
+    for phrasing in raw_phrasings:
+        if not isinstance(phrasing, str) or not phrasing.strip():
+            raise ValueError(f'{ALTERNATE_PHRASINGS_KEY} entries must be non-empty strings')
+        if (
+            len(phrasing) > MAX_MEMORY_CONTENT_BYTES
+            or len(phrasing.encode('utf-8')) > MAX_MEMORY_CONTENT_BYTES
+        ):
+            raise ValueError(
+                f'{ALTERNATE_PHRASINGS_KEY} entries must fit the '
+                f'{MAX_MEMORY_CONTENT_BYTES}-byte memory content limit'
+            )
+        if phrasing == content or phrasing in seen:
+            raise ValueError(f'{ALTERNATE_PHRASINGS_KEY} entries must be distinct wordings')
+        seen.add(phrasing)
 
 
 def _require_current_payload_schema(

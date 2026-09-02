@@ -1,0 +1,1121 @@
+"""Another device's native memory becomes this installation's own memory.
+
+Owned ``mem_`` records keep their identity and history. Every native ``imp_``
+record is converted before the manifest is hashed, so the destination holds
+ordinary owned memory with no source, no consent grant, and no watcher. These
+tests pin the rules that conversion cannot get wrong: which body is canonical
+when content-derived identity collapses several records onto one, what
+provenance survives, which events are truthful afterwards, how the reference
+graph is re-keyed, and that the destination's own native sources stay
+independent.
+
+"""
+from __future__ import annotations
+
+import json
+import pathlib
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+
+import daecore
+from tests.transfer._harness import (
+    CLAUDE_CONTENT,
+    CODEX_CONSENT_KEY,
+    DESTINATION_USER,
+    OWNED_CONTENTS,
+    SOURCE_USER,
+    TransferHomes,
+)
+
+DECIMAL_NOTE = 'Prefer Decimal for money, never a binary float.'
+DECIMAL_REWORDED = 'prefer   DECIMAL for money,\nnever a binary float.'
+DECIMAL_THIRD = 'Prefer decimal for money, never a binary float.'
+
+
+@pytest.fixture
+def homes(tmp_path) -> TransferHomes:
+    return TransferHomes(tmp_path)
+
+
+def _destination_records(homes: TransferHomes) -> dict:
+    return homes.read_store(homes.destination, DESTINATION_USER)['records']
+
+
+def _open_source_store():
+    from daecore.config import load_config
+    from daecore.memory.store import MemoryStore
+
+    return MemoryStore(load_config())
+
+
+def _sync_status_json(homes: TransferHomes, capsys) -> dict:
+    from daecore.cli import exit_codes
+    from daecore.cli.sync_commands import cmd_sync
+
+    with homes.as_destination():
+        rc = cmd_sync(SimpleNamespace(
+            sync_mode='manual', sync_action='status', source_ref=None,
+            json=True, dry_run=False, yes=False,
+        ))
+    captured = capsys.readouterr()
+    assert rc in {exit_codes.OK, exit_codes.DRIFT}, captured.err
+    return json.loads(captured.out)
+
+
+def test_an_unrepresentable_converted_record_returns_a_typed_refusal() -> None:
+    """A producer-contract failure must not escape as a CLI traceback."""
+    from daecore.memory.continuity_provenance import MAX_CONTINUITY_PROVENANCE_KINDS
+    from daecore.memory.schema import memory_id
+    from daecore.transfer.contracts import TransferRefusal
+    from daecore.transfer.convert import NativeTarget, build_converted_record
+    from tests._helpers.records import make_record
+
+    body = 'A converted record with too many claimed native products.'
+    winner = make_record(body).to_dict()
+    winner['id'] = 'imp_' + 'a' * 64
+    when = datetime(2026, 9, 1, tzinfo=UTC)
+    target = NativeTarget(
+        target_id=memory_id(body),
+        kinds={
+            f'provider-{index}'
+            for index in range(MAX_CONTINUITY_PROVENANCE_KINDS + 1)
+        },
+        first_seen=when,
+        last_seen=when,
+        observed_at=when,
+        any_current=True,
+        count=1,
+        winner_id=winner['id'],
+    )
+
+    with pytest.raises(TransferRefusal) as refused:
+        build_converted_record(
+            target,
+            winner=winner,
+            contributors=[winner],
+            request_id='b' * 64,
+        )
+
+    assert refused.value.code == 'continuity_merge_unrepresentable'
+
+
+def test_a_full_owned_metadata_fifo_accepts_one_more_native_copy() -> None:
+    """Normal capped state must transfer through the same FIFO policy as live writes."""
+    from daecore.memory.schema import (
+        ALTERNATE_PHRASINGS_CAP,
+        ALTERNATE_PHRASINGS_KEY,
+        ANNOTATIONS_CAP,
+        ANNOTATIONS_KEY,
+        memory_id,
+    )
+    from daecore.transfer.convert import NativeTarget, merge_native_into_owned
+    from tests._helpers.evidence_ids import evt_ref, imp_ref
+    from tests._helpers.records import make_record
+
+    body = 'A capped owned record can still move to another installation.'
+    owned = make_record(body)
+    old_phrasings = [f'older wording {index}' for index in range(ALTERNATE_PHRASINGS_CAP)]
+    old_notes = [
+        {
+            'event_id': evt_ref(f'old annotation {index}'),
+            'content': f'older note {index}',
+            'evidence_refs': [],
+            'runtime': 'test',
+            'at': f'2026-08-{index + 1:02d}T00:00:00Z',
+        }
+        for index in range(ANNOTATIONS_CAP)
+    ]
+    owned.metadata = {
+        ALTERNATE_PHRASINGS_KEY: old_phrasings,
+        ANNOTATIONS_KEY: old_notes,
+    }
+    incoming_phrasing = 'newest wording from native memory'
+    incoming_note = {
+        'event_id': evt_ref('new annotation'),
+        'content': 'newest note from native memory',
+        'evidence_refs': [],
+        'runtime': 'test',
+        'at': '2026-09-01T00:00:00Z',
+    }
+    note_contributor = {
+        'id': imp_ref('one more native copy'),
+        'content': body,
+        'metadata': {ANNOTATIONS_KEY: [incoming_note]},
+        'linked_memory_ids': [],
+    }
+    phrasing_contributor = {
+        'id': imp_ref('one more native wording'),
+        'content': incoming_phrasing,
+        'metadata': {},
+        'linked_memory_ids': [],
+    }
+    when = datetime(2026, 9, 1, tzinfo=UTC)
+    target = NativeTarget(
+        target_id=memory_id(body),
+        kinds={'codex'},
+        first_seen=when,
+        last_seen=when,
+        observed_at=when,
+        any_current=True,
+        count=2,
+    )
+
+    merged = merge_native_into_owned(
+        owned.to_dict(),
+        target,
+        contributors=[note_contributor, phrasing_contributor],
+    )
+
+    assert merged['metadata'][ALTERNATE_PHRASINGS_KEY] == [
+        *old_phrasings[1:], incoming_phrasing,
+    ]
+    assert merged['metadata'][ANNOTATIONS_KEY] == [*old_notes[1:], incoming_note]
+
+
+def test_combined_relationship_corruption_is_a_typed_source_refusal() -> None:
+    from daecore.transfer.contracts import TransferRefusal
+    from daecore.transfer.convert import combine_edges
+
+    malformed = {
+        'created_at': None,
+        'updated_at': '2026-09-01T00:00:00Z',
+        'weight': 1.0,
+        'activation_count': 1,
+        'metadata': {},
+    }
+    with pytest.raises(TransferRefusal) as refused:
+        combine_edges([('edge_' + 'a' * 64, malformed), ('edge_' + 'b' * 64, malformed)])
+
+    assert refused.value.code == 'source_state_inconsistent'
+    assert refused.value.repair == 'daecore doctor --verbose'
+
+
+def test_manifest_conversion_split_is_proved_by_request_bound_events() -> None:
+    """Coordinated understatement cannot preserve the old arithmetic loophole."""
+    from daecore.memory.schema import memory_id
+    from daecore.transfer.contracts import TransferRefusal
+    from daecore.transfer.convert import (
+        NativeTarget,
+        build_converted_record,
+        converted_creation_event,
+    )
+    from daecore.transfer.members import MEMBER_EVENT, MEMBER_RECORD, MemberValidator
+    from tests._helpers.records import make_record
+
+    body = 'One native row becomes one request-bound owned memory.'
+    request_id = 'b' * 64
+    winner = make_record(body).to_dict()
+    winner['id'] = 'imp_' + 'c' * 64
+    when = datetime(2026, 9, 1, tzinfo=UTC)
+    target = NativeTarget(
+        target_id=memory_id(body),
+        kinds={'codex'},
+        first_seen=when,
+        last_seen=when,
+        observed_at=when,
+        any_current=True,
+        count=1,
+        winner_id=winner['id'],
+    )
+    validator = MemberValidator(request_id=request_id)
+    validator.observe(
+        MEMBER_RECORD,
+        build_converted_record(
+            target,
+            winner=winner,
+            contributors=[winner],
+            request_id=request_id,
+        ),
+    )
+    validator.observe(
+        MEMBER_EVENT,
+        converted_creation_event(target, request_id=request_id),
+    )
+
+    with pytest.raises(TransferRefusal, match='request-bound events'):
+        validator.require_counts({
+            'records': 1,
+            'preserved_records': 0,
+            'converted_native_records': 2,
+            'combined_native_duplicates': 1,
+            'events': 1,
+            'edges': 0,
+        })
+
+
+def test_unconverted_imported_links_refuse_but_quoted_note_text_remains_text() -> None:
+    from daecore.transfer.contracts import TransferRefusal
+    from daecore.transfer.members import MemberValidator
+    from tests._helpers.records import make_record
+
+    imported = 'imp_' + 'd' * 64
+    event_id = 'evt_' + 'e' * 64
+
+    def _payload(evidence_refs: list[str]) -> dict:
+        record = make_record('an owned record carrying a native citation')
+        record.metadata = {
+            'annotations': [{
+                'event_id': event_id,
+                'content': f'The note quotes {imported} as exact prose.',
+                'evidence_refs': evidence_refs,
+                'runtime': 'test',
+                'at': '2026-09-01T00:00:00Z',
+            }],
+        }
+        return record.to_dict()
+
+    MemberValidator().observe('record', _payload([]))
+    with pytest.raises(TransferRefusal) as refused:
+        MemberValidator().observe('record', _payload([imported]))
+
+    assert refused.value.code == 'source_state_inconsistent'
+
+
+# ---------------------------------------------------------------------------
+# Identity collapse
+# ---------------------------------------------------------------------------
+
+
+def test_normalized_equivalent_native_wordings_collapse_onto_one_owned_memory(homes) -> None:
+    """Three byte-different bodies with one normalized form become one memory."""
+    from daecore.memory.continuity_provenance import CONTINUITY_PROVENANCE_KEY
+    from daecore.memory.schema import ALTERNATE_PHRASINGS_KEY, memory_id
+
+    seeded = homes.seed_source()
+    homes.add_native_records(
+        [DECIMAL_NOTE, DECIMAL_REWORDED, DECIMAL_THIRD], seeded=seeded,
+    )
+    homes.prepare_destination()
+    target = memory_id(DECIMAL_NOTE)
+    assert memory_id(DECIMAL_REWORDED) == target
+    assert memory_id(DECIMAL_THIRD) == target
+
+    outcome, sent = homes.receive()
+
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True
+    assert outcome.offered_counts['converted_native_records'] == 4
+    assert outcome.offered_counts['combined_native_duplicates'] == 2
+    assert (
+        outcome.offered_counts['records']
+        == outcome.offered_counts['preserved_records'] + 2
+    )
+
+    records = _destination_records(homes)
+    combined = records[target]
+    # The earliest body wins; the other wordings are preserved verbatim
+    # through the existing alternate-phrasing mechanism, never dropped.
+    assert combined.content == DECIMAL_NOTE
+    assert combined.metadata[ALTERNATE_PHRASINGS_KEY] == [
+        DECIMAL_REWORDED, DECIMAL_THIRD,
+    ]
+    provenance = combined.metadata[CONTINUITY_PROVENANCE_KEY]
+    assert provenance['combined'] == 3
+    assert provenance['kinds'] == ['codex']
+    # One creation event for the combined identity, not one per source record.
+    events = [
+        event for event in homes.read_store(homes.destination, DESTINATION_USER)['event_list']
+        if event.record_id == target
+    ]
+    assert [event.event_type.value for event in events] == ['created']
+    assert combined.dormancy_basis_event_id == events[0].event_id
+
+
+def test_a_native_duplicate_of_an_owned_memory_keeps_the_owned_record(homes) -> None:
+    """The source already owned this statement, so its history is untouched."""
+    from daecore.memory.continuity_provenance import (
+        CONTINUITY_PROVENANCE_KEY,
+        CONTINUITY_TRANSFER_SUBTYPE,
+    )
+    from daecore.memory.schema import memory_id
+    from daecore.transfer.convert import absorbed_native_event_id
+
+    seeded = homes.seed_source()
+    owned_body = OWNED_CONTENTS[0]
+    target = memory_id(owned_body)
+    assert target in seeded['owned_ids']
+    source_before = homes.read_store(homes.source, SOURCE_USER)['records'][target]
+    homes.add_native_records([owned_body], seeded=seeded)
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True
+    assert outcome.offered_counts['converted_native_records'] == 2
+    assert outcome.offered_counts['combined_native_duplicates'] == 1
+
+    records = _destination_records(homes)
+    kept = records[target]
+    # The owned record stays canonical: identity, body, producer, and its
+    # materialized lifecycle are exactly what the source held.
+    assert kept.content == owned_body
+    assert kept.origin_subtype != CONTINUITY_TRANSFER_SUBTYPE
+    assert kept.origin_subtype == source_before.origin_subtype
+    assert kept.tier_mode == source_before.tier_mode
+    assert kept.dormant_at == source_before.dormant_at
+    assert kept.dormancy_basis_event_id == source_before.dormancy_basis_event_id
+    assert kept.metadata[CONTINUITY_PROVENANCE_KEY]['combined'] == 1
+
+    events = [
+        event for event in homes.read_store(homes.destination, DESTINATION_USER)['event_list']
+        if event.record_id == target
+    ]
+    kinds = [event.event_type.value for event in events]
+    assert 'created' in kinds
+    # The absorbed native duplicate is recorded once, under an identity bound
+    # to this exact transfer request, and explicitly earns nothing.
+    absorbed = [
+        event for event in events
+        if event.event_id == absorbed_native_event_id(
+            str(outcome.request_id),
+            target,
+            1,
+        )
+    ]
+    assert len(absorbed) == 1
+    assert absorbed[0].event_type.value == 'reinforced'
+    assert absorbed[0].metadata['lifecycle_credit'] is False
+
+
+def test_a_native_refresh_history_never_becomes_lifecycle_credit(homes) -> None:
+    """Repeated source imports are provenance, not reaffirmation."""
+    from daecore.memory.lifecycle import SHORT_DORMANCY
+    from daecore.memory.schema import memory_id
+
+    seeded = homes.seed_source()
+    (record_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
+    # A native record that re-synced many times carries many CREATED events.
+    # Every one of them is condensed into provenance rather than published.
+    homes.append_source_refresh_events(record_id, count=4)
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True
+
+    target = memory_id(DECIMAL_NOTE)
+    converted = _destination_records(homes)[target]
+    events = [
+        event for event in homes.read_store(homes.destination, DESTINATION_USER)['event_list']
+        if event.record_id == target
+    ]
+    assert [event.event_type.value for event in events] == ['created']
+    # Dormancy is anchored on first sight, not on the last refresh.
+    assert converted.dormancy_basis_event_at == converted.created_at
+    assert converted.dormant_at == converted.created_at + SHORT_DORMANCY
+
+
+# ---------------------------------------------------------------------------
+# Notes, authorship, and the reference graph
+# ---------------------------------------------------------------------------
+
+
+def test_notes_on_native_memory_survive_conversion_with_their_events(homes) -> None:
+    from daecore.memory.schema import (
+        ANNOTATIONS_KEY,
+        ANNOTATIONS_STALE_KEY,
+        memory_id,
+    )
+
+    seeded = homes.seed_source()
+    first, second = homes.add_native_records(
+        [DECIMAL_NOTE, DECIMAL_REWORDED], seeded=seeded,
+    )
+    homes.annotate_source_record(first, 'Checked against the ledger spec.')
+    homes.annotate_source_record(second, 'The reworded copy came from an old export.')
+    seeded['events'] += 2
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True
+
+    target = memory_id(DECIMAL_NOTE)
+    destination = homes.read_store(homes.destination, DESTINATION_USER)
+    combined = destination['records'][target]
+    live = combined.metadata[ANNOTATIONS_KEY]
+    stale = combined.metadata[ANNOTATIONS_STALE_KEY]
+    # The winner's own note still describes the canonical body; the loser's
+    # note described different words, so it is archived rather than dropped.
+    assert [item['content'] for item in live] == ['Checked against the ledger spec.']
+    assert [item['content'] for item in stale] == [
+        'The reworded copy came from an old export.',
+    ]
+    assert all(item['runtime'] == 'test-runtime' for item in (*live, *stale))
+
+    # Every note still resolves to its authoritative event, now on the
+    # converted record. Deep assurance checks exactly this linkage.
+    by_id = {event.event_id: event for event in destination['event_list']}
+    for item in (*live, *stale):
+        event = by_id[item['event_id']]
+        assert event.record_id == target
+        assert event.event_type.value == 'annotated'
+        assert event.metadata['content'] == item['content']
+
+
+def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> None:
+    """Structural links move to the new identity; quoted text stays text."""
+    from daecore.memory.schema import memory_id
+
+    seeded = homes.seed_source()
+    (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
+    quoting = f'The old note {native_id} is quoted inside this body verbatim.'
+    linker_id = homes.link_owned_record_to(quoting, native_id, seeded=seeded)
+    note = f'This annotation quotes {native_id} as text.'
+    homes.annotate_source_record(linker_id, note, evidence_refs=[native_id])
+    seeded['events'] += 1
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True
+
+    target = memory_id(DECIMAL_NOTE)
+    records = _destination_records(homes)
+    linker = records[memory_id(quoting)]
+    assert linker.linked_memory_ids == [target]
+    # The body is exact user evidence and keeps the identity the user typed.
+    assert native_id in linker.content
+    assert target not in linker.content
+    annotation = linker.metadata['annotations'][0]
+    assert annotation['content'] == note
+    assert annotation['evidence_refs'] == [target]
+
+
+def test_relationship_endpoints_collapse_without_duplicates_or_self_edges(homes) -> None:
+    from daecore.memory.schema import memory_edge_id, memory_id
+
+    seeded = homes.seed_source()
+    first, second = homes.add_native_records(
+        [DECIMAL_NOTE, DECIMAL_REWORDED], seeded=seeded,
+    )
+    owned = seeded['owned_ids'][0]
+    # Two edges whose endpoints collapse onto the same pair, plus one whose
+    # endpoints collapse onto each other.
+    homes.add_source_edges([(first, owned), (second, owned), (first, second)])
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True
+
+    target = memory_id(DECIMAL_NOTE)
+    destination = homes.read_store(homes.destination, DESTINATION_USER)
+    assert destination['edges'] == seeded['edges'] + 1
+    edges = homes.destination_edges()
+    combined = edges[memory_edge_id(target, owned)]
+    assert combined.activation_count == 2
+    assert all(edge.source_id != edge.target_id for edge in edges.values())
+
+
+# ---------------------------------------------------------------------------
+# The destination's own sources stay independent
+# ---------------------------------------------------------------------------
+
+
+def test_the_destination_keeps_its_own_native_sources_and_consent(homes, capsys) -> None:
+    from daecore.memory.native_import import consent_state
+    from daecore.memory.schema import memory_id
+
+    seeded = homes.seed_source()
+    claude = homes.add_claude_family()
+    seeded['native_contents'] = sorted(
+        seeded['native_contents'] + [
+            homes.read_store(homes.source, SOURCE_USER)['records'][record_id].content
+            for record_id in claude['imported_ids']
+        ]
+    )
+    seeded['imported_ids'] = sorted(seeded['imported_ids'] + claude['imported_ids'])
+    seeded['record_ids'] = sorted(seeded['record_ids'] + claude['imported_ids'])
+    seeded['events'] += len(claude['imported_ids'])
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True
+
+    # No old-device family reached the destination's consent at all.
+    with homes.as_destination():
+        ledger = consent_state()
+    assert ledger == {}
+    status = _sync_status_json(homes, capsys)
+    # Only this machine's own discovered sources are listed, none consented and
+    # none carrying old-device history.
+    assert all(row['consent'] != 'transferred' for row in status['sources'])
+    assert all('-history@' not in row['source_ref'] for row in status['sources'])
+    assert 'transferred' not in json.dumps(status)
+
+    converted_claude = next(
+        record for record in _destination_records(homes).values()
+        if CLAUDE_CONTENT in record.content
+    )
+    assert converted_claude.workspace_id is None
+    assert str(homes.source_claude_root) not in json.dumps(converted_claude.to_dict())
+
+    before = set(_destination_records(homes))
+    connected = homes.connect_local_codex_on_destination()
+    assert connected.reconciled is True and connected.lifecycle == 'current'
+    connected_claude = homes.connect_local_claude_on_destination()
+    assert connected_claude.reconciled is True
+
+    after = _destination_records(homes)
+    # The local sources add their own imported records and overwrite none of
+    # the converted memory.
+    assert before.issubset(after)
+    local = {record.id for record in after.values() if record.id.startswith('imp_')}
+    assert local and local.isdisjoint(before)
+    with homes.as_destination():
+        ledger = consent_state()
+    assert set(ledger) == {
+        CODEX_CONSENT_KEY, 'imported:claude-code:C--destination-workspace',
+    }
+    assert all(entry['lifecycle'] == 'current' for entry in ledger.values())
+    assert memory_id(seeded['native_contents'][0]) in after
+
+
+def test_disconnecting_a_local_source_cannot_remove_converted_memory(homes) -> None:
+    from daecore.sync.consent import apply_disconnect, plan_disconnect
+    from tests.transfer._harness import canonical_mutation
+
+    seeded = homes.seed_source()
+    homes.prepare_destination()
+    outcome, sent = homes.receive()
+    assert outcome.ok is True and sent['ok'] is True
+    converted = homes.destination_record_ids(seeded)
+
+    homes.connect_local_codex_on_destination()
+    with homes.as_destination():
+        plan = plan_disconnect('codex')
+        with canonical_mutation():
+            result = apply_disconnect(plan)
+    assert result.lifecycle == 'disconnected'
+
+    remaining = set(_destination_records(homes))
+    assert set(converted).issubset(remaining)
+    assert not [record_id for record_id in remaining if record_id.startswith('imp_')]
+
+
+# ---------------------------------------------------------------------------
+# Determinism, corpus, and structural integrity
+# ---------------------------------------------------------------------------
+
+
+def test_the_same_source_state_always_produces_the_same_manifest(homes) -> None:
+    """Conversion is a pure function of the snapshot, so a retry resumes."""
+    from daecore.transfer.contracts import Endpoint
+    from daecore.transfer.request import new_receive_request
+    from tests.transfer._harness import free_port
+
+    seeded = homes.seed_source()
+    homes.add_native_records(
+        [DECIMAL_NOTE, DECIMAL_REWORDED, OWNED_CONTENTS[1]], seeded=seeded,
+    )
+    request, _key = new_receive_request(endpoint=Endpoint('127.0.0.1', free_port()))
+
+    first_manifest, first_bodies = homes.capture_snapshot(request)
+    second_manifest, second_bodies = homes.capture_snapshot(request)
+
+    assert first_manifest.digest() == second_manifest.digest()
+    assert first_manifest.as_dict() == second_manifest.as_dict()
+    assert first_bodies == second_bodies
+    # A retry of one request is byte-stable. A new request is a different
+    # transfer occurrence, so its synthesized event identities differ even
+    # though the population and accounting stay the same.
+    other, _other_key = new_receive_request(endpoint=Endpoint('127.0.0.1', free_port()))
+    third_manifest, third_bodies = homes.capture_snapshot(other)
+    assert third_bodies != first_bodies
+    assert third_manifest.counts == first_manifest.counts
+
+
+def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None:
+    """Source files do not move; a citation to one stays a typed dead reference."""
+    from daecore.memory.action_preflight import _resolve_evidence
+    from daecore.memory.assurance_provider import inspect_memory_lifecycle_deep
+    from daecore.memory.schema import ANNOTATIONS_KEY, memory_id
+
+    corpus_ref = 'corp_' + 'ab' * 32
+    seeded = homes.seed_source()
+    (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
+    homes.annotate_source_record(
+        native_id,
+        'The absorbed design document says the same thing.',
+        evidence_refs=[corpus_ref],
+    )
+    seeded['events'] += 1
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True
+
+    target = memory_id(DECIMAL_NOTE)
+    records = _destination_records(homes)
+    annotation = records[target].metadata[ANNOTATIONS_KEY][0]
+    # The citation crosses as typed historical evidence, not as a corpus row.
+    assert annotation['evidence_refs'] == [corpus_ref]
+    assert not [
+        record_id for record_id in records if record_id.startswith('corp_')
+    ]
+
+    # With no corpus behind it the reference resolves to nothing: it can never
+    # satisfy an evidence-availability check.
+    assert _resolve_evidence(records, corpus_ref, None) is None
+
+    # And an intentionally excluded corpus is not an integrity fault.
+    inspection = inspect_memory_lifecycle_deep(
+        homes.destination, homes.destination_master(),
+    )
+    assert inspection.present is True
+    assert inspection.consistency_faults == 0
+    assert inspection.payload_faults == 0
+    assert inspection.event_faults == 0
+    assert inspection.correction_faults == 0
+    assert inspection.reference_index_faults == 0
+    assert inspection.projection_faults == 0
+    assert inspection.hold_faults == 0
+
+
+def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, tmp_path) -> None:
+    """Converted memory is owned here, so the next device receives it as owned.
+
+    Nothing re-converts it and nothing re-counts it: on the second hop it is
+    preserved memory whose provenance still records where the wording began.
+    """
+    from daecore.memory.continuity_provenance import (
+        CONTINUITY_PROVENANCE_KEY,
+        CONTINUITY_TRANSFER_SUBTYPE,
+    )
+    from daecore.memory.schema import memory_id
+    from tests.transfer._harness import DESTINATION_USER as SECOND_USER
+    from tests.transfer._harness import TransferHomes
+
+    seeded = homes.seed_source()
+    homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
+    homes.prepare_destination()
+    first, sent = homes.receive()
+    assert first.ok is True, first.to_dict()
+    assert sent['ok'] is True
+
+    target = memory_id(DECIMAL_NOTE)
+    converted = _destination_records(homes)[target]
+    assert converted.origin_subtype == CONTINUITY_TRANSFER_SUBTYPE
+
+    # The first destination becomes the second transfer's source, under the
+    # operator name whose machine key opens it.
+    onward = TransferHomes(tmp_path / 'second-move', source_user=SECOND_USER)
+    onward.source = homes.destination
+    onward.source_codex_root = homes.destination_codex_root
+    onward.prepare_destination()
+
+    second, forwarded = onward.receive()
+
+    assert second.ok is True, second.to_dict()
+    assert forwarded['ok'] is True
+    assert second.offered_counts['converted_native_records'] == 0
+    assert second.offered_counts['combined_native_duplicates'] == 0
+    assert second.offered_counts['preserved_records'] == second.offered_counts['records']
+    assert second.counts['converted_records'] == len(seeded['native_contents'])
+    assert second.counts['records'] == first.counts['records']
+
+    moved = onward.read_store(onward.destination, SECOND_USER)['records'][target]
+    assert moved.content == converted.content
+    assert moved.origin_subtype == CONTINUITY_TRANSFER_SUBTYPE
+    assert moved.metadata[CONTINUITY_PROVENANCE_KEY] == (
+        converted.metadata[CONTINUITY_PROVENANCE_KEY]
+    )
+
+
+def test_the_old_machines_own_state_never_reaches_the_destination(homes) -> None:
+    """A withdrawal event carries the old device's paths; conversion drops them."""
+    from daecore.memory.schema import memory_id
+    from daecore.transfer.members import HOST_FIELDS, host_fields_in
+
+    seeded = homes.seed_source()
+    (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
+    homes.withdraw_source_native_record(native_id)
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True
+
+    destination = homes.read_store(homes.destination, DESTINATION_USER)
+    target = memory_id(DECIMAL_NOTE)
+    withdrawn = [
+        event for event in destination['event_list']
+        if event.record_id == target and event.event_type.value == 'source_withdrawn'
+    ]
+    assert len(withdrawn) == 1
+    assert withdrawn[0].metadata == {}
+    # The record is honestly not current: the old source had removed it.
+    assert destination['records'][target].is_current is False
+
+    for payload in (
+        [record.to_dict() for record in destination['records'].values()],
+        [event.to_dict() for event in destination['event_list']],
+    ):
+        assert host_fields_in(payload) == set()
+    blob = json.dumps([
+        [record.to_dict() for record in destination['records'].values()],
+        [event.to_dict() for event in destination['event_list']],
+    ])
+    assert 'C:/old-device' not in blob
+    assert CODEX_CONSENT_KEY not in blob
+    assert HOST_FIELDS
+
+
+# ---------------------------------------------------------------------------
+# Forgotten memory is never re-owned by a move
+# ---------------------------------------------------------------------------
+
+
+def test_a_native_mirror_of_forgotten_memory_is_withheld_not_re_owned(homes) -> None:
+    """Permanent erasure keys the identity as well as the incarnation.
+
+    Forgetting an owned memory leaves any native mirror of the same words on
+    the source, because that mirror is source-owned. Converting it would
+    re-create the erased identity as editable owned memory with no operator
+    action, so the source keeps the mirror back, scrubs every reference to
+    it, and reports the count.
+    """
+    from daecore.memory.schema import memory_id
+
+    seeded = homes.seed_source()
+    forgotten_body = OWNED_CONTENTS[0]
+    target = memory_id(forgotten_body)
+    assert target in seeded['owned_ids']
+    # The seeded source already carries its own native memory, which converts
+    # normally; only the mirror of the forgotten statement is held back.
+    unrelated_natives = len(seeded['imported_ids'])
+    native_ids = homes.add_native_records([forgotten_body], seeded=seeded)
+    linker = homes.link_owned_record_to(
+        'An owned memory that links to the mirror.', native_ids[0], seeded=seeded,
+    )
+    request_id = homes.schedule_source_forget(target)
+    assert homes.sweep_source_forgets() == [request_id]
+    homes.converge_source_erasure()
+    source = homes.read_store(homes.source, SOURCE_USER)['records']
+    assert target not in source
+    assert native_ids[0] in source
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True, sent
+    assert sent['withheld_native_records'] == 1
+    assert outcome.withheld_native_records == 0
+    assert sent['offered_counts']['converted_native_records'] == unrelated_natives
+    assert sent['offered_counts']['combined_native_duplicates'] == 0
+    assert sent['offered_counts']['records'] == (
+        len(seeded['owned_ids']) - 1 + unrelated_natives
+    )
+    assert sent['counts'] == outcome.counts
+    destination = homes.read_store(homes.destination, DESTINATION_USER)
+    assert target not in destination['records']
+    assert destination['records'][linker].linked_memory_ids == []
+    assert not any(
+        target in json.dumps(record.to_dict(), default=str)
+        for record in destination['records'].values()
+    )
+    assert not any(
+        target in json.dumps(event.to_dict(), default=str)
+        for event in destination['event_list']
+    )
+    assert native_ids[0] in homes.read_store(homes.source, SOURCE_USER)['records']
+
+
+def test_deliberately_remembering_forgotten_text_lets_its_mirror_fold_in_again(homes) -> None:
+    """The identity marker blocks automatic re-derivation and nothing else.
+
+    A ``remember`` of the same words mints a new admissible incarnation, and
+    from then on a native mirror folds onto that deliberate record exactly as
+    it would onto any owned memory.
+    """
+    from daecore.memory.continuity_provenance import (
+        CONTINUITY_PROVENANCE_KEY,
+        CONTINUITY_TRANSFER_SUBTYPE,
+    )
+    from daecore.memory.schema import memory_id
+
+    seeded = homes.seed_source()
+    body = OWNED_CONTENTS[0]
+    target = memory_id(body)
+    homes.add_native_records([body], seeded=seeded)
+    request_id = homes.schedule_source_forget(target)
+    assert homes.sweep_source_forgets() == [request_id]
+    homes.converge_source_erasure()
+    assert homes.remember_on_source(body) == target
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['withheld_native_records'] == 0
+    assert sent['offered_counts']['combined_native_duplicates'] == 1
+    moved = _destination_records(homes)[target]
+    assert moved.origin_subtype != CONTINUITY_TRANSFER_SUBTYPE
+    assert moved.metadata[CONTINUITY_PROVENANCE_KEY]['combined'] == 1
+
+
+# ---------------------------------------------------------------------------
+# Absorption on later moves
+# ---------------------------------------------------------------------------
+
+
+def test_a_later_move_absorbs_onto_memory_that_already_absorbed(homes, tmp_path) -> None:
+    """Each absorption is its own event, and provenance folds instead of resetting.
+
+    An operator's Claude and Codex files follow them from machine to machine,
+    so the same statement folds onto the same owned memory on every hop --
+    under the same native identity, because that identity is derived from the
+    source path rather than the device. The second absorption must still mint
+    its own event, and the record must keep saying where and when the wording
+    first appeared.
+    """
+    from daecore.memory.continuity_provenance import CONTINUITY_PROVENANCE_KEY
+    from daecore.memory.schema import memory_id
+    from tests.transfer._harness import DESTINATION_USER as SECOND_USER
+    from tests.transfer._harness import TransferHomes
+
+    seeded = homes.seed_source()
+    body = OWNED_CONTENTS[0]
+    target = memory_id(body)
+    first_natives = homes.add_native_records([body, body.upper()], seeded=seeded)
+    homes.prepare_destination()
+    first, sent = homes.receive()
+    assert first.ok is True, first.to_dict()
+    assert sent['ok'] is True
+    arrived = _destination_records(homes)[target]
+    first_provenance = arrived.metadata[CONTINUITY_PROVENANCE_KEY]
+    assert first_provenance['kinds'] == ['codex']
+    assert first_provenance['combined'] == 2
+
+    # The operator's Codex files follow them, so the new device consents the
+    # same source and re-imports the same statement from the same relative
+    # path -- which mints the *same* native identity it had on the old device.
+    homes.connect_local_codex_on_destination()
+    onward = TransferHomes(tmp_path / 'second-move', source_user=SECOND_USER)
+    onward.source = homes.destination
+    onward.source_codex_root = homes.destination_codex_root
+    later = datetime(2026, 8, 1, 9, 0, tzinfo=UTC)
+    repeated = onward.add_native_records(
+        [body],
+        seeded={'native_contents': [], 'imported_ids': [], 'record_ids': [], 'events': 0},
+        base=later,
+    )
+    assert repeated[0] in first_natives, 'the collision this test exists for did not occur'
+    onward.prepare_destination()
+
+    second, forwarded = onward.receive()
+
+    assert second.ok is True, second.to_dict()
+    assert forwarded['ok'] is True
+    assert second.offered_counts['combined_native_duplicates'] == 1
+    final = onward.read_store(onward.destination, SECOND_USER)
+    moved = final['records'][target]
+    provenance = moved.metadata[CONTINUITY_PROVENANCE_KEY]
+    assert provenance['kinds'] == ['codex']
+    assert provenance['combined'] == 3
+    assert provenance['first_seen_at'] == first_provenance['first_seen_at']
+    assert provenance['last_seen_at'] >= first_provenance['last_seen_at']
+    # Ordinary reinforcement the source already carried is untouched; the two
+    # absorptions are the ones that explicitly earn nothing.
+    absorbed = [
+        event for event in final['event_list']
+        if event.record_id == target and event.metadata.get('lifecycle_credit') is False
+    ]
+    assert len(absorbed) == 2
+    assert len({event.event_id for event in absorbed}) == 2
+    assert all(event.event_type.value == 'reinforced' for event in absorbed)
+
+
+def test_a_superseded_owned_memory_absorbs_its_native_duplicate_without_revival(homes) -> None:
+    """A corrected statement's old revision still absorbs its mirror, frozen."""
+    from daecore.memory.continuity_provenance import CONTINUITY_PROVENANCE_KEY
+    from daecore.memory.schema import memory_id
+
+    seeded = homes.seed_source()
+    old_body = OWNED_CONTENTS[0]
+    target = memory_id(old_body)
+    winner = homes.supersede_on_source(target, 'A corrected statement replacing the old one.')
+    homes.add_native_records([old_body], seeded=seeded)
+    before = homes.read_store(homes.source, SOURCE_USER)['records'][target]
+    assert before.superseded_by == winner
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['offered_counts']['combined_native_duplicates'] == 1
+    destination = homes.read_store(homes.destination, DESTINATION_USER)
+    moved = destination['records'][target]
+    assert moved.superseded_by == winner
+    assert moved.is_current is False
+    assert moved.dormant_at == before.dormant_at
+    assert moved.metadata[CONTINUITY_PROVENANCE_KEY]['combined'] == 1
+    absorbed = [
+        event for event in destination['event_list']
+        if event.record_id == target and event.metadata.get('lifecycle_credit') is False
+    ]
+    assert len(absorbed) == 1
+    assert absorbed[0].event_type.value == 'reinforced'
+
+
+# ---------------------------------------------------------------------------
+# Refusals name something the operator can open
+# ---------------------------------------------------------------------------
+
+
+def test_a_native_collapse_larger_than_the_phrasing_fifo_still_transfers(homes) -> None:
+    from daecore.memory.schema import (
+        ALTERNATE_PHRASINGS_CAP,
+        ALTERNATE_PHRASINGS_KEY,
+        memory_id,
+    )
+
+    seeded = homes.seed_source()
+    wordings = [
+        'Prefer Decimal for money,' + ' ' * (index + 1) + 'never a binary float.'
+        for index in range(ALTERNATE_PHRASINGS_CAP + 2)
+    ]
+    homes.add_native_records(wordings, seeded=seeded)
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True
+    record = _destination_records(homes)[memory_id(wordings[0])]
+    phrasings = record.metadata[ALTERNATE_PHRASINGS_KEY]
+    assert len(phrasings) == ALTERNATE_PHRASINGS_CAP
+    assert record.content not in phrasings
+    assert set(phrasings).issubset(wordings)
+
+
+def test_every_event_type_has_an_explicit_conversion_ruling() -> None:
+    """A new event type must be classified before it can appear on a mirror."""
+    from daecore.memory.schema import MemoryEventType
+    from daecore.transfer.contracts import TransferRefusal
+    from daecore.transfer.convert import (
+        classify_native_event,
+        transferable_native_event_types,
+    )
+
+    owned_only = {
+        MemoryEventType.DELIVERED.value,
+        MemoryEventType.REAFFIRMED.value,
+        MemoryEventType.REINFORCED.value,
+        MemoryEventType.TIER_MODE_CHANGED.value,
+        MemoryEventType.SUPERSEDED.value,
+        MemoryEventType.CORRECTION_REVERTED.value,
+    }
+    kept = transferable_native_event_types()
+    assert {member.value for member in MemoryEventType} == (
+        kept | owned_only | {MemoryEventType.CREATED.value}
+    )
+    assert classify_native_event(MemoryEventType.CREATED.value, 'imp_x') == 'drop'
+    for event_type in sorted(kept):
+        assert classify_native_event(event_type, 'imp_x') == 'keep'
+    for event_type in sorted(owned_only):
+        with pytest.raises(TransferRefusal) as refused:
+            classify_native_event(event_type, 'imp_x')
+        assert refused.value.code == 'source_state_inconsistent'
+
+
+def test_destination_identity_marker_blocks_conversion_not_explicit_owned_move(homes) -> None:
+    """Identity-only erasure fences automatic native conversion, not owned memory."""
+    from daecore.memory.schema import memory_id
+
+    seeded = homes.seed_source()
+    native_body = 'A statement the destination already decided to forget.'
+    homes.add_native_records([native_body], seeded=seeded)
+    preserved_body = OWNED_CONTENTS[0]
+    homes.prepare_destination()
+
+    converted_target = memory_id(native_body)
+    preserved_target = memory_id(preserved_body)
+    # Neither exact-incarnation marker can match the arriving row. The
+    # identity-only marker still blocks the native row this request would
+    # automatically convert, while the explicitly transferred owned record is
+    # admitted under its foreign incarnation.
+    assert homes.seal_destination_erasure(converted_target, 'a' * 64) >= 1
+    assert homes.seal_destination_erasure(preserved_target, 'b' * 64) >= 1
+
+    outcome, sent = homes.receive()
+
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True, sent
+    assert outcome.erasure_withheld == 1
+    assert outcome.counts['records'] == sent['offered_counts']['records'] - 1
+    destination = homes.read_store(homes.destination, DESTINATION_USER)
+    assert converted_target not in destination['records']
+    assert preserved_target in destination['records']
+    assert not any(
+        event.record_id == converted_target for event in destination['event_list']
+    )
+    assert not any(
+        converted_target in json.dumps(record.to_dict(), default=str)
+        for record in destination['records'].values()
+    )
+
+
+def test_absorbing_natives_keeps_the_owned_records_authorship_chain(homes) -> None:
+    """An authorship chain records who corrected a memory, and a merge is not that.
+
+    Only supersession and merge write the chain, and mirrored memory cannot
+    take either action, so a native record never brings one. The record it
+    folds onto keeps its own exactly, alongside the notes that arrive.
+    """
+    from daecore.memory.correction import AUTHORS_KEY
+    from daecore.memory.schema import ANNOTATIONS_KEY, memory_id
+
+    seeded = homes.seed_source()
+    owned_body = OWNED_CONTENTS[1]
+    target = memory_id(owned_body)
+    homes.supersede_on_source(target, 'A sharper statement of the same point.')
+    native_ids = homes.add_native_records([owned_body], seeded=seeded)
+    homes.annotate_source_record(
+        native_ids[0], 'Written against the mirror on the old device.',
+    )
+    before = homes.read_store(homes.source, SOURCE_USER)['records']
+    owned_authors = before[target].metadata.get(AUTHORS_KEY) or []
+    assert [entry['action'] for entry in owned_authors] == ['superseded']
+    assert not (before[native_ids[0]].metadata.get(AUTHORS_KEY) or []), (
+        'mirrored memory cannot take a correction action, so it has no chain'
+    )
+    homes.prepare_destination()
+
+    outcome, _sent = homes.receive()
+
+    assert outcome.ok is True, outcome.to_dict()
+    moved = _destination_records(homes)[target]
+    assert moved.metadata[AUTHORS_KEY] == owned_authors
+    assert [item['content'] for item in moved.metadata[ANNOTATIONS_KEY]] == [
+        'Written against the mirror on the old device.'
+    ]
+
+
+def test_every_host_field_the_importer_writes_is_named_by_the_guard() -> None:
+    """The refusal guard is only as complete as its list of host fields.
+
+    The native importer is the sole producer of this metadata, so its own
+    source is the authority on what the guard must name. A new importer field
+    that never reaches the list would travel to the next device unnoticed.
+    """
+    import re
+
+    from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
+    from daecore.transfer.members import HOST_FIELDS
+
+    mapping = (
+        pathlib.Path(daecore.__file__).parent
+        / 'memory' / 'native_import' / 'mapping.py'
+    ).read_text(encoding='utf-8')
+    written = set(re.findall(r"'(_daecore_[a-z_]+)'", mapping))
+
+    assert written, 'the importer metadata keys could not be read'
+    assert written <= HOST_FIELDS | {IMPORTED_SOURCE_UID_KEY}

@@ -876,7 +876,6 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         **_offline_spec(
             "transfer.publication",
             claims=_claims(
-                (Authority.CONFIGURATION, Effect.MUTATE),
                 (Authority.CANONICAL_STORE, Effect.REPLACE),
                 (Authority.INDEX_GENERATION, Effect.REPLACE),
                 (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),

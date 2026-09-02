@@ -253,7 +253,7 @@ def test_a_store_that_drifted_after_a_recorded_publication_refuses_with_the_repa
     assert homes.pending_requests() == [request_id]
 
 
-@pytest.mark.parametrize('surface', ['event', 'source-family', 'served-index'])
+@pytest.mark.parametrize('surface', ['event', 'served-index'])
 def test_recorded_publication_rechecks_every_published_surface(homes, surface) -> None:
     import json
     from pathlib import Path
@@ -285,13 +285,6 @@ def test_recorded_publication_rechecks_every_published_surface(homes, surface) -
                 conn.commit()
             finally:
                 store.close()
-    elif surface == 'source-family':
-        from daecore.memory.native_import import CONSENT_FILENAME
-
-        path = homes.destination / CONSENT_FILENAME
-        document = json.loads(path.read_text(encoding='utf-8'))
-        document['sources'][0]['updated_at'] = '2026-09-01T01:02:03Z'
-        path.write_text(json.dumps(document, indent=2, sort_keys=True), encoding='utf-8')
     else:
         from daecore.config import load_config
         from daecore.security.key_material import derive_index_key, resolve_master
@@ -481,6 +474,9 @@ def test_a_failed_rollback_leaves_journaled_recovery_that_the_next_run_repairs(h
 
     seeded = homes.seed_source()
     homes.prepare_destination()
+    homes.seed_destination_disconnected_consent()
+    ledger_before = homes.ledger_bytes(homes.destination)
+    assert ledger_before is not None
 
     def _explode(_config):
         raise RuntimeError('index rebuild exploded')
@@ -509,10 +505,7 @@ def test_a_failed_rollback_leaves_journaled_recovery_that_the_next_run_repairs(h
     assert resumed.ok is True, resumed.to_dict()
     assert homes.maintenance_status().active is False
     assert sorted(homes.read_store(homes.destination, DESTINATION_USER)['records']) == homes.destination_record_ids(seeded)
-    assert any(
-        key.startswith('transferred:codex:') and entry['lifecycle'] == 'transferred'
-        for key, entry in homes.read_ledger(homes.destination).items()
-    )
+    assert homes.ledger_bytes(homes.destination) == ledger_before
     assert homes.pending_requests() == []
 
 
@@ -569,6 +562,9 @@ def test_a_reopen_failure_after_the_seal_rolls_forward_on_the_next_run(homes) ->
 
     seeded = homes.seed_source()
     homes.prepare_destination()
+    homes.seed_destination_disconnected_consent()
+    ledger_before = homes.ledger_bytes(homes.destination)
+    assert ledger_before is not None
 
     def _explode(self, *_args, **_kwargs):
         raise fence_module.MaintenanceFenceError('reopen exploded')
@@ -593,10 +589,7 @@ def test_a_reopen_failure_after_the_seal_rolls_forward_on_the_next_run(homes) ->
     assert resumed.verified is True
     assert homes.maintenance_status().active is False
     assert sorted(homes.read_store(homes.destination, DESTINATION_USER)['records']) == homes.destination_record_ids(seeded)
-    assert any(
-        key.startswith('transferred:codex:') and entry['lifecycle'] == 'transferred'
-        for key, entry in homes.read_ledger(homes.destination).items()
-    )
+    assert homes.ledger_bytes(homes.destination) == ledger_before
     assert homes.pending_requests() == []
     assert not homes.receive_file.exists()
 

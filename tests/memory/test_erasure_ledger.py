@@ -8,12 +8,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.erasure_ledger import (
+    ERASURE_LEDGER_SCHEMA_VERSION,
     ErasureAuthority,
     ErasureAuthorityError,
     ErasureRequest,
     ErasureTarget,
     erasure_admission,
     erasure_ledger_path,
+    identity_fingerprint,
     marker_fingerprint,
 )
 from tests._helpers.erasure import seal_erasure
@@ -52,6 +54,7 @@ def _mark(home, *targets: ErasureTarget) -> int:
 
 
 def test_absent_ledger_is_empty_only_at_generation_zero(tmp_path):
+    assert ERASURE_LEDGER_SCHEMA_VERSION == 3
     home = tmp_path / 'home'
     home.mkdir()
     snapshot = erasure_admission(home, generation_floor=0, master_key=_MASTER)
@@ -131,6 +134,56 @@ def test_declared_marker_count_detects_row_deletion(tmp_path):
             authority._conn.commit()
 
     with pytest.raises(ErasureAuthorityError, match='marker count'):
+        ErasureAuthority.open(home, master_key=_MASTER)
+
+
+def test_identity_marker_cannot_stand_in_for_the_exact_incarnation(tmp_path):
+    """A coherent count cannot hide loss of the marker restore consults."""
+    home = tmp_path / 'home'
+    home.mkdir()
+    target = _target('kind-specific count guard', 'e')
+    _mark(home, target)
+    with _write_authority():
+        with ErasureAuthority.open(home, master_key=_MASTER) as authority:
+            authority._conn.execute(
+                'DELETE FROM erasure_markers WHERE fingerprint = ?',
+                (marker_fingerprint(
+                    _MASTER,
+                    target.record_id,
+                    target.incarnation_id,
+                ),),
+            )
+            # Simulate a logically self-consistent repair that also adjusted
+            # the aggregate counters. The retained request still proves which
+            # kind every approved target had to seal.
+            authority._conn.execute(
+                "UPDATE erasure_meta SET value = '1' WHERE key = 'marker_count'"
+            )
+            authority._conn.execute(
+                "UPDATE erasure_meta SET value = '0' "
+                "WHERE key = 'incarnation_marker_count'"
+            )
+            authority._conn.commit()
+
+    with pytest.raises(ErasureAuthorityError, match='exact-incarnation marker'):
+        ErasureAuthority.open(home, master_key=_MASTER)
+
+
+def test_predecessor_schema_is_named_before_ddl_comparison(tmp_path):
+    home = tmp_path / 'home'
+    home.mkdir()
+    _mark(home, _target('schema cut', 'f'))
+    with _write_authority():
+        with ErasureAuthority.open(home, master_key=_MASTER) as authority:
+            authority._conn.execute(
+                "UPDATE erasure_meta SET value = '2' WHERE key = 'schema_version'"
+            )
+            authority._conn.commit()
+
+    with pytest.raises(
+        ErasureAuthorityError,
+        match='schema version.*offline conversion before promotion',
+    ):
         ErasureAuthority.open(home, master_key=_MASTER)
 
 
@@ -216,3 +269,34 @@ def test_closed_request_receipts_are_bounded_and_drop_raw_targets(
             assert authority._conn.execute(
                 'SELECT COUNT(*) FROM erasure_request_items'
             ).fetchone()[0] == 0
+
+
+def test_erasure_also_seals_the_identity_once_and_only_transfer_conversion_asks(tmp_path):
+    """The identity marker survives re-erasure without a second row.
+
+    A restore of the erased row still matches the incarnation marker and a
+    deliberate re-remember still mints an admissible incarnation; only the
+    question "was this identity ever forgotten here" answers yes, forever.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    first = _target('same content', '1')
+    _mark(home, first)
+
+    snapshot = erasure_admission(home, generation_floor=1, master_key=_MASTER)
+    assert snapshot.marker_count == 2
+    assert snapshot.is_identity_refused(first.record_id)
+    assert not snapshot.is_identity_refused(mem_ref('other content'))
+    assert not snapshot.is_refused(first.record_id, '2' * 64)
+    assert identity_fingerprint(_MASTER, first.record_id) != marker_fingerprint(
+        _MASTER, first.record_id, first.incarnation_id,
+    )
+
+    # Forgetting a later incarnation of the same identity adds one marker,
+    # not two, and the ledger still reconciles its per-request rows.
+    _mark(home, _target('same content', '2'))
+    again = erasure_admission(home, generation_floor=2, master_key=_MASTER)
+    assert again.marker_count == 3
+    assert again.is_identity_refused(first.record_id)
+    with ErasureAuthority.open(home, master_key=_MASTER) as authority:
+        assert authority.marker_count() == 3

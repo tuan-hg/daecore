@@ -2,11 +2,15 @@
 
 Publication starts from an empty destination. Unless the request's encrypted
 state records a completed publication, the safe disposition is rolling back
-to that emptiness: the journal-bound snapshot restores the consent ledger,
-the served index files, and the (absent or empty) canonical store exactly as
-they were, and the untouched request state lets the same manifest be
-published again on the next run. A recorded publication rolls forward
-instead, and the next run finishes it from that record.
+to that emptiness: the journal-bound snapshot restores the served index files
+and the (absent or empty) canonical store exactly as they were, and the
+untouched request state lets the same manifest be published again on the next
+run. A recorded publication rolls forward instead, and the next run finishes
+it from that record.
+
+Transfer never writes the destination's native-source consent, so the consent
+ledger is not a rollback target: its bytes are unchanged through success,
+refusal, rollback, and crash recovery alike.
 """
 from __future__ import annotations
 
@@ -51,7 +55,6 @@ def _copy_existing(source: Path, target: Path) -> bool:
 
 def rollback_footprint_parts(config: Any, home: Path) -> tuple[int, int, Path | None]:
     """Separate home-owned and index-owned rollback bytes for disk preflight."""
-    from daecore.memory.native_import import CONSENT_FILENAME
     from daecore.storage.index_generations import (
         generation_activation_marker,
         numeric_generations,
@@ -59,7 +62,7 @@ def rollback_footprint_parts(config: Any, home: Path) -> tuple[int, int, Path | 
         resolve_index_path,
     )
 
-    home_paths: list[Path] = [Path(home) / CONSENT_FILENAME]
+    home_paths: list[Path] = []
     index_paths: list[Path] = []
     index_probe: Path | None = None
     index_base = getattr(config, 'index_path', None)
@@ -103,7 +106,6 @@ def snapshot_publication_targets(
     sealed publication (roll forward) from an unfinished one (roll back).
     """
     from daecore._atomic_file import atomic_write_bytes
-    from daecore.memory.native_import import CONSENT_FILENAME
     from daecore.storage.index_generations import (
         generation_activation_marker,
         numeric_generations,
@@ -123,7 +125,6 @@ def snapshot_publication_targets(
         'index': [],
         'index_generations': [],
         'index_control': [],
-        'files': [],
     }
     index_base = getattr(config, 'index_path', None)
     if index_base:
@@ -149,9 +150,6 @@ def snapshot_publication_targets(
         for source in (pointer_path(base), generation_activation_marker(base)):
             existed = _copy_existing(source, rollback_dir / 'index-control' / source.name)
             manifest['index_control'].append({'name': source.name, 'target': str(source), 'existed': existed})
-    ledger = Path(home) / CONSENT_FILENAME
-    existed = _copy_existing(ledger, rollback_dir / 'files' / ledger.name)
-    manifest['files'].append({'name': ledger.name, 'target': str(ledger), 'existed': existed})
     projects = Path(home) / 'projects'
     projects_existed = projects.exists()
     if projects_existed:
@@ -171,7 +169,7 @@ def load_publication_manifest(rollback_dir: Path, *, journal_id: str) -> dict[st
         raise TransferError('transfer recovery journal names no receive request')
     if manifest.get('index_base') is not None and not isinstance(manifest['index_base'], str):
         raise TransferError('transfer recovery journal index base is invalid')
-    for section in ('index', 'index_generations', 'index_control', 'files'):
+    for section in ('index', 'index_generations', 'index_control'):
         rows = manifest.get(section)
         if not isinstance(rows, list):
             raise TransferError(f'transfer recovery journal section {section} is invalid')
@@ -215,7 +213,7 @@ def restore_publication_targets(rollback_dir: Path, *, journal_id: str) -> None:
                 candidate.unlink(missing_ok=True)
         for candidate in orphaned_generation_sidecars(base):
             candidate.unlink(missing_ok=True)
-    for section in ('index_generations', 'index', 'index_control', 'files'):
+    for section in ('index_generations', 'index', 'index_control'):
         for item in manifest[section]:
             target = Path(item['target'])
             source = rollback_dir / section.replace('_', '-') / item['name']
@@ -363,7 +361,6 @@ class _TransferPublicationRecoveryAdapter:
                 return
             operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
             operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
-            operation_context.require(Authority.CONFIGURATION, Effect.MUTATE)
             operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
             with store_access(home, operation='store import recovery'):
                 restore_publication_targets(rollback_dir, journal_id=plan.request.journal_id)

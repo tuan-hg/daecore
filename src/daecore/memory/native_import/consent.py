@@ -36,7 +36,6 @@ _CONSENT_ENTRY_KEYS = frozenset({
     'source_paths',
     'source_ref',
     'source_segments',
-    'transferred_at',
     'updated_at',
     'workspace_id',
 })
@@ -58,9 +57,7 @@ _CONSENT_LIFECYCLES = frozenset({
     'disconnected',
     'disconnecting',
     'pending',
-    'transferred',
 })
-LIFECYCLE_TRANSFERRED = 'transferred'
 _CONSENT_WRITE_LOCK = threading.RLock()
 _CONSENT_LOCK_TIMEOUT_SECONDS = 5.0
 
@@ -98,14 +95,6 @@ def consent_state() -> dict[str, dict[str, Any]]:
         )
     stored_schema = data['schema_version']
     if stored_schema != _pkg.CONSENT_SCHEMA_VERSION:
-        # The one-time converter binds schema 2 to the current schema; any
-        # other stamp has no supported path and is refused as unsupported.
-        if stored_schema == 2:
-            raise NativeConsentError(
-                f'native-memory consent at {path} uses schema 2; convert the '
-                'installation native-source state before opening it with this '
-                'runtime. The file was left unchanged'
-            )
         raise NativeConsentError(
             f'native-memory consent at {path} has unsupported schema '
             f'{stored_schema}; '
@@ -140,11 +129,7 @@ def _validate_consent_entries(
 
 def _validate_consent_entry(entry: object, *, subject: str) -> str:
     import daecore.memory.native_import as _pkg
-    from daecore.sync.identity import (
-        is_transferred_family_key,
-        native_source_id,
-        validate_transferred_family_identity,
-    )
+    from daecore.sync.identity import native_source_id
 
     if not isinstance(entry, dict):
         raise NativeConsentError(f'native-memory consent {subject} must be an object')
@@ -168,28 +153,10 @@ def _validate_consent_entry(entry: object, *, subject: str) -> str:
         )
     source_id = entry.get('source_id')
     lifecycle = entry.get('lifecycle')
-    historical = is_transferred_family_key(key)
     try:
-        if historical:
-            if lifecycle not in {
-                LIFECYCLE_TRANSFERRED,
-                'disconnecting',
-                'disconnected',
-            }:
-                raise ValueError(
-                    'a transferred family key cannot enter a live-source lifecycle'
-                )
-            provider = _pkg.provider_for_kind(kind)
-            validate_transferred_family_identity(
-                kind=kind,
-                consent_key=key,
-                source_id=source_id,
-                source_ref=str(entry.get('source_ref') or ''),
-            )
-        else:
-            provider = _pkg.validate_provider_identity(kind, key)
-            if source_id != native_source_id(key):
-                raise ValueError('source identity does not derive from its consent key')
+        provider = _pkg.validate_provider_identity(kind, key)
+        if source_id != native_source_id(key):
+            raise ValueError('source identity does not derive from its consent key')
     except ValueError as exc:
         raise NativeConsentError(
             f'native-memory consent {subject} is invalid: {exc}'
@@ -202,13 +169,10 @@ def _validate_consent_entry(entry: object, *, subject: str) -> str:
             f'native-memory consent {subject} has an invalid workspace identity'
         )
     source_ref = entry.get('source_ref')
-    if not isinstance(source_ref, str) or (
-        not historical
-        and not provider.valid_source_ref(
-            source_ref,
-            source_id=source_id,
-            workspace_id=workspace_id,
-        )
+    if not isinstance(source_ref, str) or not provider.valid_source_ref(
+        source_ref,
+        source_id=source_id,
+        workspace_id=workspace_id,
     ):
         raise NativeConsentError(
             f'native-memory consent {subject} has an invalid source reference'
@@ -226,28 +190,14 @@ def _validate_consent_entry(entry: object, *, subject: str) -> str:
         raise NativeConsentError(
             f'native-memory consent {subject} has inconsistent enabled and lifecycle state'
         )
-    transferred_at = entry.get('transferred_at')
-    if historical and parse_time(transferred_at) is None:
-        raise NativeConsentError(
-            f'native-memory consent {subject} is historical without transferred_at'
-        )
-    if not historical and transferred_at is not None:
-        raise NativeConsentError(
-            f'native-memory consent {subject} has transferred_at outside historical state'
-        )
-    if historical and workspace_id is not None:
-        raise NativeConsentError(
-            f'native-memory consent {subject} is historical but carries workspace attribution'
-        )
     source_paths = entry.get('source_paths')
-    # A transferred family has no local path by definition, and it may be
-    # disconnected without ever being discovered here, so the disconnect
-    # states inherit that possibility; every granting state binds real paths.
-    pathless_allowed = historical or lifecycle in {'disconnecting', 'disconnected'}
+    # A source may be disconnected without ever having been discovered here,
+    # so the disconnect states may be pathless; every granting state binds
+    # real paths.
+    pathless_allowed = lifecycle in {'disconnecting', 'disconnected'}
     if (
         not isinstance(source_paths, list)
         or (not source_paths and not pathless_allowed)
-        or (source_paths and historical)
         or any(not isinstance(path, str) or not path for path in source_paths)
         or len(source_paths) != len(set(source_paths))
     ):
@@ -374,62 +324,6 @@ def record_import_complete(
         entries[source.consent_key] = entry
         _save_consent_entries(entries)
         return True
-
-
-def record_transferred_families(
-    families: Sequence[dict[str, Any]],
-    *,
-    now: str | None = None,
-) -> tuple[str, ...]:
-    """Record source families that arrived through continuity transfer.
-
-    The source's consent key and workspace attribution never cross the wire.
-    Each family arrives under an opaque history identity, remains searchable,
-    and never reconnects to a destination-native source. A newly discovered
-    source is consented and mirrored as a separate family.
-    """
-    from daecore.sync.identity import validate_transferred_family_identity
-
-    stamp = now or _utc_now()
-    with _consent_write_guard():
-        entries = consent_state()
-        refs: list[str] = []
-        for family in families:
-            consent_key = str(family['consent_key'])
-            existing = entries.get(consent_key)
-            if existing is not None and existing.get('lifecycle') != 'disconnected':
-                raise NativeConsentError(
-                    f'native-memory consent already holds {consent_key!r} in '
-                    f'lifecycle {existing.get("lifecycle")!r}'
-                )
-            kind = str(family['kind'])
-            source_id = str(family['source_id'])
-            source_ref = str(family['source_ref'])
-            validate_transferred_family_identity(
-                kind=kind,
-                consent_key=consent_key,
-                source_id=source_id,
-                source_ref=source_ref,
-            )
-            entries[consent_key] = {
-                'consent_key': consent_key,
-                'kind': kind,
-                'source_id': source_id,
-                'source_ref': source_ref,
-                'lifecycle': LIFECYCLE_TRANSFERRED,
-                'enabled': False,
-                'workspace_id': None,
-                'source_paths': [],
-                'source_segments': {},
-                'consented_at': str(family['consented_at']),
-                'updated_at': stamp,
-                'last_indexed_at': family.get('last_indexed_at'),
-                'imported_count': int(family['imported_count']),
-                'transferred_at': stamp,
-            }
-            refs.append(source_ref)
-        _save_consent_entries(entries)
-    return tuple(refs)
 
 
 def _save_consent_entries(entries: dict[str, dict[str, Any]]) -> None:

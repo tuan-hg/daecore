@@ -5,9 +5,12 @@ deadlines, execution state, bounded completed receipts, and permanent
 markers. No editable plaintext plan or journal participates in a decision.
 
 Owned memory uses a content-derived public reference and a random durable
-``incarnation_id``. A marker fingerprints both. Restoring the historical row
-therefore remains refused, while deliberately remembering the same content
-again mints a new incarnation and is admitted without comparing clocks.
+``incarnation_id``. An incarnation marker fingerprints both. Restoring the
+historical row therefore remains refused, while deliberately remembering the
+same content again mints a new incarnation and is admitted without comparing
+clocks. A second, identity-only marker records that the reference itself was
+forgotten, so memory that would be re-derived automatically from a surviving
+native mirror -- by a continuity transfer -- is withheld rather than re-owned.
 
 Every execution also advances one installation-wide generation. The canonical
 store records the greatest generation it has applied; an older ledger cannot
@@ -36,14 +39,25 @@ from daecore.time_utils import parse_time
 if TYPE_CHECKING:
     from daecore.memory.schema import MemoryRecord
 
-ERASURE_LEDGER_SCHEMA_VERSION = 2
+ERASURE_LEDGER_SCHEMA_VERSION = 3
 ERASURE_LEDGER_FILENAME = 'erasure.enc'
 ERASURE_GENERATION_FLOOR_META_KEY = 'erasure_generation_floor'
 ERASURE_REQUEST_ID_PATTERN = re.compile(r'fg_[0-9a-f]{32}')
 CLOSED_REQUEST_RETENTION = 256
 FORGET_DELAY = timedelta(hours=24)
 
+# Two marker kinds share one table but remain structurally distinguishable. An
+# incarnation marker refuses the exact stored record a restore or import could
+# bring back. An identity marker records that this installation permanently
+# forgot a content-derived identity at some incarnation; it is consulted only
+# where memory would be re-derived automatically, so a deliberate ``remember``
+# still mints an admissible new incarnation. Keeping the kind in the checked
+# row contract lets validation prove that an identity marker never stands in
+# for the exact-incarnation marker every approved target must seal.
 _FINGERPRINT_DOMAIN = b'daecore-owned-erasure-incarnation-v1:'
+_IDENTITY_DOMAIN = b'daecore-owned-erasure-identity-v1:'
+_MARKER_INCARNATION = 'incarnation'
+_MARKER_IDENTITY = 'identity'
 _REQUEST_STATUSES = frozenset({'pending', 'undone', 'executing', 'completed'})
 
 _META_DDL = """
@@ -118,6 +132,9 @@ CREATE TABLE erasure_markers (
         length(fingerprint) = 64
         AND fingerprint NOT GLOB '*[^0-9a-f]*'
     ),
+    marker_kind   TEXT NOT NULL CHECK (
+        marker_kind IN ('incarnation', 'identity')
+    ),
     generation   INTEGER NOT NULL CHECK (generation > 0),
     committed_at TEXT NOT NULL,
     request_id   TEXT NOT NULL CHECK (
@@ -138,7 +155,7 @@ _INDEX_DDL = (
     'CREATE INDEX idx_erasure_items_target '
     'ON erasure_request_items(record_id, incarnation_id, request_id)',
     'CREATE INDEX idx_erasure_markers_generation '
-    'ON erasure_markers(generation, fingerprint)',
+    'ON erasure_markers(generation, marker_kind, fingerprint)',
 )
 
 _TABLE_DDL = {
@@ -270,6 +287,16 @@ def marker_fingerprint(
     return hmac.new(_fingerprint_key(master_key), framed, 'sha256').hexdigest()
 
 
+def identity_fingerprint(master_key: bytes, record_id: str) -> str:
+    reference = require_canonical_kind(
+        record_id,
+        EvidenceKind.MEMORY,
+        operation='permanent erasure',
+    )
+    framed = _IDENTITY_DOMAIN + reference.text.encode('ascii')
+    return hmac.new(_fingerprint_key(master_key), framed, 'sha256').hexdigest()
+
+
 def _strict_time(value: Any, *, field: str) -> datetime:
     if not isinstance(value, str) or not value.strip():
         raise ErasureAuthorityError(
@@ -377,6 +404,8 @@ class ErasureAuthority:
                     ('schema_version', str(ERASURE_LEDGER_SCHEMA_VERSION)),
                     ('generation', '0'),
                     ('marker_count', '0'),
+                    ('incarnation_marker_count', '0'),
+                    ('identity_marker_count', '0'),
                 ),
             )
             conn.commit()
@@ -398,6 +427,30 @@ class ErasureAuthority:
             raise ErasureAuthorityError(
                 'the erasure ledger table inventory does not match the current '
                 'contract'
+            )
+        # Read the stamp before comparing DDL so an exact-version refusal is
+        # actionable instead of surfacing as an opaque table-contract mismatch.
+        # This runtime never interprets predecessor or future rows.
+        try:
+            schema_row = conn.execute(
+                "SELECT value FROM erasure_meta WHERE key = 'schema_version'"
+            ).fetchone()
+        except Exception as exc:
+            raise ErasureAuthorityError(
+                'the erasure ledger schema version cannot be read'
+            ) from exc
+        if schema_row is None:
+            raise ErasureAuthorityError(
+                'the erasure ledger schema version is missing'
+            )
+        schema_stamp = str(schema_row[0])
+        if schema_stamp != str(ERASURE_LEDGER_SCHEMA_VERSION):
+            raise ErasureAuthorityError(
+                f'the erasure ledger schema version {schema_stamp!r} is not '
+                f'the supported version {ERASURE_LEDGER_SCHEMA_VERSION}.'
+                ' Use the runtime that owns that schema, or complete the '
+                'reviewed offline conversion before promotion; the ledger '
+                'was left unchanged.'
             )
         if indexes != _INDEX_NAMES:
             raise ErasureAuthorityError(
@@ -423,7 +476,13 @@ class ErasureAuthority:
             str(row[0]): str(row[1])
             for row in conn.execute('SELECT key, value FROM erasure_meta')
         }
-        if set(meta) != {'schema_version', 'generation', 'marker_count'}:
+        if set(meta) != {
+            'schema_version',
+            'generation',
+            'marker_count',
+            'incarnation_marker_count',
+            'identity_marker_count',
+        }:
             raise ErasureAuthorityError(
                 'the erasure ledger metadata inventory is incomplete or unknown'
             )
@@ -435,11 +494,21 @@ class ErasureAuthority:
         try:
             generation = int(meta['generation'])
             declared_count = int(meta['marker_count'])
+            declared_incarnations = int(meta['incarnation_marker_count'])
+            declared_identities = int(meta['identity_marker_count'])
         except ValueError as exc:
             raise ErasureAuthorityError(
                 'the erasure ledger generation metadata is malformed'
             ) from exc
-        if generation < 0 or declared_count < 0:
+        if any(
+            value < 0
+            for value in (
+                generation,
+                declared_count,
+                declared_incarnations,
+                declared_identities,
+            )
+        ):
             raise ErasureAuthorityError(
                 'the erasure ledger generation metadata cannot be negative'
             )
@@ -450,6 +519,22 @@ class ErasureAuthority:
             raise ErasureAuthorityError(
                 'the erasure ledger marker count does not match its sealed '
                 'high-water value'
+            )
+        actual_by_kind = {
+            str(row[0]): int(row[1])
+            for row in conn.execute(
+                'SELECT marker_kind, COUNT(*) FROM erasure_markers '
+                'GROUP BY marker_kind'
+            )
+        }
+        if (
+            actual_by_kind.get(_MARKER_INCARNATION, 0) != declared_incarnations
+            or actual_by_kind.get(_MARKER_IDENTITY, 0) != declared_identities
+            or declared_incarnations + declared_identities != declared_count
+        ):
+            raise ErasureAuthorityError(
+                'the erasure ledger marker-kind counts do not match their '
+                'sealed high-water values'
             )
         max_marker_generation = conn.execute(
             'SELECT COALESCE(MAX(generation), 0) FROM erasure_markers'
@@ -484,10 +569,10 @@ class ErasureAuthority:
             )
         }
         marker_counts = {
-            (str(row[0]), int(row[1])): int(row[2])
+            (str(row[0]), int(row[1]), str(row[2])): int(row[3])
             for row in conn.execute(
-                'SELECT request_id, generation, COUNT(*) '
-                'FROM erasure_markers GROUP BY request_id, generation'
+                'SELECT request_id, generation, marker_kind, COUNT(*) '
+                'FROM erasure_markers GROUP BY request_id, generation, marker_kind'
             )
         }
         for request in requests.values():
@@ -504,13 +589,34 @@ class ErasureAuthority:
                     'raw target identities'
                 )
             if request.status in {'executing', 'completed'}:
-                marker_count = marker_counts.get(
-                    (request.request_id, int(request.generation or 0)), 0,
+                marker_generation = int(request.generation or 0)
+                incarnation_count = marker_counts.get(
+                    (request.request_id, marker_generation, _MARKER_INCARNATION),
+                    0,
                 )
-                if marker_count != request.record_count:
+                identity_count = marker_counts.get(
+                    (request.request_id, marker_generation, _MARKER_IDENTITY),
+                    0,
+                )
+                if incarnation_count != request.record_count:
                     raise ErasureAuthorityError(
                         f'forget request {request.request_id} does not own one '
-                        'permanent marker per approved target'
+                        'exact-incarnation marker per approved target'
+                    )
+                if not 0 <= identity_count <= request.record_count:
+                    raise ErasureAuthorityError(
+                        f'forget request {request.request_id} owns an invalid '
+                        'number of identity markers'
+                    )
+                unexpected_groups = {
+                    key for key in marker_counts
+                    if key[0] == request.request_id
+                    and key[1] != marker_generation
+                }
+                if unexpected_groups:
+                    raise ErasureAuthorityError(
+                        f'forget request {request.request_id} owns markers at '
+                        'another generation'
                     )
             elif any(key[0] == request.request_id for key in marker_counts):
                 raise ErasureAuthorityError(
@@ -546,6 +652,12 @@ class ErasureAuthority:
         return int(self._meta_value('generation'))
 
     def marker_count(self) -> int:
+        """Total opaque marker rows, not the number of forgotten records.
+
+        One completed target owns an exact-incarnation row and may also own an
+        identity-only conversion fence. Backup and uninstall use this value as
+        a byte-state/preimage proof, so counting both kinds is intentional.
+        """
         if self._conn is None:
             return 0
         return int(self._meta_value('marker_count'))
@@ -769,23 +881,40 @@ class ErasureAuthority:
                     f'forget request {request_id} changed before execution; retry'
                 )
             inserted = 0
+            identities = 0
             for target in targets:
                 cursor = self._conn.execute(
                     'INSERT OR IGNORE INTO erasure_markers('
-                    'fingerprint, generation, committed_at, request_id) '
-                    'VALUES (?, ?, ?, ?)',
+                    'fingerprint, marker_kind, generation, committed_at, request_id) '
+                    'VALUES (?, ?, ?, ?, ?)',
                     (
                         marker_fingerprint(
                             self._master_key,
                             target.record_id,
                             target.incarnation_id,
                         ),
+                        _MARKER_INCARNATION,
                         generation,
                         format_time(at),
                         request_id,
                     ),
                 )
                 inserted += max(0, cursor.rowcount)
+                # The identity marker is idempotent: forgetting the same
+                # content again at a later incarnation seals nothing new.
+                cursor = self._conn.execute(
+                    'INSERT OR IGNORE INTO erasure_markers('
+                    'fingerprint, marker_kind, generation, committed_at, request_id) '
+                    'VALUES (?, ?, ?, ?, ?)',
+                    (
+                        identity_fingerprint(self._master_key, target.record_id),
+                        _MARKER_IDENTITY,
+                        generation,
+                        format_time(at),
+                        request_id,
+                    ),
+                )
+                identities += max(0, cursor.rowcount)
             if inserted != len(targets):
                 raise ErasureAuthorityError(
                     f'forget request {request_id} could not seal one permanent '
@@ -798,7 +927,17 @@ class ErasureAuthority:
             self._conn.execute(
                 "UPDATE erasure_meta SET value = CAST(value AS INTEGER) + ? "
                 "WHERE key = 'marker_count'",
+                (inserted + identities,),
+            )
+            self._conn.execute(
+                "UPDATE erasure_meta SET value = CAST(value AS INTEGER) + ? "
+                "WHERE key = 'incarnation_marker_count'",
                 (inserted,),
+            )
+            self._conn.execute(
+                "UPDATE erasure_meta SET value = CAST(value AS INTEGER) + ? "
+                "WHERE key = 'identity_marker_count'",
+                (identities,),
             )
             self._conn.commit()
         except BaseException:
@@ -870,6 +1009,7 @@ class ErasureAdmissionSnapshot:
 
     @property
     def marker_count(self) -> int:
+        """Total marker rows available to the admission predicates below."""
         return len(self._markers)
 
     def is_refused(self, record_id: str, incarnation_id: str | None) -> bool:
@@ -883,6 +1023,24 @@ class ErasureAdmissionSnapshot:
             fingerprint = marker_fingerprint(
                 self._master_key, record_id, incarnation_id,
             )
+        except (TypeError, ValueError):
+            return True
+        return fingerprint in self._markers
+
+    def is_identity_refused(self, record_id: str) -> bool:
+        """Whether this installation permanently forgot ``record_id`` at any incarnation.
+
+        Consulted only where memory would be re-derived automatically -- a
+        continuity transfer turning a native mirror of forgotten text back into
+        owned memory. A deliberate ``remember`` of the same content still mints
+        an admissible new incarnation and is never refused here.
+        """
+        if not self._markers or not str(record_id).startswith(
+            EvidenceKind.MEMORY.prefix
+        ):
+            return False
+        try:
+            fingerprint = identity_fingerprint(self._master_key, record_id)
         except (TypeError, ValueError):
             return True
         return fingerprint in self._markers
@@ -1061,5 +1219,6 @@ __all__ = [
     'daecore_home_for',
     'erasure_admission',
     'erasure_ledger_path',
+    'identity_fingerprint',
     'marker_fingerprint',
 ]

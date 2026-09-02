@@ -33,7 +33,7 @@ from daecore.memory.schema import ANNOTATIONS_KEY, MemoryRecord
 from daecore.storage import decode_content_types, decode_posteriors
 from daecore.time_utils import format_time, utc_now
 
-INSPECTION_SCHEMA_VERSION = 3
+INSPECTION_SCHEMA_VERSION = 4
 
 _EVENTS_PAGE_MAX = 200
 _EVENTS_PAGE_DEFAULT = 50
@@ -205,6 +205,35 @@ def _record_payload(record: MemoryRecord) -> dict[str, Any]:
         'linked_memory_ids': list(record.linked_memory_ids),
         'evidence_refs': dict(record.evidence),
         'metadata': dict(record.metadata),
+        'continuity': _continuity_payload(record),
+    }
+
+
+def _continuity_payload(record: MemoryRecord) -> dict[str, Any] | None:
+    """Explain a memory that came from another device, in plain words.
+
+    Owned memory converted by a continuity transfer looks exactly like memory
+    written here, because that is what it is. The description says where the
+    wording came from without implying a source anyone could still sync,
+    correct, or reconnect.
+    """
+    from daecore.memory.continuity_provenance import (
+        CONTINUITY_PROVENANCE_KEY,
+        CONTINUITY_TRANSFER_SUBTYPE,
+        describe_continuity_provenance,
+    )
+
+    provenance = (record.metadata or {}).get(CONTINUITY_PROVENANCE_KEY)
+    if not isinstance(provenance, dict):
+        return None
+    converted = record.origin_subtype == CONTINUITY_TRANSFER_SUBTYPE
+    return {
+        'converted': converted,
+        'kinds': list(provenance.get('kinds') or ()),
+        'first_seen_at': provenance.get('first_seen_at'),
+        'last_seen_at': provenance.get('last_seen_at'),
+        'combined': provenance.get('combined'),
+        'summary': describe_continuity_provenance(provenance, converted=converted),
     }
 
 

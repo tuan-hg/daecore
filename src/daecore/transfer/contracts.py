@@ -175,6 +175,12 @@ class ReceiveRequest:
     certificate_sha256: str
     recipient_fingerprint: str
 
+    @property
+    def created_at(self) -> datetime:
+        """Stable operation instant implied by the fixed request lifetime."""
+
+        return self.expires_at - REQUEST_LIFETIME
+
     def fingerprint_material(self) -> dict[str, Any]:
         return {
             'format': RECEIVE_REQUEST_FORMAT,
@@ -207,12 +213,49 @@ def transfer_fingerprint(request_id: str, session_tag: str, manifest_digest: str
 
 TRANSFER_COUNT_KEYS = (
     'records',
-    'owned_records',
-    'imported_records',
+    'preserved_records',
+    'converted_native_records',
+    'combined_native_duplicates',
     'events',
     'edges',
-    'source_families',
 )
+"""What one snapshot offers.
+
+``records`` is the final owned population. ``preserved_records`` counts the
+memory the source already owned, whose identity and history are unchanged;
+``converted_native_records`` counts the old device's native records this move
+converts; ``combined_native_duplicates`` counts how many of those folded onto
+an identity already being published. The three always reconcile, so a
+destination can check the arithmetic without knowing the source's population.
+"""
+
+PUBLICATION_COUNT_KEYS = (
+    'records',
+    'converted_records',
+    'events',
+    'edges',
+)
+"""What the destination published and can read back from its own store."""
+
+
+def require_manifest_counts(counts: dict[str, int], *, code: str, subject: str) -> None:
+    """Refuse counts that cannot describe one coherent conversion."""
+    if (
+        counts['preserved_records']
+        + counts['converted_native_records']
+        - counts['combined_native_duplicates']
+        != counts['records']
+    ):
+        raise TransferRefusal(
+            code,
+            f'{subject} preserved, converted, and combined counts do not add up '
+            'to its record count',
+        )
+    if counts['combined_native_duplicates'] > counts['converted_native_records']:
+        raise TransferRefusal(
+            code,
+            f'{subject} combines more native records than it converted',
+        )
 
 
 @dataclass(frozen=True)
@@ -294,16 +337,11 @@ class TransferManifest:
         for key in TRANSFER_COUNT_KEYS:
             if type(counts[key]) is not int or counts[key] < 0:
                 raise TransferRefusal('manifest_invalid', f'manifest count {key} is invalid')
-        if counts['owned_records'] + counts['imported_records'] != counts['records']:
-            raise TransferRefusal(
-                'manifest_invalid',
-                'manifest owned and imported counts do not add up to its record count',
-            )
+        require_manifest_counts(counts, code='manifest_invalid', subject='manifest')
         validation_facts = (
             counts['records'] * 2
             + counts['events']
             + counts['edges'] * 3
-            + counts['source_families']
         )
         if validation_facts > MAX_VALIDATION_FACTS:
             raise TransferRefusal(
@@ -369,11 +407,13 @@ class TransferOutcome:
     chunk_count: int | None = None
     total_bytes: int | None = None
     erasure_withheld: int = 0
+    # Source role only: native records kept back because this installation
+    # permanently forgot that memory, so the move did not re-own it.
+    withheld_native_records: int = 0
     index_chunk_count: int | None = None
     verified: bool = False
     request_consumed: bool = False
     cleanup_incomplete: tuple[str, ...] = field(default_factory=tuple)
-    source_families: tuple[str, ...] = field(default_factory=tuple)
     timings_ms: dict[str, float] | None = None
     recovery_command: str | None = None
 
@@ -397,11 +437,11 @@ class TransferOutcome:
             'chunk_count': self.chunk_count,
             'total_bytes': self.total_bytes,
             'erasure_withheld': self.erasure_withheld,
+            'withheld_native_records': self.withheld_native_records,
             'index_chunk_count': self.index_chunk_count,
             'verified': self.verified,
             'request_consumed': self.request_consumed,
             'cleanup_incomplete': list(self.cleanup_incomplete),
-            'source_families': list(self.source_families),
             'timings_ms': dict(self.timings_ms) if self.timings_ms is not None else None,
             'recovery_command': self.recovery_command,
         }
@@ -417,6 +457,7 @@ __all__ = [
     'MAX_TOTAL_BYTES',
     'MAX_VALIDATION_FACTS',
     'PUBLICATION_JOURNAL_KIND',
+    'PUBLICATION_COUNT_KEYS',
     'PUBLICATION_RECEIPT_SCHEMA_VERSION',
     'RECEIVE_REQUEST_FORMAT',
     'RECEIVE_REQUEST_VERSION',
@@ -440,6 +481,7 @@ __all__ = [
     'is_hex64',
     'parse_utc',
     'render_fingerprint',
+    'require_manifest_counts',
     'sha256_hex',
     'transfer_fingerprint',
 ]

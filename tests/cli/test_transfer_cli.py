@@ -189,7 +189,10 @@ def test_json_renders_the_typed_outcome_on_stdout_only(monkeypatch, capsys) -> N
         request_id='a' * 64,
         endpoint='127.0.0.1:7700',
         receive_file='receive.json',
-        counts={'records': 3, 'owned_records': 2, 'imported_records': 1, 'events': 3, 'edges': 0, 'source_families': 1},
+        counts={
+            'records': 3, 'preserved_records': 2, 'converted_native_records': 2,
+            'combined_native_duplicates': 1, 'events': 3, 'edges': 0,
+        },
         verified=True,
         request_consumed=True,
     )
@@ -212,6 +215,44 @@ def test_json_renders_the_typed_outcome_on_stdout_only(monkeypatch, capsys) -> N
     assert 'listening' in captured.err
     assert (seen['listen_host'], seen['listen_port']) == ('127.0.0.1', 7700)
     assert str(seen['receive_file']) == 'receive.json'
+
+
+def test_second_hop_does_not_report_historical_conversions_as_new(capsys) -> None:
+    from daecore.cli import exit_codes, transfer_commands
+
+    completed: list[tuple[str, str]] = []
+    outcome = TransferOutcome(
+        ok=True,
+        role='destination',
+        detail='continuity was received, published, and verified',
+        offered_counts={
+            'records': 3,
+            'preserved_records': 3,
+            'converted_native_records': 0,
+            'combined_native_duplicates': 0,
+            'events': 4,
+            'edges': 0,
+        },
+        counts={
+            'records': 3,
+            'converted_records': 2,
+            'events': 4,
+            'edges': 0,
+        },
+    )
+
+    rc = transfer_commands._finish(
+        outcome,
+        as_json=False,
+        flow=SimpleNamespace(
+            finish=lambda status, *, detail: completed.append((status, detail)),
+        ),
+    )
+
+    captured = capsys.readouterr()
+    assert rc == exit_codes.OK
+    assert 'native memory converted' not in captured.err
+    assert completed == [('complete', outcome.detail)]
 
 
 def test_a_refused_transfer_exits_failed_and_names_the_repair(monkeypatch, capsys) -> None:
@@ -275,3 +316,5 @@ def test_recipient_approval_is_the_interactive_confirm_prompt(monkeypatch, capsy
     assert rc == exit_codes.FAILED
     assert len(prompts) == 1 and 'recipient' in prompts[0]
     assert 'dddd dddd' in captured.out
+    assert 'becomes ordinary owned memory' in captured.out
+    assert 'corpus files are not moved' in captured.out
