@@ -1146,6 +1146,105 @@ class _Receipt:
         self.opened.append(fields)
 
 
+def test_enable_is_followed_by_a_real_demand_before_listener_proof(
+    monkeypatch,
+    verify_installation,
+) -> None:
+    calls: list[tuple[str, ...]] = []
+    records: list[str] = []
+
+    class Drive:
+        box = SimpleNamespace(port=61234)
+        receipt = SimpleNamespace(open_claim=lambda **_kwargs: None)
+
+        def run(self, *args, **kwargs):
+            calls.append(args)
+            return runner.Outcome(
+                command=("daecore", *args),
+                returncode=0,
+                stdout="{}",
+                stderr="",
+                duration_ms=1.0,
+                accept=kwargs.get("accept", (0,)),
+            )
+
+        def step(self, name, *_args, **_kwargs):
+            records.append(name)
+
+        def record(self, name, **_kwargs):
+            records.append(name)
+
+        def measure(self, *_args, **_kwargs):
+            return None
+
+        def attach_diagnosis(self, *_args, **_kwargs):
+            pytest.fail("the healthy lifecycle must not retain diagnosis")
+
+    monkeypatch.setattr(
+        verify_installation.sandbox,
+        "wait_for_owned_daemon",
+        lambda *_args, **_kwargs: {"pid": 42},
+    )
+    monkeypatch.setattr(
+        verify_installation,
+        "_port_settles",
+        lambda *_args, **_kwargs: True,
+    )
+
+    operations_unfenced, daemon_ready = (
+        verify_installation._exercise_daemon_lifecycle(
+            Drive(), SimpleNamespace(repeats=1),
+        )
+    )
+
+    assert operations_unfenced is True
+    assert daemon_ready is True
+    second_enable = max(index for index, call in enumerate(calls) if call == ("enable",))
+    assert calls[second_enable + 1] == (
+        "search", "zarvintel", "--type", "memory", "--json",
+    )
+    assert "daemon_demand_after_enable" in records
+    assert "daemon_listening_after_restore" in records
+
+
+def test_release_install_selects_the_wheel_owned_cpu_profile(
+    tmp_path,
+    verify_installation,
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    class StopAfterInstall(Exception):
+        pass
+
+    class Drive:
+        box = SimpleNamespace(workspace=tmp_path)
+
+        def run(self, *args, **kwargs):
+            calls.append(args)
+            if args and args[0] == "install":
+                raise StopAfterInstall
+            return runner.Outcome(
+                command=("daecore", *args),
+                returncode=0,
+                stdout="0.2.0",
+                stderr="",
+                duration_ms=1.0,
+                accept=kwargs.get("accept", (0,)),
+            )
+
+        def step(self, *_args, **_kwargs):
+            return None
+
+    with pytest.raises(StopAfterInstall):
+        verify_installation._exercise_lifecycle(
+            Drive(), SimpleNamespace(repeats=1),
+        )
+
+    assert calls[-1] == (
+        "install", "--yes", "--host", "codex", "--accelerator", "cpu",
+    )
+
+
 class _QuickDrive:
     def __init__(self, tmp_path: Path, payload: dict[str, object]) -> None:
         profile = tmp_path / "profile"

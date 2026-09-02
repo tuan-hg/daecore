@@ -534,7 +534,13 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     # Bootstrap. Recorded as degraded rather than fatal because a failure here
     # must not hide everything downstream — the whole point of installing is to
     # find out which later steps still work.
-    install = drive.run('install', '--yes', '--host', 'codex', timeout=2400)
+    # The release artifact is a portable wheel.  Prove one fully healthy
+    # posture the wheel can provide by itself; platform acceleration overlays
+    # are built by the separately exercised source-update path.
+    install = drive.run(
+        'install', '--yes', '--host', 'codex', '--accelerator', 'cpu',
+        timeout=2400,
+    )
     drive.step(
         'daecore_install',
         install,
@@ -926,9 +932,27 @@ def _exercise_daemon_lifecycle(
         'daemon_restored_after_stop',
         resumed,
         required=False,
-        proof='the installation came back from a full stop',
+        proof='the installation-wide disable fence was removed',
     )
-    restored_listening = listening('daemon_listening_after_restore', expected=True)
+    demand_ok = False
+    if resumed.ok:
+        # Enable is deliberately demand-lived: removing the sentinel does not
+        # leave an unattached daemon resident.  A real daemon-backed read owns
+        # the restart, and only then may the profile require a listener.
+        demand = drive.run(
+            'search', 'zarvintel', '--type', 'memory', '--json', timeout=900,
+        )
+        drive.step(
+            'daemon_demand_after_enable',
+            demand,
+            proof='the first daemon-backed read restarted the enabled service',
+        )
+        demand_ok = demand.accepted
+    restored_listening = (
+        listening('daemon_listening_after_restore', expected=True)
+        if demand_ok
+        else False
+    )
     if not resumed.ok:
         # The kill switch is persistent: every verb after this one would be
         # refused because the installation is disabled, and the receipt
@@ -941,7 +965,7 @@ def _exercise_daemon_lifecycle(
                 'every later verb would be refused as disabled'
             ),
         )
-    return resumed.ok, resumed.ok and restored_listening
+    return resumed.ok, resumed.ok and demand_ok and restored_listening
 
 
 def _exercise_sync(drive: runner.Runner) -> None:
