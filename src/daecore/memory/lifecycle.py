@@ -73,6 +73,14 @@ DELIVERY_RANK_METADATA_KEY = 'rank'
 # would have silently stopped crediting rather than failing.
 OUTCOME_COMMITTED = 'committed'
 OUTCOME_DUPLICATE = 'duplicate'
+# A receipt is acknowledged by the relay on the same turn it is issued, so a
+# short life is generous. The skew allowance covers the clock difference
+# between minting and adjudicating within one process, not across machines.
+# Named here because the daemon's acknowledgement path and the memory
+# assurance provider (which decides whether an issued receipt is old enough
+# to have been settled) must agree on the same lifetime.
+RECEIPT_TTL_SECONDS = 120.0
+RECEIPT_CLOCK_SKEW_SECONDS = 5.0
 
 
 class MemoryTier(str, Enum):

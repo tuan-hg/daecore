@@ -9,6 +9,7 @@ the derived lifecycle actually moved.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,11 +45,14 @@ def _enabled_installation(tmp_path, monkeypatch):
     delivery.reset_outstanding()
     # `_EPOCH_STATE` is a module global that a drain mutates. Without this
     # reset a test that drains leaks its cached epoch into every later test in
-    # the process, so ordering decides the result.
+    # the process, so ordering decides the result. The same goes for the
+    # issuance switch and settlement window a planned drain flips.
     delivery.reset_epoch_cache()
+    delivery.reset_settlement_state()
     yield
     delivery.reset_outstanding()
     delivery.reset_epoch_cache()
+    delivery.reset_settlement_state()
     delivery.reset_receipt_key()
 
 
@@ -439,28 +443,167 @@ def test_the_drain_advances_the_epoch_under_the_maintenance_fence(
     assert delivery.drain_and_advance_epoch(store) == start + 1
 
 
-def test_the_drain_never_waits_for_an_ack_the_blocked_transport_cannot_deliver(
-    store, monkeypatch,
-):
-    record = store.remember('an outstanding delivery at the maintenance fence').record
-    issued = delivery.issue_receipt(
-        bundle=_bundle(record),
-        body='body',
-        episode='episode-1',
-        epoch=EPOCH,
-    )
-    assert issued is not None
-    assert delivery.outstanding_count() == 1
+def _settlement_rows(home_dir: Path) -> list[dict]:
+    import json
 
-    monkeypatch.setattr(
-        delivery.time,
-        'sleep',
-        lambda _seconds: pytest.fail('the quiesced transport cannot deliver an ack'),
-    )
+    path = home_dir / 'mcp_events.jsonl'
+    if not path.exists():
+        return []
+    return [
+        json.loads(line)
+        for line in path.read_text(encoding='utf-8').splitlines()
+        if line.strip()
+    ]
+
+
+class _FakeClock:
+    """Injected clock and sleep so the settlement window is proven bounded
+    without spending its real seconds."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+        self.slept: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def test_a_planned_drain_with_nothing_outstanding_advances_at_once(store, tmp_path):
+    clock = _FakeClock()
     start = delivery.current_epoch(store)
 
-    assert delivery.drain_and_advance_epoch(store) == start + 1
+    report = delivery.settle_and_advance(
+        store, 30.0, path='maintenance', clock=clock.monotonic, sleep=clock.sleep,
+    )
+
+    assert report == {
+        'drain': 'maintenance', 'outstanding_before': 0, 'forfeited': 0,
+        'waited_ms': 0.0, 'epoch': start + 1,
+    }
+    assert clock.slept == []
+    assert delivery.issuance_closed() is True
+    assert delivery.settlement_window_open() is False
+    rows = [row for row in _settlement_rows(tmp_path / 'home') if row['kind'] == 'delivery_receipt_forfeit']
+    assert [(row['level'], row['forfeited'], row['drain']) for row in rows] == [('info', 0, 'maintenance')]
+
+
+def test_a_planned_drain_waits_a_bounded_window_then_forfeits_visibly(store, tmp_path):
+    record = store.remember('an outstanding delivery at the maintenance fence').record
+    # Minted under the store's real epoch, so the late acknowledgement below
+    # is refused by the advance alone and not by an epoch that never matched.
+    start = delivery.current_epoch(store)
+    issued = delivery.issue_receipt(
+        bundle=_bundle(record), body='body', episode='episode-1', epoch=start,
+    )
+    assert issued is not None and delivery.outstanding_count() == 1
+    clock = _FakeClock()
+
+    # The caller offers the whole drain budget; the window is capped.
+    report = delivery.settle_and_advance(
+        store, 30.0, path='replace', clock=clock.monotonic, sleep=clock.sleep,
+    )
+
+    assert report['epoch'] == start + 1
+    assert report['outstanding_before'] == 1
+    assert report['forfeited'] == 1
+    assert report['drain'] == 'replace'
+    assert (
+        delivery.RECEIPT_SETTLEMENT_WINDOW_SECONDS * 1000
+        <= report['waited_ms']
+        < (delivery.RECEIPT_SETTLEMENT_WINDOW_SECONDS + 1.0) * 1000
+    )
     assert delivery.outstanding_count() == 0
+    assert delivery.settlement_window_open() is False
+    rows = [row for row in _settlement_rows(tmp_path / 'home') if row['kind'] == 'delivery_receipt_forfeit']
+    assert [(row['level'], row['outstanding_before'], row['forfeited']) for row in rows] == [
+        ('warn', 1, 1),
+    ]
+    # The forfeited token is terminal no-credit under the advanced epoch.
+    late = _acknowledge(
+        issued['token'],
+        response_digest_claim=delivery.response_digest('body'),
+        store=store,
+        epoch=delivery.current_epoch(store),
+    )
+    assert late['outcome'] == delivery.OUTCOME_EXPIRED
+
+
+def test_outside_any_window_a_refusing_background_gate_defers_the_acknowledgement(
+    store, monkeypatch,
+):
+    """A refusal from the ordinary gate (the durable maintenance intent
+    already exists) defers rather than fails: the token stays outstanding for
+    the settlement window that follows. The window itself is proven against
+    a real intent in the quiesce-route suite."""
+    from daecore.daemon.maintenance import quiescence
+
+    @contextmanager
+    def refusing_gate(_name):
+        yield False
+
+    monkeypatch.setattr(quiescence, 'background_mutation_unit', refusing_gate)
+    record = store.remember('delivered just before the fence').record
+    body = 'the rendered packet body'
+    issued = delivery.issue_receipt(
+        bundle=_bundle(record), body=body, episode='episode-1', epoch=EPOCH,
+    )
+    assert issued is not None
+
+    deferred = _acknowledge(
+        issued['token'], response_digest_claim=delivery.response_digest(body),
+        store=store, epoch=EPOCH,
+    )
+
+    assert deferred['outcome'] == delivery.OUTCOME_UNAVAILABLE
+    assert delivery.outstanding_count() == 1
+    assert _basis(store, record.id) == MemoryEventType.CREATED.value
+
+
+def test_the_issuance_switch_stops_minting_until_reopened(store):
+    record = store.remember('a delivery after issuance closed').record
+    delivery.close_issuance()
+
+    assert delivery.issue_receipt(
+        bundle=_bundle(record), body='body', episode='episode-1', epoch=EPOCH,
+    ) is None
+    assert delivery.outstanding_count() == 0
+
+    delivery.reopen_issuance()
+    assert delivery.issue_receipt(
+        bundle=_bundle(record), body='body', episode='episode-1', epoch=EPOCH,
+    ) is not None
+
+
+def test_recall_records_a_closed_issuance_as_policy_not_refusal(store, monkeypatch):
+    from daecore.server import attribution
+    from daecore.server.tools import recall as recall_tool
+
+    recorded: list[dict] = []
+    monkeypatch.setattr(attribution, 'relay_episode', lambda _ctx: 'episode-1')
+    import daecore.server as server
+
+    monkeypatch.setattr(server, '_get_memory_store', lambda: store)
+    monkeypatch.setattr(
+        recall_tool, '_record_receipt_disposition',
+        lambda **fields: recorded.append(fields),
+    )
+    record = store.remember('served without a receipt').record
+    delivery.close_issuance()
+
+    result = recall_tool._attach_delivery_receipt(
+        'body', tool='recall', bundle=_bundle(record), ctx=object(),
+        requester='test', retrieval_identity=None, eligible=True,
+    )
+
+    assert result == 'body'
+    assert recorded == [{
+        'tool': 'recall', 'disposition': 'issuance_closed',
+        'delivered_rows': 1, 'requester': 'test',
+    }]
 
 
 def test_quiesce_advances_the_epoch_even_when_the_process_lost_its_outstanding_set(
@@ -470,7 +613,6 @@ def test_quiesce_advances_the_epoch_even_when_the_process_lost_its_outstanding_s
     from daecore.server import transport
 
     advanced = []
-    monkeypatch.setattr(delivery, 'outstanding_count', lambda: 0)
     monkeypatch.setattr(
         delivery,
         'drain_and_advance_epoch',
@@ -482,9 +624,11 @@ def test_quiesce_advances_the_epoch_even_when_the_process_lost_its_outstanding_s
         lambda: SimpleNamespace(_get_memory_store=lambda: store),
     )
 
-    transport._drain_delivery_receipts(5.0)
+    report = transport._drain_delivery_receipts(5.0, path='maintenance')
 
     assert advanced == [store]
+    assert report is not None and report['epoch'] == EPOCH + 1
+    assert delivery.issuance_closed() is True
 
 
 def test_missing_revision_identity_is_retained_evidence_without_credit(store):
@@ -581,3 +725,210 @@ def test_the_store_path_is_never_a_plaintext_fallback(store, tmp_path):
     for path in blob:
         if path.is_file():
             assert b'an observation with a stored body' not in path.read_bytes()
+
+
+def _issue_for_window(store, text: str):
+    record = store.remember(text).record
+    body = 'the rendered packet body'
+    issued = delivery.issue_receipt(
+        bundle=_bundle(record), body=body, episode='episode-1', epoch=EPOCH,
+    )
+    assert issued is not None
+    return record, body, issued
+
+
+def test_a_committed_settle_leaves_the_outstanding_set_before_its_admission_closes(
+    store, monkeypatch,
+):
+    """The window samples the outstanding set the moment its in-flight count
+    drops, so a token released after the admission exit would be reported as
+    forfeited although it committed — and that spurious forfeit would also
+    hide the Doctor stall finding."""
+    _record, body, issued = _issue_for_window(store, 'settled inside the window')
+    seen: list[int] = []
+    real_scope = delivery._settlement_scope
+
+    @contextmanager
+    def observing_scope(name):
+        with real_scope(name):
+            try:
+                yield
+            finally:
+                seen.append(delivery.outstanding_count())
+
+    monkeypatch.setattr(delivery, '_settlement_scope', observing_scope)
+    monkeypatch.setattr(delivery, 'current_epoch', lambda _store: EPOCH)
+    delivery.close_issuance()
+    delivery._SETTLEMENT.open_window()
+    try:
+        result = _acknowledge(
+            issued['token'], response_digest_claim=delivery.response_digest(body),
+            store=store, epoch=EPOCH,
+        )
+    finally:
+        delivery._SETTLEMENT.close_window()
+
+    assert result['outcome'] == 'committed'
+    assert seen == [0]
+    assert delivery._SETTLEMENT.in_flight() == 0
+
+
+def test_a_window_admitted_settle_is_enrolled_in_quiescence_accounting(store, monkeypatch):
+    """The quiesce that follows the window waits on this unit; without it a
+    settle slower than the grace would still be writing the canonical store
+    when quiescence was proven and the process terminated."""
+    from daecore.daemon.maintenance.quiescence import get_quiescence_controller
+
+    _record, body, issued = _issue_for_window(store, 'enrolled while settling')
+    units: list[tuple] = []
+
+    def observing_settle(**_kwargs):
+        units.append(tuple(get_quiescence_controller().snapshot().active_units))
+        return {'outcome': 'committed', 'credited': []}
+
+    monkeypatch.setattr(delivery, '_settle_against_current_corpus', observing_settle)
+    monkeypatch.setattr(delivery, 'current_epoch', lambda _store: EPOCH)
+    delivery.close_issuance()
+    delivery._SETTLEMENT.open_window()
+    try:
+        result = _acknowledge(
+            issued['token'], response_digest_claim=delivery.response_digest(body),
+            store=store, epoch=EPOCH,
+        )
+    finally:
+        delivery._SETTLEMENT.close_window()
+
+    assert result['outcome'] == 'committed'
+    assert units == [(('delivery-receipt-ack', 1),)]
+    assert get_quiescence_controller().snapshot().active_units == ()
+
+
+def test_a_window_admitted_settle_honours_the_kill_switch(store, monkeypatch):
+    import daecore.sentinel.lifecycle as lifecycle
+
+    _record, body, issued = _issue_for_window(store, 'refused by the kill switch')
+    monkeypatch.setattr(lifecycle, 'sentinel_state', lambda **_kwargs: 'disabled')
+    monkeypatch.setattr(delivery, 'current_epoch', lambda _store: EPOCH)
+    delivery.close_issuance()
+    delivery._SETTLEMENT.open_window()
+    try:
+        result = _acknowledge(
+            issued['token'], response_digest_claim=delivery.response_digest(body),
+            store=store, epoch=EPOCH,
+        )
+    finally:
+        delivery._SETTLEMENT.close_window()
+
+    assert result['outcome'] == delivery.OUTCOME_UNAVAILABLE
+    assert delivery.outstanding_count() == 1
+
+
+def test_the_epoch_advance_holds_the_store_mutation_lock(store, monkeypatch):
+    """A settle admitted at the deadline may still be inside its transaction
+    on the shared connection; the advance must queue behind that commit."""
+    depths: list[int] = []
+
+    def advance_under_lock():
+        depths.append(store._lock_depth)
+        return 41
+
+    monkeypatch.setattr(store.backend, 'advance_delivery_receipt_epoch', advance_under_lock)
+
+    assert delivery.drain_and_advance_epoch(store) == 41
+    assert depths == [1]
+
+
+def test_a_cancelled_window_advances_nothing_and_keeps_tokens_settleable(store, tmp_path):
+    """A reopen request pre-empts the window like the drain and quiescence
+    waits around it; the maintenance is not happening, so nothing is forfeited."""
+    import threading
+
+    record = store.remember('outstanding through a cancelled quiesce').record
+    body = 'the rendered packet body'
+    start = delivery.current_epoch(store)
+    # Minted under the store's real epoch: the point is that the same token
+    # still settles against the same, un-advanced epoch after the cancel.
+    issued = delivery.issue_receipt(
+        bundle=_bundle(record), body=body, episode='episode-1', epoch=start,
+    )
+    assert issued is not None
+    cancel = threading.Event()
+    clock = _FakeClock()
+
+    def cancel_on_first_poll(seconds: float) -> None:
+        clock.sleep(seconds)
+        cancel.set()
+
+    report = delivery.settle_and_advance(
+        store, 30.0, path='maintenance', cancel_event=cancel,
+        clock=clock.monotonic, sleep=cancel_on_first_poll,
+    )
+
+    assert report['cancelled'] is True
+    assert report['epoch'] is None
+    assert report['forfeited'] == 0
+    assert report['outstanding_before'] == 1
+    assert delivery.current_epoch(store) == start
+    assert delivery.outstanding_count() == 1
+    assert delivery.settlement_window_open() is False
+    assert [
+        row for row in _settlement_rows(tmp_path / 'home')
+        if row['kind'] == 'delivery_receipt_forfeit'
+    ] == []
+    # The reopen that follows restores issuance, and the token still settles.
+    delivery.reopen_issuance()
+    late = _acknowledge(
+        issued['token'], response_digest_claim=delivery.response_digest(body),
+        store=store, epoch=delivery.current_epoch(store),
+    )
+    assert late['outcome'] == 'committed'
+
+
+@pytest.mark.parametrize(
+    ('budget', 'expected_wait'),
+    [
+        # Grace after a full window, inside a budget with room for it.
+        (30.0, delivery.RECEIPT_SETTLEMENT_WINDOW_SECONDS + delivery._SETTLEMENT_GRACE_SECONDS),
+        # The grace is clamped to what the caller offered.
+        (5.2, 5.2),
+    ],
+)
+def test_the_settlement_grace_stays_inside_the_callers_budget(store, budget, expected_wait):
+    _issue_for_window(store, 'outstanding for the whole window')
+    clock = _FakeClock()
+    held: list = []
+
+    def hold_an_admission_open(seconds: float) -> None:
+        clock.sleep(seconds)
+        if not held and delivery.settlement_window_open():
+            admission = delivery._SETTLEMENT.admitted()
+            assert admission.__enter__() is True
+            held.append(admission)
+
+    try:
+        report = delivery.settle_and_advance(
+            store, budget, path='replace', clock=clock.monotonic,
+            sleep=hold_an_admission_open,
+        )
+    finally:
+        for admission in held:
+            admission.__exit__(None, None, None)
+
+    assert held, 'the window never admitted the held settle'
+    assert expected_wait * 1000 <= report['waited_ms'] < (expected_wait + 0.1) * 1000
+
+
+def test_the_launcher_replacement_wait_covers_the_daemons_whole_drain_budget():
+    """Every replacement caller treats a timeout as permission to terminate
+    the daemon. The daemon answers only after accepted calls drained and the
+    settlement policy ran, both inside its force-close budget, so the wait
+    must outlast that budget; otherwise a slow drain is killed before the
+    epoch advances."""
+    from daecore.daemon.drain import DEFAULT_FORCE_CLOSE_TIMEOUT_SEC
+    from daecore.scripts import mcp_launcher
+
+    assert delivery.RECEIPT_SETTLEMENT_BUDGET_SECONDS == (
+        delivery.RECEIPT_SETTLEMENT_WINDOW_SECONDS + delivery._SETTLEMENT_GRACE_SECONDS
+    )
+    assert delivery.RECEIPT_SETTLEMENT_BUDGET_SECONDS < DEFAULT_FORCE_CLOSE_TIMEOUT_SEC
+    assert mcp_launcher._REPLACE_REQUEST_TIMEOUT_SEC > DEFAULT_FORCE_CLOSE_TIMEOUT_SEC

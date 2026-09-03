@@ -309,9 +309,90 @@ def test_partial_watch_scheduling_records_requested_coverage(
 
     watcher._start_file_watcher()
 
-    assert events[-1]['kind'] == 'watcher_started'
-    assert events[-1]['watch_count'] == 1
-    assert events[-1]['requested_watch_count'] == 2
+    started = next(event for event in events if event['kind'] == 'watcher_started')
+    assert started['watch_count'] == 1
+    assert started['requested_watch_count'] == 2
+
+
+def test_startup_sweep_records_substages_and_tags_its_replays(
+    monkeypatch, tmp_path,
+):
+    """The boot sweep publishes its cost and marks the paths it re-enqueued."""
+    from watchdog import observers
+
+    from daecore.server import watcher
+
+    watched = tmp_path / 'watched'
+    watched.mkdir()
+    replayed = watched / 'late-edit.md'
+    replayed.write_text('# late', encoding='utf-8')
+
+    class _Observer:
+        def schedule(self, _handler, path, *, recursive):
+            del path, recursive
+
+        def start(self):
+            return None
+
+    class _Thread:
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    events: list[dict] = []
+    enqueued: list[str] = []
+    monkeypatch.setattr(observers, 'Observer', _Observer)
+    monkeypatch.setattr(
+        watcher,
+        '_get_config',
+        lambda: SimpleNamespace(
+            live_reindex=SimpleNamespace(quiet_window_ms=10, max_wait_ms=20),
+        ),
+    )
+    monkeypatch.setattr(
+        watcher, '_resolve_watch_specs', lambda _config: [(watched, True)],
+    )
+    monkeypatch.setattr(watcher, '_make_watcher_handler', lambda: object())
+    monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
+    monkeypatch.setattr(watcher, '_enqueue_event', enqueued.append)
+    monkeypatch.setattr(
+        watcher,
+        '_startup_changed_paths',
+        lambda _config: watcher._StartupSweep(
+            paths=(replayed,),
+            workspace_count=2,
+            enumerated=7,
+            substages={'enumeration_ms': 3.0, 'stat_ms': 1.0, 'compare_ms': 0.5},
+            claims={os.path.normcase(str(replayed)): 'ws-a'},
+            skipped=1,
+            degraded=1,
+        ),
+    )
+    monkeypatch.setattr(watcher.threading, 'Thread', _Thread)
+    monkeypatch.setattr(watcher._state, '_watcher_started', False)
+    monkeypatch.setattr(watcher._state, '_startup_replay_pending', {})
+    watcher._state._lifecycle_stopping.clear()
+
+    watcher._start_file_watcher()
+
+    assert enqueued == [str(replayed)]
+    sweep = next(event for event in events if event['kind'] == 'watcher_sweep')
+    # The sweep's own counts pass through; the event adds the enqueue cost
+    # the watcher paid and publishes the replay claims for the worker.
+    assert sweep['workspace_count'] == 2
+    assert sweep['skipped'] == 1
+    assert sweep['degraded'] == 1
+    assert sweep['enumerated'] == 7
+    assert sweep['replay_count'] == 1
+    assert set(sweep['substages']) == {
+        'enumeration_ms', 'stat_ms', 'compare_ms', 'enqueue_ms',
+    }
+    assert sweep['substages']['enqueue_ms'] >= 0.0
+    assert watcher._state._startup_replay_pending == {
+        os.path.normcase(str(replayed)): 'ws-a',
+    }
 
 
 def test_watcher_supervisor_failure_is_bound_to_this_daemon(monkeypatch):

@@ -39,12 +39,49 @@ from installation_verifier.receipt import (
 
 _MCP_PROBE = Path(__file__).with_name("mcp_probe.py")
 _ARTIFACT_ROLES = frozenset({'baseline', 'candidate'})
+# The launcher probe's internal deadlines: the content-free history read, and
+# the release lane's real recall on a cold launcher with no model cache.
+PROBE_TIMEOUT_SEC = 180.0
+COLD_RECALL_PROBE_TIMEOUT_SEC = 900.0
+
+# The daemon's HTTP surface and what each route must answer to a caller that
+# presents no credential: 401 from the authentication gate, 400 from the public
+# challenge route when the body carries no nonce, and 200 from the public
+# health tier. `tests/server/test_transport_auth.py` pins this table to the
+# routes the daemon's admin registration adds and to the streamable-HTTP
+# content route enumerated over the verbs that transport answers (GET, POST,
+# DELETE for session termination), so a new route or verb cannot ship
+# unswept; the installed profiles prove the shipped artifact enforces it.
+UNAUTHENTICATED_ROUTE_SWEEP: tuple[tuple[str, str, int], ...] = (
+    ('GET', '/mcp', 401),
+    ('POST', '/mcp', 401),
+    ('DELETE', '/mcp', 401),
+    ('POST', '/attach', 401),
+    ('POST', '/attach/renew', 401),
+    ('POST', '/attach/release', 401),
+    ('POST', '/attach/ready', 401),
+    ('POST', '/retrieval', 401),
+    ('POST', '/admin/replace', 401),
+    ('POST', '/admin/maintenance/quiesce', 401),
+    ('POST', '/admin/maintenance/reopen', 401),
+    ('POST', '/attach/challenge', 400),
+    ('GET', '/health', 200),
+)
 
 
 def _artifact_step(name: str, role: str) -> str:
     if role not in _ARTIFACT_ROLES:
         raise ValueError(f'unknown installed artifact role: {role!r}')
     return f'{name}:{role}'
+
+
+def _last_json_line(stdout: str) -> dict[str, object] | None:
+    """The probe protocol: one JSON object on the child's last stdout line."""
+    try:
+        candidate = json.loads(stdout.strip().splitlines()[-1])
+    except (IndexError, TypeError, ValueError):
+        return None
+    return candidate if isinstance(candidate, dict) else None
 
 # Approved in advance, and only these. Everything else this run measures has no
 # approved limit, and inventing one after seeing the numbers would convert an
@@ -240,13 +277,20 @@ class Runner:
             cwd=self.box.workspace,
         )
 
-    def probe_mcp(self) -> tuple[Outcome, dict[str, object] | None]:
+    def probe_mcp(
+        self,
+        *,
+        first_call: str = "recall_history",
+        query: str = "",
+    ) -> tuple[Outcome, dict[str, object] | None]:
         """Exercise the installed launcher with one non-retried first call.
 
         The child runs under the candidate's own interpreter so the official
         MCP client version is the one resolved by the wheel installation.  The
         returned payload contains booleans and counts only; response content
         remains in the local child process and never enters the receipt.
+        ``first_call`` names the one tool the probe calls first: the
+        content-free history read, or a real ``recall`` over ``query``.
         """
         probe = self.box.root / "mcp-probe.py"
         probe.write_bytes(_MCP_PROBE.read_bytes())
@@ -257,20 +301,54 @@ class Runner:
             str(self.box.mcp_exe),
             "--cwd",
             str(self.box.workspace),
+            "--first-call",
+            first_call,
+            "--query",
+            query,
+            "--daemon-port",
+            str(self.box.port),
         ]
+        for method, path, _expected in UNAUTHENTICATED_ROUTE_SWEEP:
+            command += ["--route", f"{method}:{path}"]
+        # A model-bearing first call on a cold, cache-free launcher absorbs
+        # the daemon spawn and the embedder's residency before the recall
+        # itself, so it gets the same allowance as the daemon-backed CLI
+        # reads that follow it; the content-free history read stays short.
+        # The child's own deadline is the measured one; the subprocess cap
+        # only catches a child that never prints its result.
+        deadline = (
+            COLD_RECALL_PROBE_TIMEOUT_SEC if first_call == "recall"
+            else PROBE_TIMEOUT_SEC
+        )
+        command += ["--timeout", str(deadline)]
         outcome = self._launch(
             tuple(command),
-            timeout=300.0,
+            timeout=deadline + 60.0,
             cwd=self.box.workspace,
         )
-        payload: dict[str, object] | None = None
-        try:
-            candidate = json.loads(outcome.stdout.strip().splitlines()[-1])
-            if isinstance(candidate, dict):
-                payload = candidate
-        except (IndexError, TypeError, ValueError):
-            payload = None
-        return outcome, payload
+        return outcome, _last_json_line(outcome.stdout)
+
+    def installed_transport_contract(self) -> dict[str, object] | None:
+        """Read the installed relay's public health tier and refusal kind.
+
+        The installed relay module owns both contracts, so the route sweep is
+        judged against the artifact's own declaration rather than a verifier
+        copy that could drift from it.
+        """
+        probe = (
+            'import json; '
+            'from daecore.relay import PUBLIC_HEALTH_FIELDS, UNAUTHENTICATED_KIND; '
+            'print(json.dumps({"public_health_fields": sorted(PUBLIC_HEALTH_FIELDS), '
+            '"unauthenticated_kind": UNAUTHENTICATED_KIND}))'
+        )
+        outcome = self._launch(
+            (str(self.box.venv_python), '-c', probe),
+            timeout=120.0,
+            cwd=self.box.workspace,
+        )
+        if not outcome.ok:
+            return None
+        return _last_json_line(outcome.stdout)
 
     def probe_key_storage(self) -> tuple[Outcome, dict[str, object] | None]:
         """Read the provisioned backend without minting new key material."""
@@ -287,14 +365,7 @@ class Runner:
             timeout=120.0,
             cwd=self.box.workspace,
         )
-        payload = None
-        try:
-            candidate = json.loads(outcome.stdout.strip().splitlines()[-1])
-            if isinstance(candidate, dict):
-                payload = candidate
-        except (IndexError, TypeError, ValueError):
-            pass
-        return outcome, payload
+        return outcome, _last_json_line(outcome.stdout)
 
     def step(
         self,
@@ -885,6 +956,11 @@ def free_memory_mb() -> float | None:
 
 def utc_stamp() -> str:
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+
+
+# The query every recall measurement asks over the seeded workspace, so the
+# cold relay recall and the warm CLI recall compare like with like.
+SEEDED_RECALL_QUERY = 'zarvintel handshake quorum drift'
 
 
 def workspace_seed(workspace: Path) -> None:

@@ -130,6 +130,11 @@ class DrainController:
             self._drain_started_at = time.monotonic()
         return True
 
+    @property
+    def force_close_timeout_sec(self) -> float:
+        """The whole budget one planned drain may spend before force-close."""
+        return self._force_close_timeout_sec
+
     def wait_for_drain(
         self,
         *,

@@ -7,6 +7,7 @@ use proportional to workspaces rather than sources.
 """
 from __future__ import annotations
 
+import os
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -484,9 +485,9 @@ def test_startup_change_sweep_covers_every_watched_workspace(
     shared = tmp_path / "shared.md"
     first = tmp_path / "first.md"
     second = tmp_path / "second.md"
-    cfg_a = SimpleNamespace(repo_root=tmp_path / "a")
-    cfg_b = SimpleNamespace(repo_root=tmp_path / "b")
-    daemon_cfg = SimpleNamespace(repo_root=tmp_path / "daemon")
+    cfg_a = SimpleNamespace(repo_root=tmp_path / "a", workspace_id="ws-a")
+    cfg_b = SimpleNamespace(repo_root=tmp_path / "b", workspace_id="ws-b")
+    daemon_cfg = SimpleNamespace(repo_root=tmp_path / "daemon", workspace_id=None)
     seen = []
 
     monkeypatch.setattr(
@@ -498,18 +499,34 @@ def test_startup_change_sweep_covers_every_watched_workspace(
     def _modified(config):
         seen.append(config)
         if config is cfg_a:
-            return [first, shared]
+            return indexer.SweepReport(
+                paths=(first, shared), enumerated=3,
+                substages={"enumeration_ms": 1.0, "stat_ms": 0.5, "compare_ms": 0.25},
+            )
         if config is cfg_b:
-            return [second, shared]
+            return indexer.SweepReport(
+                paths=(second, shared), enumerated=2,
+                substages={"enumeration_ms": 2.0, "stat_ms": 0.5, "compare_ms": 0.25},
+            )
         raise AssertionError("the daemon config is not a workspace source config")
 
     monkeypatch.setattr(indexer, "files_changed_since_indexed", _modified)
 
-    assert watcher._startup_changed_paths(daemon_cfg) == [
-        first.resolve(),
-        second.resolve(),
-        shared.resolve(),
-    ]
+    sweep = watcher._startup_changed_paths(daemon_cfg)
+
+    assert sweep.paths == (first.resolve(), second.resolve(), shared.resolve())
+    assert sweep.workspace_count == 2
+    assert sweep.skipped == 0 and sweep.degraded == 0
+    assert sweep.enumerated == 5
+    # Substages sum across workspaces so the sweep event reports one boot's cost.
+    assert sweep.substages == {"enumeration_ms": 3.0, "stat_ms": 1.0, "compare_ms": 0.5}
+    # Every replayed path carries the scope it is routed under; a path two
+    # workspaces both report keeps the first workspace's scope.
+    assert sweep.claims == {
+        os.path.normcase(str(first.resolve())): "ws-a",
+        os.path.normcase(str(shared.resolve())): "ws-a",
+        os.path.normcase(str(second.resolve())): "ws-b",
+    }
     assert seen == [cfg_a, cfg_b]
 
 

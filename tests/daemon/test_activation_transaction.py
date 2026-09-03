@@ -38,6 +38,65 @@ def _runtime_root() -> Path:
     return root
 
 
+class TestWaitForDaemonAbsence:
+    """Down means the status snapshot reports no daemon AND the port is free."""
+
+    @staticmethod
+    def _endpoint(monkeypatch, *, explicit: bool, alive_polls: int):
+        from daecore.scripts import mcp_launcher
+
+        tcp_polls: list[int] = []
+
+        def tcp_alive(_host, _port, timeout=2.0):
+            tcp_polls.append(len(tcp_polls))
+            return len(tcp_polls) <= alive_polls
+
+        monkeypatch.setattr(
+            mcp_launcher, "resolve_daemon_endpoint",
+            lambda: ("http://127.0.0.1:7424", "127.0.0.1", 7424, explicit),
+        )
+        monkeypatch.setattr(mcp_launcher, "_tcp_alive", tcp_alive)
+        monkeypatch.setattr(
+            "daecore.daemon.status.build_snapshot", lambda: {"alive": False},
+        )
+        monkeypatch.setattr(activation.time, "sleep", lambda _seconds: None)
+        return tcp_polls
+
+    def test_waits_for_the_listener_to_release_the_port(self, monkeypatch):
+        tcp_polls = self._endpoint(monkeypatch, explicit=False, alive_polls=2)
+
+        activation.wait_for_daemon_absence()
+
+        # Two polls saw the closing listener still bound; the third proved it gone.
+        assert len(tcp_polls) == 3
+
+    def test_a_listener_that_never_releases_the_port_blocks_the_flip(self, monkeypatch):
+        self._endpoint(monkeypatch, explicit=False, alive_polls=10_000)
+
+        # The status snapshot reports no daemon, so the refusal names the
+        # endpoint that still answers rather than a daemon that "stayed live".
+        with pytest.raises(RuntimeError, match=r"127\.0\.0\.1:7424 still accepts connections"):
+            activation.wait_for_daemon_absence()
+
+    def test_an_unresolvable_endpoint_is_an_unverified_shutdown(self, monkeypatch):
+        from daecore.scripts import mcp_launcher
+
+        def unresolvable():
+            raise OSError("no home")
+
+        monkeypatch.setattr(mcp_launcher, "resolve_daemon_endpoint", unresolvable)
+
+        with pytest.raises(RuntimeError, match="could not be verified"):
+            activation.wait_for_daemon_absence()
+
+    def test_an_explicit_remote_endpoint_is_not_waited_on(self, monkeypatch):
+        tcp_polls = self._endpoint(monkeypatch, explicit=True, alive_polls=10_000)
+
+        activation.wait_for_daemon_absence()
+
+        assert tcp_polls == []
+
+
 def _make_runtime_dir(name: str) -> Path:
     target = _runtime_root() / name
     scripts = target / _SCRIPTS

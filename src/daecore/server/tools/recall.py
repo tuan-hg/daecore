@@ -696,6 +696,11 @@ def _attach_delivery_receipt(
         if epoch is None:
             disposition = 'no_epoch'
             return response
+        if delivery.issuance_closed():
+            # A planned drain has stopped minting: this delivery is served
+            # without a receipt by policy, not by refusal.
+            disposition = 'issuance_closed'
+            return response
         issued = delivery.issue_receipt(
             bundle=bundle,
             body=response,

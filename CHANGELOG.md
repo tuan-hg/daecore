@@ -6,6 +6,52 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: delivered memory earns lifecycle credit again (2026-09-03).** The
+  relay's receipt acknowledgement carried no request envelope, so the
+  sessionless daemon refused every acknowledgement before dispatch and no
+  delivery settled; the relay dropped the refusal unseen. The acknowledgement
+  now rides the same envelope as every forwarded request, the relay reads the
+  daemon's answer, retries a retryable or transport failure across later
+  flushes within a bounded budget, and never delays the host's answer. Each
+  acknowledgement attempt, each settlement outcome, and each planned-drain
+  forfeiture is recorded content-free in `mcp_events.jsonl`; Doctor's memory
+  lifecycle row warns when recent deliveries were issued receipts that never
+  settled. A planned drain (maintenance quiesce or runtime replacement) now
+  stops issuing receipts, admits acknowledgements for a bounded settlement
+  window, then advances the epoch and counts what it forfeited. Receipts
+  issued before this fix earned nothing and are not credited retroactively.
+
+- **Changed: every daemon route beyond the public health tier and the
+  credential challenge now requires proof that the caller can read this
+  installation's pidfile, and the stable relay proves it is talking to this
+  installation's daemon before it sends content (2026-09-02).** The relay
+  derives a per-frame bearer ticket from the per-run attach secret through a
+  stateless challenge; the secret never crosses the socket, a captured ticket
+  cannot be replayed, and a listener that cannot answer the challenge receives
+  no content bytes. Unauthenticated `GET /health` returns only process
+  identity; the full snapshot, transport tallies, and filesystem posture
+  require the credential. At boot the daemon repairs POSIX mode bits on its
+  home, relay directory, and pidfile and reports Windows access-control
+  exposure through Doctor. A relay process started before this release
+  receives a typed reconnect error on its next tool call; reconnect that host
+  once. `httpx2` and, on Windows, `pywin32` are declared dependencies.
+
+- **Fixed: a runtime update no longer trips over its own daemon's last
+  shutdown moments (2026-09-02).** The activation transaction now waits for the
+  old daemon's port to close, not only for its pidfile to disappear, before the
+  pointer moves, and an offline maintenance entry that meets a listener it
+  cannot prove aborts cleanly instead of leaving the installation awaiting
+  recovery.
+
+- **Added: content-free cold-start telemetry (2026-09-02).** The daemon records
+  demand start, final detach, stop reason, and each boot stage's duration in
+  `daemon_events.jsonl`; native-memory sync and the boot-time source sweep
+  record their substage costs and flag replayed files whose content did not
+  change. A source file that indexes to zero chunks is remembered, so it is no
+  longer re-parsed at every start. The installed release profile measures the
+  first recall through the real relay on a cold launcher and proves that every
+  route refuses a caller without a credential.
+
 - **Fixed: release checks now exercise the same boundaries an update and live
   runtime use (2026-09-01).** Before activation, a staged runtime validates any
   existing encrypted assurance and erasure stores read-only; an unsupported

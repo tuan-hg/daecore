@@ -604,6 +604,101 @@ class ApplyDeltaEventTests(unittest.TestCase):
         err = next(e for e in appended if e.get('kind') == 'error')
         self.assertIn('db locked', err.get('error', ''))
 
+    def test_a_sweep_enqueued_path_is_tagged_as_a_replay_once(self):
+        """The startup sweep's paths are attributed on apply, then forgotten."""
+        test_file = self._make_test_file()
+        key = os.path.normcase(str(test_file))
+        appended: list[dict] = []
+        result = {**self._make_delta_result(unchanged=3), 'content_unchanged': True}
+        with patch.object(
+            self.server._state, '_startup_replay_pending', {key: 'ws-a'},
+        ), patch('daecore.retrieval.indexer.delta_update_for_file',
+                 return_value=result), \
+             patch('daecore.server.watcher._append_reindex_event',
+                   side_effect=lambda e: appended.append(e)):
+            self.server._apply_delta_event(test_file)
+            self.assertNotIn(key, self.server._state._startup_replay_pending)
+            self.server._apply_delta_event(test_file)
+
+        replayed, live = appended
+        self.assertIs(replayed.get('replay'), True)
+        self.assertIs(replayed.get('content_unchanged'), True)
+        self.assertNotIn('replay', live)
+        self.assertIs(live.get('content_unchanged'), True)
+
+    def test_a_replay_claim_is_consumed_on_its_first_attempt_even_when_it_retries(self):
+        """A claim never outlives the attempt that first reaches the worker.
+
+        A failed attempt returns the retry signal, but the claim is already
+        consumed: leaving it pending would let a bounded retry that is later
+        exhausted keep the claim for the daemon's whole life and tag a live
+        edit of the same path hours later as replay work. The retry counting
+        as live work undercounts the cold-start rule; a leaked claim would
+        corrupt it.
+        """
+        test_file = self._make_test_file()
+        key = os.path.normcase(str(test_file))
+        appended: list[dict] = []
+        result = {**self._make_delta_result(unchanged=1), 'content_unchanged': True}
+        with patch.object(
+            self.server._state, '_startup_replay_pending', {key: 'ws-a'},
+        ), patch('daecore.retrieval.indexer.delta_update_for_file',
+                 side_effect=[RuntimeError('db locked'), result]), \
+             patch('daecore.server.watcher._append_reindex_event',
+                   side_effect=lambda e: appended.append(e)):
+            self.assertFalse(self.server._apply_delta_event(test_file))
+            self.assertNotIn(key, self.server._state._startup_replay_pending)
+            self.assertTrue(self.server._apply_delta_event(test_file))
+
+        error, applied = appended
+        self.assertEqual(error['kind'], 'error')
+        self.assertNotIn('replay', applied)
+
+    def test_a_claim_whose_path_never_reaches_the_worker_is_released_at_routing(self):
+        """Every early return in event routing is terminal for the claim."""
+        from daecore.server import watcher
+
+        test_file = self._make_test_file()
+        key = os.path.normcase(str(test_file))
+        with patch.object(
+            self.server._state, '_startup_replay_pending', {key: 'ws-a'},
+        ), patch('daecore.server.watcher._get_config', return_value=None), \
+             patch('daecore.server.watcher._automatic_sync_state',
+                   return_value=(False, None)):
+            watcher._enqueue_event(str(test_file))
+            self.assertNotIn(key, self.server._state._startup_replay_pending)
+
+    def test_a_scope_that_collapses_or_blocks_releases_only_its_own_claims(self):
+        """A scope recovery applies its inventory one path at a time and
+        consumes those claims itself; whatever it did not reach (a deleted
+        path, a path absorbed while the scope was blocked) is released with
+        the scope, and another workspace's claims are untouched."""
+        from daecore.server import watcher
+
+        with patch.object(
+            self.server._state, '_startup_replay_pending',
+            {'a': 'ws-a', 'b': 'ws-a', 'c': 'ws-b'},
+        ):
+            watcher._release_replay_claims('ws-a')
+            self.assertEqual(self.server._state._startup_replay_pending, {'c': 'ws-b'})
+            with patch('daecore.server.watcher._corpus_index_identity', return_value=None), \
+                 patch('daecore.server.watcher._append_reindex_event'):
+                watcher._corpus_queue_exhausted('ws-b', 3, 'still failing')
+            self.assertEqual(self.server._state._startup_replay_pending, {})
+
+    def test_an_unprojected_delta_carries_no_content_flag(self):
+        test_file = self._make_test_file()
+        appended: list[dict] = []
+        result = {**self._make_delta_result(deleted=2), 'content_unchanged': None}
+        with patch('daecore.retrieval.indexer.delta_update_for_file',
+                   return_value=result), \
+             patch('daecore.server.watcher._append_reindex_event',
+                   side_effect=lambda e: appended.append(e)):
+            self.server._apply_delta_event(test_file)
+
+        self.assertNotIn('content_unchanged', appended[0])
+        self.assertNotIn('replay', appended[0])
+
 
 class GlobalWatcherDispatchTests(unittest.TestCase):
     """The live watcher must be WORKSPACE-AWARE in global multi-workspace mode.

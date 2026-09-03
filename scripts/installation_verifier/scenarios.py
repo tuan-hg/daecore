@@ -568,6 +568,7 @@ def _bank_recall_cold(drive, *, exact: bool, payload: dict | None) -> dict:
         if exact and isinstance(first_call_ms, int | float) and not isinstance(first_call_ms, bool)
         else []
     )
+    first_call = (payload or {}).get("first_call") or "recall_history"
     return drive.receipt.measure(
         name="recall_cold",
         unit="ms",
@@ -576,8 +577,8 @@ def _bank_recall_cold(drive, *, exact: bool, payload: dict | None) -> dict:
         threshold_source="no approved limit; measurement is open",
         cost_class="cold-start",
         notes=(
-            "first tools/call (recall_history) through the installed stdio relay, "
-            "timed inside the probe after session setup"
+            f"first tools/call ({first_call}) through the installed stdio relay on a "
+            "cold launcher, timed inside the probe after session setup"
         ),
     )
 
@@ -599,6 +600,126 @@ def _mcp_probe_passed(outcome: runner.Outcome, payload: dict | None) -> bool:
             )
         )
     )
+
+
+# Probe payload keys that belong to the route sweep step, not the recall step.
+_ROUTE_SWEEP_KEYS = frozenset({
+    "unauthenticated_routes", "public_health_keys", "mcp_refusal_kind",
+})
+
+
+def record_cold_mcp_recall(
+    drive: runner.Runner,
+    *,
+    bank_cold: bool,
+    first_call: str = "recall_history",
+    query: str = "",
+) -> tuple[bool, dict | None]:
+    """Prove a cold launcher's first recall once; optionally bank ``recall_cold``.
+
+    The claim is cold only when nothing listens on the run port first, so the
+    probe demand-starts the daemon itself. Quick drives it model-free as a
+    behavioral proof with the content-free history read; release drives a real
+    ``recall`` over the seeded query with the required models resident and
+    banks the measurement the optimization admission rule compares with the
+    warm recall of the same run.
+    """
+    down = not _port_settles(drive.box.port, expected=False)
+    drive.record(
+        "daemon_absent_before_first_mcp_call",
+        status=STATUS_PASSED if down else STATUS_FAILED,
+        detail=(
+            "the prior daemon exited through normal demand lifetime"
+            if down
+            else "a daemon remained resident, so cold MCP startup was not proven"
+        ),
+    )
+    if not down:
+        return False, None
+
+    outcome, payload = drive.probe_mcp(first_call=first_call, query=query)
+    exact = _mcp_probe_passed(outcome, payload)
+    if not exact:
+        drive.retain_for_diagnosis(outcome)
+    if bank_cold:
+        _bank_recall_cold(drive, exact=exact, payload=payload)
+    drive.record(
+        "first_mcp_recall",
+        status=STATUS_PASSED if exact else STATUS_FAILED,
+        detail=(
+            "the cold launcher initialized and its first recall tool call passed once"
+            if exact
+            else "the cold launcher or its single first recall call did not pass"
+        ),
+        data={
+            **outcome.receipt_evidence(operation="mcp_probe"),
+            **{
+                key: value for key, value in (payload or {}).items()
+                if key not in _ROUTE_SWEEP_KEYS
+            },
+        },
+        duration_ms=outcome.duration_ms,
+    )
+    return exact, payload
+
+
+def record_unauthenticated_route_sweep(
+    drive: runner.Runner, payload: dict | None,
+) -> bool:
+    """Judge the probe's credential-free route sweep against the installed contract.
+
+    Every gated route must answer 401, the public challenge route 400 for an
+    empty body, and the public health tier 200 with exactly the key set the
+    installed relay declares; the MCP refusal must carry the installed
+    reconnect kind. Statuses and key names are the only evidence kept.
+    """
+    contract = drive.installed_transport_contract() or {}
+    expected_keys = contract.get("public_health_fields")
+    expected_kind = contract.get("unauthenticated_kind")
+    observed = (payload or {}).get("unauthenticated_routes") or {}
+    mismatched = sorted(
+        f"{method} {path}"
+        for method, path, expected in runner.UNAUTHENTICATED_ROUTE_SWEEP
+        if observed.get(f"{method} {path}") != expected
+    )
+    observed_keys = (payload or {}).get("public_health_keys")
+    declared = set(expected_keys) if isinstance(expected_keys, list) else None
+    published = set(observed_keys) if isinstance(observed_keys, list) else None
+    # A leaked field and an absent field are different failures: the first is
+    # the gate letting authenticated detail through, the second is a public
+    # tier that did not publish what the relay reads. Name each.
+    leaked = sorted(published - declared) if declared is not None and published is not None else []
+    absent = sorted(declared - published) if declared is not None and published is not None else []
+    keys_match = declared is not None and published is not None and not leaked and not absent
+    kind_matches = (
+        isinstance(expected_kind, str)
+        and (payload or {}).get("mcp_refusal_kind") == expected_kind
+    )
+    passed = not mismatched and keys_match and kind_matches
+    drive.record(
+        "unauthenticated_routes_refused",
+        status=STATUS_PASSED if passed else STATUS_FAILED,
+        detail=(
+            "every route without a credential answered as the installed contract "
+            "requires and the public health tier published exactly its declared fields"
+            if passed
+            else "a route without a credential did not answer as the installed "
+                 f"contract requires; mismatched={mismatched or 'none'}, "
+                 f"public_health_leaked={leaked or 'none'}, "
+                 f"public_health_absent={absent or 'none'}, "
+                 f"mcp_refusal_kind_matches={kind_matches}"
+        ),
+        data={
+            "route_count": len(runner.UNAUTHENTICATED_ROUTE_SWEEP),
+            "mismatched": mismatched,
+            "public_health_keys_match": keys_match,
+            "public_health_leaked": leaked,
+            "public_health_absent": absent,
+            "mcp_refusal_kind_matches": kind_matches,
+            "contract_readable": bool(contract),
+        },
+    )
+    return passed
 
 
 def _seed_update_baseline(drive: runner.Runner, *, token: str) -> bool:
@@ -795,39 +916,12 @@ def exercise_quick(drive: runner.Runner) -> bool:
 
     # `install` may demand-start a daemon.  The first-call proof is meaningful
     # only after the ordinary no-attachment grace has stopped it; otherwise the
-    # probe would test a warm daemon while claiming a cold launcher path.
-    down = not _port_settles(drive.box.port, expected=False)
-    drive.record(
-        "daemon_absent_before_first_mcp_call",
-        status=STATUS_PASSED if down else STATUS_FAILED,
-        detail=(
-            "the prior setup daemon exited through normal demand lifetime"
-            if down
-            else "the setup daemon remained resident, so cold MCP startup was not proven"
-        ),
-    )
-    if not down:
+    # probe would test a warm daemon while claiming a cold launcher path. This
+    # lane is model-free, so it proves the boundary without banking a number.
+    exact, payload = record_cold_mcp_recall(drive, bank_cold=False)
+    if payload is None:
         return False
-
-    outcome, payload = drive.probe_mcp()
-    exact = _mcp_probe_passed(outcome, payload)
-    if not exact:
-        drive.retain_for_diagnosis(outcome)
-    _bank_recall_cold(drive, exact=exact, payload=payload)
-    drive.record(
-        "first_mcp_recall",
-        status=STATUS_PASSED if exact else STATUS_FAILED,
-        detail=(
-            "the cold launcher initialized and its first recall tool call passed once"
-            if exact
-            else "the cold launcher or its single first recall call did not pass"
-        ),
-        data={
-            **outcome.receipt_evidence(operation="mcp_probe"),
-            **(payload or {}),
-        },
-        duration_ms=outcome.duration_ms,
-    )
+    routes_refused = record_unauthenticated_route_sweep(drive, payload)
 
     remembered = drive.run(
         "remember",
@@ -870,7 +964,7 @@ def exercise_quick(drive: runner.Runner) -> bool:
         data=deep_evidence,
         duration_ms=deep.duration_ms,
     )
-    return exact and memory_ok and deep_completed
+    return exact and routes_refused and memory_ok and deep_completed
 
 
 def exercise_update(

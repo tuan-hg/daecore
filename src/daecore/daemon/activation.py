@@ -77,6 +77,9 @@ _JOURNAL_KEYS = frozenset({
 
 _DAEMON_DOWN_ATTEMPTS = 20
 _DAEMON_DOWN_INTERVAL_SEC = 0.1
+# A loopback connect answers at once either way; the short probe keeps the
+# whole wait inside its ~2 s budget when a listener lingers.
+_DAEMON_DOWN_TCP_PROBE_SEC = 0.5
 
 #: Distinguishes "no source-change check requested" from an explicit ``None``
 #: nonce, which means the served index carries no change marker and must
@@ -1259,9 +1262,25 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
 
 
 def wait_for_daemon_absence() -> None:
-    """Prove the daemon is down before any pointer moves; raise otherwise."""
-    from daecore.daemon.status import build_snapshot
+    """Prove the daemon is down before any pointer moves; raise otherwise.
 
+    Down means both that the status snapshot reports no live daemon and that
+    nothing accepts TCP on the installation's daemon endpoint. A daemon in its
+    last shutdown moments has already unpublished its pidfile, so status alone
+    reports absence while the listener still answers; the steps after the flip
+    would then meet a listener they cannot prove. An explicit remote endpoint
+    is not this installation's daemon and is not waited on.
+    """
+    from daecore.daemon.status import build_snapshot
+    from daecore.scripts.mcp_launcher import _tcp_alive, resolve_daemon_endpoint
+
+    try:
+        _url, host, port, explicit = resolve_daemon_endpoint()
+    except Exception as exc:  # noqa: BLE001 - uncertainty blocks a flip
+        raise RuntimeError(
+            f"daemon shutdown could not be verified before the runtime flip: {exc}"
+        ) from exc
+    still_alive = True
     for _attempt in range(_DAEMON_DOWN_ATTEMPTS):
         try:
             still_alive = bool(build_snapshot().get("alive"))
@@ -1269,9 +1288,20 @@ def wait_for_daemon_absence() -> None:
             raise RuntimeError(
                 f"daemon shutdown could not be verified before the runtime flip: {exc}"
             ) from exc
-        if not still_alive:
+        if not still_alive and (
+            explicit or not _tcp_alive(host, port, timeout=_DAEMON_DOWN_TCP_PROBE_SEC)
+        ):
             return
         time.sleep(_DAEMON_DOWN_INTERVAL_SEC)
+    if not still_alive:
+        # The status snapshot reports no daemon while something still accepts
+        # TCP on its endpoint: a listener in its last shutdown moments, or an
+        # unrelated process squatting the port. Either way the flip cannot
+        # prove the endpoint is this installation's, so it names the endpoint.
+        raise RuntimeError(
+            f"{host}:{port} still accepts connections after the daemon "
+            "reported absent; free the daemon endpoint before the runtime flip"
+        )
     raise RuntimeError("the daemon stayed live before the runtime flip")
 
 

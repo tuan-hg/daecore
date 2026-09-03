@@ -55,9 +55,86 @@ def test_registry_covers_current_event_surfaces() -> None:
         'lifecycle.boot_stage',
     } <= known_event_names('daemon_events')
     assert 'native_memory_sync' in known_event_names('reindex_events')
+    assert 'watcher_sweep' in known_event_names('reindex_events')
+    assert {
+        'delivery_receipt',
+        'delivery_receipt_settlement',
+        'delivery_receipt_ack',
+        'delivery_receipt_forfeit',
+    } <= known_event_names('mcp_events')
     assert is_known_event('queries', 'query_recorded')
     # The adoption ledger is a keyed materialized summary, not an event log.
     assert 'adoption_ledger' not in LOG_SCHEMAS
+
+
+def test_delivery_receipt_outcome_events_validate_and_land(tmp_path, monkeypatch) -> None:
+    """The settlement, attempt, and forfeit rows are registered; an
+    unregistered row would be dropped silently by the writer."""
+    from daecore.observability import event_log
+    from daecore.observability.semconv import validate_event_record
+
+    monkeypatch.setattr(event_log, '_daecore_home', lambda: tmp_path)
+    assert event_log.append_mcp_event(
+        'delivery_receipt_settlement', 'info', outcome='committed', credited=1,
+    )
+    assert event_log.append_mcp_event(
+        'delivery_receipt_ack', 'warn', outcome='protocol_failure', attempt=1,
+    )
+    assert event_log.append_mcp_event(
+        'delivery_receipt_forfeit', 'warn', drain='maintenance',
+        outstanding_before=2, forfeited=1, waited_ms=5001.2, epoch=3,
+    )
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / 'mcp_events.jsonl').read_text(encoding='utf-8').splitlines()
+        if line.strip()
+    ]
+    assert [row['kind'] for row in rows] == [
+        'delivery_receipt_settlement', 'delivery_receipt_ack', 'delivery_receipt_forfeit',
+    ]
+    assert validate_event_record('mcp_events', {
+        'timestamp': '2026-09-03T00:00:00+00:00', 'kind': 'delivery_receipt_forfeit',
+        'level': 'info', 'drain': 'replace', 'outstanding_before': 0,
+    }) != []
+
+
+def test_reindex_replay_attribution_fields_are_registered() -> None:
+    """Replayed deltas and the boot sweep validate; a mistyped flag does not."""
+    from daecore.observability.semconv import validate_event_record
+
+    replayed = {
+        'ts': '2026-09-03T00:00:00Z',
+        'kind': 'created',
+        'source_path': 'docs/a.md',
+        'duration_ms': 3,
+        'inserted': 0,
+        'deleted': 0,
+        'unchanged': 1,
+        'chunk_count': 1,
+        'replay': True,
+        'content_unchanged': True,
+    }
+    assert validate_event_record('reindex_events', replayed) == []
+    assert validate_event_record(
+        'reindex_events', {**replayed, 'replay': 'yes'},
+    ) != []
+    sweep = {
+        'ts': '2026-09-03T00:00:00Z',
+        'kind': 'watcher_sweep',
+        'pid': 4242,
+        'workspace_count': 2,
+        'skipped': 0,
+        'degraded': 1,
+        'enumerated': 512,
+        'replay_count': 3,
+        'substages': {
+            'enumeration_ms': 12.5, 'stat_ms': 4.0, 'compare_ms': 1.5, 'enqueue_ms': 0.2,
+        },
+    }
+    assert validate_event_record('reindex_events', sweep) == []
+    assert validate_event_record(
+        'reindex_events', {k: v for k, v in sweep.items() if k != 'substages'},
+    ) != []
 
 
 def test_maintenance_event_schema_requires_its_identity_fields() -> None:

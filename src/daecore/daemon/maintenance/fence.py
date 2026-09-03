@@ -119,10 +119,14 @@ def _request_daemon_quiescence(
 
     # Admin routes sit behind the authentication gate: the ticket is minted
     # from the secret the daemon published only after it proved that secret.
-    # Nothing was sent when the proof fails, so there is nothing to reopen.
-    credential = _admin_credential(host, port, timeout=5.0)
+    # Nothing was sent when the proof fails, so there is nothing to reopen and
+    # the provisional entry unwinds cleanly instead of leaving the installation
+    # awaiting recovery. A listener that answers TCP but cannot be proven is
+    # typically a daemon in its last shutdown moments, whose pidfile is already
+    # gone, so the challenge is retried briefly before the entry aborts.
+    credential = _admin_credential(host, port, timeout=5.0, attempts=3)
     if credential is None:
-        raise MaintenanceFenceError(
+        raise _SafeMaintenanceEntryError(
             "daemon did not prove its identity; maintenance quiescence was not requested"
         )
     request = Request(

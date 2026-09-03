@@ -15,7 +15,10 @@ delivery contract is tested separately; this module locks delta behavior:
 """
 from __future__ import annotations
 
+import os
+import sqlite3
 import tempfile
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -172,7 +175,7 @@ class DeltaUpdateTests(unittest.TestCase):
         """A daemon replacement cannot strand rows deleted during downtime."""
         self.f.unlink()
 
-        changed = indexer.files_changed_since_indexed(self.cfg)
+        changed = indexer.files_changed_since_indexed(self.cfg).paths
 
         self.assertIn(self.f.resolve(), changed)
 
@@ -183,7 +186,7 @@ class DeltaUpdateTests(unittest.TestCase):
         self.f.rename(moved)
         self.assertEqual(moved.stat().st_mtime_ns, original_mtime)
 
-        changed = indexer.files_changed_since_indexed(self.cfg)
+        changed = indexer.files_changed_since_indexed(self.cfg).paths
 
         self.assertIn(self.f.resolve(), changed)
         self.assertIn(moved.resolve(), changed)
@@ -201,7 +204,7 @@ class DeltaUpdateTests(unittest.TestCase):
         finally:
             conn.close()
 
-        changed = indexer.files_changed_since_indexed(self.cfg)
+        changed = indexer.files_changed_since_indexed(self.cfg).paths
 
         self.assertNotIn((self.repo / "foreign" / "missing.md").resolve(), changed)
 
@@ -219,9 +222,118 @@ class DeltaUpdateTests(unittest.TestCase):
 
         changed = indexer.files_changed_since_indexed(
             replace(self.cfg, workspace_id=None),
-        )
+        ).paths
 
         self.assertNotIn((self.repo / "foreign" / "missing.md").resolve(), changed)
+
+    def test_startup_change_sweep_reports_its_substages(self) -> None:
+        report = indexer.files_changed_since_indexed(self.cfg)
+
+        self.assertEqual(report.enumerated, 1)
+        self.assertEqual(
+            set(report.substages), {"enumeration_ms", "stat_ms", "compare_ms"},
+        )
+        self.assertTrue(all(value >= 0.0 for value in report.substages.values()))
+
+    def test_startup_change_sweep_remembers_a_parsed_zero_chunk_file(self) -> None:
+        """A file that projects to no chunks is not re-detected as new each start."""
+        empty = self.repo / "docs" / "heading-only.md"
+        empty.write_text("# Heading only\n")
+        r = indexer.delta_update_for_file(self.cfg, empty)
+        self.assertEqual(r["inserted"], 0)
+        self.assertEqual(_chunk_count(self.cfg.index_path), 2)
+
+        for _ in range(2):
+            report = indexer.files_changed_since_indexed(self.cfg)
+            self.assertNotIn(empty.resolve(), report.paths)
+
+    def test_startup_change_sweep_reattempts_an_unsettled_parse(self) -> None:
+        """An unreadable, malformed, or unsupported parse is not settled.
+
+        Unsupported belongs with the transient verdicts: a size limit or a
+        missing optional parser extra is a property of the installation, and
+        the file must be re-attempted once that changes.
+        """
+        empty = self.repo / "docs" / "heading-only.md"
+        empty.write_text("# Heading only\n")
+        indexer.delta_update_for_file(self.cfg, empty)
+        self.assertNotIn(empty.resolve(), indexer.files_changed_since_indexed(self.cfg).paths)
+
+        for disposition in ("unreadable", "malformed", "unsupported"):
+            conn = storage.open_db(self.cfg.index_path)
+            try:
+                conn.execute(
+                    "UPDATE ingestion_report_entries SET parser_disposition = ? "
+                    "WHERE entry_kind = 'parser' AND source_path = ?",
+                    (disposition, "docs/heading-only.md"),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            self.assertIn(
+                empty.resolve(),
+                indexer.files_changed_since_indexed(self.cfg).paths,
+                disposition,
+            )
+
+    def test_startup_change_sweep_keeps_mtime_replay_when_the_inventory_is_unreadable(self) -> None:
+        """An index whose inventory cannot be read still replays edits.
+
+        The shared seeded index stays intact; the unreadable inventory (an
+        older generation without the parser-entry table, a locked read) is
+        simulated at the inventory seam.
+        """
+        edited = self.f
+        future = time.time() + 120
+        os.utime(edited, (future, future))
+
+        with mock.patch.object(
+            indexer, "_indexed_source_paths",
+            side_effect=sqlite3.OperationalError("no such table"),
+        ):
+            report = indexer.files_changed_since_indexed(self.cfg)
+
+        # The edit replays through the watermark; nothing is called new or
+        # deleted on the strength of an inventory that could not be read, and
+        # the report says which read it went without.
+        self.assertEqual([p.resolve() for p in report.paths], [edited.resolve()])
+        self.assertEqual(report.degraded, ('inventory',))
+
+    def test_startup_change_sweep_replays_a_deleted_zero_chunk_file_once(self) -> None:
+        """Deleting a remembered zero-chunk file is replayed, then forgotten."""
+        empty = self.repo / "docs" / "heading-only.md"
+        empty.write_text("# Heading only\n")
+        indexer.delta_update_for_file(self.cfg, empty)
+        empty.unlink()
+
+        first = indexer.files_changed_since_indexed(self.cfg)
+        self.assertIn(empty.resolve(), first.paths)
+        r = indexer.delta_update_for_file(self.cfg, empty)
+        self.assertEqual(r["action"], "deleted")
+        second = indexer.files_changed_since_indexed(self.cfg)
+        self.assertNotIn(empty.resolve(), second.paths)
+
+    def test_delta_flags_unchanged_content_against_the_previous_parse(self) -> None:
+        """An mtime-only touch is flagged; a real edit and a new file are not."""
+        touched = indexer.delta_update_for_file(self.cfg, self.f)
+        self.assertIs(touched["content_unchanged"], True)
+
+        self.f.write_text(
+            f"## H2 A\n\n{LONG_BODY_A}\n\n## H2 B\n\n{LONG_BODY_B}\n\n"
+            f"## H2 C\n\n{LONG_BODY_C}\n"
+        )
+        edited = indexer.delta_update_for_file(self.cfg, self.f)
+        self.assertIs(edited["content_unchanged"], False)
+
+        fresh = self.repo / "docs" / "fresh.md"
+        fresh.write_text(f"## Fresh\n\n{LONG_BODY_A}\n")
+        created = indexer.delta_update_for_file(self.cfg, fresh)
+        self.assertIs(created["content_unchanged"], False)
+
+        self.f.unlink()
+        deleted = indexer.delta_update_for_file(self.cfg, self.f)
+        self.assertIsNone(deleted["content_unchanged"])
 
     def test_create_new_file_inserts_chunks(self) -> None:
         """A second file under the same source glob picks up its own chunks."""

@@ -86,8 +86,17 @@ def test_profiles_are_closed_and_release_alone_requires_a_cold_model_cache() -> 
     assert "candidate_doctor_evidence_current" in profiles.resolve("update").scenarios
     assert profiles.resolve("release").use_model_blob_cache is False
     assert profiles.resolve("release").allow_weak_encryption is False
-    assert profiles.resolve("quick").measurements == ("recall_cold",)
+    # Quick is model-free: it proves the cold launcher and the credential-free
+    # route sweep as behavior and banks no measurement. Release measures the
+    # cold recall beside the warm one so the admission rule compares like
+    # with like.
+    assert profiles.resolve("quick").measurements == ()
+    assert "first_mcp_recall" in profiles.resolve("quick").scenarios
+    assert "unauthenticated_routes_refused" in profiles.resolve("quick").scenarios
+    assert "first_mcp_recall" in profiles.resolve("release").scenarios
+    assert "unauthenticated_routes_refused" in profiles.resolve("release").scenarios
     assert "recall_warm" in profiles.resolve("release").measurements
+    assert "recall_cold" in profiles.resolve("release").measurements
     with pytest.raises(ValueError, match="unknown installation-verifier profile"):
         profiles.resolve("receipt-label-that-runs-whatever")
 
@@ -334,7 +343,7 @@ def test_daemon_readiness_polls_status_until_recall_is_ready(monkeypatch) -> Non
 
 
 def test_mcp_failure_preserves_a_started_but_incomplete_first_call() -> None:
-    progress = mcp_probe._initial_result()
+    progress = mcp_probe._initial_result('recall')
     progress['initialized'] = True
     progress['first_call_started'] = 1
 
@@ -344,6 +353,9 @@ def test_mcp_failure_preserves_a_started_but_incomplete_first_call() -> None:
     assert failed['first_call_started'] == 1
     assert failed['first_call_completed'] == 0
     assert failed['error_type'] == 'TimeoutError'
+    # The lane's requested first call is named from the start, so a probe
+    # that dies in session setup still reports the call it was asked for.
+    assert failed['first_call'] == 'recall'
 
 
 def test_update_profile_requires_an_explicit_baseline(verify_installation) -> None:
@@ -447,6 +459,7 @@ def test_release_measurement_contract_matches_every_implemented_driver(
         *verify_installation.BASELINE_MEASUREMENTS,
         *verify_installation.INDEX_DERIVED_MEASUREMENTS,
         *verify_installation.DAEMON_MEASUREMENTS,
+        *verify_installation.COLD_START_MEASUREMENTS,
     )
 
     assert profiles.resolve("release").measurements == driven
@@ -762,6 +775,49 @@ def test_managed_runtime_probe_returns_only_a_real_candidate_python(
     assert drive.active_runtime_python() == python
 
 
+def test_the_probe_deadline_follows_the_first_call_it_measures(
+    tmp_path,
+    box,
+    monkeypatch,
+) -> None:
+    """A cold recall absorbs daemon spawn and embedder residency, so it gets
+    the daemon-backed CLI allowance; the history read stays short. The child
+    owns the measured deadline and the subprocess cap only outlives it."""
+    drive = runner.Runner(
+        box,
+        Receipt(
+            path=tmp_path / "receipt.json",
+            profile="release",
+            run_id="run-probe",
+            started_at="2026-09-03T00:00:00Z",
+            roles=box.roles(),
+        ),
+    )
+    launched: list[tuple[tuple[str, ...], float]] = []
+
+    def capture(command, *, timeout, cwd):
+        launched.append((tuple(command), timeout))
+        return runner.Outcome(
+            command=tuple(command), returncode=0, stdout="{}", stderr="", duration_ms=1.0,
+        )
+
+    monkeypatch.setattr(drive, "_launch", capture)
+
+    drive.probe_mcp(first_call="recall", query="seeded")
+    drive.probe_mcp()
+
+    (recall_command, recall_cap), (history_command, history_cap) = launched
+    assert recall_command[recall_command.index("--timeout") + 1] == str(
+        runner.COLD_RECALL_PROBE_TIMEOUT_SEC
+    )
+    assert recall_cap == runner.COLD_RECALL_PROBE_TIMEOUT_SEC + 60.0
+    assert history_command[history_command.index("--timeout") + 1] == str(
+        runner.PROBE_TIMEOUT_SEC
+    )
+    assert history_cap == runner.PROBE_TIMEOUT_SEC + 60.0
+    assert runner.COLD_RECALL_PROBE_TIMEOUT_SEC >= 900.0
+
+
 def test_noop_runtime_identity_changes_when_installed_bytes_change(tmp_path) -> None:
     python = tmp_path / "runtime" / "Scripts" / "python.exe"
     package = tmp_path / "runtime" / "Lib" / "site-packages" / "daecore"
@@ -1029,7 +1085,7 @@ def test_update_restarts_the_live_daemon_then_checks_noop_and_doctor(
                 duration_ms=1.0,
             )
 
-        def probe_mcp(self):
+        def probe_mcp(self, **_kwargs):
             calls.append(("probe_mcp",))
             return (
                 runner.Outcome(
@@ -1165,10 +1221,15 @@ def test_enable_is_followed_by_a_real_demand_before_listener_proof(
 ) -> None:
     calls: list[tuple[str, ...]] = []
     records: list[str] = []
+    probes: list[int] = []
+    probe_kwargs: list[dict] = []
+    receipt = _Receipt()
 
     class Drive:
         box = SimpleNamespace(port=61234)
-        receipt = SimpleNamespace(open_claim=lambda **_kwargs: None)
+
+        def __init__(self) -> None:
+            self.receipt = receipt
 
         def run(self, *args, **kwargs):
             calls.append(args)
@@ -1180,6 +1241,24 @@ def test_enable_is_followed_by_a_real_demand_before_listener_proof(
                 duration_ms=1.0,
                 accept=kwargs.get("accept", (0,)),
             )
+
+        def probe_mcp(self, **kwargs):
+            probes.append(len(calls))
+            probe_kwargs.append(kwargs)
+            payload = {**_passing_probe(), "first_call": kwargs.get("first_call")}
+            return (
+                runner.Outcome(
+                    command=("mcp-probe",),
+                    returncode=0,
+                    stdout=json.dumps(payload),
+                    stderr="",
+                    duration_ms=1.0,
+                ),
+                payload,
+            )
+
+        def installed_transport_contract(self):
+            return _transport_contract()
 
         def step(self, name, *_args, **_kwargs):
             records.append(name)
@@ -1193,6 +1272,9 @@ def test_enable_is_followed_by_a_real_demand_before_listener_proof(
         def attach_diagnosis(self, *_args, **_kwargs):
             pytest.fail("the healthy lifecycle must not retain diagnosis")
 
+        def retain_for_diagnosis(self, *_args, **_kwargs):
+            pytest.fail("the healthy lifecycle must not retain diagnosis")
+
     monkeypatch.setattr(
         verify_installation.sandbox,
         "wait_for_owned_daemon",
@@ -1203,10 +1285,12 @@ def test_enable_is_followed_by_a_real_demand_before_listener_proof(
         "_port_settles",
         lambda *_args, **_kwargs: True,
     )
+    # The kill switch freed the port, so the cold probe's precondition holds.
+    monkeypatch.setattr(scenarios, "_port_settles", lambda *_args, **_kwargs: False)
 
     operations_unfenced, daemon_ready = (
         verify_installation._exercise_daemon_lifecycle(
-            Drive(), SimpleNamespace(repeats=1),
+            Drive(), SimpleNamespace(repeats=1), index_published=True,
         )
     )
 
@@ -1216,8 +1300,23 @@ def test_enable_is_followed_by_a_real_demand_before_listener_proof(
     assert calls[second_enable + 1] == (
         "search", "zarvintel", "--type", "memory", "--json",
     )
+    # The cold launcher probe is the first daemon-backed read after enable,
+    # ahead of the CLI demand read, and it banks the release cold recall.
+    assert probes == [second_enable + 1]
+    # Release asks for a real recall over the seeded query, the same query the
+    # warm CLI recall measures, so the admission rule compares like with like.
+    assert probe_kwargs == [
+        {"first_call": "recall", "query": runner.SEEDED_RECALL_QUERY},
+    ]
+    assert records.index("first_mcp_recall") < records.index("daemon_demand_after_enable")
+    assert "unauthenticated_routes_refused" in records
     assert "daemon_demand_after_enable" in records
     assert "daemon_listening_after_restore" in records
+    cold = [row for row in receipt.measured if row["name"] == "recall_cold"]
+    assert len(cold) == 1
+    assert cold[0]["samples"] == [42.0]
+    assert cold[0]["threshold"] is None
+    assert "(recall)" in cold[0]["notes"]
 
 
 def test_release_install_selects_the_wheel_owned_cpu_profile(
@@ -1304,8 +1403,9 @@ class _QuickDrive:
         self.probes = 0
         self.diagnoses = []
 
-    def probe_mcp(self):
+    def probe_mcp(self, **kwargs):
         self.probes += 1
+        self.probe_kwargs = kwargs
         return (
             runner.Outcome(
                 command=("python", "mcp_probe.py"),
@@ -1316,6 +1416,9 @@ class _QuickDrive:
             ),
             self.payload,
         )
+
+    def installed_transport_contract(self):
+        return _transport_contract()
 
     def run(self, *args, **_kwargs):
         outputs = {
@@ -1367,6 +1470,19 @@ class _QuickDrive:
         self.diagnoses.append(outcome)
 
 
+_PUBLIC_HEALTH_FIELDS = [
+    "drain", "pid", "protocol_version", "runtime_fingerprint", "started_at", "version",
+]
+_UNAUTHENTICATED_KIND = "daecore.transport.unauthenticated"
+
+
+def _transport_contract() -> dict[str, object]:
+    return {
+        "public_health_fields": list(_PUBLIC_HEALTH_FIELDS),
+        "unauthenticated_kind": _UNAUTHENTICATED_KIND,
+    }
+
+
 def _passing_probe() -> dict[str, object]:
     return {
         "initialized": True,
@@ -1376,6 +1492,12 @@ def _passing_probe() -> dict[str, object]:
         "first_call_ms": 42.0,
         "first_call_ok": True,
         "health_ok": True,
+        "unauthenticated_routes": {
+            f"{method} {path}": expected
+            for method, path, expected in runner.UNAUTHENTICATED_ROUTE_SWEEP
+        },
+        "public_health_keys": list(_PUBLIC_HEALTH_FIELDS),
+        "mcp_refusal_kind": _UNAUTHENTICATED_KIND,
     }
 
 
@@ -1389,16 +1511,138 @@ def test_quick_profile_probes_the_first_call_once_after_a_cold_boundary(
     assert scenarios.exercise_quick(drive) is True
     assert drive.probes == 1
     assert drive.diagnoses == []
-    first = dict(drive.records)["first_mcp_recall"]
+    records = dict(drive.records)
+    first = records["first_mcp_recall"]
     assert first["status"] == STATUS_PASSED
     assert first["data"]["first_call_started"] == 1
     assert first["data"]["first_call_completed"] == 1
-    # The cold recall is banked from the probe's own first-call timing and
-    # stays an open measurement: no limit has been approved for it.
-    cold = [row for row in drive.receipt.measured if row["name"] == "recall_cold"]
-    assert len(cold) == 1
-    assert cold[0]["samples"] == [42.0]
-    assert cold[0]["threshold"] is None
+    # The route sweep evidence lives in its own step, not the recall's.
+    assert "unauthenticated_routes" not in first["data"]
+    sweep = records["unauthenticated_routes_refused"]
+    assert sweep["status"] == STATUS_PASSED
+    assert sweep["data"]["mismatched"] == []
+    assert sweep["data"]["route_count"] == len(runner.UNAUTHENTICATED_ROUTE_SWEEP)
+    # Quick is model-free, so its cold call is behavior, not a banked number.
+    assert [row["name"] for row in drive.receipt.measured] == []
+
+
+def test_probe_route_sweep_keeps_statuses_key_names_and_refusal_kind_only() -> None:
+    """The probe's credential-free sweep records no response content."""
+    import http.server
+    import threading
+
+    class _Daemon(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            return None
+
+        def _reply(self, status: int, body: dict) -> None:
+            payload = json.dumps(body).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self):
+            if self.path != "/health":
+                self._reply(401, {"error": "unauthenticated"})
+                return
+            self._reply(200, {"pid": 7, "version": "0.2.0", "secret": "never-recorded"})
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(length)
+            if self.path == "/mcp":
+                self._reply(401, {
+                    "jsonrpc": "2.0", "id": 1,
+                    "error": {"code": -32001, "message": "reconnect", "data": {
+                        "kind": _UNAUTHENTICATED_KIND, "reconnect_required": True,
+                    }},
+                })
+            elif self.path == "/attach/challenge":
+                self._reply(400, {"error": "invalid challenge nonce"})
+            else:
+                self._reply(401, {"error": "unauthenticated"})
+
+        def do_DELETE(self):
+            # Streamable-HTTP session termination sits behind the same gate.
+            self._reply(401, {"error": "unauthenticated"})
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Daemon)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        routes = [
+            (method, path) for method, path, _expected in runner.UNAUTHENTICATED_ROUTE_SWEEP
+        ]
+        swept = mcp_probe._sweep_unauthenticated_routes(server.server_address[1], routes)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert swept["unauthenticated_routes"] == {
+        f"{method} {path}": expected
+        for method, path, expected in runner.UNAUTHENTICATED_ROUTE_SWEEP
+    }
+    assert swept["public_health_keys"] == ["pid", "secret", "version"]
+    assert swept["mcp_refusal_kind"] == _UNAUTHENTICATED_KIND
+    assert "never-recorded" not in json.dumps(swept)
+    assert mcp_probe._parse_route("POST:/mcp") == ("POST", "/mcp")
+    assert mcp_probe._parse_route("DELETE:/mcp") == ("DELETE", "/mcp")
+    with pytest.raises(Exception, match="METHOD:/path"):
+        mcp_probe._parse_route("PUT:/mcp")
+
+
+def test_quick_profile_fails_when_a_route_answers_without_a_credential(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    payload = _passing_probe()
+    payload["unauthenticated_routes"] = {
+        **payload["unauthenticated_routes"], "POST /admin/replace": 200,
+    }
+    drive = _QuickDrive(tmp_path, payload)
+    monkeypatch.setattr(scenarios, "_port_settles", lambda *_a, **_k: False)
+
+    assert scenarios.exercise_quick(drive) is False
+    sweep = dict(drive.records)["unauthenticated_routes_refused"]
+    assert sweep["status"] == STATUS_FAILED
+    assert sweep["data"]["mismatched"] == ["POST /admin/replace"]
+    assert sweep["data"]["public_health_keys_match"] is True
+
+
+def test_quick_profile_fails_when_public_health_leaks_a_field(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    payload = _passing_probe()
+    payload["public_health_keys"] = sorted([*_PUBLIC_HEALTH_FIELDS, "daecore_home"])
+    drive = _QuickDrive(tmp_path, payload)
+    monkeypatch.setattr(scenarios, "_port_settles", lambda *_a, **_k: False)
+
+    assert scenarios.exercise_quick(drive) is False
+    sweep = dict(drive.records)["unauthenticated_routes_refused"]
+    assert sweep["status"] == STATUS_FAILED
+    assert sweep["data"]["mismatched"] == []
+    assert sweep["data"]["public_health_keys_match"] is False
+    assert sweep["data"]["public_health_leaked"] == ["daecore_home"]
+    assert sweep["data"]["public_health_absent"] == []
+
+
+def test_quick_profile_names_an_absent_public_field_as_absent_not_leaked(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    payload = _passing_probe()
+    payload["public_health_keys"] = [key for key in _PUBLIC_HEALTH_FIELDS if key != "drain"]
+    drive = _QuickDrive(tmp_path, payload)
+    monkeypatch.setattr(scenarios, "_port_settles", lambda *_a, **_k: False)
+
+    assert scenarios.exercise_quick(drive) is False
+    sweep = dict(drive.records)["unauthenticated_routes_refused"]
+    assert sweep["status"] == STATUS_FAILED
+    assert sweep["data"]["public_health_leaked"] == []
+    assert sweep["data"]["public_health_absent"] == ["drain"]
 
 
 def test_a_failed_cold_probe_banks_no_recall_cold_sample() -> None:

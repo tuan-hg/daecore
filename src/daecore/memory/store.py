@@ -595,6 +595,17 @@ class MemoryStore:
         )
 
     @_canonical_store_mutation
+    def advance_delivery_receipt_epoch(self) -> int:
+        """Advance the durable receipt epoch under the store mutation lock.
+
+        Serialized against an in-flight settlement so the advance never
+        opens a transaction inside one still committing on the shared
+        connection.
+        """
+        with self._locked():
+            return int(self._backend.advance_delivery_receipt_epoch())
+
+    @_canonical_store_mutation
     def apply_facet_restamps(
         self,
         changes: list[FacetRestamp],

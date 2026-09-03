@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,120 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
+from daecore.memory.lifecycle import (
+    RECEIPT_CLOCK_SKEW_SECONDS,
+    RECEIPT_TTL_SECONDS,
+)
 from daecore.time_utils import utc_now
+
+# Delivery settlement is compared over a bounded recent window of the
+# content-free MCP event log: a receipt issued more than its lifetime ago
+# must by now have produced a terminal settlement or a forfeit, and a window
+# with issuances but no terminal outcome means deliveries are earning no
+# lifecycle credit at all. The finding clears as soon as one lands.
+SETTLEMENT_WINDOW = timedelta(hours=24)
+_SETTLEMENT_LOG_TAIL = 5000
+_SETTLEMENT_TERMINAL_OUTCOMES = frozenset({
+    'committed', 'duplicate', 'expired', 'invalid',
+})
+
+
+@dataclass(frozen=True, slots=True)
+class DeliverySettlementInspection:
+    """Issued receipts against terminal outcomes inside the window."""
+
+    issued: int = 0
+    issued_settleable: int = 0
+    settled: int = 0
+    forfeited: int = 0
+    protocol_failures: int = 0
+    # The log could not be read within the telemetry lock's wait: "no
+    # settlement data" and "could not look" are different findings.
+    unreadable: bool = False
+
+    @property
+    def stalled(self) -> bool:
+        return self.issued_settleable > 0 and (self.settled + self.forfeited) == 0
+
+
+def _event_time(record: dict[str, Any]) -> datetime | None:
+    raw = record.get('timestamp')
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def inspect_delivery_settlement(
+    home: Path,
+    *,
+    now: datetime | None = None,
+    window: timedelta = SETTLEMENT_WINDOW,
+) -> DeliverySettlementInspection:
+    """Count issued receipts and their terminal outcomes in the window.
+
+    Reads only the bounded tail of the rotation-capped MCP event log and
+    only closed-vocabulary fields; no content is examined. An issuance
+    younger than the receipt lifetime plus skew is counted as issued but not
+    yet settleable, so an acknowledgement still in flight is not a stall.
+    """
+    from daecore.observability.event_log import _MCP_EVENTS
+    from daecore.observability.rotate import read_rotated_lines
+
+    at = now or utc_now()
+    since = at - window
+    settleable_before = at - timedelta(
+        seconds=RECEIPT_TTL_SECONDS + RECEIPT_CLOCK_SKEW_SECONDS,
+    )
+    try:
+        rows = read_rotated_lines(
+            Path(home) / _MCP_EVENTS, tail=_SETTLEMENT_LOG_TAIL, errors='replace',
+        )
+    except OSError:
+        # A read that waited out the cross-process telemetry lock, or could
+        # not open the log at all, is not evidence that nothing was issued
+        # or settled.
+        return DeliverySettlementInspection(unreadable=True)
+    issued = settleable = settled = forfeited = protocol_failures = 0
+    for _segment, _line_number, line in rows:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        at_event = _event_time(record)
+        if at_event is None or at_event < since:
+            continue
+        kind = record.get('kind')
+        if kind == 'delivery_receipt':
+            if record.get('disposition') == 'issued':
+                issued += 1
+                if at_event <= settleable_before:
+                    settleable += 1
+        elif kind == 'delivery_receipt_settlement':
+            if record.get('outcome') in _SETTLEMENT_TERMINAL_OUTCOMES:
+                settled += 1
+        elif kind == 'delivery_receipt_forfeit':
+            value = record.get('forfeited')
+            if isinstance(value, int) and not isinstance(value, bool):
+                forfeited += max(0, value)
+        elif kind == 'delivery_receipt_ack':
+            if record.get('outcome') == 'protocol_failure':
+                protocol_failures += 1
+    return DeliverySettlementInspection(
+        issued=issued,
+        issued_settleable=settleable,
+        settled=settled,
+        forfeited=forfeited,
+        protocol_failures=protocol_failures,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,7 +502,9 @@ def inspect_memory_lifecycle_deep(home: Path, master_key: bytes) -> MemoryInspec
 
 class MemoryLifecycleProvider:
     provider_id = "memory.lifecycle.provider"
-    provider_version = "3"
+    # 4: the observation now compares issued delivery receipts with their
+    # terminal settlement outcomes and can report a settlement stall.
+    provider_version = "4"
 
     def __init__(
         self,
@@ -397,6 +513,7 @@ class MemoryLifecycleProvider:
         *,
         inspector: Callable[[], MemoryInspection] | None = None,
         deep_inspector: Callable[[], MemoryInspection] | None = None,
+        settlement_inspector: Callable[[], DeliverySettlementInspection] | None = None,
         clock=utc_now,
     ) -> None:
         self._home = Path(home)
@@ -407,17 +524,24 @@ class MemoryLifecycleProvider:
         self._deep_inspector = deep_inspector or (
             lambda: inspect_memory_lifecycle_deep(self._home, self._master_key)
         )
+        self._settlement_inspector = settlement_inspector or (
+            lambda: inspect_delivery_settlement(self._home, now=self._clock())
+        )
         self._clock = clock
 
     def observe(self, health: HealthContract) -> ProviderResult:
         self._require_health(health)
-        return self._result_for(self._inspector())
+        return self._result_for(self._inspector(), self._settlement_inspector())
 
     def observe_deep(self, health: HealthContract, _plan: Any) -> ProviderResult:
         self._require_health(health)
-        return self._result_for(self._deep_inspector())
+        return self._result_for(self._deep_inspector(), self._settlement_inspector())
 
-    def _result_for(self, inspection: MemoryInspection) -> ProviderResult:
+    def _result_for(
+        self,
+        inspection: MemoryInspection,
+        settlement: DeliverySettlementInspection,
+    ) -> ProviderResult:
         counts = {
             "correction_faults": inspection.correction_faults,
             "consistency_faults": inspection.consistency_faults,
@@ -428,6 +552,11 @@ class MemoryLifecycleProvider:
             "payload_faults": inspection.payload_faults,
             "projection_faults": inspection.projection_faults,
             "projection_backlog": inspection.projection_outbox_count,
+            "receipt_protocol_failures": settlement.protocol_failures,
+            "receipts_forfeited": settlement.forfeited,
+            "receipts_issued": settlement.issued,
+            "receipts_settled": settlement.settled,
+            "receipt_log_unreadable": int(settlement.unreadable),
             "records": inspection.record_count,
         }
         if inspection.consistency_faults:
@@ -440,6 +569,15 @@ class MemoryLifecycleProvider:
             return self._result(
                 ObservationVerdict.NOT_APPLICABLE,
                 "memory_not_initialized",
+                counts,
+            )
+        if settlement.stalled:
+            # Deliveries are being issued receipts that never settle, so no
+            # owned memory earns lifecycle credit. Ranked above projection
+            # lag: lag delays retrieval, a stall silently stops the lifecycle.
+            return self._result(
+                ObservationVerdict.WARN,
+                "delivery_settlement_stalled",
                 counts,
             )
         if inspection.projection_outbox_count:
@@ -496,8 +634,11 @@ class MemoryLifecycleProvider:
 
 
 __all__ = [
+    "DeliverySettlementInspection",
     "MemoryInspection",
     "MemoryLifecycleProvider",
+    "SETTLEMENT_WINDOW",
+    "inspect_delivery_settlement",
     "inspect_memory_connection",
     "inspect_memory_lifecycle",
     "inspect_memory_lifecycle_deep",

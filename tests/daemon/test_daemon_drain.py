@@ -310,13 +310,20 @@ class ReplaceEndpointVersionGateTests:
         # The route drains the process singleton, so an endpoint case would
         # otherwise leave every later reader of `get_controller()` in a
         # terminal state.
+        # A triggered replacement also closes receipt issuance before the
+        # settlement helper runs; against this storeless stub the helper
+        # fails soft and issuance would stay closed for every later
+        # in-process test that expects a recall to carry a receipt.
         from daecore.daemon.attachments import reset_registry_for_tests
+        from daecore.server.delivery import reset_settlement_state
 
         reset_controller_for_tests()
         reset_registry_for_tests()
+        reset_settlement_state()
         yield
         reset_controller_for_tests()
         reset_registry_for_tests()
+        reset_settlement_state()
 
     def test_the_route_rides_the_real_wrapped_daemon_app(self, monkeypatch):
         """Anchors every verdict below in the daemon's own app.
@@ -346,6 +353,35 @@ class ReplaceEndpointVersionGateTests:
         assert body['target_version'] is None
         assert events == ['pidfile-draining']
         assert get_controller().state == DrainState.DRAINED
+        # The settlement report rides every triggered replacement. The stub
+        # has no memory store, so the fail-soft helper reports None here;
+        # the helper's own policy is proven in the delivery-credit suite.
+        assert 'receipts' in body
+        assert body['receipts'] is None
+
+    def test_the_drain_and_the_settlement_share_one_force_close_budget(self, monkeypatch):
+        """The launcher waits out the daemon's whole force-close budget before
+        it may terminate the process, so the settlement policy must run inside
+        that budget rather than after it: accepted calls get the budget minus
+        the policy's own allowance."""
+        from daecore.server.delivery import RECEIPT_SETTLEMENT_BUDGET_SECONDS
+
+        app = _build_replace_app(monkeypatch, [])
+        budgets: list[float | None] = []
+        real_wait = DrainController.wait_for_drain
+
+        def recording_wait(self, *, timeout_sec=None, cancel_event=None):
+            budgets.append(timeout_sec)
+            return real_wait(self, timeout_sec=timeout_sec, cancel_event=cancel_event)
+
+        monkeypatch.setattr(DrainController, 'wait_for_drain', recording_wait)
+
+        status, _body = _post_replace(app, b'{}')
+
+        assert status == 200
+        assert budgets == [
+            get_controller().force_close_timeout_sec - RECEIPT_SETTLEMENT_BUDGET_SECONDS,
+        ]
 
     def test_an_older_candidate_is_refused_before_any_drain(self, monkeypatch):
         events: list = []

@@ -205,6 +205,31 @@ def test_safe_entry_failure_removes_provisional_barriers(
     assert read_lifecycle_decision().active is False
 
 
+def test_unproven_daemon_identity_is_a_safe_entry_abort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing was sent to a listener that cannot prove the secret, so the
+    provisional entry unwinds instead of leaving the installation awaiting
+    recovery; the challenge is retried before giving up."""
+    seen_attempts: list[int] = []
+
+    def no_credential(_host, _port, *, timeout, attempts=1):
+        seen_attempts.append(attempts)
+        return None
+
+    monkeypatch.setattr(fence_module, "_admin_credential", no_credential)
+    intent = SimpleNamespace(intent_hash="a" * 64, correlation_id="b" * 32)
+
+    with pytest.raises(
+        fence_module._SafeMaintenanceEntryError, match="did not prove its identity",
+    ):
+        fence_module._request_daemon_quiescence(
+            "127.0.0.1", 7424, intent, timeout_sec=3.0,
+        )
+
+    assert seen_attempts == [3]
+
+
 def test_ambiguous_entry_failure_leaves_durable_recovery_barrier(
     isolated_control: None,
     tmp_path: Path,

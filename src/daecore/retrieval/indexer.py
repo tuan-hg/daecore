@@ -15,9 +15,10 @@ import json
 import logging
 import os
 import re
+import stat
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from daecore import envconf, storage, term
@@ -2313,117 +2314,229 @@ def _part_order_key(section_path: str | None) -> int:
     return int(m.group(1)) if m else 0
 
 
+def _walk_source_files(
+    config: Config,
+    *,
+    timings: dict[str, float] | None = None,
+) -> Iterator[tuple[Path, os.stat_result]]:
+    """Yield ``(path as enumerated, stat)`` for every current regular source file.
+
+    One walk owns enumeration for the startup sweep, the re-embed drift check,
+    and the setup planner, so they cannot disagree about which files exist.
+    Identity (resolving the path and normalizing it to the stored
+    ``source_path`` form) is the consumer's step, so a caller that only needs
+    the files newer than a watermark pays it for those files alone. When
+    ``timings`` is given, the wall time spent in ``stat`` accumulates under
+    ``stat_ms`` so a sweep can tell enumeration cost from per-file stat cost.
+    """
+    for source in config.sources:
+        for src in expand_paths(
+            source.path,
+            source.path_glob,
+            source.glob,
+            source.recursive,
+            config.repo_root,
+            exclude_globs=source.exclude_globs,
+        ):
+            try:
+                if timings is None:
+                    observed = src.stat()
+                else:
+                    t_stat = time.perf_counter()
+                    observed = src.stat()
+                    timings['stat_ms'] = (
+                        timings.get('stat_ms', 0.0)
+                        + (time.perf_counter() - t_stat) * 1000.0
+                    )
+            except OSError:
+                continue
+            if stat.S_ISREG(observed.st_mode):
+                yield src, observed
+
+
+def _source_identity(src: Path, repo_root: Path | str) -> tuple[str, Path] | None:
+    """``(stored source_path, resolved path)`` for one enumerated file, or None."""
+    try:
+        resolved = src.resolve()
+        return normalize_source_path(resolved, repo_root), resolved
+    except OSError:
+        return None
+
+
 def files_modified_since_indexed(config: Config) -> list[Path]:
     """Source files whose mtime is newer than the index's `indexed_at`.
 
-    Used by the automatic source watcher to recover edits made while no
-    observer was registered, including a managed daemon replacement. Edits in
-    that window are not watchdog events, so the startup sweep replays them as
-    synthetic events.
-
-    Returns absolute paths. Empty list if the index doesn't exist
-    yet or the timestamp can't be read (caller decides what to do).
+    Returns absolute paths. Empty list if the index doesn't exist yet or the
+    timestamp can't be read (caller decides what to do).
     """
     from daecore.storage.index_generations import resolve_index_path
 
-    p = resolve_index_path(Path(config.index_path))
-    if not p.exists():
+    if not resolve_index_path(Path(config.index_path)).exists():
         return []
+    threshold = _read_indexed_at_threshold(config)
+    if threshold is None:
+        return []
+    out: list[Path] = []
+    for src, observed in _walk_source_files(config):
+        if observed.st_mtime <= threshold:
+            continue
+        identity = _source_identity(src, config.repo_root)
+        if identity is not None:
+            out.append(identity[1])
+    return out
+
+
+def _read_indexed_at_threshold(config: Config) -> float | None:
+    """The served index's freshness watermark, or None when it cannot be read."""
     conn = None
     try:
         conn = storage.open_db(str(config.index_path))
-        threshold = _indexed_at_threshold(conn)
+        return _indexed_at_threshold(conn)
     except Exception:
-        return []
+        return None
     finally:
         if conn is not None:
             try:
                 conn.close()
             except Exception:
                 pass
-    if threshold is None:
-        return []
-
-    out: list[Path] = []
-    for source in config.sources:
-        for src in expand_paths(
-            source.path,
-            source.path_glob,
-            source.glob,
-            source.recursive,
-            config.repo_root,
-            exclude_globs=source.exclude_globs,
-        ):
-            try:
-                if src.is_file() and src.stat().st_mtime > threshold:
-                    out.append(src.resolve())
-            except OSError:
-                continue
-    return out
 
 
-def files_changed_since_indexed(config: Config) -> list[Path]:
-    """Source paths changed or deleted since the served index was built.
+@dataclasses.dataclass(frozen=True)
+class SweepReport:
+    """What one startup change sweep found and what each substage cost.
+
+    ``enumerated`` counts the current source files the walk saw; ``substages``
+    carries ``enumeration_ms`` (walking the source globs), ``stat_ms`` (per-file
+    stat), and ``compare_ms`` (reading the index inventory and diffing).
+    ``degraded`` names the index reads that failed (``watermark``,
+    ``inventory``), so a sweep that could only run part of its comparison is
+    never mistaken for a sweep that found nothing changed.
+    """
+
+    paths: tuple[Path, ...]
+    enumerated: int
+    substages: dict[str, float]
+    degraded: tuple[str, ...] = ()
+
+    @classmethod
+    def empty(cls) -> SweepReport:
+        return cls(
+            paths=(),
+            enumerated=0,
+            substages={'enumeration_ms': 0.0, 'stat_ms': 0.0, 'compare_ms': 0.0},
+        )
+
+
+def files_changed_since_indexed(config: Config) -> SweepReport:
+    """Source paths changed, added, or deleted since the served index was built.
 
     Watchdog cannot replay events emitted while the daemon was stopped for a
-    managed runtime replacement. Existing files are recovered through the
-    indexed-at watermark; paths still present in the served generation but no
-    longer on disk recover deletions. Returned deleted paths need not exist —
-    the delta engine uses their stored workspace-relative identity to remove
-    the old rows.
+    managed runtime replacement. Edited files are recovered through the
+    indexed-at watermark; files the index has never seen are new; paths the
+    index still knows but which are gone from disk recover deletions. The
+    index knows a path when it holds chunks for it or a parser entry for it:
+    a file that parses to zero chunks is remembered through its ingestion
+    entry, so it is not re-detected as new and re-parsed at every start.
+    Returned deleted paths need not exist — the delta engine uses their stored
+    workspace-relative identity to remove the old rows and entries.
     """
-    changed: dict[str, Path] = {}
-    for path in files_modified_since_indexed(config):
-        resolved = Path(path).resolve()
-        changed.setdefault(os.path.normcase(str(resolved)), resolved)
-
     from daecore.storage.index_generations import resolve_index_path
 
     if not resolve_index_path(Path(config.index_path)).exists():
-        return list(changed.values())
-    current = _current_source_file_map(config)
-    indexed = _corpus_source_paths_in_index(
-        config, workspace_id=config.workspace_id,
-    )
-    if config.workspace_id is not None:
-        for source_path in set(current) - indexed:
-            resolved = current[source_path]
-            changed.setdefault(os.path.normcase(str(resolved)), resolved)
-    removed = indexed - set(current)
+        return SweepReport.empty()
+    # Read the index inventory before touching the filesystem. The layers
+    # degrade separately: an index that cannot be opened costs no walk and
+    # raises to the caller, which skips this workspace visibly; an unreadable
+    # watermark degrades to "no mtime replay" while new-file and deletion
+    # recovery still run; an unreadable inventory (an index generation whose
+    # schema predates the parser-entry table, a locked read) leaves the known
+    # set UNKNOWN, so mtime replay still runs while the two set-comparison
+    # branches are skipped. Unknown is not empty: an empty set would call
+    # every current file new and re-parse the whole workspace.
+    t_compare = time.perf_counter()
+    conn = storage.open_db(str(config.index_path))
+    indexed: set[str] | None
+    degraded: list[str] = []
+    try:
+        try:
+            threshold = _indexed_at_threshold(conn)
+        except Exception:  # noqa: BLE001 - a missing watermark is not a missing inventory
+            threshold = None
+            degraded.append('watermark')
+        try:
+            indexed = _indexed_source_paths(
+                conn, workspace_id=config.workspace_id, include_parser_entries=True,
+            )
+        except Exception:  # noqa: BLE001 - an unreadable inventory leaves it unknown
+            indexed = None
+            degraded.append('inventory')
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    compare_ms = (time.perf_counter() - t_compare) * 1000.0
+
+    timings: dict[str, float] = {'stat_ms': 0.0}
+    t_walk = time.perf_counter()
+    current = _current_source_identities(config, timings=timings)
+    walk_ms = (time.perf_counter() - t_walk) * 1000.0
+
+    t_compare = time.perf_counter()
+    changed: dict[str, Path] = {}
+    for source_path, (path, mtime) in current.items():
+        if threshold is not None and mtime > threshold:
+            changed.setdefault(os.path.normcase(str(path)), path)
+        elif (
+            indexed is not None
+            and config.workspace_id is not None
+            and source_path not in indexed
+        ):
+            changed.setdefault(os.path.normcase(str(path)), path)
     root = Path(config.repo_root).resolve()
-    for source_path in removed:
+    for source_path in (indexed or set()) - set(current):
         candidate = root.joinpath(*source_path.split('/')).resolve()
         try:
             candidate.relative_to(root)
         except ValueError:
             continue
         changed.setdefault(os.path.normcase(str(candidate)), candidate)
-    return list(changed.values())
+    compare_ms += (time.perf_counter() - t_compare) * 1000.0
+    return SweepReport(
+        paths=tuple(changed.values()),
+        enumerated=len(current),
+        substages={
+            'enumeration_ms': round(max(0.0, walk_ms - timings['stat_ms']), 3),
+            'stat_ms': round(timings['stat_ms'], 3),
+            'compare_ms': round(compare_ms, 3),
+        },
+        degraded=tuple(degraded),
+    )
+
+
+def _current_source_identities(
+    config: Config, *, timings: dict[str, float] | None = None,
+) -> dict[str, tuple[Path, float]]:
+    """Current source files keyed by stored ``source_path`` form.
+
+    Each value is the file and its mtime. Overlapping sources keep
+    first-source-wins identity, exactly as indexing resolves them.
+    """
+    current: dict[str, tuple[Path, float]] = {}
+    for src, observed in _walk_source_files(config, timings=timings):
+        identity = _source_identity(src, config.repo_root)
+        if identity is not None:
+            current.setdefault(identity[0], (identity[1], observed.st_mtime))
+    return current
 
 
 def _current_source_file_map(config: Config) -> dict[str, Path]:
     """Return current indexed source files keyed by stored source_path form."""
-
-    out: dict[str, Path] = {}
-    for source in config.sources:
-        for src in expand_paths(
-            source.path,
-            source.path_glob,
-            source.glob,
-            source.recursive,
-            config.repo_root,
-            exclude_globs=source.exclude_globs,
-        ):
-            try:
-                if not src.is_file():
-                    continue
-                resolved = src.resolve()
-                source_path = normalize_source_path(resolved, config.repo_root)
-            except OSError:
-                continue
-            # Preserve first-source-wins semantics for overlapping sources.
-            out.setdefault(source_path, resolved)
-    return out
+    return {
+        source_path: path
+        for source_path, (path, _mtime) in _current_source_identities(config).items()
+    }
 
 
 _ALL_CORPUS_WORKSPACES = object()
@@ -2434,37 +2547,69 @@ def _corpus_source_paths_in_index(
     *,
     workspace_id: str | None | object,
 ) -> set[str]:
-    """Corpus (doc-derived) source paths in the index, EXCLUDING memory rows.
-
-    Memory projections carry non-file provenance and must not look like a
-    deleted source when compared against the current on-disk source set.
-
-    ``None`` means no trustworthy workspace scope and returns no paths. Global
-    re-embed passes the private ``_ALL_CORPUS_WORKSPACES`` sentinel because it
-    deliberately compares every workspace. Startup replay passes one concrete
-    workspace id so a missing path elsewhere is never rebased under the wrong
-    root.
-    """
-    if workspace_id is None:
-        return set()
+    """Chunk-bearing corpus source paths in the index; see ``_indexed_source_paths``."""
     conn = storage.open_db(str(config.index_path))
     try:
-        sql = (
-            "SELECT DISTINCT source_path FROM chunks "
-            "WHERE memory_id IS NULL AND source_path IS NOT NULL "
-            "AND source_path <> ''"
+        return _indexed_source_paths(
+            conn, workspace_id=workspace_id, include_parser_entries=False,
         )
-        params: tuple[str, ...] = ()
-        if workspace_id is not _ALL_CORPUS_WORKSPACES:
-            sql += " AND COALESCE(workspace_id, '') = ?"
-            params = (str(workspace_id),)
-        rows = conn.execute(sql, params).fetchall()
-        return {str(row['source_path']) for row in rows}
     finally:
         try:
             conn.close()
         except Exception:
             pass
+
+
+def _indexed_source_paths(
+    conn,
+    *,
+    workspace_id: str | None | object,
+    include_parser_entries: bool,
+) -> set[str]:
+    """Source paths the index knows for one workspace scope.
+
+    Chunk-bearing corpus paths always count. With ``include_parser_entries``
+    the paths whose last parse reached a settled outcome count too — parsed
+    or empty — which is how a file that projects to zero chunks stays known
+    to the startup sweep. An unreadable, malformed, or unsupported parse is
+    not settled: a lock or a truncated write can clear without the file's
+    mtime moving, and an unsupported verdict can be a property of the
+    installation (a size limit, an optional parser extra) rather than of the
+    file, so those paths stay unknown and the next start re-attempts them.
+    ``None`` means no trustworthy workspace scope and returns no paths; the
+    private ``_ALL_CORPUS_WORKSPACES`` sentinel compares every workspace.
+    Memory rows are excluded: their provenance is not a file.
+    """
+    if workspace_id is None:
+        return set()
+    scoped = workspace_id is not _ALL_CORPUS_WORKSPACES
+    sql = (
+        "SELECT DISTINCT source_path FROM chunks "
+        "WHERE memory_id IS NULL AND source_path IS NOT NULL "
+        "AND source_path <> ''"
+    )
+    params: tuple[str, ...] = ()
+    if scoped:
+        sql += " AND COALESCE(workspace_id, '') = ?"
+        params = (str(workspace_id),)
+    paths = {str(row['source_path']) for row in conn.execute(sql, params).fetchall()}
+    if include_parser_entries:
+        # `workspace_id` is NOT NULL and leads the primary key here, so the
+        # plain equality is a key range rather than the expression scan the
+        # nullable chunks column needs above.
+        sql = (
+            "SELECT DISTINCT source_path FROM ingestion_report_entries "
+            "WHERE entry_kind = 'parser' "
+            "AND parser_disposition IN ('parsed', 'empty')"
+        )
+        params = ()
+        if scoped:
+            sql += " AND workspace_id = ?"
+            params = (str(workspace_id),)
+        paths.update(
+            str(row['source_path']) for row in conn.execute(sql, params).fetchall()
+        )
+    return paths
 
 
 def _reembed_content_drift(config: Config) -> str | None:
@@ -2701,8 +2846,8 @@ def _matching_source(
 
     First-match semantics: when multiple sources' globs cover the same
     file, the one declared first in its authority workspace stanza wins. Documented
-    in README; `daecore doctor` warns on overlap. Full `refresh_archive`
-    walks all sources and dedupes via chunk_id, preserving today's
+    in README; `daecore doctor` warns on overlap. A full refresh walks all
+    sources and dedupes via chunk_id, preserving today's
     behavior on the periodic-rebuild path.
     """
     from daecore.parsers import expand_paths
@@ -2919,6 +3064,29 @@ def delta_update_for_file(
         existing_ids = {r['id']: r['rowid'] for r in rows}
         existing_id_set = set(existing_ids)
         existing_parent_ids = {str(row["id"]) for row in parent_rows}
+        # The previous projection's parser entry tells a real edit from an
+        # mtime-only touch through its input hash: True when the bytes hash
+        # to what the previous projection parsed, False for changed bytes or
+        # a first projection with no previous entry, None when the file is
+        # not projected. The flag feeds the cold-start replay telemetry and
+        # changes no projection decision.
+        content_unchanged: bool | None = None
+        if file_is_projected:
+            previous_entry = conn.execute(
+                "SELECT input_content_sha256 FROM ingestion_report_entries "
+                "WHERE workspace_id = ? AND entry_kind = 'parser' "
+                "AND source_name = ? AND source_path = ?",
+                (str(workspace_id or ''), source.name, source_path_str),
+            ).fetchone()
+            previous_hash = (
+                previous_entry['input_content_sha256']
+                if previous_entry is not None else None
+            )
+            content_unchanged = bool(
+                previous_hash is not None
+                and parse_outcome is not None
+                and parse_outcome.input_content_hash == previous_hash
+            )
         # Search/filter-visible projection fields used to decide whether the
         # live searcher's cached rowid sets need invalidation.
         old_facets = {
@@ -3206,6 +3374,11 @@ def delta_update_for_file(
             # watcher uses it to invalidate the searcher's facet-rowid cache,
             # which inserted/deleted counts alone would miss.
             'facets_restamped': facets_restamped,
+            # True when this occurrence's bytes hash to what the previous
+            # projection parsed, so the replay did no useful work; False for
+            # changed bytes or a first projection; None when the file was
+            # not projected.
+            'content_unchanged': content_unchanged,
         }
     finally:
         try:

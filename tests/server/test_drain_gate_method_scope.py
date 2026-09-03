@@ -40,8 +40,9 @@ def _build_wrapped_app(monkeypatch, observed: dict):
         _observe()
         return PlainTextResponse('stream')
 
-    async def _post_call(_request):
+    async def _post_call(request):
         _observe()
+        observed['body'] = await request.body()
         return PlainTextResponse('call')
 
     inner = Starlette(routes=[
@@ -173,6 +174,86 @@ def test_a_new_get_stream_is_refused_once_a_drain_begins(monkeypatch):
 
     assert _status(messages) == 503
     assert observed == {}  # never reached the handler
+
+
+_ACK_BODY = (
+    b'{"jsonrpc":"2.0","id":"daecore-ack-1","method":"daecore/receipt/ack",'
+    b'"params":{"token":"t","responseDigest":"d"}}'
+)
+
+
+def test_a_receipt_ack_is_admitted_during_the_settlement_window_only(monkeypatch):
+    """While a planned drain's window is open the acknowledgement passes
+    both the drain gate and the maintenance refusal, without becoming
+    demand or drain work; outside the window it is refused like any POST."""
+    _authenticated_registry()
+    observed: dict = {}
+    app = _build_wrapped_app(monkeypatch, observed)
+    monkeypatch.setattr(
+        transport, 'maintenance_admission_refusal',
+        lambda: {'kind': 'daecore.lifecycle.maintenance', 'retryable': True},
+    )
+    get_controller().request_drain()
+    ack_headers = [
+        (b'mcp-method', b'daecore/receipt/ack'),
+        (b'mcp-protocol-version', b'2026-07-28'),
+        (b'content-type', b'application/json'),
+    ]
+
+    monkeypatch.setattr(transport, '_receipt_ack_window_open', lambda: False)
+    assert _status(_drive(app, 'POST', '/mcp', body=_ACK_BODY, headers=ack_headers)) == 503
+    assert observed == {}
+
+    monkeypatch.setattr(transport, '_receipt_ack_window_open', lambda: True)
+    messages = _drive(app, 'POST', '/mcp', body=_ACK_BODY, headers=ack_headers)
+
+    assert _status(messages) == 200
+    assert observed['active_requests'] == 0
+    assert observed['drain_in_flight'] == 0
+    # Another content call is still refused inside the window.
+    observed.clear()
+    other = [(b'mcp-method', b'tools/call'), (b'content-type', b'application/json')]
+    assert _status(_drive(app, 'POST', '/mcp', body=b'{}', headers=other)) == 503
+    assert observed == {}
+
+
+def test_a_legacy_session_ack_is_identified_from_its_body(monkeypatch):
+    """No ``Mcp-Method`` header on the handshake era: the gate reads the small
+    JSON body, and the application still receives that body intact."""
+    _authenticated_registry()
+    observed: dict = {}
+    app = _build_wrapped_app(monkeypatch, observed)
+    get_controller().request_drain()
+    monkeypatch.setattr(transport, '_receipt_ack_window_open', lambda: True)
+    headers = [(b'content-type', b'application/json'), (b'mcp-session-id', b's1')]
+
+    messages = _drive(app, 'POST', '/mcp', body=_ACK_BODY, headers=headers)
+
+    assert _status(messages) == 200
+    assert observed['body'] == _ACK_BODY
+    observed.clear()
+    other = b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{}}'
+    assert _status(_drive(app, 'POST', '/mcp', body=other, headers=headers)) == 503
+    assert observed == {}
+
+
+def test_a_claimed_ack_header_over_a_tool_call_body_stays_behind_the_gate(monkeypatch):
+    """The header is caller-supplied and the legacy session path never
+    cross-checks it, so admission is decided by the body's own method."""
+    _authenticated_registry()
+    observed: dict = {}
+    app = _build_wrapped_app(monkeypatch, observed)
+    get_controller().request_drain()
+    monkeypatch.setattr(transport, '_receipt_ack_window_open', lambda: True)
+    claimed = [
+        (b'mcp-method', b'daecore/receipt/ack'),
+        (b'mcp-session-id', b's1'),
+        (b'content-type', b'application/json'),
+    ]
+    tool_call = b'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}'
+
+    assert _status(_drive(app, 'POST', '/mcp', body=tool_call, headers=claimed)) == 503
+    assert observed == {}
 
 
 def test_readiness_long_poll_is_observation_not_demand_or_drain(monkeypatch):

@@ -90,11 +90,14 @@ class MaintenanceQuiescenceController:
             self._condition.notify_all()
             return True
 
-    def _try_enter(self, name: str) -> bool:
+    def _try_enter(self, name: str, *, drain_step: bool = False) -> bool:
         normalized = str(name).strip()
         if not normalized:
             raise ValueError("background mutation name must be non-empty")
-        durable_blocked = _durable_gate_closed()
+        # A drain step runs while the drain's own durable maintenance artifact
+        # already exists, so the durable gate would refuse the drain's own
+        # work; only a quiescence already requested refuses it.
+        durable_blocked = not drain_step and _durable_gate_closed()
         priority_blocked = _manual_priority_blocks(normalized)
         with self._condition:
             if self._requested or durable_blocked or priority_blocked:
@@ -153,14 +156,31 @@ class MaintenanceQuiescenceController:
             )
 
     @contextmanager
-    def mutation_unit(self, name: str) -> Iterator[bool]:
+    def _unit(self, name: str, *, drain_step: bool) -> Iterator[bool]:
         normalized = str(name).strip()
-        admitted = self._try_enter(normalized)
+        admitted = self._try_enter(normalized, drain_step=drain_step)
         try:
             yield admitted
         finally:
             if admitted:
                 self._leave(normalized)
+
+    @contextmanager
+    def mutation_unit(self, name: str) -> Iterator[bool]:
+        with self._unit(name, drain_step=False) as admitted:
+            yield admitted
+
+    @contextmanager
+    def drain_step_unit(self, name: str) -> Iterator[bool]:
+        """Enrol one unit of work that a planned drain admits itself.
+
+        Counted exactly like any other unit, so the quiescence wait that
+        follows the drain's settlement window covers it; refused only once
+        quiescence has been requested, never on the durable gate the drain's
+        own maintenance artifact has already closed.
+        """
+        with self._unit(name, drain_step=True) as admitted:
+            yield admitted
 
 
 _controller: MaintenanceQuiescenceController | None = None

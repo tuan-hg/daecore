@@ -33,9 +33,17 @@ Shape of the mechanism:
   restart leaves the epoch untouched: outstanding tokens stay valid until
   they expire on their own.
 
+* Settlement window. A planned drain (maintenance quiesce or runtime
+  replacement) first stops issuing, then keeps the acknowledgement path open
+  for a short bounded window so tokens already handed to a relay can settle,
+  and only then advances the epoch. Whatever is still outstanding at the
+  deadline is forfeited and counted, never waited for indefinitely.
+
 Every failure here is soft for the caller: a recall that cannot mint a
 receipt still returns its evidence, and an acknowledgement that cannot
-settle returns an outcome, never an exception into the response path.
+settle returns an outcome, never an exception into the response path. Each
+adjudication and each forfeiture is recorded as a content-free event so an
+operator can compare what was issued with what settled.
 """
 from __future__ import annotations
 
@@ -46,10 +54,16 @@ import os
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from typing import Any
 
-from daecore.memory.lifecycle import LIFECYCLE_CREDIT_RANK_MAX
+from daecore.memory.lifecycle import (
+    LIFECYCLE_CREDIT_RANK_MAX,
+    RECEIPT_CLOCK_SKEW_SECONDS,
+    RECEIPT_TTL_SECONDS,
+)
 from daecore.relay import RECEIPT_ACK_METHOD, RECEIPT_META_KEY
 from daecore.time_utils import format_time, utc_now
 
@@ -58,12 +72,6 @@ RECEIPT_PAYLOAD_VERSION = 1
 _TOKEN_AAD = b'daecore-delivery-receipt-v1'
 _NONCE_BYTES = 12
 
-# A receipt is acknowledged by the relay on the same turn it is issued, so a
-# short life is generous. The skew allowance covers the clock difference
-# between minting and adjudicating within one process, not across machines.
-RECEIPT_TTL_SECONDS = 120.0
-RECEIPT_CLOCK_SKEW_SECONDS = 5.0
-
 # Outstanding-token caps. Per-episode bounds one conversation's ability to
 # accumulate unacknowledged credit; the global bound keeps the volatile set
 # from growing without limit when a relay stops acknowledging entirely.
@@ -71,7 +79,20 @@ MAX_OUTSTANDING_PER_EPISODE = 8
 MAX_OUTSTANDING_GLOBAL = 256
 
 # Drain: acknowledgements are admitted until the outstanding set empties or
-# the deadline passes, and only then does the epoch advance.
+# the settlement window closes, and only then does the epoch advance. The
+# window is a hard cap inside the drain budget: the relay acknowledges on
+# the same turn it delivers, so a longer wait would only ever be spent on a
+# relay that is gone.
+RECEIPT_SETTLEMENT_WINDOW_SECONDS = 5.0
+_SETTLEMENT_POLL_SECONDS = 0.05
+_SETTLEMENT_GRACE_SECONDS = 1.0
+# The most wall time the whole policy may take: the window plus the grace a
+# settle admitted at the deadline gets to finish. A drain caller with no
+# budget of its own offers exactly this; the launcher's replacement request
+# waits at least this long past the drain itself.
+RECEIPT_SETTLEMENT_BUDGET_SECONDS = (
+    RECEIPT_SETTLEMENT_WINDOW_SECONDS + _SETTLEMENT_GRACE_SECONDS
+)
 
 # Re-exported, not redefined: the store owns the settlement vocabulary.
 from daecore.memory.lifecycle import (  # noqa: E402
@@ -288,6 +309,105 @@ def reset_outstanding() -> None:
     _OUTSTANDING.clear()
 
 
+# ------------------------------------------------- issuance and settlement window
+
+
+class _SettlementState:
+    """Process-local issuance switch and settlement-window accounting.
+
+    A planned drain closes issuance first so no new token joins the
+    outstanding set, then opens the window under which acknowledgements are
+    admitted although the durable maintenance intent already exists. The
+    in-flight count lets the window close wait for a settle it admitted.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._issuance_closed = False
+        self._window_open = False
+        self._in_flight = 0
+
+    def close_issuance(self) -> None:
+        with self._lock:
+            self._issuance_closed = True
+
+    def reopen_issuance(self) -> None:
+        with self._lock:
+            self._issuance_closed = False
+            self._window_open = False
+
+    def issuance_closed(self) -> bool:
+        with self._lock:
+            return self._issuance_closed
+
+    def open_window(self) -> None:
+        with self._lock:
+            self._window_open = True
+
+    def close_window(self) -> None:
+        with self._lock:
+            self._window_open = False
+
+    def window_open(self) -> bool:
+        with self._lock:
+            return self._window_open
+
+    def in_flight(self) -> int:
+        with self._lock:
+            return self._in_flight
+
+    @contextmanager
+    def admitted(self) -> Iterator[bool]:
+        """Admit one settle while the window is open, counting it through."""
+        with self._lock:
+            admitted = self._window_open
+            if admitted:
+                self._in_flight += 1
+        try:
+            yield admitted
+        finally:
+            if admitted:
+                with self._lock:
+                    self._in_flight -= 1
+
+    def reset(self) -> None:
+        with self._lock:
+            self._issuance_closed = False
+            self._window_open = False
+            self._in_flight = 0
+
+
+_SETTLEMENT = _SettlementState()
+
+
+def close_issuance() -> None:
+    """Stop minting receipts for the rest of this daemon generation."""
+    _SETTLEMENT.close_issuance()
+
+
+def reopen_issuance() -> None:
+    """Resume minting after a planned drain was cancelled.
+
+    A settlement window still open for that drain closes with it; a settle
+    it already admitted finishes and is counted through as usual.
+    """
+    _SETTLEMENT.reopen_issuance()
+
+
+def issuance_closed() -> bool:
+    return _SETTLEMENT.issuance_closed()
+
+
+def settlement_window_open() -> bool:
+    """Whether acknowledgements are currently admitted past the drain gate."""
+    return _SETTLEMENT.window_open()
+
+
+def reset_settlement_state() -> None:
+    """Forget issuance closure and any open window (tests)."""
+    _SETTLEMENT.reset()
+
+
 # -------------------------------------------------------------- link shaping
 
 
@@ -335,10 +455,12 @@ def issue_receipt(
     """Mint one sealed receipt for a delivered packet, or None.
 
     None is a normal outcome, not an error: no key, no episode identity,
-    nothing delivered, or the outstanding caps are full. The caller serves
-    its evidence either way — a missing receipt costs credit, never
-    results.
+    nothing delivered, issuance closed for a planned drain, or the
+    outstanding caps are full. The caller serves its evidence either way —
+    a missing receipt costs credit, never results.
     """
+    if _SETTLEMENT.issuance_closed():
+        return None
     key = receipt_key()
     if key is None or not episode:
         return None
@@ -463,39 +585,90 @@ def acknowledge(
     # switch and enrols in quiescence accounting, which is what lets a
     # maintenance quiesce prove no store write is in flight. Deferral costs
     # this delivery its lifecycle credit and nothing else — the receipt is left
-    # outstanding, so a relay that retries can still settle it.
+    # outstanding, so a relay that retries can still settle it. Inside a
+    # planned drain's settlement window the durable intent already exists and
+    # that gate would refuse, so the window admits the settle itself.
     from daecore.daemon.maintenance.quiescence import background_mutation_unit
 
+    admission = (
+        _window_admission()
+        if _SETTLEMENT.window_open()
+        else background_mutation_unit('delivery-receipt-ack')
+    )
     try:
-        with background_mutation_unit('delivery-receipt-ack') as admitted:
+        with admission as admitted:
             if not admitted:
                 return unavailable
-            result = _settle_against_current_corpus(
-                store=store,
-                index_path=index_path,
-                receipt_id=receipt_id,
-                occurrence=occurrence,
-                links=links,
-                now=at,
-            )
-    except ValueError:
-        # A current-schema payload or lifecycle invariant is invalid. Retrying
-        # the same sealed receipt cannot repair durable bytes, so release it
-        # instead of keeping a permanently un-settleable acknowledgement live.
-        _OUTSTANDING.release(receipt_id)
-        return {
-            'outcome': OUTCOME_INVALID,
-            'receipt_id': receipt_id,
-            'credited': [],
-        }
+            # The token leaves the outstanding set before the admission
+            # closes. A settlement window counts this settle as in flight
+            # only until then and samples the outstanding set the moment the
+            # count drops, so a release after the exit would report a
+            # committed delivery as forfeited.
+            try:
+                result = _settle_against_current_corpus(
+                    store=store,
+                    index_path=index_path,
+                    receipt_id=receipt_id,
+                    occurrence=occurrence,
+                    links=links,
+                    now=at,
+                )
+            except ValueError:
+                # A current-schema payload or lifecycle invariant is invalid.
+                # Retrying the same sealed receipt cannot repair durable
+                # bytes, so release it instead of keeping a permanently
+                # un-settleable acknowledgement live.
+                _OUTSTANDING.release(receipt_id)
+                return {
+                    'outcome': OUTCOME_INVALID,
+                    'receipt_id': receipt_id,
+                    'credited': [],
+                }
+            _OUTSTANDING.release(receipt_id)
     except Exception:  # noqa: BLE001 — busy or temporarily unavailable store
         return unavailable
-    _OUTSTANDING.release(receipt_id)
     return {
         'outcome': result['outcome'],
         'receipt_id': receipt_id,
         'credited': list(result.get('credited') or []),
     }
+
+
+@contextmanager
+def _window_admission() -> Iterator[bool]:
+    """Admit one settle inside the planned drain's settlement window.
+
+    The window is a step of the drain, so the settle runs under the drain's
+    own admitted operation, the one declared safe under the maintenance fence
+    that the ordinary background gate would refuse on. It is still a
+    canonical-store write, so it keeps that gate's two other duties: it
+    re-reads the durable kill switch, and it enrols in quiescence accounting
+    as a drain step (the durable maintenance artifact already exists, so the
+    ordinary unit would refuse), so the quiesce that follows the window
+    cannot prove that no store write is in flight while this settle is still
+    writing. The in-flight count lets the window close wait for it before the
+    epoch advances. A window that closed between the caller's check and this
+    admission refuses, and the receipt is forfeited with the rest.
+    """
+    from daecore.daemon.maintenance.quiescence import get_quiescence_controller
+    from daecore.sentinel.lifecycle import sentinel_state
+
+    try:
+        lifecycle_state = sentinel_state(scope='user')
+    except Exception:  # noqa: BLE001 - an unreadable kill switch reads as indeterminate
+        lifecycle_state = 'indeterminate'
+    if lifecycle_state != 'enabled':
+        yield False
+        return
+    with _SETTLEMENT.admitted() as admitted:
+        if not admitted:
+            yield False
+            return
+        with _settlement_scope('delivery-receipt-drain'):
+            with get_quiescence_controller().drain_step_unit(
+                'delivery-receipt-ack',
+            ) as enrolled:
+                yield enrolled
 
 
 def _settle_against_current_corpus(
@@ -654,8 +827,11 @@ def _settlement_scope(name: str):
     call exists to run under — and the refusal is swallowed upstream, so the
     epoch would silently never advance and a pre-maintenance token would stay
     creditable against the post-maintenance store. `delivery-receipt-drain` is
-    therefore declared `safe_during_maintenance`; the acknowledgement path is
-    peer-initiated and is not.
+    therefore declared `safe_during_maintenance`. A settle the drain's own
+    settlement window admits is a step of that drain and runs under this same
+    identity, with the kill-switch read and the quiescence enrolment restored
+    by :func:`_window_admission`; an acknowledgement outside any window is
+    peer-initiated and takes the ordinary background gate.
     """
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
@@ -668,20 +844,125 @@ def _settlement_scope(name: str):
 
 
 def drain_and_advance_epoch(store) -> int:
-    """Invalidate every pre-maintenance token and advance the epoch.
+    """Invalidate every pre-drain token and advance the epoch.
 
-    The quiesce request occupies the same synchronous relay transport that
-    carries acknowledgements, so waiting here cannot drain anything: the ack
-    needed to end the wait cannot arrive until this call returns. Pending
-    credit is deliberately forfeited instead. Advancing the durable epoch also
+    Forfeits whatever is still outstanding. Advancing the durable epoch also
     invalidates tokens held by a relay after this process lost its volatile
-    outstanding set in a restart.
+    outstanding set in a restart. :func:`settle_and_advance` is the planned
+    path that gives outstanding tokens a bounded window first.
     """
     _OUTSTANDING.clear()
+    # Under the store's own mutation lock: a settle admitted at the window's
+    # deadline may still be inside its transaction on the shared connection,
+    # and the epoch write must wait for that commit rather than open a
+    # second transaction inside it or roll it back.
     with _settlement_scope('delivery-receipt-drain'):
-        new_epoch = int(store.backend.advance_delivery_receipt_epoch())
+        new_epoch = int(store.advance_delivery_receipt_epoch())
     _EPOCH_STATE.set(new_epoch)
     return new_epoch
+
+
+def settle_and_advance(
+    store,
+    window_seconds: float,
+    *,
+    path: str,
+    cancel_event: threading.Event | None = None,
+    clock=time.monotonic,
+    sleep=time.sleep,
+) -> dict[str, Any]:
+    """Run the planned-drain settlement policy and advance the epoch.
+
+    Closes issuance, admits acknowledgements for at most ``window_seconds``
+    (capped at :data:`RECEIPT_SETTLEMENT_WINDOW_SECONDS`) or until nothing is
+    outstanding, then gives a settle admitted at the deadline up to the grace
+    to finish, then advances the epoch and records how many receipts were
+    forfeited. The grace is reserved inside ``window_seconds``, so the
+    caller's budget is never overshot and a small budget shortens the window
+    before it removes the grace; a settle still in flight past the grace is
+    counted forfeited even though the store lock lets its commit land first.
+    ``path`` names the drain that ran the policy (``maintenance`` or
+    ``replace``). A set ``cancel_event`` ends both waits at the next poll and
+    skips the advance: the drain it belongs to is being reopened, so the
+    outstanding tokens stay settleable and nothing is forfeited or recorded.
+    Never raises past the epoch advance: telemetry loss is not a drain
+    failure.
+    """
+    _SETTLEMENT.close_issuance()
+    outstanding_before = outstanding_count()
+    budget = max(0.0, float(window_seconds))
+    window = min(
+        max(0.0, budget - _SETTLEMENT_GRACE_SECONDS),
+        RECEIPT_SETTLEMENT_WINDOW_SECONDS,
+    )
+    started = clock()
+    deadline = started + window
+    grace_deadline = started + min(budget, window + _SETTLEMENT_GRACE_SECONDS)
+
+    def cancelled() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
+
+    _SETTLEMENT.open_window()
+    try:
+        while outstanding_count() > 0 and clock() < deadline and not cancelled():
+            sleep(_SETTLEMENT_POLL_SECONDS)
+    finally:
+        _SETTLEMENT.close_window()
+    while _SETTLEMENT.in_flight() > 0 and clock() < grace_deadline and not cancelled():
+        sleep(_SETTLEMENT_POLL_SECONDS)
+    if cancelled():
+        return {
+            'drain': path,
+            'cancelled': True,
+            'outstanding_before': int(outstanding_before),
+            'forfeited': 0,
+            'waited_ms': round((clock() - started) * 1000.0, 3),
+            'epoch': None,
+        }
+    forfeited = outstanding_count()
+    epoch = drain_and_advance_epoch(store)
+    report = {
+        'drain': path,
+        'outstanding_before': int(outstanding_before),
+        'forfeited': int(forfeited),
+        'waited_ms': round((clock() - started) * 1000.0, 3),
+        'epoch': int(epoch),
+    }
+    _record_forfeit(report)
+    return report
+
+
+def _record_forfeit(report: dict[str, Any]) -> None:
+    """Record one planned-drain settlement outcome. Never raises."""
+    try:
+        from daecore.observability.event_log import append_mcp_event
+
+        append_mcp_event(
+            'delivery_receipt_forfeit',
+            'warn' if report['forfeited'] else 'info',
+            drain=str(report['drain']),
+            outstanding_before=int(report['outstanding_before']),
+            forfeited=int(report['forfeited']),
+            waited_ms=float(report['waited_ms']),
+            epoch=int(report['epoch']),
+        )
+    except Exception:  # noqa: BLE001 — telemetry never fails a drain
+        pass
+
+
+def _record_settlement(outcome: str, credited: int) -> None:
+    """Record one adjudicated acknowledgement. Never raises."""
+    try:
+        from daecore.observability.event_log import append_mcp_event
+
+        append_mcp_event(
+            'delivery_receipt_settlement',
+            'info' if outcome in {OUTCOME_COMMITTED, OUTCOME_DUPLICATE} else 'warn',
+            outcome=str(outcome),
+            credited=int(credited),
+        )
+    except Exception:  # noqa: BLE001 — telemetry never fails an acknowledgement
+        pass
 
 
 # ------------------------------------------------------- transport extension
@@ -716,16 +997,24 @@ def receipt_extension():
         receipt_id: str | None = None
         credited: list[str] = []
 
+    def _answer(result: ReceiptAckResult) -> ReceiptAckResult:
+        # Every adjudication is recorded, including the two "no store" and
+        # "no epoch" refusals above the token check: an operator comparing
+        # issued receipts with settlements must see the daemon's own answer
+        # for each acknowledgement that reached it.
+        _record_settlement(result.outcome, len(result.credited))
+        return result
+
     async def _handle(ctx: _Any, params: ReceiptAckParams) -> ReceiptAckResult:
         import daecore.server as _s
 
         try:
             store = _s._get_memory_store()
         except Exception:  # noqa: BLE001 — an unopenable store is retryable
-            return ReceiptAckResult(outcome=OUTCOME_UNAVAILABLE)
+            return _answer(ReceiptAckResult(outcome=OUTCOME_UNAVAILABLE))
         epoch = current_epoch(store)
         if epoch is None:
-            return ReceiptAckResult(outcome=OUTCOME_UNAVAILABLE)
+            return _answer(ReceiptAckResult(outcome=OUTCOME_UNAVAILABLE))
         result = acknowledge(
             params.token,
             response_digest_claim=params.response_digest,
@@ -733,11 +1022,11 @@ def receipt_extension():
             index_path=_s._get_config().index_path,
             epoch=epoch,
         )
-        return ReceiptAckResult(
+        return _answer(ReceiptAckResult(
             outcome=result['outcome'],
             receipt_id=result.get('receipt_id'),
             credited=list(result.get('credited') or []),
-        )
+        ))
 
     class DeliveryReceiptExtension(Extension):
         identifier = 'dev.daecore/delivery-receipts'
@@ -766,23 +1055,31 @@ __all__ = [
     'RECEIPT_CLOCK_SKEW_SECONDS',
     'RECEIPT_META_KEY',
     'RECEIPT_PAYLOAD_VERSION',
+    'RECEIPT_SETTLEMENT_BUDGET_SECONDS',
+    'RECEIPT_SETTLEMENT_WINDOW_SECONDS',
     'RECEIPT_TOKEN_PREFIX',
     'RECEIPT_TTL_SECONDS',
     'ReceiptError',
     'acknowledge',
     'attach_receipt',
+    'close_issuance',
     'configure_receipt_key',
     'current_epoch',
     'delivered_links',
     'drain_and_advance_epoch',
+    'issuance_closed',
     'issue_receipt',
     'open_receipt',
     'outstanding_count',
     'receipt_extension',
     'receipt_key',
+    'reopen_issuance',
     'reset_epoch_cache',
     'reset_outstanding',
     'reset_receipt_key',
+    'reset_settlement_state',
     'response_digest',
     'seal_receipt',
+    'settle_and_advance',
+    'settlement_window_open',
 ]

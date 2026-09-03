@@ -185,8 +185,8 @@ def test_provisioned_doctor_runs_after_the_daemon_is_ready(
         verify_installation, '_exercise_custody', lambda _drive: True,
     )
 
-    def daemon_lifecycle(_drive, _args):
-        events.append(('daemon_lifecycle',))
+    def daemon_lifecycle(_drive, _args, *, index_published):
+        events.append(('daemon_lifecycle', index_published))
         return True, True
 
     monkeypatch.setattr(
@@ -211,7 +211,9 @@ def test_provisioned_doctor_runs_after_the_daemon_is_ready(
         Drive(), SimpleNamespace(repeats=1),
     ) is True
 
-    daemon_index = events.index(('daemon_lifecycle',))
+    # The lifecycle lane learns whether an index was published so it can
+    # decide what the cold recall may bank.
+    daemon_index = events.index(('daemon_lifecycle', True))
     later_doctor_runs = [
         index for index, event in enumerate(events)
         if event[0] == 'run' and event[1][:1] == ('doctor',)

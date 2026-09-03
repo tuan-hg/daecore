@@ -64,6 +64,9 @@ INDEX_DERIVED_MEASUREMENTS = (
     'refresh_warm_rebuild',
 )
 DAEMON_MEASUREMENTS = ('daemon_restart',)
+# Banked by the cold launcher probe inside the daemon lifecycle, after the kill
+# switch has proven the port free and enable has lifted the fence.
+COLD_START_MEASUREMENTS = ('recall_cold',)
 MEASUREMENT_OBLIGATIONS = (
     *profiles.resolve(profiles.RELEASE).measurements,
 )
@@ -689,7 +692,9 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     # sync has nothing to reconcile and forget nothing to refuse until a
     # workspace and a memory exist, so driving them earlier would measure an
     # empty installation instead of the behavior.
-    operations_unfenced, daemon_ready = _exercise_daemon_lifecycle(drive, args)
+    operations_unfenced, daemon_ready = _exercise_daemon_lifecycle(
+        drive, args, index_published=index_published,
+    )
     if index_published and daemon_ready:
         # Doctor's health evidence is produced by the running daemon. Asking
         # before startup only proves that a correctly published index has no
@@ -828,7 +833,7 @@ def _port_settles(port: int, *, expected: bool, timeout: float = 15.0) -> bool:
 
 
 def _exercise_daemon_lifecycle(
-    drive: runner.Runner, args: argparse.Namespace
+    drive: runner.Runner, args: argparse.Namespace, *, index_published: bool,
 ) -> tuple[bool, bool]:
     """Start, restart, and stop the daemon, reading each transition back.
 
@@ -899,7 +904,7 @@ def _exercise_daemon_lifecycle(
         )
         _close_measurements(
             drive,
-            DAEMON_MEASUREMENTS,
+            (*DAEMON_MEASUREMENTS, *COLD_START_MEASUREMENTS),
             'requires a running daemon; see the daemon_lifecycle claim',
         )
         # The kill switch was never used, so the verbs after this are free.
@@ -937,15 +942,43 @@ def _exercise_daemon_lifecycle(
     demand_ok = False
     if resumed.ok:
         # Enable is deliberately demand-lived: removing the sentinel does not
-        # leave an unattached daemon resident.  A real daemon-backed read owns
-        # the restart, and only then may the profile require a listener.
+        # leave an unattached daemon resident. The kill switch just proved the
+        # port free, so the cold launcher probe is the first daemon-backed
+        # read: with the required models resident it measures recall_cold and,
+        # while its lease holds the daemon, sweeps every route without a
+        # credential. The CLI read that follows proves the command path. The
+        # probe's own pass or fail is recorded by the call as the required
+        # first-recall step; the cold number is banked only against a
+        # published index, the same condition the warm number it is compared
+        # with needs, because a recall over an empty index answers at once.
+        probe_payload = scenarios.record_cold_mcp_recall(
+            drive,
+            bank_cold=index_published,
+            first_call='recall',
+            query=runner.SEEDED_RECALL_QUERY,
+        )[1]
+        if probe_payload is None:
+            _close_measurements(
+                drive,
+                COLD_START_MEASUREMENTS,
+                'requires a free run port before the cold launcher probe; '
+                'see daemon_absent_before_first_mcp_call',
+            )
+        else:
+            scenarios.record_unauthenticated_route_sweep(drive, probe_payload)
+        if not index_published:
+            _close_measurements(
+                drive,
+                COLD_START_MEASUREMENTS,
+                'requires a published index; see index_build_and_recall',
+            )
         demand = drive.run(
             'search', 'zarvintel', '--type', 'memory', '--json', timeout=900,
         )
         drive.step(
             'daemon_demand_after_enable',
             demand,
-            proof='the first daemon-backed read restarted the enabled service',
+            proof='a daemon-backed read served after the kill switch was lifted',
         )
         demand_ok = demand.accepted
     restored_listening = (
@@ -964,6 +997,12 @@ def _exercise_daemon_lifecycle(
                 'the installation did not come back from the kill switch, so '
                 'every later verb would be refused as disabled'
             ),
+        )
+        _close_measurements(
+            drive,
+            COLD_START_MEASUREMENTS,
+            'requires an enabled installation with a free port; '
+            'see post_lifecycle_operations',
         )
     return resumed.ok, resumed.ok and demand_ok and restored_listening
 
@@ -1426,7 +1465,7 @@ def _measure_envelope(
     # One call owns both the first-call timing and its correctness readback. A
     # separate assertion call would warm the exact operation then mislabel the
     # second call as cold.
-    first_recall = drive.run('search', 'zarvintel handshake quorum drift')
+    first_recall = drive.run('search', runner.SEEDED_RECALL_QUERY)
     first_recall_readback = drive.assert_names(
         'recall_returns_the_seeded_document',
         first_recall,
@@ -1442,7 +1481,7 @@ def _measure_envelope(
     )
     drive.measure(
         recall_warm,
-        args=('search', 'zarvintel handshake quorum drift'),
+        args=('search', runner.SEEDED_RECALL_QUERY),
         repeats=args.repeats,
         cost_class='warm',
         notes='steady-state recall after the model is resident',

@@ -35,14 +35,15 @@ _PROFILES = {
             "host_setup",
             "durable_memory_readback",
             "first_mcp_recall",
+            "unauthenticated_routes_refused",
             "deep_doctor",
             "no_daemon_left_listening",
         ),
         use_model_blob_cache=False,
         allow_weak_encryption=True,
-        # The only lane that drives a cold launcher; its first recall is the
-        # cold-start measurement the optimization admission rule reads.
-        measurements=("recall_cold",),
+        # Model-free by construction: the cold launcher is proven here as a
+        # behavior, and measured in the release lane where the required models
+        # make the number comparable with recall_warm.
     ),
     UPDATE: Profile(
         name=UPDATE,
@@ -78,6 +79,8 @@ _PROFILES = {
             "index_published",
             "platform_key_storage",
             "daemon_listening_after_start",
+            "first_mcp_recall",
+            "unauthenticated_routes_refused",
             "doctor_deep",
             "no_daemon_left_listening",
         ),
@@ -91,6 +94,10 @@ _PROFILES = {
             "recall_warm",
             "refresh_warm_rebuild",
             "daemon_restart",
+            # The first recall through the real relay on a cold launcher with
+            # the required models resident: the number the cold-start
+            # optimization admission rule compares against recall_warm.
+            "recall_cold",
         ),
     ),
 }

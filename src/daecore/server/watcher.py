@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore import envconf
@@ -543,6 +543,15 @@ def _apply_delta_event(abs_path: Path, config: Config | None = None) -> bool:
         delta_update_discovered_file,
         delta_update_for_file,
     )
+    # A path the startup sweep enqueued is a replay. The claim is consumed
+    # here, on the first attempt that reaches the worker, so it can never
+    # outlive the sweep and tag a later live edit of the same path as replay
+    # work; the price is that a retried sweep path counts as live work on its
+    # retry, which undercounts the cold-start rule rather than corrupting it.
+    # A live edit coalesced onto the same key before that first attempt is
+    # attributed to the replay, the conservative reading for the same rule.
+    replay = _consume_replay_claim(abs_path)
+
     # The config carries the right repo_root, sources, and workspace_id so
     # the delta is scoped to that workspace's rows in the shared index. None
     # means no registered workspace owns this path -> skip. Registry loading
@@ -676,7 +685,7 @@ def _apply_delta_event(abs_path: Path, config: Config | None = None) -> bool:
             if _state._searcher is not None:
                 _state._searcher.invalidate_caches()
 
-    _append_reindex_event({
+    event = {
         'kind': result['action'],
         'source_path': result['source_path'],
         'inserted': result['inserted'],
@@ -686,7 +695,12 @@ def _apply_delta_event(abs_path: Path, config: Config | None = None) -> bool:
         'inserted_ids': result.get('inserted_ids', []),
         'deleted_ids': result.get('deleted_ids', []),
         'duration_ms': duration_ms,
-    })
+    }
+    if replay:
+        event['replay'] = True
+    if result.get('content_unchanged') is not None:
+        event['content_unchanged'] = bool(result['content_unchanged'])
+    _append_reindex_event(event)
     return True
 
 
@@ -1055,6 +1069,27 @@ def _corpus_index_identity():
     return None if pointer is None else pointer.generation
 
 
+def _consume_replay_claim(abs_path: Path | str) -> bool:
+    """Take the startup sweep's replay claim on ``abs_path``, if it holds one."""
+    key = os.path.normcase(str(abs_path))
+    with _state._startup_replay_lock:
+        return _state._startup_replay_pending.pop(key, None) is not None
+
+
+def _release_replay_claims(scope: str) -> None:
+    """Release every replay claim routed under ``scope``.
+
+    A scope that collapsed its pending paths into one authoritative recovery
+    pass, or that blocked, no longer delivers those paths to the worker one
+    by one; whatever the recovery pass did not consume would otherwise tag a
+    later live edit as replay work.
+    """
+    with _state._startup_replay_lock:
+        pending = _state._startup_replay_pending
+        for key in [key for key, held in pending.items() if held == scope]:
+            pending.pop(key, None)
+
+
 def _corpus_queue_exhausted(scope: str, attempts: int, reason: str) -> None:
     # Record which generation the scope failed against. `daecore refresh`
     # publishes a new generation; a later event observing that flip re-arms
@@ -1062,6 +1097,7 @@ def _corpus_queue_exhausted(scope: str, attempts: int, reason: str) -> None:
     # advertised remedy actually restore live updates without a restart.
     with _state._change_queues_lock:
         _state._corpus_blocked_identities[scope] = _corpus_index_identity()
+    _release_replay_claims(scope)
     _queue_exhausted(
         scope,
         attempts,
@@ -1347,14 +1383,14 @@ def _recover_corpus_scope(scope: str, payload: Config | _CorpusRecoveryRequest):
     from daecore.server.watcher_state import read_corpus_pause
 
     if _scope_workspace_disabled(scope):
+        _release_replay_claims(scope)
         return QueueOutcome.DROP
     pause = read_corpus_pause(scope=scope)
     if pause is not None:
-        return (
-            QueueOutcome.DEFER
-            if _pause_retains_corpus_work(pause)
-            else QueueOutcome.DROP
-        )
+        if not _pause_retains_corpus_work(pause):
+            _release_replay_claims(scope)
+            return QueueOutcome.DROP
+        return QueueOutcome.DEFER
     if isinstance(payload, _CorpusRecoveryRequest):
         config = payload.config
         paths = list(payload.paths)
@@ -1385,12 +1421,14 @@ def _recover_corpus_scope(scope: str, payload: Config | _CorpusRecoveryRequest):
             # A config pause that lands during the pass retains the whole
             # dirty scope. A hard-refresh pause consumes it because its
             # required authoritative inventory covers every path.
-            return (
-                QueueOutcome.DEFER
-                if _pause_retains_corpus_work(pause)
-                else QueueOutcome.DROP
-            )
+            if not _pause_retains_corpus_work(pause):
+                _release_replay_claims(scope)
+                return QueueOutcome.DROP
+            return QueueOutcome.DEFER
     apply_ms = (time.perf_counter() - t_apply) * 1000.0
+    # The pass consumed the claims of every current path it applied; a claim
+    # left for this scope belongs to a path the inventory no longer holds.
+    _release_replay_claims(scope)
     if failed:
         # Paths that failed in TWO consecutive authoritative passes are
         # persistently failing. Give up on exactly THOSE, loudly — one
@@ -1497,7 +1535,19 @@ def _drain_pending_events() -> None:
 
 
 def _enqueue_event(abs_path: str) -> None:
-    """Route one filesystem event into a bounded domain-specific queue."""
+    """Route one filesystem event into a bounded domain-specific queue.
+
+    A path the startup sweep claimed as replay work reaches the delta worker
+    only through the corpus queue. Every other outcome here is terminal for
+    that claim, so it is released at once rather than left to tag a later
+    live edit of the same path.
+    """
+    if not _route_event(abs_path):
+        _consume_replay_claim(abs_path)
+
+
+def _route_event(abs_path: str) -> bool:
+    """Enqueue one event; ``True`` only when the corpus queue accepted it."""
     config = _get_config()
     automatic, policy_error = _automatic_sync_state()
     if policy_error is not None:
@@ -1521,9 +1571,9 @@ def _enqueue_event(abs_path: str) -> None:
                 ),
                 'pid': os.getpid(),
             })
-        return
+        return False
     if automatic is not True:
-        return
+        return False
     path = Path(abs_path)
     route = _matching_native_memory_source(config, path)
     if route is not None:
@@ -1539,23 +1589,30 @@ def _enqueue_event(abs_path: str) -> None:
                     native_queue.enqueue(
                         str(path), scope=str(route.path), payload=source_group,
                     )
-                return
+                return False
         except Exception:  # noqa: BLE001 - native routing is best-effort
-            return
+            return False
     try:
         corpus_config = _config_for_event_path(path)
     except Exception:
-        return
+        return False
     if corpus_config is None:
-        return
+        return False
     scope = str(corpus_config.workspace_id or Path(corpus_config.repo_root).resolve())
     queue = _corpus_change_queue(config)
     if queue is None:
-        return
+        return False
     _maybe_unblock_corpus_scope(queue, scope)
-    queue.enqueue(
+    with _state._change_queues_lock:
+        blocked = scope in _state._corpus_blocked_identities
+    if blocked:
+        # The queue absorbs the event into the blocked scope's recovery
+        # payload; the path itself never reaches the worker.
+        queue.enqueue(str(path), scope=scope, payload=corpus_config)
+        return False
+    return bool(queue.enqueue(
         str(path), scope=scope, payload=corpus_config,
-    )
+    ))
 
 
 def _change_queue_snapshot() -> dict[str, object]:
@@ -2000,34 +2057,85 @@ def _ensure_native_watch_coverage() -> None:
     _state._native_watcher_watch_count = len(desired & set(watches))
 
 
-def _startup_changed_paths(config: Config) -> list[Path]:
+@dataclass(frozen=True)
+class _StartupSweep:
+    """One boot's synthetic change sweep across every watched workspace.
+
+    ``claims`` maps each replayed path (normcase) to the corpus scope it is
+    routed under. ``skipped`` counts workspaces whose index could not be read
+    at all, so nothing replayed for them; ``degraded`` counts workspaces whose
+    watermark or inventory could not be read, so only part of the sweep ran.
+    """
+
+    paths: tuple[Path, ...]
+    workspace_count: int
+    enumerated: int
+    substages: dict[str, float]
+    claims: dict[str, str] = field(default_factory=dict)
+    skipped: int = 0
+    degraded: int = 0
+
+
+def _startup_changed_paths(config: Config) -> _StartupSweep:
     """Paths changed while offline across every watched corpus config.
 
     Global mode watches registered workspaces, not the daemon's inert global
     source list. The synthetic race-window sweep must use the same configs or
     it reports success while replaying none of those workspaces. One broken
     workspace stays local to that workspace; it must not suppress replay for
-    the others.
+    the others, and it is counted rather than folded into a healthy-looking
+    total. Substage costs sum across workspaces.
     """
     from daecore.retrieval.indexer import files_changed_since_indexed
 
     ws_map = _workspace_config_map()
     configs = list(ws_map.values()) if ws_map else [config]
     modified: dict[str, Path] = {}
+    claims: dict[str, str] = {}
+    enumerated = skipped = degraded = 0
+    substages: dict[str, float] = {
+        'enumeration_ms': 0.0, 'stat_ms': 0.0, 'compare_ms': 0.0,
+    }
     for workspace_config in configs:
         try:
-            paths = files_changed_since_indexed(workspace_config)
+            report = files_changed_since_indexed(workspace_config)
         except Exception as exc:  # noqa: BLE001 — boot replay is best-effort per workspace
+            skipped += 1
             print(
                 'daecore: synthetic mtime sweep skipped one workspace '
                 f'({exc})',
                 file=sys.stderr,
             )
-            paths = []
-        for path in paths:
+            continue
+        if report.degraded:
+            degraded += 1
+            print(
+                'daecore: synthetic mtime sweep degraded for one workspace '
+                f'(unreadable: {", ".join(report.degraded)})',
+                file=sys.stderr,
+            )
+        enumerated += report.enumerated
+        for stage, elapsed in report.substages.items():
+            substages[stage] = substages.get(stage, 0.0) + elapsed
+        scope = str(
+            workspace_config.workspace_id or Path(workspace_config.repo_root).resolve(),
+        )
+        for path in report.paths:
             resolved = Path(path).resolve()
-            modified[os.path.normcase(str(resolved))] = resolved
-    return sorted(modified.values(), key=lambda path: os.path.normcase(str(path)))
+            key = os.path.normcase(str(resolved))
+            modified[key] = resolved
+            claims.setdefault(key, scope)
+    return _StartupSweep(
+        paths=tuple(sorted(
+            modified.values(), key=lambda path: os.path.normcase(str(path)),
+        )),
+        workspace_count=len(configs),
+        enumerated=enumerated,
+        substages={stage: round(elapsed, 3) for stage, elapsed in substages.items()},
+        claims=claims,
+        skipped=skipped,
+        degraded=degraded,
+    )
 
 
 @contextmanager
@@ -2448,16 +2556,39 @@ def _start_file_watcher() -> None:
         # observer was registered, including the bounded daemon replacement
         # during `daecore update`. Enqueue -> debounce -> delta apply, exactly
         # like a live event; no manual refresh is needed for ordinary changes.
+        # The sweep event records what each substage cost and how many paths
+        # it replayed; every replayed delta is tagged so cold-start telemetry
+        # can tell sweep work from live edits.
         try:
-            stale_files = _startup_changed_paths(config)
-            if stale_files:
+            sweep = _startup_changed_paths(config)
+            # Published in one attribute assignment; the worker reads the
+            # attribute afresh on every event, so it never sees a half-built
+            # claim set.
+            _state._startup_replay_pending = dict(sweep.claims)
+            if sweep.paths:
                 print(
-                    f"daecore: replaying {len(stale_files)} edit(s) made between "
+                    f"daecore: replaying {len(sweep.paths)} edit(s) made between "
                     "warmup and watcher start",
                     file=sys.stderr,
                 )
-                for p in stale_files:
-                    _enqueue_event(str(p))
+            t_enqueue = time.perf_counter()
+            for path in sweep.paths:
+                _enqueue_event(str(path))
+            _append_reindex_event({
+                'kind': 'watcher_sweep',
+                'pid': os.getpid(),
+                'workspace_count': sweep.workspace_count,
+                'skipped': sweep.skipped,
+                'degraded': sweep.degraded,
+                'enumerated': sweep.enumerated,
+                'replay_count': len(sweep.paths),
+                'substages': {
+                    **sweep.substages,
+                    'enqueue_ms': round(
+                        (time.perf_counter() - t_enqueue) * 1000.0, 3,
+                    ),
+                },
+            })
         except Exception as e:  # noqa: BLE001
             print(f"daecore: synthetic mtime sweep skipped ({e})", file=sys.stderr)
 

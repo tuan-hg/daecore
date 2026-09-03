@@ -157,6 +157,29 @@ _MCP_EVENTS = {
         'delivered_rows': INT,
         'requester': STR,
     }),
+    # The daemon's own answer to each acknowledgement that reached it, and
+    # the relay's view of each attempt (which alone can name a protocol or
+    # transport failure the daemon never adjudicated). Compared with
+    # `delivery_receipt` issuances, these show whether deliveries actually
+    # earn credit; every field is a count or a closed vocabulary word.
+    'delivery_receipt_settlement': _schema({
+        'outcome': STR,
+        'credited': INT,
+    }),
+    'delivery_receipt_ack': _schema({
+        'outcome': STR,
+        'attempt': INT,
+    }),
+    # One row per planned drain: how many receipts were outstanding when
+    # issuance closed, how long the settlement window waited, and how many
+    # were forfeited when the epoch advanced.
+    'delivery_receipt_forfeit': _schema({
+        'drain': STR,
+        'outstanding_before': INT,
+        'forfeited': INT,
+        'waited_ms': NUMBER,
+        'epoch': INT,
+    }),
     'mcp_connection_opened': _schema({
         'connection_id': STR,
         'url': STR,
@@ -381,6 +404,14 @@ _DAEMON_EVENTS = {
     }),
 }
 
+# Replay attribution, so cold-start telemetry can separate the startup
+# sweep's work from live edits: `replay` marks a delta the sweep enqueued
+# rather than a live edit, and `content_unchanged` marks a projected file
+# whose bytes hash to what the previous projection already parsed.
+_REPLAY_FIELDS = {
+    'replay': BOOL,
+    'content_unchanged': BOOL,
+}
 _REINDEX_FILE_EVENT = _schema({
     'source_path': STR,
     'duration_ms': INT,
@@ -388,6 +419,7 @@ _REINDEX_FILE_EVENT = _schema({
 }, {
     'inserted_ids': LIST,
     'deleted_ids': LIST,
+    **_REPLAY_FIELDS,
 })
 _REINDEX_NO_INDEX_EVENT = _schema({
     'source_path': STR,
@@ -396,6 +428,7 @@ _REINDEX_NO_INDEX_EVENT = _schema({
     'duration_ms': INT,
     'inserted_ids': LIST,
     'deleted_ids': LIST,
+    **_REPLAY_FIELDS,
 })
 _REINDEX_EVENTS = {
     'created': _REINDEX_FILE_EVENT,
@@ -440,6 +473,20 @@ _REINDEX_EVENTS = {
         'error': STR,
     }, {
         'pid': INT,
+    }),
+    # The boot-time synthetic change sweep: how many current source files it
+    # saw across the watched workspaces, how many of those workspaces it had
+    # to skip or could only partly read, how many paths it replayed, and what
+    # enumeration, stat, compare, and enqueue cost. Content-free by
+    # construction; the cold-start telemetry reads it.
+    'watcher_sweep': _schema({
+        'pid': INT,
+        'workspace_count': INT,
+        'skipped': INT,
+        'degraded': INT,
+        'enumerated': INT,
+        'replay_count': INT,
+        'substages': DICT,
     }),
     'watcher_started': _schema(optional={
         'inserted': INT,

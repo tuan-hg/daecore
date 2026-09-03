@@ -976,6 +976,22 @@ def _receipt_response(relay, *, request_id=7):
     }
 
 
+def _ack_answer(frame, outcome="committed"):
+    """The daemon's correlated settlement result for one ack frame."""
+    return [{
+        "jsonrpc": "2.0",
+        "id": frame["id"],
+        "result": {"outcome": outcome, "receipt_id": "rcpt_1", "credited": []},
+    }]
+
+
+def _observer(sink):
+    def observe(event, **fields):
+        sink.append((event, fields))
+
+    return observe
+
+
 def test_delivery_receipt_is_acknowledged_after_the_same_turn_reaches_the_host(
     monkeypatch,
 ):
@@ -986,6 +1002,7 @@ def test_delivery_receipt_is_acknowledged_after_the_same_turn_reaches_the_host(
     state.observe_downstream(request)
     order = []
     written = []
+    posted = []
 
     def write(_out, frame):
         order.append("host-write")
@@ -993,8 +1010,9 @@ def test_delivery_receipt_is_acknowledged_after_the_same_turn_reaches_the_host(
 
     def post(_url, frame, **_kwargs):
         order.append("ack-post")
+        posted.append(frame)
         assert frame["method"] == relay.RECEIPT_ACK_METHOD
-        return [], None
+        return _ack_answer(frame), None
 
     monkeypatch.setattr(relay, "_write_frame", write)
     monkeypatch.setattr(relay, "_post_jsonrpc", post)
@@ -1011,6 +1029,295 @@ def test_delivery_receipt_is_acknowledged_after_the_same_turn_reaches_the_host(
 
     assert order == ["host-write", "ack-post"]
     assert relay.RECEIPT_META_KEY not in written[0]["result"].get("_meta", {})
+    assert not relay._RECEIPT_QUEUE
+    # A legacy-session acknowledgement carries the transport stamps but no
+    # modern envelope: the version key alone would route it onto the
+    # sessionless path and break the session it rides.
+    meta = posted[0]["params"]["_meta"]
+    assert isinstance(meta[relay.EPISODE_META_KEY], str)
+    assert "io.modelcontextprotocol/protocolVersion" not in meta
+
+
+def test_a_modern_acknowledgement_carries_the_envelope_the_daemon_requires(
+    monkeypatch,
+):
+    """The regression: a bare ack was refused INVALID_PARAMS before dispatch
+    by the sessionless daemon, so no receipt ever settled."""
+    relay = _load_relay()
+    relay._RECEIPT_QUEUE.clear()
+    state = relay._RelayState()
+    state.observe_downstream({
+        "jsonrpc": "2.0", "id": 0, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "clientInfo": {"name": "codex", "version": "1"},
+            "capabilities": {"roots": {}},
+        },
+    })
+    posted = []
+
+    def post(_url, frame, *, session_id, era, **_kwargs):
+        posted.append((frame, session_id, era))
+        return _ack_answer(frame), None
+
+    monkeypatch.setattr(relay, "_write_frame", lambda _out, _frame: None)
+    monkeypatch.setattr(relay, "_post_jsonrpc", post)
+
+    relay._deliver_responses(
+        object(), state, {"jsonrpc": "2.0", "id": 7, "method": "tools/call"},
+        [_receipt_response(relay)],
+        url="http://127.0.0.1:7424/mcp", session={"id": None},
+        era=relay._ERA_MODERN,
+    )
+
+    frame, session_id, era = posted[0]
+    assert (session_id, era) == (None, relay._ERA_MODERN)
+    meta = frame["params"]["_meta"]
+    assert meta["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
+    assert meta["io.modelcontextprotocol/clientCapabilities"] == {"roots": {}}
+    assert meta["io.modelcontextprotocol/clientInfo"]["name"] == "codex"
+    assert isinstance(meta[relay.EPISODE_META_KEY], str)
+    assert frame["params"]["token"] == "sealed-token"
+    assert not relay._RECEIPT_QUEUE
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected", "retained"),
+    [
+        (lambda f: _ack_answer(f, "committed"), "committed", False),
+        (lambda f: _ack_answer(f, "duplicate"), "duplicate", False),
+        (lambda f: _ack_answer(f, "expired"), "expired", False),
+        (lambda f: _ack_answer(f, "invalid"), "invalid", False),
+        (lambda f: _ack_answer(f, "retryable_unavailable"), "retryable", True),
+        (lambda f: _ack_answer(f, "something-new"), "protocol_failure", False),
+        (
+            lambda f: [{
+                "jsonrpc": "2.0", "id": f["id"],
+                "error": {"code": -32602, "message": "params._meta is missing"},
+            }],
+            "protocol_failure",
+            False,
+        ),
+        (lambda f: [], "transport_failure", True),
+        (lambda f: [{"jsonrpc": "2.0", "id": "other", "result": {"outcome": "committed"}}],
+         "transport_failure", True),
+        # The gate's typed credential refusal is returned, not raised, once a
+        # fresh ticket could not be minted; the daemon still holds the receipt.
+        (
+            lambda f: [_load_relay().unauthenticated_jsonrpc_error(f["id"])],
+            "transport_failure",
+            True,
+        ),
+    ],
+)
+def test_the_daemon_answer_decides_whether_an_ack_is_terminal(
+    monkeypatch, answer, expected, retained,
+):
+    relay = _load_relay()
+    relay._RECEIPT_QUEUE.clear()
+    seen = []
+    relay._RECEIPT_OBSERVER = _observer(seen)
+    monkeypatch.setattr(relay, "_post_jsonrpc", lambda _u, f, **_k: (answer(f), None))
+    relay._queue_receipt("tok", "dig")
+
+    relay._flush_receipts("http://x/mcp", {"id": None}, relay._RelayState(), era=relay._ERA_MODERN)
+
+    assert seen == [("receipt_ack", {"outcome": expected, "attempt": 1})]
+    assert bool(relay._RECEIPT_QUEUE) is retained
+    if retained:
+        entry = relay._RECEIPT_QUEUE[0]
+        assert entry["attempts"] == 1
+        assert entry["not_before"] > entry["queued_at"]
+    relay._RECEIPT_OBSERVER = None
+
+
+def test_a_transport_exception_retains_the_token_for_a_later_flush(monkeypatch):
+    relay = _load_relay()
+    relay._RECEIPT_QUEUE.clear()
+    seen = []
+    relay._RECEIPT_OBSERVER = _observer(seen)
+
+    def unreachable(*_a, **_k):
+        raise relay._DaemonUnreachable("refused", never_sent=True)
+
+    monkeypatch.setattr(relay, "_post_jsonrpc", unreachable)
+    relay._queue_receipt("tok", "dig")
+
+    relay._flush_receipts(
+        "http://x/mcp", {"id": "s"}, relay._RelayState(), era=relay._ERA_LEGACY,
+    )
+
+    assert seen == [("receipt_ack", {"outcome": "transport_failure", "attempt": 1})]
+    assert len(relay._RECEIPT_QUEUE) == 1
+    relay._RECEIPT_OBSERVER = None
+
+
+def test_a_retryable_token_is_retried_across_flushes_within_a_bounded_budget(
+    monkeypatch,
+):
+    relay = _load_relay()
+    relay._RECEIPT_QUEUE.clear()
+    seen = []
+    relay._RECEIPT_OBSERVER = _observer(seen)
+    posts = []
+
+    def post(_u, frame, **_k):
+        posts.append(frame)
+        return _ack_answer(frame, "retryable_unavailable"), None
+
+    monkeypatch.setattr(relay, "_post_jsonrpc", post)
+    relay._queue_receipt("tok", "dig")
+    state = relay._RelayState()
+
+    # A flush that arrives before the back-off elapses does not re-post.
+    relay._flush_receipts("http://x/mcp", {"id": None}, state, era=relay._ERA_MODERN)
+    relay._flush_receipts("http://x/mcp", {"id": None}, state, era=relay._ERA_MODERN)
+    assert len(posts) == 1
+    # Later flushes, each after the back-off elapsed, until the budget ends.
+    while relay._RECEIPT_QUEUE:
+        relay._RECEIPT_QUEUE[0]["not_before"] = 0.0
+        relay._flush_receipts("http://x/mcp", {"id": None}, state, era=relay._ERA_MODERN)
+
+    assert len(posts) == relay._RECEIPT_MAX_ATTEMPTS
+    assert not relay._RECEIPT_QUEUE
+    outcomes = [fields["outcome"] for _e, fields in seen]
+    assert outcomes == ["retryable"] * relay._RECEIPT_MAX_ATTEMPTS + ["abandoned"]
+    assert seen[-1][1]["attempt"] == relay._RECEIPT_MAX_ATTEMPTS
+    relay._RECEIPT_OBSERVER = None
+
+
+def test_a_token_older_than_its_lifetime_is_dropped_without_a_post(monkeypatch):
+    relay = _load_relay()
+    relay._RECEIPT_QUEUE.clear()
+    seen = []
+    relay._RECEIPT_OBSERVER = _observer(seen)
+    monkeypatch.setattr(
+        relay, "_post_jsonrpc",
+        lambda *_a, **_k: pytest.fail("an expired token must not be posted"),
+    )
+    relay._queue_receipt("tok", "dig")
+    relay._RECEIPT_QUEUE[0]["queued_at"] -= relay._RECEIPT_LOCAL_TTL + 1
+
+    relay._flush_receipts(
+        "http://x/mcp", {"id": None}, relay._RelayState(), era=relay._ERA_MODERN,
+    )
+
+    assert not relay._RECEIPT_QUEUE
+    assert seen == [("receipt_ack", {"outcome": "expired", "attempt": 0})]
+    relay._RECEIPT_OBSERVER = None
+
+
+def test_one_flush_never_exceeds_its_budget(monkeypatch):
+    """Whatever the daemon does, the host's next frame waits at most the
+    flush budget: tokens left over stay queued for a later flush."""
+    relay = _load_relay()
+    relay._RECEIPT_QUEUE.clear()
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(relay.time, "monotonic", lambda: clock["now"])
+    posts = []
+
+    def slow_post(_u, frame, **_k):
+        posts.append(frame)
+        clock["now"] += relay._RECEIPT_FLUSH_BUDGET  # the daemon is slow
+        return _ack_answer(frame, "committed"), None
+
+    monkeypatch.setattr(relay, "_post_jsonrpc", slow_post)
+    for index in range(3):
+        relay._queue_receipt(f"tok-{index}", "dig")
+
+    relay._flush_receipts(
+        "http://x/mcp", {"id": None}, relay._RelayState(), era=relay._ERA_MODERN,
+    )
+
+    assert len(posts) == 1
+    assert [entry["token"] for entry in relay._RECEIPT_QUEUE] == ["tok-1", "tok-2"]
+
+
+def test_queue_overflow_drops_the_oldest_token_visibly(monkeypatch):
+    relay = _load_relay()
+    relay._RECEIPT_QUEUE.clear()
+    seen = []
+    relay._RECEIPT_OBSERVER = _observer(seen)
+    for index in range(relay._RECEIPT_QUEUE_LIMIT + 1):
+        relay._queue_receipt(f"tok-{index}", "dig")
+
+    assert len(relay._RECEIPT_QUEUE) == relay._RECEIPT_QUEUE_LIMIT
+    assert relay._RECEIPT_QUEUE[0]["token"] == "tok-1"
+    assert seen == [("receipt_ack", {"outcome": "overflow", "attempt": 0})]
+    relay._RECEIPT_OBSERVER = None
+    relay._RECEIPT_QUEUE.clear()
+
+
+class _ReceiptingModernTransport(_ModernFakeTransport):
+    """A modern daemon whose recall answers carry a receipt and whose
+    acknowledgement route settles it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.acks = []
+
+    def __call__(self, url, payload, *, session_id, timeout, era="legacy"):
+        if payload.get("method") == "daecore/receipt/ack":
+            self.calls.append((payload, session_id))
+            self.eras.append(era)
+            self.acks.append(payload)
+            return _ack_answer(payload), None
+        if payload.get("method") == "tools/call":
+            self.calls.append((payload, session_id))
+            self.eras.append(era)
+            return (
+                [{
+                    "jsonrpc": "2.0", "id": payload["id"],
+                    "result": {
+                        "content": [{"type": "text", "text": "delivered body"}],
+                        "_meta": {"daecore/receipt": "sealed-token"},
+                    },
+                }],
+                None,
+            )
+        return super().__call__(url, payload, session_id=session_id, timeout=timeout, era=era)
+
+
+def test_modern_pump_acknowledges_a_receipt_with_the_host_identity_and_no_host_visible_token():
+    relay = _load_relay()
+    relay._RECEIPT_QUEUE.clear()
+    transport = _ReceiptingModernTransport()
+    out = _run_pump(
+        relay,
+        [
+            {
+                "jsonrpc": "2.0", "id": 0, "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "clientInfo": {"name": "claude-code", "version": "9"},
+                    "capabilities": {},
+                },
+            },
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "recall", "arguments": {"query": "gate"}},
+            },
+        ],
+        transport,
+        era=None,
+    )
+    by_id = {f.get("id"): f for f in out if "id" in f}
+    # The host received the body and never the token.
+    assert by_id[1]["result"]["content"][0]["text"] == "delivered body"
+    assert "_meta" not in by_id[1]["result"]
+    assert "sealed-token" not in json.dumps(out)
+    # The daemon received exactly one acknowledgement, on the modern era,
+    # carrying the host's identity envelope and the connection episode.
+    assert len(transport.acks) == 1
+    ack = transport.acks[0]
+    assert ack["params"]["token"] == "sealed-token"
+    meta = ack["params"]["_meta"]
+    assert meta["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
+    assert meta["io.modelcontextprotocol/clientInfo"]["name"] == "claude-code"
+    assert meta["io.modelcontextprotocol/clientCapabilities"] == {}
+    assert isinstance(meta["daecore/episode"], str)
+    assert transport.eras[-1] == "modern"
     assert not relay._RECEIPT_QUEUE
 
 

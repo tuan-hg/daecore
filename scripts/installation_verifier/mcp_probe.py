@@ -2,7 +2,11 @@
 """Probe one installed ``daecore-mcp`` with the official MCP client.
 
 The probe makes exactly one first tool call.  It does not hide cold-start
-failures behind a client retry.  Output is a single content-free JSON object so
+failures behind a client retry.  While its session still holds the daemon's
+conversation lease it also calls every daemon route once with no credential,
+recording only status codes, the public health key names, and the refusal
+kind, so the verifier can prove the installed gate without racing the
+daemon's final-detach grace.  Output is a single content-free JSON object so
 the parent verifier can record behavior without publishing corpus text.
 """
 from __future__ import annotations
@@ -11,7 +15,71 @@ import argparse
 import json
 import os
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
+
+_JSONRPC_TOOLS_LIST = json.dumps(
+    {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+).encode("utf-8")
+
+
+def _sweep_unauthenticated_routes(
+    port: int, routes: list[tuple[str, str]],
+) -> dict[str, object]:
+    """Call each route with no credential; keep status codes and key names only."""
+    statuses: dict[str, object] = {}
+    public_health_keys: list[str] | None = None
+    mcp_refusal_kind: str | None = None
+    for method, path in routes:
+        headers = {"Accept": "application/json, text/event-stream"}
+        body = None
+        if method == "POST":
+            headers["Content-Type"] = "application/json"
+            body = _JSONRPC_TOOLS_LIST if path == "/mcp" else b"{}"
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}", data=body, method=method, headers=headers,
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5.0) as response:  # noqa: S310 - loopback
+                status, payload = response.status, response.read()
+        except urllib.error.HTTPError as exc:
+            status, payload = exc.code, exc.read()
+        except OSError as exc:
+            statuses[f"{method} {path}"] = f"error:{type(exc).__name__}"
+            continue
+        statuses[f"{method} {path}"] = status
+        try:
+            document = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            document = None
+        if path == "/health" and status == 200 and isinstance(document, dict):
+            public_health_keys = sorted(document)
+        if path == "/mcp" and method == "POST":
+            # The typed JSON-RPC refusal answers the JSON-RPC POST; the
+            # verifier compares this with the installed refusal kind. An
+            # unreadable or shapeless body is named as such so the receipt
+            # separates "no JSON-RPC refusal" from "a different kind".
+            error = document.get("error") if isinstance(document, dict) else None
+            data = error.get("data") if isinstance(error, dict) else None
+            kind = data.get("kind") if isinstance(data, dict) else None
+            mcp_refusal_kind = (
+                kind if isinstance(kind, str)
+                else f"unreadable:{status}" if document is None
+                else f"shapeless:{status}"
+            )
+    return {
+        "unauthenticated_routes": statuses,
+        "public_health_keys": public_health_keys,
+        "mcp_refusal_kind": mcp_refusal_kind,
+    }
+
+
+def _parse_route(value: str) -> tuple[str, str]:
+    method, sep, path = value.partition(":")
+    if not sep or method not in {"GET", "POST", "DELETE"} or not path.startswith("/"):
+        raise argparse.ArgumentTypeError(f"route must be METHOD:/path, got {value!r}")
+    return method, path
 
 
 def _ok(result) -> bool:
@@ -21,11 +89,11 @@ def _ok(result) -> bool:
     )
 
 
-def _initial_result() -> dict[str, object]:
+def _initial_result(first_call: str) -> dict[str, object]:
     return {
         "initialized": False,
         "tool_count": 0,
-        "first_call": "recall_history",
+        "first_call": first_call,
         "first_call_started": 0,
         "first_call_completed": 0,
         "first_call_ok": False,
@@ -68,10 +136,15 @@ async def _probe(
 
                 # This is deliberately the first tools/call and is invoked once.
                 # If it fails, the probe fails; no verifier-side retry can make a
-                # broken cold-start boundary look healthy.
+                # broken cold-start boundary look healthy. Release asks for a
+                # real `recall` over the seeded query so the cold number compares
+                # with the warm recall the same run measures; quick, which
+                # installs model-free, keeps the content-free history read.
+                result["first_call"] = args.first_call
+                arguments = {"query": args.query} if args.first_call == "recall" else {}
                 result["first_call_started"] = 1
                 started = time.perf_counter()
-                first = await session.call_tool("recall_history", {})
+                first = await session.call_tool(args.first_call, arguments)
                 # Cold recall: the first tools/call through the real relay,
                 # measured inside the probe so daemon spawn and session setup
                 # are excluded and the number is the host's wait for an answer.
@@ -81,6 +154,17 @@ async def _probe(
 
                 health = await session.call_tool("health", {})
                 result["health_ok"] = _ok(health)
+
+                # The session's lease keeps the daemon resident; sweep the
+                # routes now rather than after the pump closes and the
+                # final-detach grace starts counting down. The sweep is
+                # blocking urllib, so it runs on a worker thread: the event
+                # loop keeps pumping the stdio session and the outer deadline
+                # can still fire on a listener that never answers.
+                if args.daemon_port is not None and args.route:
+                    result.update(await anyio.to_thread.run_sync(
+                        _sweep_unauthenticated_routes, args.daemon_port, args.route,
+                    ))
     return result
 
 
@@ -89,9 +173,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--cwd", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=180.0)
+    parser.add_argument(
+        "--first-call", choices=("recall_history", "recall"), default="recall_history",
+        help="The one first tools/call: the content-free history read, or a real recall.",
+    )
+    parser.add_argument(
+        "--query", default="",
+        help="Query for a `recall` first call; ignored for recall_history.",
+    )
+    parser.add_argument(
+        "--daemon-port", type=int, default=None,
+        help="Loopback port of the daemon this session attaches to.",
+    )
+    parser.add_argument(
+        "--route", type=_parse_route, action="append", default=[],
+        help="METHOD:/path to call once with no credential while attached.",
+    )
     args = parser.parse_args(argv)
 
-    payload = _initial_result()
+    payload = _initial_result(args.first_call)
     try:
         import anyio
 

@@ -65,8 +65,8 @@ _outbox_drainer = None
 
 # Serialises every index-write path. Held by _background_rebuild_and_swap for
 # the full build + swap window and by active-index backup restore.
-# A refresh_archive call landing mid-background-rebuild would otherwise race
-# the file replace and clobber its update.
+# An explicit refresh landing mid-background-rebuild would otherwise race the
+# file replace and clobber its update.
 # Lock ordering: always acquire _rebuild_lock before _singleton_lock.
 _rebuild_lock: threading.Lock = threading.Lock()
 
@@ -111,6 +111,18 @@ _watcher_requested_watch_count: int = 0
 _watcher_handler = None
 _watcher_scheduled_paths: set[str] | None = None
 _watcher_root_config = None
+
+# Paths the startup change sweep enqueued this boot, in normcase form, each
+# mapped to the corpus scope it was routed under. The delta worker consumes a
+# path's claim on the first attempt that reaches it and marks that delta event
+# as a replay, so cold-start telemetry can separate sweep work from live edits.
+# A claim whose path never reaches the worker is released where its routing
+# ends, and a scope that absorbs its paths into one authoritative recovery, or
+# blocks, releases every claim it holds. Each sweep publishes a new mapping in
+# one attribute assignment; every consume and release takes the lock, so a
+# scope-wide release never iterates a mapping the worker is popping.
+_startup_replay_pending: dict[str, str] = {}
+_startup_replay_lock: threading.Lock = threading.Lock()
 
 # Native-memory filesystem observation is independent of corpus live reindex.
 # Startup/periodic native reconciliation remains useful even when this observer

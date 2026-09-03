@@ -90,7 +90,6 @@ import sys
 import threading
 import time
 import uuid
-from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -147,10 +146,11 @@ ATTACH_ROUTE_RENEW = "/attach/renew"
 ATTACH_ROUTE_RELEASE = "/attach/release"
 ATTACH_ROUTE_READY = "/attach/ready"
 # Transport authentication: every request except the public health tier
-# presents the current run's attach secret as a bearer credential. The daemon's
-# authentication gate refuses before dispatch with HTTP 401 and, on the MCP
-# route, a JSON-RPC error frame carrying ``UNAUTHENTICATED_KIND`` so a relay
-# that predates the gate forwards a readable reconnect instruction to its host.
+# presents a per-frame bearer ticket derived from the current run's attach
+# secret, which itself never crosses the socket. The daemon's authentication
+# gate refuses before dispatch with HTTP 401 and, on the MCP route, a JSON-RPC
+# error frame carrying ``UNAUTHENTICATED_KIND`` so a relay that predates the
+# gate forwards a readable reconnect instruction to its host.
 AUTHORIZATION_HEADER = "Authorization"
 BEARER_SCHEME = "Bearer"
 UNAUTHENTICATED_KIND = "daecore.transport.unauthenticated"
@@ -608,28 +608,70 @@ _EPISODE = str(uuid.uuid4())
 # The host never sees a token, so it can neither forge nor withhold one, and
 # the acknowledgement proves a real delivery rather than a server-side guess.
 #
-# Acknowledgement is fire-and-forget: it never delays a response frame, never
-# fails one, and never holds up the NEXT request either. A dropped ack costs
-# that delivery its lifecycle credit and nothing else, which is the correct
-# direction to fail — credit is withheld, never invented.
+# Acknowledgement never delays a response frame, never fails one, and never
+# holds up the NEXT request for long either. A lost ack costs that delivery
+# its lifecycle credit and nothing else, which is the correct direction to
+# fail — credit is withheld, never invented.
 #
-# That last point is why there is no retry ladder here. The relay pump is
-# synchronous, so anything spent flushing is silence the host experiences
-# between its request and its answer. A per-token retry ladder against an
-# unresponsive daemon would convert one `tools/call` into minutes of that.
-# One attempt per token under a hard whole-flush budget keeps the pump's
-# worst case bounded and loses only credit the token would likely have been
-# refused for anyway.
+# The relay pump is synchronous, so anything spent flushing is silence the
+# host experiences between its request and its answer. There is therefore no
+# in-flush retry ladder: each queued token gets at most one attempt per
+# flush under a hard whole-flush budget, and a token whose outcome was not
+# terminal waits for a LATER flush (the next response or request) with a
+# short back-off, a bounded attempt count, and a local age limit that
+# mirrors the daemon's token lifetime. The daemon's answer decides what is
+# terminal; the relay reports every attempt to its observer so an operator
+# can tell "never acknowledged" from "acknowledged and refused".
 # --------------------------------------------------------------------------- #
 
-# One attempt, short timeout, and a hard ceiling on the whole flush. The
-# daemon is a localhost process; an ack that cannot land in this budget is an
-# ack that is not going to land.
+# One attempt per token per flush, a short timeout, and a hard ceiling on the
+# whole flush. The daemon is a localhost process; an ack that cannot land in
+# this budget is retried at the next flush, not waited for now.
 _RECEIPT_ACK_TIMEOUT = 0.25
 _RECEIPT_FLUSH_BUDGET = 0.5
-# Unacknowledged tokens waiting for the next flush. Bounded by the daemon's
-# own per-episode issuance cap; the extra headroom absorbs a reconnect.
-_RECEIPT_QUEUE: deque[tuple[str, str]] = deque(maxlen=32)
+# Attempts per token across flushes, the wait before each retry, and the
+# local age past which a token is dropped as expired (the daemon's own TTL).
+_RECEIPT_MAX_ATTEMPTS = 4
+_RECEIPT_RETRY_BACKOFF = (0.1, 0.5, 2.0)
+_RECEIPT_LOCAL_TTL = 120.0
+# Unacknowledged tokens waiting for a flush, oldest first. Bounded by the
+# daemon's own per-episode issuance cap; the headroom absorbs a reconnect,
+# and an overflow drops the oldest entry visibly rather than silently.
+_RECEIPT_QUEUE_LIMIT = 32
+_RECEIPT_QUEUE: list[dict] = []
+# Observer for acknowledgement outcomes (``run_relay`` installs its caller's
+# observer here so the flush, which has no pump context, can report).
+_RECEIPT_OBSERVER = None
+
+# Outcome classes reported per attempt. The first five are the daemon's own
+# settlement outcomes; the rest are what the relay could observe without an
+# adjudication. ``expired`` is also reported for a token the relay dropped on
+# its own clock, without a post; ``abandoned`` is reported once, when a token
+# leaves the queue with its attempts exhausted and no terminal answer.
+ACK_OUTCOME_COMMITTED = "committed"
+ACK_OUTCOME_DUPLICATE = "duplicate"
+ACK_OUTCOME_EXPIRED = "expired"
+ACK_OUTCOME_INVALID = "invalid"
+ACK_OUTCOME_RETRYABLE = "retryable"
+ACK_OUTCOME_PROTOCOL_FAILURE = "protocol_failure"
+ACK_OUTCOME_TRANSPORT_FAILURE = "transport_failure"
+ACK_OUTCOME_ABANDONED = "abandoned"
+ACK_OUTCOME_OVERFLOW = "overflow"
+_ACK_TERMINAL_OUTCOMES = frozenset({
+    ACK_OUTCOME_COMMITTED,
+    ACK_OUTCOME_DUPLICATE,
+    ACK_OUTCOME_EXPIRED,
+    ACK_OUTCOME_INVALID,
+    ACK_OUTCOME_PROTOCOL_FAILURE,
+})
+# The daemon's wire vocabulary for the acknowledgement result.
+_DAEMON_ACK_OUTCOMES = {
+    "committed": ACK_OUTCOME_COMMITTED,
+    "duplicate": ACK_OUTCOME_DUPLICATE,
+    "expired": ACK_OUTCOME_EXPIRED,
+    "invalid": ACK_OUTCOME_INVALID,
+    "retryable_unavailable": ACK_OUTCOME_RETRYABLE,
+}
 
 
 def _strip_receipt(frame: dict) -> tuple[str, str] | None:
@@ -664,7 +706,7 @@ def _strip_receipt(frame: dict) -> tuple[str, str] | None:
 
 
 def _ack_frame(token: str, digest: str) -> dict:
-    """One acknowledgement request frame.
+    """The bare acknowledgement request frame (no transport envelope).
 
     ``responseDigest`` is camelCase because that is the MCP wire name the
     daemon's params model validates against; the snake_case Python field
@@ -678,30 +720,128 @@ def _ack_frame(token: str, digest: str) -> dict:
     }
 
 
-def _flush_receipts(url: str, session: dict, *, era: str | None = None) -> None:
+def _ack_request(token: str, digest: str, state, era: str) -> dict:
+    """One acknowledgement request as the daemon must receive it.
+
+    The acknowledgement is a relay-authored request and rides the same
+    envelope every forwarded request does: the transport stamps (launch
+    directory and connection episode) in both eras, and in the sessionless
+    era the ``io.modelcontextprotocol/*`` envelope the daemon's inbound
+    classifier requires before dispatch. Without that envelope the modern
+    daemon answers INVALID_PARAMS and the receipt never reaches settlement;
+    with it on a legacy session the daemon would route the frame onto the
+    modern path, so the stamp is era-gated exactly as it is for host frames.
+    """
+    frame = _ack_frame(token, digest)
+    _stamp_transport_meta(frame)
+    if era == _ERA_MODERN:
+        _stamp_modern_meta(frame, state)
+    return frame
+
+
+def _queue_receipt(token: str, digest: str) -> None:
+    """Queue one stripped receipt for acknowledgement at the next flush."""
+    while len(_RECEIPT_QUEUE) >= _RECEIPT_QUEUE_LIMIT:
+        dropped = _RECEIPT_QUEUE.pop(0)
+        _notify_observer(
+            _RECEIPT_OBSERVER, "receipt_ack",
+            outcome=ACK_OUTCOME_OVERFLOW, attempt=int(dropped["attempts"]),
+        )
+    _RECEIPT_QUEUE.append({
+        "token": token,
+        "digest": digest,
+        "queued_at": time.monotonic(),
+        "attempts": 0,
+        "not_before": 0.0,
+    })
+
+
+def _classify_ack_frames(frames, request_id) -> str:
+    """The outcome class of one acknowledgement attempt from its answer.
+
+    The daemon's correlated result names the settlement outcome; an error
+    frame is a protocol failure (resending the identical frame cannot
+    succeed); an uncorrelated or absent answer is a transport failure that a
+    later flush may retry. The one error frame that is not about the frame
+    is the gate's typed credential refusal, which :func:`_post_jsonrpc`
+    returns rather than raises once a fresh ticket could not be minted: the
+    daemon that holds this receipt is alive, so the token is kept for a
+    later flush with a new ticket.
+    """
+    for frame in frames or ():
+        if not isinstance(frame, dict) or frame.get("id") != request_id:
+            continue
+        result = frame.get("result")
+        if isinstance(result, dict):
+            return _DAEMON_ACK_OUTCOMES.get(
+                str(result.get("outcome")), ACK_OUTCOME_PROTOCOL_FAILURE,
+            )
+        error = frame.get("error")
+        if isinstance(error, dict):
+            data = error.get("data")
+            if isinstance(data, dict) and data.get("kind") == UNAUTHENTICATED_KIND:
+                return ACK_OUTCOME_TRANSPORT_FAILURE
+            return ACK_OUTCOME_PROTOCOL_FAILURE
+    return ACK_OUTCOME_TRANSPORT_FAILURE
+
+
+def _flush_receipts(url: str, session: dict, state, *, era: str) -> None:
     """Acknowledge queued receipts, oldest first. Never raises, never stalls.
 
     Called immediately after the response frame has been flushed to the host;
-    a pre-request call also drains any tail left by the previous whole-flush
-    budget. The host never waits for the acknowledgement before receiving its
-    answer. Tokens still queued when the budget runs out stay queued for the
-    next request; if they age out first, those deliveries lose their credit.
+    a pre-request call also retries any tail left by an earlier flush. The
+    host never waits for the acknowledgement before receiving its answer.
+    Each token gets at most one attempt per flush. A terminal answer
+    (committed, duplicate, expired, invalid, or a protocol error) removes the
+    token; a retryable answer or a transport failure keeps it for a later
+    flush after a short back-off, until its attempts or its local age run
+    out. Every attempt is reported to the observer. ``era`` decides the
+    envelope the acknowledgement carries and is the caller's session era.
     """
     deadline = time.monotonic() + _RECEIPT_FLUSH_BUDGET
-    while _RECEIPT_QUEUE and time.monotonic() < deadline:
-        token, digest = _RECEIPT_QUEUE.popleft()
+    for entry in list(_RECEIPT_QUEUE):
+        now = time.monotonic()
+        if now >= deadline:
+            break
+        if now - entry["queued_at"] > _RECEIPT_LOCAL_TTL:
+            _RECEIPT_QUEUE.remove(entry)
+            _notify_observer(
+                _RECEIPT_OBSERVER, "receipt_ack",
+                outcome=ACK_OUTCOME_EXPIRED, attempt=int(entry["attempts"]),
+            )
+            continue
+        if now < entry["not_before"]:
+            continue
+        entry["attempts"] += 1
+        request = _ack_request(entry["token"], entry["digest"], state, era)
         try:
-            _post_jsonrpc(
+            frames, _sid = _post_jsonrpc(
                 url,
-                _ack_frame(token, digest),
+                request,
                 session_id=None if era == _ERA_MODERN else session.get("id"),
                 timeout=_RECEIPT_ACK_TIMEOUT,
-                era=era or _ERA_LEGACY,
+                era=era,
             )
+            outcome = _classify_ack_frames(frames, request["id"])
         except Exception:  # noqa: BLE001 — an ack is never worth a failure
-            # Drop it. Retrying costs the host real latency and buys credit
-            # the daemon's epoch and expiry would likely refuse anyway.
-            pass
+            outcome = ACK_OUTCOME_TRANSPORT_FAILURE
+        _notify_observer(
+            _RECEIPT_OBSERVER, "receipt_ack",
+            outcome=outcome, attempt=int(entry["attempts"]),
+        )
+        if outcome in _ACK_TERMINAL_OUTCOMES:
+            _RECEIPT_QUEUE.remove(entry)
+        elif entry["attempts"] >= _RECEIPT_MAX_ATTEMPTS:
+            _RECEIPT_QUEUE.remove(entry)
+            _notify_observer(
+                _RECEIPT_OBSERVER, "receipt_ack",
+                outcome=ACK_OUTCOME_ABANDONED, attempt=int(entry["attempts"]),
+            )
+        else:
+            backoff = _RECEIPT_RETRY_BACKOFF[
+                min(entry["attempts"], len(_RECEIPT_RETRY_BACKOFF)) - 1
+            ]
+            entry["not_before"] = time.monotonic() + backoff
 
 
 def _refuse_host_ack(out, state: _RelayState, frame: dict) -> bool:
@@ -2464,7 +2604,7 @@ def _deliver_responses(
         _write_frame(out, response)
         if acknowledgement is not None:
             # Queue only after `_write_frame` completed (it flushes stdout).
-            _RECEIPT_QUEUE.append(acknowledgement)
+            _queue_receipt(*acknowledgement)
         state.settle(_frame_id(response))
         if not answered and _frame_id(response) == rid:
             answered = True
@@ -2473,7 +2613,7 @@ def _deliver_responses(
         _write_frame(out, _retry_me_error(rid))
     # Same-turn acknowledgement: the response is already flushed, so the
     # final recall in a conversation no longer depends on a later request.
-    _flush_receipts(url, session, era=era)
+    _flush_receipts(url, session, state, era=era)
 
 
 def _stamp_transport_meta(
@@ -2854,7 +2994,7 @@ def _forward_request(
     # Oldest receipt first, on the connection that delivered it, before this
     # frame occupies the session. Never inside _deliver_responses: an ack
     # must not sit between a response and the host that is waiting for it.
-    _flush_receipts(url, session)
+    _flush_receipts(url, session, state, era=_ERA_LEGACY)
     try:
         frames, new_session = _post_jsonrpc(
             url, frame, session_id=session["id"], timeout=session["timeout"],
@@ -2964,7 +3104,7 @@ def _forward_request_modern(
             })
             return
     _stamp_modern_meta(frame, state)
-    _flush_receipts(url, session, era=_ERA_MODERN)
+    _flush_receipts(url, session, state, era=_ERA_MODERN)
     try:
         frames, _sid = _post_jsonrpc(
             url, frame, session_id=None,
@@ -3256,6 +3396,11 @@ def run_relay(
         spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
 
     state = _RelayState()
+    # The receipt flush runs outside the pump loop's scope (after a response
+    # is written, or before a request posts), so its outcome reports reach
+    # the same observer through the module.
+    global _RECEIPT_OBSERVER
+    _RECEIPT_OBSERVER = observer
     # ``timeout`` lives in the mutable session dict so the reconnect path can
     # refresh it after a daemon swap (the relay outlives ``daecore update``, and
     # a swap can change the daemon's effective tool timeout). An explicit caller
@@ -3339,6 +3484,7 @@ def run_relay(
                 # keep pumping, never exit the loop and leave the host MCP dead.
                 _settle_retry(out_stream, state, frame)
     finally:
+        _RECEIPT_OBSERVER = None
         if attachment is not None:
             attachment.close()
 

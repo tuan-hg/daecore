@@ -66,14 +66,16 @@ def _build_app(monkeypatch, observed: dict):
     from starlette.responses import PlainTextResponse
     from starlette.routing import Route
 
-    async def _content(_request):
-        observed['reached'] = observed.get('reached', 0) + 1
-        return PlainTextResponse('served')
+    class _Content:
+        """An ASGI endpoint, as the streamable-HTTP transport registers its
+        content route: Starlette records no method set for it, so the route
+        answers every verb and the gate must cover them all."""
 
-    inner = Starlette(routes=[
-        Route('/mcp', _content, methods=['GET']),
-        Route('/mcp', _content, methods=['POST']),
-    ])
+        async def __call__(self, scope, receive, send):
+            observed['reached'] = observed.get('reached', 0) + 1
+            await PlainTextResponse('served')(scope, receive, send)
+
+    inner = Starlette(routes=[Route('/mcp', _Content())])
     stub = types.SimpleNamespace(
         _admin_routes_registered=False,
         mcp=types.SimpleNamespace(streamable_http_app=lambda *a, **kw: inner),
@@ -128,6 +130,9 @@ def _ticket(registry) -> dict[str, str]:
     return ticket_header(registry, _SECRET)
 
 
+_STREAMABLE_HTTP_VERBS = frozenset({'GET', 'POST', 'DELETE'})
+
+
 class TestRouteEnumeration:
     def test_every_registered_route_is_gated_or_explicitly_public(self, monkeypatch):
         _registry()
@@ -136,7 +141,10 @@ class TestRouteEnumeration:
         public = set()
         gated = set()
         for route in app.routes:
-            for method in sorted(route.methods or {'GET'}):
+            # A route without a method set is the streamable-HTTP transport's
+            # ASGI endpoint; it answers the transport's three verbs.
+            methods = route.methods if route.methods is not None else _STREAMABLE_HTTP_VERBS
+            for method in sorted(methods):
                 if method == 'HEAD':
                     continue
                 target = public if auth_gate.required_scope(route.path, method) is None else gated
@@ -144,12 +152,32 @@ class TestRouteEnumeration:
 
         assert public == {(relay.HEALTH_ROUTE, 'GET'), (relay.ATTACH_ROUTE_CHALLENGE, 'POST')}
         assert gated >= {
-            (relay.MCP_ROUTE, 'GET'), (relay.MCP_ROUTE, 'POST'),
+            (relay.MCP_ROUTE, 'GET'), (relay.MCP_ROUTE, 'POST'), (relay.MCP_ROUTE, 'DELETE'),
             (relay.ATTACH_ROUTE_ACQUIRE, 'POST'), (relay.ATTACH_ROUTE_RENEW, 'POST'),
             (relay.ATTACH_ROUTE_RELEASE, 'POST'), (relay.ATTACH_ROUTE_READY, 'POST'),
             ('/retrieval', 'POST'), ('/admin/replace', 'POST'),
             ('/admin/maintenance/quiesce', 'POST'), ('/admin/maintenance/reopen', 'POST'),
         }
+        # The installed profiles sweep every route without a credential from a
+        # table the verifier owns; a route registered here but absent there
+        # would ship unswept, so the two sets are pinned equal.
+        import sys
+        from pathlib import Path
+
+        scripts = str(Path(__file__).resolve().parents[2] / 'scripts')
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        from installation_verifier import runner as verifier_runner
+
+        swept = {
+            (path, method) for method, path, _expected in verifier_runner.UNAUTHENTICATED_ROUTE_SWEEP
+        }
+        assert swept == public | gated
+        assert {
+            (path, method): expected
+            for method, path, expected in verifier_runner.UNAUTHENTICATED_ROUTE_SWEEP
+            if (path, method) in gated
+        } == dict.fromkeys(gated, 401)
 
     def test_the_gate_is_the_outermost_wrapper(self, monkeypatch):
         _registry()
