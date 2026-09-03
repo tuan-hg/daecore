@@ -120,6 +120,83 @@ def test_background_provider_fails_a_stale_live_runtime(tmp_path) -> None:
     assert result.reason_code == "service_runtime_stale"
 
 
+def test_background_provider_warns_when_a_legacy_relay_is_being_refused(tmp_path) -> None:
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import (
+        BackgroundServicesProvider,
+        ServiceProbe,
+    )
+
+    result = BackgroundServicesProvider(
+        tmp_path,
+        probe=lambda: ServiceProbe(
+            listening=True,
+            health_valid=True,
+            pidfile_valid=True,
+            legacy_relay_refusals=3,
+        ),
+    ).observe(_health("background.services.health"))
+
+    assert result.verdict is ObservationVerdict.WARN
+    assert result.reason_code == "transport_legacy_relay_refused"
+    assert result.counts["legacy_relay_refusals"] == 3
+
+
+def test_background_provider_warns_when_the_home_posture_is_exposed(tmp_path) -> None:
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import (
+        BackgroundServicesProvider,
+        ServiceProbe,
+    )
+
+    result = BackgroundServicesProvider(
+        tmp_path,
+        probe=lambda: ServiceProbe(
+            listening=True,
+            health_valid=True,
+            pidfile_valid=True,
+            posture_exposed=1,
+        ),
+    ).observe(_health("background.services.health"))
+
+    assert result.verdict is ObservationVerdict.WARN
+    assert result.reason_code == "home_posture_exposed"
+
+
+def test_background_provider_warns_when_the_daemon_did_not_prove_its_secret(tmp_path) -> None:
+    """Only the public tier could be read: the authenticated blocks are unknown, not clean."""
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import (
+        BackgroundServicesProvider,
+        ServiceProbe,
+    )
+
+    result = BackgroundServicesProvider(
+        tmp_path,
+        probe=lambda: ServiceProbe(
+            listening=True,
+            health_valid=True,
+            pidfile_valid=True,
+            credential_unproven=True,
+        ),
+    ).observe(_health("background.services.health"))
+
+    assert result.verdict is ObservationVerdict.WARN
+    assert result.reason_code == "transport_credential_unproven"
+
+
+def test_probe_counts_are_read_from_the_authenticated_health_blocks() -> None:
+    from daecore.daemon.assurance_provider import _legacy_relay_refusals, _posture_items_in
+
+    assert _legacy_relay_refusals({"mcp_unauthenticated": 2}) == 2
+    assert _legacy_relay_refusals({"mcp_unauthenticated": True}) == 0
+    assert _legacy_relay_refusals(None) == 0
+    assert _posture_items_in({
+        "items": [{"state": "exposed"}, {"state": "private"}, "junk"],
+    }, "exposed") == 1
+    assert _posture_items_in({"items": "junk"}, "exposed") == 0
+
+
 def test_background_deep_provider_validates_durable_work_state(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import (

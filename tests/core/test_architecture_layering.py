@@ -3,7 +3,11 @@
 ``ALLOWED`` records each package's permitted module-level non-leaf imports.
 Root leaf modules (``ROOT_LEAVES``) are freely importable
 and are asserted to import no daecore code themselves, so they never appear
-as targets in the table. Lazy imports remain available for optional dependencies.
+as targets in the table. The one exception is ``relay``: the stdlib-only
+wire-contract owner imports nothing, and other leaves may import it so home
+resolution and the time/integrity validators have a single definition the
+published relay copy also runs. Lazy imports remain available for optional
+dependencies.
 
 A new module-level edge outside this table is an architecture change, not a
 convenience: update the table AND docs/ARCHITECTURE.md ("Package layering")
@@ -24,7 +28,6 @@ ROOT_LEAVES = {
     "_atomic_file",
     "_branding",
     "_exclusive_lock",
-    "_integrity",
     "_version",
     "document_formats",
     "envconf",
@@ -32,12 +35,17 @@ ROOT_LEAVES = {
     "filesystem_walk",
     "health_readiness", "json_records",
     "paths",
+    "relay",
     "schema_versions",
     "sqlite_identity",
     "subprocesses",
     "term",
     "time_utils",
 }
+
+# Leaves other leaves may import at module level. Each must itself import no
+# daecore code at all, so leaf-to-leaf edges cannot form a cycle.
+LEAF_IMPORTABLE_LEAVES = {"relay"}
 
 # package -> non-leaf packages it may import at module level. Every entry is
 # justified by a live edge (the reverse check enforces it); the comment names
@@ -234,12 +242,20 @@ class LayeringContractTests(unittest.TestCase):
             for path in paths:
                 # A leaf that grew into a package may import its OWN
                 # submodules (facade assembly) — that stays inside the leaf
-                # and is not a layering edge. Every other daecore.* import
-                # remains forbidden.
+                # and is not a layering edge. A leaf may also import the
+                # leaves in LEAF_IMPORTABLE_LEAVES, which import nothing
+                # themselves. Every other daecore.* import remains forbidden.
                 own = f"daecore.{leaf}"
+                shared = {
+                    f"daecore.{name}"
+                    for name in LEAF_IMPORTABLE_LEAVES
+                    if name != leaf
+                }
                 imports = {
                     target for target in _daecore_imports(path)
-                    if target != own and not target.startswith(f"{own}.")
+                    if target != own
+                    and not target.startswith(f"{own}.")
+                    and target not in shared
                 }
                 self.assertEqual(
                     imports,

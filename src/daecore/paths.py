@@ -1,35 +1,27 @@
 """Canonical home-dir resolution.
 
-Single source for ``DAECORE_HOME`` resolution. Every consumer imports
-``home()`` from here; no module re-implements the env+fallback dance.
-
-A change to home-dir resolution (XDG support, sandbox in tests) is a
-one-file edit instead of 14+.
+Every package consumer imports ``home()`` from here; no module re-implements
+the env+fallback dance. The rule itself lives in
+:func:`daecore.relay.daecore_home`, because the stable stdio relay must
+resolve the same directory while importing nothing from this package.
 """
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
+from daecore.relay import daecore_home
+
 
 def home() -> Path:
     """Resolve the Daecore home directory.
 
-    Resolution order: ``DAECORE_HOME`` environment variable wins when
-    set to a non-empty, non-whitespace value; otherwise falls back to
-    ``~/.daecore``.
-
-    The directory is NOT created here — callers create on demand
-    (creating in this helper would couple read-only path resolution
-    to a write effect).
-
-    Whitespace-only env values fall through to the default — the
-    previous ad-hoc implementations were inconsistent on this point.
+    ``DAECORE_HOME`` wins when set to a non-empty, non-whitespace value;
+    otherwise ``~/.daecore``. The directory is NOT created here — callers
+    create on demand (creating in this helper would couple read-only path
+    resolution to a write effect).
     """
-    override = os.environ.get("DAECORE_HOME", "").strip()
-    if override:
-        return Path(override).expanduser().resolve()
-    return Path.home() / ".daecore"
+    return daecore_home()
 
 
 def models_home() -> Path:
@@ -101,13 +93,16 @@ def copilot_config_home() -> Path:
 def relay_script_path(daecore_home: Path | None = None) -> Path:
     """Stable, version-independent path of the native-free MCP relay script.
 
-    The relay (``daecore.scripts.mcp_relay``) is stdlib-only by design so it can
+    The relay (``daecore.relay``) is stdlib-only by design so it can
     be copied OUT of the versioned runtime and survive runtime GC. Host MCP
     configs point their launcher here — ``<home>/relay/mcp_relay.py`` — never
     into ``runtime/daecore-<ver>/…`` which ordinary runtime GC may sweep, so a host wired
     against a since-collected runtime never dangles. Setup writes this copy and
     the activation transaction replaces it before each flip and restores it
-    when that transition does not commit.
+    when that transition does not commit. The published file keeps the
+    ``mcp_relay.py`` name every existing host configuration points at even
+    though the source module is ``daecore/relay.py``; the two names are
+    deliberately independent.
     """
     root = daecore_home if daecore_home is not None else home()
     return root / "relay" / "mcp_relay.py"

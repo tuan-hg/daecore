@@ -53,6 +53,20 @@ def _profile(stage: str, dt_ms: float) -> None:
     """
     line = f"daecore profile: {stage} {dt_ms:.1f}ms"
     _profile_io.profile_write(line)
+    # The same stage also lands in daemon_events.jsonl as a content-free
+    # boot-lane record, so cold-start telemetry survives without the
+    # profile file and Doctor can read it beside the lifecycle events.
+    try:
+        import os as _os
+
+        from daecore.observability.event_log import append_daemon_event
+
+        append_daemon_event(
+            'lifecycle.boot_stage', 'info',
+            pid=_os.getpid(), stage=stage, duration_ms=round(dt_ms, 1),
+        )
+    except Exception:  # noqa: BLE001 - telemetry never blocks warmup
+        pass
     if not envconf.get('DAECORE_PROFILE_WARMUP'):
         return
     print(line, file=sys.stderr)

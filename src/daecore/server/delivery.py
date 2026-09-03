@@ -50,14 +50,11 @@ from datetime import timedelta
 from typing import Any
 
 from daecore.memory.lifecycle import LIFECYCLE_CREDIT_RANK_MAX
+from daecore.relay import RECEIPT_ACK_METHOD, RECEIPT_META_KEY
 from daecore.time_utils import format_time, utc_now
 
 RECEIPT_TOKEN_PREFIX = 'dcr1:'
 RECEIPT_PAYLOAD_VERSION = 1
-# Result `_meta` key the relay strips and acknowledges. The `daecore/` prefix
-# keeps it inside this server's namespace on a shared meta object.
-RECEIPT_META_KEY = 'daecore/receipt'
-RECEIPT_ACK_METHOD = 'daecore/receipt/ack'
 _TOKEN_AAD = b'daecore-delivery-receipt-v1'
 _NONCE_BYTES = 12
 

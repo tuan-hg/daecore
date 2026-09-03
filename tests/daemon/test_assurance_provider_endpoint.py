@@ -18,7 +18,7 @@ class _Response:
 
 
 class _Connection:
-    def request(self, _method, _path):
+    def request(self, _method, _path, headers=None):
         return None
 
     def getresponse(self):
@@ -49,11 +49,15 @@ def test_probe_uses_ipv6_endpoint_from_complete_current_pidfile(tmp_path):
         'socket.create_connection', return_value=connection,
     ) as tcp, mock.patch(
         'http.client.HTTPConnection', return_value=_Connection(),
-    ) as http:
+    ) as http, mock.patch(
+        'daecore.relay.credential_header_detail',
+        return_value=({'Authorization': 'Bearer v1.t'}, 'ok'),
+    ) as credential:
         result = BackgroundServicesProvider(tmp_path)._probe_local_service()
 
     tcp.assert_called_once_with(('::1', 7524), timeout=0.2)
     http.assert_called_once_with('::1', 7524, timeout=0.5)
+    credential.assert_called_once_with('::1', 7524, 'token', timeout=0.5)
     assert result.listening is True
     assert result.health_valid is True
     assert result.pidfile_valid is True
@@ -80,6 +84,8 @@ def test_probe_rejects_health_from_a_different_process(tmp_path):
         'socket.create_connection', return_value=connection,
     ), mock.patch(
         'http.client.HTTPConnection', return_value=_Connection(),
+    ), mock.patch(
+        'daecore.relay.credential_header_detail', return_value=(None, 'unproven'),
     ):
         result = BackgroundServicesProvider(tmp_path)._probe_local_service()
 

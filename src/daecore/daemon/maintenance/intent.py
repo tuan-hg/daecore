@@ -2,19 +2,14 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any
 
+from daecore import relay
 from daecore._atomic_file import atomic_write_bytes
-from daecore._integrity import (
-    canonical_json_bytes,
-    is_lower_hex,
-    is_unicode_scalar_text,
-)
 from daecore.daemon.lifecycle_gate import (
     LifecycleLease,
     LifecycleMode,
@@ -23,21 +18,14 @@ from daecore.daemon.lifecycle_gate import (
     process_start_identity,
     read_lifecycle_decision,
 )
-from daecore.time_utils import format_time, parse_time, utc_now
-
-MAINTENANCE_INTENT_SCHEMA_VERSION: Final[int] = 1
-_RECORD_KEYS = frozenset(
-    {
-        "schema_version",
-        "operation",
-        "owner_pid",
-        "owner_start_identity",
-        "correlation_id",
-        "preexisting_user_disabled",
-        "created_at",
-        "intent_hash",
-    }
+from daecore.relay import (
+    MAINTENANCE_INTENT_SCHEMA_VERSION,
+    canonical_json_bytes,
+    canonical_sha256,
+    is_lower_hex,
+    is_unicode_scalar_text,
 )
+from daecore.time_utils import format_time, utc_now
 
 
 class MaintenanceIntentError(RuntimeError):
@@ -78,65 +66,15 @@ class MaintenanceIntent:
 
 def maintenance_intent_path() -> Path:
     """Return the durable external maintenance-intent path."""
-    return lifecycle_state_dir() / "maintenance-intent.json"
-
-
-def _hash_fields(fields: dict[str, Any]) -> str:
-    return hashlib.sha256(canonical_json_bytes(fields)).hexdigest()
+    return lifecycle_state_dir() / relay.MAINTENANCE_INTENT_NAME
 
 
 def _record_from_dict(value: Any) -> MaintenanceIntent:
-    if not isinstance(value, dict):
-        raise MaintenanceIntentIntegrityError("maintenance intent root is not an object")
-    if set(value) != _RECORD_KEYS:
-        raise MaintenanceIntentIntegrityError(
-            "maintenance intent fields do not match the supported schema"
-        )
-    schema_version = value["schema_version"]
-    if type(schema_version) is not int or schema_version != MAINTENANCE_INTENT_SCHEMA_VERSION:
-        raise MaintenanceIntentIntegrityError("unsupported maintenance intent schema")
-    operation = value["operation"]
-    if (
-        not is_unicode_scalar_text(operation)
-        or not operation.strip()
-        or operation != operation.strip()
-    ):
-        raise MaintenanceIntentIntegrityError("maintenance intent operation is invalid")
-    owner_pid = value["owner_pid"]
-    if type(owner_pid) is not int or owner_pid <= 0:
-        raise MaintenanceIntentIntegrityError("maintenance intent owner PID is invalid")
-    owner_start = value["owner_start_identity"]
-    if (
-        not is_unicode_scalar_text(owner_start)
-        or not owner_start.strip()
-        or owner_start != owner_start.strip()
-    ):
-        raise MaintenanceIntentIntegrityError("maintenance intent owner identity is invalid")
-    correlation_id = value["correlation_id"]
-    if not is_lower_hex(correlation_id, 32):
-        raise MaintenanceIntentIntegrityError("maintenance intent correlation id is invalid")
-    prior_disabled = value["preexisting_user_disabled"]
-    if type(prior_disabled) is not bool:
-        raise MaintenanceIntentIntegrityError("maintenance intent prior disable state is invalid")
-    created_at = value["created_at"]
-    if parse_time(created_at) is None:
-        raise MaintenanceIntentIntegrityError("maintenance intent creation time is invalid")
-    intent_hash = value["intent_hash"]
-    if not is_lower_hex(intent_hash, 64):
-        raise MaintenanceIntentIntegrityError("maintenance intent hash is invalid")
-    fields = {key: value[key] for key in _RECORD_KEYS if key != "intent_hash"}
-    if intent_hash != _hash_fields(fields):
-        raise MaintenanceIntentIntegrityError("maintenance intent hash mismatch")
-    return MaintenanceIntent(
-        schema_version=schema_version,
-        operation=operation,
-        owner_pid=owner_pid,
-        owner_start_identity=owner_start,
-        correlation_id=correlation_id,
-        preexisting_user_disabled=prior_disabled,
-        created_at=created_at,
-        intent_hash=intent_hash,
-    )
+    """Reject anything the relay's shared validator rejects, then build the record."""
+    reason = relay.validate_maintenance_intent(value)
+    if reason is not None:
+        raise MaintenanceIntentIntegrityError(reason)
+    return MaintenanceIntent(**value)
 
 
 def _read_path(path: Path) -> bytes:
@@ -251,7 +189,7 @@ def begin_maintenance_intent(*, lease: LifecycleLease) -> MaintenanceIntent:
     record = _record_from_dict(
         {
             **fields,
-            "intent_hash": _hash_fields(fields),
+            "intent_hash": canonical_sha256(fields),
         }
     )
     path = maintenance_intent_path()

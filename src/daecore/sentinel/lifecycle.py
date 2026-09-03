@@ -53,12 +53,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from daecore.relay import (
+    disable_sentinel_state,
+    project_sentinel_path,
+    user_sentinel_path,
+)
+
 Scope = Literal['user', 'project']
 ScopeOrAll = Literal['user', 'project', 'all']
 SentinelState = Literal['enabled', 'disabled', 'indeterminate']
-
-
-_SENTINEL_FILENAME = 'disabled'
 
 
 def user_daecore_home() -> Path:
@@ -72,39 +75,33 @@ def user_daecore_home() -> Path:
 
 
 def project_daecore_dir(project_root: Path) -> Path:
-    return (project_root / '.daecore').resolve()
+    """The workspace's ``.daecore`` directory; the relay's project sentinel lives in it."""
+    return project_sentinel_path(project_root).parent
 
 
 def sentinel_path(scope: Scope, project_root: Path | None = None) -> Path:
     """Path to the disable sentinel for a single scope."""
     if scope == 'user':
-        return user_daecore_home() / _SENTINEL_FILENAME
+        return user_sentinel_path(user_daecore_home())
     if scope == 'project':
         if project_root is None:
             raise ValueError("project scope requires project_root")
-        return project_daecore_dir(project_root) / _SENTINEL_FILENAME
+        return project_sentinel_path(project_root)
     raise ValueError(f"unknown scope: {scope!r}")
 
 
 def sentinel_state(*, scope: Scope, project_root: Path | None = None) -> SentinelState:
     """Three-state probe of one scope's sentinel.
 
-    ``indeterminate`` means the filesystem would not say — a permission fault,
-    a transient I/O error, damaged storage. ``Path.exists()`` swallows those
-    into ``False``, which is exactly the ambiguity this probe exists to
-    surface, so the stat runs directly: an absent path is ``enabled``, a
-    present one is ``disabled``, and anything the filesystem refuses to answer
-    is ``indeterminate``. Callers guarding mutations must treat indeterminate
-    as fenced (the CLI dispatch gate fails closed on it); callers whose only
-    power is to stay quiet may read it as enabled via :func:`is_disabled`.
+    The probe is the relay's :func:`daecore.relay.disable_sentinel_state`, so
+    the launcher, the relay, and the CLI read one rule: an absent path is
+    ``enabled``, a present one ``disabled``, and a path the filesystem refuses
+    to answer for ``indeterminate``. Callers guarding mutations treat
+    indeterminate as fenced (the CLI dispatch gate fails closed on it);
+    callers whose only power is to stay quiet may read it as enabled via
+    :func:`is_disabled`.
     """
-    try:
-        sentinel_path(scope, project_root).stat()
-    except (FileNotFoundError, NotADirectoryError):
-        return 'enabled'
-    except OSError:
-        return 'indeterminate'
-    return 'disabled'
+    return disable_sentinel_state([sentinel_path(scope, project_root)])
 
 
 def sentinel_state_any(*, project_root: Path | None = None) -> SentinelState:
@@ -334,7 +331,7 @@ def status(
     only user-scope state is reported.
     """
     home = user_daecore_home()
-    user_sentinel = home / _SENTINEL_FILENAME
+    user_sentinel = sentinel_path('user')
     # The same tri-state probe every gate reads: `.exists()` here let status
     # report "enabled" while the dispatch gate, launcher, and daemon were all
     # failing closed on an unreadable sentinel — the one diagnostic the
@@ -347,7 +344,7 @@ def status(
     project_state: SentinelState | None = None
     notes: list[str] = []
     if project_root is not None:
-        project_sentinel = project_daecore_dir(project_root) / _SENTINEL_FILENAME
+        project_sentinel = sentinel_path('project', project_root)
         project_state = sentinel_state(scope='project', project_root=project_root)
         project_off = project_state == 'disabled'
     for scope_name, scope_state, scope_path in (

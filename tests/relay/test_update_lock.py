@@ -1,0 +1,72 @@
+"""The update-lock reader and the process probe every spawner shares."""
+from __future__ import annotations
+
+import json
+import os
+
+import pytest
+
+from tests.relay._support import load_relay as _load_relay
+
+
+@pytest.fixture
+def relay():
+    return _load_relay()
+
+
+def test_pid_is_alive_true_for_this_process(relay):
+    """Exercises the real platform branch against a pid guaranteed alive."""
+    assert relay.pid_is_alive(os.getpid()) is True
+
+
+@pytest.mark.parametrize("pid", [0, -1, None, True, "4321", 4321.0])
+def test_pid_is_alive_false_for_anything_but_a_positive_int(relay, pid):
+    assert relay.pid_is_alive(pid) is False
+
+
+def test_pid_is_alive_posix_branch(relay, monkeypatch):
+    """The three POSIX outcomes through a mocked ``os.kill``: the real syscall
+    on a Windows dev machine can terminate the target instead of probing it."""
+    monkeypatch.setattr(relay.os, "name", "posix")
+
+    def _lookup_error(pid, sig):
+        raise ProcessLookupError()
+
+    monkeypatch.setattr(relay.os, "kill", _lookup_error)
+    assert relay.pid_is_alive(4242) is False
+
+    def _permission_error(pid, sig):
+        raise PermissionError()
+
+    monkeypatch.setattr(relay.os, "kill", _permission_error)
+    assert relay.pid_is_alive(4242) is True
+
+    monkeypatch.setattr(relay.os, "kill", lambda pid, sig: None)
+    assert relay.pid_is_alive(4242) is True
+
+
+def test_read_lock_state_absent_is_none(relay, tmp_path):
+    assert relay.read_lock_state(tmp_path / "update.lock") is None
+
+
+@pytest.mark.parametrize("body", ["{not-json", "[1, 2]", "null", ""])
+def test_read_lock_state_rejects_corrupt_or_non_object_bodies(relay, tmp_path, body):
+    lock = tmp_path / "update.lock"
+    lock.write_text(body, encoding="utf-8")
+
+    assert relay.read_lock_state(lock) is None
+
+
+def test_read_lock_state_returns_the_object(relay, tmp_path):
+    lock = tmp_path / "update.lock"
+    lock.write_text(json.dumps({"pid": 4242, "state": "active"}), encoding="utf-8")
+
+    assert relay.read_lock_state(lock) == {"pid": 4242, "state": "active"}
+
+
+def test_update_in_progress_ignores_a_boolean_pid(relay, tmp_path):
+    """JSON ``true`` used to reach ``int()`` as 1 and probe PID 1."""
+    lock = tmp_path / "update.lock"
+    lock.write_text(json.dumps({"pid": True, "state": "active"}), encoding="utf-8")
+
+    assert relay.update_in_progress(tmp_path) is False

@@ -20,7 +20,7 @@ import types
 
 import pytest
 
-from daecore.server import transport
+from daecore.server import auth_gate, transport
 
 _TOKEN = 'attach-token-under-test'
 
@@ -36,8 +36,15 @@ class _Headers:
 
 
 class _FakeRequest:
-    def __init__(self, headers: dict, payload) -> None:
+    """What the handler sees after the gate ran: headers plus the resolved principal.
+
+    The gate is the only verifier, so these direct calls carry the principal
+    it would have stored in the ASGI scope (or none) instead of a header.
+    """
+
+    def __init__(self, headers: dict, payload, principal) -> None:
         self.headers = _Headers(headers)
+        self.scope = {auth_gate.PRINCIPAL_SCOPE_KEY: principal}
         self._payload = payload
 
     async def json(self):
@@ -52,8 +59,12 @@ def _capture(body, status_code=200):
 
 
 def _call(action: str, *, payload=None, token: str | None = _TOKEN):
-    headers = {} if token is None else {'X-Daecore-Attach': token}
-    request = _FakeRequest(headers, payload)
+    principal = (
+        auth_gate.Principal('installation', auth_gate.INSTALLATION_SCOPES, auth_gate.CREDENTIAL_BEARER)
+        if token == _TOKEN
+        else None
+    )
+    request = _FakeRequest({}, payload, principal)
     return asyncio.run(
         transport._handle_attach_request(request, _capture, action=action),
     )

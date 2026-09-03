@@ -10,21 +10,12 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Final
 
+from daecore import relay
 from daecore._atomic_file import atomic_write_bytes
-from daecore._integrity import (
-    canonical_json_bytes as _canonical_bytes,
-)
-from daecore._integrity import (
-    is_lower_hex as _is_lower_hex,
-)
-from daecore._integrity import (
-    is_unicode_scalar_text as _is_unicode_scalar_text,
-)
 from daecore.daemon.lifecycle_gate import LifecycleLease, lifecycle_state_dir
 from daecore.daemon.maintenance.intent import (
     MaintenanceIntent,
     _fsync_parent,
-    _hash_fields,
     _read_path,
     _unlink_path,
     maintenance_intent_path,
@@ -32,6 +23,10 @@ from daecore.daemon.maintenance.intent import (
     validate_maintenance_lease,
 )
 from daecore.operations.contract import OperationPolicyBinding, Posture
+from daecore.relay import canonical_json_bytes as _canonical_bytes
+from daecore.relay import canonical_sha256
+from daecore.relay import is_lower_hex as _is_lower_hex
+from daecore.relay import is_unicode_scalar_text as _is_unicode_scalar_text
 from daecore.time_utils import format_time, parse_time, utc_now
 
 # Version 2 added the operation policy binding (operation_type,
@@ -189,7 +184,7 @@ _IDENTITY_KEYS = frozenset(InstallationIdentity.__dataclass_fields__)
 
 def maintenance_manifest_path() -> Path:
     """Return the durable external maintenance-operation manifest path."""
-    return lifecycle_state_dir() / "maintenance-operation.json"
+    return lifecycle_state_dir() / relay.MAINTENANCE_MANIFEST_NAME
 
 
 def _nonblank(value: object) -> bool:
@@ -443,7 +438,7 @@ def _manifest_from_dict(value: Any) -> MaintenanceManifest:
     if not _is_lower_hex(manifest_hash, 64):
         raise MaintenanceManifestIntegrityError("maintenance manifest hash is invalid")
     fields = {key: value[key] for key in _MANIFEST_KEYS if key != "manifest_hash"}
-    if manifest_hash != _hash_fields(fields):
+    if manifest_hash != canonical_sha256(fields):
         raise MaintenanceManifestIntegrityError("maintenance manifest hash mismatch")
     reopen_verification = value["reopen_verification_sha256"]
     if reopen_verification is not None and not _is_lower_hex(reopen_verification, 64):
@@ -505,7 +500,7 @@ def _with_hash(fields: dict[str, Any]) -> MaintenanceManifest:
     return _manifest_from_dict(
         {
             **fields,
-            "manifest_hash": _hash_fields(fields),
+            "manifest_hash": canonical_sha256(fields),
         }
     )
 

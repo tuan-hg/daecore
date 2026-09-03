@@ -3,8 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore._http_endpoint import http_url
-from daecore.scripts import mcp_relay
+from daecore.relay import http_url
 
 
 @pytest.mark.parametrize(
@@ -16,9 +15,8 @@ from daecore.scripts import mcp_relay
         ('[::1]', 'http://[::1]:7424/mcp'),
     ],
 )
-def test_package_and_native_free_relay_format_identical_urls(host, expected):
+def test_http_url_brackets_an_ipv6_host_exactly_once(host, expected):
     assert http_url(host, 7424, '/mcp') == expected
-    assert mcp_relay._http_url(host, 7424, '/mcp') == expected
 
 
 def test_endpoint_path_must_be_absolute():

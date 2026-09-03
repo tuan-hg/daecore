@@ -34,9 +34,15 @@ def _fake_create_venv(target_dir: Path) -> None:
         exe.write_text('', encoding='utf-8')
     parts = ('Lib',) if os.name == 'nt' else ('lib', 'python3.12')
     site = target_dir.joinpath(*parts, 'site-packages')
-    relay = site / 'daecore' / 'scripts' / 'mcp_relay.py'
+    relay = site / 'daecore' / 'relay.py'
     relay.parent.mkdir(parents=True, exist_ok=True)
-    relay.write_text('# candidate stable relay\n', encoding='utf-8')
+    (relay.parent / '__init__.py').write_text('', encoding='utf-8')
+    # Distinct per runtime so a test can tell WHICH runtime's relay was published.
+    relay.write_text(f'# candidate stable relay {target_dir.name}\n', encoding='utf-8')
+    dist_info = site / 'daecore-9.9.9.dist-info'
+    dist_info.mkdir(parents=True, exist_ok=True)
+    (dist_info / 'METADATA').write_text('Version: 9.9.9\n', encoding='utf-8')
+    (dist_info / 'RECORD').write_text('daecore/__init__.py,,\n', encoding='utf-8')
 
 
 class _Harness:
@@ -242,6 +248,44 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
             self.assertIsNone(health.rollback_target)
             self.assertFalse((h.home / 'runtime' / 'current.rollback').exists())
             self.assertTrue(first.exists(), 'one predecessor gets a process-safety grace')
+
+    def test_two_updates_keep_the_stable_relay_current_and_outside_collected_runtimes(self):
+        """Hosts run the relay from a stable path that no runtime GC sweeps.
+
+        Every promotion must republish the promoted runtime's relay there, and
+        the relay's own spawn ladder must resolve the promoted interpreter, so
+        a relay that outlives two promotions still recovers a daemon after the
+        runtime it was born with is collected.
+        """
+        from daecore import relay
+        from daecore.paths import relay_script_path
+
+        with _Harness() as h:
+            h.update()
+            first = runtime.current_target()
+            stable = relay_script_path(h.home)
+            self.assertTrue(stable.is_file())
+            self.assertFalse(stable.resolve().is_relative_to((h.home / 'runtime').resolve()))
+            self.assertIn(first.name, stable.read_text(encoding='utf-8'))
+
+            h.source_hash = 'ffff00002a'
+            h.update()
+            second = runtime.current_target()
+            self.assertIn(second.name, stable.read_text(encoding='utf-8'))
+            self.assertNotIn(first.name, stable.read_text(encoding='utf-8'))
+            self.assertEqual(
+                relay._current_runtime_python(),
+                up._exe(second, 'python'),
+                'the relay spawn ladder must select the promoted runtime',
+            )
+
+            h.source_hash = '11112222bb'
+            h.update()
+            third = runtime.current_target()
+            self.assertFalse(first.exists(), 'the original runtime is collected')
+            self.assertTrue(stable.is_file(), 'collection never touches the stable relay')
+            self.assertIn(third.name, stable.read_text(encoding='utf-8'))
+            self.assertEqual(relay._current_runtime_python(), up._exe(third, 'python'))
 
     def test_retry_after_a_failed_activation_reuses_the_staged_runtime(self):
         """An activation that fails AFTER staging leaves a complete candidate

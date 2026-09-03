@@ -15,6 +15,14 @@ from daecore.assurance.contracts import (
     StandardEvidencePolicy,
 )
 from daecore.assurance.declarations import FeatureDeclarations
+from daecore.relay import (
+    ATTACH_ROUTE_ACQUIRE,
+    ATTACH_ROUTE_CHALLENGE,
+    ATTACH_ROUTE_READY,
+    ATTACH_ROUTE_RELEASE,
+    ATTACH_ROUTE_RENEW,
+    HEALTH_ROUTE,
+)
 
 _CAPABILITY_ID = "background.services"
 _PROVIDER_ID = "background.services.provider"
@@ -39,11 +47,12 @@ def assurance_declarations() -> FeatureDeclarations:
             # The authenticated attachment boundary belongs to the same
             # service-continuity capability: leases and the readiness wait
             # are the daemon's demand-lifetime control surface.
-            "http:/attach",
-            "http:/attach/ready",
-            "http:/attach/release",
-            "http:/attach/renew",
-            "http:/health",
+            f"http:{ATTACH_ROUTE_ACQUIRE}",
+            f"http:{ATTACH_ROUTE_CHALLENGE}",
+            f"http:{ATTACH_ROUTE_READY}",
+            f"http:{ATTACH_ROUTE_RELEASE}",
+            f"http:{ATTACH_ROUTE_RENEW}",
+            f"http:{HEALTH_ROUTE}",
             "http:/retrieval",
             "job:artifact-prune",
             "job:daemon-scheduler",

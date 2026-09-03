@@ -213,6 +213,20 @@ _REASON_MESSAGES = {
     "runtime_provider_shadowed": "Another ONNX Runtime package is masking the accelerator.",
     "runtime_provider_unavailable": "The configured inference runtime is unavailable.",
     "service_identity_missing": "The background service is running without a trusted identity record.",
+    "home_posture_exposed": (
+        "The Daecore home, relay directory, or pidfile grants access beyond the owning user."
+    ),
+    "home_posture_unverified": (
+        "The Daecore home, relay directory, or pidfile could not be inspected, so its "
+        "posture is not proven private."
+    ),
+    "transport_legacy_relay_refused": (
+        "A host relay predates transport authentication and its requests are being refused."
+    ),
+    "transport_credential_unproven": (
+        "The listening daemon did not prove the attach secret its pidfile publishes; "
+        "only its public health tier could be read."
+    ),
     "service_probe_failed": "The background-service health probe could not complete.",
     "service_runtime_stale": "The background service is running an older Daecore runtime.",
     "service_unresponsive": "The background service is running but did not answer its health probe.",

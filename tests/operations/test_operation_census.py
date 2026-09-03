@@ -61,8 +61,17 @@ def _literal_http_routes() -> set[str]:
             else None
         )
         first = node.args[0]
-        if name == "Route" and isinstance(first, ast.Constant) and isinstance(first.value, str):
+        if name != "Route":
+            continue
+        if isinstance(first, ast.Constant) and isinstance(first.value, str):
             found.add(first.value)
+        elif isinstance(first, ast.Name):
+            # Routes shared with the relay are spelled as its constants.
+            from daecore import relay
+
+            route = getattr(relay, first.id, None)
+            if isinstance(route, str):
+                found.add(route)
     return found
 
 

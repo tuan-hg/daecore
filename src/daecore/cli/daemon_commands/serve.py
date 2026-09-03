@@ -9,6 +9,7 @@ from daecore import term
 from daecore.cli import data, exit_codes
 from daecore.cli.daemon_commands.key_cache import _PROJECT_KEY_CACHE
 from daecore.daemon.identity import runtime_fingerprint
+from daecore.relay import maintenance_refusal
 from daecore.security.key_material import validate_master
 
 
@@ -190,20 +191,13 @@ def cmd_serve(args):
             operation='serve',
         )
     except (LifecycleGateError, OSError) as exc:
-        data.emit(json.dumps({
-            'kind': 'daecore.lifecycle.maintenance',
-            'active': True,
-            'mode': None,
-            'operation': 'serve',
-            'retryable': True,
-            'reason': f'lifecycle control unavailable: {type(exc).__name__}: {exc}',
-        }, sort_keys=True), stream=sys.stderr)
+        data.emit(json.dumps(maintenance_refusal(
+            operation='serve',
+            reason=f'lifecycle control unavailable: {type(exc).__name__}: {exc}',
+        ), sort_keys=True), stream=sys.stderr)
         return exit_codes.FAILED
     if attempt.lease is None:
-        payload = {
-            'kind': 'daecore.lifecycle.maintenance',
-            **attempt.decision.as_dict(),
-        }
+        payload = maintenance_refusal(**attempt.decision.as_dict())
         data.emit(json.dumps(payload, sort_keys=True), stream=sys.stderr)
         # A peer startup is equivalent to the existing daemon.lock race: the
         # launcher waits for that peer's pidfile. Destructive maintenance is a
@@ -261,6 +255,33 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
     from daecore.inference.model.assets import enforce_read_only_model_home
 
     enforce_read_only_model_home()
+
+    # The pidfile publishes this run's attach secret and the relay directory
+    # holds the script every host launches, so both must stay private to the
+    # owning user. POSIX mode bits are repaired here; Windows access-control
+    # lists are observed only and surface through Doctor with a repair.
+    from daecore.paths import home as _daecore_home
+    from daecore.security.posture import inspect_posture
+
+    try:
+        posture_report = inspect_posture(_daecore_home(), enforce=True)
+    except Exception as exc:  # noqa: BLE001 - posture is observed; boot never depends on it
+        term.step(
+            'warn', 'home posture unverified',
+            detail=f'{type(exc).__name__}: {exc}', stream=sys.stderr,
+        )
+    else:
+        if not posture_report.private:
+            # Windows is observe-only, and a POSIX path another user owns cannot
+            # be repaired from here: say so at boot rather than serving silently.
+            term.step(
+                'warn', 'home posture not private',
+                detail=', '.join(
+                    f'{item.label}: {item.detail or item.state}'
+                    for item in (*posture_report.exposed, *posture_report.unverified)
+                ),
+                stream=sys.stderr,
+            )
 
     # A crashed workspace intake may still hold the configuration authority
     # and registry apart. Serving against an ambiguous pair would make recall
@@ -457,7 +478,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             finally:
                 probe.close()
 
-            from daecore._http_endpoint import http_url as _http_url
+            from daecore.relay import http_url as _http_url
 
             term.step(
                 'info', 'starting Daecore daemon',
@@ -614,6 +635,22 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                     # retains its exit path. This must happen before any
                     # noncritical thread launch: resource exhaustion in
                     # housekeeping cannot strand an unowned listener.
+                    # Demand-lifetime telemetry: one content-free record per
+                    # service start, carrying the runtime identity so the
+                    # event can be attributed to the process now serving.
+                    try:
+                        from daecore.observability.event_log import append_daemon_event
+
+                        append_daemon_event(
+                            'lifecycle.demand_started', 'info',
+                            pid=_os.getpid(),
+                            version=str(_pkg._daecore_version()),
+                            runtime_fingerprint=str(runtime_fingerprint()),
+                            keep_running=bool(keep_running),
+                            published=bool(published),
+                        )
+                    except Exception:  # noqa: BLE001 - telemetry never blocks startup
+                        pass
                     try:
                         attachments.install_shutdown(
                             lambda reason: _pkg._drain_and_exit(
@@ -717,10 +754,9 @@ def _daemon_listener_owned(host: str, port: int, *, expected_pid: int) -> bool:
     from urllib.error import HTTPError, URLError
     from urllib.request import Request, urlopen
 
-    from daecore._http_endpoint import http_url
-    from daecore.scripts.mcp_launcher import health_identifies_daecore
+    from daecore.relay import HEALTH_ROUTE, health_identifies_daecore, http_url
 
-    request = Request(http_url(host, port, '/health'), method='GET')
+    request = Request(http_url(host, port, HEALTH_ROUTE), method='GET')
     try:
         with urlopen(request, timeout=1.0) as response:  # noqa: S310 - daemon bind
             payload = json.loads(response.read(65536).decode('utf-8'))
@@ -1045,8 +1081,49 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
         remove_pidfile(pidfile, expected_pid=_os.getpid())
     except OSError:
         pass
+    _record_daemon_stopped(reason)
     (exit_process or _os._exit)(0)
     return True
+
+
+def _record_daemon_stopped(reason: str) -> None:
+    """One content-free ``lifecycle.stopped`` record before the process exits.
+
+    Carries the stop reason, how long demand had been at zero when the stop
+    fired (the detached duration the final-detach grace measures), the
+    process uptime, and the runtime identity. Telemetry only; every failure
+    here is swallowed so shutdown always reaches the exit.
+    """
+    import os as _os
+    import sys as _sys
+    import time as _time
+
+    import daecore.cli.daemon_commands as _pkg
+
+    try:
+        from daecore.observability.event_log import append_daemon_event
+
+        fields: dict = {
+            'pid': _os.getpid(),
+            'reason': str(reason),
+            'version': str(_pkg._daecore_version()),
+            'runtime_fingerprint': str(runtime_fingerprint()),
+        }
+        try:
+            from daecore.daemon.attachments import get_registry
+
+            detached = get_registry().detached_duration_sec()
+        except Exception:  # noqa: BLE001 - no registry outside a serve context
+            detached = None
+        if detached is not None:
+            fields['detached_duration_ms'] = round(detached * 1000.0, 1)
+        server_mod = _sys.modules.get('daecore.server')
+        started_mono = getattr(server_mod, '_daemon_started_mono', None)
+        if isinstance(started_mono, int | float) and not isinstance(started_mono, bool):
+            fields['uptime_ms'] = round((_time.monotonic() - started_mono) * 1000.0, 1)
+        append_daemon_event('lifecycle.stopped', 'info', **fields)
+    except Exception:  # noqa: BLE001 - telemetry never blocks shutdown
+        pass
 
 
 _lifecycle_indeterminate_warned = False

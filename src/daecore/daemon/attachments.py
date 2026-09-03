@@ -70,6 +70,16 @@ class AttachmentRegistry:
         self._shutdown_fired = False
         self._evaluator: threading.Thread | None = None
         self._attach_token: str | None = None
+        # Authenticators already accepted, each kept until the bucket that
+        # issued its answer can no longer verify. The map grows only with
+        # tickets that proved the secret, so an unauthenticated flood cannot
+        # fill or evict it; expired entries are pruned on insert.
+        self._spent: dict[str, float] = {}
+        # Telemetry: when demand last reached zero (the final detach that
+        # armed the grace) and whether that moment still owes an event. The
+        # evaluator emits outside the lock so lease traffic never waits on I/O.
+        self._final_detach_at: float | None = None
+        self._final_detach_pending = False
 
     # ------------------------------------------------------------- wiring
 
@@ -77,6 +87,67 @@ class AttachmentRegistry:
         """Bind this run's attachment secret (published in the pidfile)."""
         with self._cond:
             self._attach_token = token
+            self._spent.clear()
+
+    def issue_challenge(self, client_nonce) -> str | None:
+        """Answer a client nonce with this bucket's challenge answer.
+
+        ``None`` when the nonce is malformed or no secret is installed; the
+        route turns that into a refusal. Issuance keeps no state and proves
+        nothing about the caller.
+        """
+        from daecore.relay import challenge_answer, challenge_bucket, is_nonce
+
+        if not is_nonce(client_nonce):
+            return None
+        with self._cond:
+            secret = self._attach_token
+            now = self._monotonic()
+        if not secret:
+            return None
+        return challenge_answer(secret, client_nonce, challenge_bucket(now))
+
+    def ticket_valid(self, ticket) -> bool:
+        """Single-use, constant-time check of a presented per-frame ticket.
+
+        The answer must belong to the current or previous bucket and recompute
+        from this run's secret, the authenticator must match, and the ticket
+        must not have been accepted before within its window.
+        """
+        from daecore.relay import (
+            CHALLENGE_TTL_SEC,
+            challenge_answer_bucket,
+            challenge_answer_matches,
+            challenge_bucket,
+            client_ticket_mac,
+            parse_ticket,
+            proof_matches,
+        )
+
+        parsed = parse_ticket(ticket)
+        if parsed is None:
+            return False
+        client_nonce, answer, mac = parsed
+        issued = challenge_answer_bucket(answer)
+        with self._cond:
+            secret = self._attach_token
+            now = self._monotonic()
+        if not secret or issued is None:
+            return False
+        current = challenge_bucket(now)
+        if issued not in (current, current - 1):
+            return False
+        if not challenge_answer_matches(secret, client_nonce, answer):
+            return False
+        if not proof_matches(client_ticket_mac(secret, client_nonce, answer), mac):
+            return False
+        with self._cond:
+            for spent in [key for key, until in self._spent.items() if until <= now]:
+                del self._spent[spent]
+            if mac in self._spent:
+                return False
+            self._spent[mac] = (issued + 2) * CHALLENGE_TTL_SEC
+        return True
 
     def attach_token_valid(self, candidate: str | None) -> bool:
         """Constant-time check of a presented attachment secret."""
@@ -247,22 +318,34 @@ class AttachmentRegistry:
     def _run_evaluator(self) -> None:
         while True:
             fire = False
+            emit_detach = False
             with self._cond:
                 if self._closed:
                     return
                 wait = self._evaluate_locked()
-                if wait is None:
+                emit_detach = self._final_detach_pending
+                self._final_detach_pending = False
+                if emit_detach:
+                    # Leave the lock first: the event write is I/O, and the
+                    # loop re-evaluates afterwards because a new attachment may
+                    # already have cancelled the grace this detach armed.
+                    pass
+                elif wait is None:
                     self._cond.wait()
                     continue
-                if wait > 0:
+                elif wait > 0:
                     self._cond.wait(timeout=wait)
                     continue
-                # Grace expired with the registry still empty.
-                self._closed = True
-                fire = self._shutdown is not None and not self._shutdown_fired
-                if fire:
-                    self._shutdown_fired = True
-                shutdown = self._shutdown
+                else:
+                    # Grace expired with the registry still empty.
+                    self._closed = True
+                    fire = self._shutdown is not None and not self._shutdown_fired
+                    if fire:
+                        self._shutdown_fired = True
+                    shutdown = self._shutdown
+            if emit_detach:
+                self._emit_final_detach()
+                continue
             if fire and shutdown is not None:
                 try:
                     completed = shutdown('final-detach')
@@ -289,6 +372,27 @@ class AttachmentRegistry:
                     # just aborted.
                     continue
             return
+
+    def detached_duration_sec(self) -> float | None:
+        """Seconds since demand last reached zero, or None while demand is held."""
+        with self._cond:
+            if self._grace_armed_at is None or self._final_detach_at is None:
+                return None
+            return max(0.0, self._monotonic() - self._final_detach_at)
+
+    def _emit_final_detach(self) -> None:
+        """Record the final detach that armed the grace; content-free."""
+        try:
+            import os
+
+            from daecore.observability.event_log import append_daemon_event
+
+            append_daemon_event(
+                'lifecycle.final_detach', 'info',
+                pid=os.getpid(), grace_sec=self._grace_sec,
+            )
+        except Exception:  # noqa: BLE001 - telemetry never disturbs lifetime
+            pass
 
     def _stop_for_tests(self) -> None:
         """Stop a waiting evaluator without invoking process shutdown."""
@@ -333,6 +437,8 @@ class AttachmentRegistry:
             return max(0.05, next_expiry - now)
         if self._grace_armed_at is None:
             self._grace_armed_at = now
+            self._final_detach_at = now
+            self._final_detach_pending = True
         return self._grace_sec - (now - self._grace_armed_at)
 
 

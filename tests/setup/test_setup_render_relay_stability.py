@@ -2,7 +2,7 @@
 
 Host MCP configs (Codex/Claude/Cursor) used to render the relay-script arg
 INTO the versioned side-by-side runtime dir (e.g.
-``runtime/daecore-0.1.0+src82df21a3/.../daecore/scripts/mcp_relay.py``). The
+``runtime/daecore-0.1.0+src82df21a3/.../daecore/relay.py``). The
 side-by-side updater keeps only 2 runtimes (current + rollback) and GCs older
 ones, so after two version flips a host wired against a since-swept runtime
 dangles ("cannot connect to Daecore MCP server"). The fix: host configs point
@@ -40,7 +40,7 @@ class RendererEmitsStablePathTests:
         # runtime dir with a `+src<hash>` local-tree disambiguator.
         versioned_relay = str(
             tmp_path / 'runtime' / 'daecore-0.1.0+src82df21a3' / 'Lib'
-            / 'site-packages' / 'daecore' / 'scripts' / 'mcp_relay.py'
+            / 'site-packages' / 'daecore' / 'relay.py'
         )
         monkeypatch.setattr(render_mod, '_base_python_executable', lambda: base_python)
         monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: versioned_relay)
@@ -114,10 +114,10 @@ class SetupProvisionsStableRelayTests:
         self, monkeypatch, tmp_path,
     ):
         """With no explicit `source`, the function imports the CURRENTLY
-        active `daecore.scripts.mcp_relay` and copies ITS OWN file -- in this
+        active `daecore.relay` and copies ITS OWN file -- in this
         test process, the real source-tree module."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'dhome'))
-        import daecore.scripts.mcp_relay as real_relay
+        import daecore.relay as real_relay
         from daecore.setup.execute import provision_stable_relay
 
         dest = provision_stable_relay()
@@ -155,7 +155,7 @@ class SetupCliProvisionsStableRelayEndToEndTests:
         monkeypatch.chdir(tmp_path)
 
     def test_setup_run_leaves_the_stable_relay_copy_on_disk(self, monkeypatch, tmp_path):
-        import daecore.scripts.mcp_relay as real_relay
+        import daecore.relay as real_relay
         from daecore.setup import cli
 
         self._wire_fake_home(monkeypatch, tmp_path)

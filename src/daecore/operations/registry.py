@@ -19,6 +19,14 @@ from daecore.operations.contract import (
     RecoveryKind,
     ResourceClaim,
 )
+from daecore.relay import (
+    ATTACH_ROUTE_ACQUIRE,
+    ATTACH_ROUTE_CHALLENGE,
+    ATTACH_ROUTE_READY,
+    ATTACH_ROUTE_RELEASE,
+    ATTACH_ROUTE_RENEW,
+    HEALTH_ROUTE,
+)
 
 REGISTRY_SCHEMA_VERSION = 1
 
@@ -121,14 +129,17 @@ HTTP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     "/admin/replace": _op("http", "admin replace"),
     "/admin/maintenance/quiesce": _op("http", "maintenance quiesce"),
     "/admin/maintenance/reopen": _op("http", "maintenance reopen"),
-    "/health": _op("http", "health"),
+    HEALTH_ROUTE: _op("http", "health"),
     # Authenticated attachment boundary: lease control mutates the in-memory
     # registry that owns the daemon's demand lifetime; the readiness wait is
     # a pure observation of the shared readiness state.
-    "/attach": _op("http", "attach acquire"),
-    "/attach/renew": _op("http", "attach renew"),
-    "/attach/release": _op("http", "attach release"),
-    "/attach/ready": _op("http", "attach ready"),
+    ATTACH_ROUTE_ACQUIRE: _op("http", "attach acquire"),
+    ATTACH_ROUTE_RENEW: _op("http", "attach renew"),
+    ATTACH_ROUTE_RELEASE: _op("http", "attach release"),
+    ATTACH_ROUTE_READY: _op("http", "attach ready"),
+    # The credential challenge: a public observation that mints nothing but
+    # a nonce pair and a proof, never a lease or content.
+    ATTACH_ROUTE_CHALLENGE: _op("http", "attach challenge"),
     "/retrieval": _op("http", "retrieval"),
 }
 
@@ -792,11 +803,18 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         )
 
     for path, operation_type in HTTP_ENTRYPOINT_OPERATION_TYPES.items():
-        if path in {"/health", "/attach/ready"}:
-            # Pure observations: the health snapshot and the readiness wait.
+        if path in {HEALTH_ROUTE, ATTACH_ROUTE_READY, ATTACH_ROUTE_CHALLENGE}:
+            # Pure observations: the health snapshot, the readiness wait, and
+            # the credential challenge (which must answer during maintenance
+            # and drain so an authenticated frame can reach their refusals).
             claims = _claims((Authority.CONTROL_PLANE, Effect.OBSERVE))
-            safe = path == "/health"
-        elif path in {"/attach", "/attach/renew", "/attach/release", "/admin/replace"}:
+            safe = path in {HEALTH_ROUTE, ATTACH_ROUTE_CHALLENGE}
+        elif path in {
+            ATTACH_ROUTE_ACQUIRE,
+            ATTACH_ROUTE_RENEW,
+            ATTACH_ROUTE_RELEASE,
+            "/admin/replace",
+        }:
             # Lease control and lifecycle transitions mutate control-plane
             # state only; the maintenance fence refuses /attach* through the
             # ordinary admission middleware.

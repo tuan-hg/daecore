@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler
 import pytest
 
 from daecore.daemon import pidfile as daemon_pidfile
-from tests.scripts.mcp_relay._support import LOOPBACK, load_relay, run_http_server
+from tests.relay._support import LOOPBACK, load_relay, run_http_server
 
 
 @pytest.fixture
@@ -113,7 +113,7 @@ def test_main_starts_the_pump_without_waiting_for_readiness(relay, monkeypatch):
         "_resolve_daemon_url",
         lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
-    monkeypatch.setattr(relay, "_tcp_alive", lambda *a, **k: True)
+    monkeypatch.setattr(relay, "tcp_alive", lambda *a, **k: True)
     monkeypatch.setattr(
         relay,
         "_wait_local_daemon_identity",
@@ -162,7 +162,7 @@ def test_diagnostic_thread_start_failure_does_not_kill_the_pump(relay, monkeypat
         "_resolve_daemon_url",
         lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
-    monkeypatch.setattr(relay, "_tcp_alive", lambda *_a, **_k: True)
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
     monkeypatch.setattr(
         relay,
         "_wait_local_daemon_identity",
@@ -234,7 +234,7 @@ def test_main_demand_starts_a_missing_local_daemon(relay, monkeypatch):
         "_resolve_daemon_url",
         lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
-    monkeypatch.setattr(relay, "_tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(
         relay,
         "_maybe_spawn_daemon",
@@ -521,7 +521,7 @@ def test_recovery_refuses_a_foreign_process_on_the_managed_port(
     out = io.StringIO()
     monkeypatch.setattr(relay, "_native_lifecycle_disabled", lambda: False)
     monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
-    monkeypatch.setattr(relay, "_tcp_alive", lambda *_a, **_k: True)
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
     monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: False)
     monkeypatch.setattr(
         relay,

@@ -7,6 +7,15 @@ from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from daecore.relay import (
+    ATTACH_ROUTE_ACQUIRE,
+    ATTACH_ROUTE_RELEASE,
+    UNAUTHENTICATED_KIND,
+    credential_header,
+    health_identifies_daecore,
+    http_url,
+    parse_host_port,
+)
 from daecore.retrieval.contracts import (
     RetrievalContractError,
     RetrievalRequest,
@@ -70,13 +79,16 @@ def _post_json(
     timeout: float,
     byte_limit: int,
 ) -> tuple[int, dict]:
+    # One per-request ticket minted from the pidfile secret after the daemon
+    # proved it; a listener that fails the challenge receives nothing.
+    host, port = parse_host_port(url)
+    credential = credential_header(host, port, token, timeout=max(0.1, min(2.0, timeout)))
+    if credential is None:
+        raise DaemonRetrievalError('the daemon identity could not be verified')
     request = Request(
         url,
         data=json.dumps(payload, separators=(',', ':')).encode('utf-8'),
-        headers={
-            'Content-Type': 'application/json',
-            'X-Daecore-Attach': token,
-        },
+        headers={'Content-Type': 'application/json', **credential},
         method='POST',
     )
     try:
@@ -147,17 +159,11 @@ def _credentials(
         timeout=max(0.01, min(2.0, timeout)),
     )
     if (
-        not mcp_launcher.health_identifies_daecore(health)
+        not health_identifies_daecore(health)
         or health.get('pid') != record.pid
     ):
         raise DaemonRetrievalError('the daemon identity could not be verified')
     return published_host, published_port, token
-
-
-def _url(host: str, port: int, path: str) -> str:
-    from daecore._http_endpoint import http_url
-
-    return http_url(host, port, path)
 
 
 def execute_daemon_retrieval(
@@ -194,7 +200,7 @@ def execute_daemon_retrieval(
         timeout=deadline.require(),
     )
     status, attached = _post_json(
-        _url(host, port, '/attach'),
+        http_url(host, port, ATTACH_ROUTE_ACQUIRE),
         token,
         {'kind': 'operation'},
         timeout=deadline.require(),
@@ -208,12 +214,19 @@ def execute_daemon_retrieval(
         )
     try:
         _status, payload = _post_json(
-            _url(host, port, '/retrieval'),
+            http_url(host, port, '/retrieval'),
             token,
             request.to_payload(),
             timeout=deadline.require(),
             byte_limit=_RETRIEVAL_RESPONSE_BYTES,
         )
+        if payload.get('kind') == UNAUTHENTICATED_KIND:
+            # The gate refused before the route ran; its body is the typed
+            # refusal, not a retrieval envelope.
+            raise DaemonRetrievalError(
+                'the daemon refused the retrieval credential',
+                code='authentication_refused',
+            )
         try:
             response = RetrievalResponse.from_payload(payload)
         except RetrievalContractError as exc:
@@ -240,7 +253,7 @@ def execute_daemon_retrieval(
         if remaining > 0:
             try:
                 _post_json(
-                    _url(host, port, '/attach/release'),
+                    http_url(host, port, ATTACH_ROUTE_RELEASE),
                     token,
                     {'attachment_id': attachment_id},
                     timeout=min(2.0, remaining),

@@ -1,0 +1,359 @@
+"""The authentication gate on the daemon's real wrapped application.
+
+`test_auth_gate.py` proves the credential rules against a bare inner app.
+These tests build the application the way the daemon does, through
+`_register_admin_routes_once`, and prove what that wiring guarantees: every
+registered route is gated or deliberately public, a refused request opens no
+span and holds no demand, the challenge mints single-use tickets without
+becoming demand, the health document is tiered by credential, and the
+attachment handler trusts the gate's principal instead of re-checking a
+header.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import types
+
+import pytest
+
+from daecore import relay
+from daecore.daemon.attachments import AttachmentRegistry, install_registry
+from daecore.daemon.drain import get_controller
+from daecore.server import auth_gate, transport
+from tests.server._auth_support import mint_ticket, ticket_header
+
+_SECRET = 'run-secret'
+_FULL_HEALTH = {
+    'pid': 4321,
+    'version': '0.2.0',
+    'protocol_version': relay.RELAY_PROTOCOL_VERSION,
+    'runtime_fingerprint': 'fp',
+    'started_at': 1_700_000_000.0,
+    'drain': {'state': 'active', 'detail': 'private'},
+    'daecore_home': 'C:/home',
+    'attachments': {'attachments': {'conversation': 1}},
+    'readiness': {'phase': 'ready'},
+    'transport': {'refused': {}},
+    'posture': {'private': True},
+}
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture(autouse=True)
+def _isolated_singletons():
+    from daecore.daemon.attachments import reset_registry_for_tests
+    from daecore.daemon.drain import reset_controller_for_tests
+
+    reset_registry_for_tests()
+    reset_controller_for_tests()
+    auth_gate.reset_refusal_counters()
+    yield
+    reset_registry_for_tests()
+    reset_controller_for_tests()
+    auth_gate.reset_refusal_counters()
+
+
+def _build_app(monkeypatch, observed: dict):
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+
+    async def _content(_request):
+        observed['reached'] = observed.get('reached', 0) + 1
+        return PlainTextResponse('served')
+
+    inner = Starlette(routes=[
+        Route('/mcp', _content, methods=['GET']),
+        Route('/mcp', _content, methods=['POST']),
+    ])
+    stub = types.SimpleNamespace(
+        _admin_routes_registered=False,
+        mcp=types.SimpleNamespace(streamable_http_app=lambda *a, **kw: inner),
+    )
+    monkeypatch.setattr(transport, '_server_mod', lambda: stub)
+    monkeypatch.setattr(transport, 'maintenance_admission_refusal', lambda: None)
+    monkeypatch.setattr(transport, '_build_health_snapshot', lambda **_kw: dict(_FULL_HEALTH))
+    transport._register_admin_routes_once()
+    return stub.mcp.streamable_http_app()
+
+
+def _registry(clock: _Clock | None = None) -> AttachmentRegistry:
+    installed = install_registry(AttachmentRegistry(monotonic=clock or _Clock()))
+    installed.install_attach_token(_SECRET)
+    return installed
+
+
+def _drive(app, method: str, path: str, *, headers=None, body: bytes = b'{}'):
+    async def _run():
+        messages = []
+        sent = False
+
+        async def receive():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {'type': 'http.request', 'body': body, 'more_body': False}
+            return {'type': 'http.disconnect'}
+
+        async def send(message):
+            messages.append(dict(message))
+
+        scope = {
+            'type': 'http', 'http_version': '1.1', 'method': method, 'path': path,
+            'raw_path': path.encode(), 'query_string': b'',
+            'headers': [
+                (k.lower().encode(), v.encode('latin-1')) for k, v in (headers or {}).items()
+            ],
+            'scheme': 'http', 'server': ('127.0.0.1', 7424), 'client': ('127.0.0.1', 1234),
+            'root_path': '',
+        }
+        await app(scope, receive, send)
+        return messages
+
+    messages = asyncio.run(_run())
+    start = next(m for m in messages if m['type'] == 'http.response.start')
+    raw = b''.join(m.get('body', b'') for m in messages if m['type'] == 'http.response.body')
+    return start['status'], raw
+
+
+def _ticket(registry) -> dict[str, str]:
+    return ticket_header(registry, _SECRET)
+
+
+class TestRouteEnumeration:
+    def test_every_registered_route_is_gated_or_explicitly_public(self, monkeypatch):
+        _registry()
+        app = _build_app(monkeypatch, {})
+
+        public = set()
+        gated = set()
+        for route in app.routes:
+            for method in sorted(route.methods or {'GET'}):
+                if method == 'HEAD':
+                    continue
+                target = public if auth_gate.required_scope(route.path, method) is None else gated
+                target.add((route.path, method))
+
+        assert public == {(relay.HEALTH_ROUTE, 'GET'), (relay.ATTACH_ROUTE_CHALLENGE, 'POST')}
+        assert gated >= {
+            (relay.MCP_ROUTE, 'GET'), (relay.MCP_ROUTE, 'POST'),
+            (relay.ATTACH_ROUTE_ACQUIRE, 'POST'), (relay.ATTACH_ROUTE_RENEW, 'POST'),
+            (relay.ATTACH_ROUTE_RELEASE, 'POST'), (relay.ATTACH_ROUTE_READY, 'POST'),
+            ('/retrieval', 'POST'), ('/admin/replace', 'POST'),
+            ('/admin/maintenance/quiesce', 'POST'), ('/admin/maintenance/reopen', 'POST'),
+        }
+
+    def test_the_gate_is_the_outermost_wrapper(self, monkeypatch):
+        _registry()
+        app = _build_app(monkeypatch, {})
+
+        assert type(app).__name__ == 'AuthenticationGateASGI'
+
+
+class TestChallenge:
+    def test_issues_this_buckets_answer_without_demand_or_drain_accounting(
+        self, monkeypatch,
+    ):
+        registry = _registry()
+        observed: dict = {}
+        app = _build_app(monkeypatch, observed)
+        client_nonce = relay.new_nonce()
+
+        status, raw = _drive(
+            app, 'POST', relay.ATTACH_ROUTE_CHALLENGE,
+            body=json.dumps({'nonce': client_nonce}).encode(),
+        )
+        body = json.loads(raw)
+
+        assert status == 200
+        assert relay.is_nonce(body['nonce'])
+        assert relay.challenge_answer_matches(_SECRET, client_nonce, body['nonce'])
+        assert 'proof' not in body
+        assert body['ttl_sec'] == relay.CHALLENGE_TTL_SEC
+        assert observed == {}
+        assert get_controller().active_request_count == 0
+        assert registry.snapshot()['active_requests'] == 0
+
+    def test_answers_while_draining_so_authenticated_frames_reach_the_drain_gate(
+        self, monkeypatch,
+    ):
+        registry = _registry()
+        app = _build_app(monkeypatch, {})
+        get_controller().request_drain()
+
+        status, _raw = _drive(
+            app, 'POST', relay.ATTACH_ROUTE_CHALLENGE,
+            body=json.dumps({'nonce': relay.new_nonce()}).encode(),
+        )
+        assert status == 200
+
+        status, raw = _drive(app, 'POST', relay.MCP_ROUTE, headers=_ticket(registry))
+        assert status == 503
+        assert json.loads(raw)['error'] == relay.DRAIN_REFUSAL_ERROR
+
+    @pytest.mark.parametrize('body', [b'{}', b'not json', b'{"nonce": "short"}', b'[]'])
+    def test_a_bad_nonce_is_refused_with_400(self, monkeypatch, body):
+        _registry()
+        app = _build_app(monkeypatch, {})
+
+        status, _raw = _drive(app, 'POST', relay.ATTACH_ROUTE_CHALLENGE, body=body)
+
+        assert status == 400
+
+    def test_without_a_registry_the_challenge_is_unavailable(self, monkeypatch):
+        app = _build_app(monkeypatch, {})
+
+        status, _raw = _drive(
+            app, 'POST', relay.ATTACH_ROUTE_CHALLENGE,
+            body=json.dumps({'nonce': relay.new_nonce()}).encode(),
+        )
+
+        assert status == 503
+
+
+class TestNegativeMatrix:
+    @pytest.mark.parametrize('headers', [
+        {},
+        {'Authorization': 'Basic abc'},
+        {'Authorization': 'Bearer'},
+        {'Authorization': f'Bearer {_SECRET}'},
+        {'X-Daecore-Attach': _SECRET},
+        {'Authorization': 'Bearer ' + 'x' * 65_536},
+    ])
+    def test_refused_content_requests_never_reach_the_route_or_hold_demand(
+        self, monkeypatch, headers,
+    ):
+        registry = _registry()
+        observed: dict = {}
+        app = _build_app(monkeypatch, observed)
+
+        status, _raw = _drive(app, 'POST', relay.MCP_ROUTE, headers=headers)
+
+        assert status == 401
+        assert observed == {}
+        assert get_controller().active_request_count == 0
+        assert registry.snapshot()['active_requests'] == 0
+
+    def test_a_ticket_is_spent_by_its_first_use(self, monkeypatch):
+        registry = _registry()
+        observed: dict = {}
+        app = _build_app(monkeypatch, observed)
+        header = _ticket(registry)
+
+        assert _drive(app, 'POST', relay.MCP_ROUTE, headers=header)[0] == 200
+        assert _drive(app, 'POST', relay.MCP_ROUTE, headers=header)[0] == 401
+        assert observed['reached'] == 1
+
+    def test_a_ticket_older_than_its_window_is_refused(self, monkeypatch):
+        clock = _Clock()
+        registry = _registry(clock)
+        app = _build_app(monkeypatch, {})
+        header = _ticket(registry)
+        clock.now += 2 * relay.CHALLENGE_TTL_SEC
+
+        assert _drive(app, 'POST', relay.MCP_ROUTE, headers=header)[0] == 401
+
+    def test_a_ticket_for_a_stale_run_secret_is_refused_after_rotation(self, monkeypatch):
+        registry = _registry()
+        observed: dict = {}
+        app = _build_app(monkeypatch, observed)
+        stale = _ticket(registry)
+
+        registry.install_attach_token('next-run-secret')
+
+        assert _drive(app, 'POST', relay.MCP_ROUTE, headers=stale)[0] == 401
+        fresh = relay.ticket_header(mint_ticket(registry, 'next-run-secret'))
+        assert _drive(app, 'POST', relay.MCP_ROUTE, headers=fresh)[0] == 200
+        assert observed['reached'] == 1
+
+    def test_refusals_land_before_the_drain_gate(self, monkeypatch):
+        _registry()
+        app = _build_app(monkeypatch, {})
+        get_controller().request_drain()
+
+        status, raw = _drive(app, 'POST', relay.MCP_ROUTE)
+
+        # An unauthenticated caller learns nothing about drain state: the
+        # answer is the gate's 401, not the drain gate's 503.
+        assert status == 401
+        assert relay.is_unauthenticated_refusal(json.loads(raw))
+
+    def test_without_a_registry_every_credential_fails_closed(self, monkeypatch):
+        app = _build_app(monkeypatch, {})
+
+        assert _drive(
+            app, 'POST', relay.MCP_ROUTE, headers={'Authorization': 'Bearer v1.a.b.c'},
+        )[0] == 401
+
+
+class TestHealthTiers:
+    def test_unauthenticated_health_is_exactly_the_public_field_set(self, monkeypatch):
+        _registry()
+        app = _build_app(monkeypatch, {})
+
+        status, raw = _drive(app, 'GET', relay.HEALTH_ROUTE, body=b'')
+        body = json.loads(raw)
+
+        assert status == 200
+        assert set(body) == set(relay.PUBLIC_HEALTH_FIELDS)
+        assert body['drain'] == {'state': 'active'}
+        assert 'daecore_home' not in body
+
+    def test_the_credential_unlocks_the_full_document(self, monkeypatch):
+        registry = _registry()
+        app = _build_app(monkeypatch, {})
+
+        status, raw = _drive(
+            app, 'GET', relay.HEALTH_ROUTE, headers=_ticket(registry), body=b'',
+        )
+
+        assert status == 200
+        assert json.loads(raw) == _FULL_HEALTH
+
+    def test_a_wrong_credential_still_serves_the_public_tier(self, monkeypatch):
+        _registry()
+        app = _build_app(monkeypatch, {})
+
+        status, raw = _drive(
+            app, 'GET', relay.HEALTH_ROUTE, headers={'Authorization': 'Bearer v1.a.b.c'}, body=b'',
+        )
+
+        assert status == 200
+        assert set(json.loads(raw)) == set(relay.PUBLIC_HEALTH_FIELDS)
+
+
+class TestAttachRoutesTrustTheGate:
+    @pytest.fixture
+    def ready(self, monkeypatch):
+        monkeypatch.setattr(
+            transport, '_attach_ready_wait',
+            lambda _wait: {'phase': 'ready', 'posture': 'model-free'},
+        )
+
+    def test_a_ticket_alone_reaches_the_readiness_boundary(self, monkeypatch, ready):
+        registry = _registry()
+        app = _build_app(monkeypatch, {})
+
+        status, _raw = _drive(
+            app, 'POST', relay.ATTACH_ROUTE_READY,
+            headers=_ticket(registry), body=b'{"wait_sec": 1}',
+        )
+
+        assert status == 200
+
+    def test_no_credential_is_refused_by_the_gate_not_the_handler(self, monkeypatch, ready):
+        _registry()
+        app = _build_app(monkeypatch, {})
+
+        status, raw = _drive(app, 'POST', relay.ATTACH_ROUTE_READY, body=b'{"wait_sec": 1}')
+
+        assert status == 401
+        assert b'attachment authentication failed' not in raw

@@ -303,6 +303,35 @@ _DAEMON_EVENTS = {
     }, {
         'blocked_by': STR,
     }),
+    # Demand-lifetime telemetry. Content-free by construction: stage names,
+    # durations, counts, the stop reason, and the runtime identity. These
+    # feed cold-start observation only; nothing here is read back as
+    # authority.
+    'lifecycle.demand_started': _schema({
+        'pid': INT,
+        'version': STR,
+        'runtime_fingerprint': STR,
+        'keep_running': BOOL,
+        'published': BOOL,
+    }),
+    'lifecycle.final_detach': _schema({
+        'pid': INT,
+        'grace_sec': NUMBER,
+    }),
+    'lifecycle.stopped': _schema({
+        'pid': INT,
+        'reason': STR,
+        'version': STR,
+        'runtime_fingerprint': STR,
+    }, {
+        'detached_duration_ms': NUMBER,
+        'uptime_ms': NUMBER,
+    }),
+    'lifecycle.boot_stage': _schema({
+        'pid': INT,
+        'stage': STR,
+        'duration_ms': NUMBER,
+    }),
     'maintenance.entered': _schema({
         'operation': STR,
         'posture': STR,
@@ -394,6 +423,10 @@ _REINDEX_EVENTS = {
         'errors': LIST,
     }, {
         'startup': BOOL,
+        # Per-stage milliseconds (read, parse, compare, classify, write) and
+        # the count of replayed files whose every chunk was byte-unchanged.
+        'substages': DICT,
+        'unchanged_replays': INT,
     }),
     # Both lifecycle events carry `pid`: the last event in the log is only
     # evidence about the CURRENT watcher if it came from the process now
@@ -431,6 +464,10 @@ _REINDEX_EVENTS = {
         'scope': STR,
         'recovery': STR,
         'path_count': INT,
+    }, optional={
+        # Sweep substage milliseconds: enumeration of the inventory, then the
+        # per-path stat/compare/enqueue work aggregated across the rescan.
+        'substages': DICT,
     }),
     # A blocked scope re-armed after evidence its cause was repaired
     # (a new index generation published since the block).

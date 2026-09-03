@@ -228,6 +228,11 @@ def _build_replace_app(monkeypatch, events: list):
     monkeypatch.setattr(transport, '_server_mod', lambda: stub)
     monkeypatch.setattr(transport, 'maintenance_admission_refusal', lambda: None)
     monkeypatch.setattr(transport, '_daecore_version_inline', lambda: _DAEMON_VERSION)
+    # The authentication gate wraps the app; every driven request presents
+    # this run secret so the drain verdicts below are the ones under test.
+    from daecore.daemon.attachments import AttachmentRegistry, install_registry
+
+    install_registry(AttachmentRegistry()).install_attach_token('token')
     monkeypatch.setattr(
         transport,
         '_publish_pidfile_state_draining',
@@ -235,6 +240,14 @@ def _build_replace_app(monkeypatch, events: list):
     )
     transport._register_admin_routes_once()
     return stub.mcp.streamable_http_app()
+
+
+def _fresh_ticket() -> tuple[bytes, bytes]:
+    """One single-use ticket for the registry `_build_replace_app` installed."""
+    from daecore.daemon.attachments import get_registry
+    from tests.server._auth_support import ticket_header_bytes
+
+    return ticket_header_bytes(get_registry(), 'token')
 
 
 def _post(app, path: str, body: bytes) -> tuple[int, bytes]:
@@ -256,7 +269,10 @@ def _post(app, path: str, body: bytes) -> tuple[int, bytes]:
                 'path': path,
                 'raw_path': path.encode(),
                 'query_string': b'',
-                'headers': [(b'content-type', b'application/json')],
+                'headers': [
+                    (b'content-type', b'application/json'),
+                    _fresh_ticket(),
+                ],
                 'scheme': 'http',
                 'server': ('127.0.0.1', 80),
                 'client': ('127.0.0.1', 1234),
@@ -294,9 +310,13 @@ class ReplaceEndpointVersionGateTests:
         # The route drains the process singleton, so an endpoint case would
         # otherwise leave every later reader of `get_controller()` in a
         # terminal state.
+        from daecore.daemon.attachments import reset_registry_for_tests
+
         reset_controller_for_tests()
+        reset_registry_for_tests()
         yield
         reset_controller_for_tests()
+        reset_registry_for_tests()
 
     def test_the_route_rides_the_real_wrapped_daemon_app(self, monkeypatch):
         """Anchors every verdict below in the daemon's own app.

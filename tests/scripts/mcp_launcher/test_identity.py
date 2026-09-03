@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore import relay as mcp_relay
 from tests.scripts.mcp_launcher._support import (
     LAUNCHER,
     ROOT,
@@ -372,56 +373,6 @@ def test_process_executable_keeps_the_query_only_access_mask(monkeypatch, tmp_pa
     assert requested == [launcher._PROCESS_QUERY_LIMITED_INFORMATION]
 
 
-def test_update_lock_pid_is_alive_true_for_self(monkeypatch, tmp_path):
-    """Exercises the REAL Windows ctypes SYNCHRONIZE branch against this
-    test process's own pid -- guaranteed alive, deterministic, no mocking."""
-    launcher = load_launcher(monkeypatch, tmp_path)
-    assert launcher._update_lock_pid_is_alive(os.getpid()) is True
-
-
-def test_update_lock_pid_is_alive_false_for_nonpositive_pid(monkeypatch, tmp_path):
-    launcher = load_launcher(monkeypatch, tmp_path)
-    assert launcher._update_lock_pid_is_alive(0) is False
-    assert launcher._update_lock_pid_is_alive(-1) is False
-
-
-def test_update_lock_pid_is_alive_posix_branch(monkeypatch, tmp_path):
-    """Forces the POSIX branch's three exception paths via a mocked
-    `os.kill` -- never the real syscall. A real `os.kill(pid, 0)` on this
-    Windows dev machine can terminate the target rather than probe it, so
-    the branch is exercised through mocking, not a forced real call."""
-    launcher = load_launcher(monkeypatch, tmp_path)
-    monkeypatch.setattr(launcher.os, "name", "posix")
-
-    def _lookup_error(pid, sig):
-        raise ProcessLookupError()
-
-    monkeypatch.setattr(launcher.os, "kill", _lookup_error)
-    assert launcher._update_lock_pid_is_alive(4242) is False
-
-    def _permission_error(pid, sig):
-        raise PermissionError()
-
-    monkeypatch.setattr(launcher.os, "kill", _permission_error)
-    assert launcher._update_lock_pid_is_alive(4242) is True
-
-    monkeypatch.setattr(launcher.os, "kill", lambda pid, sig: None)
-    assert launcher._update_lock_pid_is_alive(4242) is True
-
-
-def test_read_update_lock_state_absent_returns_none(monkeypatch, tmp_path):
-    launcher = load_launcher(monkeypatch, tmp_path)
-    assert launcher._read_update_lock_state() is None
-
-
-def test_read_update_lock_state_corrupt_returns_none(monkeypatch, tmp_path):
-    launcher = load_launcher(monkeypatch, tmp_path)
-    lock = tmp_path / "home" / "update.lock"
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    lock.write_text("{not-json", encoding="utf-8")
-    assert launcher._read_update_lock_state() is None
-
-
 def test_update_in_progress_true_when_active_state_pid_alive_even_with_stale_mtime(
     monkeypatch,
     tmp_path,
@@ -451,7 +402,7 @@ def test_update_in_progress_false_when_pid_dead_and_lock_not_unlinked(
     lock = home / "update.lock"
     payload = {"pid": 999999, "state": "active"}
     lock.write_text(json.dumps(payload), encoding="utf-8")
-    monkeypatch.setattr(launcher, "_update_lock_pid_is_alive", lambda pid: False)
+    monkeypatch.setattr(mcp_relay, "pid_is_alive", lambda pid: False)
 
     assert launcher._update_in_progress() is False
     assert lock.exists(), "a dead-pid lock must never be unlinked by this reader"

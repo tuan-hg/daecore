@@ -43,6 +43,7 @@ from pathlib import Path
 
 from daecore import term
 from daecore.cli import data
+from daecore.relay import maintenance_refusal
 
 # Terminal presentation rides `daecore.term` exclusively: the captured
 # install stages flow through one live phase group, with `term.step`/
@@ -1736,17 +1737,13 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
 
     if outcome.status == 'refused-maintenance':
         payload = outcome.maintenance_payload or {
-            'active': True,
-            'mode': None,
             'operation': 'update',
-            'retryable': True,
             'reason': outcome.detail,
         }
         with term.suspend_live_output(stream=sys.stderr):
-            data.emit(json.dumps({
-                'kind': 'daecore.lifecycle.maintenance',
-                **payload,
-            }, sort_keys=True), stream=sys.stderr)
+            data.emit(json.dumps(
+                maintenance_refusal(**payload), sort_keys=True,
+            ), stream=sys.stderr)
         if flow is not None:
             flow.finish('failed', detail='another maintenance operation is active')
         return exit_codes.FAILED

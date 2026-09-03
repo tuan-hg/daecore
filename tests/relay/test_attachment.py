@@ -12,12 +12,12 @@ from http.server import BaseHTTPRequestHandler
 
 import pytest
 
+from daecore import relay as mcp_relay
 from daecore.daemon import pidfile as daemon_pidfile
-from daecore.scripts import mcp_relay
+from tests.relay._attachment_support import TOKEN, TicketVerifier
+from tests.relay._support import load_relay as _load_relay
+from tests.relay._support import run_http_server
 from tests.scripts.mcp_launcher._support import load_launcher
-from tests.scripts.mcp_relay._attachment_support import TOKEN
-from tests.scripts.mcp_relay._support import load_relay as _load_relay
-from tests.scripts.mcp_relay._support import run_http_server
 
 
 @pytest.fixture
@@ -49,9 +49,20 @@ class _AttachmentHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):  # noqa: N802 - stdlib handler contract
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        body = self.rfile.read(length) if length else b""
+        if self.path == mcp_relay.ATTACH_ROUTE_CHALLENGE:
+            # Credential acquisition is not attachment traffic; it never
+            # enters ``seen`` so the lease sequence below stays observable.
+            status, answer = type(self).verifier.challenge(body)
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(answer).encode("utf-8"))
+            return
         type(self).seen.append(self.path)
         payload = {}
-        if self.headers.get("X-Daecore-Attach") != type(self).token:
+        if not type(self).verifier.accept(self.headers.get("Authorization")):
             self.send_response(403)
         elif self.path == "/attach/renew":
             type(self).renewals += 1
@@ -81,6 +92,7 @@ def _attachment_daemon(seen: list[str], token: str):
         pass
 
     Handler.token = token
+    Handler.verifier = TicketVerifier(token)
     Handler.seen = seen
     Handler.renewals = 0
     with run_http_server(Handler) as (_host, port):
@@ -232,7 +244,7 @@ def test_attachment_auto_spawn_stops_after_one_bounded_recovery_episode(
     attachment = mcp_relay._ConversationAttachment(
         "127.0.0.1", 7424, 60.0,
     )
-    monkeypatch.setattr(mcp_relay, "_tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(mcp_relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(mcp_relay, "_native_lifecycle_disabled", lambda: False)
     monkeypatch.setattr(mcp_relay, "_update_in_progress", lambda: False)
     monkeypatch.setattr(
@@ -255,7 +267,7 @@ def test_successful_attachment_reopens_the_budget_for_a_later_outage(monkeypatch
     attachment = mcp_relay._ConversationAttachment(
         "127.0.0.1", 7424, 1.0,
     )
-    monkeypatch.setattr(mcp_relay, "_tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(mcp_relay, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(mcp_relay, "_native_lifecycle_disabled", lambda: False)
     monkeypatch.setattr(mcp_relay, "_update_in_progress", lambda: False)
     monkeypatch.setattr(
@@ -360,7 +372,7 @@ def test_explicit_endpoint_recovery_never_starts_a_local_daemon(monkeypatch):
     state = relay_module._RelayState()
     state.observe_downstream(frame)
     out = io.StringIO()
-    monkeypatch.setattr(relay_module, "_tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(relay_module, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(
         relay_module,
         "_maybe_spawn_daemon",

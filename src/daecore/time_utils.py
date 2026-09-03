@@ -1,12 +1,15 @@
 """Canonical wall-clock helpers — tz-aware UTC now, ISO-8601 ``Z`` formatting.
 
-Root leaf: imports stdlib only, so any package (assurance, storage, server,
-memory) can take or render a timestamp without acquiring a memory-schema
-dependency.
+Root leaf: any package (assurance, storage, server, memory) can take or render
+a timestamp without acquiring a memory-schema dependency. Parsing lives in
+:mod:`daecore.relay`, which validates the same timestamps in control-plane
+records without importing this package.
 """
 from __future__ import annotations
 
 from datetime import UTC, datetime
+
+from daecore.relay import parse_time
 
 
 def utc_now() -> datetime:
@@ -17,15 +20,4 @@ def format_time(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace('+00:00', 'Z')
 
 
-def parse_time(value: object) -> datetime | None:
-    """Parse a timezone-qualified ISO-8601 value and normalize it to UTC."""
-    if not isinstance(value, str) or not value:
-        return None
-    normalized = value[:-1] + '+00:00' if value.endswith(('Z', 'z')) else value
-    try:
-        parsed = datetime.fromisoformat(normalized)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        return None
-    return parsed.astimezone(UTC)
+__all__ = ['format_time', 'parse_time', 'utc_now']

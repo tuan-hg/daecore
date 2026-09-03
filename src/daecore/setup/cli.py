@@ -841,7 +841,7 @@ def _build_stable_relay_plan() -> StableRelayPlan:
 
     destination = relay_script_path()
     try:
-        import daecore.scripts.mcp_relay as relay_module
+        import daecore.relay as relay_module
     except ImportError as exc:
         return StableRelayPlan(
             source=None,
@@ -856,7 +856,7 @@ def _build_stable_relay_plan() -> StableRelayPlan:
             source=source,
             destination=destination,
             needs_write=False,
-            error='the active runtime does not contain mcp_relay.py',
+            error='the active runtime does not contain relay.py',
         )
     try:
         payload = source.read_bytes()

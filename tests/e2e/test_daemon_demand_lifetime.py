@@ -104,6 +104,7 @@ def mcp_post(frame, session_id=None, timeout=60.0):
     }
     if session_id:
         headers["Mcp-Session-Id"] = session_id
+    headers.update(auth())
     request = urllib.request.Request(
         f"http://127.0.0.1:{port}/mcp", data=json.dumps(frame).encode("utf-8"),
         headers=headers, method="POST",
@@ -137,12 +138,19 @@ try:
     status, body, _ = http("/attach/ready", {"wait_sec": 1})
     out["ready_without_token_status"] = status
     status, body, _ = http(
-        "/attach/ready", {"wait_sec": 1}, headers={"X-Daecore-Attach": "wrong"},
+        "/attach/ready", {"wait_sec": 1}, headers={"Authorization": "Bearer wrong"},
     )
     out["ready_wrong_token_status"] = status
 
-    auth = {"X-Daecore-Attach": token}
-    status, body, _ = http("/attach/ready", {"wait_sec": 55}, headers=auth)
+    from daecore.relay import acquire_ticket, ticket_header
+
+    def auth():
+        # Every request needs its own single-use ticket minted through the
+        # daemon's challenge; the raw secret never crosses the socket.
+        ticket = acquire_ticket("127.0.0.1", port, token, timeout=5.0)
+        assert ticket is not None, "daemon did not answer the credential challenge"
+        return ticket_header(ticket)
+    status, body, _ = http("/attach/ready", {"wait_sec": 55}, headers=auth())
     out["ready_status"] = status
     out["readiness"] = body.get("readiness")
     out["t_ready"] = round(time.monotonic() - t_spawn, 3)
@@ -181,7 +189,7 @@ try:
         out["first_recall_attempts"] = attempts
         out["first_recall_error"] = first_error
         out["t_first_recall"] = round(time.monotonic() - t_spawn, 3)
-        status, health, _ = http("/health", method="GET")
+        status, health, _ = http("/health", method="GET", headers=auth())
         out["health_attachments"] = (health or {}).get("attachments")
         out["health_readiness"] = (health or {}).get("readiness")
         # No lease is held and the requests finished: the fixed grace must
@@ -196,30 +204,30 @@ try:
 
     elif scenario == "lease_holds":
         status, lease, _ = http(
-            "/attach", {"kind": "conversation", "holder": "drill"}, headers=auth,
+            "/attach", {"kind": "conversation", "holder": "drill"}, headers=auth(),
         )
         assert status == 200, (status, lease)
         attachment_id = lease["attachment_id"]
         out["lease_expires_in"] = lease["expires_in_sec"]
-        status, health, _ = http("/health", method="GET")
+        status, health, _ = http("/health", method="GET", headers=auth())
         out["held_counts"] = health["attachments"]["attachments"]
         # Survive well past the 30s grace while renewing.
         time.sleep(25)
         status, renewed, _ = http(
-            "/attach/renew", {"attachment_id": attachment_id}, headers=auth,
+            "/attach/renew", {"attachment_id": attachment_id}, headers=auth(),
         )
         out["renew_status"] = status
         time.sleep(20)
         out["alive_past_grace"] = proc.poll() is None and tcp_alive()
         # Release; reconnect mid-grace must cancel the pending shutdown.
         status, released, _ = http(
-            "/attach/release", {"attachment_id": attachment_id}, headers=auth,
+            "/attach/release", {"attachment_id": attachment_id}, headers=auth(),
         )
         out["released"] = released.get("released")
         time.sleep(10)
         status, lease2, _ = http(
             "/attach", {"kind": "conversation", "holder": "reconnected-drill"},
-            headers=auth,
+            headers=auth(),
         )
         out["reacquire_status"] = status
         time.sleep(30)
@@ -228,7 +236,7 @@ try:
         )
         status, _released2, _ = http(
             "/attach/release", {"attachment_id": lease2["attachment_id"]},
-            headers=auth,
+            headers=auth(),
         )
         exited = wait_until(lambda: proc.poll() is not None, 65, interval=0.25)
         out["daemon_exited_after_final_release"] = exited
@@ -236,7 +244,7 @@ try:
 
     elif scenario == "relay_holds":
         source_root = Path(os.environ["PYTHONPATH"].split(os.pathsep)[0])
-        relay_script = source_root / "daecore" / "scripts" / "mcp_relay.py"
+        relay_script = source_root / "daecore" / "relay.py"
         relay_proc = subprocess.Popen(
             [sys.executable, str(relay_script)],
             stdin=subprocess.PIPE,
@@ -247,7 +255,7 @@ try:
 
         def relay_attached():
             try:
-                status, health, _ = http("/health", method="GET", timeout=2)
+                status, health, _ = http("/health", method="GET", headers=auth(), timeout=2)
                 return (
                     status == 200
                     and health["attachments"]["attachments"]["conversation"] == 1
@@ -271,11 +279,11 @@ try:
     elif scenario == "keep_running":
         time.sleep(45)
         out["alive_past_grace"] = proc.poll() is None and tcp_alive()
-        status, health, _ = http("/health", method="GET")
+        status, health, _ = http("/health", method="GET", headers=auth())
         out["keep_running_flag"] = health["attachments"]["keep_running"]
         # A planned replacement still drains a resident daemon and the drain
         # advertises itself in the pidfile without losing identity fields.
-        status, drained, _ = http("/admin/replace", {})
+        status, drained, _ = http("/admin/replace", {}, headers=auth())
         out["replace_status"] = status
         out["drain_state"] = drained.get("state")
         record = json.loads(pidfile.read_text(encoding="utf-8"))
@@ -284,7 +292,7 @@ try:
 
     elif scenario == "crash_expiry":
         status, lease, _ = http(
-            "/attach", {"kind": "conversation", "holder": "crashy"}, headers=auth,
+            "/attach", {"kind": "conversation", "holder": "crashy"}, headers=auth(),
         )
         assert status == 200, (status, lease)
         out["lease_expires_in"] = lease["expires_in_sec"]
@@ -335,8 +343,8 @@ def _assert_boundary(result: dict) -> None:
     assert result['token_present'] is True, result
     # A bound TCP port is not the boundary: unauthenticated and
     # wrong-token waits are refused.
-    assert result['ready_without_token_status'] == 403, result
-    assert result['ready_wrong_token_status'] == 403, result
+    assert result['ready_without_token_status'] == 401, result
+    assert result['ready_wrong_token_status'] == 401, result
     assert result['ready_status'] == 200, result
     readiness = result['readiness']
     assert readiness['phase'] == 'ready', result

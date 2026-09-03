@@ -24,6 +24,7 @@ from daecore.daemon.uninstall_transaction import (
     completed_uninstall_allows_install_start,
     recover_uninstall_transaction,
 )
+from daecore.relay import maintenance_refusal
 
 
 @dataclass(frozen=True)
@@ -392,14 +393,7 @@ def render_daemon_spawn_refusal(
     target = sys.stderr if stream is None else stream
     payload = decision.as_dict()
     if isinstance(decision, MaintenanceDecision):
-        payload = {
-            'kind': (
-                'daecore.lifecycle.disabled'
-                if decision.operation == 'disable'
-                else 'daecore.lifecycle.maintenance'
-            ),
-            **payload,
-        }
+        payload = maintenance_refusal(**payload)
         if decision.mode is LifecycleMode.MAINTENANCE:
             try:
                 from daecore.daemon.maintenance.status import read_maintenance_status

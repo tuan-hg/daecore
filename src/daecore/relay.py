@@ -86,22 +86,477 @@ import errno
 import hashlib
 import json
 import os
-import socket
 import sys
 import threading
 import time
 import uuid
 from collections import deque
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 
-# Wire-protocol version mirror of daecore.daemon.identity.RELAY_PROTOCOL_VERSION.
-# Hardcoded here because this module must not import daecore (importing it would
-# re-lock the native .pyd). If the relay<->daemon wire contract is bumped there,
-# bump it here too -- a unit test asserts the two stay in lock-step.
+
+def urlopen(request, timeout=None):
+    """Open one HTTP request through ``urllib.request``, imported on first use.
+
+    ``urllib.request`` drags ``http.client`` and ``ssl`` into the process, and
+    ``urllib.error`` drags ``tempfile``; together they are most of this module's
+    import cost. Daemon, launcher, and setup code import this module for its
+    wire contract on every CLI invocation, so both imports wait until the relay
+    actually talks to a daemon; the error classes are imported inside the
+    functions that catch them. Tests monkeypatch this name.
+    """
+    from urllib.request import urlopen as _urlopen
+
+    if timeout is None:
+        return _urlopen(request)
+    return _urlopen(request, timeout=timeout)
+
+
+def _build_request(url: str, *, data=None, headers=None, method=None):
+    from urllib.request import Request
+
+    return Request(url, data=data, headers=headers or {}, method=method)
+
+
+# --------------------------------------------------------------------------- #
+# Wire and control-plane contract.
+#
+# This module is the one owner of every literal the stdio relay, the daemon,
+# the launcher, and setup must agree on: routes, headers, JSON keys, refusal
+# kinds, file names, states, and schema numbers. Daemon-side code imports
+# these names from here. Nothing here imports ``daecore``: the published relay
+# copy under ``<home>/relay/`` must keep running with no managed runtime on
+# the path, so the dependency points one way only.
+# --------------------------------------------------------------------------- #
+
+# Wire-protocol version of the relay <-> daemon contract (the stdio<->HTTP MCP
+# proxy framing plus the /health, /attach*, and /admin shapes the relay depends
+# on). Bump it ONLY when that contract changes in a way an older relay cannot
+# proxy, never on an ordinary release: it is decoupled from the package
+# version and fingerprint so a relay may adopt a different install of the same
+# protocol across an in-place update without the host re-spawning it. A bump
+# means an old relay must be replaced (the host reconnects via /mcp).
 RELAY_PROTOCOL_VERSION = 1
+
+DEFAULT_DAEMON_HOST = "127.0.0.1"
+DEFAULT_DAEMON_PORT = 7424
+MCP_ROUTE = "/mcp"
+HEALTH_ROUTE = "/health"
+ATTACH_ROUTE_ACQUIRE = "/attach"
+ATTACH_ROUTE_RENEW = "/attach/renew"
+ATTACH_ROUTE_RELEASE = "/attach/release"
+ATTACH_ROUTE_READY = "/attach/ready"
+# Header that carried the pidfile attach secret on the attachment routes before
+# transport authentication; accepted on ``/attach*`` only during the transition.
+# Transport authentication: every request except the public health tier
+# presents the current run's attach secret as a bearer credential. The daemon's
+# authentication gate refuses before dispatch with HTTP 401 and, on the MCP
+# route, a JSON-RPC error frame carrying ``UNAUTHENTICATED_KIND`` so a relay
+# that predates the gate forwards a readable reconnect instruction to its host.
+AUTHORIZATION_HEADER = "Authorization"
+BEARER_SCHEME = "Bearer"
+UNAUTHENTICATED_KIND = "daecore.transport.unauthenticated"
+UNAUTHENTICATED_ERROR_CODE = -32001
+UNAUTHENTICATED_MESSAGE = (
+    "Daecore daemon refused the request: transport authentication required. "
+    "Reconnect this host so it starts a current relay."
+)
+# The health document a caller without a credential may read. Everything else
+# in ``/health`` (home path, attachments, readiness, execution profile, lock
+# state) is served only to an authenticated caller.
+PUBLIC_HEALTH_FIELDS = (
+    "pid",
+    "version",
+    "protocol_version",
+    "runtime_fingerprint",
+    "started_at",
+    "drain",
+)
+# Exact refusal text the drain gate returns with HTTP 503; the relay's
+# never-sent classification matches it.
+DRAIN_REFUSAL_ERROR = "daemon draining"
+
+
+# Per-frame tickets. A client posts a fresh nonce to ``/attach/challenge``;
+# the daemon answers with ``challenge_answer``: its current bucket plus a keyed
+# digest over the client nonce, which proves the listener holds this run's
+# secret and lets issuance keep no state. The client then presents
+# ``Bearer v1.<c>.<answer>.<HMAC(secret, "cli" | c | answer)>``; the daemon
+# recomputes the answer for its current or previous bucket and remembers each
+# accepted authenticator until its window closes, so a captured ticket cannot
+# be replayed and an unauthenticated flood has nothing to evict.
+ATTACH_ROUTE_CHALLENGE = "/attach/challenge"
+TICKET_VERSION = "v1"
+NONCE_HEX_LENGTH = 32
+# Width of one challenge bucket. An answer verifies in the bucket that issued
+# it and the next one, so a ticket lives between one and two widths.
+CHALLENGE_TTL_SEC = 30.0
+# A challenge body is one JSON object with a 32-hex nonce; anything larger is
+# refused before it is read.
+CHALLENGE_BODY_LIMIT = 1024
+_BUCKET_HEX_LENGTH = 8
+_ANSWER_LABEL = b"srv"
+_CLIENT_TICKET_LABEL = b"cli"
+
+
+def new_nonce() -> str:
+    """A fresh client nonce: 16 random bytes as lower hex."""
+    import secrets
+
+    return secrets.token_hex(NONCE_HEX_LENGTH // 2)
+
+
+def is_nonce(value) -> bool:
+    return is_lower_hex(value, NONCE_HEX_LENGTH)
+
+
+def _keyed_digest(secret: str, label: bytes, *parts: str) -> str:
+    import hmac
+
+    message = label + b"".join(part.encode("ascii") for part in parts)
+    return hmac.new(secret.encode("ascii"), message, "sha256").hexdigest()
+
+
+def challenge_bucket(now: float) -> int:
+    """The challenge bucket a clock reading falls in."""
+    return int(now // CHALLENGE_TTL_SEC)
+
+
+def challenge_answer(secret: str, client_nonce: str, bucket: int) -> str:
+    """The daemon's answer to a challenge: the bucket as eight hex digits, then
+    the first 24 of ``HMAC(secret, "srv" | client_nonce | bucket)``.
+
+    Deterministic for one client nonce and bucket, so issuing a challenge
+    stores nothing and an unauthenticated flood has nothing to evict. Only a
+    holder of the secret can produce or check the value, which is what proves
+    the listener to the client before any content leaves.
+    """
+    head = f"{bucket & 0xFFFFFFFF:0{_BUCKET_HEX_LENGTH}x}"
+    digest = _keyed_digest(secret, _ANSWER_LABEL, client_nonce, head)
+    return head + digest[: NONCE_HEX_LENGTH - _BUCKET_HEX_LENGTH]
+
+
+def challenge_answer_bucket(value) -> int | None:
+    """The bucket a presented answer claims, or ``None`` when malformed."""
+    if not is_nonce(value):
+        return None
+    return int(value[:_BUCKET_HEX_LENGTH], 16)
+
+
+def challenge_answer_matches(secret: str, client_nonce: str, presented) -> bool:
+    """Constant-time check that ``presented`` was minted from ``secret``."""
+    bucket = challenge_answer_bucket(presented)
+    if bucket is None:
+        return False
+    return proof_matches(challenge_answer(secret, client_nonce, bucket), presented)
+
+
+def client_ticket_mac(secret: str, client_nonce: str, answer: str) -> str:
+    """The authenticator a client presents once the answer verified."""
+    return _keyed_digest(secret, _CLIENT_TICKET_LABEL, client_nonce, answer)
+
+
+def proof_matches(expected: str, presented) -> bool:
+    """Constant-time comparison that treats a malformed value as a mismatch."""
+    import hmac
+
+    if not isinstance(presented, str):
+        return False
+    try:
+        return hmac.compare_digest(expected.encode("ascii"), presented.encode("ascii"))
+    except UnicodeEncodeError:
+        return False
+
+
+def format_ticket(client_nonce: str, answer: str, mac: str) -> str:
+    return f"{TICKET_VERSION}.{client_nonce}.{answer}.{mac}"
+
+
+def parse_ticket(value) -> tuple[str, str, str] | None:
+    """Split a presented ticket into ``(client_nonce, answer, mac)``.
+
+    Anything that is not exactly ``v1.<nonce>.<nonce>.<64 lower hex>`` is
+    ``None``; the caller treats that as a failed credential, never an error.
+    """
+    if not isinstance(value, str):
+        return None
+    parts = value.split(".")
+    if len(parts) != 4 or parts[0] != TICKET_VERSION:
+        return None
+    _version, client_nonce, answer, mac = parts
+    if not (is_nonce(client_nonce) and is_nonce(answer)):
+        return None
+    if not is_lower_hex(mac, 64):
+        return None
+    return client_nonce, answer, mac
+
+
+def ticket_from_challenge(secret: str, client_nonce: str, presented) -> str | None:
+    """The ticket for one verified challenge answer, or ``None`` when the
+    answer does not prove ``secret``.
+
+    Every first-party client derives its ticket here, so a listener that fails
+    the proof receives nothing derived from the secret.
+    """
+    if not challenge_answer_matches(secret, client_nonce, presented):
+        return None
+    return format_ticket(
+        client_nonce, presented, client_ticket_mac(secret, client_nonce, presented),
+    )
+
+
+def ticket_header(ticket: str) -> dict[str, str]:
+    """The ``Authorization`` header carrying one per-frame ticket."""
+    return {AUTHORIZATION_HEADER: f"{BEARER_SCHEME} {ticket}"}
+
+
+# Why a challenge yielded no ticket. The reason names the cause in operator
+# errors and Doctor findings; none of them ever sends content to the listener.
+TICKET_OK = "ok"
+TICKET_UNREACHABLE = "unreachable"
+TICKET_NO_ROUTE = "no-route"
+TICKET_UNPROVEN = "unproven"
+TICKET_MALFORMED = "malformed"
+
+
+def acquire_ticket_detail(
+    host: str,
+    port: int,
+    secret: str,
+    *,
+    timeout: float = 2.0,
+    client_nonce: str | None = None,
+) -> tuple[str | None, str]:
+    """Challenge the daemon at ``host:port``; return ``(ticket, reason)``.
+
+    ``ticket`` is ``None`` when the listener cannot be reached
+    (``TICKET_UNREACHABLE``), has no challenge route (``TICKET_NO_ROUTE``),
+    answers with something that is not a challenge (``TICKET_MALFORMED``), or
+    answers with a proof that does not match ``secret`` (``TICKET_UNPROVEN``).
+    In every one of those cases nothing derived from the secret has left this
+    process, and the caller must not send content to that listener.
+    """
+    from urllib.error import HTTPError
+
+    nonce = client_nonce or new_nonce()
+    request = _build_request(
+        http_url(host, port, ATTACH_ROUTE_CHALLENGE),
+        data=json.dumps({"nonce": nonce}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=max(0.1, timeout)) as response:  # noqa: S310 - localhost daemon
+            if int(response.status) != 200:
+                return None, TICKET_MALFORMED
+            payload = json.loads(response.read(65_536).decode("utf-8"))
+    except HTTPError as exc:
+        return None, TICKET_NO_ROUTE if exc.code == 404 else TICKET_UNREACHABLE
+    except OSError:
+        return None, TICKET_UNREACHABLE
+    except (UnicodeError, ValueError):
+        return None, TICKET_MALFORMED
+    if not isinstance(payload, dict):
+        return None, TICKET_MALFORMED
+    answer = payload.get("nonce")
+    if not is_nonce(answer):
+        return None, TICKET_MALFORMED
+    ticket = ticket_from_challenge(secret, nonce, answer)
+    if ticket is None:
+        return None, TICKET_UNPROVEN
+    return ticket, TICKET_OK
+
+
+def acquire_ticket(
+    host: str,
+    port: int,
+    secret: str,
+    *,
+    timeout: float = 2.0,
+    client_nonce: str | None = None,
+) -> str | None:
+    """Challenge the daemon and mint one ticket, or ``None`` when unproven."""
+    return acquire_ticket_detail(
+        host, port, secret, timeout=timeout, client_nonce=client_nonce,
+    )[0]
+
+
+def credential_header_detail(
+    host: str,
+    port: int,
+    secret: str,
+    *,
+    timeout: float = 2.0,
+) -> tuple[dict[str, str] | None, str]:
+    """One request's ``Authorization`` header plus the acquisition reason."""
+    ticket, reason = acquire_ticket_detail(host, port, secret, timeout=timeout)
+    return (None if ticket is None else ticket_header(ticket)), reason
+
+
+def credential_header(
+    host: str,
+    port: int,
+    secret: str,
+    *,
+    timeout: float = 2.0,
+) -> dict[str, str] | None:
+    """One request's ``Authorization`` header, or ``None`` when unproven."""
+    return credential_header_detail(host, port, secret, timeout=timeout)[0]
+
+
+def unauthenticated_jsonrpc_error(request_id, *, reconnect_required: bool = True) -> dict:
+    """The typed JSON-RPC refusal the gate returns on the MCP route."""
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "error": {
+            "code": UNAUTHENTICATED_ERROR_CODE,
+            "message": UNAUTHENTICATED_MESSAGE,
+            "data": {
+                "kind": UNAUTHENTICATED_KIND,
+                "reconnect_required": bool(reconnect_required),
+            },
+        },
+    }
+
+
+def public_health_view(snapshot: dict) -> dict:
+    """Project a full health snapshot onto the unauthenticated field set.
+
+    ``drain`` keeps only its ``state``; every other public field is copied as
+    published. Missing fields stay missing rather than becoming ``None`` so the
+    public document never asserts a value the daemon did not compute.
+    """
+    view: dict = {}
+    for key in PUBLIC_HEALTH_FIELDS:
+        if key not in snapshot:
+            continue
+        value = snapshot[key]
+        if key == "drain":
+            value = {"state": value.get("state")} if isinstance(value, dict) else None
+        view[key] = value
+    return view
+
+
+def is_unauthenticated_refusal(payload) -> bool:
+    """Whether a decoded refusal body is the gate's typed 401.
+
+    Recognizes both the JSON-RPC shape (``error.data.kind``) used on the MCP
+    route and the plain ``{"error", "kind"}`` shape used elsewhere.
+    """
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("kind") == UNAUTHENTICATED_KIND:
+        return True
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        return False
+    data = error.get("data")
+    return isinstance(data, dict) and data.get("kind") == UNAUTHENTICATED_KIND
+
+# ``params._meta`` keys stamped on forwarded requests, and the delivery-receipt
+# key and acknowledgement method (see the receipts section below).
+CWD_META_KEY = "cwd"
+EPISODE_META_KEY = "daecore/episode"
+RECEIPT_META_KEY = "daecore/receipt"
+RECEIPT_ACK_METHOD = "daecore/receipt/ack"
+
+# ``kind`` of the structured lifecycle refusals printed to stderr as JSON.
+LIFECYCLE_MAINTENANCE_KIND = "daecore.lifecycle.maintenance"
+LIFECYCLE_DISABLED_KIND = "daecore.lifecycle.disabled"
+UNINSTALL_RECOVERY_KIND = "daecore.lifecycle.uninstall-recovery"
+
+# Files under the Daecore home the relay reads and the daemon or updater writes.
+PIDFILE_NAME = "daemon.pid"
+UPDATE_LOCK_NAME = "update.lock"
+BOOT_LOG_NAME = "daemon-boot.log"
+SENTINEL_FILENAME = "disabled"
+
+# ``daemon.pid`` document schema and lifecycle states (parser below).
+PIDFILE_SCHEMA = 2
+PIDFILE_STATE_RUNNING = "running"
+PIDFILE_STATE_DRAINING = "draining"
+PIDFILE_STATE_SHUTDOWN_INCOMPLETE = "shutdown-incomplete"
+PIDFILE_KNOWN_STATES = frozenset({
+    PIDFILE_STATE_RUNNING,
+    PIDFILE_STATE_DRAINING,
+    PIDFILE_STATE_SHUTDOWN_INCOMPLETE,
+})
+
+# Durable external lifecycle records, kept outside every removable home
+# (path builders and validators in the startup section).
+LIFECYCLE_LOCK_NAME = "lifecycle.lock"
+UNINSTALL_JOURNAL_NAME = "uninstall-transaction.json"
+MAINTENANCE_INTENT_NAME = "maintenance-intent.json"
+MAINTENANCE_MANIFEST_NAME = "maintenance-operation.json"
+UNINSTALL_JOURNAL_SCHEMA_VERSION = 2
+UNINSTALL_RECOVERABLE_PHASES = frozenset({
+    "committed", "applying", "verifying", "recovery_failed",
+})
+UNINSTALL_JOURNAL_PHASES = frozenset({
+    "prepared", "complete", *UNINSTALL_RECOVERABLE_PHASES,
+})
+MAINTENANCE_INTENT_SCHEMA_VERSION = 1
+MAINTENANCE_INTENT_KEYS = frozenset({
+    "schema_version",
+    "operation",
+    "owner_pid",
+    "owner_start_identity",
+    "correlation_id",
+    "preexisting_user_disabled",
+    "created_at",
+    "intent_hash",
+})
+# Byte-range lock position inside ``lifecycle.lock``; far past the JSON body so
+# Windows' mandatory byte locks leave the state readable while held.
+LIFECYCLE_LOCK_BYTE = 1 << 29
+
+
+# Canonical JSON and scalar validators for sealed control-plane records. The
+# daemon's journals, intents, manifests, and relocation markers hash and
+# validate through these, so a record the daemon sealed is one the relay reads.
+
+
+def canonical_json_bytes(value) -> bytes:
+    return json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")
+
+
+def canonical_sha256(value) -> str:
+    """Hex SHA-256 of the canonical JSON encoding of ``value``."""
+    return hashlib.sha256(canonical_json_bytes(value)).hexdigest()
+
+
+def is_lower_hex(value, length: int) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == length
+        and value == value.lower()
+        and all(char in "0123456789abcdef" for char in value)
+    )
+
+
+def is_unicode_scalar_text(value) -> bool:
+    """Whether a value can be represented as canonical UTF-8 JSON."""
+    return isinstance(value, str) and all(
+        not 0xD800 <= ord(char) <= 0xDFFF for char in value
+    )
+
+
+def parse_time(value) -> datetime | None:
+    """Parse a timezone-qualified ISO-8601 value and normalize it to UTC."""
+    if not isinstance(value, str) or not value:
+        return None
+    normalized = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(UTC)
+
 
 # MCP protocol version the relay advertises if it must synthesize an initialize
 # (it normally replays the host's captured initialize verbatim).
@@ -123,8 +578,6 @@ def _relay_era_override() -> str | None:
     raw = os.environ.get("DAECORE_RELAY_ERA", "").strip().lower()
     return raw if raw in (_ERA_MODERN, _ERA_LEGACY) else None
 
-_DEFAULT_HOST = "127.0.0.1"
-_DEFAULT_PORT = 7424
 
 # The directory the MCP host spawned this relay in == the workspace the user is
 # editing. Captured ONCE at import (the relay never chdir's), so concurrent
@@ -171,8 +624,6 @@ _EPISODE = str(uuid.uuid4())
 # refused for anyway.
 # --------------------------------------------------------------------------- #
 
-_RECEIPT_META_KEY = "daecore/receipt"
-_RECEIPT_ACK_METHOD = "daecore/receipt/ack"
 # One attempt, short timeout, and a hard ceiling on the whole flush. The
 # daemon is a localhost process; an ack that cannot land in this budget is an
 # ack that is not going to land.
@@ -195,9 +646,9 @@ def _strip_receipt(frame: dict) -> tuple[str, str] | None:
     if not isinstance(result, dict):
         return None
     meta = result.get("_meta")
-    if not isinstance(meta, dict) or _RECEIPT_META_KEY not in meta:
+    if not isinstance(meta, dict) or RECEIPT_META_KEY not in meta:
         return None
-    token = meta.pop(_RECEIPT_META_KEY, None)
+    token = meta.pop(RECEIPT_META_KEY, None)
     if not meta:
         result.pop("_meta", None)
     if not isinstance(token, str) or not token:
@@ -224,7 +675,7 @@ def _ack_frame(token: str, digest: str) -> dict:
     return {
         "jsonrpc": "2.0",
         "id": f"daecore-ack-{uuid.uuid4()}",
-        "method": _RECEIPT_ACK_METHOD,
+        "method": RECEIPT_ACK_METHOD,
         "params": {"token": token, "responseDigest": digest},
     }
 
@@ -262,7 +713,7 @@ def _refuse_host_ack(out, state: _RelayState, frame: dict) -> bool:
     somehow learned the method name must not be able to reach it, because
     reaching it is how delivery credit is claimed.
     """
-    if frame.get("method") != _RECEIPT_ACK_METHOD:
+    if frame.get("method") != RECEIPT_ACK_METHOD:
         return False
     rid = _frame_id(frame)
     if rid is not None:
@@ -279,12 +730,13 @@ def _refuse_host_ack(out, state: _RelayState, frame: dict) -> bool:
 # daecore.paths.home and mcp_launcher._read_pidfile / _resolve_daemon_url).
 # --------------------------------------------------------------------------- #
 
-def _daecore_home() -> Path:
-    """Resolve DAECORE_HOME (env wins, else ~/.daecore).
+def daecore_home() -> Path:
+    """Resolve the Daecore home: ``DAECORE_HOME`` when set to a non-blank
+    value, else ``~/.daecore``.
 
-    Stdlib-only duplicate of ``daecore.paths.home``. Importing the real helper
-    would cross the relay's zero-Daecore-import boundary and let future
-    transitive imports bind this stable process to managed runtime files.
+    ``daecore.paths.home`` delegates here so the relay, the daemon, and the
+    CLI resolve one directory. The directory is not created; callers create
+    on demand.
     """
     override = os.environ.get("DAECORE_HOME", "").strip()
     if override:
@@ -292,18 +744,30 @@ def _daecore_home() -> Path:
     return Path.home() / ".daecore"
 
 
-def _native_lifecycle_state() -> str:
-    """Mirror the tri-state disable-sentinel probe without imports.
+def user_sentinel_path(home: Path) -> Path:
+    """The installation-wide disable sentinel."""
+    return home / SENTINEL_FILENAME
 
-    'disabled' when a fence is readable in either scope, 'indeterminate'
-    when the filesystem would not say (permission fault, damaged storage),
-    else 'enabled'. Mirrors ``sentinel_lifecycle.sentinel_state_any``.
+
+def project_sentinel_path(project_root: Path) -> Path:
+    """The workspace-scoped disable sentinel under ``<root>/.daecore``."""
+    return (project_root / ".daecore").resolve() / SENTINEL_FILENAME
+
+
+def disable_sentinel_state(paths) -> str:
+    """Compose the tri-state disable probe over sentinel ``paths``.
+
+    A readable sentinel anywhere is ``disabled``. Otherwise a path the
+    filesystem would not answer for (permission fault, damaged storage) leaves
+    the composition ``indeterminate``, because the fence the operator may have
+    set there cannot be ruled out by the paths that did read cleanly; only
+    when every path is definitely absent is the state ``enabled``.
+    ``Path.exists()`` swallows those faults into ``False``, so the stat runs
+    directly. Gates that admit a spawn, a serve, or a mutation treat
+    ``indeterminate`` as fenced.
     """
-    candidates = [_daecore_home() / "disabled"]
-    if _LAUNCH_CWD is not None:
-        candidates.append(Path(_LAUNCH_CWD) / ".daecore" / "disabled")
     state = "enabled"
-    for candidate in candidates:
+    for candidate in paths:
         try:
             candidate.stat()
         except (FileNotFoundError, NotADirectoryError):
@@ -313,6 +777,14 @@ def _native_lifecycle_state() -> str:
             continue
         return "disabled"
     return state
+
+
+def _native_lifecycle_state() -> str:
+    """Disable state for this relay: user scope plus the launch workspace."""
+    candidates = [user_sentinel_path(daecore_home())]
+    if _LAUNCH_CWD is not None:
+        candidates.append(project_sentinel_path(Path(_LAUNCH_CWD)))
+    return disable_sentinel_state(candidates)
 
 
 def _native_lifecycle_disabled() -> bool:
@@ -325,25 +797,34 @@ def _native_lifecycle_disabled() -> bool:
     return _native_lifecycle_state() != "enabled"
 
 
+def pidfile_path(home: Path) -> Path:
+    """The daemon's published identity record under ``home``."""
+    return home / PIDFILE_NAME
+
+
 def _pidfile_path() -> Path:
-    return _daecore_home() / "daemon.pid"
+    return pidfile_path(daecore_home())
 
 
 _BOOT_LOG_ROTATE_BYTES = 1_000_000
 
 
-def _open_daemon_boot_log(cmd: list[str]):
+def boot_log_path(home: Path) -> Path:
+    """The bounded log every daemon spawner appends the child's stderr to."""
+    return home / BOOT_LOG_NAME
+
+
+def open_daemon_boot_log(cmd: list[str], home: Path):
     """Open the shared daemon boot log for a spawned daemon's stderr, or None.
 
-    Stdlib-only mirror of ``mcp_launcher._open_daemon_boot_log``: a spawn
-    whose stderr goes to DEVNULL dies invisibly (faulthandler, atexit,
-    and the CLI crash handler all live inside the process and cannot
-    record a death the process does not get to handle), so the relay
-    appends daemon stderr to the same bounded log the launcher uses.
-    Best-effort: any failure returns None and the caller falls back to
-    DEVNULL; a failed rotation degrades to appending in place.
+    A spawn whose stderr goes to DEVNULL dies invisibly (faulthandler, atexit,
+    and the CLI crash handler all live inside the process and cannot record a
+    death the process does not get to handle), so the relay and the launcher
+    append daemon stderr to one bounded log. Best-effort: any failure returns
+    None and the caller falls back to DEVNULL; a failed rotation degrades to
+    appending in place.
     """
-    path = _daecore_home() / "daemon-boot.log"
+    path = boot_log_path(home)
     try:
         try:
             if path.stat().st_size > _BOOT_LOG_ROTATE_BYTES:
@@ -370,26 +851,39 @@ def _open_daemon_boot_log(cmd: list[str]):
     return handle
 
 
-def _update_lock_path() -> Path:
-    return _daecore_home() / "update.lock"
+def _open_daemon_boot_log(cmd: list[str]):
+    return open_daemon_boot_log(cmd, daecore_home())
 
 
-def _read_update_lock_state() -> dict | None:
-    """Return parsed ``update.lock`` state, or None if absent/corrupt.
+def update_lock_path(home: Path) -> Path:
+    """The persistent OS-lock file ``daecore update`` holds while it installs."""
+    return home / UPDATE_LOCK_NAME
+
+
+def read_lock_state(path: Path) -> dict | None:
+    """Return a held-handle lock's JSON state, or None if absent or corrupt.
 
     A reader must never unlink the persistent OS-lock inode. Only the lock
     owner publishes active/idle state; deleting the file could let another
-    updater lock a replacement inode while the first still holds the old one.
+    holder lock a replacement inode while the first still holds the old one.
     """
     try:
-        return json.loads(_update_lock_path().read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return data if isinstance(data, dict) else None
 
 
-def _update_lock_pid_is_alive(pid: int) -> bool:
-    """Probe liveness for the pid recorded in the update-lock state."""
-    if pid <= 0:
+def pid_is_alive(pid) -> bool:
+    """Whether ``pid`` names a live process, probed with the minimal right.
+
+    Windows: ``OpenProcess(SYNCHRONIZE)``; a handle means alive and is closed
+    at once. Never ``os.kill`` there: signal 0 can terminate the target instead
+    of probing it. POSIX: ``os.kill(pid, 0)``; ``ProcessLookupError`` is gone,
+    ``PermissionError`` is alive but unsignalable, a clean return is alive.
+    Non-integer, boolean, and non-positive values are never alive.
+    """
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         return False
     if os.name == "nt":
         import ctypes
@@ -412,46 +906,43 @@ def _update_lock_pid_is_alive(pid: int) -> bool:
     return True
 
 
-def _update_in_progress() -> bool:
-    """True while ``daecore update`` records an active, live owner.
+def update_in_progress(home: Path) -> bool:
+    """True while ``daecore update`` records an active, live owner under ``home``.
 
-    This stdlib-only reader mirrors the launcher and daemon readers. It never
-    ages out or unlinks the persistent lock inode; process death releases the
-    OS lock, while the recorded pid distinguishes a live transaction from a
-    crashed owner's leftover state.
+    Held iff the lock's JSON ``state`` is ``active`` and the recorded pid is
+    alive; mtime never decides. A crashed updater leaves ``active`` behind with
+    a dead pid (the OS released the lock when the process died), so that reads
+    False. The file is never unlinked here: the lock's own acquire/release
+    protocol owns its lifecycle, and a reader that deleted it could let a
+    second updater create and lock a new inode while the first is still
+    installing.
     """
-    state = _read_update_lock_state()
-    if not isinstance(state, dict) or state.get("state") != "active":
+    state = read_lock_state(update_lock_path(home))
+    if state is None or state.get("state") != "active":
+        return False
+    raw_pid = state.get("pid")
+    if isinstance(raw_pid, bool):
         return False
     try:
-        pid = int(state.get("pid"))
+        pid = int(raw_pid)
     except (TypeError, ValueError):
         return False
-    return _update_lock_pid_is_alive(pid)
+    return pid_is_alive(pid)
 
 
-# Mirrored pidfile schema constant. The daemon-side authority is
-# ``daecore.daemon.pidfile.PIDFILE_SCHEMA``; an exact compatibility test pins
-# this mirror (and ``_parse_pidfile_document`` below) to it.
-_PIDFILE_SCHEMA = 2
-
-# Mirrored drain-refusal literal. The daemon-side authority is
-# ``daecore.server.transport.DRAIN_REFUSAL_ERROR``; a compatibility test pins
-# this mirror so a wording edit in the drain gate cannot silently break the
-# never-sent classification.
-_DRAIN_REFUSAL_ERROR = "daemon draining"
+def _update_in_progress() -> bool:
+    return update_in_progress(daecore_home())
 
 
-def _parse_pidfile_document(raw: str) -> dict | None:
-    """Classify one pidfile document. Mirror of
-    ``daecore.daemon.pidfile.parse_pidfile_document`` — the relay may not
-    import daecore, so this copy is pinned field-for-field by an exact
-    compatibility test over every written and legacy shape.
+def parse_pidfile_document(raw: str) -> dict | None:
+    """Classify one ``daemon.pid`` document.
 
     Returns ``{kind, schema, state, pid, fields}`` or ``None`` when the
     document is absent-equivalent or malformed. ``kind`` is ``current``
     (this schema), ``legacy`` (pre-schema dict or bare integer PID), or
-    ``unsupported`` (newer schema). The relay's trust rows: ``host``/``port``/
+    ``unsupported`` (newer schema). ``daecore.daemon.pidfile`` wraps this dict
+    into its ``PidfileRead`` record; trust is decided per caller from its
+    documented row, never here. The relay's own rows: ``host``/``port``/
     ``tool_timeout_sec``/``python_executable`` plus the generation tuple from
     ``fields``; ``attach_token`` only from a ``current`` document.
     """
@@ -464,7 +955,7 @@ def _parse_pidfile_document(raw: str) -> dict | None:
         pid = None
     if pid is not None and pid > 0:
         return {
-            "kind": "legacy", "schema": None, "state": "running",
+            "kind": "legacy", "schema": None, "state": PIDFILE_STATE_RUNNING,
             "pid": pid, "fields": {"pid": pid},
         }
     try:
@@ -485,15 +976,15 @@ def _parse_pidfile_document(raw: str) -> dict | None:
         parsed_pid = None
     state = data.get("state")
     if not isinstance(state, str) or not state:
-        state = "running"
+        state = PIDFILE_STATE_RUNNING
     schema = data.get("schema")
     if schema is None:
         kind = "legacy"
         schema_value = None
-    elif not isinstance(schema, bool) and isinstance(schema, int) and schema == _PIDFILE_SCHEMA:
+    elif not isinstance(schema, bool) and isinstance(schema, int) and schema == PIDFILE_SCHEMA:
         kind = "current"
         schema_value = schema
-    elif not isinstance(schema, bool) and isinstance(schema, int) and schema > _PIDFILE_SCHEMA:
+    elif not isinstance(schema, bool) and isinstance(schema, int) and schema > PIDFILE_SCHEMA:
         kind = "unsupported"
         schema_value = schema
     else:
@@ -506,13 +997,18 @@ def _parse_pidfile_document(raw: str) -> dict | None:
     }
 
 
-def _read_pidfile_record() -> dict | None:
-    """Classified pidfile parse, or None if absent / unreadable / malformed."""
+def read_pidfile_record(path: Path) -> dict | None:
+    """Read and classify the pidfile at ``path``; None if absent, unreadable,
+    or malformed."""
     try:
-        raw = _pidfile_path().read_text(encoding="utf-8")
+        raw = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return None
-    return _parse_pidfile_document(raw)
+    return parse_pidfile_document(raw)
+
+
+def _read_pidfile_record() -> dict | None:
+    return read_pidfile_record(_pidfile_path())
 
 
 def _read_pidfile() -> dict | None:
@@ -537,7 +1033,7 @@ def _daemon_generation_from_pidfile(url: str) -> tuple[str, int, str, str, str] 
     if not pidfile:
         return None
     try:
-        url_host, url_port = _parse_host_port(url)
+        url_host, url_port = parse_host_port(url)
         pid_host = str(pidfile["host"])
         pid_port = int(pidfile["port"])
     except (KeyError, TypeError, ValueError):
@@ -559,16 +1055,6 @@ def _daemon_generation_from_pidfile(url: str) -> tuple[str, int, str, str, str] 
     )
 
 
-def _env_int(name: str, default: int) -> int:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        return default
-
-
 def _env_float(name: str, default: float) -> float:
     raw = os.environ.get(name, "").strip()
     if not raw:
@@ -579,24 +1065,25 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-def _ensure_mcp_path(url: str) -> str:
+def ensure_mcp_path(url: str) -> str:
     """Append ``/mcp`` to a bare root URL; leave an explicit path untouched."""
     from urllib.parse import urlparse, urlunparse
 
     parsed = urlparse(url)
     if parsed.path in ("", "/"):
-        return urlunparse(parsed._replace(path="/mcp"))
+        return urlunparse(parsed._replace(path=MCP_ROUTE))
     return url
 
 
-def _parse_host_port(url: str) -> tuple[str, int]:
+def parse_host_port(url: str) -> tuple[str, int]:
+    """Extract ``(host, port)`` from an absolute http(s) daemon URL."""
     from urllib.parse import urlparse
 
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or parsed.hostname is None:
         raise ValueError("daemon URL must be an absolute http(s) URL")
     try:
-        port = parsed.port if parsed.port is not None else _DEFAULT_PORT
+        port = parsed.port if parsed.port is not None else DEFAULT_DAEMON_PORT
     except ValueError as exc:
         raise ValueError("daemon URL carries an invalid port") from exc
     if not 1 <= port <= 65535:
@@ -604,8 +1091,8 @@ def _parse_host_port(url: str) -> tuple[str, int]:
     return parsed.hostname, port
 
 
-def _http_url(host: str, port: int, path: str) -> str:
-    """Native-free mirror of ``daecore._http_endpoint.http_url``."""
+def http_url(host: str, port: int, path: str) -> str:
+    """Build an HTTP URL, bracketing an IPv6 host exactly once."""
     if not path.startswith('/'):
         raise ValueError('HTTP endpoint path must start with /')
     normalized = str(host).strip()
@@ -617,19 +1104,23 @@ def _http_url(host: str, port: int, path: str) -> str:
     return f'http://{authority_host}:{int(port)}{path}'
 
 
-def _resolve_daemon_url() -> tuple[str, str, int, bool]:
-    """Return ``(url, host, port, explicit)``.
+def resolve_daemon_url(home: Path) -> tuple[str, str, int, bool]:
+    """Return ``(url, host, port, explicit)`` for the daemon to probe or proxy.
 
-    Order: ``DAECORE_DAEMON_URL`` env override -> pidfile -> defaults. The
-    fourth element marks an explicit operator URL override. Stdlib-only
-    duplicate of ``mcp_launcher._resolve_daemon_url`` (no daecore import).
+    Order: ``DAECORE_DAEMON_URL`` -> the pidfile under ``home`` -> the default
+    loopback host with ``DAECORE_DAEMON_PORT`` (default 7424). The last
+    element marks an explicit operator override, trusted as an operator
+    decision and never authorizing a local spawn. An explicit bare root URL
+    gains ``/mcp``; a path the operator chose is kept. A malformed URL or port
+    raises ``ValueError`` so callers report it instead of probing a guess.
     """
     explicit_url = os.environ.get("DAECORE_DAEMON_URL", "").strip()
     if explicit_url:
-        host, port = _parse_host_port(explicit_url)
-        return _ensure_mcp_path(explicit_url), host, port, True
+        host, port = parse_host_port(explicit_url)
+        return ensure_mcp_path(explicit_url), host, port, True
 
-    pidfile = _read_pidfile()
+    record = read_pidfile_record(pidfile_path(home))
+    pidfile = None if record is None else record["fields"]
     if pidfile and "host" in pidfile and "port" in pidfile:
         try:
             host = str(pidfile["host"])
@@ -639,18 +1130,28 @@ def _resolve_daemon_url() -> tuple[str, str, int, bool]:
             port = int(raw_port)
             if not host or not 1 <= port <= 65535:
                 raise ValueError("invalid endpoint")
-            return _http_url(host, port, '/mcp'), host, port, False
+            return http_url(host, port, MCP_ROUTE), host, port, False
         except (TypeError, ValueError):
             pass
 
-    host = _DEFAULT_HOST
-    port = _env_int("DAECORE_DAEMON_PORT", _DEFAULT_PORT)
+    raw_port = os.environ.get("DAECORE_DAEMON_PORT", "").strip()
+    try:
+        port = int(raw_port) if raw_port else DEFAULT_DAEMON_PORT
+    except ValueError as exc:
+        raise ValueError("DAECORE_DAEMON_PORT must be an integer port") from exc
     if not 1 <= port <= 65535:
         raise ValueError("DAECORE_DAEMON_PORT must be between 1 and 65535")
-    return _http_url(host, port, '/mcp'), host, port, False
+    url = http_url(DEFAULT_DAEMON_HOST, port, MCP_ROUTE)
+    return url, DEFAULT_DAEMON_HOST, port, False
 
 
-def _tcp_alive(host: str, port: int, timeout: float = 2.0) -> bool:
+def _resolve_daemon_url() -> tuple[str, str, int, bool]:
+    return resolve_daemon_url(daecore_home())
+
+
+def tcp_alive(host: str, port: int, timeout: float = 2.0) -> bool:
+    import socket
+
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return True
@@ -658,21 +1159,44 @@ def _tcp_alive(host: str, port: int, timeout: float = 2.0) -> bool:
         return False
 
 
-def _read_daemon_health(host: str, port: int, timeout: float = 1.0) -> dict | None:
-    """Read the small identity-bearing health document, native-free."""
-    request = Request(_http_url(host, port, '/health'), method='GET')
+def read_daemon_health(
+    host: str,
+    port: int,
+    timeout: float = 1.0,
+    *,
+    secret: str | None = None,
+) -> dict | None:
+    """Read the health document, native-free.
+
+    Without ``secret`` the daemon serves the public identity tier only; with
+    the current run's attach secret a ticket is minted first and the full
+    document is served. A listener that fails the challenge yields ``None``.
+    """
+    headers = None
+    if secret:
+        headers = credential_header(host, port, secret, timeout=max(0.1, timeout))
+        if headers is None:
+            return None
+    request = _build_request(
+        http_url(host, port, HEALTH_ROUTE), headers=headers, method='GET',
+    )
     try:
         with urlopen(request, timeout=max(0.1, timeout)) as response:  # noqa: S310
             if int(response.status) != 200:
                 return None
             payload = json.loads(response.read(65_536).decode('utf-8'))
-    except (HTTPError, URLError, OSError, TimeoutError, UnicodeError, ValueError):
+    except (OSError, UnicodeError, ValueError):
         return None
     return payload if isinstance(payload, dict) else None
 
 
-def _health_identifies_daecore(payload: dict | None) -> bool:
-    """Native-free mirror of the launcher's Daecore health identity."""
+def health_identifies_daecore(payload: dict | None) -> bool:
+    """Whether a ``/health`` document names a Daecore daemon.
+
+    Identity is a non-empty ``version``, a ``drain`` object, and a positive
+    integer ``pid``; callers compare that pid with the pidfile before trusting
+    the listener.
+    """
     if not isinstance(payload, dict):
         return False
     raw_pid = payload.get('pid')
@@ -688,8 +1212,8 @@ def _health_identifies_daecore(payload: dict | None) -> bool:
 
 def _local_daemon_identity(host: str, port: int) -> bool:
     """Prove the local listener and pidfile describe one Daecore process."""
-    health = _read_daemon_health(host, port)
-    if not _health_identifies_daecore(health):
+    health = read_daemon_health(host, port)
+    if not health_identifies_daecore(health):
         return False
     record = _read_pidfile_record()
     if record is None or record.get('kind') not in {'current', 'legacy'}:
@@ -792,6 +1316,8 @@ def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:
     daemon), and a live daemon with no readable pidfile at all (an explicit
     ``DAECORE_DAEMON_URL`` aimed at a foreign home).
     """
+    from urllib.error import HTTPError
+
     deadline = time.monotonic() + max(0.0, timeout_sec)
     last_payload: dict | None = None
     tokenless_alive_since: float | None = None
@@ -836,7 +1362,7 @@ def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:
             # Pre-schema (or newer-schema) daemon: no boundary to wait on.
             return None
         if not _usable_attach_token(token):
-            if record is not None and record["state"] == "shutdown-incomplete":
+            if record is not None and record["state"] == PIDFILE_STATE_SHUTDOWN_INCOMPLETE:
                 # An interrupted-shutdown marker never gains an attach token;
                 # waiting cannot help.
                 return None
@@ -845,7 +1371,7 @@ def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:
             # serving while no usable token exists (foreign-home explicit
             # URL, a recovery record without a token) can never
             # authenticate: give it a short grace, then proceed.
-            if _tcp_alive(host, port, timeout=0.4):
+            if tcp_alive(host, port, timeout=0.4):
                 now = time.monotonic()
                 if tokenless_alive_since is None:
                     tokenless_alive_since = now
@@ -859,25 +1385,29 @@ def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:
         raw_pid = fields.get("pid") if record is not None else None
         if isinstance(raw_pid, bool) or not isinstance(raw_pid, int) or raw_pid <= 0:
             return None
-        health = _read_daemon_health(
+        health = read_daemon_health(
             target_host,
             target_port,
             timeout=min(1.0, max(0.1, remaining)),
         )
-        if not _health_identifies_daecore(health) or health.get("pid") != raw_pid:
+        if not health_identifies_daecore(health) or health.get("pid") != raw_pid:
             # The pidfile may have outlived its daemon and the port may now
             # belong to another service. Never disclose the bearer token on
             # endpoint occupancy alone. A transient health miss is retried
             # within the caller's existing readiness budget.
             time.sleep(min(0.2, max(0.0, remaining)))
             continue
-        request = Request(
-            _http_url(target_host, target_port, '/attach/ready'),
+        credential = credential_header(
+            target_host, target_port, token, timeout=min(2.0, max(0.1, remaining)),
+        )
+        if credential is None:
+            # Health named this pidfile's PID but the listener could not
+            # prove the secret: not a daemon this relay may wait on.
+            return None
+        request = _build_request(
+            http_url(target_host, target_port, ATTACH_ROUTE_READY),
             data=json.dumps({"wait_sec": min(55.0, remaining)}).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "X-Daecore-Attach": token,
-            },
+            headers={"Content-Type": "application/json", **credential},
             method="POST",
         )
         try:
@@ -887,10 +1417,11 @@ def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:
             if exc.code == 404:
                 # An older daemon without the route: nothing to wait on.
                 return None
-            if exc.code == 403:
-                # Stale token snapshot (daemon replaced since the read):
-                # re-read the pidfile next loop; persistent rejection means
-                # this boundary will never authenticate.
+            if exc.code in (401, 403):
+                # The gate (401) or the handler (403) refused the credential:
+                # a stale secret snapshot after a daemon replacement. Re-read
+                # the pidfile next loop; persistent rejection means this
+                # boundary will never authenticate, so stop burning budget.
                 auth_rejections += 1
                 if auth_rejections >= 5:
                     return None
@@ -903,7 +1434,7 @@ def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:
                     refusal = {}
                 if (
                     isinstance(refusal, dict)
-                    and refusal.get("error") == "daemon draining"
+                    and refusal.get("error") == DRAIN_REFUSAL_ERROR
                 ):
                     # This daemon cannot become ready again. The caller will
                     # re-resolve after the replacement/final-detach boundary;
@@ -912,7 +1443,7 @@ def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:
                     return None
                 if (
                     isinstance(refusal, dict)
-                    and refusal.get("kind") == "daecore.lifecycle.maintenance"
+                    and refusal.get("kind") == LIFECYCLE_MAINTENANCE_KIND
                 ):
                     # Maintenance owns this daemon generation. Re-polling its
                     # readiness boundary cannot help and would hammer the
@@ -920,7 +1451,7 @@ def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:
                     return None
             time.sleep(0.2)
             continue
-        except (URLError, TimeoutError, OSError, ValueError):
+        except (OSError, ValueError):
             time.sleep(0.2)
             continue
         auth_rejections = 0
@@ -974,18 +1505,25 @@ def start_readiness_reporter(
     return thread
 
 
-def _attachment_credentials(host: str, port: int) -> tuple[str, int, str] | None:
+def _attachment_credentials(
+    host: str,
+    port: int,
+    *,
+    states: tuple[str, ...] = (PIDFILE_STATE_RUNNING,),
+) -> tuple[str, int, str] | None:
     """Return credentials only for the daemon named by one pidfile snapshot.
 
     A stale pidfile plus a newly occupied port is not identity. Verify the
-    listener's health PID against the PID from this same document before the
-    bearer token can leave the relay.
+    listener's health PID against the PID from this same document before any
+    ticket derived from the secret can leave the relay. ``states`` is the set
+    of pidfile states the caller accepts: leases need a running daemon, while
+    frame credentials also cover a draining one.
     """
     record = _read_pidfile_record()
     if (
         record is None
         or record.get("kind") != "current"
-        or record.get("state") != "running"
+        or record.get("state") not in states
     ):
         return None
     fields = record.get("fields")
@@ -1010,8 +1548,8 @@ def _attachment_credentials(host: str, port: int) -> tuple[str, int, str] | None
     raw_pid = fields.get("pid")
     if isinstance(raw_pid, bool) or not isinstance(raw_pid, int) or raw_pid <= 0:
         return None
-    health = _read_daemon_health(published_host, published_port)
-    if not _health_identifies_daecore(health) or health.get("pid") != raw_pid:
+    health = read_daemon_health(published_host, published_port)
+    if not health_identifies_daecore(health) or health.get("pid") != raw_pid:
         return None
     return published_host, published_port, token
 
@@ -1026,13 +1564,18 @@ def _post_attachment(
     timeout: float,
 ) -> tuple[int, dict]:
     """POST one authenticated lifetime request, returning status and JSON."""
-    request = Request(
-        _http_url(host, port, path),
+    from urllib.error import HTTPError
+
+    credential = credential_header(host, port, token, timeout=max(0.1, timeout))
+    if credential is None:
+        # The listener did not prove it holds this run's secret; nothing
+        # derived from the secret is sent. Status 0 is a transport-level
+        # failure the lease machinery already treats as "not renewed".
+        return 0, {"error": "daemon identity unproven"}
+    request = _build_request(
+        http_url(host, port, path),
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "X-Daecore-Attach": token,
-        },
+        headers={"Content-Type": "application/json", **credential},
         method="POST",
     )
     try:
@@ -1129,7 +1672,7 @@ class _ConversationAttachment:
             _post_attachment(
                 host,
                 port,
-                "/attach/release",
+                ATTACH_ROUTE_RELEASE,
                 token,
                 {"attachment_id": attachment_id},
                 timeout=_ATTACH_RELEASE_TIMEOUT_SEC,
@@ -1161,7 +1704,7 @@ class _ConversationAttachment:
             # connect through its ordinary pump, but the lifetime worker must
             # not probe or try to recreate that endpoint as a local daemon.
             return
-        if _tcp_alive(self._host, self._port, timeout=0.4):
+        if tcp_alive(self._host, self._port, timeout=0.4):
             return
         if (
             _native_lifecycle_disabled()
@@ -1205,7 +1748,7 @@ class _ConversationAttachment:
                 status, payload = _post_attachment(
                     attach_host,
                     attach_port,
-                    "/attach",
+                    ATTACH_ROUTE_ACQUIRE,
                     token,
                     {"kind": "conversation"},
                     timeout=_ATTACH_CONTROL_TIMEOUT_SEC,
@@ -1227,7 +1770,7 @@ class _ConversationAttachment:
                     _post_attachment(
                         attach_host,
                         attach_port,
-                        "/attach/release",
+                        ATTACH_ROUTE_RELEASE,
                         token,
                         {"attachment_id": attachment_id},
                         timeout=_ATTACH_RELEASE_TIMEOUT_SEC,
@@ -1250,7 +1793,7 @@ class _ConversationAttachment:
                     renew_status, renewed = _post_attachment(
                         attach_host,
                         attach_port,
-                        "/attach/renew",
+                        ATTACH_ROUTE_RENEW,
                         token,
                         {"attachment_id": attachment_id},
                         timeout=_ATTACH_CONTROL_TIMEOUT_SEC,
@@ -1359,8 +1902,10 @@ class _DaemonUnreachable(Exception):
 
     ``never_sent`` is True ONLY for a provable non-execution: a REFUSED
     connection (the OS rejected the SYN, so the request body was never
-    delivered), or a pre-dispatch gate refusal (drain / maintenance, which
-    answer 503 before any tool runs) -- safe to replay exactly once. A
+    delivered), a pre-dispatch gate refusal (drain / maintenance, which
+    answer 503 before any tool runs), or an unproven listener (no proved
+    secret, or a failed challenge, so the frame was never built) -- safe to
+    replay exactly once. A
     connect/read TIMEOUT or a mid-flight reset leaves ``never_sent=False``:
     the POST may have been received and applied, so a non-idempotent
     tools/call must NOT be auto-replayed.
@@ -1470,6 +2015,164 @@ def _header_value_safe(value: str) -> bool:
     return all(31 < ord(ch) < 127 for ch in value)
 
 
+class _Unproven(Exception):
+    """The listener did not prove this run's secret; nothing was sent."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _Unauthenticated(Exception):
+    """The daemon's authentication gate refused a frame before dispatch.
+
+    Carries the daemon's typed error frames so the caller can settle the
+    request with the reconnect instruction when no fresh credential exists.
+    """
+
+    def __init__(self, frames: list[dict], session_id: str | None) -> None:
+        super().__init__("transport authentication refused")
+        self.frames = frames
+        self.session_id = session_id
+
+
+# Attach secret per daemon endpoint. Filled from one proved pidfile snapshot
+# (``_attachment_credentials`` binds the health PID to the document) and
+# forgotten on a typed 401 so the next frame re-reads the pidfile once. A
+# draining daemon still answers its drain gate only to an authenticated
+# frame, so the secret resolves for ``draining`` records too; lease
+# acquisition keeps its ``running``-only rule.
+_SECRET_CACHE: dict[tuple[str, int], str] = {}
+_SECRET_STATES = (PIDFILE_STATE_RUNNING, PIDFILE_STATE_DRAINING)
+# Endpoints the operator named explicitly (``DAECORE_DAEMON_URL`` or a
+# caller-supplied URL). Such an endpoint is an operator decision the relay
+# connects to and observes without local identity proof; when no local secret
+# describes it, frames go bare and a gate on the far side answers with its
+# typed refusal. The default endpoint never appears here: content for it
+# leaves only behind a proved secret.
+_EXPLICIT_URLS: set[str] = set()
+
+
+def daemon_secret_for(host: str, port: int) -> str | None:
+    """The attach secret for the running or draining daemon proven at ``host:port``.
+
+    First-party control callers (replace, maintenance fence, retrieval) mint
+    their tickets from this; it applies the same pidfile-to-health identity
+    proof the relay applies before any credential leaves the process.
+    """
+    credentials = _attachment_credentials(host, port, states=_SECRET_STATES)
+    return None if credentials is None else credentials[2]
+
+
+def _secret_credential(host: str, port: int) -> str | None:
+    key = (host, port)
+    secret = _SECRET_CACHE.get(key)
+    if secret is None:
+        credentials = _attachment_credentials(host, port, states=_SECRET_STATES)
+        if credentials is None:
+            return None
+        secret = credentials[2]
+        _SECRET_CACHE[key] = secret
+    return secret
+
+
+def _forget_secret(host: str, port: int) -> None:
+    _SECRET_CACHE.pop((host, port), None)
+
+
+def _post_jsonrpc(
+    url: str,
+    payload: dict,
+    *,
+    session_id: str | None,
+    timeout: float,
+    era: str = _ERA_LEGACY,
+    explicit: bool | None = None,
+) -> tuple[list[dict], str | None]:
+    """POST one JSON-RPC frame carrying a per-frame ticket for this run's secret.
+
+    No content leaves for the default endpoint without a proved secret: the
+    secret comes from one pidfile snapshot bound to the listener's health PID,
+    and each frame first challenges the listener and sends only when the
+    server proof matches. A listener that cannot be proved (no pidfile, a
+    squatter, a daemon without the challenge route) is ``_DaemonUnreachable``
+    with ``never_sent`` set: the frame provably never left, and recovery may
+    wait for or start the real daemon. Because a respawned daemon mints a new
+    secret, an unproven challenge first forgets the cached secret and re-reads
+    the pidfile once.
+
+    An operator-explicit endpoint (``explicit``, or a URL ``run_relay`` was
+    handed) is the operator's decision: when no local secret describes it the
+    frame goes bare, and a gate on the far side answers with its typed refusal
+    that reaches the host unchanged.
+
+    The daemon's authentication gate refuses before dispatch, so its typed
+    401 is provable non-execution too: the relay forgets the cached secret,
+    re-reads the pidfile once, mints a fresh ticket, and resends once. A
+    second refusal settles the frame with the daemon's reconnect error so the
+    host sees the cause instead of a silent stall.
+    """
+    try:
+        host, port = parse_host_port(url)
+    except ValueError:
+        raise _DaemonUnreachable("daemon endpoint unparseable", never_sent=True) from None
+    if explicit is None:
+        explicit = url in _EXPLICIT_URLS
+
+    def _send(secret: str | None) -> tuple[list[dict], str | None]:
+        headers = _era_headers(payload, session_id=session_id, era=era)
+        if secret is not None:
+            ticket, reason = acquire_ticket_detail(host, port, secret, timeout=min(timeout, 5.0))
+            if ticket is None:
+                raise _Unproven(reason)
+            headers.update(ticket_header(ticket))
+        return _post_jsonrpc_once(
+            url, payload, session_id=session_id, timeout=timeout, era=era,
+            headers=headers,
+        )
+
+    def _fresh_secret(previous: str) -> str | None:
+        _forget_secret(host, port)
+        fresh = _secret_credential(host, port)
+        return fresh if fresh and fresh != previous else None
+
+    secret = _secret_credential(host, port)
+    if secret is None:
+        if not explicit:
+            raise _DaemonUnreachable("daemon identity unproven", never_sent=True)
+        try:
+            return _send(None)
+        except _Unauthenticated as refused:
+            return refused.frames, refused.session_id
+    try:
+        return _send(secret)
+    except _Unproven as first:
+        fresh = _fresh_secret(secret)
+        if fresh is None:
+            raise _DaemonUnreachable(
+                f"daemon identity unproven ({first.reason})", never_sent=True,
+            ) from first
+        try:
+            return _send(fresh)
+        except _Unproven as again:
+            raise _DaemonUnreachable(
+                f"daemon identity unproven ({again.reason})", never_sent=True,
+            ) from again
+    except _Unauthenticated as refused:
+        _forget_secret(host, port)
+        fresh = _secret_credential(host, port)
+        if fresh is None:
+            return refused.frames, refused.session_id
+        try:
+            return _send(fresh)
+        except _Unauthenticated as again:
+            return again.frames, again.session_id
+        except _Unproven as again:
+            raise _DaemonUnreachable(
+                f"daemon identity unproven ({again.reason})", never_sent=True,
+            ) from again
+
+
 def _era_headers(payload: dict, *, session_id: str | None, era: str) -> dict:
     """Era-correct HTTP headers for one JSON-RPC POST.
 
@@ -1500,15 +2203,19 @@ def _era_headers(payload: dict, *, session_id: str | None, era: str) -> dict:
     return headers
 
 
-def _post_jsonrpc(
+def _post_jsonrpc_once(
     url: str,
     payload: dict,
     *,
     session_id: str | None,
     timeout: float,
     era: str = _ERA_LEGACY,
+    headers: dict,
 ) -> tuple[list[dict], str | None]:
     """POST one JSON-RPC frame; return ``(response_frames, session_id)``.
+
+    ``headers`` is the complete envelope (era headers plus any credential);
+    a typed 401 raises ``_Unauthenticated`` for ``_post_jsonrpc`` to settle.
 
     ``response_frames`` is the list of JSON-RPC objects the daemon returned for
     this request (empty for a notification, which the daemon answers 202 with no
@@ -1520,9 +2227,10 @@ def _post_jsonrpc(
     changed shape, e.g. swapped to a legacy daemon) raises
     ``_SessionTerminated``. ``_DaemonUnreachable`` on a transport failure.
     """
+    from urllib.error import HTTPError
+
     data = json.dumps(payload).encode("utf-8")
-    headers = _era_headers(payload, session_id=session_id, era=era)
-    request = Request(url, data=data, headers=headers, method="POST")
+    request = _build_request(url, data=data, headers=headers, method="POST")
     try:
         with urlopen(request, timeout=timeout) as response:  # noqa: S310 - localhost daemon
             status = response.status
@@ -1547,7 +2255,7 @@ def _post_jsonrpc(
                 refusal = json.loads(body)
             except ValueError:
                 refusal = None
-            if isinstance(refusal, dict) and refusal.get("error") == _DRAIN_REFUSAL_ERROR:
+            if isinstance(refusal, dict) and refusal.get("error") == DRAIN_REFUSAL_ERROR:
                 # The drain gate refused BEFORE dispatch, so the tool provably
                 # never ran — the same non-execution proof as a refused
                 # connection. Route into unreachable recovery as never-sent
@@ -1556,11 +2264,11 @@ def _post_jsonrpc(
                 # so a plain aliveness probe would skip the respawn), then
                 # delivers the frame exactly once to the successor.
                 raise _DaemonUnreachable(
-                    _DRAIN_REFUSAL_ERROR, never_sent=True, draining=True,
+                    DRAIN_REFUSAL_ERROR, never_sent=True, draining=True,
                 ) from exc
             if (
                 isinstance(refusal, dict)
-                and refusal.get("kind") == "daecore.lifecycle.maintenance"
+                and refusal.get("kind") == LIFECYCLE_MAINTENANCE_KIND
             ):
                 # The maintenance gate also refuses before dispatch — provable
                 # non-execution — but the daemon is deliberately held, not
@@ -1571,10 +2279,22 @@ def _post_jsonrpc(
                 raise _DaemonUnreachable(
                     "daemon in maintenance", never_sent=True,
                 ) from exc
+        if exc.code == 401:
+            refusal = None
+            try:
+                refusal = json.loads(body)
+            except ValueError:
+                refusal = None
+            if is_unauthenticated_refusal(refusal):
+                # The authentication gate refused BEFORE dispatch: provable
+                # non-execution, so the caller may resend once with a fresh
+                # credential. The frames are the daemon's typed reconnect
+                # error, delivered to the host when no resend is possible.
+                raise _Unauthenticated(error_frames, session_id) from exc
         # Other HTTP errors still carry a JSON-RPC body in many cases; surface
         # the frames so an error reply reaches the host instead of a silent stall.
         return error_frames, session_id
-    except (URLError, TimeoutError, OSError) as exc:
+    except OSError as exc:
         raise _DaemonUnreachable(
             str(exc), never_sent=_is_connection_refused(exc),
         ) from exc
@@ -1789,9 +2509,9 @@ def _stamp_transport_meta(
         meta = {}
         params["_meta"] = meta
     if cwd:
-        meta["cwd"] = cwd
+        meta[CWD_META_KEY] = cwd
     if episode:
-        meta["daecore/episode"] = episode
+        meta[EPISODE_META_KEY] = episode
     return frame
 
 
@@ -2307,7 +3027,7 @@ def _recover_unreachable_daemon(
             state.settle(request_id)
             _write_frame(out, _retry_me_error(request_id))
         return False
-    daemon_alive = _tcp_alive(host, port)
+    daemon_alive = tcp_alive(host, port)
     if _update_in_progress():
         if request_id is not None:
             state.settle(request_id)
@@ -2323,10 +3043,10 @@ def _recover_unreachable_daemon(
         # really is delivered exactly once to the successor.
         drain_deadline = time.monotonic() + min(30.0, max(5.0, spawn_timeout))
         while time.monotonic() < drain_deadline:
-            if not _tcp_alive(host, port, timeout=0.5):
+            if not tcp_alive(host, port, timeout=0.5):
                 break
             time.sleep(0.25)
-        daemon_alive = _tcp_alive(host, port)
+        daemon_alive = tcp_alive(host, port)
     if daemon_alive and allow_spawn and not _local_daemon_identity(host, port):
         # The locally managed endpoint is not identified by TCP occupancy.
         # A different process can take the old port between daemon death and
@@ -2475,6 +3195,7 @@ def run_relay(
     observer=None,
     hold_conversation: bool = False,
     allow_spawn: bool = True,
+    explicit: bool | None = None,
 ) -> None:
     """Pump JSON-RPC frames from stdin to the daemon and back to stdout.
 
@@ -2499,11 +3220,20 @@ def run_relay(
     # A caller-supplied timeout (tests) is pinned: the swap re-read below must not
     # override it. A None timeout is relay-resolved and refreshable on reconnect.
     _explicit_timeout = timeout is not None
+    caller_url = url is not None
+    resolved_explicit = False
     if url is None or host is None or port is None:
-        resolved_url, resolved_host, resolved_port, _explicit = _resolve_daemon_url()
+        resolved_url, resolved_host, resolved_port, resolved_explicit = _resolve_daemon_url()
         url = url if url is not None else resolved_url
         host = host if host is not None else resolved_host
         port = port if port is not None else resolved_port
+    if explicit is None:
+        explicit = caller_url or resolved_explicit
+    if explicit:
+        # An operator-named endpoint: frames may go bare when no local secret
+        # describes it (see ``_post_jsonrpc``). The default endpoint is never
+        # marked, so its content leaves only behind a proved secret.
+        _EXPLICIT_URLS.add(url)
     if timeout is None:
         # Headroom over the daemon's per-tool execution cap: the daemon enforces
         # its effective tool timeout and returns a clean JSON-RPC timeout error
@@ -2619,158 +3349,313 @@ def run_relay(
 # Daemon spawn (cold start) WITHOUT importing daecore.
 # --------------------------------------------------------------------------- #
 
-_LIFECYCLE_LOCK_BYTE = 1 << 29
+class UnsafeControlPathError(RuntimeError):
+    """The external control path resolves inside a removable Daecore home."""
 
 
-def _lifecycle_lock_path() -> Path:
-    """Mirror daemon.lifecycle_gate's external per-user control path."""
+def validate_external_control_dir(control: Path, removable_homes) -> Path:
+    """Resolve ``control`` and refuse it inside any removable home.
+
+    The lifecycle lease, the uninstall journal, and the maintenance intent must
+    outlive the home they govern: a control file inside the home would vanish
+    with a purge and lose the barrier that refuses the next spawn.
+    """
+    resolved = control.expanduser().resolve(strict=False)
+    for home in removable_homes:
+        removable = Path(home).expanduser().resolve(strict=False)
+        if resolved == removable or resolved.is_relative_to(removable):
+            raise UnsafeControlPathError(
+                f'lifecycle control path {resolved} is inside removable '
+                f'Daecore home {removable}'
+            )
+    return resolved
+
+
+def _external_state_root() -> Path:
     if os.name == 'nt':
         base = os.environ.get('LOCALAPPDATA')
         root = Path(base) if base else Path.home() / 'AppData' / 'Local'
-        return root / 'DaecoreControl' / 'control' / 'lifecycle.lock'
-    runtime = os.environ.get('XDG_RUNTIME_DIR')
-    state = os.environ.get('XDG_STATE_HOME')
-    if runtime:
-        return Path(runtime) / 'daecore-control' / 'control' / 'lifecycle.lock'
-    root = Path(state) if state else Path.home() / '.local' / 'state'
-    return root / 'daecore-control' / 'control' / 'lifecycle.lock'
-
-
-def _uninstall_journal_path() -> Path:
-    """Mirror the durable external uninstall journal without importing Daecore."""
-    if os.name == 'nt':
-        return _lifecycle_lock_path().with_name('uninstall-transaction.json')
+        return root / 'DaecoreControl' / 'control'
     state = os.environ.get('XDG_STATE_HOME')
     root = Path(state) if state else Path.home() / '.local' / 'state'
-    return root / 'daecore-control' / 'control' / 'uninstall-transaction.json'
+    return root / 'daecore-control' / 'control'
 
 
-def _maintenance_intent_path() -> Path:
-    """Mirror the durable maintenance barrier without importing Daecore."""
-    return _uninstall_journal_path().with_name('maintenance-intent.json')
+def lifecycle_control_dir(home: Path) -> Path:
+    """Per-user OS-lease directory outside every removable home.
+
+    POSIX prefers ``XDG_RUNTIME_DIR`` so a stale lease cannot outlive a
+    reboot; the durable state directory is the fallback.
+    """
+    if os.name != 'nt':
+        runtime = os.environ.get('XDG_RUNTIME_DIR')
+        if runtime:
+            control = Path(runtime) / 'daecore-control' / 'control'
+            return validate_external_control_dir(control, (home,))
+    return validate_external_control_dir(_external_state_root(), (home,))
 
 
-def _maintenance_manifest_path() -> Path:
-    """Mirror the durable maintenance operation record without imports."""
-    return _uninstall_journal_path().with_name('maintenance-operation.json')
+def lifecycle_state_dir(home: Path) -> Path:
+    """Durable per-user lifecycle state that survives a POSIX reboot."""
+    return validate_external_control_dir(_external_state_root(), (home,))
 
 
-def _native_maintenance_failure(reason: str) -> dict:
+def lifecycle_lock_path(home: Path) -> Path:
+    return lifecycle_control_dir(home) / LIFECYCLE_LOCK_NAME
+
+
+def uninstall_journal_path(home: Path) -> Path:
+    return lifecycle_state_dir(home) / UNINSTALL_JOURNAL_NAME
+
+
+def maintenance_intent_path(home: Path) -> Path:
+    return lifecycle_state_dir(home) / MAINTENANCE_INTENT_NAME
+
+
+def maintenance_manifest_path(home: Path) -> Path:
+    return lifecycle_state_dir(home) / MAINTENANCE_MANIFEST_NAME
+
+
+def maintenance_refusal(
+    *,
+    reason: str,
+    active: bool = True,
+    mode=None,
+    operation=None,
+    retryable: bool = True,
+    owner_pid=None,
+    owner_start_identity=None,
+    correlation_id=None,
+) -> dict:
+    """The structured lifecycle refusal every spawner prints as one JSON line.
+
+    A refusal caused by ``daecore disable`` is ``daecore.lifecycle.disabled``;
+    every other lease or artifact barrier is ``daecore.lifecycle.maintenance``.
+    """
     return {
-        'kind': 'daecore.lifecycle.maintenance',
-        'active': True,
-        'mode': 'maintenance',
-        'operation': None,
-        'retryable': True,
-        'owner_pid': None,
-        'owner_start_identity': None,
-        'correlation_id': None,
+        'kind': (
+            LIFECYCLE_DISABLED_KIND
+            if operation == 'disable'
+            else LIFECYCLE_MAINTENANCE_KIND
+        ),
+        'active': active,
+        'mode': mode,
+        'operation': operation,
+        'retryable': retryable,
+        'owner_pid': owner_pid,
+        'owner_start_identity': owner_start_identity,
+        'correlation_id': correlation_id,
         'reason': reason,
     }
 
 
-def _lower_hex(value: object, length: int) -> bool:
-    return (
-        isinstance(value, str)
-        and len(value) == length
-        and value == value.lower()
-        and all(char in '0123456789abcdef' for char in value)
-    )
+def uninstall_recovery_refusal(
+    *,
+    status: str,
+    spawn_allowed: bool,
+    reason: str,
+    transaction_id=None,
+    disposition=None,
+    applied: bool = False,
+) -> dict:
+    """The structured uninstall-journal verdict; only ``pending`` is retryable."""
+    return {
+        'kind': UNINSTALL_RECOVERY_KIND,
+        'status': status,
+        'spawn_allowed': spawn_allowed,
+        'retryable': status == 'pending',
+        'reason': reason,
+        'transaction_id': transaction_id,
+        'disposition': disposition,
+        'applied': applied,
+    }
 
 
-def _aware_iso_time(value: object) -> bool:
-    if not isinstance(value, str):
-        return False
-    normalized = value[:-1] + '+00:00' if value.endswith('Z') else value
-    try:
-        parsed = datetime.fromisoformat(normalized)
-    except ValueError:
-        return False
-    return parsed.tzinfo is not None
+def validate_maintenance_intent(payload) -> str | None:
+    """Validate one durable maintenance intent; the first defect, or ``None``.
+
+    The daemon raises the returned text and the relay refuses with it, so both
+    readers reject exactly the same documents for exactly the same reason.
+    """
+    if not isinstance(payload, dict):
+        return 'maintenance intent root is not an object'
+    if set(payload) != MAINTENANCE_INTENT_KEYS:
+        return 'maintenance intent fields do not match the supported schema'
+    schema_version = payload['schema_version']
+    if type(schema_version) is not int or schema_version != MAINTENANCE_INTENT_SCHEMA_VERSION:
+        return 'unsupported maintenance intent schema'
+    operation = payload['operation']
+    if (
+        not is_unicode_scalar_text(operation)
+        or not operation.strip()
+        or operation != operation.strip()
+    ):
+        return 'maintenance intent operation is invalid'
+    owner_pid = payload['owner_pid']
+    if type(owner_pid) is not int or owner_pid <= 0:
+        return 'maintenance intent owner PID is invalid'
+    owner_start = payload['owner_start_identity']
+    if (
+        not is_unicode_scalar_text(owner_start)
+        or not owner_start.strip()
+        or owner_start != owner_start.strip()
+    ):
+        return 'maintenance intent owner identity is invalid'
+    if not is_lower_hex(payload['correlation_id'], 32):
+        return 'maintenance intent correlation id is invalid'
+    if type(payload['preexisting_user_disabled']) is not bool:
+        return 'maintenance intent prior disable state is invalid'
+    if parse_time(payload['created_at']) is None:
+        return 'maintenance intent creation time is invalid'
+    intent_hash = payload['intent_hash']
+    if not is_lower_hex(intent_hash, 64):
+        return 'maintenance intent hash is invalid'
+    fields = {key: payload[key] for key in MAINTENANCE_INTENT_KEYS if key != 'intent_hash'}
+    if intent_hash != canonical_sha256(fields):
+        return 'maintenance intent hash mismatch'
+    return None
+
+
+def validate_uninstall_journal(payload) -> str | None:
+    """Validate one uninstall journal's structure and intent shape.
+
+    Shared by the daemon's reader and the relay's spawn barrier. Product-side
+    semantics the relay cannot check -- the frozen key-deletion plan and the
+    bundle proof -- stay with the daemon.
+    """
+    if not isinstance(payload, dict):
+        return 'uninstall journal root is not an object'
+    if payload.get('schema_version') != UNINSTALL_JOURNAL_SCHEMA_VERSION:
+        return 'unsupported uninstall journal schema'
+    intent = payload.get('intent')
+    if not isinstance(intent, dict):
+        return 'uninstall journal intent is missing'
+    plan_hash = payload.get('plan_hash')
+    if not isinstance(plan_hash, str) or plan_hash != canonical_sha256(intent):
+        return 'uninstall journal plan hash mismatch'
+    transaction_id = payload.get('transaction_id')
+    if not isinstance(transaction_id, str) or not transaction_id:
+        return 'uninstall transaction id is invalid'
+    phase = payload.get('phase')
+    if phase not in UNINSTALL_JOURNAL_PHASES:
+        return 'uninstall transaction phase is invalid'
+    if not isinstance(payload.get('created_at'), str) or not isinstance(
+        payload.get('updated_at'), str,
+    ):
+        return 'uninstall transaction timestamps are invalid'
+    completed = payload.get('completed_steps')
+    if not isinstance(completed, list) or not all(
+        isinstance(step, str) and step for step in completed
+    ):
+        return 'uninstall completed-step ledger is invalid'
+    disposition = payload.get('disposition')
+    if disposition is not None and not isinstance(disposition, str):
+        return 'uninstall disposition is invalid'
+    last_error = payload.get('last_error')
+    if last_error is not None and not isinstance(last_error, str):
+        return 'uninstall recovery error is invalid'
+    purge = intent.get('purge')
+    if not isinstance(purge, bool):
+        return 'uninstall journal purge intent is invalid'
+    if 'scope' in intent or 'system_removal' in intent:
+        return 'current uninstall journal contains retired scope fields'
+    store_targets = intent.get('store_targets')
+    if not isinstance(store_targets, list):
+        return 'uninstall journal store targets are invalid'
+    for target in store_targets:
+        if not isinstance(target, dict):
+            return 'uninstall journal store target is invalid'
+        logical = target.get('logical_path')
+        physical = target.get('physical_path')
+        if (
+            not isinstance(logical, str)
+            or not logical
+            or not isinstance(physical, str)
+            or not physical
+            or target.get('terminal_state') != 'absent'
+            or not Path(physical).is_absolute()
+        ):
+            return 'uninstall journal store target is invalid'
+    if not purge and store_targets:
+        return 'non-purge uninstall journal contains destructive store targets'
+    system_home = intent.get('system_home')
+    if not isinstance(system_home, str) or not Path(system_home).is_absolute():
+        return 'uninstall journal system home is invalid'
+    key_plan = intent.get('key_deletion')
+    bundle_proof = intent.get('bundle_proof')
+    if purge:
+        if not isinstance(key_plan, dict):
+            return 'purge journal lacks its frozen key-deletion plan'
+        if bundle_proof is not None:
+            return 'purge journal carries a memory-preservation proof'
+    else:
+        if key_plan is not None:
+            return 'non-purge journal contains a key-deletion plan'
+        if not isinstance(bundle_proof, dict):
+            return 'uninstall journal lacks its bundle-adoption proof'
+    if phase == 'prepared':
+        if disposition != 'staged' or completed:
+            return 'prepared uninstall journal disposition is invalid'
+    elif phase in UNINSTALL_RECOVERABLE_PHASES:
+        if disposition != 'recovery_required':
+            return 'recoverable uninstall journal disposition is invalid'
+    elif disposition not in {'rolled_back', 'purged' if purge else 'uninstalled'}:
+        return 'completed uninstall journal disposition is inconsistent with intent'
+    return None
+
+
+def _lifecycle_lock_path() -> Path:
+    return lifecycle_lock_path(daecore_home())
+
+
+def _uninstall_journal_path() -> Path:
+    return uninstall_journal_path(daecore_home())
+
+
+def _maintenance_intent_path() -> Path:
+    return maintenance_intent_path(daecore_home())
+
+
+def _maintenance_manifest_path() -> Path:
+    return maintenance_manifest_path(daecore_home())
+
+
+def _native_maintenance_failure(reason: str) -> dict:
+    return maintenance_refusal(reason=reason, mode='maintenance')
 
 
 def _native_maintenance_intent_refusal() -> dict | None:
-    """Validate the language-neutral durable maintenance barrier."""
-    path = _maintenance_intent_path()
+    """Refuse a spawn while a durable maintenance intent stands or cannot be read."""
     try:
+        path = _maintenance_intent_path()
         payload = json.loads(path.read_text(encoding='utf-8'))
     except FileNotFoundError:
         return None
-    except (OSError, ValueError) as exc:
+    except (UnsafeControlPathError, OSError, ValueError) as exc:
         return _native_maintenance_failure(
             f'maintenance intent unavailable: {type(exc).__name__}: {exc}',
         )
-    keys = {
-        'schema_version',
-        'operation',
-        'owner_pid',
-        'owner_start_identity',
-        'correlation_id',
-        'preexisting_user_disabled',
-        'created_at',
-        'intent_hash',
-    }
-    if not isinstance(payload, dict) or set(payload) != keys:
-        return _native_maintenance_failure(
-            'maintenance intent fields do not match the supported schema',
-        )
-    fields = {key: payload[key] for key in keys if key != 'intent_hash'}
-    try:
-        actual_hash = hashlib.sha256(json.dumps(
-            fields,
-            sort_keys=True,
-            separators=(',', ':'),
-            ensure_ascii=False,
-        ).encode('utf-8')).hexdigest()
-    except UnicodeError:
-        return _native_maintenance_failure(
-            'maintenance intent contains invalid Unicode',
-        )
-    operation = payload['operation']
-    owner_pid = payload['owner_pid']
-    owner_start = payload['owner_start_identity']
-    correlation_id = payload['correlation_id']
-    if (
-        type(payload['schema_version']) is not int
-        or payload['schema_version'] != 1
-        or not isinstance(operation, str)
-        or not operation.strip()
-        or operation != operation.strip()
-        or type(owner_pid) is not int
-        or owner_pid <= 0
-        or not isinstance(owner_start, str)
-        or not owner_start.strip()
-        or owner_start != owner_start.strip()
-        or not _lower_hex(correlation_id, 32)
-        or type(payload['preexisting_user_disabled']) is not bool
-        or not _aware_iso_time(payload['created_at'])
-        or not _lower_hex(payload['intent_hash'], 64)
-        or payload['intent_hash'] != actual_hash
-    ):
-        return _native_maintenance_failure(
-            'maintenance intent failed integrity validation',
-        )
-    return {
-        'kind': 'daecore.lifecycle.maintenance',
-        'active': True,
-        'mode': 'maintenance',
-        'operation': operation,
-        'retryable': True,
-        'owner_pid': owner_pid,
-        'owner_start_identity': owner_start,
-        'correlation_id': correlation_id,
-        'reason': 'durable maintenance intent is active',
-    }
+    reason = validate_maintenance_intent(payload)
+    if reason is not None:
+        return _native_maintenance_failure(reason)
+    return maintenance_refusal(
+        reason='durable maintenance intent is active',
+        mode='maintenance',
+        operation=payload['operation'],
+        owner_pid=payload['owner_pid'],
+        owner_start_identity=payload['owner_start_identity'],
+        correlation_id=payload['correlation_id'],
+    )
 
 
 def _native_maintenance_manifest_refusal() -> dict | None:
     """Treat any independently present operation manifest as a spawn barrier."""
-    path = _maintenance_manifest_path()
     try:
+        path = _maintenance_manifest_path()
         payload = json.loads(path.read_text(encoding='utf-8'))
     except FileNotFoundError:
         return None
-    except (OSError, ValueError) as exc:
+    except (UnsafeControlPathError, OSError, ValueError) as exc:
         return _native_maintenance_failure(
             f'maintenance manifest unavailable: {type(exc).__name__}: {exc}',
         )
@@ -2791,162 +3676,57 @@ def _native_maintenance_artifact_refusal() -> dict | None:
     return _native_maintenance_manifest_refusal()
 
 
-UNINSTALL_JOURNAL_SCHEMA_VERSION = 2
-"""Current uninstall journal schema mirrored from the product authority.
-
-The relay cannot import the owner: it runs before ``daecore`` is importable,
-which is the reason this exact literal is mirrored here.
-"""
-
-
 def _native_uninstall_failure(reason: str) -> dict:
-    return {
-        'kind': 'daecore.lifecycle.uninstall-recovery',
-        'status': 'failed',
-        'spawn_allowed': False,
-        'retryable': False,
-        'reason': reason,
-    }
+    return uninstall_recovery_refusal(status='failed', spawn_allowed=False, reason=reason)
 
 
 def _native_uninstall_spawn_refusal() -> dict | None:
     """Refuse startup for a committed/full or completed uninstall journal."""
-    path = _uninstall_journal_path()
     try:
+        path = _uninstall_journal_path()
         payload = json.loads(path.read_text(encoding='utf-8'))
     except FileNotFoundError:
         return None
-    except (OSError, ValueError) as exc:
+    except (UnsafeControlPathError, OSError, ValueError) as exc:
         return _native_uninstall_failure(
             f'cannot verify uninstall journal: {type(exc).__name__}: {exc}',
         )
-    intent = payload.get('intent') if isinstance(payload, dict) else None
-    expected_hash = payload.get('plan_hash') if isinstance(payload, dict) else None
-    if (
-        not isinstance(payload, dict)
-        or payload.get('schema_version') != UNINSTALL_JOURNAL_SCHEMA_VERSION
-        or not isinstance(intent, dict)
-        or not isinstance(expected_hash, str)
-    ):
-        return _native_uninstall_failure(
-            'uninstall journal is missing its committed intent',
-        )
-    actual_hash = hashlib.sha256(json.dumps(
-        intent,
-        sort_keys=True,
-        separators=(',', ':'),
-        ensure_ascii=False,
-    ).encode('utf-8')).hexdigest()
-    if actual_hash != expected_hash:
-        return _native_uninstall_failure('uninstall journal plan hash mismatch')
-    purge = intent.get('purge')
-    phase = payload.get('phase')
-    disposition = payload.get('disposition')
-    completed = payload.get('completed_steps')
-    if not isinstance(purge, bool):
-        return _native_uninstall_failure(
-            'uninstall journal removal intent is invalid',
-        )
-    if 'scope' in intent or 'system_removal' in intent:
-        return _native_uninstall_failure(
-            'current uninstall journal contains retired scope fields',
-        )
-    system_home = intent.get('system_home')
-    store_targets = intent.get('store_targets')
-    if (
-        not isinstance(system_home, str)
-        or not Path(system_home).is_absolute()
-        or not isinstance(store_targets, list)
-    ):
-        return _native_uninstall_failure(
-            'uninstall journal store ownership is invalid',
-        )
-    for target in store_targets:
-        if (
-            not isinstance(target, dict)
-            or not isinstance(target.get('logical_path'), str)
-            or not target['logical_path']
-            or not isinstance(target.get('physical_path'), str)
-            or not Path(target['physical_path']).is_absolute()
-            or target.get('terminal_state') != 'absent'
-        ):
-            return _native_uninstall_failure(
-                'uninstall journal store ownership is invalid',
-            )
-    if not purge and store_targets:
-        return _native_uninstall_failure(
-            'non-purge uninstall journal carries destructive store targets',
-        )
-    key_plan = intent.get('key_deletion')
-    bundle_proof = intent.get('bundle_proof')
-    if purge and (not isinstance(key_plan, dict) or bundle_proof is not None):
-        return _native_uninstall_failure(
-            'purge journal lacks its exact key-deletion intent',
-        )
-    if not purge and (key_plan is not None or not isinstance(bundle_proof, dict)):
-        return _native_uninstall_failure(
-            'uninstall journal lacks its bundle-preservation proof',
-        )
-    if (
-        not isinstance(payload.get('transaction_id'), str)
-        or not payload['transaction_id']
-        or not isinstance(payload.get('created_at'), str)
-        or not isinstance(payload.get('updated_at'), str)
-        or not isinstance(completed, list)
-        or not all(isinstance(step, str) and step for step in completed)
-    ):
-        return _native_uninstall_failure(
-            'uninstall journal transaction metadata is invalid',
-        )
-    if phase == 'prepared':
-        # No live mutation is authorised yet. Let the central serve entry roll
-        # staging back under the authoritative leases.
-        if disposition != 'staged' or completed:
-            return _native_uninstall_failure(
-                'prepared uninstall journal disposition is invalid',
-            )
+    reason = validate_uninstall_journal(payload)
+    if reason is not None:
+        return _native_uninstall_failure(reason)
+    phase = payload['phase']
+    disposition = payload['disposition']
+    if phase == 'prepared' or disposition == 'rolled_back':
+        # No live mutation is authorised yet, or staging was already undone:
+        # the central serve entry rolls staging back under its own leases.
         return None
-    recoverable = {'committed', 'applying', 'verifying', 'recovery_failed'}
-    if phase in recoverable:
-        if disposition != 'recovery_required':
-            return _native_uninstall_failure(
-                'recoverable uninstall journal disposition is invalid',
-            )
+    if phase in UNINSTALL_RECOVERABLE_PHASES:
         status = 'pending'
-        retryable = True
         reason = 'a committed uninstall requires automatic recovery'
-    elif phase == 'complete':
-        expected = 'purged' if purge else 'uninstalled'
-        terminal = {'rolled_back', expected}
-        if disposition not in terminal:
-            return _native_uninstall_failure(
-                'uninstall journal disposition is inconsistent with intent',
-            )
-        if disposition == 'rolled_back':
-            return None
-        status = 'uninstalled'
-        retryable = False
-        reason = 'Daecore is uninstalled; run daecore install before startup'
     else:
-        return _native_uninstall_failure('uninstall journal phase is invalid')
-    return {
-        'kind': 'daecore.lifecycle.uninstall-recovery',
-        'status': status,
-        'spawn_allowed': False,
-        'retryable': retryable,
-        'transaction_id': payload.get('transaction_id'),
-        'disposition': disposition,
-        'reason': reason,
-    }
+        status = 'uninstalled'
+        reason = 'Daecore is uninstalled; run daecore install before startup'
+    return uninstall_recovery_refusal(
+        status=status,
+        spawn_allowed=False,
+        reason=reason,
+        transaction_id=payload['transaction_id'],
+        disposition=disposition,
+    )
 
 
 def _native_lifecycle_spawn_refusal() -> dict | None:
-    """Probe the OS-held lifecycle lease without importing ``daecore``.
+    """Probe the OS-held lifecycle lease.
 
     The JSON body is diagnostic only; stale metadata never refuses a spawn
     once the OS lease is free. Failure to verify is fail-closed and retryable.
     """
-    path = _lifecycle_lock_path()
+    try:
+        path = _lifecycle_lock_path()
+    except UnsafeControlPathError as exc:
+        return maintenance_refusal(
+            reason=f'cannot verify lifecycle control lease: {type(exc).__name__}: {exc}',
+        )
     if not path.exists():
         return None
     fd: int | None = None
@@ -2959,11 +3739,11 @@ def _native_lifecycle_spawn_refusal() -> dict | None:
             import msvcrt
 
             def lock() -> None:
-                os.lseek(fd, _LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
+                os.lseek(fd, LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
                 msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
             def unlock_lock() -> None:
-                os.lseek(fd, _LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
+                os.lseek(fd, LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
                 msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
         else:
             import fcntl
@@ -2983,32 +3763,23 @@ def _native_lifecycle_spawn_refusal() -> dict | None:
                 payload = json.loads(path.read_text(encoding='utf-8'))
             except (OSError, ValueError):
                 payload = {}
-            return {
-                'kind': 'daecore.lifecycle.maintenance',
-                'active': True,
-                'mode': payload.get('mode'),
-                'operation': payload.get('operation'),
-                'retryable': True,
-                'owner_pid': payload.get('owner_pid'),
-                'owner_start_identity': payload.get('owner_start_identity'),
-                'correlation_id': payload.get('correlation_id'),
-                'reason': 'lifecycle maintenance/startup lease is active',
-            }
+            if not isinstance(payload, dict):
+                payload = {}
+            return maintenance_refusal(
+                reason='lifecycle maintenance/startup lease is active',
+                mode=payload.get('mode'),
+                operation=payload.get('operation'),
+                owner_pid=payload.get('owner_pid'),
+                owner_start_identity=payload.get('owner_start_identity'),
+                correlation_id=payload.get('correlation_id'),
+            )
         unlock_lock()
         acquired = False
         return None
     except OSError as exc:
-        return {
-            'kind': 'daecore.lifecycle.maintenance',
-            'active': True,
-            'mode': None,
-            'operation': None,
-            'retryable': True,
-            'owner_pid': None,
-            'owner_start_identity': None,
-            'correlation_id': None,
-            'reason': f'cannot verify lifecycle control lease: {type(exc).__name__}: {exc}',
-        }
+        return maintenance_refusal(
+            reason=f'cannot verify lifecycle control lease: {type(exc).__name__}: {exc}',
+        )
     finally:
         if fd is not None:
             if acquired and unlock_lock is not None:
@@ -3018,29 +3789,96 @@ def _native_lifecycle_spawn_refusal() -> dict | None:
                     pass
             os.close(fd)
 
-def _current_runtime_python() -> Path | None:
-    """Resolve ``runtime/current`` without importing the managed package.
 
-    Windows stores the pointer as text; POSIX uses a symlink. The resolved
-    target must remain inside this installation's runtime directory before an
-    interpreter is trusted, matching the full runtime owner's sandbox rule.
+def read_runtime_pointer(link: Path) -> Path | None:
+    """Read ``runtime/current``: a symlink (POSIX) or a UTF-8 text marker (Windows).
+
+    A broken symlink still yields its dead target so a caller can classify the
+    install as broken rather than absent. An empty marker, a directory, or an
+    unreadable file is ``None``.
     """
-    runtime_root = _daecore_home() / "runtime"
+    try:
+        if link.is_symlink():
+            return Path(os.readlink(link))
+        if link.is_file():
+            text = link.read_text(encoding="utf-8").strip()
+            return Path(text) if text else None
+    except (OSError, UnicodeError):
+        return None
+    return None
+
+
+def installed_package_root(runtime_root: Path) -> Path | None:
+    """The one installed ``daecore`` package tree under a runtime, found without
+    trusting distribution metadata."""
+    try:
+        root = Path(runtime_root).expanduser().resolve()
+    except OSError:
+        return None
+    candidates = [root / "Lib" / "site-packages"]
+    for base in ("lib", "lib64"):
+        candidates.extend(sorted((root / base).glob("python*/site-packages")))
+    sites = [site for site in candidates if (site / "daecore" / "__init__.py").is_file()]
+    if len(sites) != 1:
+        return None
+    try:
+        return (sites[0] / "daecore").resolve()
+    except OSError:
+        return None
+
+
+def installed_distribution_evidence(runtime_root: Path) -> tuple[Path, str, str] | None:
+    """``(package_root, version, RECORD)`` for the single complete Daecore
+    distribution under a runtime, or ``None``."""
+    package_root = installed_package_root(runtime_root)
+    if package_root is None:
+        return None
+    dist_dirs = sorted(
+        path for path in package_root.parent.glob("daecore-*.dist-info") if path.is_dir()
+    )
+    if len(dist_dirs) != 1:
+        return None
+    try:
+        metadata_text = (dist_dirs[0] / "METADATA").read_text(encoding="utf-8")
+        record = (dist_dirs[0] / "RECORD").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    version = next(
+        (
+            line.partition(":")[2].strip()
+            for line in metadata_text.splitlines()
+            if line.lower().startswith("version:")
+        ),
+        "",
+    )
+    if not version:
+        return None
+    return package_root, version, record
+
+
+def _runtime_target_has_daecore(target: Path) -> bool:
+    """One complete distribution with a non-empty RECORD, checked without importing it."""
+    evidence = installed_distribution_evidence(target)
+    return evidence is not None and bool(evidence[2].strip())
+
+
+def _current_runtime_python() -> Path | None:
+    """Resolve ``runtime/current`` to a trusted interpreter, or ``None``.
+
+    The target must resolve inside this installation's runtime directory
+    before its interpreter is trusted, matching the runtime owner's sandbox
+    rule; the pointer reader itself is shared with that owner.
+    """
+    runtime_root = daecore_home() / "runtime"
     current = runtime_root / "current"
+    raw = read_runtime_pointer(current)
+    if raw is None:
+        return None
     try:
         root = runtime_root.resolve()
-        if current.is_symlink():
-            raw = Path(os.readlink(current))
-        elif current.is_file():
-            text = current.read_text(encoding="utf-8").strip()
-            if not text:
-                return None
-            raw = Path(text)
-        else:
-            return None
-        target = (current.parent / raw).resolve() if not raw.is_absolute() else raw.resolve()
+        target = raw.resolve() if raw.is_absolute() else (current.parent / raw).resolve()
         target.relative_to(root)
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, ValueError):
         return None
     if not _runtime_target_has_daecore(target):
         return None
@@ -3050,39 +3888,6 @@ def _current_runtime_python() -> Path | None:
         else (target / "bin" / "python",)
     )
     return next((candidate for candidate in candidates if candidate.is_file()), None)
-
-
-def _runtime_target_has_daecore(target: Path) -> bool:
-    """Check one complete distribution layout without importing the runtime."""
-    sites = [target / "Lib" / "site-packages"] if os.name == "nt" else []
-    for base in ("lib", "lib64"):
-        sites.extend(sorted((target / base).glob("python*/site-packages")))
-    installed_sites = [
-        site for site in sites if (site / "daecore" / "__init__.py").is_file()
-    ]
-    if len(installed_sites) != 1:
-        return False
-    dist_dirs = sorted(
-        path
-        for path in installed_sites[0].glob("daecore-*.dist-info")
-        if path.is_dir()
-    )
-    if len(dist_dirs) != 1:
-        return False
-    try:
-        metadata = (dist_dirs[0] / "METADATA").read_text(encoding="utf-8")
-        record = (dist_dirs[0] / "RECORD").read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
-        return False
-    version = next(
-        (
-            line.partition(":")[2].strip()
-            for line in metadata.splitlines()
-            if line.lower().startswith("version:")
-        ),
-        "",
-    )
-    return bool(version and record.strip())
 
 
 def _command_key(prefix: list[str]) -> tuple[str, ...]:
@@ -3203,7 +4008,7 @@ def _windows_process_in_job() -> bool:
 
 
 def _spawn_request_path() -> Path:
-    directory = _daecore_home() / "relay"
+    directory = daecore_home() / "relay"
     directory.mkdir(parents=True, exist_ok=True)
     cutoff = time.time() - _SPAWN_REQUEST_STALE_SEC
     try:
@@ -3833,7 +4638,7 @@ def main() -> None:
         sys.exit(2)
     spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
 
-    if not _tcp_alive(host, port):
+    if not tcp_alive(host, port):
         if explicit:
             print(
                 f"daecore relay: explicit daemon endpoint {host}:{port} is "
@@ -3879,6 +4684,7 @@ def main() -> None:
         spawn_timeout=spawn_timeout,
         hold_conversation=True,
         allow_spawn=not explicit,
+        explicit=explicit,
     )
 
 

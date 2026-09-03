@@ -10,13 +10,13 @@ from http.server import BaseHTTPRequestHandler
 import pytest
 
 from daecore.daemon import pidfile as daemon_pidfile
-from tests.scripts.mcp_relay._attachment_support import TOKEN
-from tests.scripts.mcp_relay._attachment_support import (
+from tests.relay._attachment_support import TOKEN, TicketVerifier
+from tests.relay._attachment_support import (
     current_pidfile_document as _current_document,
 )
-from tests.scripts.mcp_relay._attachment_support import write_pidfile as _write_pidfile
-from tests.scripts.mcp_relay._support import LOOPBACK, run_http_server
-from tests.scripts.mcp_relay._support import load_relay as _load_relay
+from tests.relay._attachment_support import write_pidfile as _write_pidfile
+from tests.relay._support import LOOPBACK, run_http_server
+from tests.relay._support import load_relay as _load_relay
 
 
 @pytest.fixture
@@ -50,6 +50,20 @@ class _StubHandler(BaseHTTPRequestHandler):
             return
         self._reply_json(404, {"error": "not found"})
 
+    # The stub holds the published secret and answers the credential
+    # challenge exactly as the daemon does; subclasses implement
+    # ``handle_post`` for the route under test.
+    verifier = TicketVerifier(TOKEN)
+
+    def do_POST(self):  # noqa: N802 - stdlib handler contract
+        if self.path == "/attach/challenge":
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length) if length else b""
+            status, answer = type(self).verifier.challenge(body)
+            self._reply_json(status, answer)
+            return
+        self.handle_post()
+
     def _record(self) -> dict:
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length).decode("utf-8") if length else ""
@@ -59,7 +73,13 @@ class _StubHandler(BaseHTTPRequestHandler):
             body = raw
         request = {
             "path": self.path,
-            "token": self.headers.get("X-Daecore-Attach"),
+            # The credential is a single-use ticket; record which secret it
+            # proved rather than the ticket bytes.
+            "token": (
+                TOKEN
+                if type(self).verifier.accept(self.headers.get("Authorization"))
+                else None
+            ),
             "content_type": self.headers.get("Content-Type"),
             "body": body,
         }
@@ -85,7 +105,7 @@ def _stub_daemon(handler_cls):
 
 def _readiness_daemon(seen: list, payload: dict):
     class _Readiness(_StubHandler):
-        def do_POST(self):
+        def handle_post(self):
             self._record()
             self._reply_json(200, {"readiness": payload})
 
@@ -95,7 +115,7 @@ def _readiness_daemon(seen: list, payload: dict):
 
 def _refusing_daemon(seen: list, status: int, body: bytes, content_type: str):
     class _Refusing(_StubHandler):
-        def do_POST(self):
+        def handle_post(self):
             self._record()
             self._reply(status, body, content_type)
 
@@ -319,7 +339,7 @@ def test_attach_ready_never_discloses_a_stale_token_after_port_reuse(
     _write_pidfile(tmp_path, _current_document())
     monkeypatch.setattr(
         relay,
-        "_read_daemon_health",
+        "read_daemon_health",
         lambda *_a, **_k: {"pid": 9999, "version": "other", "drain": {}},
     )
     monkeypatch.setattr(
@@ -334,7 +354,7 @@ def test_attach_ready_never_discloses_a_stale_token_after_port_reuse(
 def test_local_identity_binds_health_pid_to_the_pidfile(relay, monkeypatch):
     monkeypatch.setattr(
         relay,
-        "_read_daemon_health",
+        "read_daemon_health",
         lambda *_a, **_k: {
             "pid": 4242,
             "version": "0.2.0",
@@ -359,7 +379,7 @@ def test_local_identity_binds_health_pid_to_the_pidfile(relay, monkeypatch):
 
     monkeypatch.setattr(
         relay,
-        "_read_daemon_health",
+        "read_daemon_health",
         lambda *_a, **_k: {
             "pid": 9999,
             "version": "foreign",
@@ -381,7 +401,7 @@ def test_attachment_credentials_accept_equivalent_loopback_spellings(
     )
     monkeypatch.setattr(
         relay,
-        "_read_daemon_health",
+        "read_daemon_health",
         lambda *_a, **_k: {"pid": 4321, "version": "test", "drain": {}},
     )
 
@@ -401,7 +421,7 @@ def test_attachment_credentials_reject_port_reuse_before_disclosing_the_token(
     _write_pidfile(tmp_path, _current_document(pid=4321))
     monkeypatch.setattr(
         relay,
-        "_read_daemon_health",
+        "read_daemon_health",
         lambda *_a, **_k: {"pid": 9999, "version": "other", "drain": {}},
     )
 
@@ -421,24 +441,34 @@ def test_attach_ready_posts_to_the_endpoint_that_published_the_token(
     requested_urls: list[str] = []
 
     class _Response:
+        status = 200
+
+        def __init__(self, body: bytes) -> None:
+            self._body = body
+
         def __enter__(self):
             return self
 
         def __exit__(self, *_args):
             return False
 
-        def read(self):
-            return b'{"readiness":{"phase":"ready","posture":"model-free"}}'
+        def read(self, _limit=None):
+            return self._body
 
     def _urlopen(request, *, timeout):
         del timeout
         requested_urls.append(request.full_url)
-        return _Response()
+        if request.full_url.endswith("/attach/challenge"):
+            client_nonce = json.loads(request.data.decode("utf-8"))["nonce"]
+            return _Response(json.dumps({
+                "nonce": relay.challenge_answer(TOKEN, client_nonce, 0),
+            }).encode("utf-8"))
+        return _Response(b'{"readiness":{"phase":"ready","posture":"model-free"}}')
 
     monkeypatch.setattr(relay, "urlopen", _urlopen)
     monkeypatch.setattr(
         relay,
-        "_read_daemon_health",
+        "read_daemon_health",
         lambda *_a, **_k: {"pid": 4321, "version": "test", "drain": {}},
     )
 
@@ -446,7 +476,12 @@ def test_attach_ready_posts_to_the_endpoint_that_published_the_token(
         "phase": "ready",
         "posture": "model-free",
     }
-    assert requested_urls == ["http://[::1]:7424/attach/ready"]
+    # The challenge and the poll both go to the endpoint the pidfile named,
+    # never to the loopback spelling the caller used.
+    assert requested_urls == [
+        "http://[::1]:7424/attach/challenge",
+        "http://[::1]:7424/attach/ready",
+    ]
 
 
 def test_attachment_credentials_reject_a_boolean_port(
@@ -516,7 +551,7 @@ def test_explicit_endpoint_attachment_worker_never_probes_or_spawns(relay, monke
     )
     monkeypatch.setattr(
         relay,
-        "_tcp_alive",
+        "tcp_alive",
         lambda *_a, **_k: pytest.fail("explicit endpoint was locally probed"),
     )
     monkeypatch.setattr(
@@ -573,6 +608,8 @@ def _post(relay, host, port, timeout=5.0):
         },
         session_id="session-under-test",
         timeout=timeout,
+        # A stub endpoint the test named: no local secret describes it.
+        explicit=True,
     )
 
 

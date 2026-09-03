@@ -15,7 +15,7 @@ Singleton check         ``pid``, ``host``, ``port``, ``python_executable``,
 (``serve``)             ``config``
 Launcher adoption       ``pid``, ``host``, ``port``, ``python_executable``,
                         ``config``, ``runtime_fingerprint``, ``version``
-Stable relay (mirror)   ``host``, ``port``, ``tool_timeout_sec``,
+Stable relay            ``host``, ``port``, ``tool_timeout_sec``,
                         ``attach_token``, ``python_executable``, and the
                         generation tuple (``pid``, ``started_at``,
                         ``runtime_fingerprint``)
@@ -34,9 +34,10 @@ dict, or bare integer PID) from a pre-schema daemon; it is classified
 replacement of that daemon. A document with a newer schema than this runtime
 understands is ``unsupported`` and receives the same replacement-only trust.
 
-The stable stdio relay may not import this package; it carries a mirrored
-parser (``scripts/mcp_relay.py``) pinned to this one by an exact
-compatibility test over every written and legacy shape.
+The document parser and the schema and state constants live in
+``daecore.relay``, which the stable stdio relay runs from without this
+package; this module wraps that classification into :class:`PidfileRead` and
+owns every write.
 """
 
 from __future__ import annotations
@@ -50,20 +51,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import relay
 from daecore._atomic_file import atomic_write_bytes
 from daecore._exclusive_lock import LockHeldError, acquire_exclusive
-
-PIDFILE_SCHEMA = 2
-
-STATE_RUNNING = 'running'
-STATE_DRAINING = 'draining'
-STATE_SHUTDOWN_INCOMPLETE = 'shutdown-incomplete'
-
-_KNOWN_STATES = frozenset({
-    STATE_RUNNING,
-    STATE_DRAINING,
-    STATE_SHUTDOWN_INCOMPLETE,
-})
+from daecore.relay import PIDFILE_KNOWN_STATES as _KNOWN_STATES
+from daecore.relay import PIDFILE_SCHEMA
+from daecore.relay import PIDFILE_STATE_DRAINING as STATE_DRAINING
+from daecore.relay import PIDFILE_STATE_RUNNING as STATE_RUNNING
+from daecore.relay import PIDFILE_STATE_SHUTDOWN_INCOMPLETE as STATE_SHUTDOWN_INCOMPLETE
 
 _PIDFILE_WRITE_LOCK = threading.RLock()
 _PIDFILE_WRITE_RETRY_DELAYS = (0.0, 0.02, 0.05, 0.1, 0.2, 0.4)
@@ -265,61 +260,42 @@ def transition_state(path: Path, state: str, *, pid: int) -> None:
 
 def read_pidfile(path: Path) -> PidfileRead | None:
     """Parse and classify ``daemon.pid``; None when absent or malformed."""
-    try:
-        raw = path.read_text(encoding='utf-8')
-    except (OSError, UnicodeError):
-        return None
-    return parse_pidfile_document(raw)
+    record = relay.read_pidfile_record(path)
+    return None if record is None else PidfileRead(**record)
 
 
 def parse_pidfile_document(raw: str) -> PidfileRead | None:
-    """Classify one pidfile document (mirrored verbatim in the stable relay)."""
-    text = raw.strip()
-    if not text:
-        return None
-    try:
-        pid = int(text)
-    except ValueError:
-        pid = None
-    if pid is not None and pid > 0:
-        return PidfileRead(
-            kind='legacy', schema=None, state=STATE_RUNNING, pid=pid, fields={'pid': pid},
-        )
-    try:
-        data = json.loads(text)
-    except (json.JSONDecodeError, ValueError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    raw_pid = data.get('pid')
-    if isinstance(raw_pid, bool):
-        parsed_pid = None
-    else:
-        try:
-            parsed_pid = int(raw_pid) if raw_pid is not None else None
-        except (TypeError, ValueError):
-            parsed_pid = None
-    if parsed_pid is not None and parsed_pid <= 0:
-        parsed_pid = None
-    state = data.get('state')
-    if not isinstance(state, str) or not state:
-        state = STATE_RUNNING
-    schema = data.get('schema')
-    if schema is None:
-        kind = 'legacy'
-        schema_value = None
-    elif not isinstance(schema, bool) and isinstance(schema, int) and schema == PIDFILE_SCHEMA:
-        kind = 'current'
-        schema_value = schema
-    elif not isinstance(schema, bool) and isinstance(schema, int) and schema > PIDFILE_SCHEMA:
-        kind = 'unsupported'
-        schema_value = schema
-    else:
-        # An older or non-integer schema value was never written by any
-        # release; refuse to classify rather than guess.
-        return None
-    fields = dict(data)
-    fields['pid'] = parsed_pid
-    return PidfileRead(
-        kind=kind, schema=schema_value, state=state, pid=parsed_pid, fields=fields,
-    )
+    """Classify one pidfile document through the relay-owned parser."""
+    record = relay.parse_pidfile_document(raw)
+    return None if record is None else PidfileRead(**record)
+
+
+def daemon_attach_secret(path: Path) -> str | None:
+    """The attach secret the daemon published in ``path``, or ``None``.
+
+    First-party HTTP and MCP clients that talk to the daemon directly (install
+    readiness, harnesses, status) mint their per-request tickets from this
+    through the relay's ``acquire_ticket``; an absent, unreadable, or
+    tokenless pidfile yields ``None`` and the daemon then serves only its
+    public tier.
+    """
+    record = read_pidfile(path)
+    token = record.fields.get('attach_token') if record is not None else None
+    return token if isinstance(token, str) and token else None
+
+
+__all__ = [
+    'PIDFILE_SCHEMA',
+    'STATE_DRAINING',
+    'STATE_RUNNING',
+    'STATE_SHUTDOWN_INCOMPLETE',
+    'PidfileRead',
+    'daemon_attach_secret',
+    'mint_attach_token',
+    'parse_pidfile_document',
+    'read_pidfile',
+    'remove_pidfile',
+    'running_record',
+    'transition_state',
+    'write_pidfile',
+]

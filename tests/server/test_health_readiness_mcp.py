@@ -48,9 +48,19 @@ os.environ.update({{
 os.environ.pop('DAECORE_DAEMON_URL', None)
 
 async def main():
+    from mcp.shared._httpx_utils import create_mcp_http_client
+    from daecore.daemon.pidfile import daemon_attach_secret
+    from daecore.daemon.ticket_auth import DaemonTicketAuth
+    from daecore.relay import parse_host_port
     url, error = _ensure_install_daemon()
     assert url is not None, error
-    async with streamable_http_client(url) as (read, write):
+    secret = daemon_attach_secret(pidfile)
+    assert secret, 'the spawned daemon published no attach secret'
+    auth = DaemonTicketAuth(secret, *parse_host_port(url))
+    async with (
+        create_mcp_http_client(auth=auth) as http_client,
+        streamable_http_client(url, http_client=http_client) as (read, write),
+    ):
         async with ClientSession(read, write) as session:
             await session.initialize()
             listed = await session.list_tools()

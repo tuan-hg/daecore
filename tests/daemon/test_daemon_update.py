@@ -735,7 +735,7 @@ class StableRelayRefreshTests:
     @staticmethod
     def _build_runtime_with_relay(target_dir, relay_body: bytes) -> None:
         """Populate `target_dir` with a complete runtime (daecore console
-        script + python interpreter) PLUS a `daecore/scripts/mcp_relay.py`
+        script + python interpreter) PLUS a `daecore/relay.py`
         under its site-packages."""
         import sys as _sys
         sub = 'Scripts' if _sys.platform == 'win32' else 'bin'
@@ -748,9 +748,9 @@ class StableRelayRefreshTests:
             target_dir / 'Lib' / 'site-packages' if _sys.platform == 'win32'
             else target_dir / 'lib' / 'python3.12' / 'site-packages'
         )
-        relay_dir = site / 'daecore' / 'scripts'
+        relay_dir = site / 'daecore'
         relay_dir.mkdir(parents=True, exist_ok=True)
-        (relay_dir / 'mcp_relay.py').write_bytes(relay_body)
+        (relay_dir / 'relay.py').write_bytes(relay_body)
 
     def test_refresh_publishes_the_candidate_relay(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
@@ -788,7 +788,7 @@ class StableRelayRefreshTests:
         candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
         candidate.mkdir(parents=True)
 
-        with pytest.raises(RuntimeError, match='does not contain daecore/scripts/mcp_relay.py'):
+        with pytest.raises(RuntimeError, match='does not contain daecore/relay.py'):
             update.refresh_stable_relay(candidate)
 
     def test_refresh_finds_a_posix_lib64_site_packages_layout(
@@ -796,7 +796,7 @@ class StableRelayRefreshTests:
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
-        relay = candidate / 'lib64/python3.12/site-packages/daecore/scripts/mcp_relay.py'
+        relay = candidate / 'lib64/python3.12/site-packages/daecore/relay.py'
         relay.parent.mkdir(parents=True)
         relay.write_bytes(b'# lib64 relay\n')
 

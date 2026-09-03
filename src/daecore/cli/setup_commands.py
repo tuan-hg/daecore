@@ -13,6 +13,7 @@ from pathlib import Path
 
 from daecore import term
 from daecore.cli import data
+from daecore.relay import maintenance_refusal
 
 
 def _delegated_argv(subcommand: str, args) -> list[str]:
@@ -577,10 +578,10 @@ def _cmd_uninstall(args, *, flow):
         lifecycle_lease = lifecycle_attempt.lease
         if lifecycle_lease is None:
             with term.suspend_live_output(stream=sys.stderr):
-                data.emit(json.dumps({
-                    'kind': 'daecore.lifecycle.maintenance',
-                    **lifecycle_attempt.decision.as_dict(),
-                }, sort_keys=True), stream=sys.stderr)
+                data.emit(json.dumps(
+                    maintenance_refusal(**lifecycle_attempt.decision.as_dict()),
+                    sort_keys=True,
+                ), stream=sys.stderr)
             flow.finish(
                 'failed',
                 detail='another lifecycle operation owns the control plane',
@@ -593,14 +594,10 @@ def _cmd_uninstall(args, *, flow):
             lifecycle_lease.release()
             lifecycle_lease = None
         with term.suspend_live_output(stream=sys.stderr):
-            data.emit(json.dumps({
-                'kind': 'daecore.lifecycle.maintenance',
-                'active': True,
-                'mode': None,
-                'operation': operation,
-                'retryable': True,
-                'reason': f'lifecycle control unavailable: {type(exc).__name__}: {exc}',
-            }, sort_keys=True), stream=sys.stderr)
+            data.emit(json.dumps(maintenance_refusal(
+                operation=operation,
+                reason=f'lifecycle control unavailable: {type(exc).__name__}: {exc}',
+            ), sort_keys=True), stream=sys.stderr)
         flow.finish('failed', detail='maintenance exclusion could not be acquired')
         return exit_codes.FAILED
     if host_lease is None:

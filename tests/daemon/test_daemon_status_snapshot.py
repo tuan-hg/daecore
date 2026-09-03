@@ -46,7 +46,7 @@ def test_live_pid_without_heartbeat_still_gets_one_identity_probe(
     monkeypatch.setattr("daecore.daemon.filelock.pid_is_alive", lambda _pid: True)
     monkeypatch.setattr(
         "daecore.daemon.status._fetch_health",
-        lambda _host, _port: {
+        lambda _host, _port, _token=None: {
             "pid": 12345,
             "version": "0.2.1",
             "drain": {"state": "active"},
@@ -74,7 +74,7 @@ def test_live_pid_with_stale_heartbeat_still_gets_one_identity_probe(
     monkeypatch.setattr("daecore.daemon.filelock.pid_is_alive", lambda _pid: True)
     calls = []
 
-    def _health(host, port):
+    def _health(host, port, _token=None):
         calls.append((host, port))
         return {"pid": 12345, "version": "0.2.1", "drain": {"state": "active"}}
 
@@ -127,6 +127,91 @@ def test_health_probe_uses_the_bounded_one_second_budget(monkeypatch) -> None:
 
     assert _fetch_health("127.0.0.1", 7423) == {"pid": 12345}
     assert observed == [HEALTH_PROBE_TIMEOUT_SEC]
+
+
+def test_health_probe_mints_a_ticket_from_the_pidfile_secret(monkeypatch) -> None:
+    import json
+
+    from daecore import relay
+    from daecore.daemon.status import _fetch_health
+
+    seen = []
+
+    class Response:
+        status = 200
+
+        def __init__(self, body: bytes) -> None:
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return self._body
+
+    def _urlopen(request, *, timeout):
+        if request.selector.endswith(relay.ATTACH_ROUTE_CHALLENGE):
+            client_nonce = json.loads(request.data.decode())["nonce"]
+            return Response(json.dumps({
+                "nonce": relay.challenge_answer("run-secret", client_nonce, 0),
+            }).encode())
+        seen.append(request.get_header("Authorization"))
+        return Response(b'{"pid": 12345}')
+
+    monkeypatch.setattr("urllib.request.urlopen", _urlopen)
+
+    _fetch_health("127.0.0.1", 7423)
+    _fetch_health("127.0.0.1", 7423, "run-secret")
+    _fetch_health("127.0.0.1", 7423, "")
+
+    assert seen[0] is None and seen[2] is None
+    assert relay.parse_ticket(seen[1].split(" ", 1)[1]) is not None
+
+
+def test_health_probe_reports_an_unproven_listener_instead_of_reading_its_public_tier(
+    monkeypatch,
+) -> None:
+    import json
+
+    from daecore import relay
+    from daecore.daemon.status import DaemonCredentialUnprovenError, _fetch_health
+
+    seen = []
+
+    class Response:
+        status = 200
+
+        def __init__(self, body: bytes) -> None:
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return self._body
+
+    def _urlopen(request, *, timeout):
+        if request.selector.endswith(relay.ATTACH_ROUTE_CHALLENGE):
+            client_nonce = json.loads(request.data.decode())["nonce"]
+            return Response(json.dumps({
+                "nonce": relay.challenge_answer("squatter", client_nonce, 0),
+            }).encode())
+        seen.append(request.get_header("Authorization"))
+        return Response(b'{"pid": 12345}')
+
+    monkeypatch.setattr("urllib.request.urlopen", _urlopen)
+
+    # A listener that cannot prove the secret its pidfile publishes is a fact
+    # about the daemon, not a reason to read its public tier as if healthy.
+    with pytest.raises(DaemonCredentialUnprovenError):
+        _fetch_health("127.0.0.1", 7423, "run-secret")
+    assert seen == []
 
 
 @pytest.mark.parametrize("payload", [b"[]", b"not-json"])

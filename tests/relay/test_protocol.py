@@ -11,10 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from tests.scripts.mcp_relay._support import RELAY_FILE, SRC
-from tests.scripts.mcp_relay._support import FakeTransport as _FakeTransport
-from tests.scripts.mcp_relay._support import load_relay as _load_relay
-from tests.scripts.mcp_relay._support import run_pump as _run_pump
+from tests.relay._support import RELAY_FILE, SRC
+from tests.relay._support import FakeTransport as _FakeTransport
+from tests.relay._support import load_relay as _load_relay
+from tests.relay._support import run_pump as _run_pump
 
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
@@ -698,6 +698,7 @@ def test_post_jsonrpc_modern_404_with_body_delivers_error_frames():
             session_id=None,
             timeout=5.0,
             era=relay._ERA_MODERN,
+            explicit=True,
         )
     finally:
         relay.urlopen = saved
@@ -720,6 +721,7 @@ def test_post_jsonrpc_modern_404_without_body_raises_terminated():
                 session_id=None,
                 timeout=5.0,
                 era=relay._ERA_MODERN,
+                explicit=True,
             )
             raise AssertionError("expected _SessionTerminated")
         except relay._SessionTerminated:
@@ -744,6 +746,7 @@ def test_post_jsonrpc_legacy_404_raises_terminated_even_with_body():
                 session_id="sess-1",
                 timeout=5.0,
                 era=relay._ERA_LEGACY,
+                explicit=True,
             )
             raise AssertionError("expected _SessionTerminated")
         except relay._SessionTerminated:
@@ -968,7 +971,7 @@ def _receipt_response(relay, *, request_id=7):
         "id": request_id,
         "result": {
             "content": [{"type": "text", "text": "delivered body"}],
-            "_meta": {relay._RECEIPT_META_KEY: "sealed-token"},
+            "_meta": {relay.RECEIPT_META_KEY: "sealed-token"},
         },
     }
 
@@ -990,7 +993,7 @@ def test_delivery_receipt_is_acknowledged_after_the_same_turn_reaches_the_host(
 
     def post(_url, frame, **_kwargs):
         order.append("ack-post")
-        assert frame["method"] == relay._RECEIPT_ACK_METHOD
+        assert frame["method"] == relay.RECEIPT_ACK_METHOD
         return [], None
 
     monkeypatch.setattr(relay, "_write_frame", write)
@@ -1007,7 +1010,7 @@ def test_delivery_receipt_is_acknowledged_after_the_same_turn_reaches_the_host(
     )
 
     assert order == ["host-write", "ack-post"]
-    assert relay._RECEIPT_META_KEY not in written[0]["result"].get("_meta", {})
+    assert relay.RECEIPT_META_KEY not in written[0]["result"].get("_meta", {})
     assert not relay._RECEIPT_QUEUE
 
 

@@ -30,13 +30,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from daecore import relay
 from daecore._atomic_file import _fsync_parent, atomic_copy_file, atomic_write_bytes
 from daecore.daemon._version_util import parse_version_tuple
 from daecore.daemon.filelock import (
     HeldFileLock,
     acquire_held_lock,
-    pid_is_alive,
-    read_lock_state,
 )
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
@@ -607,7 +606,7 @@ def refresh_release_notice(
         )
 
     from daecore.paths import home
-    lock = acquire_update_lock(home() / 'update.lock')
+    lock = acquire_update_lock(relay.update_lock_path(home()))
     if lock is None:
         return False
     try:
@@ -668,7 +667,7 @@ def claim_human_release_notice(*, now: float | None = None) -> str | None:
         return None
 
     from daecore.paths import home
-    lock = acquire_update_lock(home() / 'update.lock')
+    lock = acquire_update_lock(relay.update_lock_path(home()))
     if lock is None:
         return None
     try:
@@ -993,7 +992,7 @@ def _same_path(a: Path, b: Path) -> bool:
 
 
 def refresh_stable_relay(target_dir: Path) -> None:
-    """Publish the candidate runtime's ``mcp_relay.py`` to the stable,
+    """Publish the candidate runtime's ``relay.py`` to the stable,
     GC-immune path host MCP configs point at (``daecore.paths.relay_script_path``).
 
     The activation owner journals the replacement and publishes it immediately
@@ -1005,7 +1004,7 @@ def refresh_stable_relay(target_dir: Path) -> None:
 
     Located by path arithmetic under ``target_dir``, never by import: this
     process may still have an OLDER runtime's modules loaded, so ``import
-    daecore.scripts.mcp_relay`` here could silently resolve to the WRONG
+    daecore.relay`` here could silently resolve to the WRONG
     copy -- and the relay module itself must stay import-free of ``daecore``
     regardless of who is copying it. Mirrors ``_seed_dist_version``'s
     Windows/POSIX site-packages discovery.
@@ -1029,13 +1028,13 @@ def refresh_stable_relay(target_dir: Path) -> None:
         pass
     source = None
     for site in site_dirs:
-        candidate = site / 'daecore' / 'scripts' / 'mcp_relay.py'
+        candidate = site / 'daecore' / 'relay.py'
         if candidate.is_file():
             source = candidate
             break
     if source is None:
         raise RuntimeError(
-            f'candidate runtime does not contain daecore/scripts/mcp_relay.py: '
+            f'candidate runtime does not contain daecore/relay.py: '
             f'{target_dir}'
         )
     try:
@@ -1051,14 +1050,8 @@ def refresh_stable_relay(target_dir: Path) -> None:
 def update_in_progress() -> bool:
     """Whether a live explicit updater currently owns ``update.lock``."""
     from daecore.paths import home
-    state = read_lock_state(home() / 'update.lock')
-    if not isinstance(state, dict) or state.get('state') != 'active':
-        return False
-    try:
-        pid = int(state.get('pid'))
-    except (TypeError, ValueError):
-        return False
-    return pid_is_alive(pid)
+
+    return relay.update_in_progress(home())
 
 
 def _current_package_version() -> str:

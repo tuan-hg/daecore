@@ -67,6 +67,19 @@ _REASON_ACTIONS = {
     "runtime_provider_shadowed": "Run `daecore update --accelerator auto`.",
     "runtime_provider_unavailable": "Run `daecore update --accelerator auto`.",
     "service_identity_missing": "Run `daecore restart`.",
+    "home_posture_exposed": (
+        "Restrict the Daecore home, its `relay` directory, and `daemon.pid` to "
+        "the owning user, then run `daecore restart`."
+    ),
+    "home_posture_unverified": (
+        "Make the Daecore home, its `relay` directory, and `daemon.pid` readable "
+        "to the daemon's user, then run `daecore restart` and `daecore doctor`."
+    ),
+    "transport_legacy_relay_refused": (
+        "Reconnect each MCP host so it starts a current relay, then run "
+        "`daecore doctor`."
+    ),
+    "transport_credential_unproven": "Run `daecore restart`, then `daecore doctor`.",
     "service_probe_failed": "Run `daecore restart`.",
     "service_runtime_stale": "Run `daecore restart`.",
     "service_unresponsive": "Run `daecore restart`.",

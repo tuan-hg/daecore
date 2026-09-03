@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
+from daecore import relay
 from daecore._atomic_file import (
     _fsync_parent,
     _replace_with_retry,
@@ -304,23 +305,11 @@ def _read_pointer(link: Path) -> Path | None:
     but ``is_symlink()`` returns True. Checking symlink-ness first avoids
     the silent-None trap.
 
-    Tolerates concurrent deletion: OSError on any path op returns None.
+    Tolerates concurrent deletion: OSError on any path op returns None. The
+    reader is the relay's, so the spawn ladder and this owner agree on what a
+    pointer says.
     """
-    try:
-        is_link = link.is_symlink()
-    except OSError:
-        return None
-    if is_link:
-        try:
-            return Path(os.readlink(link))
-        except OSError:
-            return None
-    if not link.exists():
-        return None
-    try:
-        return Path(link.read_text().strip())
-    except OSError:
-        return None
+    return relay.read_runtime_pointer(link)
 
 
 def _read_rollback() -> Path | None:

@@ -458,7 +458,7 @@ class TestSituationCwd:
 def _load_relay():
     relay_file = (
         Path(__file__).resolve().parents[2]
-        / "src" / "daecore" / "scripts" / "mcp_relay.py"
+        / "src" / "daecore" / "relay.py"
     )
     spec = importlib.util.spec_from_file_location(
         "daecore_mcp_relay_scope_under_test", relay_file

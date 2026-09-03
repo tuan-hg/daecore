@@ -317,7 +317,9 @@ def _read_daemon_pid(source: Path) -> int | None:
         return None
     if not host or not (0 < port <= 65535):
         return None
-    health = _read_daemon_health(host, port)
+    # ``daecore_home`` is served only to an authenticated caller; the pidfile's
+    # attach secret is the credential for the daemon that published it.
+    health = _read_daemon_health(host, port, record.fields.get('attach_token'))
     if not _health_claims_daecore(health):
         return None
     try:

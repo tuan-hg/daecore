@@ -14,7 +14,8 @@ import json
 
 import pytest
 
-from daecore.scripts import mcp_launcher, mcp_relay
+from daecore import relay as mcp_relay
+from daecore.scripts import mcp_launcher
 
 
 def _frames(count: int) -> io.StringIO:
@@ -199,16 +200,6 @@ class RelayTelemetryRecorderTests:
         assert _kinds(telemetry_home).count('mcp_connection_closed') == 1
 
 
-def test_drain_refusal_literal_mirrors_the_transport_constant():
-    """The relay imports no daecore module, so its drain classification
-    string-matches the gate's refusal text; this pin makes a wording edit in
-    either place fail loudly instead of silently downgrading every drain 503
-    into the malformed-frame fall-through."""
-    from daecore.server import transport
-
-    assert mcp_relay._DRAIN_REFUSAL_ERROR == transport.DRAIN_REFUSAL_ERROR
-
-
 class NeverSentClassificationTests:
     """Pre-dispatch 503 refusals are provable non-execution."""
 
@@ -238,6 +229,8 @@ class NeverSentClassificationTests:
                     f'http://127.0.0.1:{port}/mcp',
                     {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call'},
                     session_id=None, timeout=5.0, era=mcp_relay._ERA_LEGACY,
+                    # A stub endpoint the test named: no local secret describes it.
+                    explicit=True,
                 )
         finally:
             server.shutdown()
@@ -246,7 +239,7 @@ class NeverSentClassificationTests:
 
     def test_drain_refusal_is_never_sent_and_draining(self):
         body = json.dumps(
-            {'error': mcp_relay._DRAIN_REFUSAL_ERROR, 'state': 'draining'},
+            {'error': mcp_relay.DRAIN_REFUSAL_ERROR, 'state': 'draining'},
         ).encode()
         exc = self._post_to(body)
         assert exc.never_sent is True
@@ -271,7 +264,7 @@ class DrainingRecoveryTests:
         alive_iter = iter(alive_sequence)
         spawned = []
         monkeypatch.setattr(
-            mcp_relay, '_tcp_alive',
+            mcp_relay, 'tcp_alive',
             lambda *a, **k: next(alive_iter, False),
         )
         monkeypatch.setattr(mcp_relay, '_native_lifecycle_disabled', lambda: False)
@@ -311,7 +304,7 @@ class DrainingRecoveryTests:
     ):
         monkeypatch.setattr(mcp_relay, '_native_lifecycle_disabled', lambda: False)
         monkeypatch.setattr(mcp_relay, '_update_in_progress', lambda: False)
-        monkeypatch.setattr(mcp_relay, '_tcp_alive', lambda *_a, **_k: False)
+        monkeypatch.setattr(mcp_relay, 'tcp_alive', lambda *_a, **_k: False)
         monkeypatch.setattr(mcp_relay, '_maybe_spawn_daemon', lambda *_a, **_k: True)
         monkeypatch.setattr(
             mcp_relay,

@@ -49,6 +49,10 @@ def test_registry_covers_current_event_surfaces() -> None:
         'maintenance.recovery_blocked',
         'maintenance.verifying',
         'maintenance.reopened',
+        'lifecycle.demand_started',
+        'lifecycle.final_detach',
+        'lifecycle.stopped',
+        'lifecycle.boot_stage',
     } <= known_event_names('daemon_events')
     assert 'native_memory_sync' in known_event_names('reindex_events')
     assert is_known_event('queries', 'query_recorded')

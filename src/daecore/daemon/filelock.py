@@ -6,11 +6,12 @@ is decided from the JSON body's recorded pid, not the file mtime, so a crashed
 holder reads as stale regardless of age (no TTL). A non-blocking acquire
 returns ``None`` on contention — the caller defers, it never queues.
 
-Mirrors the semantics of ``daecore.daemon.update``'s update lock (the
-shipped side-by-side-update primitive) so every other single-writer caller —
+This is the primitive behind ``daecore.daemon.update``'s update lock (the
+shipped side-by-side-update primitive), so every other single-writer caller —
 reclassify, native-import consent, watcher state, registry and authority
 transactions, doctor sessions — reuses the platform dance rather than
-re-deriving it.
+re-deriving it. The state reader and the pid probe are the relay's
+(``daecore.relay``), which reads the same lock without importing this package.
 """
 from __future__ import annotations
 
@@ -22,6 +23,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from daecore.relay import pid_is_alive, read_lock_state
 
 
 def _platform_lock_ops() -> tuple[Callable[[int], None], Callable[[int], None]]:
@@ -152,41 +155,6 @@ def acquire_held_lock(lock_path: Path) -> HeldFileLock | None:
             handle.close()
         raise
     return HeldFileLock(path=lock_path, _handle=handle, _unlock=_unlock)
-
-
-def read_lock_state(path: Path) -> dict[str, Any] | None:
-    try:
-        raw = path.read_text(encoding='utf-8')
-    except (OSError, UnicodeError):
-        return None
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def pid_is_alive(pid: int) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    if os.name == 'nt':
-        import ctypes
-
-        synchronize = 0x00100000
-        handle = ctypes.windll.kernel32.OpenProcess(synchronize, False, pid)
-        if handle:
-            ctypes.windll.kernel32.CloseHandle(handle)
-            return True
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
 
 
 def lock_is_fresh(path: Path) -> bool:

@@ -24,12 +24,13 @@ from __future__ import annotations
 
 import uuid as _uuid_mod
 
+from daecore.relay import EPISODE_META_KEY
+
 try:  # daemon-side only; tolerate exotic embedding without mcp_types
     from mcp_types.version import MODERN_PROTOCOL_VERSIONS as _MODERN_VERSIONS
 except Exception:  # noqa: BLE001
     _MODERN_VERSIONS = ('2026-07-28',)
 
-EPISODE_META_KEY = 'daecore/episode'
 CONNECTION_STATE_KEY = 'daecore_episode'
 UNATTRIBUTED_SESSION = 'unattributed_session'
 _UNKNOWN_RUNTIME = 'unknown'

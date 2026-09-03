@@ -9,6 +9,7 @@ not a re-export.
 """
 from __future__ import annotations
 
+from daecore.relay import CWD_META_KEY
 from daecore.server.attribution import (
     extract_agent_attribution as _shared_extract_agent_attribution,
 )
@@ -76,7 +77,7 @@ def _extract_agent_attribution(ctx) -> tuple[str, str]:
 def _extract_request_cwd(ctx) -> str | None:
     """Return the per-request launch cwd the relay stamped, or None.
 
-    The native-free relay (``scripts/mcp_relay``) stamps its launch directory —
+    The native-free relay (``daecore.relay``) stamps its launch directory —
     the workspace the MCP host spawned it in — onto every forwarded request as
     ``params._meta.cwd`` (a transport-only, model-invisible field). The MCP
     lowlevel server surfaces ``params._meta`` as ``ctx.request_context.meta``
@@ -104,9 +105,9 @@ def _extract_request_cwd(ctx) -> str | None:
     cwd = None
     extra = getattr(meta, 'model_extra', None)
     if isinstance(extra, dict):
-        cwd = extra.get('cwd')
+        cwd = extra.get(CWD_META_KEY)
     if cwd is None:
-        cwd = getattr(meta, 'cwd', None)
+        cwd = getattr(meta, CWD_META_KEY, None)
     if cwd is None and isinstance(meta, dict):
-        cwd = meta.get('cwd')
+        cwd = meta.get(CWD_META_KEY)
     return cwd if isinstance(cwd, str) and cwd.strip() else None

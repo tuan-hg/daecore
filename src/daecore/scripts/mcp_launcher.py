@@ -45,10 +45,8 @@ Env contract:
 """
 from __future__ import annotations
 
-import json
 import os
 import signal
-import socket
 import subprocess
 import sys
 import time
@@ -134,7 +132,9 @@ def _daecore_home() -> Path:
 
 
 def _pidfile_path() -> Path:
-    return _daecore_home() / "daemon.pid"
+    from daecore.relay import pidfile_path
+
+    return pidfile_path(_daecore_home())
 
 
 def _spawn_lock_path() -> Path:
@@ -148,101 +148,21 @@ def _spawn_lock_path() -> Path:
     return lifecycle_control_dir() / "spawn.lock"
 
 
-def _update_lock_path() -> Path:
-    return _daecore_home() / "update.lock"
-
-
-def _read_update_lock_state() -> dict | None:
-    """Return parsed `update.lock` JSON state, or None if absent/corrupt.
-
-    Never mutates or removes the file -- the OS-held lock
-    (`update.acquire_update_lock`) is the only party allowed to
-    release it; a reader that unlinked on a parse miss could let a second
-    updater create+lock a NEW inode while the first is still mid-install.
-    """
-    try:
-        return json.loads(_update_lock_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
-def _update_lock_pid_is_alive(pid: int) -> bool:
-    """Liveness probe for the pid recorded in `update.lock`'s JSON state.
-
-    Mirrors `daecore.daemon.filelock.pid_is_alive` --
-    duplicated rather than imported. This launcher is a thin, stdlib-only
-    script that must never import daemon modules, and the daemon-side
-    reader must not import this launcher script either, so each side
-    keeps its own copy; keep the two bodies in sync if either changes.
-
-    Deliberately separate from `_process_alive` (used for the daemon pidfile arm
-    trust, below): that helper requests PROCESS_QUERY_LIMITED_INFORMATION
-    and treats a Windows ACCESS_DENIED as "alive" -- a carve-out for
-    daemons a sandboxed MCP host cannot inspect. An update-lock holder is
-    always this host's own spawned updater (same user), so the minimal
-    SYNCHRONIZE right is enough and a plain OpenProcess failure means
-    dead; no ACCESS_DENIED carve-out applies here.
-
-    Windows: `OpenProcess(SYNCHRONIZE, False, pid)` -- a nonzero handle
-    means the pid is a live process (closed immediately; this is a probe,
-    not a retained handle). Never `os.kill` on Windows: signal 0 there can
-    actually terminate the target instead of merely probing it.
-
-    POSIX: `os.kill(pid, 0)` -- `ProcessLookupError` means the pid is
-    gone, `PermissionError` means it exists but signaling it needs a
-    privilege this process lacks (still alive), and a clean return also
-    means alive.
-    """
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        import ctypes
-        synchronize = 0x00100000  # SYNCHRONIZE -- minimal right, just probing liveness
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        handle = kernel32.OpenProcess(synchronize, False, pid)
-        if not handle:
-            return False
-        kernel32.CloseHandle(handle)
-        return True
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
-
-
 def _update_in_progress() -> bool:
     """True while `daecore update` holds the update lock with a live pid.
 
     A host launching a relay mid-update would re-lock the very executables
     the updater must replace (relays respawn within seconds of a sweep —
     observed live), failing the install with EPERM. Hosts get a clean
-    refusal instead and reconnect after the update finishes.
-
-    In-progress is decided by the lock's JSON state, never by mtime: the
-    lock reads as held IFF its ``state`` is ``"active"`` AND the recorded
-    pid is still alive (`_update_lock_pid_is_alive`). A crashed updater
-    leaves `state: active` behind with a pid that no longer runs -- the OS
-    already released the file lock when that process died, so this reads
-    False, and the file is NEVER unlinked here: the lock's own acquire/
-    release protocol (`update.acquire_update_lock`/`HeldFileLock`) owns
-    its lifecycle end to end, and a reader that deleted it could let a
-    second updater create+lock a NEW inode while the first is still
-    installing -- the exact race an OS-held lock exists to prevent. An
-    idle, absent, or unparseable lock also reads False.
+    refusal instead and reconnect after the update finishes. The relay owns
+    the reader and its liveness rule (``daecore.relay.update_in_progress``);
+    the probe deliberately differs from `_process_alive` below, which grants
+    a Windows ACCESS_DENIED carve-out for daemons a sandboxed host cannot
+    inspect — an update-lock holder is always this user's own updater.
     """
-    state = _read_update_lock_state()
-    if not isinstance(state, dict) or state.get("state") != "active":
-        return False
-    try:
-        pid = int(state.get("pid"))
-    except (TypeError, ValueError):
-        return False
-    return _update_lock_pid_is_alive(pid)
+    from daecore.relay import update_in_progress
+
+    return update_in_progress(_daecore_home())
 
 
 def _read_pidfile():
@@ -262,93 +182,23 @@ def _read_pidfile():
     return parsed
 
 
-def _ensure_mcp_path(url: str) -> str:
-    """Normalise a daemon URL to include the /mcp path.
-
-    If the URL has no path or just '/', append '/mcp'. URLs that already
-    carry a path (e.g. '/mcp', '/v1/mcp') are returned unchanged — the
-    operator may proxy the MCP endpoint under a non-default prefix and
-    that decision must be respected.
-    """
-    from urllib.parse import urlparse, urlunparse
-    parsed = urlparse(url)
-    if parsed.path in ('', '/'):
-        return urlunparse(parsed._replace(path='/mcp'))
-    return url
-
-
 def _resolve_daemon_url() -> tuple[str, str, int, bool]:
-    """Return `(url, host, port)` for the daemon to probe / proxy.
+    """Return `(url, host, port, explicit)` for the daemon to probe / proxy.
 
-    Order: env override → pidfile → defaults. Fallback matters when
-    no daemon is running yet — the launcher needs a target for the
-    spawn it's about to start, and the daemon's default port has to
-    match where the launcher will probe. The final boolean marks an
-    explicit URL override, which is trusted as an operator decision.
-
-    Explicit URLs are normalised: a bare root URL such as
-    ``http://127.0.0.1:7424`` or ``http://127.0.0.1:7424/`` has '/mcp'
-    appended so the native-free relay POSTs to the correct endpoint instead
-    of receiving a 404 from the root handler.
+    The relay owns the ladder (``DAECORE_DAEMON_URL`` → pidfile → default
+    port); this seam stays so the launcher's trust decision is made on
+    exactly the endpoint it later hands the relay.
     """
-    explicit_url = _env_get('DAECORE_DAEMON_URL')
-    if explicit_url:
-        host, port = _parse_host_port(explicit_url)
-        normalized = _ensure_mcp_path(explicit_url)
-        return normalized, host, port, True
+    from daecore.relay import resolve_daemon_url
 
-    pidfile_record = _read_pidfile()
-    pidfile = None if pidfile_record is None else pidfile_record.fields
-    if pidfile and "host" in pidfile and "port" in pidfile:
-        try:
-            host = str(pidfile["host"])
-            raw_port = pidfile["port"]
-            if isinstance(raw_port, bool):
-                raise ValueError('boolean port')
-            port = int(raw_port)
-            if not host or not 1 <= port <= 65535:
-                raise ValueError('invalid endpoint')
-        except (TypeError, ValueError):
-            pass
-        else:
-            from daecore._http_endpoint import http_url
-
-            return http_url(host, port, '/mcp'), host, port, False
-
-    host = "127.0.0.1"
-    raw_port = _env_get('DAECORE_DAEMON_PORT')
-    if isinstance(raw_port, bool):
-        raise ValueError('DAECORE_DAEMON_PORT must be an integer port')
-    port = int(raw_port)
-    if not 1 <= port <= 65535:
-        raise ValueError('DAECORE_DAEMON_PORT must be between 1 and 65535')
-    from daecore._http_endpoint import http_url
-
-    return http_url(host, port, '/mcp'), host, port, False
-
-
-def _parse_host_port(url: str) -> tuple[str, int]:
-    """Extract `(host, port)` from a `http://host:port/...` URL."""
-    from urllib.parse import urlparse
-    parsed = urlparse(url)
-    if parsed.scheme not in {'http', 'https'} or parsed.hostname is None:
-        raise ValueError('daemon URL must be an absolute http(s) URL')
-    try:
-        port = parsed.port if parsed.port is not None else 7424
-    except ValueError as exc:
-        raise ValueError('daemon URL carries an invalid port') from exc
-    if not 1 <= port <= 65535:
-        raise ValueError('daemon URL port must be between 1 and 65535')
-    return parsed.hostname, port
+    return resolve_daemon_url(_daecore_home())
 
 
 def _tcp_alive(host: str, port: int, timeout: float = 2.0) -> bool:
     """TCP-probe the daemon bind. Cheaper than an MCP handshake."""
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
+    from daecore.relay import tcp_alive
+
+    return tcp_alive(host, port, timeout=timeout)
 
 
 def _paths_match(left: str | Path, right: str | Path) -> bool:
@@ -823,41 +673,34 @@ def _daemon_alive_and_trusted(
 
 def _admin_endpoint(host: str, port: int, path: str) -> str:
     """Return a localhost daemon admin URL for ``path``."""
-    from daecore._http_endpoint import http_url
+    from daecore.relay import http_url
 
     return http_url(host, port, path)
 
 
-def _read_daemon_health(host: str, port: int, timeout: float = 2.0) -> dict | None:
-    """Fetch ``/health`` from a bound daemon, returning parsed JSON if valid."""
-    from urllib.error import HTTPError, URLError
-    from urllib.request import Request, urlopen
+def _read_daemon_health(
+    host: str,
+    port: int,
+    secret: str | None = None,
+    *,
+    timeout: float = 2.0,
+) -> dict | None:
+    """Fetch ``/health`` from a bound daemon, returning parsed JSON if valid.
 
-    request = Request(_admin_endpoint(host, port, "/health"), method="GET")
-    try:
-        with urlopen(request, timeout=timeout) as response:  # noqa: S310 - localhost daemon
-            if response.status != 200:
-                return None
-            payload = json.loads(response.read(65536).decode("utf-8"))
-    except (HTTPError, OSError, TimeoutError, URLError, ValueError):
-        return None
-    return payload if isinstance(payload, dict) else None
+    ``secret`` is the pidfile attach secret; with it the relay mints a ticket
+    and the full document is served. Without it the daemon serves the public
+    identity tier, which is all the launcher's own identity checks need.
+    """
+    from daecore.relay import read_daemon_health
+
+    return read_daemon_health(host, port, timeout=timeout, secret=secret)
 
 
 def _health_claims_daecore(payload: dict | None) -> bool:
     """True when a health payload looks like Daecore's daemon endpoint."""
-    if not isinstance(payload, dict):
-        return False
-    drain = payload.get("drain")
-    raw_pid = payload.get('pid')
-    return (
-        isinstance(payload.get("version"), str)
-        and bool(payload.get("version"))
-        and isinstance(drain, dict)
-        and not isinstance(raw_pid, bool)
-        and isinstance(raw_pid, int)
-        and raw_pid > 0
-    )
+    from daecore.relay import health_identifies_daecore
+
+    return health_identifies_daecore(payload)
 
 
 def _health_claims_current_runtime(payload: dict | None) -> bool:
@@ -870,7 +713,7 @@ def _health_claims_current_runtime(payload: dict | None) -> bool:
 def _current_protocol_version() -> int | None:
     """This relay's wire-protocol version, or None if unavailable."""
     try:
-        from daecore.daemon.identity import RELAY_PROTOCOL_VERSION
+        from daecore.relay import RELAY_PROTOCOL_VERSION
         return RELAY_PROTOCOL_VERSION
     except Exception:
         return None
@@ -939,14 +782,25 @@ def _request_daemon_replace(
     from urllib.request import Request, urlopen
 
     from daecore.daemon.identity import REPLACEMENT_REQUEST_SCHEMA
+    from daecore.relay import credential_header, daemon_secret_for
 
+    # The replace route sits behind the authentication gate. The credential
+    # is a per-request ticket minted from the secret the daemon published,
+    # after that daemon proved the secret through the challenge; a listener
+    # that fails the proof is not one this launcher may ask to drain.
+    secret = daemon_secret_for(host, port)
+    if secret is None:
+        return "unavailable"
+    credential = credential_header(host, port, secret, timeout=timeout)
+    if credential is None:
+        return "unavailable"
     payload: dict = {"schema": REPLACEMENT_REQUEST_SCHEMA}
     if target_version:
         payload["target_version"] = target_version
     request = Request(
         _admin_endpoint(host, port, "/admin/replace"),
         data=_json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **credential},
         method="POST",
     )
     try:
@@ -1351,11 +1205,10 @@ def _exit_if_lifecycle_disabled() -> None:
     raise SystemExit(0)
 
 
-_BOOT_LOG_ROTATE_BYTES = 1_000_000
-
-
 def _daemon_boot_log_path() -> Path:
-    return _daecore_home() / "daemon-boot.log"
+    from daecore.relay import boot_log_path
+
+    return boot_log_path(_daecore_home())
 
 
 def _open_daemon_boot_log(cmd: list[str]):
@@ -1363,44 +1216,14 @@ def _open_daemon_boot_log(cmd: list[str]):
 
     Boot failures used to be unobservable: the daemon's stderr went to
     DEVNULL, so an import error, a bind failure, a native crash, or an
-    external process kill left no artifact anywhere — faulthandler,
-    atexit, and the CLI crash handler all live inside the process and
-    cannot record a death the process does not get to handle. Appending
-    stderr to a bounded shared log makes a dead spawn diagnosable after
-    the fact.
-
-    Best-effort by design: any failure returns None and the caller falls
-    back to DEVNULL — observability must never block a spawn. Rotation
-    keeps one ``.1`` backup once the log passes the size cap; a failed
-    rotation (Windows holds the file locked while a live daemon still
-    owns the handle) degrades to appending in place. Concurrent spawns
-    append to the same log; each starts with its own header line.
+    external process kill left no artifact anywhere. The relay owns the
+    bounded, rotating writer; both spawners append to the same log so a dead
+    spawn is diagnosable whichever path started it. Best-effort by design:
+    None means the caller falls back to DEVNULL.
     """
-    path = _daemon_boot_log_path()
-    try:
-        try:
-            if path.stat().st_size > _BOOT_LOG_ROTATE_BYTES:
-                os.replace(path, path.with_name(path.name + ".1"))
-        except OSError:
-            pass
-        handle = open(path, "ab")
-    except OSError:
-        return None
-    try:
-        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        handle.write(
-            f"--- spawn {stamp} spawner_pid={os.getpid()} cmd={cmd}\n".encode(
-                "utf-8", "replace",
-            )
-        )
-        handle.flush()
-    except OSError:
-        try:
-            handle.close()
-        except OSError:
-            pass
-        return None
-    return handle
+    from daecore.relay import open_daemon_boot_log
+
+    return open_daemon_boot_log(cmd, _daecore_home())
 
 
 def _spawn_daemon_detached(
@@ -1456,9 +1279,9 @@ def _spawn_daemon_detached(
         spawn_env[INSTALL_TRANSACTION_ENV_VAR] = install_transaction_id
 
     boot_log = _open_daemon_boot_log(cmd)
-    from daecore.scripts import mcp_relay
+    from daecore import relay
 
-    accepted, process = mcp_relay._spawn_daemon_process(
+    accepted, process = relay._spawn_daemon_process(
         cmd,
         env=spawn_env,
         cwd=os.getcwd(),
@@ -1968,7 +1791,7 @@ class _RelayTelemetry:
             pass
 
     def __call__(self, event: str, **fields) -> None:
-        """Relay observer entry point (see ``mcp_relay.run_relay``)."""
+        """Relay observer entry point (see ``relay.run_relay``)."""
         if event == 'outage':
             self._record_outage(fields.get('reason') or 'daemon unreachable')
         elif event == 'recovered':
@@ -2063,22 +1886,22 @@ def _run_proxy_hard(
     contract. Hard errors replace silent in-process fallback so orphaned
     in-process daecore instances cannot accumulate.
     """
-    from daecore.scripts import mcp_relay
+    from daecore import relay
 
     spawn_timeout = _peer_spawn_wait_timeout()
     telemetry = _RelayTelemetry(url)
 
     try:
-        mcp_relay._force_utf8_stdio()
-        mcp_relay._start_parent_watchdog()
-        mcp_relay.start_readiness_reporter(
+        relay._force_utf8_stdio()
+        relay._start_parent_watchdog()
+        relay.start_readiness_reporter(
             host, port, spawn_timeout, label='daecore launcher',
         )
         telemetry.opened()
-        mcp_relay.run_relay(
+        relay.run_relay(
             url=url, host=host, port=port, spawn_timeout=spawn_timeout,
             observer=telemetry, hold_conversation=True,
-            allow_spawn=not explicit_url,
+            allow_spawn=not explicit_url, explicit=explicit_url,
         )
     except Exception as exc:  # noqa: BLE001
         telemetry.closed(

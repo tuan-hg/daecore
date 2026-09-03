@@ -60,9 +60,16 @@ def build_snapshot(
             health_error = "daemon_endpoint_not_loopback"
         else:
             try:
-                health = _fetch_health(probe_host, int(port))
+                health = _fetch_health(
+                    probe_host, int(port), pid_data.get("attach_token"),
+                )
             except ValueError:
                 health_error = "daemon_health_invalid"
+                alive = False
+            except DaemonCredentialUnprovenError:
+                # A listener that cannot prove this run's secret is not the
+                # daemon the pidfile describes, whatever answers the port.
+                health_error = "daemon_credential_unproven"
                 alive = False
             except Exception as exc:  # a stopped daemon is normal status
                 health_error = type(exc).__name__
@@ -89,6 +96,8 @@ def build_snapshot(
     readiness = None
     locked = None
     live_updates = None
+    transport = None
+    posture = None
     uptime = (
         max(0.0, current_time - started_at) if started_at is not None else None
     )
@@ -110,6 +119,8 @@ def build_snapshot(
         readiness = _mapping(health.get("readiness"))
         locked = _mapping(health.get("locked"))
         live_updates = _mapping(health.get("live_updates"))
+        transport = _mapping(health.get("transport"))
+        posture = _mapping(health.get("posture"))
     if execution_profile is None:
         try:
             from daecore.inference.profile import status_snapshot
@@ -138,6 +149,8 @@ def build_snapshot(
         "readiness": readiness,
         "locked": locked,
         "live_updates": live_updates,
+        "transport": transport,
+        "posture": posture,
         "maintenance": read_maintenance_status().as_dict(),
     }
 
@@ -153,12 +166,31 @@ def _loopback_host(host: str) -> str | None:
     return candidate if address.is_loopback else None
 
 
-def _fetch_health(host: str, port: int) -> dict[str, Any] | None:
+class DaemonCredentialUnprovenError(RuntimeError):
+    """The listener did not prove the attach secret its pidfile publishes."""
+
+
+def _fetch_health(host: str, port: int, token: str | None = None) -> dict[str, Any] | None:
+    """Read ``/health``; ``token`` (the pidfile attach secret) unlocks the full tier.
+
+    The ticket is minted through the relay-owned challenge. A listener that
+    does not prove the secret its own pidfile publishes is reported as such
+    (``DaemonCredentialUnprovenError``) rather than read on the public tier:
+    a snapshot with every authenticated field absent must never look like a
+    healthy daemon.
+    """
     from urllib.request import Request, urlopen
 
-    from daecore._http_endpoint import http_url
+    from daecore.relay import HEALTH_ROUTE, credential_header_detail, http_url
 
-    request = Request(http_url(host, port, "/health"), method="GET")
+    headers: dict[str, str] = {}
+    if isinstance(token, str) and token:
+        headers, reason = credential_header_detail(
+            host, port, token, timeout=HEALTH_PROBE_TIMEOUT_SEC,
+        )
+        if headers is None:
+            raise DaemonCredentialUnprovenError(reason)
+    request = Request(http_url(host, port, HEALTH_ROUTE), headers=headers, method="GET")
     with urlopen(
         request,
         timeout=HEALTH_PROBE_TIMEOUT_SEC,

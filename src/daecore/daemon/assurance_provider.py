@@ -39,6 +39,16 @@ class ServiceProbe:
     pidfile_valid: bool = False
     version_current: bool = True
     live_update_faults: int = 0
+    # Content-free counts from the authenticated health tier: refused MCP
+    # requests that carried no credential (a host relay predating transport
+    # authentication) and governed paths whose posture exposes the secret.
+    legacy_relay_refusals: int = 0
+    posture_exposed: int = 0
+    posture_unverified: int = 0
+    # The pidfile published a secret but the listener did not prove it, so
+    # only the public health tier could be read: the authenticated blocks
+    # above are unknown, not clean.
+    credential_unproven: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +151,27 @@ def _live_update_faults(payload: object) -> int:
     return faults
 
 
+def _legacy_relay_refusals(transport: object) -> int:
+    """Unauthenticated MCP refusals from the health ``transport`` block."""
+    if not isinstance(transport, Mapping):
+        return 0
+    count = transport.get("mcp_unauthenticated")
+    return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0
+
+
+def _posture_items_in(posture: object, state: str) -> int:
+    """Governed paths the health ``posture`` block reports in ``state``."""
+    if not isinstance(posture, Mapping):
+        return 0
+    items = posture.get("items")
+    if not isinstance(items, list):
+        return 0
+    return sum(
+        1 for item in items
+        if isinstance(item, Mapping) and item.get("state") == state
+    )
+
+
 class BackgroundServicesProvider:
     """Bounded localhost/pidfile service check for ordinary Doctor."""
 
@@ -212,8 +243,11 @@ class BackgroundServicesProvider:
 
     def _result_for(self, probe: ServiceProbe) -> ProviderResult:
         counts = {
+            "legacy_relay_refusals": probe.legacy_relay_refusals,
             "live_update_faults": probe.live_update_faults,
             "listeners": int(probe.listening),
+            "posture_exposed": probe.posture_exposed,
+            "posture_unverified": probe.posture_unverified,
             "responsive_services": int(probe.health_valid),
         }
         if not probe.listening:
@@ -224,6 +258,18 @@ class BackgroundServicesProvider:
             return self._result(ObservationVerdict.FAIL, "service_runtime_stale", counts)
         if not probe.pidfile_valid:
             return self._result(ObservationVerdict.WARN, "service_identity_missing", counts)
+        if probe.credential_unproven:
+            return self._result(
+                ObservationVerdict.WARN, "transport_credential_unproven", counts,
+            )
+        if probe.posture_exposed:
+            return self._result(ObservationVerdict.WARN, "home_posture_exposed", counts)
+        if probe.posture_unverified:
+            return self._result(ObservationVerdict.WARN, "home_posture_unverified", counts)
+        if probe.legacy_relay_refusals:
+            return self._result(
+                ObservationVerdict.WARN, "transport_legacy_relay_refused", counts,
+            )
         if probe.live_update_faults:
             return self._result(ObservationVerdict.WARN, "background_work_degraded", counts)
         return self._result(ObservationVerdict.PASS, "service_continuity_verified", counts)
@@ -232,7 +278,11 @@ class BackgroundServicesProvider:
         from http.client import HTTPConnection
 
         from daecore import __version__
-        from daecore.scripts.mcp_launcher import health_identifies_daecore
+        from daecore.relay import (
+            HEALTH_ROUTE,
+            credential_header,
+            health_identifies_daecore,
+        )
 
         host = '127.0.0.1'
         record = None
@@ -265,10 +315,24 @@ class BackgroundServicesProvider:
         except OSError:
             return ServiceProbe(listening=False)
 
+        # The pidfile's attach secret unlocks the authenticated health tier,
+        # where the transport refusal tallies and the posture report live. A
+        # listener that fails the challenge is probed on its public tier only
+        # and the probe says so, because the blocks it could not read are
+        # unknown rather than clean.
+        token = record.fields.get("attach_token") if record is not None else None
+        headers: dict[str, str] = {}
+        credential_unproven = False
+        if isinstance(token, str) and token:
+            minted = credential_header(host, port, token, timeout=0.5)
+            if minted is None:
+                credential_unproven = True
+            else:
+                headers = minted
         payload: object = None
         connection = HTTPConnection(host, port, timeout=0.5)
         try:
-            connection.request("GET", "/health")
+            connection.request("GET", HEALTH_ROUTE, headers=headers)
             response = connection.getresponse()
             payload = json.loads(response.read(65_536).decode("utf-8"))
         except (OSError, TimeoutError, UnicodeError, ValueError):
@@ -293,6 +357,16 @@ class BackgroundServicesProvider:
                 if health_valid
                 else 0
             ),
+            legacy_relay_refusals=(
+                _legacy_relay_refusals(payload.get("transport")) if health_valid else 0
+            ),
+            posture_exposed=(
+                _posture_items_in(payload.get("posture"), "exposed") if health_valid else 0
+            ),
+            posture_unverified=(
+                _posture_items_in(payload.get("posture"), "unverified") if health_valid else 0
+            ),
+            credential_unproven=credential_unproven,
         )
 
     @staticmethod

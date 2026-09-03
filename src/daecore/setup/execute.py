@@ -260,7 +260,7 @@ def provision_stable_relay(
     expected_exists: bool | None = None,
     expected_hash: str | None = None,
 ) -> Path | None:
-    """Copy the active runtime's ``mcp_relay.py`` to the stable, GC-immune path.
+    """Copy the active runtime's ``relay.py`` to the stable, GC-immune path.
 
     Host MCP configs render the relay-script arg as
     ``daecore.paths.relay_script_path()`` -- ``<home>/relay/mcp_relay.py`` --
@@ -273,7 +273,7 @@ def provision_stable_relay(
     transition does not commit.
 
     ``source`` is the file to copy; defaults to the CURRENTLY IMPORTABLE
-    ``daecore.scripts.mcp_relay`` module's own file. Setup always runs INSIDE
+    ``daecore.relay`` module's own file. Setup always runs INSIDE
     the runtime whose relay should be published, so importing it here is
     safe -- unlike the relay module itself, which must stay import-free of
     ``daecore`` (see its own docstring).
@@ -292,7 +292,7 @@ def provision_stable_relay(
     require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
     if source is None and payload is None:
         try:
-            import daecore.scripts.mcp_relay as _relay_module
+            import daecore.relay as _relay_module
         except ImportError:
             return None
         module_file = getattr(_relay_module, '__file__', None)

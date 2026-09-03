@@ -21,6 +21,7 @@ import pytest
 from daecore.daemon.attachments import AttachmentRegistry, install_registry
 from daecore.daemon.drain import get_controller
 from daecore.server import transport
+from tests.server._auth_support import ticket_header_bytes
 
 
 def _build_wrapped_app(monkeypatch, observed: dict):
@@ -58,6 +59,13 @@ def _build_wrapped_app(monkeypatch, observed: dict):
     return stub.mcp.streamable_http_app()
 
 
+def _authenticated_registry(registry: AttachmentRegistry | None = None):
+    """Install a registry holding the run secret every driven request presents."""
+    installed = install_registry(registry if registry is not None else AttachmentRegistry())
+    installed.install_attach_token('token')
+    return installed
+
+
 def _drive(
     app,
     method: str,
@@ -82,7 +90,12 @@ def _drive(
             'path': path,
             'raw_path': path.encode(),
             'query_string': b'',
-            'headers': headers or [],
+            # Every driven request carries one fresh ticket for the run secret;
+            # the gate's own refusal matrix lives in test_auth_gate.py.
+            'headers': [
+                ticket_header_bytes(transport._attachment_registry(), 'token'),
+                *(headers or []),
+            ],
             'scheme': 'http',
             'server': ('127.0.0.1', 80),
             'client': ('127.0.0.1', 1234),
@@ -111,7 +124,7 @@ def _isolated_singletons(monkeypatch):
 
 
 def test_a_get_stream_holds_neither_lifetime_nor_drain(monkeypatch):
-    install_registry(AttachmentRegistry())
+    _authenticated_registry()
     observed: dict = {}
     app = _build_wrapped_app(monkeypatch, observed)
 
@@ -122,7 +135,7 @@ def test_a_get_stream_holds_neither_lifetime_nor_drain(monkeypatch):
 
 
 def test_a_post_call_holds_the_full_admitted_span(monkeypatch):
-    install_registry(AttachmentRegistry())
+    _authenticated_registry()
     observed: dict = {}
     app = _build_wrapped_app(monkeypatch, observed)
 
@@ -141,7 +154,7 @@ def test_lifetime_admission_failure_releases_the_drain_count(monkeypatch):
         def begin_request(self) -> None:
             raise RuntimeError('lifetime counter unavailable')
 
-    install_registry(_BrokenRegistry())
+    _authenticated_registry(_BrokenRegistry())
     app = _build_wrapped_app(monkeypatch, {})
 
     with pytest.raises(RuntimeError, match='lifetime counter unavailable'):
@@ -151,7 +164,7 @@ def test_lifetime_admission_failure_releases_the_drain_count(monkeypatch):
 
 
 def test_a_new_get_stream_is_refused_once_a_drain_begins(monkeypatch):
-    install_registry(AttachmentRegistry())
+    _authenticated_registry()
     observed: dict = {}
     app = _build_wrapped_app(monkeypatch, observed)
     get_controller().request_drain()
@@ -163,8 +176,7 @@ def test_a_new_get_stream_is_refused_once_a_drain_begins(monkeypatch):
 
 
 def test_readiness_long_poll_is_observation_not_demand_or_drain(monkeypatch):
-    registry = install_registry(AttachmentRegistry())
-    registry.install_attach_token('token')
+    registry = _authenticated_registry()
     observed: dict = {}
 
     def _ready(_wait_sec):
@@ -180,10 +192,7 @@ def test_readiness_long_poll_is_observation_not_demand_or_drain(monkeypatch):
         'POST',
         '/attach/ready',
         body=b'{"wait_sec": 55}',
-        headers=[
-            (b'content-type', b'application/json'),
-            (b'x-daecore-attach', b'token'),
-        ],
+        headers=[(b'content-type', b'application/json')],
     )
 
     assert _status(messages) == 200

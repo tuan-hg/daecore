@@ -71,6 +71,31 @@ def _daemon_service_was_running() -> bool:
     return bool(mcp_launcher.daemon_endpoint_alive(host, port))
 
 
+def _admin_credential(
+    host: str, port: int, *, timeout: float, attempts: int = 1,
+) -> dict[str, str] | None:
+    """One per-request ticket for the daemon's admin routes, or ``None``.
+
+    The daemon must prove this run's secret through the challenge before any
+    credential leaves; a transient challenge failure is retried ``attempts``
+    times and nothing is sent to a listener that never proves it.
+    """
+    import time
+
+    from daecore.relay import credential_header, daemon_secret_for
+
+    secret = daemon_secret_for(host, port)
+    if secret is None:
+        return None
+    for attempt in range(max(1, attempts)):
+        if attempt:
+            time.sleep(0.2)
+        credential = credential_header(host, port, secret, timeout=timeout)
+        if credential is not None:
+            return credential
+    return None
+
+
 def _request_daemon_quiescence(
     host: str,
     port: int,
@@ -90,12 +115,20 @@ def _request_daemon_quiescence(
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    from daecore._http_endpoint import http_url
+    from daecore.relay import http_url
 
+    # Admin routes sit behind the authentication gate: the ticket is minted
+    # from the secret the daemon published only after it proved that secret.
+    # Nothing was sent when the proof fails, so there is nothing to reopen.
+    credential = _admin_credential(host, port, timeout=5.0)
+    if credential is None:
+        raise MaintenanceFenceError(
+            "daemon did not prove its identity; maintenance quiescence was not requested"
+        )
     request = Request(
         http_url(host, port, '/admin/maintenance/quiesce'),
         data=payload,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **credential},
         method="POST",
     )
     response_grace = min(5.0, max(1.0, timeout_sec * 0.1))
@@ -140,12 +173,17 @@ def _request_daemon_reopen(
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    from daecore._http_endpoint import http_url
+    from daecore.relay import http_url
 
+    # Reopening is the safety valve after a failed quiescence: give the
+    # challenge a few attempts before declaring the daemon unreachable.
+    credential = _admin_credential(host, port, timeout=5.0, attempts=3)
+    if credential is None:
+        return False
     request = Request(
         http_url(host, port, '/admin/maintenance/reopen'),
         data=payload,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **credential},
         method="POST",
     )
     try:

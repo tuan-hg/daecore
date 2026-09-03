@@ -161,72 +161,89 @@ def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
         import anyio
         from mcp import ClientSession
         from mcp.client.streamable_http import streamable_http_client
+        from mcp.shared._httpx_utils import create_mcp_http_client
 
+        from daecore.daemon.pidfile import daemon_attach_secret
+        from daecore.daemon.ticket_auth import DaemonTicketAuth
+        from daecore.relay import parse_host_port
+
+        # The daemon's authentication gate admits one per-request ticket
+        # minted from the current run's attach secret; the pidfile install
+        # just proved is its source. Without a secret the probe goes bare and
+        # the gate's refusal becomes the readiness error.
+        secret = daemon_attach_secret(home() / 'daemon.pid')
+        auth = None
+        if secret:
+            host, port = parse_host_port(url)
+            auth = DaemonTicketAuth(secret, host, port)
         with anyio.fail_after(30):
-            async with streamable_http_client(url) as (read, write):
-                async with ClientSession(read, write) as session:
-                    await session.initialize()
-                    listed = await session.list_tools()
-                    names = tuple(sorted(tool.name for tool in listed.tools))
-                    actual = set(names)
-                    missing = tuple(sorted(PUBLIC_MCP_TOOL_NAMES.difference(actual)))
-                    unexpected = tuple(sorted(actual.difference(PUBLIC_MCP_TOOL_NAMES)))
-                    if 'health' in missing:
-                        return _install.McpReadinessProbe(
-                            initialized=True,
-                            tool_names=names,
-                            missing_tools=missing,
-                            unexpected_tools=unexpected,
-                            error=(
-                                'MCP tools/list is missing required tools: '
-                                + ', '.join(missing)
-                            ),
-                        )
-                    result = await session.call_tool('health', {})
-                    is_error = bool(
-                        getattr(result, 'isError', False)
-                        or getattr(result, 'is_error', False)
-                    )
-                    text_parts = [
-                        str(item.text)
-                        for item in getattr(result, 'content', ())
-                        if getattr(item, 'text', None) is not None
-                    ]
-                    health_text = '\n'.join(text_parts)
-                    errors: list[str] = []
-                    if missing:
-                        errors.append(
-                            'MCP tools/list is missing required tools: '
-                            + ', '.join(missing)
-                        )
-                    if unexpected:
-                        errors.append(
-                            'MCP tools/list contains unexpected tools: '
-                            + ', '.join(unexpected)
-                        )
-                    if is_error:
-                        errors.append('health tool returned an error')
-                    # Readiness comes from the typed block this same call
-                    # returned, never from the wording beside it. A missing,
-                    # unknown-version, or internally inconsistent block is a
-                    # failure with an actionable detail — install has already
-                    # replaced a stale daemon by this point, so there is
-                    # nothing older to stay compatible with.
-                    readiness = None
-                    try:
-                        readiness = parse_health_readiness(_result_metadata(result))
-                    except ValueError as exc:
-                        errors.append(str(exc))
+            async with (
+                create_mcp_http_client(auth=auth) as http_client,
+                streamable_http_client(url, http_client=http_client) as (read, write),
+                ClientSession(read, write) as session,
+            ):
+                await session.initialize()
+                listed = await session.list_tools()
+                names = tuple(sorted(tool.name for tool in listed.tools))
+                actual = set(names)
+                missing = tuple(sorted(PUBLIC_MCP_TOOL_NAMES.difference(actual)))
+                unexpected = tuple(sorted(actual.difference(PUBLIC_MCP_TOOL_NAMES)))
+                if 'health' in missing:
                     return _install.McpReadinessProbe(
                         initialized=True,
                         tool_names=names,
                         missing_tools=missing,
                         unexpected_tools=unexpected,
-                        health_ok=not is_error,
-                        health_text=health_text,
-                        readiness=readiness,
-                        error='; '.join(errors) if errors else None,
+                        error=(
+                            'MCP tools/list is missing required tools: '
+                            + ', '.join(missing)
+                        ),
                     )
+                result = await session.call_tool('health', {})
+                is_error = bool(
+                    getattr(result, 'isError', False)
+                    or getattr(result, 'is_error', False)
+                )
+                text_parts = [
+                    str(item.text)
+                    for item in getattr(result, 'content', ())
+                    if getattr(item, 'text', None) is not None
+                ]
+                health_text = '\n'.join(text_parts)
+                errors: list[str] = []
+                if missing:
+                    errors.append(
+                        'MCP tools/list is missing required tools: '
+                        + ', '.join(missing)
+                    )
+                if unexpected:
+                    errors.append(
+                        'MCP tools/list contains unexpected tools: '
+                        + ', '.join(unexpected)
+                    )
+                if is_error:
+                    errors.append('health tool returned an error')
+                # Readiness comes from the typed block this same call
+                # returned, never from the wording beside it. A missing,
+                # unknown-version, or internally inconsistent block is a
+                # failure with an actionable detail — install has already
+                # replaced a stale daemon by this point, so there is
+                # nothing older to stay compatible with.
+                readiness = None
+                try:
+                    readiness = parse_health_readiness(_result_metadata(result))
+                except ValueError as exc:
+                    errors.append(str(exc))
+                return _install.McpReadinessProbe(
+                    initialized=True,
+                    tool_names=names,
+                    missing_tools=missing,
+                    unexpected_tools=unexpected,
+                    health_ok=not is_error,
+                    health_text=health_text,
+                    readiness=readiness,
+                    error='; '.join(errors) if errors else None,
+                )
 
     try:
         import logging

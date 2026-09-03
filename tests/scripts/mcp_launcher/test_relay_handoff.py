@@ -2,21 +2,21 @@
 
 The launcher no longer carries an SDK proxy stack of its own. It keeps the
 pre-attach discipline (trust checks, replacement, spawn lock) and then hands the
-stdio pump to ``scripts.mcp_relay``, which owns reconnection, daemon recovery
+stdio pump to ``daecore.relay``, which owns reconnection, daemon recovery
 and the at-most-once ``tools/call`` contract. What has to stay pinned here is
 the seam itself: the relay is driven with the endpoint the launcher resolved,
 the readiness diagnostic starts without gating the pump, and a relay that
 raises exits hard instead of falling back to an orphaned in-process server.
 
 ``_run_proxy_hard`` imports ``mcp_relay`` inside the function body, so the seam
-is the real ``daecore.scripts.mcp_relay`` module -- not an attribute on the
+is the real ``daecore.relay`` module -- not an attribute on the
 file-loaded launcher copy.
 """
 from __future__ import annotations
 
 import pytest
 
-from daecore.scripts import mcp_relay
+from daecore import relay as mcp_relay
 from tests.scripts.mcp_launcher._support import load_launcher
 
 URL = "http://127.0.0.1:7424/mcp"

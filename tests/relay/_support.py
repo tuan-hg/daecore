@@ -17,9 +17,9 @@ import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
-RELAY_FILE = SRC / "daecore" / "scripts" / "mcp_relay.py"
+RELAY_FILE = SRC / "daecore" / "relay.py"
 LOOPBACK = "127.0.0.1"
 
 

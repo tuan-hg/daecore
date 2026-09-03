@@ -258,7 +258,7 @@ def _rewrite_journal_without_store_targets() -> None:
 
 
 def test_current_journal_requires_frozen_store_targets(tmp_path: Path) -> None:
-    from daecore.scripts import mcp_relay
+    from daecore import relay as mcp_relay
 
     transaction = begin_uninstall_transaction(_intent(tmp_path))
     commit_uninstall_transaction(transaction)
@@ -493,11 +493,3 @@ def _assert_external_journal() -> None:
         value = os.environ.get(env_name)
         if value:
             assert not path.is_relative_to(Path(value).resolve(strict=False))
-
-
-def test_the_current_schema_is_readable_and_the_relay_agrees() -> None:
-    """The native relay and product owner must accept the same one schema."""
-    from daecore.daemon.uninstall_transaction import JOURNAL_SCHEMA_VERSION
-    from daecore.scripts.mcp_relay import UNINSTALL_JOURNAL_SCHEMA_VERSION
-
-    assert UNINSTALL_JOURNAL_SCHEMA_VERSION == JOURNAL_SCHEMA_VERSION

@@ -11,12 +11,12 @@ from pathlib import Path
 from typing import Any, Final, Literal
 
 from daecore._atomic_file import atomic_write_bytes
-from daecore._integrity import (
+from daecore.operations.rollback_snapshot import tree_snapshot_sha256
+from daecore.relay import (
     canonical_json_bytes,
     is_lower_hex,
     is_unicode_scalar_text,
 )
-from daecore.operations.rollback_snapshot import tree_snapshot_sha256
 from daecore.time_utils import format_time, parse_time, utc_now
 
 RELOCATION_STATE_SCHEMA_VERSION: Final[int] = 1

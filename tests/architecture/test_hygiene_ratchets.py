@@ -4,8 +4,9 @@ Size observation: test modules above 1,200 lines, or inherited large modules
 that grow past their recorded size, emit a review warning. They do not fail the
 suite or dictate how a cohesive behavioral test should be split.
 
-Placement: every ``tests/<pkg>/`` directory maps to a ``src/daecore/<pkg>``
-package, an infrastructure-tier exemption, or an explicit semantic mapping.
+Placement: every ``tests/<name>/`` directory maps to a ``src/daecore/<name>``
+package or top-level module, an infrastructure-tier exemption, or an explicit
+semantic mapping.
 
 Scraper ban: tests must not read src implementation text (``inspect.getsource``
 / source ``read_text``) — such tests fail on any refactor move regardless of
@@ -63,18 +64,22 @@ def test_file_size_observation():
 
 
 def test_directory_placement():
-    src_packages = {
+    src_surfaces = {
         p.name for p in _census.SRC.iterdir()
         if p.is_dir() and p.name != '__pycache__'
+    } | {
+        p.stem for p in _census.SRC.iterdir()
+        if p.is_file() and p.suffix == '.py' and p.stem != '__init__'
     }
     unmapped = sorted(
         p.name for p in _census.test_surface_directories()
         if p.name != '__pycache__'
-        and p.name not in src_packages
+        and p.name not in src_surfaces
         and p.name not in INFRASTRUCTURE_EXEMPT_DIRS
     )
     assert not unmapped, (
-        f'test directories with no src/daecore package and no exemption: {unmapped}'
+        'test directories with no src/daecore package or module and no '
+        f'exemption: {unmapped}'
     )
 
 

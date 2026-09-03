@@ -211,7 +211,7 @@ def test_resolve_relay_path_finds_source_tree_relay():
     path = render_mod._resolve_relay_path()
 
     assert path is not None
-    assert path.replace('\\', '/').endswith('daecore/scripts/mcp_relay.py')
+    assert path.replace('\\', '/').endswith('daecore/relay.py')
     assert Path(path).is_file()
 
 

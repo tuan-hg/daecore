@@ -19,8 +19,9 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from daecore import relay
+
 _SCHEMA_VERSION = 1
-_LOCK_BYTE = 1 << 29
 _HEARTBEAT_SECONDS = 2.0
 
 
@@ -79,11 +80,11 @@ def _platform_lock_ops() -> tuple[Callable[[int], None], Callable[[int], None]]:
         import msvcrt
 
         def lock(fd: int) -> None:
-            os.lseek(fd, _LOCK_BYTE, os.SEEK_SET)
+            os.lseek(fd, relay.LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
         def unlock(fd: int) -> None:
-            os.lseek(fd, _LOCK_BYTE, os.SEEK_SET)
+            os.lseek(fd, relay.LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
     else:
         import fcntl
@@ -100,59 +101,28 @@ def _is_contention(exc: OSError) -> bool:
     return exc.errno in {errno.EACCES, errno.EAGAIN}
 
 
-def _resolve(path: Path) -> Path:
-    return path.expanduser().resolve(strict=False)
-
-
-def _removable_homes() -> tuple[Path, ...]:
+def _external_dir(builder) -> Path:
+    """Resolve one relay-owned control directory for this installation's home."""
     from daecore.paths import home
 
-    return (_resolve(home()),)
-
-
-def _validate_external_control_dir(control: Path) -> Path:
-    resolved = _resolve(control)
-    for removable in _removable_homes():
-        if resolved == removable or resolved.is_relative_to(removable):
-            raise UnsafeControlPathError(
-                f'lifecycle control path {resolved} is inside removable '
-                f'Daecore home {removable}'
-            )
-    return resolved
+    try:
+        return builder(home())
+    except relay.UnsafeControlPathError as exc:
+        raise UnsafeControlPathError(str(exc)) from exc
 
 
 def lifecycle_control_dir() -> Path:
     """Return the per-user OS-lease directory independent of Daecore homes."""
-    if os.name == 'nt':
-        base = os.environ.get('LOCALAPPDATA')
-        root = Path(base) if base else Path.home() / 'AppData' / 'Local'
-        control = root / 'DaecoreControl' / 'control'
-    else:
-        runtime = os.environ.get('XDG_RUNTIME_DIR')
-        state = os.environ.get('XDG_STATE_HOME')
-        if runtime:
-            control = Path(runtime) / 'daecore-control' / 'control'
-        else:
-            root = Path(state) if state else Path.home() / '.local' / 'state'
-            control = root / 'daecore-control' / 'control'
-    return _validate_external_control_dir(control)
+    return _external_dir(relay.lifecycle_control_dir)
 
 
 def lifecycle_state_dir() -> Path:
     """Return durable per-user lifecycle state that survives a POSIX reboot."""
-    if os.name == 'nt':
-        base = os.environ.get('LOCALAPPDATA')
-        root = Path(base) if base else Path.home() / 'AppData' / 'Local'
-        state = root / 'DaecoreControl' / 'control'
-    else:
-        base = os.environ.get('XDG_STATE_HOME')
-        root = Path(base) if base else Path.home() / '.local' / 'state'
-        state = root / 'daecore-control' / 'control'
-    return _validate_external_control_dir(state)
+    return _external_dir(relay.lifecycle_state_dir)
 
 
 def lifecycle_lock_path() -> Path:
-    return lifecycle_control_dir() / 'lifecycle.lock'
+    return lifecycle_control_dir() / relay.LIFECYCLE_LOCK_NAME
 
 
 def host_config_lock_path() -> Path:

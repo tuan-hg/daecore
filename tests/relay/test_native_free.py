@@ -18,8 +18,8 @@ import sys
 
 import pytest
 
-from tests.scripts.mcp_relay._support import RELAY_FILE, SRC
-from tests.scripts.mcp_relay._support import load_relay as _load_relay
+from tests.relay._support import RELAY_FILE, SRC
+from tests.relay._support import load_relay as _load_relay
 
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
@@ -194,7 +194,7 @@ def test_relay_disabled_recovery_fails_back_without_probe(monkeypatch, tmp_path)
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.setattr(
         relay,
-        "_tcp_alive",
+        "tcp_alive",
         lambda *_args, **_kwargs: pytest.fail("disabled recovery must not probe"),
     )
     state = relay._RelayState()
@@ -231,17 +231,3 @@ def test_retry_error_does_not_claim_disabled_when_sentinel_is_indeterminate(
 
     assert "retry it" in response["error"]["message"]
     assert "disabled" not in response["error"]["message"]
-
-
-# --------------------------------------------------------------------------- #
-# Protocol-version lock-step with the daemon-side constant.
-# --------------------------------------------------------------------------- #
-
-
-def test_relay_protocol_version_matches_identity():
-    """The hardcoded relay protocol version must equal the daemon-side constant;
-    importing identity here is fine (this in-process test already has daecore)."""
-    from daecore.daemon.identity import RELAY_PROTOCOL_VERSION as canonical
-
-    relay = _load_relay()
-    assert relay.RELAY_PROTOCOL_VERSION == canonical

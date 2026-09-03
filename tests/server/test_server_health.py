@@ -21,6 +21,41 @@ if str(SRC) not in sys.path:
 from daecore import server  # noqa: E402
 
 
+class TestHealthTiers:
+    """The real snapshot projects onto exactly the public field set."""
+
+    def test_public_view_of_the_real_snapshot_is_the_allowed_key_set(self, monkeypatch, tmp_path):
+        from daecore import relay
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        monkeypatch.setattr(server, '_daemon_started_mono', None)
+        monkeypatch.setattr(server, '_daemon_started_wall', None)
+
+        snap = server._build_health_snapshot()
+        view = relay.public_health_view(snap)
+
+        assert set(view) == set(relay.PUBLIC_HEALTH_FIELDS)
+        assert set(view['drain']) == {'state'}
+        assert relay.health_identifies_daecore(view)
+        # The private tier is a strict superset carrying what only a
+        # credentialed caller may learn.
+        assert {'daecore_home', 'attachments', 'readiness', 'transport', 'posture'} <= set(snap)
+
+    def test_snapshot_carries_refusal_tallies_and_posture(self, monkeypatch, tmp_path):
+        from daecore.server import auth_gate
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        monkeypatch.setattr(server, '_daemon_started_mono', None)
+        monkeypatch.setattr(server, '_daemon_started_wall', None)
+        auth_gate.reset_refusal_counters()
+
+        snap = server._build_health_snapshot()
+
+        assert snap['transport'] == auth_gate.refusal_snapshot()
+        assert snap['transport']['legacy_relay_suspected'] is False
+        assert set(snap['posture']) >= {'platform', 'private', 'items'}
+
+
 class TestHealthSnapshot:
     def test_snapshot_carries_required_top_level_fields(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))

@@ -42,7 +42,9 @@ def _drive(
         length = len(body) if declared_length == -1 else declared_length
         headers.append((b'content-length', str(length).encode()))
     if token is not None:
-        headers.append((b'x-daecore-attach', token.encode()))
+        from tests.server._auth_support import ticket_header_bytes
+
+        headers.append(ticket_header_bytes(transport._attachment_registry(), token))
 
     async def run():
         messages = []
@@ -161,10 +163,13 @@ def test_route_refuses_missing_attachment_identity(tmp_path, monkeypatch, regist
 
     status, payload = _drive(app, request.to_payload(), token=None)
 
-    assert status == 403
-    assert payload['ok'] is False
-    assert payload['code'] == 'authentication_failed'
-    assert payload['error'] == 'retrieval authentication failed'
+    # The authentication gate answers before the route: no span opened and
+    # the refusal is the transport's typed envelope, not a retrieval failure.
+    from daecore.relay import UNAUTHENTICATED_KIND
+
+    assert status == 401
+    assert payload == {'error': 'authentication required', 'kind': UNAUTHENTICATED_KIND}
+    assert registry.snapshot()['active_requests'] == 0
 
 
 def test_route_returns_a_versioned_usage_refusal(monkeypatch, registry) -> None:

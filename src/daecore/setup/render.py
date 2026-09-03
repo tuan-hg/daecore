@@ -329,7 +329,7 @@ def references_stable_relay(rendered_text: str) -> bool:
 def _resolve_relay_path() -> str | None:
     """Return absolute path to the native-free MCP relay script, or None.
 
-    The relay (``daecore.scripts.mcp_relay``) is launched by a non-venv
+    The relay (``daecore.relay``) is launched by a non-venv
     interpreter via this absolute SCRIPT PATH (not ``-m``), because that
     interpreter cannot import the ``daecore`` package. Resolution checks
     packaged data first, then a source-tree checkout.
@@ -338,7 +338,7 @@ def _resolve_relay_path() -> str | None:
     caller falls back to the installed console script or module launcher.
     """
     try:
-        ref = resources.files('daecore.scripts').joinpath('mcp_relay.py')
+        ref = resources.files('daecore').joinpath('relay.py')
         if ref.is_file():
             return str(Path(str(ref)).resolve())
     except (ModuleNotFoundError, AttributeError, FileNotFoundError):
@@ -346,7 +346,7 @@ def _resolve_relay_path() -> str | None:
 
     here = Path(__file__).resolve()
     for parent in here.parents:
-        candidate = parent / 'src' / 'daecore' / 'scripts' / 'mcp_relay.py'
+        candidate = parent / 'src' / 'daecore' / 'relay.py'
         if candidate.is_file():
             return str(candidate)
     return None

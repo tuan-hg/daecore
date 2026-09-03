@@ -27,9 +27,29 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from daecore.daemon.identity import (
-    RELAY_PROTOCOL_VERSION,
     REPLACEMENT_REQUEST_SCHEMA,
     runtime_fingerprint,
+)
+from daecore.relay import (
+    ATTACH_ROUTE_ACQUIRE,
+    ATTACH_ROUTE_CHALLENGE,
+    ATTACH_ROUTE_READY,
+    ATTACH_ROUTE_RELEASE,
+    ATTACH_ROUTE_RENEW,
+    CHALLENGE_BODY_LIMIT,
+    CHALLENGE_TTL_SEC,
+    DRAIN_REFUSAL_ERROR,
+    HEALTH_ROUTE,
+    LIFECYCLE_MAINTENANCE_KIND,
+    RELAY_PROTOCOL_VERSION,
+    public_health_view,
+)
+from daecore.server.auth_gate import (
+    PRINCIPAL_SCOPE_KEY,
+    SCOPE_ATTACH,
+    SCOPE_CONTENT,
+    AuthenticationGateASGI,
+    refusal_snapshot,
 )
 
 # ---------------------------------------------------------------------------
@@ -379,13 +399,6 @@ def _publish_pidfile_state(state: str) -> None:
         pass
 
 
-# The exact refusal text the drain gate returns with HTTP 503. The stable
-# relay's never-sent classification string-matches it (the relay imports no
-# daecore module by contract), so treat this as a cross-module constant:
-# tests pin the relay against this exact value.
-DRAIN_REFUSAL_ERROR = 'daemon draining'
-
-
 _ATTACH_READY_WAIT_CAP_SEC = 60.0
 
 # Readiness handlers block worker threads for up to the long-poll cap, while
@@ -477,11 +490,28 @@ def _attach_ready_wait(wait_sec: float) -> dict | None:
             return None
 
 
+def _request_principal_has(request, scope_name: str) -> bool:
+    """Whether the authentication gate resolved a principal holding ``scope_name``.
+
+    The gate stores its verdict in the ASGI scope before any route runs; a
+    request that reached a handler through the gate therefore already proved
+    its credential. Only a direct handler call, which no gate preceded, lacks
+    the key.
+    """
+    scope = getattr(request, 'scope', None)
+    principal = scope.get(PRINCIPAL_SCOPE_KEY) if isinstance(scope, dict) else None
+    return principal is not None and scope_name in principal.scopes
+
+
 async def _handle_attach_request(request, json_response, *, action: str):
-    """Authenticated attachment-control endpoint bodies.
+    """Attachment-control endpoint bodies behind the authentication gate.
 
     Possession of the pidfile-published attachment token is the identity
     proof; loopback origin, PID, and MCP client metadata are never identity.
+    The gate is the only verifier: a request reaches this handler carrying
+    the principal the gate resolved into the ASGI scope, and a request that
+    carries none is refused here as defense in depth, never re-checked
+    against a header.
     """
     registry = _attachment_registry()
     if registry is None:
@@ -489,8 +519,7 @@ async def _handle_attach_request(request, json_response, *, action: str):
             {'error': 'attachment registry unavailable', 'retryable': True},
             status_code=503,
         )
-    token = request.headers.get('x-daecore-attach')
-    if not registry.attach_token_valid(token):
+    if not _request_principal_has(request, SCOPE_ATTACH):
         return json_response(
             {'error': 'attachment authentication failed'}, status_code=403,
         )
@@ -507,10 +536,10 @@ async def _handle_attach_request(request, json_response, *, action: str):
 
     loop = _asyncio.get_running_loop()
     route = {
-        'acquire': '/attach',
-        'renew': '/attach/renew',
-        'release': '/attach/release',
-        'ready': '/attach/ready',
+        'acquire': ATTACH_ROUTE_ACQUIRE,
+        'renew': ATTACH_ROUTE_RENEW,
+        'release': ATTACH_ROUTE_RELEASE,
+        'ready': ATTACH_ROUTE_READY,
     }[action]
 
     def _sync():
@@ -594,7 +623,7 @@ def maintenance_admission_refusal() -> dict[str, object] | None:
     if decision is None:
         return None
     return {
-        "kind": "daecore.lifecycle.maintenance",
+        "kind": LIFECYCLE_MAINTENANCE_KIND,
         "error": "installation maintenance is active",
         **decision.as_dict(),
     }
@@ -940,17 +969,20 @@ def reopen_after_failed_maintenance(
         _maintenance_quiesce_cancel.clear()
 
 def _register_admin_routes_once() -> None:
-    """Install the drain gate plus the admin, health, and attachment routes.
+    """Install the gates plus the admin, health, and attachment routes.
 
     Wraps `mcp.streamable_http_app` so every reconnect picks the routes up.
     Idempotent — multiple calls leave the existing wrap in place.
 
-    The drain gate runs on the request path so requests blocked during
+    Outermost is the authentication gate: every route except the public
+    health tier requires this run's attach secret, and a refused request is
+    answered before any span, drain accounting, or demand exists. Inside it
+    the drain gate runs on the request path so requests blocked during
     DRAINING never register as in-flight work. The `/admin/*` prefix and
-    `/health` bypass the gate (the replace endpoint must remain reachable
-    mid-drain for idempotent updater retries), and neither counts as demand
-    toward the attachment lifetime: only admitted public content requests
-    and explicit attachment leases hold the daemon open.
+    `/health` bypass the drain gate (the replace endpoint must remain
+    reachable mid-drain for idempotent updater retries), and neither counts
+    as demand toward the attachment lifetime: only admitted public content
+    requests and explicit attachment leases hold the daemon open.
     """
     mod = _server_mod()
     if mod._admin_routes_registered:
@@ -985,10 +1017,15 @@ def _register_admin_routes_once() -> None:
                 # /admin/* and /health bypass the drain gate so the
                 # explicit updater and monitoring tools stay reachable
                 # while the daemon is shutting down.
-                if path.startswith('/admin/') or path in {'/health', '/attach/ready'}:
-                    # Health and readiness are diagnostic observations.  A
-                    # readiness long-poll must neither create demand nor join
-                    # the drain counter; only /attach itself becomes a lease.
+                if path.startswith('/admin/') or path in {
+                    HEALTH_ROUTE, ATTACH_ROUTE_READY, ATTACH_ROUTE_CHALLENGE,
+                }:
+                    # Health, readiness, and the credential challenge are
+                    # diagnostic or credential observations. None of them may
+                    # create demand or join the drain counter; only /attach
+                    # itself becomes a lease. A draining daemon still answers
+                    # challenges so an authenticated frame can reach its
+                    # drain refusal instead of an anonymous 401.
                     return await call_next(request)
                 maintenance = await maintenance_cache.get()
                 if maintenance is not None:
@@ -1212,14 +1249,25 @@ def _register_admin_routes_once() -> None:
             # read + drain/update lookups are blocking I/O, and /health must
             # stay responsive for concurrent /mcp requests + the drain gate.
             import asyncio as _asyncio
+            import functools as _functools
+
+            # Two tiers of one document: an unauthenticated reader gets the
+            # identity fields the relay and launcher need to recognize a
+            # Daecore daemon; the credential unlocks everything else. The
+            # tier is decided first so the public read never computes the
+            # posture block it would discard.
+            authenticated = request.scope.get(PRINCIPAL_SCOPE_KEY) is not None
+            build = _functools.partial(_build_health_snapshot, include_posture=authenticated)
             loop = _asyncio.get_running_loop()
             try:
                 snap = await loop.run_in_executor(
                     None,
-                    lambda: _run_http_operation('/health', _build_health_snapshot),
+                    lambda: _run_http_operation(HEALTH_ROUTE, build),
                 )
             except OperationRefusedError as exc:
                 return _http_operation_refusal(exc)
+            if not authenticated:
+                return JSONResponse(public_health_view(snap))
             return JSONResponse(snap)
 
         async def _attach_route(request):
@@ -1234,6 +1282,37 @@ def _register_admin_routes_once() -> None:
         async def _attach_ready(request):
             return await _handle_attach_request(request, JSONResponse, action='ready')
 
+        async def _attach_challenge(request):
+            """Answer a client nonce with this run's challenge answer.
+
+            Public by design: it carries no content, proves nothing about the
+            caller, and is how every credential is obtained. It bypasses the
+            drain gate so a draining daemon can still be addressed by an
+            authenticated frame, and it never counts as demand.
+            """
+            registry = _attachment_registry()
+            if registry is None:
+                return JSONResponse(
+                    {'error': 'attachment registry unavailable', 'retryable': True},
+                    status_code=503,
+                )
+            # The only anonymous route that runs handler code reads a body,
+            # so the body is bounded while it is read.
+            body = bytearray()
+            async for chunk in request.stream():
+                body.extend(chunk)
+                if len(body) > CHALLENGE_BODY_LIMIT:
+                    return JSONResponse({'error': 'invalid challenge nonce'}, status_code=400)
+            try:
+                payload = json.loads(bytes(body))
+            except ValueError:  # a malformed body is a bad nonce
+                payload = {}
+            nonce = payload.get('nonce') if isinstance(payload, dict) else None
+            answer = registry.issue_challenge(nonce)
+            if answer is None:
+                return JSONResponse({'error': 'invalid challenge nonce'}, status_code=400)
+            return JSONResponse({'nonce': answer, 'ttl_sec': CHALLENGE_TTL_SEC})
+
         async def _retrieval(request):
             """Authenticated one-shot CLI retrieval over the daemon authority."""
             from daecore.retrieval.contracts import (
@@ -1242,9 +1321,9 @@ def _register_admin_routes_once() -> None:
                 RetrievalResponse,
             )
 
-            registry = _attachment_registry()
-            token = request.headers.get('x-daecore-attach')
-            if registry is None or not registry.attach_token_valid(token):
+            # Content routes accept exactly one credential shape: the gate's
+            # principal. There is no direct-call path into this handler.
+            if not _request_principal_has(request, SCOPE_CONTENT):
                 return JSONResponse(
                     RetrievalResponse.failure(
                         None,
@@ -1388,16 +1467,19 @@ def _register_admin_routes_once() -> None:
             return JSONResponse(response_payload)
 
         app.routes.append(
-            Route('/attach', _attach_route, methods=['POST']),
+            Route(ATTACH_ROUTE_ACQUIRE, _attach_route, methods=['POST']),
         )
         app.routes.append(
-            Route('/attach/renew', _attach_renew, methods=['POST']),
+            Route(ATTACH_ROUTE_RENEW, _attach_renew, methods=['POST']),
         )
         app.routes.append(
-            Route('/attach/release', _attach_release, methods=['POST']),
+            Route(ATTACH_ROUTE_RELEASE, _attach_release, methods=['POST']),
         )
         app.routes.append(
-            Route('/attach/ready', _attach_ready, methods=['POST']),
+            Route(ATTACH_ROUTE_READY, _attach_ready, methods=['POST']),
+        )
+        app.routes.append(
+            Route(ATTACH_ROUTE_CHALLENGE, _attach_challenge, methods=['POST']),
         )
         app.routes.append(
             Route('/retrieval', _retrieval, methods=['POST']),
@@ -1420,10 +1502,23 @@ def _register_admin_routes_once() -> None:
             ),
         )
         app.routes.append(
-            Route('/health', _health, methods=['GET']),
+            Route(HEALTH_ROUTE, _health, methods=['GET']),
         )
 
-        return _RequestSpanASGI(app)
+        # The authentication gate is outermost: a refused request never opens
+        # a request span, never enters the drain counter, and never becomes
+        # demand. Bearer tickets are checked against the registry's single-use
+        # challenge cache; the transitional attach header is checked against
+        # the raw run secret. Outside a serve context there is no registry
+        # and every credential fails closed.
+        def _verify_ticket(ticket: str) -> bool:
+            registry = _attachment_registry()
+            return registry is not None and registry.ticket_valid(ticket)
+
+        return AuthenticationGateASGI(
+            _RequestSpanASGI(app),
+            verify_ticket=_verify_ticket,
+        )
 
     mod.mcp.streamable_http_app = _wrapped_app_builder
 
@@ -1662,8 +1757,11 @@ def _read_generation_state() -> tuple[int | None, float | None]:
     return served_generation_state(base)
 
 
-def _build_health_snapshot() -> dict:
+def _build_health_snapshot(*, include_posture: bool = True) -> dict:
     """Compose the /health response payload.
+
+    ``include_posture`` is False for the public tier, whose projection drops
+    the posture block; the filesystem inspection is then skipped entirely.
 
     Pulls demand-lifetime and drain state from their singletons, plus the last
     update event via the update-history reader. Failure-tolerant: optional
@@ -1780,6 +1878,18 @@ def _build_health_snapshot() -> dict:
     except Exception:  # noqa: BLE001
         readiness_block = None
 
+    # Private filesystem posture of the home, relay directory, and pidfile.
+    # Observed on authenticated reads so Doctor and ``status`` see an exposure
+    # the moment it appears; never repaired from here. The public tier drops
+    # the block, so an anonymous read never pays for it.
+    posture_block: dict | None = None
+    if include_posture:
+        try:
+            from daecore.security.posture import inspect_posture
+            posture_block = inspect_posture(_daecore_home_path()).as_dict()
+        except Exception as exc:  # noqa: BLE001
+            posture_block = {'error': str(exc)}
+
     return {
         'pid': os.getpid(),
         'version': _daecore_version_inline(),
@@ -1795,6 +1905,11 @@ def _build_health_snapshot() -> dict:
         'attachments': attachments_block,
         'readiness': readiness_block,
         'drain': drain_block,
+        # Content-free refusal tallies from the authentication gate; a
+        # non-zero unauthenticated MCP count means a host relay predates
+        # transport authentication and that host must reconnect.
+        'transport': refusal_snapshot(),
+        'posture': posture_block,
         'last_index_duration_ms': _read_last_index_duration_ms(
             served_generation=generation,
         ),

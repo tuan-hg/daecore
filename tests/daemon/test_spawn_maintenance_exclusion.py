@@ -299,7 +299,7 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
     _write_completed_purge_journal()
     monkeypatch.setattr(mcp_launcher, '_daemon_python_executable', lambda: sys.executable)
     monkeypatch.setattr(
-        'daecore.scripts.mcp_relay._windows_process_in_job', lambda: False,
+        'daecore.relay._windows_process_in_job', lambda: False,
     )
     spawned: list[dict] = []
     monkeypatch.setattr(
@@ -325,7 +325,7 @@ def test_native_free_relay_refuses_spawn_with_structured_maintenance(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from daecore.scripts import mcp_relay
+    from daecore import relay as mcp_relay
 
     monkeypatch.setattr(
         mcp_relay, '_daecore_serve_commands', lambda: [[sys.executable]]
@@ -342,7 +342,7 @@ def test_native_free_relay_refuses_spawn_with_structured_maintenance(
 def test_native_free_relay_delegates_dormant_intent_to_package_recovery(
     active_maintenance,
 ) -> None:
-    from daecore.scripts import mcp_relay
+    from daecore import relay as mcp_relay
 
     active_maintenance.release()
     record = _publish_dormant_intent()
@@ -358,7 +358,7 @@ def test_native_free_relay_delegates_dormant_intent_to_package_recovery(
 def test_native_free_relay_delegates_corrupt_intent_without_rewriting_it(
     active_maintenance,
 ) -> None:
-    from daecore.scripts import mcp_relay
+    from daecore import relay as mcp_relay
 
     active_maintenance.release()
     path = maintenance_intent_path()
@@ -417,7 +417,7 @@ def test_package_spawn_refusal_keeps_the_owner_recovery_action(
 def test_native_free_relay_delegates_orphan_manifest_to_package_recovery(
     active_maintenance,
 ) -> None:
-    from daecore.scripts import mcp_relay
+    from daecore import relay as mcp_relay
 
     active_maintenance.release()
     _publish_orphan_manifest()
@@ -434,8 +434,8 @@ def test_native_free_relay_delegates_orphan_manifest_to_package_recovery(
 def test_spawn_guards_return_structured_refusal_for_surrogate_intent(
     active_maintenance,
 ) -> None:
+    from daecore import relay as mcp_relay
     from daecore.daemon.spawn_guard import daemon_spawn_refusal
-    from daecore.scripts import mcp_relay
 
     active_maintenance.release()
     _write_surrogate_intent()
@@ -497,7 +497,7 @@ def test_native_free_relay_fails_closed_on_tampered_uninstall_journal(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from daecore.scripts import mcp_relay
+    from daecore import relay as mcp_relay
 
     _write_invalid_uninstall_journal()
     monkeypatch.setattr(
@@ -517,7 +517,7 @@ def test_native_free_relay_fails_closed_on_hash_valid_semantic_tamper(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from daecore.scripts import mcp_relay
+    from daecore import relay as mcp_relay
 
     _write_current_journal_with_retired_scope_fields()
     monkeypatch.setattr(
@@ -560,12 +560,12 @@ def test_the_relay_and_the_daemon_read_one_journal_the_same_way(
     fails after the process exists rather than before it. Nothing about their
     shared shape catches that, so the agreement is asserted directly.
     """
+    from daecore import relay as mcp_relay
     from daecore.daemon.uninstall_transaction import (
         TransactionIntegrityError,
         build_uninstall_intent,
         inspect_uninstall_transaction,
     )
-    from daecore.scripts import mcp_relay
 
     system_home = tmp_path / 'system-home'
     system_home.mkdir()
@@ -708,7 +708,7 @@ def test_real_client_relay_and_launcher_spawns_defer_during_destructive_window(
         _assert_refusal(client.stderr, operation=operation)
 
         relay_script = (
-            'from daecore.scripts import mcp_relay\n'
+            'from daecore import relay as mcp_relay\n'
             'result = mcp_relay._maybe_spawn_daemon("127.0.0.1", 7424, 0.01)\n'
             'print("deferred" if result is False else "spawned")\n'
         )

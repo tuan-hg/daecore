@@ -12,6 +12,7 @@ from urllib.error import HTTPError, URLError
 
 import pytest
 
+from daecore import relay as mcp_relay
 from tests.scripts.mcp_launcher._support import (
     ROOT,
     assert_action_hint,
@@ -915,14 +916,14 @@ def test_boot_log_rotates_past_cap_keeping_one_backup(monkeypatch, tmp_path):
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
     log = launcher._daemon_boot_log_path()
-    log.write_bytes(b"x" * (launcher._BOOT_LOG_ROTATE_BYTES + 1))
+    log.write_bytes(b"x" * (mcp_relay._BOOT_LOG_ROTATE_BYTES + 1))
 
     handle = launcher._open_daemon_boot_log(["cmd"])
     assert handle is not None
     handle.close()
 
     backup = log.with_name(log.name + ".1")
-    assert backup.stat().st_size == launcher._BOOT_LOG_ROTATE_BYTES + 1
+    assert backup.stat().st_size == mcp_relay._BOOT_LOG_ROTATE_BYTES + 1
     assert log.stat().st_size < 1024  # fresh log holds only the header
 
 
@@ -939,7 +940,7 @@ def test_boot_log_unopenable_falls_back_to_none(monkeypatch, tmp_path):
 def test_spawn_daemon_detached_sends_stderr_to_boot_log(monkeypatch, tmp_path):
     launcher = load_launcher(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        "daecore.scripts.mcp_relay._windows_process_in_job", lambda: False,
+        "daecore.relay._windows_process_in_job", lambda: False,
     )
     (tmp_path / "home").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(
@@ -989,7 +990,7 @@ def test_spawn_daemon_detached_accepts_a_job_broker_without_a_popen_handle(
         boot_log.close()
         return True, None
 
-    monkeypatch.setattr("daecore.scripts.mcp_relay._spawn_daemon_process", broker)
+    monkeypatch.setattr("daecore.relay._spawn_daemon_process", broker)
 
     assert launcher._spawn_daemon_detached("127.0.0.1", 7424) is None
     assert captured["cmd"][-5:] == ["serve", "--host", "127.0.0.1", "--port", "7424"]
@@ -1075,6 +1076,16 @@ def _pin_replace_transport(monkeypatch, outcome):
         return _FakeResponse(outcome)
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    # The route sits behind the authentication gate; the ticket plumbing has
+    # its own tests, so the credential here is a pinned header and the proved
+    # secret is pinned too.
+    monkeypatch.setattr("daecore.relay.daemon_secret_for", lambda _host, _port: "secret")
+    monkeypatch.setattr(
+        "daecore.relay.credential_header_detail",
+        lambda _host, _port, _secret, *, timeout: (
+            {"Authorization": "Bearer v1.ticket"}, "ok",
+        ),
+    )
     return sent
 
 
@@ -1110,6 +1121,37 @@ def test_replacement_request_reads_other_http_errors_as_unavailable(
     )
 
     assert launcher._request_daemon_replace("127.0.0.1", 7424) == "unavailable"
+
+
+def test_replacement_request_carries_the_minted_ticket(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    sent = _pin_replace_transport(monkeypatch, 200)
+
+    launcher._request_daemon_replace("127.0.0.1", 7424)
+
+    assert [request.get_header("Authorization") for request in sent] == ["Bearer v1.ticket"]
+
+
+def test_replacement_request_is_unavailable_without_a_proved_secret(monkeypatch, tmp_path):
+    """No proved secret, no request: a squatter must never be asked to drain."""
+    launcher = load_launcher(monkeypatch, tmp_path)
+    sent = _pin_replace_transport(monkeypatch, 200)
+    monkeypatch.setattr("daecore.relay.daemon_secret_for", lambda _host, _port: None)
+
+    assert launcher._request_daemon_replace("127.0.0.1", 7424) == "unavailable"
+    assert sent == []
+
+
+def test_replacement_request_is_unavailable_when_the_challenge_fails(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    sent = _pin_replace_transport(monkeypatch, 200)
+    monkeypatch.setattr(
+        "daecore.relay.credential_header_detail",
+        lambda _host, _port, _secret, *, timeout: (None, "unproven"),
+    )
+
+    assert launcher._request_daemon_replace("127.0.0.1", 7424) == "unavailable"
+    assert sent == []
 
 
 def test_replacement_request_reads_a_transport_failure_as_unavailable(

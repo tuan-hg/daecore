@@ -253,7 +253,7 @@ class ServingPathFailClosedTests(_SentinelTestBase):
             self.assertTrue(mcp_launcher._lifecycle_disabled())
 
     def test_relay_native_probe_mirrors_the_tri_state(self) -> None:
-        from daecore.scripts import mcp_relay
+        from daecore import relay as mcp_relay
 
         self.assertEqual(mcp_relay._native_lifecycle_state(), 'enabled')
         with self._unreadable():

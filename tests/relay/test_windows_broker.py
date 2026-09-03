@@ -6,7 +6,7 @@ import os
 import subprocess
 from types import SimpleNamespace
 
-from tests.scripts.mcp_relay._support import load_relay
+from tests.relay._support import load_relay
 
 
 def test_broker_uses_the_base_interpreter_not_a_venv_redirector(

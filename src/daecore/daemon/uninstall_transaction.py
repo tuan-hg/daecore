@@ -19,6 +19,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from daecore import relay
 from daecore._atomic_file import atomic_write_bytes
 from daecore.daemon.lifecycle_gate import (
     LifecycleMode,
@@ -26,13 +27,11 @@ from daecore.daemon.lifecycle_gate import (
     acquire_lifecycle_lease,
     lifecycle_state_dir,
 )
+from daecore.relay import UNINSTALL_JOURNAL_SCHEMA_VERSION as JOURNAL_SCHEMA_VERSION
 from daecore.time_utils import utc_now
 
-JOURNAL_SCHEMA_VERSION = 2
-"""Schema written today. Uninstall is installation-wide, so the intent no
-longer carries a scope or a system-removal flag."""
 INSTALL_TRANSACTION_ENV_VAR = 'DAECORE_INSTALL_TRANSACTION_ID'
-_RECOVERABLE_PHASES = {'committed', 'applying', 'verifying', 'recovery_failed'}
+_RECOVERABLE_PHASES = relay.UNINSTALL_RECOVERABLE_PHASES
 _TERMINAL_DISPOSITIONS = {
     'rolled_back',
     'uninstalled',
@@ -94,15 +93,14 @@ class RecoveryResult:
     applied: bool = False
 
     def as_dict(self) -> dict[str, Any]:
-        return {
-            'kind': 'daecore.lifecycle.uninstall-recovery',
-            'status': self.status.value,
-            'spawn_allowed': self.spawn_allowed,
-            'reason': self.reason,
-            'transaction_id': self.transaction_id,
-            'disposition': self.disposition,
-            'applied': self.applied,
-        }
+        return relay.uninstall_recovery_refusal(
+            status=self.status.value,
+            spawn_allowed=self.spawn_allowed,
+            reason=self.reason,
+            transaction_id=self.transaction_id,
+            disposition=self.disposition,
+            applied=self.applied,
+        )
 
 
 RecoveryExecutor = Callable[
@@ -113,20 +111,7 @@ RecoveryExecutor = Callable[
 
 def uninstall_journal_path() -> Path:
     """Return the external per-user uninstall transaction journal."""
-    return lifecycle_state_dir() / 'uninstall-transaction.json'
-
-
-def _canonical_bytes(value: Any) -> bytes:
-    return json.dumps(
-        value,
-        sort_keys=True,
-        separators=(',', ':'),
-        ensure_ascii=False,
-    ).encode('utf-8')
-
-
-def _intent_hash(intent: dict[str, Any]) -> str:
-    return hashlib.sha256(_canonical_bytes(intent)).hexdigest()
+    return lifecycle_state_dir() / relay.UNINSTALL_JOURNAL_NAME
 
 
 def _fsync_parent(path: Path) -> None:
@@ -153,7 +138,7 @@ def _fsync_parent(path: Path) -> None:
 def _write_transaction(record: UninstallTransaction) -> None:
     path = uninstall_journal_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = _canonical_bytes(record.as_dict()) + b'\n'
+    payload = relay.canonical_json_bytes(record.as_dict()) + b'\n'
     if not atomic_write_bytes(path, payload):
         raise UninstallTransactionError(
             f'could not durably publish uninstall transaction {path}',
@@ -162,49 +147,20 @@ def _write_transaction(record: UninstallTransaction) -> None:
 
 
 def _record_from_dict(value: Any) -> UninstallTransaction:
-    if not isinstance(value, dict):
-        raise TransactionIntegrityError('uninstall journal root is not an object')
-    schema_version = value.get('schema_version')
-    if schema_version != JOURNAL_SCHEMA_VERSION:
-        raise TransactionIntegrityError('unsupported uninstall journal schema')
-    intent = value.get('intent')
-    if not isinstance(intent, dict):
-        raise TransactionIntegrityError('uninstall journal intent is missing')
-    plan_hash = value.get('plan_hash')
-    if not isinstance(plan_hash, str) or plan_hash != _intent_hash(intent):
-        raise TransactionIntegrityError('uninstall journal plan hash mismatch')
-    transaction_id = value.get('transaction_id')
-    phase = value.get('phase')
-    created_at = value.get('created_at')
-    updated_at = value.get('updated_at')
-    completed = value.get('completed_steps')
-    if not isinstance(transaction_id, str) or not transaction_id:
-        raise TransactionIntegrityError('uninstall transaction id is invalid')
-    if phase not in {'prepared', *_RECOVERABLE_PHASES, 'complete'}:
-        raise TransactionIntegrityError('uninstall transaction phase is invalid')
-    if not isinstance(created_at, str) or not isinstance(updated_at, str):
-        raise TransactionIntegrityError('uninstall transaction timestamps are invalid')
-    if not isinstance(completed, list) or not all(
-        isinstance(step, str) and step for step in completed
-    ):
-        raise TransactionIntegrityError('uninstall completed-step ledger is invalid')
-    disposition = value.get('disposition')
-    last_error = value.get('last_error')
-    if disposition is not None and not isinstance(disposition, str):
-        raise TransactionIntegrityError('uninstall disposition is invalid')
-    if last_error is not None and not isinstance(last_error, str):
-        raise TransactionIntegrityError('uninstall recovery error is invalid')
+    reason = relay.validate_uninstall_journal(value)
+    if reason is not None:
+        raise TransactionIntegrityError(reason)
     record = UninstallTransaction(
-        schema_version=schema_version,
-        transaction_id=transaction_id,
-        plan_hash=plan_hash,
-        phase=phase,
-        intent=intent,
-        completed_steps=tuple(completed),
-        created_at=created_at,
-        updated_at=updated_at,
-        disposition=disposition,
-        last_error=last_error,
+        schema_version=value['schema_version'],
+        transaction_id=value['transaction_id'],
+        plan_hash=value['plan_hash'],
+        phase=value['phase'],
+        intent=value['intent'],
+        completed_steps=tuple(value['completed_steps']),
+        created_at=value['created_at'],
+        updated_at=value['updated_at'],
+        disposition=value.get('disposition'),
+        last_error=value.get('last_error'),
     )
     _validate_record_semantics(record)
     return record
@@ -216,51 +172,21 @@ def _expected_terminal_dispositions(record: UninstallTransaction) -> set[str]:
 
 
 def _validate_record_semantics(record: UninstallTransaction) -> None:
-    """Reject phase/disposition combinations that could reopen startup."""
-    purge = record.intent.get('purge')
-    if not isinstance(purge, bool):
-        raise TransactionIntegrityError('uninstall journal purge intent is invalid')
-    if 'scope' in record.intent or 'system_removal' in record.intent:
-        raise TransactionIntegrityError(
-            'current uninstall journal contains retired scope fields'
-        )
-    store_targets = record.intent.get('store_targets')
-    if not isinstance(store_targets, list):
-        raise TransactionIntegrityError('uninstall journal store targets are invalid')
-    for target in store_targets:
-        if not isinstance(target, dict):
-            raise TransactionIntegrityError('uninstall journal store target is invalid')
-        logical = target.get('logical_path')
-        physical = target.get('physical_path')
-        terminal = target.get('terminal_state')
-        if (
-            not isinstance(logical, str)
-            or not logical
-            or not isinstance(physical, str)
-            or not physical
-            or terminal != 'absent'
-            or not Path(physical).is_absolute()
-        ):
-            raise TransactionIntegrityError('uninstall journal store target is invalid')
-    if not purge and store_targets:
-        raise TransactionIntegrityError(
-            'non-purge uninstall journal contains destructive store targets'
-        )
-    system_home_raw = record.intent.get('system_home')
-    if not isinstance(system_home_raw, str) or not Path(system_home_raw).is_absolute():
-        raise TransactionIntegrityError('uninstall journal system home is invalid')
-    system_home = Path(system_home_raw)
+    """Product-side checks the relay's structural validator cannot make.
+
+    A purge journal's frozen key-deletion plan must parse against this home
+    and name its identity; a non-purge journal's bundle proof must belong to
+    this home and account for every store it preserves. A freshly built record
+    passes through the shared structural validator first, so a malformed plan
+    is refused before publication with the same wording a reader would use.
+    """
+    reason = relay.validate_uninstall_journal(record.as_dict())
+    if reason is not None:
+        raise TransactionIntegrityError(reason)
+    system_home = Path(record.intent['system_home'])
     key_plan = record.intent.get('key_deletion')
     bundle_proof = record.intent.get('bundle_proof')
-    if purge:
-        if not isinstance(key_plan, dict):
-            raise TransactionIntegrityError(
-                'purge journal lacks its frozen key-deletion plan'
-            )
-        if bundle_proof is not None:
-            raise TransactionIntegrityError(
-                'purge journal carries a memory-preservation proof'
-            )
+    if record.intent['purge']:
         try:
             from daecore.security.key_material import key_deletion_plan_from_dict
 
@@ -276,14 +202,6 @@ def _validate_record_semantics(record: UninstallTransaction) -> None:
                 'purge key-deletion plan home identity is inconsistent'
             )
     else:
-        if key_plan is not None:
-            raise TransactionIntegrityError(
-                'non-purge journal contains a key-deletion plan'
-            )
-        if not isinstance(bundle_proof, dict):
-            raise TransactionIntegrityError(
-                'uninstall journal lacks its bundle-adoption proof'
-            )
         expected_keys = {
             'home', 'home_id', 'provider', 'stores', 'erasure_present',
             'erasure_marker_count', 'record_count',
@@ -371,22 +289,6 @@ def _validate_record_semantics(record: UninstallTransaction) -> None:
             raise TransactionIntegrityError(
                 'uninstall manifest count disagrees with the bundle proof'
             )
-    if record.phase == 'prepared':
-        if record.disposition != 'staged' or record.completed_steps:
-            raise TransactionIntegrityError(
-                'prepared uninstall journal disposition is invalid',
-            )
-        return
-    if record.phase in _RECOVERABLE_PHASES:
-        if record.disposition != 'recovery_required':
-            raise TransactionIntegrityError(
-                'recoverable uninstall journal disposition is invalid',
-            )
-        return
-    if record.disposition not in _expected_terminal_dispositions(record):
-        raise TransactionIntegrityError(
-            'completed uninstall journal disposition is inconsistent with intent',
-        )
 
 
 def read_uninstall_transaction() -> UninstallTransaction | None:
@@ -515,12 +417,12 @@ def verify_store_terminal_states(intent: dict[str, Any]) -> tuple[bool, str]:
 def begin_uninstall_transaction(intent: dict[str, Any]) -> UninstallTransaction:
     """Durably stage a prepared transaction without applying mutations."""
     # Canonical encoding doubles as a strict serialisability check.
-    _canonical_bytes(intent)
+    relay.canonical_json_bytes(intent)
     now = utc_now().isoformat()
     record = UninstallTransaction(
         schema_version=JOURNAL_SCHEMA_VERSION,
         transaction_id=uuid.uuid4().hex,
-        plan_hash=_intent_hash(intent),
+        plan_hash=relay.canonical_sha256(intent),
         phase='prepared',
         intent=intent,
         completed_steps=(),

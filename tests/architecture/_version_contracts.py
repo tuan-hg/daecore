@@ -136,17 +136,21 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='wire-protocol', compatibility='mirrored-exact', disposition='current',
-        test_owner='tests/scripts/mcp_relay/test_protocol.py', rows={
-            'src/daecore/daemon/identity.py:RELAY_PROTOCOL_VERSION': 'relay.protocol',
-            'src/daecore/scripts/mcp_relay.py:RELAY_PROTOCOL_VERSION': 'relay.protocol',
+        kind='wire-protocol', compatibility='exact', disposition='current',
+        test_owner='tests/relay/test_protocol.py', rows={
+            'src/daecore/relay.py:RELAY_PROTOCOL_VERSION': 'relay.protocol',
         },
     ),
     **_group(
-        kind='wire-protocol', compatibility='mirrored-exact', disposition='current',
-        test_owner='tests/scripts/mcp_relay/test_pidfile.py', rows={
-            'src/daecore/daemon/pidfile.py:PIDFILE_SCHEMA': 'daemon.pidfile',
-            'src/daecore/scripts/mcp_relay.py:_PIDFILE_SCHEMA': 'daemon.pidfile',
+        kind='wire-protocol', compatibility='exact', disposition='current',
+        test_owner='tests/relay/test_pidfile.py', rows={
+            'src/daecore/relay.py:PIDFILE_SCHEMA': 'daemon.pidfile',
+        },
+    ),
+    **_group(
+        kind='wire-protocol', compatibility='exact', disposition='current',
+        test_owner='tests/relay/test_health_view.py', rows={
+            'src/daecore/relay.py:TICKET_VERSION': 'relay.ticket',
         },
     ),
     **_group(
@@ -165,8 +169,8 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='wire-protocol', compatibility='exact', disposition='current',
-        test_owner='tests/scripts/mcp_relay/test_protocol.py', rows={
-            'src/daecore/scripts/mcp_relay.py:_SPAWN_REQUEST_SCHEMA':
+        test_owner='tests/relay/test_protocol.py', rows={
+            'src/daecore/relay.py:_SPAWN_REQUEST_SCHEMA':
                 'relay.spawn-request',
         },
     ),
@@ -423,7 +427,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'daemon.drift-snapshot',
             'src/daecore/daemon/lifecycle_gate.py:_SCHEMA_VERSION':
                 'daemon.lifecycle-lease',
-            'src/daecore/daemon/maintenance/intent.py:MAINTENANCE_INTENT_SCHEMA_VERSION':
+            'src/daecore/relay.py:MAINTENANCE_INTENT_SCHEMA_VERSION':
                 'daemon.maintenance-intent',
             'src/daecore/daemon/maintenance/manifest.py:'
             'MAINTENANCE_MANIFEST_SCHEMA_VERSION': 'daemon.maintenance-manifest',
@@ -450,12 +454,10 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility='mirrored-exact',
+        kind='persisted-schema', compatibility='exact',
         disposition='current',
         test_owner='tests/daemon/test_uninstall_transaction.py', rows={
-            'src/daecore/daemon/uninstall_transaction.py:JOURNAL_SCHEMA_VERSION':
-                'setup.uninstall-journal',
-            'src/daecore/scripts/mcp_relay.py:UNINSTALL_JOURNAL_SCHEMA_VERSION':
+            'src/daecore/relay.py:UNINSTALL_JOURNAL_SCHEMA_VERSION':
                 'setup.uninstall-journal',
         },
     ),
@@ -544,9 +546,9 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         disposition='external', test_owner=None, rows={
             'src/daecore/inference/accelerator.py:ONNX_RUNTIME_VERSION':
                 'dependency.onnxruntime',
-            'src/daecore/scripts/mcp_relay.py:_MCP_PROTOCOL_VERSION':
+            'src/daecore/relay.py:_MCP_PROTOCOL_VERSION':
                 'external.mcp-legacy',
-            'src/daecore/scripts/mcp_relay.py:_MODERN_MCP_PROTOCOL_VERSION':
+            'src/daecore/relay.py:_MODERN_MCP_PROTOCOL_VERSION':
                 'external.mcp-modern',
             'src/daecore/server/attribution.py:_MODERN_VERSIONS':
                 'external.mcp-modern-client-versions',
@@ -743,10 +745,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/transfer/recovery.py:writer:schema_version=1': 2,
     }),
     **_literal_group(disposition='external', rows={
-        "src/daecore/scripts/mcp_relay.py:writer:version='0'": 1,
-    }),
-    **_literal_group(disposition='native-free-mirrors', rows={
-        'src/daecore/scripts/mcp_relay.py:reader:schema_version=1': 1,
+        "src/daecore/relay.py:writer:version='0'": 1,
     }),
     **_literal_group(
         disposition='current-digest-input',
@@ -788,7 +787,6 @@ ALLOWED_DISPOSITIONS = frozenset({
     'current',
     'current-digest-input',
     'external',
-    'native-free-mirrors',
     'query-surfaces',
     'retrieval-evaluation',
     'source-sync',

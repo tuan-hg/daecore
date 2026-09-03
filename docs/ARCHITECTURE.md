@@ -113,11 +113,14 @@ they are the sanctioned pattern for startup latency and optional heavy
 dependencies.
 
 ```
-root leaves   paths · envconf · document_formats · filesystem_walk · json_records
-              · evidence_identity · health_readiness · sqlite_identity · time_utils
-              · term · _version · _branding
-              · schema_versions · subprocesses · _atomic_file · _exclusive_lock · _integrity
-              (import zero daecore code; freely importable by anyone)
+root leaves   relay · paths · envconf · document_formats · filesystem_walk
+              · json_records · evidence_identity · health_readiness
+              · sqlite_identity · time_utils · term · _version · _branding
+              · schema_versions · subprocesses · _atomic_file · _exclusive_lock
+              (import zero daecore code; freely importable by anyone.
+              `relay` is the stdlib-only owner of the relay/daemon wire
+              contract; `paths` and `time_utils` import it so the published
+              relay copy and the package share one definition)
 
 control       operations               (operation registry, admission,
                                         authority contexts, recovery adapters)
@@ -477,6 +480,7 @@ remains an unbanked claim.
 - **Model identities.** The embedder, reranker, and classifier are fixed by the Daecore release and checksum-bound to immutable manifests. Configuration can choose supported execution posture, never substitute model bytes.
 - **MCP inputs.** `query` capped at 4000 chars, `threshold` clamped to `[0, 1]` (NaN/Inf rejected), `max_results` clamped to `[1, 100]`.
 - **MCP runtime.** Tool execution has a native server-side deadline so hosts without their own timeout do not hang indefinitely. Launcher proxy sessions append open/close/failure records to `mcp_events.jsonl`; `mcp_connections.json` is best-effort active/recent state. Daemon pidfiles and `/health` include a runtime fingerprint derived from the installed package metadata; auto-mode launchers reject stale fingerprints and replace the daemon after same-version reinstalls or side-by-side runtime flips. One-shot `daecore status` reads only bounded owner snapshots and at most one bounded one-second loopback health probe; it never starts the daemon, scans retained event history, waits for another operation, or writes state.
+- **Transport authentication.** Every daemon HTTP route except the public health tier and the credential challenge requires a per-request ticket derived from the current run's attach secret, which is published only in the pidfile and never crosses the socket. Before each request the client sends a nonce to `/attach/challenge`; the daemon answers with a keyed digest over that nonce and its current 30-second bucket, which proves it holds the secret without storing anything, and the client then presents `Bearer v1.<client nonce>.<answer>.<authenticator>`. The daemon recomputes the answer for its current or previous bucket and remembers each accepted authenticator until that window closes, so a captured ticket cannot be replayed, an unauthenticated flood of challenges has nothing to evict, and a listener that fails the challenge receives no content at all. One ASGI gate outside the drain gate resolves the credential to a principal and refuses before any request span, drain accounting, or demand exists; the refusal is HTTP 401 with a typed JSON-RPC error on the MCP route so a relay started before the gate forwards a readable reconnect instruction. The stdio relay sends nothing to the default endpoint without a proved secret; an unproven challenge or a typed refusal makes it re-read the pidfile once and retry once with a fresh ticket, so a respawned daemon is picked up without restarting the relay. An operator-explicit endpoint that no local pidfile describes is treated as the operator's decision and receives bare frames, which a gated daemon answers with its typed refusal. Unauthenticated `/health` serves exactly the identity fields (`pid`, `version`, `protocol_version`, `runtime_fingerprint`, `started_at`, `drain.state`); the credential unlocks the rest. The daemon repairs POSIX mode bits on its home, relay directory, and pidfile at boot and reports Windows access-control exposure through Doctor.
 - **Event logs.** Known Daecore log files use `observability.semconv` for event-name registration and lightweight payload validation. Runtime writers reject unknown event names before appending. The event provider supplies bounded persisted evidence to standard Doctor and complete retained-log proof to Deep Doctor.
 ## Storage paths
 

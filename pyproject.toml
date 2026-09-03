@@ -49,6 +49,12 @@ dependencies = [
     # runtime contract rather than an implementation detail of MCP.
     "anyio>=4.9",
     "starlette>=0.27",
+    # First-party clients authenticate to the daemon through httpx2, the HTTP
+    # client the MCP SDK ships, and Windows posture inspection reads access-
+    # control lists through pywin32. Both arrive with mcp today and stay
+    # explicit here for the same reason as anyio and starlette.
+    "httpx2>=2.5.0",
+    "pywin32>=311; sys_platform == 'win32'",
     "fastembed>=0.8.0",
     # The default model staging and ONNX tokenizer paths import these
     # libraries directly.  Fastembed currently brings both transitively,
