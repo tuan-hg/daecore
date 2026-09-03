@@ -75,7 +75,6 @@ def test_policy_does_not_duplicate_the_current_tool_menu() -> None:
         "merge_memories",
         "supersede_memory",
         "revert_correction",
-        "refresh_archive",
     ):
         assert tool_name not in rendered
 
@@ -97,27 +96,3 @@ def test_server_instructions_join_constitution_policy_and_capability_map() -> No
         "durable, self-governed memory and continuity substrate" in instructions
     )
     assert "current execution vessel" in instructions
-
-
-def test_workflow_prompts_keep_the_bounded_recall_contract() -> None:
-    from daecore.server.prompts import register_workflow_prompts
-
-    class Recorder:
-        def __init__(self) -> None:
-            self.prompts = {}
-
-        def prompt(self, *, name, description):
-            assert description
-
-            def register(fn):
-                self.prompts[name] = fn
-                return fn
-
-            return register
-
-    recorder = Recorder()
-    register_workflow_prompts(recorder)
-    assert "daecore_maintain_memory" not in recorder.prompts
-    rendered = "\n".join(prompt() for prompt in recorder.prompts.values())
-    assert "changing focus does not retrieve different evidence" in rendered
-    assert "at most one clarified same-intent repair" in rendered

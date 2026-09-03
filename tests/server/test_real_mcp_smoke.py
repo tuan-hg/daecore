@@ -294,7 +294,6 @@ async def main():
                     "recall",
                     "recall_history",
                     "recall_timeline",
-                    "refresh_archive",
                     "remember",
                     "revert_correction",
                     "supersede_memory",

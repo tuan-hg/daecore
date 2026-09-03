@@ -508,7 +508,7 @@ def _get_searcher() -> SemanticSearcher:
     """Singleton searcher; auto-build on first access if missing.
 
     Stale check runs once per process (on first access). Subsequent calls
-    skip the check — use ``refresh_archive`` to force a refresh mid-session.
+    skip the check; the operator can use ``daecore refresh`` when needed.
 
     Lock ordering: ``_rebuild_lock`` then ``_singleton_lock``. The rebuild
     lock guards index replacement/restore so warmup first-build cannot race
@@ -543,10 +543,10 @@ def _get_searcher() -> SemanticSearcher:
 
     # Build path: serialise concurrent index replacement via ``_rebuild_lock``.
     # Existing-index reads never run an in-place rebuild. A stale snapshot is
-    # served immediately; rebuilds happen through live reindex, explicit
-    # refresh_archive, CLI refresh, or the explicit AUTO_REFRESH opt-in.
+    # served immediately; rebuilds happen through live reindex, CLI refresh,
+    # or the explicit AUTO_REFRESH opt-in.
     # Acquire the rebuild lock OUTSIDE the singleton lock to match the ordering
-    # used by ``_background_rebuild_and_swap`` and ``refresh_archive``.
+    # used by ``_background_rebuild_and_swap`` and CLI refresh.
     needs_build = (
         not gens.index_exists(config.index_path)
         or (not _state._stale_check_done and _index_is_stale(config))
@@ -577,20 +577,20 @@ def _get_searcher() -> SemanticSearcher:
                 elif envconf.get('DAECORE_WARMUP_SKIP_REBUILD'):
                     print(
                         "daecore: WARNING — index is stale; serving as-is per "
-                        "DAECORE_WARMUP_SKIP_REBUILD=1. Call `refresh_archive` "
-                        "(MCP) or `daecore refresh` (CLI) when ready — but if "
-                        "the drift is a dense sequence-budget/clamp change "
-                        "(embedder model id unchanged), run `daecore refresh` "
-                        "and Daecore will widen or reuse automatically.",
+                        "DAECORE_WARMUP_SKIP_REBUILD=1. Run `daecore refresh` "
+                        "when ready — but if the drift is a dense "
+                        "sequence-budget/clamp change (embedder model id "
+                        "unchanged), run `daecore refresh` and Daecore will "
+                        "widen or reuse automatically.",
                         file=sys.stderr,
                     )
                 else:
                     print(
                         "daecore: WARNING — index is stale; serving the "
                         "existing snapshot. Live reindex handles edits while "
-                        "the daemon is running; otherwise run `refresh_archive` "
-                        "(MCP) or `daecore refresh` (CLI) — but if the drift is "
-                        "a dense sequence-budget/clamp change (embedder model id "
+                        "the daemon is running; otherwise run `daecore "
+                        "refresh` — but if the drift is a dense "
+                        "sequence-budget/clamp change (embedder model id "
                         "unchanged), run `daecore refresh` and Daecore will "
                         "widen or reuse automatically.",
                         file=sys.stderr,
@@ -653,8 +653,7 @@ def _get_searcher() -> SemanticSearcher:
     # original exception so callers get a bounded, truthful failure and the
     # operator can run explicit refresh.
     print(
-        f"daecore: {index_drift_error} — run `refresh_archive` or "
-        "`daecore refresh` to rebuild.",
+        f"daecore: {index_drift_error} — run `daecore refresh` to rebuild.",
         file=sys.stderr,
     )
     raise index_drift_error
@@ -953,8 +952,7 @@ def _warmup() -> None:
             print(
                 "daecore: WARNING — index is stale; serving as-is per "
                 f"{'DAECORE_WARMUP_SKIP_REBUILD=1' if skip else 'default no-auto-refresh'}. "
-                "Call `refresh_archive` "
-                "(MCP) or `daecore refresh` (CLI) when ready.",
+                "Run `daecore refresh` when ready.",
                 file=sys.stderr,
             )
 

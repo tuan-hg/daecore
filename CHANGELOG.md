@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Removed: the `refresh_archive` MCP tool and the four workflow prompts
+  (2026-09-03).** Rebuilding the index is an operator action, not something an
+  agent should be able to request. The tool already refused by default; it and
+  its `DAECORE_MCP_ALLOW_REFRESH` opt-in are gone together. Run `daecore
+  refresh` instead, which has always run as the user rather than the agent. The
+  workflow prompts and the prompt surface that carried them are removed as
+  well: nothing consumed them, and the daemon advertised an empty prompt
+  capability whether or not a prompt existed. Reconnect each MCP host once so
+  its tool list matches the daemon.
+
 - **Fixed: delivered memory earns lifecycle credit again (2026-09-03).** The
   relay's receipt acknowledgement carried no request envelope, so the
   sessionless daemon refused every acknowledgement before dispatch and no

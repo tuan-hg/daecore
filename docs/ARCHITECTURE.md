@@ -34,7 +34,7 @@ markdown corpus (per authority workspace stanza)
                 + fixed, hand-built recall tools (relevance + chronology +
                   recency + inspection); NO per-source tools
                 + generated-memory write/lifecycle tools
-                + generic refresh_archive / health
+                + diagnostic health
                 + read-only inventory resources
 ```
 
@@ -296,8 +296,9 @@ the only writers for their respective namespaces.
 - `supersede_memory(target_memory_id, correction_reason, new_content?, evidence_refs?)` / `revert_correction(correction_id)` — hard-correction path for generated memory: retire a wrong record (omit `new_content`) or replace it with corrected content. Reversible at any time.
 - `merge_memories(target_memory_ids, new_content, correction_reason, evidence_refs?)` — N→1 consolidation: supersede ≥2 duplicate or fragment memories in favour of one corrected record, as a single reversible correction (one `revert_correction` restores them all).
 - `annotate_memory(target_memory_id, content, evidence_refs?)` — append attributed context when the original memory remains coherent. One authoritative event backs the denormalized note; no annotation changes content, lifecycle, tier, or ranking.
-- `refresh_archive()` — rebuild the index in-process (cache-hot)
 - `health()` — diagnostic: chunk_count, embedder, schema_version, fusion mode, per-source breakdown
+
+Index rebuild is operator-owned through `daecore refresh`; the MCP surface cannot request one.
 
 Every MCP tool is wrapped by the server-side runtime guard. The default
 deadline is 30 seconds (`[mcp].tool_timeout_sec` or

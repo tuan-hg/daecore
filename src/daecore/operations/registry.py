@@ -104,7 +104,7 @@ MCP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     for name in (
         "annotate_memory", "health", "inspect_memory", "merge_memories",
         "recall", "recall_history", "recall_timeline",
-        "refresh_archive", "remember", "revert_correction",
+        "remember", "revert_correction",
         "supersede_memory",
     )
 }
@@ -689,8 +689,6 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             "recall_timeline",
         }:
             claims = _READ_CLAIMS
-        elif name == "refresh_archive":
-            claims = _INDEX_WRITE_CLAIMS
         else:
             claims = _STORE_WRITE_CLAIMS
         descriptors[operation_type] = _descriptor(

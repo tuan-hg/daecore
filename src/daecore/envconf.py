@@ -400,11 +400,6 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
 
     # === Server / MCP ===
-    'DAECORE_MCP_ALLOW_REFRESH': EnvVar(
-        'DAECORE_MCP_ALLOW_REFRESH', bool, False,
-        'Allow the MCP refresh_archive tool to mutate',
-        OwnerCategory.SERVER,
-    ),
     'DAECORE_AUTO_REFRESH_ON_STALE': EnvVar(
         'DAECORE_AUTO_REFRESH_ON_STALE', bool, False,
         'Auto-trigger refresh when a read path detects a stale index',

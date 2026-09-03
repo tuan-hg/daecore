@@ -47,10 +47,14 @@ second = anyio.run(_names)
 print(json.dumps({
     'mechanism': _CAPABILITY_TRUTH_MECHANISM,
     'listen_registered': 'subscriptions/listen' in low._request_handlers,
+    'prompt_handlers_registered': any(
+        method in low._request_handlers for method in ('prompts/list', 'prompts/get')
+    ),
     'modern': {
         'tools_lc': _flag(modern, 'tools', 'list_changed'),
         'res_sub': _flag(modern, 'resources', 'subscribe'),
         'res_lc': _flag(modern, 'resources', 'list_changed'),
+        'prompts_present': getattr(modern, 'prompts', None) is not None,
         'prompts_lc': _flag(modern, 'prompts', 'list_changed'),
     },
     'legacy': {
@@ -86,16 +90,16 @@ def _run_truth_probe(tmp_path) -> dict:
 class CapabilityTruthSubprocessTests:
     def test_discover_capabilities_honest_and_hints_live(self, tmp_path):
         report = _run_truth_probe(tmp_path)
-        assert report['mechanism'] == 'listen-removed'
+        assert report['mechanism'] == 'listen-and-empty-prompts-removed'
         assert report['listen_registered'] is False
+        assert report['prompt_handlers_registered'] is False
         assert report['modern'] == {
             'tools_lc': False, 'res_sub': False,
-            'res_lc': False, 'prompts_lc': False,
+            'res_lc': False, 'prompts_present': False, 'prompts_lc': False,
         }
         # Legacy handshake advertisement was already honest; unchanged.
         assert report['legacy'] == {'tools_present': True, 'res_sub': False}
         assert report['hints'] == {
-            'prompts/list': [300000, 'private'],
             'resources/list': [300000, 'private'],
             'tools/list': [300000, 'private'],
         }
@@ -110,7 +114,7 @@ class CapabilityTruthSubprocessTests:
 class CacheHintConstantTests:
     def test_hint_constants_in_process(self):
         from daecore.server import _CACHE_HINTS
-        assert set(_CACHE_HINTS) == {'tools/list', 'prompts/list', 'resources/list'}
+        assert set(_CACHE_HINTS) == {'tools/list', 'resources/list'}
         for hint in _CACHE_HINTS.values():
             assert hint.ttl_ms == 300_000
             assert hint.scope == 'private'

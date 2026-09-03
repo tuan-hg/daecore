@@ -322,15 +322,6 @@ _BASIC_TOML = (
 # Threads that keep writing to the index AFTER the call that started them has
 # returned, and that no production caller ever joins:
 #
-# - ``daecore-mcp-*`` -- ``mcp_tool_guard`` runs every tool body on a
-#   one-worker ``ThreadPoolExecutor`` under a deadline. On expiry it raises
-#   ``McpError`` to the caller and walks away: ``future.cancel()`` cannot stop
-#   a future that is already running, and ``executor.shutdown(wait=False)``
-#   does not wait. The worker keeps going -- for ``refresh_archive`` that means
-#   a full index build that publishes a generation (pointer + activation
-#   marker) minutes later, under the environment of a test that finished long
-#   ago. In production that is deliberate daemon containment; in one test
-#   process it is cross-test corruption.
 # - ``daecore-first-build`` / ``daecore-rebuild`` -- daemon threads spawned by
 #   ``_get_searcher``/warmup that run the same publishing build kernel and are
 #   likewise never joined.

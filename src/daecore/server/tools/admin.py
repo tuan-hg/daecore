@@ -1,4 +1,4 @@
-"""Admin MCP tools: health and refresh_archive.
+"""Admin MCP tool: health.
 
 Patchable parent-module helpers (_get_config, _wrap_with_banner, etc.) are
 resolved through the module at call time so patch.object(server, ...) in tests
@@ -11,7 +11,6 @@ import time
 
 from mcp.server.mcpserver import Context
 
-from daecore import envconf
 from daecore.health_readiness import (
     HEALTH_READINESS_META_KEY,
     HealthReadiness,
@@ -110,7 +109,7 @@ def health(ctx: Context | None = None) -> str:
         body = (
             f"index missing at {resolved_index_path}\n"
             + ("first build in progress — serving empty until ready\n" if building
-               else "call refresh_archive() to build it\n")
+               else "run `daecore refresh` to build it\n")
             + memory.text
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000
@@ -201,92 +200,4 @@ def health(ctx: Context | None = None) -> str:
             # building index a corpus.
             chunk_count=chunk_count,
         ),
-    )
-
-
-@mcp.tool()
-@mcp_tool_guard('refresh_archive')
-def refresh_archive(ctx: Context | None = None) -> str:
-    """Re-parse and re-embed source documents under the loaded authority.
-
-    **Call when:** sources are known to have changed (you just edited a lessons
-    file, ran a doc-generation script, etc.) and you want subsequent recalls
-    to see the new content. Runs incrementally via the content-hash cache —
-    only changed chunks re-embed.
-
-    Most sessions should NOT need this while automatic source sync is healthy.
-    Normal read tools serve the last usable snapshot when stale; they do not
-    trigger rebuild work. The operator can run `daecore sync` for a complete
-    corpus/native-memory catch-up or `daecore refresh` for an explicit rebuild.
-
-    **Default-off over MCP.** This is the only rebuild/DoS-capable write tool
-    exposed to the agent. A
-    prompt-injected agent could spam rebuilds (DoS) or coerce a
-    refresh against an attacker-controlled corpus snapshot. Refuse unless
-    the user explicitly opted in via `DAECORE_MCP_ALLOW_REFRESH=1`. CLI
-    `daecore refresh` is unaffected — that path runs as the user, not the
-    agent.
-    """
-    import daecore.server as _s
-    from daecore import storage
-    from daecore.storage.index_generations import index_exists
-    from daecore.workspace.registry import load_registry
-
-    if not envconf.get('DAECORE_MCP_ALLOW_REFRESH'):
-        return (
-            'refresh_archive is disabled over MCP by default (write-tool '
-            'guard). To enable, set DAECORE_MCP_ALLOW_REFRESH=1 in the '
-            'environment that launches the MCP server. Or run '
-            '`daecore refresh` from the CLI — that path is always allowed '
-            'because it runs as the user, not the agent.'
-        )
-    t0 = time.perf_counter()
-    config = _s._get_config()
-    from daecore.server.watcher import _automatic_corpus_config
-
-    build_config = _automatic_corpus_config(config, load_registry())
-    if build_config is None:
-        body = (
-            'Refresh was not started because the configuration requires a '
-            'manual hard refresh. Run `daecore refresh` from the CLI.'
-        )
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-        return _s._wrap_with_banner(
-            'refresh_archive', body, 0, elapsed_ms,
-            count_label=('chunk', 'chunks'),
-        )
-
-    # The daemon singleton is process-stable. This override carries only the
-    # current corpus policy on top of its boot-pinned runtime settings, so an
-    # MCP refresh cannot hot-apply model, fusion, or provider edits.
-    swapped = _s._background_rebuild_and_swap(build_config)
-
-    count = 0
-    if index_exists(build_config.index_path):
-        conn = storage.open_db(str(build_config.index_path))
-        try:
-            count = storage.get_chunk_count(conn)
-        finally:
-            conn.close()
-
-    # No singleton lock: the cache clear and index-identity rebind that used to
-    # run here were the only shared-state mutations. What is left builds a
-    # message from locals, and holding the searcher lock to do that would
-    # serialize refresh reporting against live recall for no benefit.
-    if swapped:
-        body = (
-            f"Refreshed {count} chunks. Index at {build_config.index_path}"
-        )
-    else:
-        body = (
-            f"Refresh did not swap a rebuilt index; existing index remains "
-            f"at {build_config.index_path} ({count} chunks)."
-        )
-    elapsed_ms = (time.perf_counter() - t0) * 1000
-    return _s._wrap_with_banner(
-        'refresh_archive',
-        body,
-        count,
-        elapsed_ms,
-        count_label=('chunk', 'chunks'),
     )

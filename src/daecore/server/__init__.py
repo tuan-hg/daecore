@@ -2,8 +2,8 @@
 
 Loaded by the `daecore-mcp` console-script entry. Resolves the installation's
 configuration authority (`~/.daecore/daecore.toml`) and registers the recall
-tool surface over the shared global index. Generic tools (`refresh_archive`,
-`health`) are always present.
+tool surface over the shared global index. The diagnostic `health` tool is
+always present.
 
 Pipeline: BM25 + dense -> RRF/TM2C2 fusion, with optional cross-encoder rerank.
 """
@@ -93,7 +93,6 @@ from daecore.server.lifecycle import (
     _warmup,
     index_build_in_progress,
 )
-from daecore.server.prompts import register_workflow_prompts
 from daecore.server.search import (
     _HISTORY_MAX_RESULTS,
     _MCP_DEFAULT_THRESHOLD,
@@ -252,12 +251,11 @@ def _build_instructions() -> str:
 _INSTRUCTIONS = _build_instructions()
 
 # Freshness hints for the static list surfaces (2026-07-28 CacheableResult).
-# The tool/prompt/resource surfaces change only on a daemon swap; the relay
+# The tool/resource surfaces change only on a daemon swap; the relay
 # nudges legacy hosts with list_changed, and 5 minutes bounds modern clients
 # that poll. Private scope: a localhost daemon has no shared intermediary.
 _CACHE_HINTS = {
     'tools/list': CacheHint(ttl_ms=300_000, scope='private'),
-    'prompts/list': CacheHint(ttl_ms=300_000, scope='private'),
     'resources/list': CacheHint(ttl_ms=300_000, scope='private'),
 }
 
@@ -292,17 +290,25 @@ mcp = MCPServer(
 )
 
 
+# SDK-installed handlers Daecore does not serve. Each is removed on its own:
+# a future SDK that stops installing one must not strand the others, and
+# ``subscriptions/listen`` above all has to go or idle shutdown never completes.
+_UNSERVED_SDK_METHODS = ('subscriptions/listen', 'prompts/list', 'prompts/get')
+
+
 def _suppress_undelivered_capabilities(server) -> str:
-    """Stop advertising change-delivery the daemon never emits.
+    """Stop advertising SDK defaults Daecore deliberately does not serve.
 
     MCPServer auto-registers ``subscriptions/listen``; the SDK's modern
     capability branch then derives ``subscribe``/``listChanged`` = True from
     that registration alone. Daecore emits no server-initiated notifications,
     and a long-lived listen stream would pin the in-flight counter — idle
-    shutdown and drain would never complete. Removing the handler makes
-    ``server/discover`` honest AND turns listen POSTs into method-not-found.
-    Falls back to leaving advertisement wrong (with a stderr note) if the SDK
-    seam moves; the capability-truth test then fails loudly in CI.
+    shutdown and drain would never complete. The SDK also installs prompt
+    list/get handlers even when the application registers no prompts, which
+    advertises an empty prompt capability. Removing them makes
+    ``server/discover`` honest and turns those POSTs into method-not-found.
+    A handler the SDK no longer installs is named on stderr and leaves the
+    others suppressed; the capability-truth test then fails loudly in CI.
     """
     low = getattr(server, '_lowlevel_server', None) or getattr(server, '_mcp_server', None)
     if low is None:
@@ -310,18 +316,28 @@ def _suppress_undelivered_capabilities(server) -> str:
         # is advertised, so there is nothing to suppress. Stay quiet.
         return 'unavailable'
     handlers = getattr(low, '_request_handlers', None)
-    if isinstance(handlers, dict) and handlers.pop('subscriptions/listen', None) is not None:
-        return 'listen-removed'
-    print(
-        'daecore: could not suppress subscriptions/listen advertisement '
-        '(SDK seam moved); server/discover overstates capabilities',
-        file=sys.stderr,
-    )
-    return 'unavailable'
+    if not isinstance(handlers, dict):
+        print(
+            'daecore: could not reach the MCP request-handler table (SDK seam '
+            'moved); server/discover overstates capabilities',
+            file=sys.stderr,
+        )
+        return 'unsuppressed'
+    stranded = [
+        method for method in _UNSERVED_SDK_METHODS
+        if handlers.pop(method, None) is None
+    ]
+    if stranded:
+        print(
+            'daecore: could not suppress ' + ', '.join(stranded)
+            + ' (SDK seam moved); server/discover overstates capabilities',
+            file=sys.stderr,
+        )
+        return 'partial:' + ','.join(stranded)
+    return 'listen-and-empty-prompts-removed'
 
 
 _CAPABILITY_TRUTH_MECHANISM = _suppress_undelivered_capabilities(mcp)
-register_workflow_prompts(mcp)
 
 @mcp.resource("daecore://capabilities")
 def resource_capabilities() -> str:
@@ -563,7 +579,6 @@ del (
 # (`server.remember(...)`, `server.health()`, etc.) continue to resolve.
 from daecore.server.tools.admin import (  # noqa: F401
     health,
-    refresh_archive,
 )
 from daecore.server.tools.correction import (  # noqa: F401
     annotate_memory,

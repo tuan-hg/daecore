@@ -192,7 +192,7 @@ def test_catalog_digest_and_compact_summary_are_stable_and_bounded() -> None:
         line for line in summary.splitlines() if line.startswith("- Continuity recall.")
     )
     assert "Read tools: `recall`, `recall_history`, `recall_timeline`." in recall_line
-    assert "Change tools (not authorized merely by the family trigger): `refresh_archive`" in recall_line
+    assert "Change tools" not in recall_line
 
 
 def test_resource_and_digest_schema_versions_are_independent(monkeypatch) -> None:

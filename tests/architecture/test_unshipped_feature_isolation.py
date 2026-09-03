@@ -239,6 +239,8 @@ def test_no_registered_operation_or_public_tool_names_them():
 
     assert 'daecore_session_token_budget' not in tool_inventory.PUBLIC_MCP_TOOL_NAMES
     assert 'daecore_session_token_budget' not in registry.MCP_ENTRYPOINT_OPERATION_TYPES
+    assert 'refresh_archive' not in tool_inventory.PUBLIC_MCP_TOOL_NAMES
+    assert 'refresh_archive' not in registry.MCP_ENTRYPOINT_OPERATION_TYPES
     assert not [p for p in registry.HTTP_ENTRYPOINT_OPERATION_TYPES if 'salience' in p]
     assert not [p for p in registry.CLI_ENTRYPOINT_OPERATION_TYPES if 'near-dup' in p]
     every_machine_row = (

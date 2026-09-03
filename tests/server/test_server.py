@@ -42,8 +42,8 @@ class AutoToolRegistrationTests(unittest.TestCase):
         self.assertIn('recall_timeline', tool_names)
         self.assertIn('recall_history', tool_names)
         self.assertIn('inspect_memory', tool_names)
-        # Generic helpers.
-        self.assertIn('refresh_archive', tool_names)
+        # Generic diagnostic; index rebuild remains operator-only through CLI.
+        self.assertNotIn('refresh_archive', tool_names)
         self.assertIn('health', tool_names)
 
     def test_explicit_toml_sources_do_not_mint_recall_tools(self):
@@ -94,13 +94,10 @@ class AutoToolRegistrationTests(unittest.TestCase):
                     getattr(function, "__name__", repr(function)),
                 )
 
-    def test_workflow_prompts_registered(self):
+    def test_no_workflow_prompts_registered(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         prompt_names = set(server.mcp._prompts)
-        self.assertIn('daecore_review_branch', prompt_names)
-        self.assertIn('daecore_debug_error', prompt_names)
-        self.assertIn('daecore_plan_feature', prompt_names)
-        self.assertIn('daecore_release_check', prompt_names)
+        self.assertEqual(prompt_names, set())
 
     def test_inventory_resources_registered(self):
         server, _ = _load_server_with_config(_BASIC_TOML)

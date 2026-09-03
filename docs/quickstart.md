@@ -277,7 +277,8 @@ through their dedicated source writers.
   shipped capability families, positive and negative use boundaries, exact
   MCP delivery, operator-path presence, and explicit optional-feature
   availability. It does not duplicate CLI command spellings.
-  `refresh_archive()` is a guarded write op.
+- Index rebuild is an operator action through `daecore refresh`; it is not an
+  MCP tool.
 
 **K-contract.** Every tool's `max_results` is per-call:
 it caps that single tool invocation, not the agent's per-question budget.

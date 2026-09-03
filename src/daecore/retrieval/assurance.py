@@ -42,7 +42,6 @@ def assurance_declarations() -> FeatureDeclarations:
             "mcp:recall",
             "mcp:recall_history",
             "mcp:recall_timeline",
-            "mcp:refresh_archive",
         ),
         persisted_authority_refs=("authority:store:projection_outbox",),
     )
