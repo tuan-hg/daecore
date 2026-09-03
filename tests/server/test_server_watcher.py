@@ -917,6 +917,8 @@ class NativeSyncEventShapeTests(unittest.TestCase):
             transient_unavailable_sources=0,
             skipped_unchanged=3,
             errors=[],
+            stage_ms={'read': 1.25, 'parse': 0.5, 'compare': 2.0},
+            unchanged_replays=1,
         )
 
     def test_count_reports_produce_schema_valid_events(self):
@@ -930,6 +932,9 @@ class NativeSyncEventShapeTests(unittest.TestCase):
             'reindex_events', full, file='reindex_events.jsonl',
         )
         self.assertEqual([issue.message for issue in issues], [])
+        # Substage telemetry rides the same event, content-free.
+        self.assertEqual(event['substages'], {'compare': 2.0, 'parse': 0.5, 'read': 1.25})
+        self.assertEqual(event['unchanged_replays'], 1)
 
     def test_watcher_queue_pause_and_native_lifecycle_events_are_schema_valid(self):
         from daecore.observability.semconv import validate_event_record

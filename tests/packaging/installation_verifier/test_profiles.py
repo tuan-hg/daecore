@@ -86,7 +86,7 @@ def test_profiles_are_closed_and_release_alone_requires_a_cold_model_cache() -> 
     assert "candidate_doctor_evidence_current" in profiles.resolve("update").scenarios
     assert profiles.resolve("release").use_model_blob_cache is False
     assert profiles.resolve("release").allow_weak_encryption is False
-    assert profiles.resolve("quick").measurements == ()
+    assert profiles.resolve("quick").measurements == ("recall_cold",)
     assert "recall_warm" in profiles.resolve("release").measurements
     with pytest.raises(ValueError, match="unknown installation-verifier profile"):
         profiles.resolve("receipt-label-that-runs-whatever")
@@ -961,11 +961,19 @@ def test_update_restarts_the_live_daemon_then_checks_noop_and_doctor(
     (tmp_path / "pyproject.toml").write_text("[project]\nname='candidate'\n")
     calls = []
     rows = []
-    active_python = tmp_path / "python.exe"
+    home = tmp_path / "home"
+    runtime_root = home / "runtime" / "daecore-9.9.9"
+    active_python = runtime_root / "Scripts" / "python.exe"
+    # The promoted runtime's relay and its published stable copy agree.
+    promoted_relay = runtime_root / "Lib" / "site-packages" / "daecore" / "relay.py"
+    promoted_relay.parent.mkdir(parents=True)
+    promoted_relay.write_text("# relay\n", encoding="utf-8")
+    (home / "relay").mkdir(parents=True)
+    (home / "relay" / "mcp_relay.py").write_text("# relay\n", encoding="utf-8")
 
     class Drive:
         receipt = SimpleNamespace(open_claim=lambda **_kwargs: None)
-        box = SimpleNamespace(port=61234)
+        box = SimpleNamespace(port=61234, home=home)
 
         def run(self, *args, **kwargs):
             calls.append(args)
@@ -1141,9 +1149,14 @@ def test_update_restarts_the_live_daemon_then_checks_noop_and_doctor(
 class _Receipt:
     def __init__(self) -> None:
         self.opened = []
+        self.measured = []
 
     def open_claim(self, **fields) -> None:
         self.opened.append(fields)
+
+    def measure(self, **fields) -> dict:
+        self.measured.append(fields)
+        return dict(fields)
 
 
 def test_enable_is_followed_by_a_real_demand_before_listener_proof(
@@ -1360,6 +1373,7 @@ def _passing_probe() -> dict[str, object]:
         "required_tools_present": True,
         "first_call_started": 1,
         "first_call_completed": 1,
+        "first_call_ms": 42.0,
         "first_call_ok": True,
         "health_ok": True,
     }
@@ -1379,6 +1393,23 @@ def test_quick_profile_probes_the_first_call_once_after_a_cold_boundary(
     assert first["status"] == STATUS_PASSED
     assert first["data"]["first_call_started"] == 1
     assert first["data"]["first_call_completed"] == 1
+    # The cold recall is banked from the probe's own first-call timing and
+    # stays an open measurement: no limit has been approved for it.
+    cold = [row for row in drive.receipt.measured if row["name"] == "recall_cold"]
+    assert len(cold) == 1
+    assert cold[0]["samples"] == [42.0]
+    assert cold[0]["threshold"] is None
+
+
+def test_a_failed_cold_probe_banks_no_recall_cold_sample() -> None:
+    receipt = _Receipt()
+    drive = SimpleNamespace(receipt=receipt)
+
+    scenarios._bank_recall_cold(drive, exact=False, payload={"first_call_ms": 42.0})
+    scenarios._bank_recall_cold(drive, exact=True, payload={"first_call_ms": True})
+    scenarios._bank_recall_cold(drive, exact=True, payload=None)
+
+    assert [row["samples"] for row in receipt.measured] == [[], [], []]
 
 
 def test_quick_profile_does_not_claim_cold_start_while_a_daemon_is_resident(

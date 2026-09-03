@@ -455,6 +455,50 @@ def _runtime_fingerprint_readback(
     return outcome, fingerprint
 
 
+def _stable_relay_readback(
+    drive: runner.Runner, active_python: Path,
+) -> tuple[bool, dict[str, object]]:
+    """Compare the host-facing stable relay with the promoted runtime's copy.
+
+    Hosts spawn ``<home>/relay/mcp_relay.py``; runtime collection keeps only
+    the active runtime and one predecessor, so a relay published anywhere
+    under ``runtime/`` would dangle after two promotions. Publication must
+    also track the promotion: a stale copy would speak an older contract to
+    the daemon the pointer just selected.
+    """
+    home = drive.box.home
+    stable = home / "relay" / "mcp_relay.py"
+    runtime_root = active_python.parent.parent
+    sites = [runtime_root / "Lib" / "site-packages"]
+    for base in ("lib", "lib64"):
+        sites.extend(sorted((runtime_root / base).glob("python*/site-packages")))
+    promoted = next(
+        (site / "daecore" / "relay.py" for site in sites
+         if (site / "daecore" / "relay.py").is_file()),
+        None,
+    )
+    try:
+        stable_bytes = stable.read_bytes() if stable.is_file() else None
+        promoted_bytes = promoted.read_bytes() if promoted is not None else None
+        outside_runtime = not stable.resolve().is_relative_to(
+            (home / "runtime").resolve(),
+        )
+    except OSError:
+        stable_bytes = promoted_bytes = None
+        outside_runtime = False
+    matches = stable_bytes is not None and stable_bytes == promoted_bytes
+    evidence: dict[str, object] = {
+        "stable_relay": str(stable),
+        "stable_relay_present": stable_bytes is not None,
+        "promoted_relay_present": promoted_bytes is not None,
+        "matches_promoted_runtime": matches,
+        "outside_runtime_dir": outside_runtime,
+    }
+    if stable_bytes is not None:
+        evidence["stable_relay_sha256"] = hashlib.sha256(stable_bytes).hexdigest()
+    return bool(matches and outside_runtime), evidence
+
+
 def _daemon_ready_readback(
     outcome: runner.Outcome,
     *,
@@ -508,6 +552,34 @@ def _wait_for_daemon_readiness(
         if ready or time.monotonic() >= deadline:
             return outcome, ready, evidence
         time.sleep(0.25)
+
+
+def _bank_recall_cold(drive, *, exact: bool, payload: dict | None) -> dict:
+    """Record the cold recall: the probe's first tools/call through the real relay.
+
+    The sample is the probe's own measurement of that one call, so daemon
+    spawn and MCP session setup are excluded and a failed probe banks no
+    sample. No limit is approved for it yet; the row stays ``open`` and feeds
+    the cold-start optimization admission rule rather than judging the run.
+    """
+    first_call_ms = (payload or {}).get("first_call_ms")
+    samples = (
+        [float(first_call_ms)]
+        if exact and isinstance(first_call_ms, int | float) and not isinstance(first_call_ms, bool)
+        else []
+    )
+    return drive.receipt.measure(
+        name="recall_cold",
+        unit="ms",
+        samples=samples,
+        threshold=None,
+        threshold_source="no approved limit; measurement is open",
+        cost_class="cold-start",
+        notes=(
+            "first tools/call (recall_history) through the installed stdio relay, "
+            "timed inside the probe after session setup"
+        ),
+    )
 
 
 def _mcp_probe_passed(outcome: runner.Outcome, payload: dict | None) -> bool:
@@ -741,6 +813,7 @@ def exercise_quick(drive: runner.Runner) -> bool:
     exact = _mcp_probe_passed(outcome, payload)
     if not exact:
         drive.retain_for_diagnosis(outcome)
+    _bank_recall_cold(drive, exact=exact, payload=payload)
     drive.record(
         "first_mcp_recall",
         status=STATUS_PASSED if exact else STATUS_FAILED,
@@ -897,6 +970,20 @@ def exercise_update(
         },
     )
     if active_python is None or not payload_matches:
+        return False
+
+    relay_current, relay_evidence = _stable_relay_readback(drive, active_python)
+    drive.record(
+        "candidate_relay_stable_path",
+        status=STATUS_PASSED if relay_current else STATUS_FAILED,
+        detail=(
+            "the stable relay outside the runtime directory is the promoted runtime's copy"
+            if relay_current
+            else "the stable relay is missing, stale, or lives inside a collectable runtime"
+        ),
+        data=relay_evidence,
+    )
+    if not relay_current:
         return False
 
     candidate_port_bound = _port_settles(drive.box.port, expected=True)

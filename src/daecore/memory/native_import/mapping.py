@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from copy import deepcopy
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -51,6 +52,7 @@ def _import_file(
     classifier: FacetClassifier | None,
 ) -> tuple[set[str], bool]:
     import daecore.memory.native_import as _pkg
+    t_read = time.perf_counter()
     raw = item.path.read_bytes()
     if len(raw) > _pkg.MAX_NATIVE_MEMORY_BYTES:
         report.skipped_oversize += 1
@@ -67,9 +69,12 @@ def _import_file(
         return set(), True
 
     content_hash = 'sha256:' + hashlib.sha256(raw).hexdigest()
+    report.add_stage_ms('read', (time.perf_counter() - t_read) * 1000.0)
     source_path = str(item.path)
     seen: set[str] = set()
+    t_parse = time.perf_counter()
     chunks = _parse_native_chunks(source, item, content)
+    report.add_stage_ms('parse', (time.perf_counter() - t_parse) * 1000.0)
     try:
         if item.path.read_bytes() != raw:
             report.errors.append(
@@ -80,6 +85,7 @@ def _import_file(
         report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
         return set(), False
     complete = True
+    unchanged_before = report.skipped_unchanged
     for chunk in chunks:
         record_id = _native_record_id(source, item, chunk)
         accepted = _import_chunk(
@@ -96,6 +102,10 @@ def _import_file(
             seen.add(record_id)
         else:
             complete = False
+    if chunks and report.skipped_unchanged - unchanged_before == len(chunks):
+        # Every chunk of this replayed file was byte-unchanged: the sync paid
+        # read, parse, and compare for nothing new. Telemetry only.
+        report.unchanged_replays += 1
     return seen, complete
 
 
@@ -219,6 +229,7 @@ def _import_chunk(
             report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
         return False
     record_id = _native_record_id(source, item, chunk)
+    t_compare = time.perf_counter()
     existing = store.get(record_id)
     prior = existing
     # Identity and source bytes are sufficient to prove that this mirrored
@@ -238,7 +249,9 @@ def _import_chunk(
         and existing.workspace_id == source.workspace_id
     ):
         report.skipped_unchanged += 1
+        report.add_stage_ms('compare', (time.perf_counter() - t_compare) * 1000.0)
         return True
+    report.add_stage_ms('compare', (time.perf_counter() - t_compare) * 1000.0)
     if bytes_unchanged:
         # Same bytes under a different local anchor or workspace attribution:
         # one already-consented local source moved without changing content.
@@ -250,9 +263,11 @@ def _import_chunk(
         classifier_version = existing.classifier_version
         tau_version = existing.tau_version
     else:
+        t_classify = time.perf_counter()
         routing_types, facet_posteriors, classifier_version, tau_version = _classify_import(
             chunk.content, classifier,
         )
+        report.add_stage_ms('classify', (time.perf_counter() - t_classify) * 1000.0)
     source_uid = _native_source_uid(source, item, chunk)
     metadata = {
         'type': item.memory_type,
@@ -337,6 +352,7 @@ def _import_chunk(
         declared_types=[item.memory_type],
         observed_at=observed_at,
     )
+    t_write = time.perf_counter()
     _save_native_record(
         store,
         record,
@@ -347,6 +363,7 @@ def _import_chunk(
             else 'native external memory refreshed'
         ),
     )
+    report.add_stage_ms('write', (time.perf_counter() - t_write) * 1000.0)
     if prior is None:
         report.records_imported += 1
     else:

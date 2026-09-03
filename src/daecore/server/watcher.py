@@ -990,6 +990,10 @@ def _native_sync_event(report, source_path: str, duration_ms: int) -> dict:
         'chunk_count': report.records_imported + report.records_updated,
         'duration_ms': duration_ms,
         'errors': list(report.errors),
+        'substages': {
+            stage: round(elapsed, 3) for stage, elapsed in sorted(report.stage_ms.items())
+        },
+        'unchanged_replays': report.unchanged_replays,
     }
 
 
@@ -1355,12 +1359,18 @@ def _recover_corpus_scope(scope: str, payload: Config | _CorpusRecoveryRequest):
         config = payload.config
         paths = list(payload.paths)
         inventory_count = payload.inventory_count
+        enumeration_ms = 0.0
     else:
         config = payload
+        t_enumerate = time.perf_counter()
         paths = _workspace_inventory_paths(config)
+        enumeration_ms = (time.perf_counter() - t_enumerate) * 1000.0
         inventory_count = len(paths)
 
     failed: list[Path] = []
+    # Per-path stat, compare, and enqueue happen inside the delta apply; the
+    # sweep records their aggregate beside the enumeration it paid for.
+    t_apply = time.perf_counter()
     for path in paths:
         with background_mutation_unit(
             'live-reindex-watcher',
@@ -1380,6 +1390,7 @@ def _recover_corpus_scope(scope: str, payload: Config | _CorpusRecoveryRequest):
                 if _pause_retains_corpus_work(pause)
                 else QueueOutcome.DROP
             )
+    apply_ms = (time.perf_counter() - t_apply) * 1000.0
     if failed:
         # Paths that failed in TWO consecutive authoritative passes are
         # persistently failing. Give up on exactly THOSE, loudly — one
@@ -1438,6 +1449,10 @@ def _recover_corpus_scope(scope: str, payload: Config | _CorpusRecoveryRequest):
         'scope': scope,
         'recovery': 'workspace-inventory-rescan',
         'path_count': inventory_count,
+        'substages': {
+            'enumeration_ms': round(enumeration_ms, 3),
+            'apply_ms': round(apply_ms, 3),
+        },
     })
     return QueueOutcome.APPLIED
 

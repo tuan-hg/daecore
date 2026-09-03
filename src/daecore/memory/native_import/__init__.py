@@ -161,6 +161,14 @@ class NativeImportReport:
     records_pending_removal: int = 0
     transient_unavailable_sources: int = 0
     errors: list[str] = field(default_factory=list)
+    # Telemetry only: files replayed with every chunk byte-unchanged, and the
+    # milliseconds spent per stage (read, parse, compare, classify, write).
+    # Neither value changes any import decision.
+    unchanged_replays: int = 0
+    stage_ms: dict[str, float] = field(default_factory=dict)
+
+    def add_stage_ms(self, stage: str, elapsed_ms: float) -> None:
+        self.stage_ms[stage] = self.stage_ms.get(stage, 0.0) + elapsed_ms
 
     @property
     def changed_records(self) -> int:

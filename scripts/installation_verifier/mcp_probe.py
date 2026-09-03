@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import time
 from pathlib import Path
 
 
@@ -69,7 +70,12 @@ async def _probe(
                 # If it fails, the probe fails; no verifier-side retry can make a
                 # broken cold-start boundary look healthy.
                 result["first_call_started"] = 1
+                started = time.perf_counter()
                 first = await session.call_tool("recall_history", {})
+                # Cold recall: the first tools/call through the real relay,
+                # measured inside the probe so daemon spawn and session setup
+                # are excluded and the number is the host's wait for an answer.
+                result["first_call_ms"] = round((time.perf_counter() - started) * 1000.0, 3)
                 result["first_call_completed"] = 1
                 result["first_call_ok"] = _ok(first)
 

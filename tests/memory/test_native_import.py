@@ -381,6 +381,12 @@ def test_import_idempotency_updates_changed_content(tmp_path, monkeypatch):
     records = MemoryStore(cfg).list_records(include_inactive=True)
     assert first.records_imported == 1
     assert second.skipped_unchanged == 1
+    # Telemetry: the replayed file was byte-unchanged end to end, and every
+    # pass records where its time went without changing any decision.
+    assert second.unchanged_replays == 1 and first.unchanged_replays == 0
+    assert {'read', 'parse', 'compare'} <= set(second.stage_ms)
+    assert {'read', 'parse', 'compare', 'classify', 'write'} <= set(first.stage_ms)
+    assert 'write' not in second.stage_ms
     assert third.records_updated == 1
     assert len(records) == 1
     assert records[0].content == 'Updated raw memory.'

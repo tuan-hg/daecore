@@ -40,6 +40,9 @@ _PROFILES = {
         ),
         use_model_blob_cache=False,
         allow_weak_encryption=True,
+        # The only lane that drives a cold launcher; its first recall is the
+        # cold-start measurement the optimization admission rule reads.
+        measurements=("recall_cold",),
     ),
     UPDATE: Profile(
         name=UPDATE,
@@ -53,6 +56,7 @@ _PROFILES = {
             "baseline_daemon_running_for_update",
             "candidate_source_update",
             "candidate_runtime_resolved",
+            "candidate_relay_stable_path",
             "candidate_daemon_continuity",
             "candidate_update_noop",
             "post_update_memory_readback",
