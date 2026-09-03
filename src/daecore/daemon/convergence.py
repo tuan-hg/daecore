@@ -121,8 +121,8 @@ def run_convergence_pass(
         if config is None:
             from daecore.cli.common import _load_config
             config = _load_config(args)
-        from daecore.reconcile import eligible_rules
-        if not eligible_rules(config):
+        from daecore.reconcile import subjects_on_disk
+        if not subjects_on_disk(config):
             return ConvergenceResult(status="clean")
         drifted_for_events: tuple[str, ...] = ()
     else:

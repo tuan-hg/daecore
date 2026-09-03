@@ -73,9 +73,10 @@ def test_missing_snapshot_with_eligible_artifacts_replans_not_clean(home, monkey
     # authoritative live re-plan and keeps the owed migration visible.
     import daecore.reconcile as reconcile_mod
 
+    monkeypatch.setattr(reconcile_mod, 'subjects_on_disk', lambda _config: frozenset({'store'}))
     monkeypatch.setattr(
         reconcile_mod, 'eligible_rules',
-        lambda _config: (_RULES_BY_NAME['classifier'],),  # artifacts present
+        lambda _config, _rules=None: (_RULES_BY_NAME['classifier'],),  # artifacts present
     )
     res = cv.run_convergence_pass(
         _ARGS, config=argparse.Namespace(),
@@ -92,7 +93,7 @@ def test_missing_snapshot_no_artifacts_stays_clean(home, monkeypatch):
     # re-plan / store unseal on a genuinely uninstalled home.
     import daecore.reconcile as reconcile_mod
 
-    monkeypatch.setattr(reconcile_mod, 'eligible_rules', lambda _config: ())
+    monkeypatch.setattr(reconcile_mod, 'subjects_on_disk', lambda _config: frozenset())
     res = cv.run_convergence_pass(
         _ARGS, config=argparse.Namespace(),
         plan_drift=_plan('classifier'),
@@ -118,7 +119,7 @@ def test_capture_emits_write_failed_event_when_drift_persist_fails(home, monkeyp
         package_fp=lambda config=None: 'pkg', command=['refresh', '--all'],
         order=0, subject='index',
     )
-    monkeypatch.setattr(reconcile_mod, 'eligible_rules', lambda _c: (fake,))
+    monkeypatch.setattr(reconcile_mod, 'eligible_rules', lambda _c, _rules=None: (fake,))
     monkeypatch.setattr(
         reconcile_mod, 'index_fingerprints',
         lambda _c: ({'schema_version': None, 'embedder_model': None}, None, False),

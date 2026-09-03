@@ -296,3 +296,24 @@ def test_store_classifier_probe_opens_read_only(monkeypatch):
     assert captured.get('create') is False
     assert captured.get('recovery_ro') is True
     assert captured.get('closed') is True
+
+
+def test_path_probes_never_open_the_store(tmp_path, monkeypatch):
+    """The CLI drift pass and the convergence short-circuit run on every boot,
+    so they may ask what exists on disk but must not unseal the store to do it.
+    """
+    args = _fp_args(tmp_path, monkeypatch)
+    config = _load_config(args)
+    _seed_store_meta(config, 'some_other_key', 'present')
+
+    from daecore.memory import store as store_module
+
+    def _refuse_open(self, *a, **kw):
+        raise AssertionError('a path probe opened the memory store')
+
+    monkeypatch.setattr(store_module.MemoryStore, '__init__', _refuse_open)
+
+    assert rc.subjects_on_disk(config) == frozenset({'store'})
+    index_rules = tuple(rule for rule in rc.RECONCILE_RULES if rule.subject == 'index')
+    assert rc.eligible_rules(config, index_rules) == ()
+

@@ -221,6 +221,7 @@ def capture(
     """
     from daecore.daemon.update import detect_seed_drift
     from daecore.reconcile import (
+        RECONCILE_RULES,
         eligible_rules,
         index_fingerprints,
         package_fingerprints,
@@ -229,11 +230,15 @@ def capture(
         store_classifier_version,
     )
 
-    eligible = eligible_rules(config)
-    if not include_store_axis:
+    if include_store_axis:
+        eligible = eligible_rules(config)
+    else:
         # The classifier rule's subject is the store, which this pass must not
-        # open — assess only the index-subject rules here.
-        eligible = tuple(rule for rule in eligible if rule.subject == 'index')
+        # open: eligibility for a store rule opens it, so only the
+        # index-subject rules are offered for assessment here.
+        eligible = eligible_rules(
+            config, tuple(rule for rule in RECONCILE_RULES if rule.subject == 'index'),
+        )
 
     seed = detect_seed_drift(environ)
     if not eligible and seed is None:

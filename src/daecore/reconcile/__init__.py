@@ -361,6 +361,24 @@ def package_fingerprints(
     return {rule.meta_key: rule.package_fp(config) for rule in rules}
 
 
+def subjects_on_disk(config) -> frozenset[str]:
+    """Which rule subjects exist as files: a pure path probe that opens nothing.
+
+    Callers that only need "is anything installed to have drifted" use this
+    instead of :func:`eligible_rules`, whose store-subject check has to open
+    the store to tell an empty authority from one with records.
+    """
+    from daecore.paths import store_on_disk
+    from daecore.storage.index_generations import index_exists
+
+    present = set()
+    if index_exists(config.index_path):
+        present.add('index')
+    if store_on_disk(config):
+        present.add('store')
+    return frozenset(present)
+
+
 def eligible_rules(
     config, rules: tuple[ReconcileRule, ...] = RECONCILE_RULES,
 ) -> tuple[ReconcileRule, ...]:
@@ -430,6 +448,7 @@ __all__ = [
     'RECONCILE_RULES',
     'ReconcileRule',
     'eligible_rules',
+    'subjects_on_disk',
     'index_fingerprints',
     'package_fingerprints',
     'plan_current',
