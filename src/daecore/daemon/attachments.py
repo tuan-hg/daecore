@@ -149,24 +149,6 @@ class AttachmentRegistry:
             self._spent[mac] = (issued + 2) * CHALLENGE_TTL_SEC
         return True
 
-    def attach_token_valid(self, candidate: str | None) -> bool:
-        """Constant-time check of a presented attachment secret."""
-        import hmac
-
-        with self._cond:
-            expected = self._attach_token
-        if not expected or not isinstance(candidate, str) or not candidate:
-            return False
-        try:
-            candidate_bytes = candidate.encode('ascii')
-            expected_bytes = expected.encode('ascii')
-        except UnicodeEncodeError:
-            # Starlette decodes header bytes with latin-1.  compare_digest
-            # rejects non-ASCII str values with TypeError; malformed
-            # credentials are authentication failures, never server errors.
-            return False
-        return hmac.compare_digest(expected_bytes, candidate_bytes)
-
     def install_shutdown(self, shutdown: Callable[[str], bool | None]) -> None:
         """Install the process shutdown attempt.
 

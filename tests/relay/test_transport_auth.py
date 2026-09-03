@@ -380,6 +380,17 @@ class TestExplicitEndpoint:
             pass
         assert _URL in relay._EXPLICIT_URLS
 
+    def test_run_relay_leaves_a_resolved_default_endpoint_unmarked(self, relay):
+        assert _URL not in relay._EXPLICIT_URLS
+        try:
+            relay.run_relay(
+                io.StringIO(""), io.StringIO(), url=_URL, host=LOOPBACK, port=7424,
+                timeout=1.0, explicit=False,
+            )
+        except Exception:  # noqa: BLE001 - only the marking is under test
+            pass
+        assert _URL not in relay._EXPLICIT_URLS
+
     def test_the_far_gates_refusal_reaches_the_host_unchanged(self, relay, monkeypatch):
         daemon = _FakeDaemon(relay)
         monkeypatch.setattr(relay, "urlopen", daemon)

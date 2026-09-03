@@ -146,8 +146,6 @@ ATTACH_ROUTE_ACQUIRE = "/attach"
 ATTACH_ROUTE_RENEW = "/attach/renew"
 ATTACH_ROUTE_RELEASE = "/attach/release"
 ATTACH_ROUTE_READY = "/attach/ready"
-# Header that carried the pidfile attach secret on the attachment routes before
-# transport authentication; accepted on ``/attach*`` only during the transition.
 # Transport authentication: every request except the public health tier
 # presents the current run's attach secret as a bearer credential. The daemon's
 # authentication gate refuses before dispatch with HTTP 401 and, on the MCP

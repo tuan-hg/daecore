@@ -223,20 +223,6 @@ class FinalDetachTests:
         assert self._evaluate(registry) <= 0
 
 
-class TokenTests:
-    def test_attach_token_constant_time_compare(self):
-        registry, _clock = _registry()
-        registry.install_attach_token('secret-token')
-        assert registry.attach_token_valid('secret-token') is True
-        assert registry.attach_token_valid('wrong') is False
-        assert registry.attach_token_valid('') is False
-        assert registry.attach_token_valid(None) is False
-
-    def test_no_token_installed_rejects_everything(self):
-        registry, _clock = _registry()
-        assert registry.attach_token_valid('anything') is False
-
-
 class SnapshotTests:
     def test_snapshot_is_content_free(self):
         registry, clock = _registry()

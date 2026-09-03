@@ -163,6 +163,28 @@ def test_background_provider_warns_when_the_home_posture_is_exposed(tmp_path) ->
     assert result.reason_code == "home_posture_exposed"
 
 
+def test_background_provider_warns_when_the_home_posture_is_unverified(tmp_path) -> None:
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import (
+        BackgroundServicesProvider,
+        ServiceProbe,
+    )
+
+    result = BackgroundServicesProvider(
+        tmp_path,
+        probe=lambda: ServiceProbe(
+            listening=True,
+            health_valid=True,
+            pidfile_valid=True,
+            posture_unverified=2,
+        ),
+    ).observe(_health("background.services.health"))
+
+    assert result.verdict is ObservationVerdict.WARN
+    assert result.reason_code == "home_posture_unverified"
+    assert result.counts["posture_unverified"] == 2
+
+
 def test_background_provider_warns_when_the_daemon_did_not_prove_its_secret(tmp_path) -> None:
     """Only the public tier could be read: the authenticated blocks are unknown, not clean."""
     from daecore.assurance.providers import ObservationVerdict

@@ -69,6 +69,27 @@ def _install(monkeypatch, recorder: _RelayRecorder) -> _RelayRecorder:
     return recorder
 
 
+def test_proxy_hard_passes_the_operator_explicit_decision_to_the_relay(monkeypatch, tmp_path):
+    """Only an operator-named endpoint may receive bare frames.
+
+    The relay treats a caller-supplied URL as explicit unless told otherwise,
+    so the launcher must forward its own resolution: a resolved default
+    endpoint stays unmarked and may spawn, an explicit one is marked and
+    never spawns.
+    """
+    launcher = load_launcher(monkeypatch, tmp_path)
+
+    recorder = _install(monkeypatch, _RelayRecorder())
+    launcher._run_proxy_hard(URL, HOST, PORT)
+    assert recorder.run_kwargs["explicit"] is False
+    assert recorder.run_kwargs["allow_spawn"] is True
+
+    recorder = _install(monkeypatch, _RelayRecorder())
+    launcher._run_proxy_hard(URL, HOST, PORT, explicit_url=True)
+    assert recorder.run_kwargs["explicit"] is True
+    assert recorder.run_kwargs["allow_spawn"] is False
+
+
 def test_proxy_hard_drives_the_relay_with_the_resolved_endpoint(monkeypatch, tmp_path):
     """The relay pump receives the endpoint the launcher already validated.
 

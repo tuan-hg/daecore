@@ -1507,10 +1507,9 @@ def _register_admin_routes_once() -> None:
 
         # The authentication gate is outermost: a refused request never opens
         # a request span, never enters the drain counter, and never becomes
-        # demand. Bearer tickets are checked against the registry's single-use
-        # challenge cache; the transitional attach header is checked against
-        # the raw run secret. Outside a serve context there is no registry
-        # and every credential fails closed.
+        # demand. Bearer tickets are verified by the registry against this
+        # run's secret and its accepted-ticket set. Outside a serve context
+        # there is no registry and every credential fails closed.
         def _verify_ticket(ticket: str) -> bool:
             registry = _attachment_registry()
             return registry is not None and registry.ticket_valid(ticket)
