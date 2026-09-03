@@ -118,7 +118,7 @@ class LoadConfigTests(unittest.TestCase):
             self.assertEqual(cfg.index_path, (Path(tmp) / 'daecore' / 'index.db').resolve())
 
     def test_retired_tables_are_rejected_with_guidance(self):
-        for table in ('graph', 'salience', 'retrieval'):
+        for table in ('graph', 'embedder', 'induce'):
             f = self._write(
                 'schema_version = 1\n'
                 '[[sources]]\nname = "x"\npath = "x"\n'

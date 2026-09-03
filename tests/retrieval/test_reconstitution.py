@@ -216,14 +216,13 @@ class ReconstituteErrorsEntriesTests(unittest.TestCase):
         self.assertIs(out[1], null_sep)
 
     # ------------------------------------------------------------------
-    # Test 7: coordinate carry-through (salience-floor regression — fail-open closed)
+    # Test 7: coordinate carry-through
     # ------------------------------------------------------------------
-    def test_merged_entry_carries_coordinates_and_stays_out_of_floor(self):
+    def test_merged_entry_carries_coordinates(self):
         """A merged entry must keep the stored coordinate labels from its
-        siblings (same section → same root), so from_corpus_hit derives the
-        imported entry's provisional standing instead of fail-opening to the
-        declared/canonical default, and a sealed row stays out of the
-        structural salience floor instead of fail-opening to live and firing."""
+        siblings (same section → same root). The retrieval result must not
+        silently replace imported/provisional/sealed evidence with a default
+        coordinate while stitching the section."""
         coords = {
             'origin': 'imported', 'origin_subtype': 'claude',
             'standing': 'provisional', 'governance': 'mirrored',
@@ -249,16 +248,3 @@ class ReconstituteErrorsEntriesTests(unittest.TestCase):
         self.assertEqual(merged['content_type'], 'trap')
         self.assertEqual(merged['corpus_state'], 'sealed')
         self.assertEqual(merged['corpus_date'], '2026-05-31')
-
-        # End-to-end: the merged sealed/imported entry must NOT be floor-eligible.
-        from daecore.salience.candidate import SalienceCandidate
-        from daecore.salience.gate import structural_floor
-        cand = SalienceCandidate.from_corpus_hit(merged)
-        self.assertEqual(cand.standing, 'provisional')
-        self.assertEqual(cand.corpus_state, 'sealed')
-        self.assertFalse(structural_floor(
-            in_index=True,
-            from_corpus=cand.source != 'generated_memory',
-            attention=cand.attention,
-            corpus_state=cand.corpus_state,
-        ))

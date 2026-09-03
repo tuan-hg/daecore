@@ -1,13 +1,12 @@
-"""Packaged does not mean shipped: the unpublished mechanisms stay unreachable.
+"""Unpublished mechanisms stay unreachable and retired mechanisms stay absent.
 
-The proactive Salience engine remains packaged with its direct evaluation
-adapter for a later redesign. The near-duplicate shadow sink and session
-token-budget calculator are gone. No supported production path may reach any
-of them; packaging the evaluation module is not publication.
+The near-duplicate shadow sink and session-token budget calculator are gone.
+The remaining evaluation package is not a product surface and no supported
+production path may reach it.
 
 The static guards read the packaged source: no production module may import
-``daecore.salience`` or ``daecore.eval``, and no module may import the deleted sinks. The
-process guards run each entry point in a FRESH interpreter and assert on
+``daecore.eval`` or any deleted sink. The process guards run each entry point
+in a FRESH interpreter and assert on
 ``sys.modules`` — an in-process check would be contaminated by whichever earlier
 test imported the package, so it would pass while production imported it too.
 
@@ -31,15 +30,12 @@ REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / 'src'
 PKG = SRC / 'daecore'
 
-_UNSHIPPED_PACKAGES = ('daecore.salience', 'daecore.eval')
+_UNSHIPPED_PACKAGES = ('daecore.eval',)
 _DELETED_MODULES = (
-    'daecore.observability.salience_audit',
     'daecore.observability.near_dup_shadow',
     'daecore.server.budget',
-    'daecore.cli.salience_commands',
     'daecore.cli.near_dup_shadow_commands',
 )
-_SALIENCE_EVAL_ADAPTER = 'daecore.eval.salience_corpus'
 
 
 def _module_name(path: Path) -> str:
@@ -134,8 +130,6 @@ def test_no_production_module_imports_an_unshipped_package():
                 if not _imports_package(imported, package):
                     continue
                 allowed = _imports_package(importer, package)
-                if package == 'daecore.salience' and importer == _SALIENCE_EVAL_ADAPTER:
-                    allowed = True
                 if not allowed:
                     offenders.append(f'{importer} -> {imported}')
     assert not offenders, (
@@ -215,21 +209,13 @@ def test_entry_points_never_import_an_unshipped_mechanism(label, code, env):
 def test_no_environment_variable_or_config_field_can_activate_them():
     """The registries carry no switch for a mechanism with no entry point."""
     from daecore import envconf
-    from daecore.config import authority, schema
 
-    banned = ('salience', 'near_dup_shadow', 'advisory_token_budget', 'nudge')
+    banned = ('near_dup_shadow', 'advisory_token_budget', 'nudge')
     leaked = sorted(
         name for name in envconf.REGISTRY
         if any(token in name.lower() for token in banned)
     )
     assert not leaked, f'environment switches survive: {leaked}'
-
-    tables = set(authority.GLOBAL_TABLE_NAMES)
-    assert 'salience' not in tables
-    assert 'retrieval' not in tables
-    assert {'salience', 'retrieval'} <= set(authority._RETIRED_TOP_LEVEL_TABLES)
-    assert not hasattr(schema.Config, 'salience')
-    assert 'salience' not in {f for f in schema.Config.__dataclass_fields__}
 
 
 def test_no_registered_operation_or_public_tool_names_them():
@@ -241,31 +227,8 @@ def test_no_registered_operation_or_public_tool_names_them():
     assert 'daecore_session_token_budget' not in registry.MCP_ENTRYPOINT_OPERATION_TYPES
     assert 'refresh_archive' not in tool_inventory.PUBLIC_MCP_TOOL_NAMES
     assert 'refresh_archive' not in registry.MCP_ENTRYPOINT_OPERATION_TYPES
-    assert not [p for p in registry.HTTP_ENTRYPOINT_OPERATION_TYPES if 'salience' in p]
     assert not [p for p in registry.CLI_ENTRYPOINT_OPERATION_TYPES if 'near-dup' in p]
     every_machine_row = (
         machine.CONTRACTED | machine.DIRECT_CONTRACTED | machine.UNSTABLE
     )
     assert not [row for row in every_machine_row if 'near-dup' in row]
-
-
-def test_setup_contains_no_unshipped_hook_identity():
-    from daecore.setup.hosts import HOST_INTEGRATIONS
-
-    assert not [
-        artifact
-        for integration in HOST_INTEGRATIONS
-        for artifact in integration.artifacts
-        if 'salience' in artifact.template
-        or any('salience' in sentinel for sentinel in artifact.removal.sentinels)
-    ]
-
-
-def test_retired_hook_templates_are_gone_from_the_packaged_tree():
-    templates = PKG / 'setup' / 'templates'
-    leftovers = sorted(
-        str(path.relative_to(templates))
-        for path in templates.rglob('*.js')
-        if 'salience' in path.name
-    )
-    assert not leftovers, f'retired hook templates still packaged: {leftovers}'

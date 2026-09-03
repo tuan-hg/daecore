@@ -358,7 +358,7 @@ def test_catalog_digest_changes_only_for_agent_relevant_contracts(monkeypatch) -
 def test_unshipped_mechanisms_never_enter_agent_discovery() -> None:
     snapshot = build_adoption_snapshot()
     serialized = str(snapshot.as_dict()).lower()
-    for name in ("salience", "near-duplicate shadow", "session token budget"):
+    for name in ("near-duplicate shadow", "session token budget"):
         assert name not in serialized
 
 

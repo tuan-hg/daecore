@@ -100,7 +100,7 @@ ALLOWED: dict[str, set[str]] = {
     # explicit backup-backed Deep proof session. Feature-specific probes are
     # function-scoped so importing Doctor stays neutral.
     "doctor": {"assurance", "backup"},
-    "eval": {"memory", "retrieval", "salience"},
+    "eval": {"memory", "retrieval"},
     # memory: CLASSIFIER_FACETS in classifier — one half of the
     # documented memory<->inference pair (see 'memory' below).
     "inference": {"assurance", "memory", "observability", "storage"},
@@ -130,7 +130,6 @@ ALLOWED: dict[str, set[str]] = {
         "parsers",
         "storage",
     },
-    "salience": {"memory"},
     # The discovery walker sources default noise patterns from the one
     # packaged configuration authority.
     "auto_init": {"config"},

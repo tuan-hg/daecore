@@ -160,13 +160,6 @@ retrieval     retrieval ─→ memory, inference, storage, config, parsers,
 
 policy        agent_use  (continuity constitution + stable policy + compiled
                            feature-owned capability guidance)
-              salience ─→ memory       (UNSHIPPED: retained engine source and
-                                        direct evaluation only; no production
-                                        entry imports salience or eval, and no
-                                        CLI, MCP, HTTP, hook, scheduler, config,
-                                        or environment path activates it. Lazy
-                                        retrieval/server imports remain inside
-                                        the isolated engine for later redesign.)
 serving       server ─→ retrieval, memory, storage, workspace,
                         daemon, mcp, config, observability
 
@@ -181,7 +174,7 @@ operator      doctor ─→ assurance, backup
               cli ─→ doctor, assurance, status and the subsystems it fronts
               setup                     (host wiring and template ownership)
 
-evaluation    eval ─→ memory, retrieval, salience
+evaluation    eval ─→ memory, retrieval
 
 test support  testing                  (crash-injection boundaries for recovery
                                         drills; inert unless a drill arms

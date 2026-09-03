@@ -151,7 +151,7 @@ The authority accepts these top-level tables:
 | `[setup.daemon]` | `port`, `bind_host` | `daecore setup` |
 | `[setup.codex]` | `approval_mode` (`approve` or `auto`) | `daecore setup` |
 
-`[embedder]`, `[reranker]`, `[induce]`, `[salience]`, `[retrieval]`,
+`[embedder]`, `[reranker]`, `[induce]`,
 `live_reindex.enabled`, `update.auto`, `update.auto_reconcile`,
 `maintenance.decay_enabled`, and
 `maintenance.synthesis_enabled` are retired and rejected. Package-data
@@ -162,12 +162,9 @@ the operator runs it. The former
 periodic memory task remains. `daemon.idle_timeout_sec` is retired and
 rejected: the daemon is demand-lived and stops a fixed 30 seconds after its
 final attachment; `daemon.keep_running = true` is the one residency choice.
-`[salience]` and `[retrieval.spatial_bias]` tuned a proactive surface that is
-not shipped and has no entry point, so there is nothing left for them to
-configure. The three model roles
-are fixed by each Daecore release; model/provider artifacts cannot be
-substituted through configuration or environment variables, even by
-repeating the release model ID. The one operator choice is the execution
+The three model roles are fixed by each Daecore release; model/provider
+artifacts cannot be substituted through configuration or environment
+variables, even by repeating the release model ID. The one operator choice is the execution
 profile (`daecore install --accelerator` / `daecore update --accelerator
 auto|cpu|dml|cuda`), which selects among release-registered profiles only.
 Automatic synchronization is controlled

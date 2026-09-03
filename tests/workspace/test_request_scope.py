@@ -20,7 +20,6 @@ import pytest
 
 import daecore.server as server
 from daecore.retrieval.searcher import SemanticSearcher
-from daecore.salience.situation import build_situation
 from daecore.workspace.registry import (
     WorkspaceEntry,
     register_workspace,
@@ -437,18 +436,6 @@ class TestExtractRequestCwd:
         )
         ctx = SimpleNamespace(request_context=SimpleNamespace(meta=params.meta))
         assert server._extract_request_cwd(ctx) == "C:/projects/wsReal"
-
-
-class TestSituationCwd:
-    def test_cwd_populated_from_payload(self):
-        sit = build_situation({"file": "src/x.py", "cwd": "C:/projects/wsA"})
-        assert sit.cwd == "C:/projects/wsA"
-
-    def test_cwd_absent_defaults_none(self):
-        assert build_situation({"file": "src/x.py"}).cwd is None
-
-    def test_cwd_blank_is_none(self):
-        assert build_situation({"cwd": ""}).cwd is None
 
 
 # ---------------------------------------------------------------------------

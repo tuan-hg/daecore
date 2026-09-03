@@ -46,14 +46,6 @@ RETIRED_GLOBAL_CONFIG_MESSAGES = {
         "deterministic, and the former rule-mining metadata had no retrieval "
         "consumer; remove the table"
     ),
-    "salience": (
-        "[salience] is retired: the proactive firing surface is unshipped and "
-        "has no production entry point; remove the table"
-    ),
-    "retrieval": (
-        "[retrieval] is retired: its only member, [retrieval.spatial_bias], "
-        "tuned the unshipped proactive surface; remove the table"
-    ),
 }
 RETIRED_GLOBAL_CONFIG_TABLES = frozenset(RETIRED_GLOBAL_CONFIG_MESSAGES)
 RETIRED_CONFIG_KEYS = frozenset({"graph", "overrides", "roots"})
