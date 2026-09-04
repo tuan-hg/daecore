@@ -115,12 +115,6 @@ eval/diagnostics/
 # any surviving private workspaces must remain untracked.
 eval/lora_retrain_workspace*/
 
-# `eval/run_eval.py` writes markdown reports + per-query JSONL traces
-# under `eval/results/<run-name>/`. The markdown reports include the
-# first 80 chars of unresolved `matches_substring` values in their
-# `resolution_failures` block — verbatim corpus text by definition.
-eval/results/
-
 # SUBAGENT-PROMPTS.md is the bootstrap recipe for
 # synthetic-traffic-v1; example queries are corpus-specific and not
 # suitable for public distribution. Canonical-only.
@@ -136,25 +130,8 @@ eval/private/
 /pools_tmp_*.jsonl
 /preliminary_judgments_*.txt
 
-# Private experimental scripts. Most variants
-# were rejected; kept locally as historical record of what was tried.
-# Pair with the rejection rationale in design-canon retrieval-bucket
-# closures plus the active recall-learnings TRAP records.
-eval/phase*.py
-eval/threshold_sweep*.py
-eval/zero_result*.py
-eval/experiments/
-
-# Rejected-experiment archive (HQE v6, late-chunking v3,
-# HyDE v3, plus scratch). Reference-only; not source for any
-# shipping pipeline.
-eval/_archive/
-
 # Operator-private eval notes and hand-curated analysis.
 eval/CLEANUP_AUDIT_*.md
-
-# Private research notes / pre-registrations (cf. eval/private/history/notes/).
-eval/research/
 
 # Local agent-harness workspace (recipes/rules/profiles are session tooling, not part of the public package)
 .agent/recipes/
