@@ -275,8 +275,15 @@ def _offline_spec(
 
 # Offline refresh mirrors the live refresh authority (observe config + store,
 # replace the index generation, destroy superseded recovery artifacts) and adds
-# control-plane mutation for the fenced reopen. It does NOT replace the store or
-# touch key material, so it stays narrower than the default offline claim set.
+# control-plane mutation for the fenced reopen. It also completes a staged
+# execution-profile transition at the build's publication boundary, and that
+# pair activation replaces the runtime pointer and republishes the relay and
+# launcher seed (host integration). The activation must run under this
+# context: a nested operation scope is refused by the fence's own durable
+# artifacts, so the grant has to cover the transition's full authority
+# (`daecore.daemon.activation.TRANSITION_AUTHORITY_CLAIMS`). It does NOT
+# replace the store or touch key material, so it stays narrower than the
+# default offline claim set.
 _REFRESH_OFFLINE_CLAIMS = _claims(
     (Authority.CONFIGURATION, Effect.MUTATE),
     (Authority.CANONICAL_STORE, Effect.OBSERVE),
@@ -284,6 +291,7 @@ _REFRESH_OFFLINE_CLAIMS = _claims(
     (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
     (Authority.CONTROL_PLANE, Effect.MUTATE),
     (Authority.RUNTIME, Effect.REPLACE),
+    (Authority.HOST_INTEGRATION, Effect.MUTATE),
 )
 
 

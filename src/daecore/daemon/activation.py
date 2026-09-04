@@ -49,6 +49,7 @@ from packaging.version import InvalidVersion, Version
 
 from daecore import paths
 from daecore._atomic_file import _fsync_parent, atomic_write_bytes
+from daecore.operations.contract import Authority, Effect
 
 JOURNAL_FILENAME = "runtime-activation.json"
 _JOURNAL_SCHEMA = 4
@@ -91,28 +92,39 @@ class ActivationError(RuntimeError):
     """A transition journal or recovery invariant refused to proceed."""
 
 
+#: Every authority a runtime/index pair move exercises: the runtime pointer
+#: and the index generation are replaced, and the relay and launcher seed the
+#: activation republishes are host integration. An operation that completes a
+#: transition from inside a maintenance fence (the offline refresh) must
+#: permit all of these, because a nested scope is refused by the fence's own
+#: durable artifacts.
+TRANSITION_AUTHORITY_CLAIMS: tuple[tuple[Authority, Effect], ...] = (
+    (Authority.RUNTIME, Effect.REPLACE),
+    (Authority.INDEX_GENERATION, Effect.REPLACE),
+    (Authority.HOST_INTEGRATION, Effect.MUTATE),
+)
+
+
 def _transition_authority():
     """Use the caller's sufficient grant or admit the narrow transition grant.
 
-    Every authoritative move here requires runtime-replace and
-    index-generation-replace authority. Callers already inside a permitting
-    operation (the update descriptor, a boot-recovery scope) keep their
-    context; everything else — the sealed completion route, the operator
+    Callers already inside an operation that permits every claim in
+    :data:`TRANSITION_AUTHORITY_CLAIMS` (the update descriptor, the offline
+    refresh completing a staged profile, a boot-recovery scope) keep their
+    context; everything else — the live completion route, the operator
     rollback — enters the internal execution-profile-transition operation.
     """
     import contextlib
 
     from daecore.operations.context import current_operation_context
-    from daecore.operations.contract import Authority, Effect, Initiator
+    from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
 
     current = current_operation_context()
-    if (
-        current is not None
-        and current.descriptor.permits(Authority.RUNTIME, Effect.REPLACE)
-        and current.descriptor.permits(Authority.INDEX_GENERATION, Effect.REPLACE)
-        and current.descriptor.permits(Authority.HOST_INTEGRATION, Effect.MUTATE)
+    if current is not None and all(
+        current.descriptor.permits(authority, effect)
+        for authority, effect in TRANSITION_AUTHORITY_CLAIMS
     ):
         return contextlib.nullcontext(current)
     return operation_scope(

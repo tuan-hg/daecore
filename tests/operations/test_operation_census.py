@@ -13,6 +13,7 @@ from daecore.operations.registry import (
     INTERNAL_OPERATION_TYPES,
     MCP_ENTRYPOINT_OPERATION_TYPES,
     OPERATION_REGISTRY,
+    REFRESH_OFFLINE_OPERATION_TYPE,
     REPAIR_OPERATION_TYPES,
     operation_type_for_cli,
 )
@@ -230,6 +231,19 @@ def test_install_owns_the_refresh_publication_it_composes() -> None:
     assert descriptor.permits(Authority.INDEX_GENERATION, Effect.REPLACE)
     assert descriptor.permits(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
     assert descriptor.resource_claim.profile == "model-heavy"
+
+
+def test_offline_refresh_holds_the_profile_transition_authority() -> None:
+    # `daecore refresh` completes a staged execution-profile transition inside
+    # the offline maintenance fence. The pair activation must reuse that
+    # context: a nested operation scope is refused by the fence's own durable
+    # artifacts, so the offline refresh grant has to cover every authority the
+    # transition exercises.
+    from daecore.daemon.activation import TRANSITION_AUTHORITY_CLAIMS
+
+    descriptor = OPERATION_REGISTRY[REFRESH_OFFLINE_OPERATION_TYPE]
+    for authority, effect in TRANSITION_AUTHORITY_CLAIMS:
+        assert descriptor.permits(authority, effect), (authority, effect)
 
 
 def test_sync_modes_that_restart_declare_runtime_replacement() -> None:
