@@ -655,7 +655,7 @@ def test_cmd_uninstall_self_delete_failure_degrades_to_warning(
     (runtime_dir / 'python.exe').write_text('busy', encoding='utf-8')
     # Simulate `shutil.rmtree(ignore_errors=True)` silently skipping a
     # locked file -- nothing actually goes away.
-    monkeypatch.setattr('daecore.daemon.update._safe_remove_tree', lambda path: None)
+    monkeypatch.setattr('daecore.daemon.update.remove_runtime_tree', lambda path: True)
 
     rc = cmd_uninstall(_uninstall_args())
 

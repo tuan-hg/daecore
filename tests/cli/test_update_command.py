@@ -438,28 +438,33 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertEqual(self._install_versions, ['9.9.9+dml'])
 
     def test_broken_active_flavor_rebuilds_into_a_fresh_sibling(self):
-        with mock.patch.object(up.time, 'time_ns', return_value=0x1234):
-            rc, _calls = self._run_full(
-                accelerator='dml',
-                runtime_mode='dml',
-                provider_results=((False, 'wrong runtime version'), (True, '')),
-                current_runtime_name='daecore-9.9.9+dml',
-            )
+        rc, _calls = self._run_full(
+            accelerator='dml',
+            runtime_mode='dml',
+            provider_results=((False, 'wrong runtime version'), (True, '')),
+            current_runtime_name='daecore-9.9.9+dml',
+        )
 
         self.assertEqual(rc, 0)
-        self.assertEqual(self._install_versions, ['9.9.9+dml.repair1234'])
+        # The active directory cannot be rebuilt in place; the sibling takes
+        # the shortest suffix so the deepest installed file stays inside the
+        # classic Windows path limit.
+        self.assertEqual(self._install_versions, ['9.9.9+dml.r1'])
 
-    def test_stale_inactive_flavor_rebuilds_into_a_fresh_sibling(self):
-        with mock.patch.object(up.time, 'time_ns', return_value=0x1234):
-            rc, _calls = self._run_full(
-                accelerator='dml',
-                provider_results=((False, 'wrong runtime version'), (True, '')),
-                current_runtime_name='daecore-9.9.8',
-                occupied_target_name='daecore-9.9.9+dml',
-            )
+    def test_stale_inactive_flavor_is_reclaimed_and_rebuilt_under_its_name(self):
+        # A directory left by an interrupted or failed attempt is removed and
+        # rebuilt under the plain name. This supersedes the fresh-sibling
+        # expectation, which accumulated abandoned copies and pushed the
+        # candidate past the Windows path limit.
+        rc, _calls = self._run_full(
+            accelerator='dml',
+            provider_results=((False, 'wrong runtime version'), (True, '')),
+            current_runtime_name='daecore-9.9.8',
+            occupied_target_name='daecore-9.9.9+dml',
+        )
 
         self.assertEqual(rc, 0)
-        self.assertEqual(self._install_versions, ['9.9.9+dml.repair1234'])
+        self.assertEqual(self._install_versions, ['9.9.9+dml'])
 
     def test_restart_and_skip_model_choices_ride_the_activation_request(self):
         # Daemon restart and model preparation are the owner's to perform;

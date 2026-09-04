@@ -37,6 +37,7 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -1044,6 +1045,67 @@ def _reconcile_assurance_intents() -> str | None:
     return None
 
 
+def _pending_update_target() -> Path | None:
+    """The runtime dir a pending update record still names, if any."""
+    from daecore.daemon import update
+
+    state = update.read_pending_update_state()
+    if state is None or not state.runtime_target:
+        return None
+    return Path(state.runtime_target)
+
+
+def _resolve_candidate_target(
+    runtime_root: Path,
+    target_version: str,
+    *,
+    current_runtime: Path | None,
+    protected: Iterable[Path],
+) -> tuple[str, list[tuple[str, str, str]]]:
+    """Name the flavored candidate directory for a provider switch or repair.
+
+    The plain name is used whenever its directory is free. A directory the
+    active pointer names (or dangles at) cannot be rebuilt in place, and a
+    candidate a pending transition still names must not be torn down under
+    it, so those take the shortest free ``.r<n>`` suffix. Anything else found
+    there is an abandoned attempt (an interrupted or failed install) and is
+    removed first, so the build lands under the plain name and the deepest
+    installed file stays inside the classic Windows path limit. Returns the
+    version string and ``(level, label, detail)`` notes for the operator.
+    """
+    from daecore.daemon import update
+
+    def _same(a: Path, b: Path) -> bool:
+        try:
+            return a.resolve(strict=False) == b.resolve(strict=False)
+        except OSError:
+            return a == b
+
+    notes: list[tuple[str, str, str]] = []
+    target_dir = runtime_root / f'daecore-{target_version}'
+    occupied = current_runtime is not None and _same(target_dir, current_runtime)
+    if not occupied and target_dir.exists():
+        if any(_same(target_dir, item) for item in protected):
+            occupied = True
+        elif update.remove_runtime_tree(target_dir):
+            notes.append((
+                'info', 'runtime staging',
+                f'removed the abandoned candidate {target_dir.name}',
+            ))
+        else:
+            occupied = True
+            notes.append((
+                'warn', 'runtime staging',
+                f'{target_dir.name} could not be removed; staging beside it',
+            ))
+    if not occupied:
+        return target_version, notes
+    ordinal = 1
+    while (runtime_root / f'daecore-{target_version}.r{ordinal}').exists():
+        ordinal += 1
+    return f'{target_version}.r{ordinal}', notes
+
+
 def cmd_update(args) -> int:
     """Run a managed update, using a lifecycle rail for mutating convergence."""
     from daecore.cli import exit_codes
@@ -1661,16 +1723,22 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         # the real published/source version above.
         separator = '.' if '+' in target_version else '+'
         target_version = f'{target_version}{separator}{target_accelerator_mode}'
-        target_dir = runtime_root / f'daecore-{target_version}'
-        if target_dir.exists() or (
-            current_rt is not None
-            and target_dir.resolve() == current_rt.resolve()
-        ):
-            # Never reuse an occupied flavor target after the active runtime
-            # failed its contract: a complete stale candidate would only fail
-            # pre-activation again, while an active or dangling pointer target
-            # cannot be rebuilt safely in place.
-            target_version = f'{target_version}.repair{time.time_ns():x}'
+        protected = [
+            target
+            for target in (
+                activation.durable_pending_target(),
+                _pending_update_target(),
+            )
+            if target is not None
+        ]
+        target_version, naming_notes = _resolve_candidate_target(
+            runtime_root,
+            target_version,
+            current_runtime=current_rt,
+            protected=protected,
+        )
+        for level, label, detail in naming_notes:
+            term.step(level, label, detail=detail, stream=sys.stdout)
     display_target_version = _human_version(target_version) or target_version
 
     _stage(

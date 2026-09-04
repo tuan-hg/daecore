@@ -57,6 +57,81 @@ def test_profile_record_rewrites_when_its_runtime_target_is_stale():
     )
 
 
+def _resolve(root, version, **kwargs):
+    kwargs.setdefault('protected', ())
+    return update_commands._resolve_candidate_target(root, version, **kwargs)
+
+
+def test_candidate_target_reclaims_an_abandoned_attempt(tmp_path):
+    # An interrupted or failed install leaves its directory behind; the next
+    # attempt removes it and builds under the plain name instead of adding a
+    # suffix that pushes the deepest installed file past the Windows limit.
+    root = tmp_path / 'runtime'
+    stale = root / 'daecore-0.2.0+srcabc.cuda'
+    (stale / 'Lib').mkdir(parents=True)
+    (stale / 'Lib' / 'left.py').write_text('x', encoding='utf-8')
+
+    version, notes = _resolve(
+        root, '0.2.0+srcabc.cuda', current_runtime=root / 'daecore-0.2.0+srcold',
+    )
+
+    assert version == '0.2.0+srcabc.cuda'
+    assert not stale.exists()
+    assert [level for level, _label, _detail in notes] == ['info']
+
+
+def test_candidate_target_suffixes_the_active_runtime(tmp_path):
+    root = tmp_path / 'runtime'
+    active = root / 'daecore-0.2.0+srcabc.cuda'
+    active.mkdir(parents=True)
+
+    version, notes = _resolve(root, '0.2.0+srcabc.cuda', current_runtime=active)
+
+    assert version == '0.2.0+srcabc.cuda.r1'
+    assert active.exists()
+    assert notes == []
+
+
+def test_candidate_target_suffixes_a_dangling_pointer_target(tmp_path):
+    root = tmp_path / 'runtime'
+    root.mkdir()
+    missing = root / 'daecore-0.2.0+srcabc.cuda'
+
+    version, _notes = _resolve(root, '0.2.0+srcabc.cuda', current_runtime=missing)
+
+    assert version == '0.2.0+srcabc.cuda.r1'
+
+
+def test_candidate_target_protects_a_pending_candidate_and_counts_up(tmp_path):
+    root = tmp_path / 'runtime'
+    pending = root / 'daecore-0.2.0+srcabc.cuda'
+    pending.mkdir(parents=True)
+    (root / 'daecore-0.2.0+srcabc.cuda.r1').mkdir()
+
+    version, notes = _resolve(
+        root, '0.2.0+srcabc.cuda',
+        current_runtime=root / 'daecore-old', protected=(pending,),
+    )
+
+    assert version == '0.2.0+srcabc.cuda.r2'
+    assert pending.exists()
+    assert notes == []
+
+
+def test_candidate_target_suffixes_when_the_leftover_cannot_be_removed(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / 'runtime'
+    stuck = root / 'daecore-0.2.0+srcabc.cuda'
+    stuck.mkdir(parents=True)
+    monkeypatch.setattr('daecore.daemon.update.remove_runtime_tree', lambda path: False)
+
+    version, notes = _resolve(root, '0.2.0+srcabc.cuda', current_runtime=root / 'daecore-old')
+
+    assert version == '0.2.0+srcabc.cuda.r1'
+    assert [level for level, _label, _detail in notes] == ['warn']
+
+
 def test_model_preparation_cannot_be_skipped_during_profile_activation():
     reason = update_commands._skip_models_refusal_reason(
         skip_models=True,

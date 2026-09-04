@@ -802,7 +802,7 @@ def install_side_by_side(
 
     # Absent, or an INCOMPLETE dir from an interrupted install: (re)build.
     if target_dir.exists():
-        _safe_remove_tree(target_dir)
+        remove_runtime_tree(target_dir)
     root.mkdir(parents=True, exist_ok=True)
 
     create_fn = create_venv if create_venv is not None else _default_create_venv
@@ -815,7 +815,7 @@ def install_side_by_side(
         pip_fn(target_dir, requirement)
     except Exception as exc:  # noqa: BLE001
         # Best-effort cleanup: failed install must leave no half-built dir.
-        _safe_remove_tree(target_dir)
+        remove_runtime_tree(target_dir)
         return InstallOutcome(
             status='error',
             target_dir=None,
@@ -824,7 +824,7 @@ def install_side_by_side(
 
     validation_error = _validation_error(target_dir, validate)
     if validation_error is not None:
-        _safe_remove_tree(target_dir)
+        remove_runtime_tree(target_dir)
         return InstallOutcome(
             status='error',
             target_dir=None,
@@ -1403,15 +1403,40 @@ def _venv_pip_executable(venv_dir: Path) -> Path:
     return venv_dir / 'bin' / 'pip'
 
 
-def _safe_remove_tree(path: Path) -> None:
-    """Best-effort rmtree; swallows errors during install rollback."""
+def remove_runtime_tree(path: Path) -> bool:
+    """Remove a runtime directory completely; True when nothing remains.
+
+    Best-effort and never raising: read-only entries are made writable and
+    retried, and on Windows a tree whose paths exceed the classic 260-character
+    limit is retried through the extended-length prefix. A provider install
+    that fails on a long path otherwise leaves exactly those files behind as
+    residue that the next attempt trips over.
+    """
     if not path.exists():
-        return
+        return True
     import shutil as _shutil
+    import stat as _stat
+
+    def _writable_retry(func, failed, _exc):
+        try:
+            os.chmod(failed, _stat.S_IWRITE)
+            func(failed)
+        except OSError:
+            pass
+
     try:
-        _shutil.rmtree(path, ignore_errors=True)
-    except Exception:  # noqa: BLE001
+        _shutil.rmtree(path, onexc=_writable_retry)
+    except OSError:
         pass
+    if not path.exists():
+        return True
+    if os.name == 'nt' and not str(path).startswith('\\\\?\\'):
+        extended = Path('\\\\?\\' + os.path.abspath(str(path)))
+        try:
+            _shutil.rmtree(extended, onexc=_writable_retry)
+        except OSError:
+            pass
+    return not path.exists()
 
 
 __all__ = [
@@ -1441,6 +1466,7 @@ __all__ = [
     'refresh_release_notice',
     'refresh_stable_relay',
     'refresh_seed_launcher',
+    'remove_runtime_tree',
     'restore_update_state',
     'same_update_provenance',
     'start_release_notice_refresh',

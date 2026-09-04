@@ -67,8 +67,8 @@ def _remove_runtime_root(runtime_root: Path, *, dry_run: bool):
         return UninstallReport(
             item=item, status='removed', detail=f'dry-run: would remove {runtime_root}',
         )
-    from daecore.daemon.update import _safe_remove_tree
-    _safe_remove_tree(runtime_root)
+    from daecore.daemon.update import remove_runtime_tree
+    remove_runtime_tree(runtime_root)
     if not runtime_root.exists():
         return UninstallReport(item=item, status='removed', detail=f'removed {runtime_root}')
     return UninstallReport(

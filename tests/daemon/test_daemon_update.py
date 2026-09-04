@@ -29,6 +29,7 @@ from daecore.daemon.update import (  # noqa: E402
     install_side_by_side,
     parse_version_tuple,
     poll_pypi_latest,
+    remove_runtime_tree,
 )
 
 
@@ -525,6 +526,40 @@ class UpdateLockTests:
         assert update.update_in_progress() is False
 
 
+
+
+class RemoveRuntimeTreeTests:
+    """The remover leaves nothing behind that a later install could trip over."""
+
+    def test_read_only_entries_are_removed(self, tmp_path):
+        import stat
+
+        root = tmp_path / 'daecore-0.2.0+srcabc.cuda'
+        (root / 'Lib').mkdir(parents=True)
+        locked = root / 'Lib' / 'locked.pyc'
+        locked.write_text('x', encoding='utf-8')
+        locked.chmod(stat.S_IREAD)
+
+        assert remove_runtime_tree(root) is True
+        assert not root.exists()
+
+    @pytest.mark.skipif(os.name != 'nt', reason='classic Windows path limit')
+    def test_paths_past_the_windows_limit_are_removed(self, tmp_path):
+        # pip creates such files through the extended-length prefix and then
+        # fails; a plain rmtree cannot see them, and the residue kept the next
+        # update from reusing the directory name.
+        root = tmp_path / 'daecore-0.2.0+srcabc.cuda'
+        deep = root / ('a' * 120) / ('b' * 120)
+        os.makedirs('\\\\?\\' + os.path.abspath(str(deep)), exist_ok=True)
+        with open('\\\\?\\' + os.path.abspath(str(deep / 'f.py')), 'w', encoding='utf-8') as h:
+            h.write('x')
+        assert len(str(deep / 'f.py')) > 260
+
+        assert remove_runtime_tree(root) is True
+        assert not root.exists()
+
+    def test_missing_directory_counts_as_removed(self, tmp_path):
+        assert remove_runtime_tree(tmp_path / 'absent') is True
 
 
 class InstallPrimitiveTests:

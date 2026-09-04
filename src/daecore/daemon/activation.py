@@ -1426,15 +1426,13 @@ def gc_runtimes(runtime_root: Path, *, keep: set[Path]) -> list[str]:
     transaction separately retains its immediate predecessor for one later
     successful commit. Residue from a prior rename-then-crash is retried on
     every collection. Returns names that could not be reclaimed."""
-    import shutil
+    from daecore.daemon.update import remove_runtime_tree
 
     notes: list[str] = []
     if not runtime_root.exists():
         return notes
     for residue in sorted(runtime_root.glob("daecore-*.gc-tmp")):
-        try:
-            shutil.rmtree(residue)
-        except OSError:
+        if not remove_runtime_tree(residue):
             notes.append(residue.name)
     keep_resolved = {p.resolve() for p in keep if p is not None}
     for cand in sorted(runtime_root.glob("daecore-*")):
@@ -1451,9 +1449,7 @@ def gc_runtimes(runtime_root: Path, *, keep: set[Path]) -> list[str]:
         except OSError:
             notes.append(cand.name)
             continue
-        try:
-            shutil.rmtree(tmp)
-        except OSError:
+        if not remove_runtime_tree(tmp):
             notes.append(tmp.name)
     return notes
 
@@ -2643,7 +2639,7 @@ class _PairSwap:
                 # operator rollback window: the marker is already gone.
                 if self.journal.old_runtime_target is not None:
                     keep.add(Path(self.journal.old_runtime_target))
-                pending_target = _durable_pending_target()
+                pending_target = durable_pending_target()
                 if pending_target is not None:
                     keep.add(pending_target)
                 locked = gc_runtimes(gc_root, keep=keep)
@@ -3290,7 +3286,7 @@ class PairActivationSession:
         return result.status == "failed-restored"
 
 
-def _durable_pending_target() -> Path | None:
+def durable_pending_target() -> Path | None:
     """The staged pending candidate's runtime dir, protected from collection.
 
     Raises when the pending state cannot be read: collection is the one
@@ -3317,6 +3313,7 @@ __all__ = [
     "TransitionJournal",
     "UpdateActivationRequest",
     "clear_transition_journal",
+    "durable_pending_target",
     "gc_runtimes",
     "journal_owned_by_live_process",
     "journal_path",
