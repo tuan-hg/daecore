@@ -864,7 +864,7 @@ class TestExpansionScoping:
         # re-run — a drop at the main site re-runs hybrid_search unscoped and
         # silently loses both the local boost and the foreign dense-floor.
         monkeypatch.setenv("DAECORE_RERANK_MODE", "off")
-        monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
+        monkeypatch.setenv("DAECORE_ADAPTIVE_TOPK", "on")
         cfg = _build_two_workspace_index(tmp_path)
         searcher = _open_searcher(cfg)
         captured: list = []

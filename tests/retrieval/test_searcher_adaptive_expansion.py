@@ -8,8 +8,8 @@ expansion_metadata shape, env opt-out — from the heavy retrieval stack.
 The retrieval stack itself is already covered by
 `tests/indexing/test_integration_sqlite_vec.py`.
 
-The adaptive ladder is 3 → 5 → 8 → 13 → 21 → 34 → 55, enabled by default
-and disabled with DAECORE_ADAPTIVE_TOPK=off.
+The adaptive ladder is 3 → 5 → 8 → 13 → 21 → 34 → 55, off by default and
+enabled with DAECORE_ADAPTIVE_TOPK=on.
 """
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ def test_expansion_fires_on_low_confidence(monkeypatch):
     """Top-1 cosine below 0.55 triggers `low_confidence` and expands."""
     from daecore.retrieval.searcher import SearchResults
 
-    monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
+    monkeypatch.setenv("DAECORE_ADAPTIVE_TOPK", "on")
     searcher, calls = _make_stub_searcher(
         initial_results=[{"score": 0.42, "memory_id": "m1"}],
     )
@@ -115,7 +115,7 @@ def test_low_diversity_trigger_removed(monkeypatch):
     retirement criteria — not a revert."""
     from daecore.retrieval.searcher import SearchResults
 
-    monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
+    monkeypatch.setenv("DAECORE_ADAPTIVE_TOPK", "on")
     searcher, calls = _make_stub_searcher(initial_results=[])
 
     payload = [
@@ -143,7 +143,7 @@ def test_expansion_fires_on_insufficient_zone_coverage(monkeypatch):
     """Query mentions ≥2 known zones but results cover only one."""
     from daecore.retrieval.searcher import SearchResults
 
-    monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
+    monkeypatch.setenv("DAECORE_ADAPTIVE_TOPK", "on")
     # Inject a dynamic zone vocabulary so the searcher's `_known_zones`
     # returns the tokens mentioned in the query.
     searcher, calls = _make_stub_searcher(
@@ -178,7 +178,7 @@ def test_hypothesis_dominance_trigger_removed(monkeypatch):
     even when synthetic results carry the key."""
     from daecore.retrieval.searcher import SearchResults
 
-    monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
+    monkeypatch.setenv("DAECORE_ADAPTIVE_TOPK", "on")
     searcher, calls = _make_stub_searcher(initial_results=[])
 
     payload = [
@@ -206,7 +206,7 @@ def test_expansion_fires_on_explicit_expand_if_weak(monkeypatch):
     """Caller-set `expand_if_weak=True` always triggers expansion."""
     from daecore.retrieval.searcher import SearchResults
 
-    monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
+    monkeypatch.setenv("DAECORE_ADAPTIVE_TOPK", "on")
     searcher, calls = _make_stub_searcher(initial_results=[])
 
     # A high-confidence single result that would NOT otherwise expand.
@@ -267,7 +267,7 @@ def test_one_shot_cap_no_recursion(monkeypatch):
     """
     from daecore.retrieval.searcher import SearchResults
 
-    monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
+    monkeypatch.setenv("DAECORE_ADAPTIVE_TOPK", "on")
     # Recursive call returns the same weak payload that would normally
     # re-trigger `low_confidence`.
     weak = [{"score": 0.2, "memory_id": "m1"}]
@@ -298,7 +298,7 @@ def test_expansion_metadata_shape(monkeypatch):
     """`expansion_metadata` is a dict with the documented keys."""
     from daecore.retrieval.searcher import SearchResults
 
-    monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
+    monkeypatch.setenv("DAECORE_ADAPTIVE_TOPK", "on")
     searcher, _ = _make_stub_searcher(initial_results=[{"score": 0.3}])
 
     initial = SearchResults([{"score": 0.3}])
@@ -344,7 +344,7 @@ def test_expansion_threads_source_filter_and_facet_rowids(monkeypatch):
     """
     from daecore.retrieval.searcher import SearchResults
 
-    monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
+    monkeypatch.setenv("DAECORE_ADAPTIVE_TOPK", "on")
     searcher, calls = _make_stub_searcher(
         initial_results=[{"score": 0.42, "memory_id": "m1"}],
     )
@@ -368,3 +368,29 @@ def test_expansion_threads_source_filter_and_facet_rowids(monkeypatch):
     # Both restrictions must reach the expanded re-run unchanged.
     assert calls[0]["source_filter"] == "docs"
     assert calls[0]["facet_rowids"] == facet_set
+
+
+def test_expansion_is_off_by_default(monkeypatch):
+    """With the flag unset the policy is off: the results pass through, no rerun."""
+    from daecore.retrieval.searcher import SearchResults
+
+    monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
+    searcher, calls = _make_stub_searcher(
+        initial_results=[{"score": 0.42, "memory_id": "m1"}],
+    )
+
+    initial = SearchResults([{"score": 0.42, "memory_id": "m1"}])
+    result = searcher._maybe_adaptive_expand(
+        initial,
+        kind="hybrid",
+        query_text="how does auth retry work",
+        query_embedding=[0.1] * 8,
+        source_filter=None,
+        original_top_k=5,
+        already_expanded=False,
+        expand_if_weak=False,
+        hybrid_kwargs={},
+    )
+    assert result is initial
+    assert getattr(result, "expansion_metadata", None) is None
+    assert calls == []

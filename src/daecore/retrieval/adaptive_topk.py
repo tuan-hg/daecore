@@ -1,7 +1,11 @@
-"""Adaptive top-k expansion policy."""
+"""Adaptive top-k expansion policy.
+
+Off by default since 2026-09-04. The rerun repeats the whole pipeline, cross-encoder
+included, and was measured not to change the delivered set. The flag stays until
+the retrieval cutover removes the mechanism.
+"""
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -34,7 +38,10 @@ class AdaptiveTopKPolicy:
     low_confidence_threshold: float = 0.55
 
     def enabled(self) -> bool:
-        return os.environ.get("DAECORE_ADAPTIVE_TOPK", "on").strip().lower() not in {"0", "off", "false", "no"}
+        from daecore import envconf
+
+        value = str(envconf.get("DAECORE_ADAPTIVE_TOPK")).strip().lower()
+        return value in {"1", "on", "true", "yes"}
 
     def next_top_k(
         self,

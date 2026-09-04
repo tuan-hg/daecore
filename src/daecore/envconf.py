@@ -256,8 +256,11 @@ _REGISTRY: dict[str, EnvVar] = {
         OwnerCategory.SEARCH,
     ),
     'DAECORE_ADAPTIVE_TOPK': EnvVar(
-        'DAECORE_ADAPTIVE_TOPK', str, 'on',
-        'Adaptive retrieval expansion: on | off', OwnerCategory.SEARCH,
+        'DAECORE_ADAPTIVE_TOPK', str, 'off',
+        'Adaptive retrieval expansion rerun: off (default) | on. Off because the '
+        'rerun repeats the whole pipeline without changing the delivered set; '
+        'the retrieval cutover removes the mechanism.',
+        OwnerCategory.SEARCH,
     ),
     'DAECORE_ORT_INTRA_OP_THREADS': EnvVar(
         'DAECORE_ORT_INTRA_OP_THREADS', int, 0,

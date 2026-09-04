@@ -4,7 +4,7 @@ from __future__ import annotations
 def test_adaptive_topk_expands_on_low_confidence(monkeypatch):
     from daecore.retrieval.adaptive_topk import AdaptiveTopKPolicy
 
-    monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
+    monkeypatch.setenv("DAECORE_ADAPTIVE_TOPK", "on")
     policy = AdaptiveTopKPolicy()
 
     decision = policy.next_top_k(
@@ -33,7 +33,7 @@ def test_adaptive_topk_respects_env_opt_out(monkeypatch):
 def test_adaptive_topk_ladder_extends_to_55(monkeypatch):
     from daecore.retrieval.adaptive_topk import AdaptiveTopKPolicy
 
-    monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
+    monkeypatch.setenv("DAECORE_ADAPTIVE_TOPK", "on")
     policy = AdaptiveTopKPolicy()
 
     assert policy.next_top_k(current_top_k=21, results=[{"score": 0.1}], query="x").top_k == 34
@@ -44,7 +44,7 @@ def test_adaptive_topk_ladder_extends_to_55(monkeypatch):
 def test_adaptive_topk_does_not_treat_missing_metadata_as_low_diversity(monkeypatch):
     from daecore.retrieval.adaptive_topk import AdaptiveTopKPolicy
 
-    monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
+    monkeypatch.setenv("DAECORE_ADAPTIVE_TOPK", "on")
     policy = AdaptiveTopKPolicy()
 
     decision = policy.next_top_k(
@@ -55,3 +55,15 @@ def test_adaptive_topk_does_not_treat_missing_metadata_as_low_diversity(monkeypa
 
     assert decision.expanded is False
     assert "low_diversity" not in decision.triggers
+
+
+def test_adaptive_topk_is_off_by_default(monkeypatch):
+    from daecore.retrieval.adaptive_topk import AdaptiveTopKPolicy
+
+    monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
+    policy = AdaptiveTopKPolicy()
+
+    assert policy.enabled() is False
+    decision = policy.next_top_k(current_top_k=3, results=[{"score": 0.1}], query="x")
+    assert decision.expanded is False
+    assert decision.top_k == 3
