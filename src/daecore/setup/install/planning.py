@@ -648,7 +648,10 @@ def _refresh_install_plan_currentness(
             return False, 'workspace source set could not be resolved'
         current_file_map = _current_source_file_map(workspace_config)
         current_paths = set(current_file_map)
-        conn = storage.open_db_readonly(str(config.index_path))
+        # Install runs beside a serving daemon, whose WAL is live. Read the
+        # committed snapshot; the forensic default would refuse it, and the
+        # proof would fail for as long as the daemon is up.
+        conn = storage.open_db_readonly(str(config.index_path), allow_wal=True)
         try:
             indexed_at = _indexed_at_threshold(conn)
             rows = conn.execute(

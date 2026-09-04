@@ -2074,7 +2074,10 @@ def _load_last_index_duration_ms(index_path: Path) -> tuple[bool, float | None]:
             return True, None
         from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
 
-        conn = storage.open_db_readonly(index_path)
+        # The daemon is reading the generation it serves, so a live WAL is the
+        # normal state. The forensic default would refuse it and health would
+        # report an unstable read on every healthy index.
+        conn = storage.open_db_readonly(index_path, allow_wal=True)
         try:
             row = conn.execute(
                 'SELECT value FROM daecore_meta WHERE key = ?',

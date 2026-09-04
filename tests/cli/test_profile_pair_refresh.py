@@ -568,7 +568,9 @@ def test_pair_activation_refuses_a_source_generation_changed_during_reembed(
     pair = _PairFixture(isolated_home, monkeypatch, daemon_alive=False)
     session = pair.session()
     connection = SimpleNamespace(close=lambda: None)
-    monkeypatch.setattr('daecore.storage.open_db_readonly', lambda _base: connection)
+    monkeypatch.setattr(
+        'daecore.storage.open_db_readonly', lambda _base, **_kwargs: connection,
+    )
     monkeypatch.setattr('daecore.storage.get_meta', lambda _conn, _key: 'newer-write')
 
     with pytest.raises(RuntimeError, match='changed while its replacement'):
@@ -586,13 +588,58 @@ def test_pair_activation_refuses_a_source_generation_changed_during_reembed(
     assert ('runtime', pair.new_runtime) not in pair.events
 
 
+def test_pair_activation_reads_the_source_nonce_past_a_left_behind_wal(
+    isolated_home, monkeypatch,
+):
+    """The swap reads the served nonce even when a WAL is still on disk.
+
+    Exclusion at this point comes from the daemon stop just above, not from an
+    empty sidecar: a predecessor that had to be terminated leaves an
+    uncheckpointed WAL. Refusing that read would abandon a finished rebuild
+    after the daemon is already down and the journal already written.
+    """
+    import sqlite3
+
+    pair = _PairFixture(isolated_home, monkeypatch, daemon_alive=True)
+    session = pair.session()
+    connection = SimpleNamespace(close=lambda: None)
+
+    def _open_refusing_the_forensic_default(_base, *, allow_wal=False):
+        if not allow_wal:
+            raise sqlite3.OperationalError(
+                'read-only evidence probe refused an index with '
+                'uncheckpointed WAL data'
+            )
+        return connection
+
+    monkeypatch.setattr(
+        'daecore.storage.open_db_readonly', _open_refusing_the_forensic_default,
+    )
+    monkeypatch.setattr(
+        'daecore.storage.get_meta', lambda _conn, _key: 'copied-write',
+    )
+
+    installed = session.activate(
+        pair.base,
+        pair.new_index,
+        None,
+        expected_source_rebuild_nonce='copied-write',
+    )
+
+    assert installed is pair.pointer
+    assert ('runtime', pair.new_runtime) in pair.events
+    assert ('index', pair.base, pair.new_index) in pair.events
+
+
 def test_pre_move_pair_failure_preserves_journal_when_service_restore_fails(
     isolated_home, monkeypatch,
 ):
     pair = _PairFixture(isolated_home, monkeypatch, daemon_alive=True)
     session = pair.session(restart_daemon=lambda _exe: False)
     connection = SimpleNamespace(close=lambda: None)
-    monkeypatch.setattr('daecore.storage.open_db_readonly', lambda _base: connection)
+    monkeypatch.setattr(
+        'daecore.storage.open_db_readonly', lambda _base, **_kwargs: connection,
+    )
     monkeypatch.setattr('daecore.storage.get_meta', lambda _conn, _key: 'newer-write')
 
     with pytest.raises(RuntimeError, match='changed while its replacement'):

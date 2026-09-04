@@ -101,9 +101,11 @@ def open_db_readonly(
     connection. It is intended for planning, applicability, and diagnostic
     probes that run before operator approval. By default it refuses a
     non-empty WAL so forensic evidence cannot silently depend on unsettled
-    sidecars. ``allow_wal=True`` is for live operational telemetry that must
-    read SQLite's committed WAL snapshot; the connection remains URI
-    read-only and ``query_only``.
+    sidecars. ``allow_wal=True`` reads SQLite's committed WAL snapshot and is
+    required for any read of a generation that may be served: a running
+    daemon holds a non-empty WAL almost continuously, so the default answers
+    "refused" for the whole time it is up. The connection remains URI
+    read-only and ``query_only`` either way.
     """
     from daecore.storage.index_generations import logical_index_base, resolve_index_path
     from daecore.storage.index_key import key_for_open

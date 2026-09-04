@@ -3177,7 +3177,12 @@ class PairActivationSession:
             )
         from daecore import storage
 
-        connection = storage.open_db_readonly(base)
+        # Exclusion here comes from the daemon stop above, not from an empty
+        # WAL. A predecessor that had to be terminated leaves an
+        # uncheckpointed WAL behind, and refusing to read it would abandon a
+        # finished rebuild over a sidecar the stop already made safe. The
+        # committed snapshot is the nonce the build core compared against.
+        connection = storage.open_db_readonly(base, allow_wal=True)
         try:
             current_nonce = storage.get_meta(connection, "rebuild_nonce")
         finally:

@@ -603,6 +603,11 @@ def _index_is_stale(config: Config) -> bool:
     server) should treat that as a separate "first-build" case rather
     than a stale rebuild. Returns True conservatively on any read error
     so a corrupt index can't masquerade as fresh.
+
+    A live WAL is not a read error. The served generation carries one for as
+    long as a daemon runs, so the read takes the committed WAL snapshot; the
+    forensic default would refuse it and every healthy index would report
+    stale until the daemon stopped.
     """
     from daecore.storage.index_generations import resolve_index_path
 
@@ -615,7 +620,7 @@ def _index_is_stale(config: Config) -> bool:
     # because the file stays locked.
     conn = None
     try:
-        conn = storage.open_db_readonly(str(config.index_path))
+        conn = storage.open_db_readonly(str(config.index_path), allow_wal=True)
         index_epoch = _indexed_at_threshold(conn)
         stored_config_hash = storage.get_meta(conn, 'config_hash')
     except Exception:
@@ -4847,8 +4852,17 @@ def _resolve_rebuild_source(index_path: str | Path) -> tuple[Path, bool]:
 
 
 def _served_rebuild_nonce(index_path: str | Path) -> str | None:
-    """The current generation's narrow-gap mutation token, read-only."""
-    connection = storage.open_db_readonly(index_path)
+    """The current generation's narrow-gap mutation token, read-only.
+
+    Reads the committed WAL snapshot because the served generation is live: a
+    running daemon holds an uncheckpointed WAL almost continuously, and the
+    forensic default would refuse the read outright. The snapshot is also the
+    only value worth comparing. The paired check in `daemon.activation`
+    re-reads this nonce after the daemon stops and its WAL is folded into the
+    main file, so a pre-WAL read here would hand that check a stale token and
+    fail a healthy transition as a source that changed underneath it.
+    """
+    connection = storage.open_db_readonly(index_path, allow_wal=True)
     try:
         return storage.get_meta(connection, 'rebuild_nonce')
     finally:
@@ -5970,6 +5984,13 @@ def _existing_index_is_populated(db_path: str) -> bool:
     The empty-rebuild guard must refuse to replace a populated serving
     generation. Treats corrupt/unreadable as "not populated" so a legitimate
     rebuild can replace a broken file.
+
+    A live WAL is not that condition. The served generation carries one
+    whenever a daemon is running, so the read takes the committed WAL
+    snapshot; the forensic default would raise, the blanket except below would
+    read that as "not populated", and the guard would silently stand down for
+    the whole time a daemon is up. The same false answer downgrades a re-embed
+    into a full rebuild and picks a COLD build class over FULL.
     """
     p = Path(db_path)
     from daecore.storage.index_generations import GenerationActivationError, index_exists
@@ -5985,7 +6006,7 @@ def _existing_index_is_populated(db_path: str) -> bool:
         # count as populated either.
         return False
     try:
-        ro_conn = storage.open_db_readonly(db_path)
+        ro_conn = storage.open_db_readonly(db_path, allow_wal=True)
         try:
             row = ro_conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks'"

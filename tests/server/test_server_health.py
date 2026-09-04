@@ -172,9 +172,9 @@ class TestHealthSnapshot:
         real_open = storage.open_db_readonly
         opens: list[Path] = []
 
-        def _counting_open(path):
+        def _counting_open(path, **kwargs):
             opens.append(Path(path))
-            return real_open(path)
+            return real_open(path, **kwargs)
 
         monkeypatch.setattr(storage, 'open_db_readonly', _counting_open)
         monkeypatch.setattr(server_daemon, '_LAST_INDEX_DURATION_CACHE_KEY', None)

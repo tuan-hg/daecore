@@ -2273,7 +2273,7 @@ class AcceleratorPreflightTests:
         monkeypatch.setattr(
             storage,
             'open_db_readonly',
-            lambda _path: _Connection(indexed),
+            lambda _path, **_kwargs: _Connection(indexed),
         )
         plan = install.RefreshInstallPlan(
             root=tmp_path,
@@ -2291,6 +2291,87 @@ class AcceleratorPreflightTests:
         current, detail = install._refresh_install_plan_currentness(plan)
         assert current is False
         assert 'added=1, removed=1' in detail
+
+    def test_refresh_currentness_reads_the_served_index_past_a_live_wal(
+        self, tmp_path, monkeypatch,
+    ):
+        """Install runs beside a serving daemon, so the index has a live WAL.
+
+        The proof must read the committed WAL snapshot. With the forensic
+        default it raised and the except turned that into "could not be
+        proven", so install could never skip a rebuild while a daemon ran, and
+        apply re-proves the same thing after approval.
+        """
+        import sqlite3
+
+        from daecore import storage
+        from daecore.retrieval import indexer, workspace_resolution
+        from daecore.setup import install
+        from daecore.storage import index_generations
+        from daecore.workspace import registry as registry_module
+
+        serving = tmp_path / 'index.generation.db'
+        serving.touch()
+        current_path = tmp_path / 'docs' / 'current.md'
+        current_path.parent.mkdir()
+        current_path.write_text('current', encoding='utf-8')
+        monkeypatch.setattr(index_generations, 'resolve_index_path', lambda _path: serving)
+        monkeypatch.setattr(indexer, '_index_is_stale', lambda _config: False)
+        monkeypatch.setattr(indexer, '_indexed_at_threshold', lambda _conn: float('inf'))
+        entry = SimpleNamespace(workspace_id='ws-approved')
+        monkeypatch.setattr(
+            registry_module,
+            'load_registry',
+            lambda: SimpleNamespace(get=lambda _workspace_id: entry),
+        )
+        monkeypatch.setattr(
+            workspace_resolution,
+            '_resolve_workspace_config',
+            lambda _entry, **_kwargs: object(),
+        )
+        monkeypatch.setattr(
+            indexer,
+            '_current_source_file_map',
+            lambda _config: {'docs/current.md': current_path},
+        )
+
+        class _Connection:
+            def execute(self, _query, params):
+                assert params == ('ws-approved',)
+                return self
+
+            def fetchall(self):
+                return [{'source_path': 'docs/current.md'}]
+
+            def close(self):
+                return None
+
+        def _open_refusing_the_forensic_default(_path, *, allow_wal=False):
+            if not allow_wal:
+                raise sqlite3.OperationalError(
+                    'read-only evidence probe refused an index with '
+                    'uncheckpointed WAL data'
+                )
+            return _Connection()
+
+        monkeypatch.setattr(
+            storage, 'open_db_readonly', _open_refusing_the_forensic_default,
+        )
+        plan = install.RefreshInstallPlan(
+            root=tmp_path,
+            workspace_id='ws-approved',
+            runtime_config=install.RuntimeConfigPlan(
+                config=SimpleNamespace(
+                    index_path=tmp_path / 'index.db',
+                    embedder_model='embedder',
+                ),
+            ),
+        )
+
+        assert install._refresh_install_plan_currentness(plan) == (
+            True,
+            'serving index already matches sources and config',
+        )
 
     def test_refresh_currentness_reads_build_pinned_discovery_sources_without_live_admission(
         self, tmp_path, monkeypatch,
@@ -2368,7 +2449,9 @@ class AcceleratorPreflightTests:
             def close(self):
                 return None
 
-        monkeypatch.setattr(storage, 'open_db_readonly', lambda _path: _Connection())
+        monkeypatch.setattr(
+            storage, 'open_db_readonly', lambda _path, **_kwargs: _Connection(),
+        )
         plan = install.RefreshInstallPlan(
             root=tmp_path,
             workspace_id='ws-approved',
@@ -2447,7 +2530,9 @@ class AcceleratorPreflightTests:
             def close(self):
                 return None
 
-        monkeypatch.setattr(storage, 'open_db_readonly', lambda _path: _Connection())
+        monkeypatch.setattr(
+            storage, 'open_db_readonly', lambda _path, **_kwargs: _Connection(),
+        )
         monkeypatch.setattr(
             storage,
             'get_meta',
