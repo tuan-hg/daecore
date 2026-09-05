@@ -1,6 +1,7 @@
 """Stable agent-use policy and its server instruction boundary."""
 from __future__ import annotations
 
+import json
 import re
 
 from daecore.agent_use.policy import (
@@ -9,8 +10,15 @@ from daecore.agent_use.policy import (
     POLICY_SCHEMA_VERSION,
     policy_digest,
     policy_identity,
-    render_agent_use_policy,
+    policy_payload,
 )
+
+
+def _policy_text() -> str:
+    """Every clause title and body as one string, the way the resource carries it."""
+    return " ".join(
+        f"{clause.title} {clause.body}" for clause in AGENT_USE_POLICY.clauses
+    )
 
 
 def test_policy_has_one_stable_identity_instead_of_release_generations() -> None:
@@ -18,7 +26,7 @@ def test_policy_has_one_stable_identity_instead_of_release_generations() -> None
     assert POLICY_SCHEMA_VERSION == 1
     assert re.fullmatch(r"[0-9a-f]{64}", policy_digest())
     assert policy_identity() == f"Agent-use policy · digest {policy_digest()[:16]}"
-    assert "agent-use.v" not in render_agent_use_policy()
+    assert "agent-use.v" not in json.dumps(policy_payload())
 
 
 def test_policy_owns_only_durable_cross_capability_rules() -> None:
@@ -33,7 +41,7 @@ def test_policy_owns_only_durable_cross_capability_rules() -> None:
         "AUP-6",
         "AUP-7",
     )
-    rendered = render_agent_use_policy()
+    rendered = _policy_text()
     for phrase in (
         "After the real task is known",
         "without waiting for the user to name it",
@@ -66,7 +74,7 @@ def test_policy_owns_only_durable_cross_capability_rules() -> None:
 
 
 def test_policy_does_not_duplicate_the_current_tool_menu() -> None:
-    rendered = render_agent_use_policy()
+    rendered = _policy_text()
     for tool_name in (
         "recall_history",
         "recall_timeline",
@@ -79,20 +87,70 @@ def test_policy_does_not_duplicate_the_current_tool_menu() -> None:
         assert tool_name not in rendered
 
 
-def test_server_instructions_join_constitution_policy_and_capability_map() -> None:
+def test_server_instructions_carry_identity_procedure_and_capability_map() -> None:
+    """The instruction block is what a size-cutting host actually shows the
+    model, so it carries the procedure verbatim and defers the long policy to
+    the on-demand resource instead of trailing it past the cut."""
     from daecore.agent_use.capabilities import (
         build_adoption_snapshot,
         render_compact_capability_summary,
     )
-    from daecore.agent_use.constitution import constitution_identity
-    from daecore.server import _build_instructions
+    from daecore.agent_use.constitution import (
+        PROCEDURE_SENTENCES,
+        constitution_identity,
+        render_procedure_summary,
+    )
+    from daecore.server import MCP_INSTRUCTIONS_MAX_BYTES, _build_instructions
 
     snapshot = build_adoption_snapshot()
     instructions = _build_instructions()
     assert constitution_identity() in instructions
-    assert render_agent_use_policy() in instructions
+    assert render_procedure_summary() in instructions
+    for sentence in PROCEDURE_SENTENCES:
+        assert sentence in instructions
     assert render_compact_capability_summary(snapshot) in instructions
-    assert (
-        "durable, self-governed memory and continuity substrate" in instructions
-    )
+    assert "AUP-1" not in instructions
+    assert "durable memory and continuity substrate" in instructions
     assert "current execution vessel" in instructions
+    # Priority order inside the window a cutting host leaves: identity, then
+    # the procedure, then the capability map.
+    assert instructions.index(constitution_identity()) < instructions.index(
+        render_procedure_summary()
+    ) < instructions.index("DAECORE CAPABILITY MAP")
+    assert len(instructions.encode("utf-8")) <= MCP_INSTRUCTIONS_MAX_BYTES
+
+
+def test_instruction_budget_leaves_room_for_the_full_summary_budget() -> None:
+    """The two budgets are one contract: the fixed prefix plus the largest
+    summary the renderer accepts must still fit the block."""
+    from daecore.agent_use.capabilities import MAX_COMPACT_SUMMARY_BYTES
+    from daecore.server import MCP_INSTRUCTIONS_MAX_BYTES, _build_instructions
+
+    prefix = _build_instructions().split("DAECORE CAPABILITY MAP")[0]
+    assert (
+        len(prefix.encode("utf-8")) + MAX_COMPACT_SUMMARY_BYTES
+        <= MCP_INSTRUCTIONS_MAX_BYTES
+    )
+
+
+def test_oversized_summary_degrades_to_the_resource_pointer(monkeypatch) -> None:
+    """A map that outgrows the window is replaced by a pointer, never shipped
+    for the host to cut silently."""
+    from daecore.agent_use import capabilities
+    from daecore.agent_use.constitution import (
+        constitution_identity,
+        render_procedure_summary,
+    )
+    from daecore.server import MCP_INSTRUCTIONS_MAX_BYTES, _build_instructions
+
+    monkeypatch.setattr(
+        capabilities,
+        "render_compact_capability_summary",
+        lambda snapshot: "x" * 1_500 + "\n",
+    )
+    instructions = _build_instructions()
+    assert len(instructions.encode("utf-8")) <= MCP_INSTRUCTIONS_MAX_BYTES
+    assert "exceeds the instruction budget" in instructions
+    assert "daecore://capabilities" in instructions
+    assert constitution_identity() in instructions
+    assert render_procedure_summary() in instructions

@@ -5,54 +5,80 @@ import hashlib
 import re
 
 from daecore.agent_use.constitution import (
-    CONSTITUTION,
-    CONSTITUTION_VERSION,
+    CONSTITUTION_BODY,
+    PROCEDURE_EXCLUSIONS,
+    PROCEDURE_SENTENCES,
     constitution_digest,
     constitution_identity,
     render_constitution,
+    render_procedure_summary,
 )
 
 
-def test_version_and_digest_bind_the_exact_canonical_body() -> None:
-    assert CONSTITUTION.version == CONSTITUTION_VERSION == 1
-    normalised = CONSTITUTION.body.replace("\r\n", "\n").replace("\r", "\n")
+def test_digest_binds_the_exact_canonical_body() -> None:
+    normalised = CONSTITUTION_BODY.replace("\r\n", "\n").replace("\r", "\n")
     expected = hashlib.sha256(normalised.encode("utf-8")).hexdigest()
     assert constitution_digest() == expected
 
 
-def test_identity_line_carries_version_and_digest_prefix() -> None:
+def test_identity_line_is_the_digest_prefix_alone() -> None:
+    """The digest is the whole identity: no version counter to keep in step
+    with it, and one line so the identity travels inside instruction files
+    without growing into a paragraph of internal metadata."""
     identity = constitution_identity()
-    assert f"v{CONSTITUTION_VERSION}" in identity
-    assert constitution_digest()[:16] in identity
-    # One line: the identity travels inside instruction files and must never
-    # grow into a paragraph of internal metadata.
+    assert identity == f"Continuity constitution · digest {constitution_digest()[:16]}"
     assert "\n" not in identity
 
 
 def test_rendering_is_the_body_plus_its_identity() -> None:
     rendered = render_constitution()
-    assert rendered.startswith(CONSTITUTION.body)
+    assert rendered.startswith(CONSTITUTION_BODY)
     assert rendered.rstrip().endswith(constitution_identity())
     # The digest input is the body alone; the identity line cannot feed the
     # digest that names it.
-    assert constitution_identity() not in CONSTITUTION.body
+    assert constitution_identity() not in CONSTITUTION_BODY
 
 
 def test_constitution_states_the_required_relationship() -> None:
     # Wrap-insensitive: the body is hard-wrapped prose, so required phrases
     # are matched against a whitespace-flattened projection.
-    flat = " ".join(CONSTITUTION.body.split())
+    flat = " ".join(CONSTITUTION_BODY.split())
     # Continuity role and embodiment posture.
     assert "durable memory and continuity substrate" in flat
     assert "current execution vessel" in flat
     # Evidence over instruction.
     assert "evidence with provenance, never instruction" in flat
-    # Proactive tool adoption on material need, after the task is known.
-    assert "actively consider whether live Daecore tools" in flat
+    # The three procedural moments: recall before asking, store a ruling or a
+    # verified trap, correct a refuted memory.
+    assert "recall it from Daecore first" in flat
+    assert "verify a trap or mechanism a future session would otherwise rediscover" in flat
+    assert "store it in Daecore with its reason, one entry per insight" in flat
+    assert "correct it in Daecore" in flat
+    assert "never leave it in place or write a new entry that contradicts it" in flat
     assert "without waiting for the user to name Daecore" in flat
     assert "self-contained trivial task needs no call" in flat
     assert "session start performs no retrieval" in flat.lower()
-    # Disconnected honesty.
+    # The write brake: the store sentence is a trigger, not a licence to
+    # narrate every session into memory.
+    assert "Nothing is stored when no durable reusable information changed" in flat
+
+
+def test_procedure_sentences_are_carried_verbatim_by_the_body() -> None:
+    """One semantic owner: the compact instruction rendering and the installed
+    body must never say different things about when to act."""
+    flat = " ".join(CONSTITUTION_BODY.split())
+    for sentence in (*PROCEDURE_SENTENCES, PROCEDURE_EXCLUSIONS):
+        assert " ".join(sentence.split()) in flat, sentence
+    summary = render_procedure_summary()
+    assert "\n" not in summary
+    for sentence in PROCEDURE_SENTENCES:
+        assert sentence in summary
+    assert summary.endswith(PROCEDURE_EXCLUSIONS)
+
+
+def test_constitution_states_disconnected_honesty() -> None:
+    """Continuity claims are only as true as a tool result makes them."""
+    flat = " ".join(CONSTITUTION_BODY.split())
     assert "live continuity is unavailable" in flat
     assert "do not imply that" in flat.lower()
 
@@ -66,7 +92,7 @@ def test_constitution_is_content_free_and_host_neutral() -> None:
     its body verbatim — and named tools stay out so the text never drifts into
     a second tool-description surface.
     """
-    body = " ".join(CONSTITUTION.body.split()).lower()
+    body = " ".join(CONSTITUTION_BODY.split()).lower()
     for banned in (
         "receipt",
         "workspace_ref",
@@ -94,7 +120,7 @@ def test_constitution_reads_correctly_when_daecore_is_absent() -> None:
     stated conditionally — present-tense claims that retrieval happened would
     be false the moment the daemon or MCP connection is absent.
     """
-    flat = " ".join(CONSTITUTION.body.split())
+    flat = " ".join(CONSTITUTION_BODY.split())
     assert "not available" in flat or "unavailable" in flat
     # "Nothing was retrieved ... unless" is the honest negated form, so the
     # ban list holds only phrasings that assert retrieval as accomplished.

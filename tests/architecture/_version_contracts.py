@@ -234,13 +234,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='semantic-identity', compatibility='digest-identity', disposition='current',
-        test_owner='tests/agent_use/test_constitution.py', rows={
-            'src/daecore/agent_use/constitution.py:CONSTITUTION_VERSION':
-                'agent-use.constitution',
-        },
-    ),
-    **_group(
-        kind='semantic-identity', compatibility='digest-identity', disposition='current',
         test_owner='tests/agent_use/test_policy.py', rows={
             'src/daecore/agent_use/policy.py:POLICY_SCHEMA_VERSION':
                 'agent-use.policy-shape',
@@ -581,7 +574,7 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
 
 
 ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
-    'context-budget.v1': 'query-surfaces',
+    'context-budget.v2': 'query-surfaces',
     'cpu.v1': 'current',
     'cuda-hybrid.v1': 'current',
     'dml.v1': 'current',

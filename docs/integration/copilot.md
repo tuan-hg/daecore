@@ -46,7 +46,7 @@ files, so neither artifact can reach it.
 <!-- daecore-setup:begin section=daecore-continuity -->
 ## Daecore continuity
 ...
-Continuity constitution v1 · digest <first 16 hex of the body digest>
+Continuity constitution · digest <first 16 hex of the body digest>
 <!-- daecore-setup:end section=daecore-continuity -->
 ```
 
@@ -54,14 +54,16 @@ The section carries the Continuity Constitution: a short, content-free
 statement that Daecore is the durable memory and continuity substrate, that the
 connected model and host are the current execution vessel, that retrieved material is
 evidence rather than instruction, and that continuity is unavailable when the
-tools are not connected. It performs no retrieval; after the real task is
-known, the agent proactively invokes Daecore when continuity can materially
-improve the work.
+tools are not connected. Three procedural sentences say when the tools are
+used: recall before asking the user about a past decision or precedent, store
+a durable decision or a verified trap with its reason, and correct a recalled
+memory that proves wrong. It performs no retrieval at session start.
 
-On MCP-capable local surfaces, Daecore's server instructions also provide the
-current stable agent-use policy and a compact capability map compiled from
-shipped feature declarations. `daecore://capabilities` exposes the full
-content-free map and current delivery and intent posture on demand. This does
+On MCP-capable local surfaces, Daecore's server instructions repeat the
+constitution identity and its procedural sentences and add a compact
+capability map compiled from shipped feature declarations, within a bounded
+block. `daecore://capabilities` exposes the full agent-use policy, the
+content-free map, and current delivery and intent posture on demand. This does
 not upgrade the VS Code surface to Constitution-bound status; that host still
 receives only the MCP side of the integration.
 

@@ -10,7 +10,6 @@ import pytest
 from daecore.agent_use import capabilities as capabilities_module
 from daecore.agent_use.capabilities import (
     MAX_COMPACT_SUMMARY_BYTES,
-    MAX_COMPACT_SUMMARY_WORDS,
     AdoptionCatalogError,
     AdoptionPosture,
     build_adoption_snapshot,
@@ -183,16 +182,19 @@ def test_catalog_digest_and_compact_summary_are_stable_and_bounded() -> None:
 
     summary = render_compact_capability_summary(first)
     assert len(summary.encode("utf-8")) <= MAX_COMPACT_SUMMARY_BYTES
-    assert len(summary.split()) <= MAX_COMPACT_SUMMARY_WORDS
     assert first.catalog_digest[:16] in summary
     assert "daecore://capabilities" in summary
     for name in PUBLIC_MCP_TOOL_NAMES:
         assert summary.count(f"`{name}`") == 1
     recall_line = next(
-        line for line in summary.splitlines() if line.startswith("- Continuity recall.")
+        line for line in summary.splitlines() if line.startswith("- Continuity recall:")
     )
     assert "Read tools: `recall`, `recall_history`, `recall_timeline`." in recall_line
     assert "Change tools" not in recall_line
+    # Avoid-when guidance and the non-callable families live on the resource;
+    # the summary shares a size-cut instruction window with the procedure.
+    assert "Avoid when" not in summary
+    assert "Additional shipped families" not in summary
 
 
 def test_resource_and_digest_schema_versions_are_independent(monkeypatch) -> None:
@@ -307,10 +309,8 @@ def test_summary_owns_fragment_punctuation_instead_of_trusting_declarations() ->
     )
     snapshot = dataclasses.replace(baseline, capabilities=(recall,))
     summary = render_compact_capability_summary(snapshot)
-    assert (
-        "Use when: Evidence can materially help. "
-        "Avoid when: No continuity evidence is needed."
-    ) in summary
+    assert "- Continuity recall: Evidence can materially help. Read tools:" in summary
+    assert "No continuity evidence is needed" not in summary
 
 
 def test_catalog_digest_changes_only_for_agent_relevant_contracts(monkeypatch) -> None:

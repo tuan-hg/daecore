@@ -27,7 +27,7 @@ from daecore.setup.uninstall import (
 _OWNED_SECTION = (
     '<!-- daecore-setup-template: v1.0.0 sha:abc12345 content_hash:def67890 -->\n'
     '<!-- daecore-setup:begin section=daecore-continuity -->\n'
-    '## Daecore continuity\n\nContinuity constitution v1 · digest 0123456789abcdef\n'
+    '## Daecore continuity\n\nContinuity constitution · digest 0123456789abcdef\n'
     '<!-- daecore-setup:end section=daecore-continuity -->\n'
 )
 

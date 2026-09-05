@@ -30,20 +30,31 @@ files at all.
 The Continuity Constitution: one short, content-free statement that Daecore is
 the durable memory and continuity substrate, that the connected model and host
 are the current execution vessel, that retrieved material is evidence rather than
-instruction, that the live tools serve tasks with a material continuity need,
-and that continuity is simply unavailable when the tools are not connected. It
-ends with its `Continuity constitution v<n> · digest <hex>` identity line, so
+instruction, and that continuity is simply unavailable when the tools are not
+connected. Three procedural sentences say when the tools are used: recall
+before asking the user why something was decided or whether a precedent
+exists; store a durable decision, or a verified trap or mechanism a future
+session would otherwise rediscover, with its reason as one entry per insight;
+correct a recalled memory that proves wrong or stale instead of leaving it or
+writing a contradicting one. Nothing is stored when no durable reusable information
+changed. Session start performs no retrieval, and a self-contained trivial
+task needs no call. The file ends with its
+`Continuity constitution · digest <hex>` identity line, so
 `daecore setup --check` can tell a current rendering from a drifted one.
 
 The Constitution contains no retrieved content, no tool menu, and no
 per-conversation state. Evidence reaches Claude only when it calls a Daecore
-MCP recall tool for a real task.
+MCP recall tool for a real task. It says nothing about Claude Code's own
+memory features; those run on their own terms.
 
-After MCP connects, Daecore's server instructions add the current stable
-agent-use policy and a compact capability map compiled from shipped feature
-declarations. Claude can read `daecore://capabilities` when it needs the full
-content-free map or current delivery and intent posture; it should not fetch
-that resource for every task.
+After MCP connects, Daecore's server instructions repeat the constitution
+identity and its procedural sentences and add a compact capability map
+compiled from shipped feature declarations. The block is kept under 1,900
+bytes because Claude Code shows the model only the first ~2,000 characters
+of a server's instructions. The full agent-use policy lives in the
+`daecore://capabilities` resource, which Claude can read when it needs the
+complete content-free map or current delivery and intent posture; it should
+not fetch that resource for every task.
 
 To hold one workspace out of Daecore without unwiring the host, use
 `daecore disable <workspace>`.

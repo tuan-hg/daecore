@@ -40,11 +40,12 @@ other MCP servers in those files are never touched.
 Evidence reaches Cursor only when the agent calls a Daecore MCP recall tool
 for a real task.
 
-After MCP connects, Daecore's server instructions add the current stable
-agent-use policy and a compact capability map compiled from shipped feature
-declarations. Cursor can read `daecore://capabilities` when it needs the full
-content-free map or current delivery and intent posture; it should not fetch
-that resource for every task.
+After MCP connects, Daecore's server instructions repeat the constitution
+identity and its procedural sentences and add a compact capability map
+compiled from shipped feature declarations, within a bounded block. Cursor
+can read `daecore://capabilities` when it needs the full agent-use policy,
+the complete content-free map, or current delivery and intent posture; it
+should not fetch that resource for every task.
 
 ## Refreshing
 

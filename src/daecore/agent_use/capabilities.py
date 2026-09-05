@@ -17,8 +17,14 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Protocol
 
-MAX_COMPACT_SUMMARY_BYTES = 8_192
-MAX_COMPACT_SUMMARY_WORDS = 1_000
+# The compact summary shares the MCP instruction block with the constitution
+# identity and procedure. Claude Code was measured cutting that block at about
+# 2,000 characters, so the summary carries only what changes behaviour: each
+# callable family's trigger and its tool names. Avoid-when guidance, the
+# non-callable families, and the full agent-use policy live on the resource.
+# This budget plus the block's fixed prefix must fit the block's own bound
+# (`daecore.server.MCP_INSTRUCTIONS_MAX_BYTES`); a test pins the sum.
+MAX_COMPACT_SUMMARY_BYTES = 1_000
 MAX_CAPABILITY_RESOURCE_BYTES = 32_768
 CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION = 1
 CAPABILITY_RESOURCE_SCHEMA_VERSION = 1
@@ -577,15 +583,9 @@ def render_compact_capability_summary(snapshot: AdoptionSnapshot) -> str:
         for item in snapshot.capabilities
         if item.mcp_tools and item.posture is AdoptionPosture.CALLABLE
     ]
-    callable_ids = {item.family_id for item in callable_families}
-    other_families = [
-        item.title
-        for item in snapshot.capabilities
-        if item.family_id not in callable_ids
-    ]
     lines = [
         f"DAECORE CAPABILITY MAP · digest {snapshot.catalog_digest[:16]}",
-        "After the real task is known, use these families when they materially help:",
+        "Use a family when it materially helps:",
     ]
     for item in callable_families:
         read_tools = []
@@ -601,37 +601,28 @@ def render_compact_capability_summary(snapshot: AdoptionSnapshot) -> str:
                 else read_tools
             )
             target.append(f"`{surface.name}`")
-        line = (
-            f"- {item.title}. Use when: {_sentence(item.use_when)} "
-            f"Avoid when: {_sentence(item.avoid_when)}"
-        )
+        line = f"- {item.title}: {_sentence(item.use_when)}"
         if read_tools:
             line += " Read tools: " + ", ".join(read_tools) + "."
         if change_tools:
             line += (
-                " Change tools (not authorized merely by the family trigger): "
+                " Change tools (each tool's contract governs): "
                 + ", ".join(change_tools)
-                + "; follow each tool's exact contract."
+                + "."
             )
         lines.append(line)
-    if other_families:
-        lines.append(
-            "Additional shipped families may require an operator path, be "
-            "report-only, or be unavailable here: "
-            + ", ".join(other_families)
-            + "."
-        )
     lines.append(
-        "Read `daecore://capabilities` only when the full capability map or current "
-        "delivery and intent posture matters. Each tool description remains the exact "
-        "call contract."
+        "Read `daecore://capabilities` when the full map or the agent-use "
+        "policy matters."
     )
     rendered = "\n".join(lines) + "\n"
-    if (
-        len(rendered.encode("utf-8")) > MAX_COMPACT_SUMMARY_BYTES
-        or len(rendered.split()) > MAX_COMPACT_SUMMARY_WORDS
-    ):
-        raise AdoptionCatalogError("compiled capability summary exceeds its budget")
+    size = len(rendered.encode("utf-8"))
+    if size > MAX_COMPACT_SUMMARY_BYTES:
+        raise AdoptionCatalogError(
+            f"compiled capability summary exceeds its budget: {size} bytes "
+            f"against {MAX_COMPACT_SUMMARY_BYTES}; shorten a family's use_when "
+            "so the MCP instruction block stays within what Claude Code shows"
+        )
     return rendered
 
 
@@ -650,7 +641,6 @@ __all__ = [
     "CAPABILITY_RESOURCE_SCHEMA_VERSION",
     "MAX_CAPABILITY_RESOURCE_BYTES",
     "MAX_COMPACT_SUMMARY_BYTES",
-    "MAX_COMPACT_SUMMARY_WORDS",
     "build_adoption_snapshot",
     "render_compact_capability_summary",
 ]

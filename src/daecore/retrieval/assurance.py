@@ -81,7 +81,7 @@ def assurance_declarations() -> FeatureDeclarations:
                 use_when=(
                     "Prior evidence could help, approved sources need catch-up, a later "
                     "source needs sync connect SOURCE, or automatic sync must be "
-                    "repaired with sync --auto rather than treated as routine setup."
+                    "repaired with sync --auto."
                 ),
                 avoid_when=(
                     "Skip recall when the task is self-contained. Do not invent native "

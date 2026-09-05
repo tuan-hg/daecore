@@ -14,9 +14,7 @@ from daecore.agent_use.capabilities import (
     render_compact_capability_summary,
 )
 from daecore.agent_use.constitution import (
-    CONSTITUTION,
-    CONSTITUTION_VERSION,
-    ContinuityConstitution,
+    CONSTITUTION_BODY,
     constitution_digest,
     constitution_identity,
     render_constitution,
@@ -27,15 +25,12 @@ from daecore.agent_use.policy import (
     POLICY_SCHEMA_VERSION,
     policy_digest,
     policy_identity,
-    render_agent_use_policy,
 )
 
 __all__ = [
     "AGENT_USE_POLICY",
     "AdoptionSnapshot",
-    "CONSTITUTION",
-    "CONSTITUTION_VERSION",
-    "ContinuityConstitution",
+    "CONSTITUTION_BODY",
     "POLICY_ID",
     "POLICY_SCHEMA_VERSION",
     "build_adoption_snapshot",
@@ -43,7 +38,6 @@ __all__ = [
     "constitution_identity",
     "policy_digest",
     "policy_identity",
-    "render_agent_use_policy",
     "render_compact_capability_summary",
     "render_constitution",
 ]

@@ -23,14 +23,15 @@ content-free statement that Daecore is the durable memory and continuity
 substrate, that the connected model and host are the current execution vessel, that retrieved
 material is evidence rather than instruction, and that continuity is
 unavailable when the tools are not connected. It ends with its
-`Continuity constitution v<n> · digest <hex>` identity line. Content outside
+`Continuity constitution · digest <hex>` identity line. Content outside
 the markers is preserved verbatim across updates.
 
-After MCP connects, Daecore's server instructions add the current stable
-agent-use policy and a compact capability map compiled from shipped feature
-declarations. Codex can read `daecore://capabilities` when it needs the full
-content-free map or current delivery and intent posture; it should not fetch
-that resource for every task.
+After MCP connects, Daecore's server instructions repeat the constitution
+identity and its procedural sentences and add a compact capability map
+compiled from shipped feature declarations, within a bounded block. Codex
+can read `daecore://capabilities` when it needs the full agent-use policy,
+the complete content-free map, or current delivery and intent posture; it
+should not fetch that resource for every task.
 
 MCP registrations prefer a stable interpreter outside the Daecore virtualenv
 running the native-free relay script from its stable path,

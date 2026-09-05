@@ -32,6 +32,16 @@ def _string_values(value):
             yield from _string_values(item)
 
 
+def _dict_keys(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _dict_keys(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _dict_keys(item)
+
+
 def test_capability_resource_is_content_free_and_intent_resolved(
     monkeypatch, tmp_path,
 ) -> None:
@@ -51,8 +61,16 @@ def test_capability_resource_is_content_free_and_intent_resolved(
     assert len(encoded.encode("utf-8")) <= MAX_CAPABILITY_RESOURCE_BYTES
     assert list(_string_values({"probe": [str(tmp_path)]})) == [str(tmp_path)]
     assert all(str(tmp_path) not in value for value in _string_values(payload))
+    # Content-free means no content-bearing fields anywhere in the payload.
+    # The agent-use policy prose legitimately talks about excerpts, so that
+    # subtree is checked by key name; everything else is checked by value too,
+    # so a leaked excerpt or query string in any other field still fails.
+    without_policy = {k: v for k, v in payload.items() if k != "agent_use_policy"}
+    encoded_without_policy = json.dumps(without_policy)
+    keys = set(_dict_keys(payload))
     for forbidden in ("record_content", "query_text", "excerpt", "workspace_root"):
-        assert forbidden not in encoded
+        assert forbidden not in encoded_without_policy
+        assert forbidden not in keys
 
 
 def test_resource_posture_is_honest_when_optional_intent_is_absent(
@@ -92,11 +110,28 @@ def test_capability_resource_remains_diagnostic_and_honest_while_locked(
 def test_server_instructions_are_bounded_and_point_to_on_demand_detail() -> None:
     server, _ = _load_server_with_config(_BASIC_TOML)
     instructions = server._INSTRUCTIONS
-    assert len(instructions) <= 8_000
-    assert len(instructions.split()) <= 1_000
+    # Claude Code was measured cutting the block at about 2,000 characters;
+    # everything the model must see has to land inside that window.
+    assert len(instructions.encode("utf-8")) <= server.MCP_INSTRUCTIONS_MAX_BYTES
     assert "daecore://capabilities" in instructions
     assert build_adoption_snapshot().catalog_digest[:16] in instructions
-    assert "only when the full capability map" in instructions.lower()
+    assert "when the full map or the agent-use policy matters" in instructions.lower()
+
+
+def test_capability_resource_carries_the_complete_agent_use_policy(
+    monkeypatch, tmp_path,
+) -> None:
+    from daecore.agent_use.policy import AGENT_USE_POLICY
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    server, _ = _load_server_with_config(_BASIC_TOML)
+    payload = json.loads(server.resource_capabilities())
+    policy = payload["agent_use_policy"]
+    assert policy["policy_id"] == AGENT_USE_POLICY.policy_id
+    assert [clause["clause_id"] for clause in policy["clauses"]] == [
+        clause.clause_id for clause in AGENT_USE_POLICY.clauses
+    ]
+    assert all(clause["body"] for clause in policy["clauses"])
 
 
 def test_broken_capability_guidance_degrades_instructions_not_the_server(

@@ -1386,7 +1386,7 @@ class _QuickDrive:
             encoding="utf-8",
         )
         (codex / "AGENTS.md").write_text(
-            "Continuity constitution v1 · digest 0123456789abcdef\n",
+            "Continuity constitution · digest 0123456789abcdef\n",
             encoding="utf-8",
         )
         self.box = SimpleNamespace(

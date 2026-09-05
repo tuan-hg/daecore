@@ -206,10 +206,10 @@ other MCP host, add an entry by hand to that host's own server configuration
 }
 ```
 
-Restart the host afterwards. For substantive tasks, the installed
-Constitution directs the agent to consider Daecore proactively after the real
-task is known and to use the appropriate continuity operation when it can
-materially improve the work; session start itself performs no retrieval.
+Restart the host afterwards. The installed Constitution directs the agent to
+recall from Daecore before asking the user about a past decision or precedent,
+to store a durable decision or a verified trap with its reason, and to correct
+a recalled memory that proves wrong; session start itself performs no retrieval.
 The recall
 surface is fixed and hand-built — workspace `[[sources]]` blocks in
 `~/.daecore/daecore.toml` control what gets indexed, not what tools exist.
@@ -221,8 +221,9 @@ The agent sees:
   relevance alone. `max_results` is a single budget shared across both
   channels, not a cap each: the cut runs on the shared order, so neither
   channel is owed a slot it did not earn. Results carry explicit provenance,
-  standing, governance, and lifecycle labels rather than a cross-channel
-  authority score; the packet invents no automatic winner. `focus` selects
+  governance, and lifecycle labels rather than a cross-channel authority
+  score; every owned memory also shows its creation date and how often and
+  when it was last credited; the packet invents no automatic winner. `focus` selects
   presentation only — headings and cue emphasis — and never changes the
   query, the candidates, the scores, the order, or the excerpts, so the same
   query returns the same evidence under every focus. Use `rationale` for
@@ -236,8 +237,10 @@ The agent sees:
   evolution: corpus hits merged with generated-memory's bi-temporal chain,
   sorted by date rather than relevance.
 - `recall_history()` — zero-query recency browse answering "what
-  was just worked on": the most-recently-modified items across corpus and
-  written + imported memory (derived excluded), newest first.
+  was just worked on": the most-recently-written items across corpus and
+  written + imported memory (derived excluded), newest first. A recall
+  credit does not move a memory here, and the chunks of one imported file
+  collapse onto their newest chunk with a section count.
 
 Returned evidence references are typed by owner (`mem_`, `imp_`, `corp_`,
 and the event/correction/edge namespaces). Human CLI output abbreviates the
