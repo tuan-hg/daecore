@@ -297,18 +297,18 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
             if accelerated is not None:
                 profile_path = Path(session.end_profiling())
                 events = json.loads(profile_path.read_text(encoding='utf-8'))
+            outputs_ok = bool(outputs) and all(
+                np.asarray(output).size > 0
+                and np.isfinite(np.asarray(output, dtype=np.float64)).all()
+                for output in outputs
+            )
+            if not outputs_ok:
+                return 'the graph produced empty or non-finite outputs'
+            if accelerated is None:
+                return None
+            return _profile_placement_failure(events, accelerated)
         except Exception as exc:  # noqa: BLE001 - the failed proof, as a reason
             return f'the probe could not run: {type(exc).__name__}: {exc}'
-        outputs_ok = bool(outputs) and all(
-            np.asarray(output).size > 0
-            and np.isfinite(np.asarray(output, dtype=np.float64)).all()
-            for output in outputs
-        )
-        if not outputs_ok:
-            return 'the graph produced empty or non-finite outputs'
-        if accelerated is None:
-            return None
-        return _profile_placement_failure(events, accelerated)
     finally:
         # The session holds its profile file open until profiling ends, and
         # Windows will not remove the directory while it is; every exit has

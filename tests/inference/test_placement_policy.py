@@ -180,6 +180,24 @@ def test_a_strict_chain_is_proved_with_cpu_fallback_disabled(
     assert options.entries == {'session.disable_cpu_ep_fallback': '1'}
 
 
+def test_a_fault_after_the_graph_ran_is_a_reason_not_a_traceback(
+    monkeypatch, tmp_path,
+):
+    """An output the probe cannot judge (here, text) fails inside the guard
+    like a fault before the run, so the session is released and the temp
+    directory can drop instead of a traceback keeping both alive."""
+    ort, np, _options, _constructed = _fake_ort(
+        monkeypatch, tmp_path, realized=[DML], events=[_event(DML, 'MatMul')],
+    )
+    monkeypatch.setattr(
+        _FakeSession, 'run', lambda self, names, feeds: [np.array(['text'])],
+    )
+
+    reason = _execute_probe_graph(ort, np, tmp_path / 'model.onnx', [DML])
+    assert reason is not None
+    assert reason.startswith('the probe could not run: ValueError')
+
+
 def test_a_chain_with_a_cpu_allowance_keeps_fallback_enabled(
     monkeypatch, tmp_path,
 ):
