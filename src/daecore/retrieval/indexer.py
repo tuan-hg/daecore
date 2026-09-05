@@ -2368,45 +2368,6 @@ def _source_identity(src: Path, repo_root: Path | str) -> tuple[str, Path] | Non
         return None
 
 
-def files_modified_since_indexed(config: Config) -> list[Path]:
-    """Source files whose mtime is newer than the index's `indexed_at`.
-
-    Returns absolute paths. Empty list if the index doesn't exist yet or the
-    timestamp can't be read (caller decides what to do).
-    """
-    from daecore.storage.index_generations import resolve_index_path
-
-    if not resolve_index_path(Path(config.index_path)).exists():
-        return []
-    threshold = _read_indexed_at_threshold(config)
-    if threshold is None:
-        return []
-    out: list[Path] = []
-    for src, observed in _walk_source_files(config):
-        if observed.st_mtime <= threshold:
-            continue
-        identity = _source_identity(src, config.repo_root)
-        if identity is not None:
-            out.append(identity[1])
-    return out
-
-
-def _read_indexed_at_threshold(config: Config) -> float | None:
-    """The served index's freshness watermark, or None when it cannot be read."""
-    conn = None
-    try:
-        conn = storage.open_db(str(config.index_path))
-        return _indexed_at_threshold(conn)
-    except Exception:
-        return None
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-
 @dataclasses.dataclass(frozen=True)
 class SweepReport:
     """What one startup change sweep found and what each substage cost.
@@ -2544,31 +2505,10 @@ def _current_source_file_map(config: Config) -> dict[str, Path]:
     }
 
 
-_ALL_CORPUS_WORKSPACES = object()
-
-
-def _corpus_source_paths_in_index(
-    config: Config,
-    *,
-    workspace_id: str | None | object,
-) -> set[str]:
-    """Chunk-bearing corpus source paths in the index; see ``_indexed_source_paths``."""
-    conn = storage.open_db(str(config.index_path))
-    try:
-        return _indexed_source_paths(
-            conn, workspace_id=workspace_id, include_parser_entries=False,
-        )
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
-
 def _indexed_source_paths(
     conn,
     *,
-    workspace_id: str | None | object,
+    workspace_id: str | None,
     include_parser_entries: bool,
 ) -> set[str]:
     """Source paths the index knows for one workspace scope.
@@ -2581,22 +2521,17 @@ def _indexed_source_paths(
     mtime moving, and an unsupported verdict can be a property of the
     installation (a size limit, an optional parser extra) rather than of the
     file, so those paths stay unknown and the next start re-attempts them.
-    ``None`` means no trustworthy workspace scope and returns no paths; the
-    private ``_ALL_CORPUS_WORKSPACES`` sentinel compares every workspace.
+    ``None`` means no trustworthy workspace scope and returns no paths.
     Memory rows are excluded: their provenance is not a file.
     """
     if workspace_id is None:
         return set()
-    scoped = workspace_id is not _ALL_CORPUS_WORKSPACES
+    params = (str(workspace_id),)
     sql = (
         "SELECT DISTINCT source_path FROM chunks "
         "WHERE memory_id IS NULL AND source_path IS NOT NULL "
-        "AND source_path <> ''"
+        "AND source_path <> '' AND COALESCE(workspace_id, '') = ?"
     )
-    params: tuple[str, ...] = ()
-    if scoped:
-        sql += " AND COALESCE(workspace_id, '') = ?"
-        params = (str(workspace_id),)
     paths = {str(row['source_path']) for row in conn.execute(sql, params).fetchall()}
     if include_parser_entries:
         # `workspace_id` is NOT NULL and leads the primary key here, so the
@@ -2605,12 +2540,9 @@ def _indexed_source_paths(
         sql = (
             "SELECT DISTINCT source_path FROM ingestion_report_entries "
             "WHERE entry_kind = 'parser' "
-            "AND parser_disposition IN ('parsed', 'empty')"
+            "AND parser_disposition IN ('parsed', 'empty') "
+            "AND workspace_id = ?"
         )
-        params = ()
-        if scoped:
-            sql += " AND workspace_id = ?"
-            params = (str(workspace_id),)
         paths.update(
             str(row['source_path']) for row in conn.execute(sql, params).fetchall()
         )
@@ -2623,22 +2555,86 @@ def _reembed_content_drift(config: Config) -> str | None:
     never re-reads sources, so a content change means a re-vector would stamp
     stale text as fresh — the caller must fall back to a full build instead.
 
-    Coverage: modified/added sources are caught by mtime
-    (``files_modified_since_indexed`` > ``indexed_at``); removed sources by the
-    corpus source-path set diff. Residual: a file restored with a BACKDATED
-    mtime (``cp -p`` / ``rsync -a`` / tar) escapes the mtime check — accepted,
-    since a full ``refresh`` re-parses unconditionally and self-heals it."""
-    modified = files_modified_since_indexed(config)
+    Each enabled workspace is resolved from the source set the last build
+    pinned (re-walked for current mtimes, the way the daemon's readers
+    resolve it) and compared against its own indexed rows. Diffing every
+    workspace's rows against one workspace's file map read the other
+    workspaces' sources as removed, so a shared index could never take the
+    re-embed path.
+
+    Coverage: modified/added sources are caught by mtime (newer than
+    ``indexed_at``); removed sources by the per-workspace source-path set
+    diff. An indexed workspace that is no longer enabled, rows that belong to
+    no workspace, and a workspace that cannot be resolved are drift too,
+    because a full build would not reproduce them. Residual: a file restored
+    with a BACKDATED mtime (``cp -p`` / ``rsync -a`` / tar) and a directory
+    that discovery would newly admit escape the check — accepted, since a
+    full ``refresh`` re-parses unconditionally and self-heals both.
+
+    Runs twice per re-embed, the second time inside the activation with the
+    daemon stopped, so it reads the served generation once and never raises
+    past a workspace fault: an exception there would roll a finished rebuild
+    back. It opens no admission session, which is what lets it precede the
+    residency gate."""
+    from daecore.workspace.registry import load_registry
+
+    # Uncached on purpose: the second run follows a rebuild long enough for
+    # the registry to have changed.
+    enabled = {
+        str(entry.workspace_id): entry
+        for entry in load_registry().enabled_workspaces()
+    }
+    if not enabled:
+        return "no enabled workspace is registered"
+    try:
+        conn = storage.open_db_readonly(str(config.index_path), allow_wal=True)
+    except Exception as exc:
+        return f"the served index cannot be read ({exc})"
+    try:
+        threshold = _indexed_at_threshold(conn)
+        rows = conn.execute(
+            "SELECT DISTINCT COALESCE(workspace_id, ''), source_path "
+            "FROM chunks WHERE memory_id IS NULL "
+            "AND source_path IS NOT NULL AND source_path <> ''"
+        ).fetchall()
+    finally:
+        conn.close()
+    if threshold is None:
+        return "the index freshness watermark cannot be read"
+    indexed: dict[str, set[str]] = {}
+    for workspace_id, source_path in rows:
+        indexed.setdefault(str(workspace_id), set()).add(str(source_path))
+    if "" in indexed:
+        return f"{len(indexed[''])} indexed source file(s) belong to no workspace"
+    dropped = set(indexed) - set(enabled)
+    if dropped:
+        return f"{len(dropped)} indexed workspace(s) are no longer enabled"
+    modified = 0
+    removed = 0
+    for workspace_id, entry in enabled.items():
+        try:
+            workspace_config = _resolve_workspace_config(
+                entry,
+                embedder_model=config.embedder_model,
+                manifest_index_path=config.index_path,
+            )
+            current = (
+                None
+                if workspace_config is None
+                else _current_source_identities(workspace_config)
+            )
+        except Exception as exc:
+            return f"workspace {workspace_id} could not be resolved ({exc})"
+        if current is None:
+            return f"workspace {workspace_id} could not be resolved"
+        modified += sum(
+            1 for _path, mtime in current.values() if mtime > threshold
+        )
+        removed += len(indexed.get(workspace_id, set()) - set(current))
     if modified:
-        return f"{len(modified)} source file(s) changed since the last build"
-    removed = _corpus_source_paths_in_index(
-        config,
-        workspace_id=_ALL_CORPUS_WORKSPACES,
-    ) - set(
-        _current_source_file_map(config)
-    )
+        return f"{modified} source file(s) changed since the last build"
     if removed:
-        return f"{len(removed)} indexed source file(s) no longer exist"
+        return f"{removed} indexed source file(s) no longer exist"
     return None
 
 
@@ -3904,7 +3900,10 @@ def reembed_index(
     # the freshness markers (config_hash + indexed_at) would stamp stale text
     # as current — a green refresh hiding wrong recall. A full build is the
     # right action then (it picks up the content AND the embedder swap), so
-    # fall back to it rather than silently re-vectoring stale content.
+    # fall back to it rather than silently re-vectoring stale content. The
+    # check resolves workspaces without an admission session, so it may run
+    # ahead of the residency gate below; it has to, because its fallback
+    # re-gates as FULL.
     drift = _reembed_content_drift(config)
     if drift is not None:
         term.step(
@@ -4157,7 +4156,10 @@ def _residency_gate(config: Config, build_class, *, embedder_providers=None):
     Called ahead of workspace resolution on purpose: the admission Stage-3
     embedder is the earliest session a build constructs, so the escalation check
     has to fire before the first `_resolve_workspace_config`, or a live build
-    could load a model it was about to be told it has no room for. Under an
+    could load a model it was about to be told it has no room for. The one
+    resolution that precedes the gate is the re-embed content-drift check: it
+    keeps `embed_for_admission` False, so no session exists, and its verdict
+    decides which build class is gated. Under an
     already-offline-postured context the daemon is fenced and this build owns the
     machine, but an offline verdict still refuses because the fence cannot
     manufacture memory. DELTA/scoped builds are never gated (an incremental

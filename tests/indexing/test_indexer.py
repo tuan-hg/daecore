@@ -470,10 +470,12 @@ class ReembedOnlyTests(unittest.TestCase):
             finally:
                 conn.close()
 
-    def test_reembed_falls_back_to_full_when_source_modified(self):
-        # Content-drift guard: a modified source means re-vectoring the existing
-        # chunks would stamp stale text as fresh. reembed must fall back to a
-        # full build (re-reads sources + swaps the embedder), NOT re-vector.
+    def test_reembed_falls_back_to_full_on_content_drift(self):
+        # Content-drift guard: a re-embed re-vectors the existing chunks, so a
+        # changed corpus means it would stamp stale text as fresh. reembed must
+        # fall back to a full build (re-reads sources + swaps the embedder),
+        # NOT re-vector. The drift verdicts themselves are pinned by
+        # tests/indexing/test_reembed_content_drift.py.
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'index.db'
@@ -482,8 +484,8 @@ class ReembedOnlyTests(unittest.TestCase):
             )
             cfg = self._build_minimal_config(Path(tmp), db)
             with (
-                patch.object(indexer, 'files_modified_since_indexed',
-                             return_value=[Path('changed.md')]),
+                patch.object(indexer, '_reembed_content_drift',
+                             return_value='1 source file(s) changed since the last build'),
                 patch.object(indexer, 'build_index',
                              return_value={'chunk_count': 99}) as bi,
                 patch.object(indexer, '_reembed_core') as core,
@@ -492,27 +494,6 @@ class ReembedOnlyTests(unittest.TestCase):
             bi.assert_called_once()
             core.assert_not_called()
             self.assertEqual(out['chunk_count'], 99)
-
-    def test_reembed_falls_back_to_full_when_source_removed(self):
-        # Isolate the removed-source branch: no modified files, but the seeded
-        # corpus source_paths are absent on disk (config sources=()), so the
-        # corpus set-diff flags drift and reembed defers to a full build.
-        from unittest.mock import patch
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / 'index.db'
-            self._seed_real_index(
-                db, dim=4, n=4, embedder_model='old/model-sentinel',
-            )
-            cfg = self._build_minimal_config(Path(tmp), db)  # sources=()
-            with (
-                patch.object(indexer, 'files_modified_since_indexed', return_value=[]),
-                patch.object(indexer, 'build_index',
-                             return_value={'chunk_count': 7}) as bi,
-                patch.object(indexer, '_reembed_core') as core,
-            ):
-                indexer.reembed_index(cfg)
-            bi.assert_called_once()
-            core.assert_not_called()
 
 
 class RerankerImportPathTests(unittest.TestCase):

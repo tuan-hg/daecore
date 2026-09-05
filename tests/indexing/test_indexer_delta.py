@@ -120,8 +120,8 @@ def _meta(db_path: Path, key: str) -> str | None:
 def _set_watermark(db_path: Path, epoch: float) -> None:
     """Force the index freshness watermark to a fixed value.
 
-    Discovery (`files_modified_since_indexed`) keys off `indexed_at_micro`
-    first, then `indexed_at` (see `_indexed_at_threshold`). Both are set so
+    The freshness watermark (`_indexed_at_threshold`) is `indexed_at_micro`
+    first, then `indexed_at`. Both are set so
     a test can place the watermark decades in the past, well below file
     mtimes it also fixes — making mid-batch-failure re-discovery
     deterministic regardless of the real wall clock.
