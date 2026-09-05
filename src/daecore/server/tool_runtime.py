@@ -37,6 +37,7 @@ from daecore import envconf  # noqa: E402
 from daecore.server.attribution import (  # noqa: E402
     _PROCESS_SESSION_ID,  # noqa: F401 — shared ctx-less identity, one per process
     extract_agent_attribution,
+    telemetry_client_id,
 )
 
 _T = TypeVar('_T')
@@ -151,6 +152,58 @@ def harden_registered_tool_arguments(fastmcp: Any) -> None:
     _CONTENT_READINESS_TOOLS.update(content_readiness_tools)
 
 
+@functools.lru_cache(maxsize=1)
+@functools.cache
+def write_audit_tools() -> frozenset[str]:
+    """The public tools whose operations mutate memory.
+
+    Every call to one of them leaves a content-free `write_audit` row beside
+    the `read_audit` rows the read tools write, so a session's Daecore use
+    can be counted on both sides from one plaintext log. Derived from the
+    operation registry, the one owner of which entrypoints mutate, so a new
+    mutating tool is audited without a second list to maintain; a test pins
+    the expected set. Resolved lazily and once: the registry is not needed to
+    import this module, and no guarded call walks it again.
+    """
+    from daecore.operations.registry import (
+        MCP_ENTRYPOINT_OPERATION_TYPES,
+        OPERATION_REGISTRY,
+    )
+
+    return frozenset(
+        name
+        for name, operation_type in MCP_ENTRYPOINT_OPERATION_TYPES.items()
+        if any(
+            claim.effect.value != 'observe'
+            for claim in OPERATION_REGISTRY[operation_type].authorities
+        )
+    )
+
+
+def _emit_write_audit(
+    tool_name: str,
+    ctx: Any | None,
+    outcome: str,
+    duration_ms: float,
+) -> None:
+    """Best-effort audit row; telemetry can never change a tool's result."""
+    try:
+        from daecore.observability.event_log import append_mcp_event
+
+        runtime, session = extract_agent_attribution(ctx)
+        append_mcp_event(
+            'write_audit',
+            'info',
+            tool=tool_name,
+            requester=runtime,
+            client_id=telemetry_client_id(runtime, session),
+            outcome=outcome,
+            duration_ms=round(duration_ms, 1),
+        )
+    except Exception:  # noqa: BLE001 — audit failure cannot surface to the caller
+        pass
+
+
 def mcp_tool_guard(
     tool_name: str,
     *,
@@ -171,13 +224,33 @@ def mcp_tool_guard(
         @functools.wraps(fn)
         def _wrapped(*args: Any, **kwargs: Any) -> _T:
             ctx = _extract_ctx(args, kwargs)
-            return run_mcp_tool(
-                tool_name,
-                ctx,
-                lambda: fn(*args, **kwargs),
-                breach_check=breach_check,
-                content_readiness=content_readiness,
-            )
+            audited = tool_name in write_audit_tools()
+            started = time.perf_counter()
+            outcome = 'completed'
+            try:
+                return run_mcp_tool(
+                    tool_name,
+                    ctx,
+                    lambda: fn(*args, **kwargs),
+                    breach_check=breach_check,
+                    content_readiness=content_readiness,
+                )
+            except BaseException as exc:
+                # Every refusal the runtime raises is an `McpError`; its code
+                # is what tells a throttled or fenced call from a failure.
+                code = getattr(getattr(exc, 'error', None), 'code', None)
+                outcome = f'error:{type(exc).__name__}' + (
+                    f':{code}' if code is not None else ''
+                )
+                raise
+            finally:
+                if audited:
+                    _emit_write_audit(
+                        tool_name,
+                        ctx,
+                        outcome,
+                        (time.perf_counter() - started) * 1000,
+                    )
 
         # Census marker: the public-tool guard test proves every registered
         # tool passes through this one guard (and so through its rate limiter)
@@ -814,8 +887,7 @@ def _extract_ctx(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any | None:
 
 def _client_id(ctx: Any | None) -> str:
     """Stable telemetry identity: ``runtime:session`` (see server.attribution)."""
-    runtime, session = extract_agent_attribution(ctx)
-    return f'{runtime}:{session}'
+    return telemetry_client_id(*extract_agent_attribution(ctx))
 
 
 def _acquire_worker_slot() -> bool:

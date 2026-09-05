@@ -62,6 +62,15 @@ def memory_producer_id(agent_runtime: str | None) -> str:
     return normalized
 
 
+def telemetry_client_id(agent_runtime: str | None, agent_session: str | None) -> str:
+    """The ``runtime:session`` identity every telemetry row carries.
+
+    One spelling for read-audit, write-audit, rate-limit, timeout, and busy
+    rows, so one session can be followed across all of them.
+    """
+    return f'{agent_runtime or _UNKNOWN_RUNTIME}:{agent_session}'
+
+
 def relay_episode(ctx) -> str | None:
     """The relay-attested connection episode, or None when unattested.
 

@@ -139,6 +139,22 @@ _MCP_EVENTS = {
         'scores': LIST,
         'scope': DICT,
         'requester': STR,
+        # `runtime:session` identity and the memory channel's degradation
+        # state, so per-session adoption and channel health can be read from
+        # this plaintext log without opening the sealed query log.
+        'client_id': STR,
+        'degraded': BOOL,
+        'degradation_reason': NULLABLE_STR,
+    }),
+    # One row per public write-tool call: which tool, which host and session,
+    # how it ended, how long it took. No memory identity or content — the
+    # tool response already told the caller what happened.
+    'write_audit': _schema(optional={
+        'tool': STR,
+        'requester': STR,
+        'client_id': STR,
+        'outcome': STR,
+        'duration_ms': NUMBER,
     }),
     'rate_limited': _schema(optional={
         'tool': STR,

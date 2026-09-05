@@ -19,6 +19,7 @@ import time
 from mcp.server.mcpserver import Context
 
 from daecore.server import mcp  # mcp is bound before tools is imported
+from daecore.server.attribution import telemetry_client_id
 from daecore.server.search.degradation import (
     CORPUS_EMBEDDER_UNAVAILABLE as _CORPUS_EMBEDDER_DEGRADATION,
 )
@@ -618,6 +619,12 @@ def recall(
                 'recall_focus': resolved_focus,
             },
             requester=agent_runtime or 'unknown',
+            client_id=telemetry_client_id(agent_runtime, agent_session),
+            degraded=bool(memory_channel_state.get('degraded')),
+            degradation_reason=(
+                str(memory_channel_state.get('reason'))
+                if memory_channel_state.get('reason') else None
+            ),
             duration_ms=round(elapsed_ms, 1),
         )
     except Exception:  # noqa: BLE001 — audit must never break recall
@@ -929,6 +936,7 @@ def _make_timeline_recall_tool():
                 ],
                 scope={"memory_membership": "installation_global"},
                 requester=agent_runtime or "unknown",
+                client_id=telemetry_client_id(agent_runtime, agent_session),
                 duration_ms=round(elapsed_ms, 1),
             )
         except Exception:  # noqa: BLE001 — audit must never break recall
@@ -1080,6 +1088,7 @@ def _make_history_recall_tool():
                 scores=[],
                 scope={"memory_membership": "installation_global"},
                 requester=agent_runtime or "unknown",
+                client_id=telemetry_client_id(agent_runtime, agent_session),
                 duration_ms=round(elapsed_ms, 1),
             )
         except Exception:  # noqa: BLE001 — audit must never break recall
@@ -1092,12 +1101,14 @@ def _make_history_recall_tool():
     _tool.__name__ = tool_name
     _tool.__doc__ = (
         "Fixed recency browse: 'what was just worked on?'\n\n"
-        "Returns the most-recently-MODIFIED items across source documents and "
+        "Returns the most-recently-WRITTEN items across source documents and "
         "owned/imported memory, newest first (up to 25 items). No query or "
         "embedding — recency is a different operation from relevance, which is "
         "why it is a separate tool rather than a `recall` focus.\n\n"
         "Ordering signal:\n"
-        "  - Memory records: ordered by updated_at (true wall-clock write time).\n"
+        "  - Memory records: ordered by the revision's write time; a recall "
+        "credit does not move a memory here. Chunks of one imported file "
+        "collapse onto the newest with a section count.\n"
         "  - Source docs: ordered by corpus_date (frontmatter/git-commit date).\n\n"
         "Non-mutating: records no delivery, query, or lifecycle credit.\n\n"
         "Honest degradation: source items appear only when `corpus_date` is "

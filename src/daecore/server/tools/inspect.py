@@ -11,6 +11,7 @@ import time
 from mcp.server.mcpserver import Context
 
 from daecore.server import mcp  # mcp is bound before tools is imported
+from daecore.server.attribution import telemetry_client_id
 from daecore.server.tool_runtime import mcp_tool_guard
 
 
@@ -72,7 +73,7 @@ def inspect_memory(
     )
     from daecore.server.search.service import execute_inspection
     t0 = time.perf_counter()
-    agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
+    agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
     stale = False
 
     try:
@@ -133,6 +134,7 @@ def inspect_memory(
             scores=[],
             scope={'stale_reference': stale},
             requester=agent_runtime or 'unknown',
+            client_id=telemetry_client_id(agent_runtime, agent_session),
             duration_ms=round(elapsed_ms, 1),
         )
     except Exception:  # noqa: BLE001 - audit failure cannot hide evidence
