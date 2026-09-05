@@ -709,15 +709,18 @@ def _content_serving_cold() -> str | None:
 
     Components:
       - ``'recall-path'``: the embedder/searcher singletons are not published.
-      - ``'reranker'``: rerank is enabled and the session is neither primed
-        nor in the failed/backoff state. This covers BOTH the
-        construct-inline hazard (no init attempt yet) and the first-inference
-        hazard: a constructed-but-unprimed session is invoked by ``_rerank``,
-        and on accelerator providers the first inference pays the deferred
+      - ``'reranker'``: rerank is enabled, the active profile serves a
+        rerank realization, and the session is neither primed nor in the
+        failed/backoff state. This covers BOTH the construct-inline hazard
+        (no init attempt yet) and the first-inference hazard: a
+        constructed-but-unprimed session is invoked by ``_rerank``, and on
+        accelerator providers the first inference pays the deferred
         graph/kernel work — the same multi-second cost as construction.
         A FAILED reranker (``_reranker_failed_at`` set) admits recall: the
         search path serves fusion-only (its designed fallback) and
-        ``_init_reranker``'s own backoff governs the retry.
+        ``_init_reranker``'s own backoff governs the retry. A profile that
+        registers no rerank realization (``_reranker_unserved``) is warm:
+        fusion order is what it serves, and there is no session to prime.
 
     Never loads anything itself (None checks + attribute reads only), and any
     introspection surprise reads as warm — this feeds an availability gate,
@@ -730,6 +733,7 @@ def _content_serving_cold() -> str | None:
         return 'recall-path'
     try:
         if (searcher._rerank_requested()
+                and not searcher._reranker_unserved
                 and not searcher._reranker_warmed
                 and searcher._reranker_failed_at is None):
             return 'reranker'

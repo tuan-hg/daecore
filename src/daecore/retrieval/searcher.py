@@ -80,6 +80,21 @@ def _build_expansion_metadata(
 _ADAPTIVE_TOPK_POLICY = AdaptiveTopKPolicy()
 
 
+def _reranking_unserved() -> bool:
+    """Whether the active execution profile registers no rerank realization.
+
+    An unreadable profile reads as served: the searcher then looks cold to
+    the warm-admission gate, which refuses once and starts the background
+    warm whose `_init_reranker` owns the profile's own error path.
+    """
+    try:
+        from daecore.inference.profile import ModelRole, placement
+
+        return not placement(ModelRole.RERANKING).served
+    except Exception:  # noqa: BLE001 - the init path reports the profile fault
+        return False
+
+
 def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
     """Per-call recall profile — recall path, not warmup.
 
@@ -409,6 +424,12 @@ class SemanticSearcher:
         self._reranker_warmed = False
         self._reranker_init_attempted = False
         self._reranker_failed_at: float | None = None
+        # True when the active execution profile registers no rerank
+        # realization: fusion order is then the served behavior, not a cold
+        # or failed reranker. Read from the profile authority at construction
+        # so a searcher republished after an index swap carries the answer
+        # before `_init_reranker` has run on it; that method refreshes it.
+        self._reranker_unserved = _reranking_unserved()
         self._fusion_only_noted = False
         self._rerank_degradation: RerankDegradation | None = None
         self._drift: storage.DriftReport | None = None
@@ -692,6 +713,7 @@ class SemanticSearcher:
             # Breaker allows a fresh attempt — fall through and retry.
         self._reranker_init_attempted = True
         rerank_placement = placement(ModelRole.RERANKING)
+        self._reranker_unserved = not rerank_placement.served
         if not rerank_placement.served:
             # The registered serving behavior, not a failure: no breaker
             # accounting, no retry churn, no degradation record.

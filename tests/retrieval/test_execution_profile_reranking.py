@@ -25,6 +25,7 @@ def _empty_searcher():
     instance._reranker_warmed = False
     instance._reranker_init_attempted = False
     instance._reranker_failed_at = None
+    instance._reranker_unserved = False
     instance._effective_reranker_model = lambda: 'daecore/gte-reranker-modernbert'
     return instance
 
@@ -45,6 +46,7 @@ def test_provider_failure_warns_and_keeps_fusion_order():
         instance._init_reranker()
 
     assert instance._reranker is None
+    assert instance._reranker_unserved is False
     assert 'reranker skipped' in stderr.getvalue()
     assert 'fusion-only' in stderr.getvalue()
     assert instance.rerank_degradation.code == 'rerank-failed'
@@ -56,6 +58,9 @@ def test_fusion_only_profile_is_designed_posture_not_degradation():
         instance._init_reranker()
 
     assert instance._reranker is None
+    # The warm-admission gate reads this: an unserved role is warm, not a
+    # session that never primes.
+    assert instance._reranker_unserved is True
     assert 'not served by the active execution profile' in stderr.getvalue()
     assert instance.rerank_degradation is None
     assert circuit.snapshot_all() == {}
@@ -100,3 +105,21 @@ def test_mid_rerank_worker_crash_returns_the_existing_fusion_order():
     assert instance._reranker is None
     assert instance.rerank_degradation.code == 'rerank-failed'
     assert 'returning fusion-order candidates' in stderr.getvalue()
+
+
+def test_a_new_searcher_reads_the_rerank_placement_from_the_profile():
+    """A searcher republished after an index swap has not run
+    `_init_reranker`; it must still answer the warm-admission gate."""
+    assert searcher._reranking_unserved() is True
+    with mock.patch('daecore.inference.profile.placement', CUDA_V1.placement):
+        assert searcher._reranking_unserved() is False
+
+
+def test_an_unreadable_profile_reads_as_served():
+    """The gate then refuses once and the background warm's `_init_reranker`
+    reports the profile fault on its own path."""
+    with mock.patch(
+        'daecore.inference.profile.placement',
+        side_effect=RuntimeError('profile record unreadable'),
+    ):
+        assert searcher._reranking_unserved() is False

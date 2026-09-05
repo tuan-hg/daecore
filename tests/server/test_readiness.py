@@ -51,6 +51,7 @@ class _Searcher:
     def __init__(self, *, requested: bool = True, failed: bool = False) -> None:
         self._requested = requested
         self._reranker_failed_at = 123.0 if failed else None
+        self._reranker_unserved = False
 
     def _rerank_requested(self) -> bool:
         return self._requested

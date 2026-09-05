@@ -69,6 +69,18 @@ Notable changes to Daecore are recorded here. The format follows
   error code on a refused or failed call, and `read_audit` rows now carry the
   calling session's identity.
 
+- **Fixed: MCP `recall` on a CPU-only installation is served instead of
+  refused forever (2026-09-05).** The CPU execution profile registers no
+  rerank realization and serves fusion order by design, but the warm-admission
+  gate that guards recall-class MCP tools read that posture as a reranker
+  that had never primed, so every `recall` through the MCP surface was
+  refused with the retryable `models_warming` error and no retry could ever
+  succeed; CLI search does not pass through that gate and kept working, which
+  is why the installed release verification failed only at its cold MCP
+  recall. A searcher now records whether the active profile serves reranking,
+  from the profile at construction and again when its reranker initializes,
+  and the gate treats an unserved role as warm.
+
 - **Fixed: the CUDA reranker is served, and the placement proof names the
   real fault (2026-09-04).** The CUDA reranker realization declared no CPU
   allowance, but ONNX Runtime keeps a graph's shape-assembly and mask nodes on

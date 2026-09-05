@@ -33,9 +33,11 @@ class _FakeSearcher:
         warmed: bool = False,
         failed: bool = False,
         rerank_requested: bool = True,
+        unserved: bool = False,
     ) -> None:
         self._reranker_warmed = warmed
         self._reranker_failed_at = 123.0 if failed else None
+        self._reranker_unserved = unserved
         self._rerank_requested_value = rerank_requested
 
     def _rerank_requested(self) -> bool:
@@ -78,6 +80,18 @@ class ContentServingColdTests(unittest.TestCase):
         from daecore.server import _state
         from daecore.server.lifecycle import _content_serving_cold
         searcher = _FakeSearcher(warmed=False, failed=True)
+        with patch.object(_state, '_model', object()), \
+                patch.object(_state, '_searcher', searcher):
+            self.assertIsNone(_content_serving_cold())
+
+    def test_an_unserved_rerank_role_is_the_warm_fusion_posture(self) -> None:
+        """A profile that registers no rerank realization (the CPU profile)
+        never constructs a session, so "unprimed" would be permanent: every
+        MCP recall on such an installation was refused as models-warming
+        while the CLI, which never passes this gate, served fusion order."""
+        from daecore.server import _state
+        from daecore.server.lifecycle import _content_serving_cold
+        searcher = _FakeSearcher(warmed=False, failed=False, unserved=True)
         with patch.object(_state, '_model', object()), \
                 patch.object(_state, '_searcher', searcher):
             self.assertIsNone(_content_serving_cold())
