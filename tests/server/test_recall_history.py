@@ -83,7 +83,6 @@ class FormatHistoryResultsTests(unittest.TestCase):
             'lane': 'generated_memory',
             'memory_id': 'wr2',
             'attention': 'established',
-            'standing': 'provisional',
             'last_modified': '2026-06-10T00:00:00+00:00',
         }
         parts = self._fmt([item])
@@ -91,7 +90,6 @@ class FormatHistoryResultsTests(unittest.TestCase):
         combined = '\n'.join(parts)
         self.assertIn('memory_id=wr2', combined)
         self.assertIn('attention=established', combined)
-        self.assertIn('standing=provisional', combined)
 
     def test_corpus_item_no_memory_id_suffix(self):
         item = {
@@ -236,9 +234,12 @@ class RecentMemoryItemsTests(unittest.TestCase):
             if resolved_origin is Origin.IMPORTED
             else {'id': _record_reference(label, content=body)}
         )
+        # The browse orders owned records by the revision's write time, so a
+        # record "written at" an instant carries it on both stamps.
         return make_record(
             body,
             **identity,
+            created_at=updated_at,
             updated_at=updated_at,
             origin=resolved_origin,
             origin_subtype=origin_subtype,
@@ -274,8 +275,8 @@ class RecentMemoryItemsTests(unittest.TestCase):
         self.assertIn(written_rec.id, ids)
         self.assertNotIn(derived_rec.id, ids)
 
-    def test_updated_at_ordering_newest_first(self):
-        """Records are sorted newest updated_at first."""
+    def test_write_time_ordering_newest_first(self):
+        """Records are sorted newest write time first."""
         from daecore.server.search import _recent_memory_items
 
         t_old = datetime(2026, 6, 10, 0, 0, 0, tzinfo=UTC)
@@ -298,8 +299,184 @@ class RecentMemoryItemsTests(unittest.TestCase):
         ids = [r['memory_id'] for r in results]
         self.assertEqual(ids, [recs[1].id, recs[2].id, recs[0].id])
 
-    def test_naive_updated_at_emits_utc_offset_sort_key(self):
-        """A tz-naive updated_at must still emit an offset-bearing ISO key, or
+    def test_a_delivery_bumped_update_stamp_does_not_make_an_old_memory_recent(self):
+        """A recall credit rewrites ``updated_at``; the browse must order on
+        the revision's write time or "what was just worked on" degrades into
+        "what was just recalled"."""
+        from daecore.server.search import _recent_memory_items
+
+        written_june = self._make_record(
+            'old-but-recalled', datetime(2026, 6, 1, tzinfo=UTC),
+        )
+        written_june.updated_at = datetime(2026, 9, 4, 19, 49, tzinfo=UTC)
+        written_august = self._make_record(
+            'newer', datetime(2026, 8, 20, tzinfo=UTC),
+        )
+        fake_store = types.SimpleNamespace(
+            list_records=lambda include_inactive=False: [written_june, written_august],
+        )
+
+        import daecore.server as _sv
+        with patch.object(_sv, '_get_memory_store', return_value=fake_store):
+            results = _recent_memory_items(25)
+
+        self.assertEqual(
+            [r['memory_id'] for r in results],
+            [written_august.id, written_june.id],
+        )
+        self.assertTrue(results[1]['last_modified'].startswith('2026-06-01'))
+
+    def test_an_imported_record_orders_by_its_source_write_time_not_a_restamp(self):
+        """A classifier re-stamp rewrites ``updated_at`` on every mirrored
+        chunk whose facets changed; the browse orders imported memory on the
+        source file's own write time, which no re-import or re-stamp moves."""
+        from daecore.memory.coordinate_runtime import SOURCE_WRITTEN_AT_KEY
+        from daecore.memory.coordinates import Origin
+        from daecore.server.search import _recent_memory_items
+
+        mirrored = self._make_record(
+            'mirror', datetime(2026, 5, 1, tzinfo=UTC),
+            origin=Origin.IMPORTED, origin_subtype='claude-code',
+            metadata={
+                '_daecore_source_path': r'C:\home\.claude\CLAUDE.md',
+                SOURCE_WRITTEN_AT_KEY: '2026-05-01T00:00:00+00:00',
+            },
+        )
+        mirrored.updated_at = datetime(2026, 9, 4, tzinfo=UTC)
+        owned = self._make_record('owned', datetime(2026, 7, 1, tzinfo=UTC))
+        fake_store = types.SimpleNamespace(
+            list_records=lambda include_inactive=False: [mirrored, owned],
+        )
+
+        import daecore.server as _sv
+        with patch.object(_sv, '_get_memory_store', return_value=fake_store), \
+                patch('daecore.sync.consent.imported_record_is_eligible', return_value=True), \
+                patch('daecore.memory.native_import.consent_state', return_value={}):
+            results = _recent_memory_items(25)
+
+        self.assertEqual(
+            [r['memory_id'] for r in results], [owned.id, mirrored.id],
+        )
+        self.assertTrue(results[1]['last_modified'].startswith('2026-05-01'))
+
+    def test_chunks_of_one_imported_file_collapse_onto_the_newest(self):
+        from daecore.memory.coordinates import Origin
+        from daecore.server.search import _recent_memory_items
+
+        source = r'C:\home\.claude\projects\p\memory\project_notes.md'
+        chunks = [
+            self._make_record(
+                f'chunk-{index}',
+                datetime(2026, 9, 5, 1, index, tzinfo=UTC),
+                origin=Origin.IMPORTED,
+                origin_subtype='claude-code',
+                metadata={
+                    '_daecore_source_path': source,
+                    '_daecore_parser_title': 'Project notes',
+                    '_daecore_chunk_index': index,
+                    '_daecore_chunk_count': 3,
+                },
+            )
+            for index in range(3)
+        ]
+        other = self._make_record('owned', datetime(2026, 9, 5, 0, 30, tzinfo=UTC))
+        fake_store = types.SimpleNamespace(
+            list_records=lambda include_inactive=False: [*chunks, other],
+        )
+
+        import daecore.server as _sv
+        with patch.object(_sv, '_get_memory_store', return_value=fake_store), \
+                patch('daecore.sync.consent.imported_record_is_eligible', return_value=True), \
+                patch('daecore.memory.native_import.consent_state', return_value={}):
+            results = _recent_memory_items(25)
+
+        self.assertEqual(len(results), 2)
+        head = results[0]
+        self.assertEqual(head['memory_id'], chunks[2].id)
+        self.assertEqual(head['title'], 'Project notes')
+        self.assertEqual(head['sections'], 3)
+        self.assertEqual(results[1]['memory_id'], other.id)
+        self.assertNotIn('sections', results[1])
+
+    def test_chunks_of_one_file_collapse_onto_its_lead(self):
+        """Every chunk of one file shares the file's write time; the lead
+        chunk represents the file, not whichever sibling has the largest
+        reference."""
+        from daecore.memory.coordinate_runtime import SOURCE_WRITTEN_AT_KEY
+        from daecore.memory.coordinates import Origin
+        from daecore.server.search import _recent_memory_items
+
+        source = r'C:\home\.claude\projects\p\memory\MEMORY.md'
+        chunks = [
+            self._make_record(
+                f'chunk-{label}',
+                datetime(2026, 9, 5, 2, tzinfo=UTC),
+                origin=Origin.IMPORTED,
+                origin_subtype='claude-code',
+                metadata={
+                    '_daecore_source_path': source,
+                    '_daecore_chunk_count': 3,
+                    SOURCE_WRITTEN_AT_KEY: '2026-09-05T02:00:00Z',
+                },
+            )
+            for label in ('a', 'b', 'c')
+        ]
+        # Give the lead index to the chunk with the SMALLEST reference, so a
+        # reference tiebreak alone would pick a different sibling.
+        for index, chunk in enumerate(sorted(chunks, key=lambda c: c.id)):
+            chunk.metadata['_daecore_chunk_index'] = index
+        lead = min(chunks, key=lambda c: c.id)
+        fake_store = types.SimpleNamespace(
+            list_records=lambda include_inactive=False: list(reversed(chunks)),
+        )
+
+        import daecore.server as _sv
+        with patch.object(_sv, '_get_memory_store', return_value=fake_store),                 patch('daecore.sync.consent.imported_record_is_eligible', return_value=True),                 patch('daecore.memory.native_import.consent_state', return_value={}):
+            results = _recent_memory_items(25)
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]['memory_id'], lead.id)
+        self.assertEqual(results[0]['sections'], 3)
+
+    def test_a_malformed_import_stamp_falls_back_instead_of_breaking_the_browse(self):
+        """An unparseable or non-string write time orders that one record
+        on its update stamp; it never takes the whole browse down."""
+        from daecore.memory.coordinate_runtime import SOURCE_WRITTEN_AT_KEY
+        from daecore.memory.coordinates import Origin
+        from daecore.server.search import _recent_memory_items
+
+        bad_text = self._make_record(
+            'bad-text', datetime(2026, 8, 1, tzinfo=UTC),
+            origin=Origin.IMPORTED, origin_subtype='claude-code',
+            metadata={
+                '_daecore_source_path': r'C:\home\one.md',
+                SOURCE_WRITTEN_AT_KEY: 'not a time',
+            },
+        )
+        bad_type = self._make_record(
+            'bad-type', datetime(2026, 8, 2, tzinfo=UTC),
+            origin=Origin.IMPORTED, origin_subtype='claude-code',
+            metadata={
+                '_daecore_source_path': r'C:\home\two.md',
+                SOURCE_WRITTEN_AT_KEY: 1_725_000_000,
+            },
+        )
+        owned = self._make_record('owned', datetime(2026, 7, 1, tzinfo=UTC))
+        fake_store = types.SimpleNamespace(
+            list_records=lambda include_inactive=False: [bad_text, bad_type, owned],
+        )
+
+        import daecore.server as _sv
+        with patch.object(_sv, '_get_memory_store', return_value=fake_store),                 patch('daecore.sync.consent.imported_record_is_eligible', return_value=True),                 patch('daecore.memory.native_import.consent_state', return_value={}):
+            results = _recent_memory_items(25, strict=True)
+
+        self.assertEqual(
+            [r['memory_id'] for r in results],
+            [bad_type.id, bad_text.id, owned.id],
+        )
+
+    def test_naive_write_time_emits_utc_offset_sort_key(self):
+        """A tz-naive write time must still emit an offset-bearing ISO key, or
         the merged recency sort mis-orders it against an offset-bearing corpus
         item on the same date (a shorter naive string sorts first)."""
         from daecore.server.search import _recent_memory_items
@@ -339,7 +516,7 @@ class RecentMemoryItemsTests(unittest.TestCase):
         ids = sorted(r['memory_id'] for r in results)
         self.assertEqual(ids, sorted(record.id for record in recs))
 
-    def test_items_carry_origin_attention_and_standing(self):
+    def test_items_carry_origin_governance_and_attention(self):
         """History items expose the current provenance/attention coordinates."""
         from daecore.server.search import _recent_memory_items
 
@@ -358,7 +535,7 @@ class RecentMemoryItemsTests(unittest.TestCase):
         self.assertEqual(item['origin'], 'authored')
         self.assertEqual(item['origin_subtype'], 'agent')
         self.assertEqual(item['attention'], 'active')
-        self.assertEqual(item['standing'], 'provisional')
+        self.assertEqual(item['governance'], 'owned')
 
     def test_dormant_records_browse_unless_explicitly_excluded(self):
         """History is a continuity read, so dormancy narrows it only on request."""
@@ -406,10 +583,13 @@ class RecentMemoryItemsGlobalTests(unittest.TestCase):
         """
         from tests._helpers.records import make_record
 
+        written = datetime(2026, 6, 22, 10, 0, 0, tzinfo=UTC)
         return make_record(
             f'content of {label}',
             id=_record_reference(label),
-            updated_at=datetime(2026, 6, 22, 10, 0, 0, tzinfo=UTC),
+            # The browse orders owned records by the revision's write time.
+            created_at=written,
+            updated_at=written,
             workspace_id=workspace_id,
         )
 

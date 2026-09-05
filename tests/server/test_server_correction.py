@@ -974,12 +974,10 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         self.assertIn('lexical', result)  # at-T belief surfaces
         # A resurrected owned revision keeps its governance identity: a
         # `source_projection` label here would claim an owned memory is
-        # mirrored content the external source governs.
-        self.assertIn(
-            f'kind=owned_memory origin=authored standing=provisional '
-            f'id={old.id}',
-            result,
-        )
+        # mirrored content the external source governs. The exact reference
+        # sits on the evidence fence, the coordinates on the label line.
+        self.assertIn('kind=owned_memory origin=authored', result)
+        self.assertIn(f'<evidence id="{old.id}" kind="owned_memory">', result)
         self.assertIn('_as_of 2026-02-01', result)
 
     def test_as_of_surfaces_dormant_record_without_reviving_it(self):

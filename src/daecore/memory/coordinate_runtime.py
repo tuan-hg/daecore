@@ -7,6 +7,19 @@ from daecore.memory.coordinates import Origin, normalize_origin_subtype
 IMPORTED_SOURCE_UID_KEY = '_daecore_source_uid'
 """Metadata key carrying the source preimage of an ``imp_`` identity."""
 
+IMPORTED_AT_KEY = '_daecore_imported_at'
+"""Metadata key stamped with the instant the sync stored a mirrored record.
+
+Provenance of the import itself: it moves on every re-import, including a
+re-chunk that rewrites a file's records without a word of the file changing."""
+
+SOURCE_WRITTEN_AT_KEY = '_daecore_source_written_at'
+"""Metadata key carrying the mirrored source file's modification time.
+
+The instant the file's content was last written, so it is the write time
+recency browsing orders mirrored memory on: a re-import, a re-chunk, a
+classifier re-stamp, or a delivery credit never moves it."""
+
 
 def authored_origin(producer: str | None) -> tuple[str, str]:
     """Stamp one ordinary ``remember`` write as Daecore-owned memory.

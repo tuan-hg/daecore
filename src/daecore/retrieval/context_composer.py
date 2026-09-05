@@ -20,9 +20,14 @@ from collections import Counter
 from html import escape
 from typing import Any
 
-from daecore.memory.coordinates import governance, standing
+from daecore.memory.coordinates import governance
 from daecore.memory.correction import annotations_for, correction_summary
-from daecore.memory.lifecycle import Attention
+from daecore.memory.lifecycle import (
+    Attention,
+    LifecycleState,
+    derive_lifecycle,
+    stamp_lifecycle,
+)
 from daecore.memory.policy import memory_context_filter_reason
 from daecore.memory.search import MemorySearchHit, score_memory, search_memory
 from daecore.memory.store import MemoryStore
@@ -34,27 +39,35 @@ CONTEXT_SCHEMA_VERSION = 5
 # --------------------------------------------------------------------------
 # Budget policy — named, versioned, and measured rather than invented.
 #
-# The incumbent item-budget Composer rendered every atom through a fixed
-# 500-character truncation and delivered at most `max_results` atoms, so its
-# practical delivered envelope at the default budget was 20 x 500 = 10,000
-# excerpt characters. `CONTEXT_BUDGET_CHARS` adopts exactly that measured
-# ceiling: it preserves current capacity while making the bound explicit and
-# independent of the item cap, which is what lets a larger `max_results` meet
-# real budget pressure instead of silently multiplying the packet.
+# `CONTEXT_BUDGET_CHARS` is the recall tool's default item cap times the memory
+# first step (10 x 1,200), so a default recall never omits an item for budget
+# reasons and the budget bites only when a caller raises `max_results`. The
+# incumbent item-budget Composer sat at 20 x 500 = 10,000 under the same
+# rule. The bound stays explicit and independent of the item cap, which is
+# what lets a larger `max_results` meet real budget pressure instead of
+# silently multiplying the packet.
 #
-# The shortening ladder starts at the same 500-character full extractive form
-# the incumbent always emitted, so an unpressured packet is unchanged, and
-# steps down deterministically before any higher-ranked distinct atom is
-# omitted. `EXCERPT_FLOOR_CHARS` is the minimum extractive form: below it an
-# excerpt stops carrying evidence, so the atom is omitted and recorded.
-CONTEXT_BUDGET_POLICY_ID = 'context-budget.v1'
-CONTEXT_BUDGET_CHARS = 10_000
+# The shortening ladder for corpus projections starts at a 500-character full
+# extractive form and steps down deterministically before any higher-ranked
+# distinct atom is omitted. Memory starts higher: an agent-written memory is
+# one coherent insight whose value is the exact wording, and a 500-character
+# prefix of a 700-character decision forces a second inspection call on almost
+# every hit; a mirrored memory file is the same author's writing and opens
+# with its title and description, so a memory of either origin travels whole
+# up to 1,200 characters and shortens down the same ladder under pressure.
+# `EXCERPT_FLOOR_CHARS` is the minimum extractive form: below it an excerpt
+# stops carrying evidence, so the atom is omitted and recorded.
+CONTEXT_BUDGET_POLICY_ID = 'context-budget.v2'
+CONTEXT_BUDGET_CHARS = 12_000
 EXCERPT_LADDER_CHARS: tuple[int, ...] = (500, 360, 240)
+MEMORY_EXCERPT_LADDER_CHARS: tuple[int, ...] = (1_200, 500, 360, 240)
 EXCERPT_FLOOR_CHARS = EXCERPT_LADDER_CHARS[-1]
 # Headings, role inventory, continuity cues, and inspection hints are packed
 # from their own reserve, so annotation can never evict an atom or shorten its
-# evidence excerpt.
-PRESENTATION_BUDGET_CHARS = 2_000
+# evidence excerpt. A continuity cue with its date and use count runs about
+# 90 characters, so after the fixed framing the reserve carries a cue and a
+# role line for twenty atoms.
+PRESENTATION_BUDGET_CHARS = 3_000
 PRESENTATION_QUERY_CHARS = 500
 
 # The one evidence-inspection handoff string. Rendered packets append it here;
@@ -157,16 +170,19 @@ def _hit_score_kind(hit: MemorySearchHit) -> str:
     return 'lexical_overlap'
 
 
-def _lifecycle_payload(record, *, now=None) -> dict[str, Any] | None:
-    """Owned-only derived lifecycle labels. None for mirrored records."""
+def _lifecycle_payload(record, *, now, state=None) -> dict[str, Any] | None:
+    """Owned-only lifecycle labels from the record's stamped state.
+
+    None for mirrored records. The record is stamped from ``state`` when the
+    store can serve its events (see ``_derived_lifecycles``), so the labels
+    and the eligibility gate read one derivation; ``state`` adds the use
+    evidence the continuity cue renders.
+    """
     if record.tier_mode is None:
         return None
-    from daecore.time_utils import utc_now
-
-    at = now or utc_now()
-    tier = record.effective_tier(at)
-    attention = record.attention_state(at)
-    return {
+    tier = record.effective_tier(now)
+    attention = record.attention_state(now)
+    payload = {
         'tier_mode': record.tier_mode.value,
         'effective_tier': tier.value if tier else None,
         'attention': attention.value if attention else None,
@@ -186,22 +202,66 @@ def _lifecycle_payload(record, *, now=None) -> dict[str, Any] | None:
         ),
         'policy_id': record.lifecycle_policy_id,
     }
+    if state is not None:
+        payload['credited_deliveries'] = state.credited_deliveries
+        payload['last_credited_at'] = (
+            state.last_credited_at.isoformat() if state.last_credited_at else None
+        )
+    return payload
 
 
-def _memory_item(hit: MemorySearchHit, *, pipeline: str, now=None) -> dict[str, Any]:
+def _derived_lifecycles(store, records, *, now) -> dict[str, LifecycleState]:
+    """Derive the current lifecycle of every owned record from one events read.
+
+    The use evidence the continuity cue renders (credited deliveries and the
+    latest credited instant) exists only in a record's events, and the same
+    derivation yields the tier and attention the eligibility gate judges, so
+    one read both labels and judges each record from one rule. The read is
+    one indexed query for the whole candidate set, never one per record.
+    Mirrored records have no lifecycle, and a store that cannot serve events
+    leaves the materialized fields in place and the cue without a use count
+    rather than losing items: a label must never break recall.
+    """
+    owned = [record for record in records if record.is_owned]
+    reader = getattr(store, 'subject_events_for_records', None)
+    if not owned or not callable(reader):
+        return {}
+    try:
+        events_by_id = reader([record.id for record in owned])
+        return {
+            record.id: derive_lifecycle(
+                created_at=record.created_at,
+                events=events_by_id.get(record.id, []),
+                now=now,
+            )
+            for record in owned
+        }
+    except Exception:  # noqa: BLE001 — a label must never break recall
+        return {}
+
+
+def _memory_item(
+    hit: MemorySearchHit,
+    *,
+    pipeline: str,
+    now,
+    lifecycle_state: LifecycleState | None = None,
+) -> dict[str, Any]:
     record = hit.record
     score_kind = _hit_score_kind(hit)
-    lifecycle = _lifecycle_payload(record, now=now)
+    lifecycle = _lifecycle_payload(record, now=now, state=lifecycle_state)
     return {
         'channel': 'generated_memory',
         'kind': 'owned_memory' if record.is_owned else 'source_projection',
         'memory_id': record.id,
         'revision_identity': record.correction_revision_identity,
+        'created_at': (
+            record.created_at.isoformat() if record.created_at else None
+        ),
         'text': record.content,
         'source': 'generated_memory',
         'origin': record.origin.value,
         'origin_subtype': record.origin_subtype,
-        'standing': standing(record.origin, record.origin_subtype).value,
         'governance': governance(record.origin).value,
         'zone': record.zone,
         'score': hit.score,
@@ -351,7 +411,17 @@ def retrieve_memory_context(
     filtered_reasons: Counter[str] = Counter()
     dropped: list[dict[str, Any]] = []
     items: list[dict[str, Any]] = []
+    # One derivation both judges and labels each record: the eligibility gate
+    # reads the stamped deadline and the continuity cue reads the same state,
+    # so a memory is never filtered under one rule and described under
+    # another.
+    lifecycle_states = _derived_lifecycles(
+        store, [hit.record for hit in raw_hits], now=at,
+    )
     for hit in raw_hits:
+        lifecycle_state = lifecycle_states.get(hit.record.id)
+        if lifecycle_state is not None:
+            stamp_lifecycle(hit.record, lifecycle_state)
         reason = _memory_filter_reason(
             hit,
             include_dormant=include_dormant,
@@ -362,7 +432,12 @@ def retrieve_memory_context(
             filtered_reasons[reason] += 1
             dropped.append({'memory_id': hit.record.id, 'drop_reason': reason})
             continue
-        item = _memory_item(hit, pipeline=ranking_pipeline, now=at)
+        item = _memory_item(
+            hit,
+            pipeline=ranking_pipeline,
+            now=at,
+            lifecycle_state=lifecycle_state,
+        )
         if hit.record.id in pending_ids:
             item['pending_projection'] = True
         if include_superseded and item.get('correction'):
@@ -454,7 +529,6 @@ def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
         'tau_version': result.get('tau_version'),
         'origin': result.get('origin'),
         'origin_subtype': result.get('origin_subtype'),
-        'standing': result.get('standing'),
         'governance': result.get('governance'),
         'corpus_state': result.get('corpus_state'),
         'corpus_date': result.get('corpus_date'),
@@ -611,6 +685,9 @@ def _stitch_in_prefix(
     return [item for item in items if id(item) not in absorbed], stitched_count
 
 
+_SHORTENED_MARKER = ' …'
+
+
 def _shorten_normalized(collapsed: str, limit: int) -> str:
     """Shorten text that is ALREADY whitespace-normalized.
 
@@ -621,10 +698,13 @@ def _shorten_normalized(collapsed: str, limit: int) -> str:
     """
     if len(collapsed) <= limit:
         return collapsed
-    head = collapsed[:limit]
+    # The marker counts against the limit: ten owned memories at their first
+    # step fill the default budget exactly, and one character over on each
+    # would step the last one down the ladder.
+    head = collapsed[: limit - len(_SHORTENED_MARKER)]
     if ' ' in head:
         head = head.rsplit(' ', 1)[0]
-    return head.rstrip() + ' …'
+    return head.rstrip() + _SHORTENED_MARKER
 
 
 def _shorten(text: str, limit: int) -> str:
@@ -635,6 +715,14 @@ def _shorten(text: str, limit: int) -> str:
     verbatim prefix of the exact supplied text.
     """
     return _shorten_normalized(' '.join((text or '').split()), limit)
+
+
+def _ladder_for(atom: dict[str, Any]) -> tuple[int, ...]:
+    """Memory records, owned or mirrored, travel whole up to the longer first
+    step; corpus projections use the shorter ladder."""
+    if atom.get('channel') == 'generated_memory':
+        return MEMORY_EXCERPT_LADDER_CHARS
+    return EXCERPT_LADDER_CHARS
 
 
 def _pack(
@@ -669,11 +757,12 @@ def _pack(
         exact = str(atom.get('text') or '')
         # Normalize ONCE per atom; every ladder step reuses it.
         normalized = ' '.join(exact.split())
-        full_form = _shorten_normalized(normalized, EXCERPT_LADDER_CHARS[0])
+        ladder = _ladder_for(atom)
+        full_form = _shorten_normalized(normalized, ladder[0])
         placed = False
-        for step in EXCERPT_LADDER_CHARS:
+        for step in ladder:
             excerpt = (
-                full_form if step == EXCERPT_LADDER_CHARS[0]
+                full_form if step == ladder[0]
                 else _shorten_normalized(normalized, step)
             )
             if len(excerpt) <= remaining:
@@ -737,7 +826,13 @@ def _strict_roles(atom: dict[str, Any]) -> list[str]:
 
 def _continuity_cue(atom: dict[str, Any]) -> str | None:
     """Compact deterministic owned-memory continuity cue, rendered from
-    typed lifecycle evidence. Source projections receive none."""
+    typed lifecycle evidence. Source projections receive none.
+
+    The cue is the one plain-language usage line the memory contract owes
+    every returned owned memory: tier, attention, the revision's creation
+    date, how often it has been credited, and when it was last credited. It
+    is a label, never a rank input.
+    """
     lifecycle = atom.get('lifecycle')
     if not isinstance(lifecycle, dict):
         return None
@@ -755,6 +850,18 @@ def _continuity_cue(atom: dict[str, Any]) -> str | None:
     mode = lifecycle.get('tier_mode')
     if mode == 'pinned_long':
         parts.append('pinned')
+    created = atom.get('created_at')
+    if created:
+        # A record that superseded another is a revision of an older claim;
+        # its own creation instant is the revision date.
+        label = 'revised' if atom.get('correction') else 'created'
+        parts.append(f'{label} {str(created)[:10]}')
+    credited = lifecycle.get('credited_deliveries')
+    if credited:
+        last = str(lifecycle.get('last_credited_at') or '')[:10]
+        parts.append(f'used {credited}×' + (f', last {last}' if last else ''))
+    elif credited == 0:
+        parts.append('not yet used')
     return ' · '.join(parts) if parts else None
 
 
@@ -1107,15 +1214,17 @@ def render_context_bundle(bundle: dict[str, Any]) -> str:
     for index, item in enumerate(items, start=1):
         reference = escape(str(item.get('memory_id') or ''), quote=True)
         kind = str(item.get('kind') or 'source_projection')
+        # Provenance is the origin label and the reference prefix; the exact
+        # reference sits on the evidence fence below, so the label line does
+        # not repeat it.
         labels = [
             f"score={item.get('score')}",
             f"kind={kind}",
             f"origin={item.get('origin') or 'unknown'}",
-            f"standing={item.get('standing') or 'unknown'}",
         ]
         if item.get('source_path'):
             labels.append(f"path={item.get('source_path')}")
-        parts.append(f"{index}. " + ' '.join(labels) + f" id={item.get('memory_id')}")
+        parts.append(f"{index}. " + ' '.join(labels))
         cue = item.get('continuity_cue')
         if cue:
             parts.append(f'   continuity: {cue}')
@@ -1171,15 +1280,25 @@ def render_context_bundle(bundle: dict[str, Any]) -> str:
         parts.append(sealed_exclusion_note(sealed_excluded))
     omitted = bundle.get('omitted') or []
     if omitted:
+        # A count with reasons, not the identities: the omitted references are
+        # retained in the bundle for callers that need them, and a list of
+        # sixty-four-character ids buys the reader nothing they can act on.
+        # The lever named must match the reason: the item cap answers to
+        # max_results, the evidence budget does not.
         reasons = Counter(str(ref.get('reason')) for ref in omitted)
+        levers = []
+        if reasons.get('max_results'):
+            levers.append('raise max_results to see more')
+        if reasons.get('context_budget'):
+            levers.append(
+                'the evidence budget is fixed, so a narrower query or fewer '
+                'results shows more of each item'
+            )
         parts.append('')
         parts.append(
             f"Omitted {len(omitted)} lower-ranked item(s) "
-            f"({', '.join(f'{reason}: {count}' for reason, count in sorted(reasons.items()))}): "
-            + ', '.join(
-                str(ref.get('memory_id') or ref.get('chunk_id') or '?')
-                for ref in omitted
-            )
+            f"({', '.join(f'{reason}: {count}' for reason, count in sorted(reasons.items()))})"
+            + (f"; {'; '.join(levers)}." if levers else '.')
         )
     duplicates = int(bundle.get('duplicates_collapsed') or 0)
     if duplicates:

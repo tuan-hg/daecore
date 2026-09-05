@@ -84,8 +84,7 @@ class ContextComposerTests(unittest.TestCase):
             kinds = {item["kind"] for item in bundle["items"]}
             self.assertEqual(kinds, {"source_projection", "owned_memory"})
             # Channel identity is structural; per-item provenance rides as
-            # labels (origin/standing/governance), never as a numeric
-            # authority score.
+            # labels (origin/governance), never as a numeric authority score.
             for item in bundle["items"]:
                 self.assertNotIn("authority_score", item)
             self.assertTrue(bundle["guardrails"]["conserved"])
@@ -97,12 +96,12 @@ class ContextComposerTests(unittest.TestCase):
         item = _corpus_item({
             "chunk_id": "c", "text": "x", "score": 0.8,
             "origin": "declared", "origin_subtype": None,
-            "standing": "canonical", "governance": "mirrored",
+            "governance": "mirrored",
             "corpus_state": "live",
         })
         self.assertEqual(item["channel"], "corpus")
         self.assertEqual(item["kind"], "source_projection")
-        self.assertEqual(item["standing"], "canonical")
+        self.assertEqual(item["origin"], "declared")
         self.assertEqual(item["governance"], "mirrored")
         self.assertEqual(item["corpus_state"], "live")
         # The dissolved authority axis must not reappear as a numeric score.
@@ -113,7 +112,7 @@ class ContextComposerTests(unittest.TestCase):
         self.assertIsNone(item["lifecycle"])
         # A label-less row degrades to None labels, not to an implied trust.
         unstamped = _corpus_item({"chunk_id": "u", "text": "w", "score": 0.8})
-        self.assertIsNone(unstamped["standing"])
+        self.assertIsNone(unstamped["origin"])
         self.assertIsNone(unstamped["governance"])
 
     def test_the_flat_order_is_the_retrieval_order_not_channel_order(self):
@@ -234,18 +233,22 @@ class ContextComposerTests(unittest.TestCase):
         self.assertTrue(bundle["guardrails"]["conserved"])
 
     def test_dormant_records_stay_visible_to_reactive_recall(self):
-        # Attention is derived from a stored DEADLINE against the wall clock,
-        # so these records stamp their own rather than inheriting one that
-        # would silently expire as the suite ages.
+        # Attention is derived against the wall clock, and the recall stage
+        # re-derives it from the record's own events, so a dormant fixture is
+        # a record CREATED long enough ago for its deadline to have passed —
+        # not a fresh record with a back-dated deadline stamped on it.
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             store = MemoryStore(_config(Path(td)))
             active = make_record(
                 "Active memory retrieval baseline is deliverable.",
                 dormant_at=_utc_now() + timedelta(days=30),
             )
+            dormant_created = _utc_now() - timedelta(days=40)
             dormant = make_record(
                 "Dormant memory retrieval baseline is still eligible evidence.",
-                dormant_at=_utc_now() - timedelta(days=1),
+                created_at=dormant_created,
+                updated_at=dormant_created,
+                dormant_at=dormant_created + timedelta(days=30),
             )
             set_exact_record_state(store, [active, dormant])
             context = retrieve_memory_context(
@@ -329,6 +332,7 @@ class ContextComposerTests(unittest.TestCase):
         item = _memory_item(
             MemorySearchHit(record, score=0.5, reasons=["hybrid=0.5000"]),
             pipeline="memory_hybrid",
+            now=_utc_now(),
         )
         for retired_key in (
             "durability_score", "composite_score", "authority_score",
@@ -356,6 +360,7 @@ class ContextComposerTests(unittest.TestCase):
         item = _memory_item(
             MemorySearchHit(record, score=0.5, reasons=['hybrid=0.5000']),
             pipeline='memory_hybrid',
+            now=_utc_now(),
         )
 
         self.assertEqual(item['annotations_summary'], record.metadata['annotations'])
@@ -370,6 +375,7 @@ class ContextComposerTests(unittest.TestCase):
         item = _memory_item(
             MemorySearchHit(record, score=0.5, reasons=["hybrid=0.5000"]),
             pipeline="memory_hybrid",
+            now=_utc_now(),
         )
         self.assertIsNone(item["lifecycle"])
         self.assertEqual(item["kind"], "source_projection")
@@ -384,7 +390,6 @@ class ContextComposerTests(unittest.TestCase):
                 "source_path": "docs/rules.md",
                 "score": 0.9,
                 "origin": "declared",
-                "standing": "canonical",
                 "governance": "mirrored",
             }],
             _memory_context([{
@@ -394,7 +399,6 @@ class ContextComposerTests(unittest.TestCase):
                 "source": "generated_memory",
                 "score": 1.0,
                 "origin": "authored",
-                "standing": "provisional",
                 "governance": "owned",
                 "evidence": {"retrieval_pipeline": "memory_hybrid"},
             }]),
@@ -407,8 +411,12 @@ class ContextComposerTests(unittest.TestCase):
         self.assertIn("in retrieval order", rendered)
         self.assertIn('kind="owned_memory"', rendered)
         self.assertIn('kind="source_projection"', rendered)
-        self.assertIn("origin=declared standing=canonical", rendered)
-        self.assertIn("origin=authored standing=provisional", rendered)
+        self.assertIn("kind=source_projection origin=declared", rendered)
+        self.assertIn("kind=owned_memory origin=authored", rendered)
+        # The evidence fence carries the exact reference; the label line does
+        # not repeat it.
+        self.assertNotIn(f" id={mem_ref('1')}", rendered)
+        self.assertIn(f'<evidence id="{mem_ref("1")}"', rendered)
         # One flat order: no channel headings survive to group it.
         self.assertNotIn("## Source corpus", rendered)
         self.assertNotIn("## Generated memory", rendered)
@@ -461,8 +469,8 @@ class ContextComposerTests(unittest.TestCase):
 
     def test_memory_item_carries_score_and_its_score_identity(self):
         # The retired composite never appears on a memory item. The item
-        # carries the retrieval score + its identity; origin, standing,
-        # governance, and lifecycle ride along as labels, not sort inputs.
+        # carries the retrieval score + its identity; origin, governance,
+        # and lifecycle ride along as labels, not sort inputs.
         from daecore.retrieval.context_composer import _memory_item
 
         now = datetime(2026, 5, 7, tzinfo=UTC)
@@ -481,6 +489,7 @@ class ContextComposerTests(unittest.TestCase):
             item = _memory_item(
                 MemorySearchHit(record=record, score=0.83, reasons=["hybrid=0.8300"]),
                 pipeline="memory_hybrid",
+                now=now,
             )
 
             self.assertNotIn("composite_score", item)
@@ -489,7 +498,6 @@ class ContextComposerTests(unittest.TestCase):
             self.assertEqual(item["score"], 0.83)
             self.assertEqual(item["score_kind"], "hybrid_fused")
             self.assertEqual(item["evidence"]["retrieval_pipeline"], "memory_hybrid")
-            self.assertIn("standing", item)
             self.assertIn("governance", item)
             self.assertIn("lifecycle", item)
 
@@ -695,7 +703,6 @@ class ContextComposerTests(unittest.TestCase):
             self.assertNotIn("sections", bundle)
             for item in bundle["items"]:
                 self.assertIn("origin", item)
-                self.assertIn("standing", item)
                 self.assertIn("governance", item)
                 self.assertIn(
                     item["kind"], {"owned_memory", "source_projection"},

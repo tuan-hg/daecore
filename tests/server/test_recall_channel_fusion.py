@@ -612,7 +612,7 @@ def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypat
 
     assert len(reranker.calls) == 1
     # One flat packet, both channels inside it, no grouping to reorder them.
-    assert f'id={mem_ref("0")}' in body
+    assert f'id="{mem_ref("0")}"' in body
     assert 'corpus passage' in body
     assert logged['channel_status']['corpus']['delivered_rows'] > 0
     assert logged['channel_status']['memory']['delivered_rows'] == 1

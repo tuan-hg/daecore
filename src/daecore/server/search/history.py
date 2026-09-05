@@ -28,18 +28,44 @@ def _to_utc_iso(dt) -> str:
     return aware.astimezone(UTC).isoformat()
 
 
+def _write_time(rec):
+    """The instant a record's CONTENT was written.
+
+    Owned revisions use ``created_at``: a supersede creates a new revision,
+    while a delivery credit or an identical re-store only bumps
+    ``updated_at``, and ordering on that stamp would surface months-old
+    memories merely because a recall returned them. Mirrored records use the
+    source file's own modification time, stamped at import; ``updated_at``
+    moves on a classifier re-stamp and the import stamp on every re-chunk,
+    either of which would float every imported file to the top at once.
+    """
+    from daecore.memory.coordinate_runtime import SOURCE_WRITTEN_AT_KEY
+    from daecore.memory.coordinates import Origin
+    from daecore.memory.schema import parse_time
+
+    if rec.origin is not Origin.IMPORTED:
+        return rec.created_at
+    stamp = (rec.metadata or {}).get(SOURCE_WRITTEN_AT_KEY)
+    if isinstance(stamp, str) and stamp:
+        try:
+            return parse_time(stamp)
+        except ValueError:
+            pass
+    return rec.updated_at
+
+
 def _memory_history_item(rec, *, now) -> dict | None:
     """Shape one currently eligible memory record for history/orientation."""
 
-    from daecore.memory.coordinates import Origin, governance, standing
+    from daecore.memory.coordinates import Origin, governance
 
     if rec.origin is Origin.DERIVED:
         return None
-    updated = getattr(rec, 'updated_at', None)
-    if updated is None:
+    written = _write_time(rec)
+    if written is None:
         return None
-    revision = _to_utc_iso(updated)
-    return {
+    revision = _to_utc_iso(written)
+    item = {
         'title': str(rec.id),
         'text': rec.content,
         # Without this the query log's `_chunk_summary` stamps '?', and
@@ -50,7 +76,6 @@ def _memory_history_item(rec, *, now) -> dict | None:
         'memory_id': rec.id,
         'origin': rec.origin.value,
         'origin_subtype': rec.origin_subtype,
-        'standing': standing(rec.origin, rec.origin_subtype).value,
         'governance': governance(rec.origin).value,
         'attention': (
             attention.value if (attention := rec.attention_state(now)) else None
@@ -59,6 +84,39 @@ def _memory_history_item(rec, *, now) -> dict | None:
         'evidence_ref': str(rec.id),
         'revision': revision,
     }
+    if rec.origin is Origin.IMPORTED:
+        # One imported file arrives as several mirrored chunks; the browse
+        # collapses them onto the newest and names the file, not a chunk id.
+        metadata = rec.metadata or {}
+        item['source_file'] = metadata.get('_daecore_source_path')
+        item['source_title'] = metadata.get('_daecore_parser_title')
+    return item
+
+
+def _collapse_imported_files(items: list[dict]) -> list[dict]:
+    """Keep one entry per imported source file, counting its chunks.
+
+    ``items`` arrive newest first with a file's lead chunk ahead of its
+    siblings, so the first chunk seen for a file is its representative entry.
+    """
+    from pathlib import PurePath
+
+    collapsed: list[dict] = []
+    heads: dict[str, dict] = {}
+    for item in items:
+        key = item.get('source_file')
+        if not key:
+            collapsed.append(item)
+            continue
+        head = heads.get(key)
+        if head is not None:
+            head['sections'] = head.get('sections', 1) + 1
+            continue
+        heads[key] = item
+        item['sections'] = 1
+        item['title'] = item.get('source_title') or PurePath(str(key)).name
+        collapsed.append(item)
+    return collapsed
 
 
 def _recent_memory_items(
@@ -68,12 +126,14 @@ def _recent_memory_items(
     request_cwd: str | None = None,
     strict: bool = False,
 ) -> list[dict]:
-    """Active written/imported memory records, most-recently-MODIFIED first.
+    """Active written/imported memory records, most-recently-WRITTEN first.
 
-    Ordered by updated_at (true wall-clock write time). Derived (shelf-class)
-    records are excluded. Reads the store directly and does NOT activate the
-    records; this is a non-mutating recency browse that records no
-    delivery, query, or lifecycle credit.
+    Ordered by content write time (see ``_write_time``), never by the update
+    stamp a delivery credit bumps. Chunks of one imported file collapse onto
+    their newest chunk with a section count. Derived (shelf-class) records
+    are excluded. Reads the store directly and does NOT activate the records;
+    this is a non-mutating recency browse that records no delivery, query, or
+    lifecycle credit.
     """
     import daecore.server as _s
     from daecore.memory.coordinates import Attention
@@ -109,9 +169,17 @@ def _recent_memory_items(
         item = _memory_history_item(rec, now=at)
         if item is None:
             continue
-        rows.append((rec.updated_at, item))
-    rows.sort(key=lambda t: t[0], reverse=True)
-    return [item for _updated, item in rows[:max_results]]
+        chunk_index = int((rec.metadata or {}).get('_daecore_chunk_index') or 0)
+        rows.append((item, chunk_index))
+    # Newest first on the canonical UTC stamp. Every chunk of one file shares
+    # the file's write time: the lead chunk wins that tie and represents the
+    # file, and the reference settles the rest so the order never depends on
+    # store iteration order.
+    rows.sort(
+        key=lambda row: (row[0]['revision'], -row[1], row[0]['evidence_ref']),
+        reverse=True,
+    )
+    return _collapse_imported_files([item for item, _ in rows])[:max_results]
 
 
 def _row_col(row, key: str, idx: int):
@@ -119,19 +187,10 @@ def _row_col(row, key: str, idx: int):
 
 
 def _corpus_history_item(row) -> dict:
-    from daecore.memory.coordinates import standing
-
     chunk_id = _row_col(row, 'id', 0)
     cd = _row_col(row, 'corpus_date', 4)
     origin = _row_col(row, 'origin', 5)
     origin_subtype = _row_col(row, 'origin_subtype', 6)
-    try:
-        resolved_standing = standing(origin, origin_subtype).value
-    except ValueError:
-        # Chunk rows are never revalidated on read; one malformed
-        # (origin, origin_subtype) pair degrades attribution instead of
-        # failing the whole history read.
-        resolved_standing = None
     return {
         'title': _row_col(row, 'source_path', 2)
         or _row_col(row, 'source', 1)
@@ -141,7 +200,6 @@ def _corpus_history_item(row) -> dict:
         'lane': 'corpus',
         'origin': origin,
         'origin_subtype': origin_subtype,
-        'standing': resolved_standing,
         'last_modified': f'{cd}T00:00:00+00:00' if cd else None,
         'evidence_ref': str(chunk_id),
         'revision': str(chunk_id),

@@ -51,8 +51,6 @@ def format_simple_results(label: str, results: list[dict]) -> list[str]:
             if r.get('origin_subtype'):
                 origin += f".{r['origin_subtype']}"
             suffix_bits.append(f"origin={origin}")
-        if r.get('standing'):
-            suffix_bits.append(f"standing={r['standing']}")
         if r.get('corpus_state'):
             suffix_bits.append(f"corpus_state={r['corpus_state']}")
         evidence = format_evidence_line(r)
@@ -65,8 +63,8 @@ def format_simple_results(label: str, results: list[dict]) -> list[str]:
 
 
 def format_history_results(items: list[dict]) -> list[str]:
-    """Render recall_history items: most-recently-modified first, each led by
-    its last-modified timestamp and lane.
+    """Render recall_history items: most-recently-written first, each led by
+    its write timestamp and lane.
 
     Recency (not relevance) is the ordering axis, so there is no score token.
     The timestamp is truncated to minute-granularity for readability; the full
@@ -86,8 +84,9 @@ def format_history_results(items: list[dict]) -> list[str]:
             suffix.append(f"memory_id={it['memory_id']}")
         if it.get('attention'):
             suffix.append(f"attention={it['attention']}")
-        if it.get('standing'):
-            suffix.append(f"standing={it['standing']}")
+        sections = it.get('sections')
+        if isinstance(sections, int) and sections > 1:
+            suffix.append(f"sections={sections}")
         if suffix:
             parts.append(f"`{' '.join(suffix)}`")
         parts.append('')

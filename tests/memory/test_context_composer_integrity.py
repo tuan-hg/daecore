@@ -237,7 +237,11 @@ class ComposerPresentationBudgetTests(unittest.TestCase):
             'q' * 4000, [], memory, max_results=100,
         )
 
+        from daecore.retrieval.context_composer import PRESENTATION_BUDGET_CHARS
+
         self.assertEqual(len(bundle['items']), 100)
-        self.assertLessEqual(bundle['budget']['presentation_chars_used'], 2000)
+        self.assertLessEqual(
+            bundle['budget']['presentation_chars_used'], PRESENTATION_BUDGET_CHARS,
+        )
         self.assertTrue(bundle['budget']['presentation_omitted'])
         self.assertLessEqual(len(bundle['display_query']), 502)
