@@ -256,3 +256,76 @@ def test_existing_generation_never_falls_through_to_live_authority_sources(
     )
 
     assert entries == ()
+
+
+def _pinned_workspace(tmp_path, monkeypatch, *, pinned_under_current_policy):
+    """A registered source-less workspace with a persisted manifest."""
+    from daecore.config.authority import resolve_workspace_policy
+    from daecore.retrieval.workspace_resolution import _cached_authority_document
+    from daecore.workspace.registry import register_workspace
+    from tests._authority_fixtures import write_authority
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    repo = tmp_path / "repo"
+    docs = repo / "docs"
+    docs.mkdir(parents=True)
+    (docs / "guide.md").write_text("# Guide\n", encoding="utf-8")
+    entry = WorkspaceEntry(
+        workspace_id="ws-pinned", display_name="workspace", root_path=str(repo),
+    )
+    register_workspace(entry)
+    write_authority(home, workspace_ids=("ws-pinned",))
+    policy_hash = resolve_workspace_policy(
+        _cached_authority_document(), "ws-pinned",
+    ).policy_hash
+    index_path = persist_workspace_manifest(
+        repo,
+        "ws-pinned",
+        (SourceConfig(name="docs", path="docs", glob="*.md"),),
+        ignore_sha256=policy_hash if pinned_under_current_policy else "stale",
+    )
+    return entry, index_path
+
+
+def test_manifest_only_resolution_returns_the_build_pinned_source_set(
+    tmp_path, monkeypatch,
+):
+    entry, index_path = _pinned_workspace(
+        tmp_path, monkeypatch, pinned_under_current_policy=True,
+    )
+
+    config = indexer._resolve_workspace_config(
+        entry,
+        embedder_model="Alibaba-NLP/gte-modernbert-base",
+        manifest_index_path=index_path,
+        manifest_only=True,
+    )
+
+    assert config is not None
+    assert [source.path for source in config.sources] == ["docs"]
+
+
+def test_manifest_only_resolution_refuses_to_walk_on_a_manifest_miss(
+    tmp_path, monkeypatch,
+):
+    """A no-embed discovery walk over-admits relative to the build; a caller
+    comparing the tree against the build's rows must get nothing rather
+    than a superset."""
+    entry, index_path = _pinned_workspace(
+        tmp_path, monkeypatch, pinned_under_current_policy=False,
+    )
+    walked = []
+    monkeypatch.setattr(
+        indexer, "_autodetect_workspace_config",
+        lambda *args, **kwargs: walked.append(args) or None,
+    )
+
+    assert indexer._resolve_workspace_config(
+        entry,
+        embedder_model="Alibaba-NLP/gte-modernbert-base",
+        manifest_index_path=index_path,
+        manifest_only=True,
+    ) is None
+    assert walked == []

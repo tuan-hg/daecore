@@ -2562,30 +2562,54 @@ def _reembed_content_drift(config: Config) -> str | None:
     workspaces' sources as removed, so a shared index could never take the
     re-embed path.
 
-    Coverage: modified/added sources are caught by mtime (newer than
-    ``indexed_at``); removed sources by the per-workspace source-path set
-    diff. An indexed workspace that is no longer enabled, rows that belong to
-    no workspace, and a workspace that cannot be resolved are drift too,
-    because a full build would not reproduce them. Residual: a file restored
-    with a BACKDATED mtime (``cp -p`` / ``rsync -a`` / tar) and a directory
-    that discovery would newly admit escape the check — accepted, since a
-    full ``refresh`` re-parses unconditionally and self-heals both.
+    Coverage: a file with rows is modified when its mtime is newer than the
+    rows themselves (a single watched-file delta moves the global
+    ``indexed_at`` past every file it did not touch, so the watermark alone
+    would hide a file edited while the watcher was down); a file without
+    rows is new when its mtime is newer than ``indexed_at``; removed sources
+    are the per-workspace source-path set diff. An indexed workspace that is
+    no longer enabled, an enabled workspace with sources but no rows, rows
+    that belong to no workspace, a workspace whose build-pinned source set
+    is missing or pinned under another policy, and a workspace that cannot
+    be resolved are drift too, because a full build would not reproduce the
+    rows. Each workspace resolves from the manifest the last build wrote and
+    never from a discovery walk, whose no-embed admission over-admits and
+    would report files the build never held as changed. An index with no
+    corpus rows (a memory-only projection) has nothing to compare and may
+    always re-embed. Residual: a file restored with a BACKDATED mtime
+    (``cp -p`` / ``rsync -a`` / tar) into a workspace that already has rows
+    escapes the check — accepted, since a full ``refresh`` re-parses
+    unconditionally and self-heals it.
 
     Runs twice per re-embed, the second time inside the activation with the
-    daemon stopped, so it reads the served generation once and never raises
-    past a workspace fault: an exception there would roll a finished rebuild
-    back. It opens no admission session, which is what lets it precede the
-    residency gate."""
+    daemon stopped, so it reads the served generation once, stops at the
+    first workspace that decides the verdict, and never raises: an exception
+    there would roll a finished rebuild back, so every fault becomes a reason
+    to fall back to the full build. It opens no admission session, which is
+    what lets it precede the residency gate."""
+    try:
+        return _reembed_content_drift_reason(config)
+    except Exception as exc:  # noqa: BLE001 - a reason, never a rollback
+        return (
+            f"the content drift check could not run "
+            f"({type(exc).__name__}: {exc})"
+        )
+
+
+def _reembed_content_drift_reason(config: Config) -> str | None:
     from daecore.workspace.registry import load_registry
 
     # Uncached on purpose: the second run follows a rebuild long enough for
-    # the registry to have changed.
-    enabled = {
-        str(entry.workspace_id): entry
-        for entry in load_registry().enabled_workspaces()
-    }
-    if not enabled:
-        return "no enabled workspace is registered"
+    # the registry to have changed. No registry file is an empty registry.
+    registry = load_registry()
+    enabled = (
+        {}
+        if registry is None
+        else {
+            str(entry.workspace_id): entry
+            for entry in registry.enabled_workspaces()
+        }
+    )
     try:
         conn = storage.open_db_readonly(str(config.index_path), allow_wal=True)
     except Exception as exc:
@@ -2593,48 +2617,57 @@ def _reembed_content_drift(config: Config) -> str | None:
     try:
         threshold = _indexed_at_threshold(conn)
         rows = conn.execute(
-            "SELECT DISTINCT COALESCE(workspace_id, ''), source_path "
+            "SELECT COALESCE(workspace_id, ''), source_path, MAX(updated_at) "
             "FROM chunks WHERE memory_id IS NULL "
-            "AND source_path IS NOT NULL AND source_path <> ''"
+            "AND source_path IS NOT NULL AND source_path <> '' "
+            "GROUP BY 1, 2"
         ).fetchall()
     finally:
         conn.close()
-    if threshold is None:
+    if rows and threshold is None:
         return "the index freshness watermark cannot be read"
-    indexed: dict[str, set[str]] = {}
-    for workspace_id, source_path in rows:
-        indexed.setdefault(str(workspace_id), set()).add(str(source_path))
+    indexed: dict[str, dict[str, float]] = {}
+    for workspace_id, source_path, updated_at in rows:
+        indexed.setdefault(str(workspace_id), {})[str(source_path)] = float(
+            updated_at or 0
+        )
     if "" in indexed:
         return f"{len(indexed[''])} indexed source file(s) belong to no workspace"
     dropped = set(indexed) - set(enabled)
     if dropped:
         return f"{len(dropped)} indexed workspace(s) are no longer enabled"
-    modified = 0
-    removed = 0
     for workspace_id, entry in enabled.items():
         try:
             workspace_config = _resolve_workspace_config(
                 entry,
                 embedder_model=config.embedder_model,
                 manifest_index_path=config.index_path,
-            )
-            current = (
-                None
-                if workspace_config is None
-                else _current_source_identities(workspace_config)
+                manifest_only=True,
             )
         except Exception as exc:
             return f"workspace {workspace_id} could not be resolved ({exc})"
-        if current is None:
-            return f"workspace {workspace_id} could not be resolved"
-        modified += sum(
-            1 for _path, mtime in current.values() if mtime > threshold
-        )
-        removed += len(indexed.get(workspace_id, set()) - set(current))
-    if modified:
-        return f"{modified} source file(s) changed since the last build"
-    if removed:
-        return f"{removed} indexed source file(s) no longer exist"
+        if workspace_config is None:
+            return (
+                f"workspace {workspace_id} has no build-pinned source set "
+                f"for its current policy"
+            )
+        current = _current_source_identities(workspace_config)
+        stamped = indexed.get(workspace_id, {})
+        if current and not stamped:
+            return f"workspace {workspace_id} has no indexed rows"
+        modified = 0
+        for source_path, (_path, mtime) in current.items():
+            row_time = stamped.get(source_path)
+            # Rows carry whole seconds, so a file written in the same second
+            # as its rows is not newer than them.
+            reference = threshold if row_time is None else row_time + 1.0
+            if mtime > reference:
+                modified += 1
+        if modified:
+            return f"{modified} source file(s) changed since the last build"
+        removed = len(set(stamped) - set(current))
+        if removed:
+            return f"{removed} indexed source file(s) no longer exist"
     return None
 
 

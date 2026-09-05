@@ -795,6 +795,7 @@ def _resolve_workspace_config(
     persistent_admission_cache: bool = True,
     reuse_admission_decisions: bool = True,
     embed_lease=None, authority_doc=None,
+    manifest_only: bool = False,
 ):
     """Resolve one registered workspace's indexing Config.
 
@@ -835,6 +836,14 @@ def _resolve_workspace_config(
     merge (`_merge_discovery_lane`) for a declared workspace regardless of
     `cascade` — declared-only resolution for callers that must not pay a
     repo walk.
+
+    `manifest_only` refuses the discovery fall-through: a source-less or
+    cascade workspace whose build-pinned manifest is absent, or was pinned
+    under another policy, resolves to None instead of walking. A no-embed
+    walk over-admits relative to the build that wrote the rows, so a check
+    that compares the current tree against those rows must see the build's
+    own source set or nothing. Declared-only stanzas need no manifest and
+    resolve as usual.
     """
     import dataclasses
 
@@ -869,6 +878,8 @@ def _resolve_workspace_config(
             )
             if mcfg is not None:
                 return mcfg
+        if manifest_only:
+            return None
         return _ix._autodetect_workspace_config(
             root, embedder_model=embedder_model, embed_for_admission=embed_for_admission,
             scope_label=scope_label,
@@ -926,6 +937,8 @@ def _resolve_workspace_config(
                 admission_report=pinned_manifest_config.admission_report,
                 discovery_inventory=pinned_manifest_config.discovery_inventory,
             )
+        elif manifest_only and cfg.discovery.cascade and not skip_discovery_lane:
+            return None
         else:
             # Two-lane hybrid discovery: the stanza's [[sources]] stay
             # sovereign, but `_merge_discovery_lane` ALSO sweeps the repo

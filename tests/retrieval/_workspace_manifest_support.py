@@ -9,13 +9,17 @@ from daecore.auto_init.walker import DiscoveryInventory
 from daecore.retrieval import indexer
 
 
-def persist_workspace_manifest(root: Path, workspace_id: str, sources) -> Path:
+def persist_workspace_manifest(
+    root: Path, workspace_id: str, sources, *, ignore_sha256: str | None = None,
+) -> Path:
     report = AdmissionReport(
         root=root,
         admitted=(),
         rejected=(),
         unsure=(),
-        discovery_inventory=DiscoveryInventory(candidates=(), ignore_sha256=None),
+        discovery_inventory=DiscoveryInventory(
+            candidates=(), ignore_sha256=ignore_sha256,
+        ),
         prototype_fingerprint="prototype",
         embedder_fingerprint="embedder",
         student_fingerprint="student",
