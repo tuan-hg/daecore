@@ -69,6 +69,49 @@ Notable changes to Daecore are recorded here. The format follows
   error code on a refused or failed call, and `read_audit` rows now carry the
   calling session's identity.
 
+- **Fixed: the CUDA reranker is served, and the placement proof names the
+  real fault (2026-09-04).** The CUDA reranker realization declared no CPU
+  allowance, but ONNX Runtime keeps a graph's shape-assembly and mask nodes on
+  CPU under CUDA as it does under DirectML, so the accelerated session refused
+  to build and every recall served fusion order with the reranker marked
+  degraded. Both realizations now declare the same small CPU shape/control
+  allowance. The proof that guards it bounds every CPU node by the values it
+  moves rather than by an operator-name list, disables CPU fallback when a
+  realization declares none, checks the providers the session actually
+  realized so a library that failed to load reads as an environment fault
+  rather than as misplaced work, records each failing role with its reason in
+  the deep model inspection, and releases the serving session before it
+  probes so a CUDA graph is never resident twice.
+
+- **Fixed: a re-embed-only refresh compares each file with its own indexed
+  rows (2026-09-04).** The drift check that decides whether stored text may be
+  re-vectored as is compared every workspace's indexed paths against the root
+  workspace's files, so on a multi-workspace index it always reported phantom
+  deletions and escalated to a full rebuild. It now resolves each enabled
+  workspace from the source set its last build pinned, compares each file with
+  the time its own rows were written, treats a workspace with sources but no
+  rows as drift, lets an index with no corpus rows re-embed, and reports a
+  failure as a reason instead of raising.
+
+- **Fixed: reads of a served index while the daemon writes to it
+  (2026-09-04).** Six probes on the served generation and the recovery
+  verifier now read past the live write-ahead log; the forensic default
+  refused every read while a daemon ran, which crashed a hardware-switch
+  completion at its last step, disarmed the empty-rebuild guard, and turned a
+  re-embed into a full rebuild.
+
+- **Fixed: an offline rebuild finishes a staged hardware switch
+  (2026-09-04).** The offline refresh lacked the host-integration authority
+  the activation needs to republish the relay and launcher seed, so the switch
+  was refused by its own maintenance fence after the rebuild. The updater also
+  reuses the candidate directory name on a re-stage and removes a failed
+  install instead of leaving it beside the active runtime.
+
+- **Changed: the adaptive expansion rerun is off by default (2026-09-04).** At
+  the live corpus size it fired on most queries, doubling the candidate scan
+  and the cross-encoder pass, and changed the delivered top ten only as a side
+  effect of a wider lane. The flag remains until its planned removal.
+
 - **Removed: the `refresh_archive` MCP tool and the four workflow prompts
   (2026-09-03).** Rebuilding the index is an operator action, not something an
   agent should be able to request. The tool already refused by default; it and
