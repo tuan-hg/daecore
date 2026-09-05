@@ -2431,9 +2431,7 @@ def files_changed_since_indexed(config: Config) -> SweepReport:
             threshold = None
             degraded.append('watermark')
         try:
-            indexed = _indexed_source_paths(
-                conn, workspace_id=config.workspace_id, include_parser_entries=True,
-            )
+            indexed = _indexed_source_paths(conn, workspace_id=config.workspace_id)
         except Exception:  # noqa: BLE001 - an unreadable inventory leaves it unknown
             indexed = None
             degraded.append('inventory')
@@ -2505,24 +2503,19 @@ def _current_source_file_map(config: Config) -> dict[str, Path]:
     }
 
 
-def _indexed_source_paths(
-    conn,
-    *,
-    workspace_id: str | None,
-    include_parser_entries: bool,
-) -> set[str]:
+def _indexed_source_paths(conn, *, workspace_id: str | None) -> set[str]:
     """Source paths the index knows for one workspace scope.
 
-    Chunk-bearing corpus paths always count. With ``include_parser_entries``
-    the paths whose last parse reached a settled outcome count too — parsed
-    or empty — which is how a file that projects to zero chunks stays known
-    to the startup sweep. An unreadable, malformed, or unsupported parse is
-    not settled: a lock or a truncated write can clear without the file's
-    mtime moving, and an unsupported verdict can be a property of the
-    installation (a size limit, an optional parser extra) rather than of the
-    file, so those paths stay unknown and the next start re-attempts them.
-    ``None`` means no trustworthy workspace scope and returns no paths.
-    Memory rows are excluded: their provenance is not a file.
+    Chunk-bearing corpus paths count, and so do the paths whose last parse
+    reached a settled outcome — parsed or empty — which is how a file that
+    projects to zero chunks stays known to the startup sweep. An unreadable,
+    malformed, or unsupported parse is not settled: a lock or a truncated
+    write can clear without the file's mtime moving, and an unsupported
+    verdict can be a property of the installation (a size limit, an optional
+    parser extra) rather than of the file, so those paths stay unknown and
+    the next start re-attempts them. ``None`` means no trustworthy workspace
+    scope and returns no paths. Memory rows are excluded: their provenance is
+    not a file.
     """
     if workspace_id is None:
         return set()
@@ -2533,19 +2526,18 @@ def _indexed_source_paths(
         "AND source_path <> '' AND COALESCE(workspace_id, '') = ?"
     )
     paths = {str(row['source_path']) for row in conn.execute(sql, params).fetchall()}
-    if include_parser_entries:
-        # `workspace_id` is NOT NULL and leads the primary key here, so the
-        # plain equality is a key range rather than the expression scan the
-        # nullable chunks column needs above.
-        sql = (
-            "SELECT DISTINCT source_path FROM ingestion_report_entries "
-            "WHERE entry_kind = 'parser' "
-            "AND parser_disposition IN ('parsed', 'empty') "
-            "AND workspace_id = ?"
-        )
-        paths.update(
-            str(row['source_path']) for row in conn.execute(sql, params).fetchall()
-        )
+    # `workspace_id` is NOT NULL and leads the primary key here, so the plain
+    # equality is a key range rather than the expression scan the nullable
+    # chunks column needs above.
+    sql = (
+        "SELECT DISTINCT source_path FROM ingestion_report_entries "
+        "WHERE entry_kind = 'parser' "
+        "AND parser_disposition IN ('parsed', 'empty') "
+        "AND workspace_id = ?"
+    )
+    paths.update(
+        str(row['source_path']) for row in conn.execute(sql, params).fetchall()
+    )
     return paths
 
 
