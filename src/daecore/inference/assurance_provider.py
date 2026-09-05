@@ -17,34 +17,44 @@ from daecore.assurance.providers import (
 )
 from daecore.time_utils import utc_now
 
-_DML_CPU_CONTROL_OPS = frozenset({
+# The CPU work an accelerated realization may borrow. ONNX Runtime keeps a
+# graph's shape assembly and mask construction on CPU under DirectML and CUDA
+# alike: on both release reranker graphs it is the same 97 nodes (Concat,
+# Gather, Unsqueeze, Equal, Where) over int64/bool vectors of at most five
+# elements, whatever the sequence length. Every CPU node must therefore be one
+# of these operators AND move only tiny integer/bool values. An operator-name
+# allowlist alone would pass a real embedding lookup, or a float Cast/Slice
+# round trip of a whole activation tensor, which is exactly what a partial
+# provider fallback looks like.
+_CPU_SHAPE_OPS = frozenset({
+    'Add',
     'Cast',
     'Concat',
     'ConstantOfShape',
+    'Div',
+    'Equal',
     'Expand',
+    'Gather',
     'Identity',
+    'Mul',
     'Reshape',
     'Shape',
     'Size',
     'Slice',
     'Squeeze',
     'Unsqueeze',
-})
-
-# These operators are substantive over model tensors but the release embedder
-# also uses them to assemble dynamic shapes.  Admit only the latter: small
-# integer/bool scalars and vectors.  An operator-name allowlist alone would
-# let a real CPU embedding lookup pass the placement proof.
-_DML_CPU_SHAPE_VALUE_OPS = frozenset({
-    'Add',
-    'Div',
-    'Equal',
-    'Gather',
-    'Mul',
     'Where',
 })
-_DML_SHAPE_VALUE_DTYPES = frozenset({'bool', 'int32', 'int64'})
-_DML_SHAPE_VALUE_MAX_ELEMENTS = 16
+# Shape and Size read a tensor's metadata; only what they produce is bounded.
+_METADATA_ONLY_OPS = frozenset({'Shape', 'Size'})
+_SHAPE_VALUE_DTYPES = frozenset({'bool', 'int32', 'int64'})
+_SHAPE_VALUE_MAX_ELEMENTS = 16
+
+_ACCELERATOR_LABELS = {
+    'CUDAExecutionProvider': 'CUDA',
+    'DmlExecutionProvider': 'DirectML',
+}
+_PLACEMENT_PROFILED_PROVIDERS = frozenset(_ACCELERATOR_LABELS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,18 +180,23 @@ def _model_graphs(
     return tuple(graphs)
 
 
-def _probe_onnx_graph(
+def placement_failure(
     path: Path,
     providers: tuple[str, ...] | list[str] | None = None,
-) -> bool:
-    """Execute one graph with shape-compatible synthetic inputs, without staging.
+) -> str | None:
+    """Why one graph fails to prove out on ``providers``, or None when it does.
 
-    ``providers`` defaults to CPU; deep probes pass the active profile's
-    per-role chain so the proof covers the realized route. The WHOLE probe —
-    session construction included — holds the shared device serialization,
-    so an in-daemon DirectML probe never overlaps a live serving session's
-    ``Run()``; the raw session is used inside the held lock because
-    :class:`LockedSession` would re-acquire the same non-reentrant lock.
+    Executes the graph with shape-compatible synthetic inputs, without
+    staging. ``providers`` defaults to CPU; deep probes pass the active
+    profile's per-role chain so the proof covers the realized route. The
+    WHOLE probe — session construction included — holds the shared device
+    serialization, so an in-daemon DirectML probe never overlaps a live
+    serving session's ``Run()``; the raw session is used inside the held lock
+    because :class:`LockedSession` would re-acquire the same non-reentrant
+    lock. A probe that cannot run at all — a provider library that will not
+    load, a graph that will not open — is reported as that rather than as
+    misplaced work, so the message tells an environment fault from a
+    placement fault.
     """
     try:
         import numpy as np
@@ -192,24 +207,54 @@ def _probe_onnx_graph(
         chain = list(providers) if providers else ["CPUExecutionProvider"]
         with device_serialization(chain):
             return _execute_probe_graph(ort, np, path, chain)
-    except Exception:  # runtime/provider exceptions are the failed proof
-        return False
+    except Exception as exc:  # runtime/provider exceptions are the failed proof
+        return f'the probe could not run: {type(exc).__name__}: {exc}'
 
 
-def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> bool:
+def _probe_onnx_graph(
+    path: Path,
+    providers: tuple[str, ...] | list[str] | None = None,
+) -> bool:
+    """Whether one graph proves out on ``providers``; see :func:`placement_failure`."""
+    return placement_failure(path, providers) is None
+
+
+def _placement_profiled_provider(chain: list[str]) -> str | None:
+    """The accelerated lead provider whose CPU borrowing the probe must bound.
+
+    ONNX Runtime places a graph's shape-assembly and mask nodes on CPU under
+    both DirectML and CUDA; the trailing CPU entry in a realization's chain
+    declares that allowance. The proof below is what keeps it an allowance
+    rather than a silent whole-graph fallback.
+    """
+    if chain and chain[0] in _PLACEMENT_PROFILED_PROVIDERS:
+        return chain[0]
+    return None
+
+
+def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
+    """Run one graph on ``chain``: None when it proves out, else the failure."""
+    accelerated = _placement_profiled_provider(chain)
+    options = None
     profile_dir = None
-    try:
-        dml_profile = bool(chain and chain[0] == 'DmlExecutionProvider')
-        options = None
-        if dml_profile:
-            from daecore.inference.providers import resident_session_options
+    if accelerated is not None:
+        from daecore.inference.providers import (
+            _ensure_cuda_ready,
+            resident_session_options,
+        )
 
-            profile_dir = tempfile.TemporaryDirectory(prefix='daecore-placement-')
-            options = resident_session_options()
-            options.enable_profiling = True
-            options.profile_file_prefix = str(
-                Path(profile_dir.name) / 'onnxruntime-profile'
-            )
+        _ensure_cuda_ready(chain)
+        profile_dir = tempfile.TemporaryDirectory(
+            prefix='daecore-placement-', ignore_cleanup_errors=True,
+        )
+        options = resident_session_options()
+        options.enable_profiling = True
+        options.profile_file_prefix = str(
+            Path(profile_dir.name) / 'onnxruntime-profile'
+        )
+    session = None
+    profile_path = None
+    try:
         session = ort.InferenceSession(
             str(path),
             sess_options=options,
@@ -231,7 +276,7 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> bool:
                 None,
             )
             if dtype is None:
-                return False
+                return f'input {item.name} has the unsupported type {item.type}'
             shape = tuple(
                 int(dimension)
                 if isinstance(dimension, int) and dimension > 0
@@ -247,27 +292,39 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> bool:
             for output in outputs
         )
         if not outputs_ok:
-            return False
-        if not dml_profile:
-            return True
+            return 'the graph produced empty or non-finite outputs'
+        if accelerated is None:
+            return None
         profile_path = Path(session.end_profiling())
-        try:
-            events = json.loads(profile_path.read_text(encoding='utf-8'))
-        finally:
-            if profile_dir is not None:
-                profile_dir.cleanup()
-        return _dml_profile_has_only_control_cpu_ops(events)
-    except Exception:  # runtime/provider exceptions are the failed proof
+        events = json.loads(profile_path.read_text(encoding='utf-8'))
+        return _profile_placement_failure(events, accelerated)
+    finally:
+        # The session holds its profile file open until profiling ends, and
+        # Windows will not remove the directory while it is; every exit has
+        # to release both or the temp directories accumulate.
+        if session is not None and options is not None and profile_path is None:
+            try:
+                session.end_profiling()
+            except Exception:
+                pass
+        session = None
         if profile_dir is not None:
             profile_dir.cleanup()
-        return False
 
 
-def _dml_profile_has_only_control_cpu_ops(events: object) -> bool:
-    """Require real DML work and allow only named control ops on CPU."""
+def _profile_placement_failure(
+    events: object, accelerated_provider: str,
+) -> str | None:
+    """Why a run profile fails the placement proof, or None when it passes.
+
+    Real work must run on the accelerated provider, every CPU node must be a
+    named shape/control operator over tiny integer or boolean values, and no
+    other provider may appear: a third provider means the session is not the
+    chain being proved.
+    """
     if not isinstance(events, list):
-        return False
-    dml_nodes = 0
+        return 'the run profile is not an event list'
+    accelerated_nodes = 0
     for event in events:
         if not isinstance(event, dict):
             continue
@@ -278,24 +335,29 @@ def _dml_profile_has_only_control_cpu_ops(events: object) -> bool:
         op_name = str(args.get('op_name') or '')
         if not provider or not op_name:
             continue
-        if provider == 'DmlExecutionProvider':
-            dml_nodes += 1
+        if provider == accelerated_provider:
+            accelerated_nodes += 1
         elif provider == 'CPUExecutionProvider':
-            if op_name in _DML_CPU_CONTROL_OPS:
-                continue
-            if (
-                op_name in _DML_CPU_SHAPE_VALUE_OPS
-                and _uses_only_small_shape_values(args)
-            ):
-                continue
-            return False
-    return dml_nodes > 0
+            if op_name not in _CPU_SHAPE_OPS:
+                return f'{op_name} ran on CPU'
+            if not _uses_only_small_shape_values(args, op_name):
+                return f'{op_name} ran on CPU over model tensors'
+        else:
+            return f'{op_name} ran on {provider}, outside the proved chain'
+    if not accelerated_nodes:
+        return f'no node ran on {accelerated_provider}'
+    return None
 
 
-def _uses_only_small_shape_values(args: dict[str, object]) -> bool:
-    """Whether a profiled node consumes and produces only tiny shape values."""
+def _uses_only_small_shape_values(args: dict[str, object], op_name: str) -> bool:
+    """Whether a profiled node moves only tiny shape values."""
+    fields = (
+        ('output_type_shape',)
+        if op_name in _METADATA_ONLY_OPS
+        else ('input_type_shape', 'output_type_shape')
+    )
     tensors: list[object] = []
-    for field in ('input_type_shape', 'output_type_shape'):
+    for field in fields:
         values = args.get(field)
         if not isinstance(values, list) or not values:
             return False
@@ -304,7 +366,7 @@ def _uses_only_small_shape_values(args: dict[str, object]) -> bool:
         if not isinstance(tensor, dict) or len(tensor) != 1:
             return False
         dtype, shape = next(iter(tensor.items()))
-        if dtype not in _DML_SHAPE_VALUE_DTYPES or not isinstance(shape, list):
+        if dtype not in _SHAPE_VALUE_DTYPES or not isinstance(shape, list):
             return False
         if len(shape) > 1:
             return False
@@ -313,7 +375,7 @@ def _uses_only_small_shape_values(args: dict[str, object]) -> bool:
             if type(dimension) is not int or dimension < 0:
                 return False
             elements *= dimension
-        if elements > _DML_SHAPE_VALUE_MAX_ELEMENTS:
+        if elements > _SHAPE_VALUE_MAX_ELEMENTS:
             return False
     return True
 

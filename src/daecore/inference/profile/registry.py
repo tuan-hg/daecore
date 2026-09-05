@@ -184,7 +184,7 @@ CUDA_V1 = ExecutionProfile(
             provider_chain=(CUDA_PROVIDER, CPU_PROVIDER),
             realization=RERANK_CUDA_FP16,
             model_id=RERANKER_MODEL_ID,
-            detail="registered CUDA FP16 realization; CPU fallback disabled",
+            detail="registered CUDA FP16 realization; CPU shape/control allowance",
         ),
         bulk_classify_provider=CPU_PROVIDER,
         bulk_classify_chain=(CPU_PROVIDER,),

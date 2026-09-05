@@ -39,6 +39,23 @@ def test_directml_selects_the_correct_release_profile() -> None:
     assert spec.length_sort is True
 
 
+def test_cuda_selects_the_correct_release_profile() -> None:
+    spec = _cuda_spec()
+
+    assert spec.onnx_file == "onnx/model_fp16.onnx"
+    assert spec.artifact_sha256 == (
+        "18acede2913b05211687cfd627d8b3d85bbb91ad36b44252263322760eb68d7b"
+    )
+    assert spec.precision == "fp16"
+    assert spec.required_provider == "CUDAExecutionProvider"
+    # ORT places the graph's shape and mask nodes on CPU under CUDA; the
+    # control provider is the declared allowance, proved at preparation.
+    assert spec.include_cpu_control_provider is True
+    assert spec.runtime_requirement == "onnxruntime-gpu[cuda,cudnn]==1.24.4"
+    assert spec.batch_size == 4
+    assert spec.length_sort is True
+
+
 @pytest.mark.parametrize(
     ("spec_factory", "providers", "repair_mode"),
     (
@@ -200,7 +217,7 @@ def test_registered_constructor_passes_the_directml_provider_chain_policy(
     assert captured["include_cpu_control_provider"] is True
 
 
-def test_registered_cuda_session_remains_provider_only(
+def test_registered_cuda_session_carries_the_cpu_control_provider(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -221,7 +238,7 @@ def test_registered_cuda_session_remains_provider_only(
 
     class _Session:
         def get_providers(self):
-            return ["CUDAExecutionProvider"]
+            return ["CUDAExecutionProvider", "CPUExecutionProvider"]
 
         def get_inputs(self):
             return []
@@ -238,10 +255,13 @@ def test_registered_cuda_session_remains_provider_only(
         providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
         weights_name="model_fp16.onnx",
         required_provider="CUDAExecutionProvider",
+        include_cpu_control_provider=_cuda_spec().include_cpu_control_provider,
     )
 
-    assert captured["providers"] == ["CUDAExecutionProvider"]
-    assert captured["disable_cpu_fallback"] is True
+    assert captured["providers"] == [
+        "CUDAExecutionProvider", "CPUExecutionProvider",
+    ]
+    assert captured["disable_cpu_fallback"] is False
     assert captured["retry_on_crash"] is True
     assert captured["operation_timeout_sec"] is None
 

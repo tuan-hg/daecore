@@ -611,6 +611,12 @@ _GTE_RERANKER_CUDA = RerankBundleSpec(
     pair_template_sha256=MODERNBERT_PAIR_TEMPLATE_SHA256,
     precision="fp16",
     required_provider="CUDAExecutionProvider",
+    # ONNX Runtime keeps this graph's shape-assembly and mask nodes on CPU
+    # under CUDA (Concat/Gather/Unsqueeze/Equal/Where over tiny int64
+    # values) and refuses a provider-only session outright. The CPU entry
+    # is the same shape/control allowance DirectML declares; candidate
+    # preparation profiles the graph to prove substantive work stays on CUDA.
+    include_cpu_control_provider=True,
     runtime_requirement=CUDA_RUNTIME_REQUIREMENT,
     batch_size=4,
     length_sort=True,

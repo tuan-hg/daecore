@@ -1,0 +1,95 @@
+"""Every CPU node an accelerator borrows must move only tiny shape values."""
+import pytest
+
+from daecore.inference.assurance_provider import _profile_placement_failure
+
+ACCELERATED = ['DmlExecutionProvider', 'CUDAExecutionProvider']
+
+
+def _event(provider: str, op_name: str) -> dict:
+    return {'args': {'provider': provider, 'op_name': op_name}}
+
+
+def _shape_event(op_name: str, inputs: list[dict], outputs: list[dict]) -> dict:
+    return {
+        'args': {
+            'provider': 'CPUExecutionProvider',
+            'op_name': op_name,
+            'input_type_shape': inputs,
+            'output_type_shape': outputs,
+        },
+    }
+
+
+@pytest.mark.parametrize('accelerated', ACCELERATED)
+def test_profile_allows_tiny_integer_shape_ops_on_cpu(accelerated):
+    assert _profile_placement_failure([
+        _event(accelerated, 'MatMul'),
+        _shape_event('Add', [{'int64': []}, {'int64': []}], [{'int64': []}]),
+        _shape_event('Div', [{'int64': []}, {'int64': []}], [{'int64': []}]),
+        _shape_event('Gather', [{'int64': [3]}, {'int64': []}], [{'int64': []}]),
+        _shape_event('Mul', [{'int64': []}, {'int64': []}], [{'int64': []}]),
+        _shape_event('Equal', [{'int64': [4]}, {'int64': [4]}], [{'bool': [4]}]),
+        _shape_event(
+            'Where',
+            [{'bool': [4]}, {'int64': [4]}, {'int64': [4]}],
+            [{'int64': [4]}],
+        ),
+        _shape_event('Concat', [{'int64': [1]}, {'int64': [1]}], [{'int64': [2]}]),
+        _shape_event('Unsqueeze', [{'int64': []}, {'int64': [1]}], [{'int64': [1]}]),
+    ], accelerated) is None
+
+
+@pytest.mark.parametrize('accelerated', ACCELERATED)
+def test_profile_rejects_model_tensor_arithmetic_on_cpu(accelerated):
+    assert _profile_placement_failure([
+        _event(accelerated, 'MatMul'),
+        _shape_event(
+            'Add',
+            [{'float': [1, 128, 768]}, {'float': [768]}],
+            [{'float': [1, 128, 768]}],
+        ),
+    ], accelerated) == 'Add ran on CPU over model tensors'
+
+
+@pytest.mark.parametrize('accelerated', ACCELERATED)
+def test_profile_rejects_model_tensor_gather_on_cpu(accelerated):
+    assert _profile_placement_failure([
+        _event(accelerated, 'MatMul'),
+        _shape_event(
+            'Gather',
+            [{'float': [30522, 768]}, {'int64': [1, 128]}],
+            [{'float': [1, 128, 768]}],
+        ),
+    ], accelerated) == 'Gather ran on CPU over model tensors'
+
+
+@pytest.mark.parametrize('accelerated', ACCELERATED)
+def test_profile_rejects_a_float_round_trip_through_a_control_op(accelerated):
+    """A Cast or Slice over an activation tensor is a provider fallback, not
+    shape bookkeeping, even though the operator name is on the allowlist."""
+    for op_name in ('Cast', 'Slice', 'Reshape'):
+        assert _profile_placement_failure([
+            _event(accelerated, 'MatMul'),
+            _shape_event(
+                op_name, [{'float16': [1, 128, 768]}], [{'float': [1, 128, 768]}],
+            ),
+        ], accelerated) == f'{op_name} ran on CPU over model tensors'
+
+
+@pytest.mark.parametrize('accelerated', ACCELERATED)
+def test_profile_rejects_untyped_shape_operator_on_cpu(accelerated):
+    assert _profile_placement_failure([
+        _event(accelerated, 'MatMul'),
+        _event('CPUExecutionProvider', 'Gather'),
+    ], accelerated) == 'Gather ran on CPU over model tensors'
+
+
+@pytest.mark.parametrize('accelerated', ACCELERATED)
+def test_reading_a_model_tensor_shape_is_bookkeeping(accelerated):
+    """Shape and Size only read metadata; the bound applies to what they emit."""
+    assert _profile_placement_failure([
+        _event(accelerated, 'MatMul'),
+        _shape_event('Shape', [{'float': [1, 128, 768]}], [{'int64': [3]}]),
+        _shape_event('Size', [{'float16': [1, 128, 768]}], [{'int64': []}]),
+    ], accelerated) is None

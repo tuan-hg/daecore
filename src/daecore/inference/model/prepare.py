@@ -176,16 +176,23 @@ def prepare_reranker(model_id: str) -> None:
         providers=rerank_providers(),
     )
     _probe_reranker(instance)
-    if getattr(instance, 'required_provider', None) == 'DmlExecutionProvider':
-        from daecore.inference.assurance_provider import _probe_onnx_graph
+    from daecore.inference.assurance_provider import (
+        _ACCELERATOR_LABELS,
+        placement_failure,
+    )
 
-        if not _probe_onnx_graph(
-            Path(str(instance.weights_path)),
-            ['DmlExecutionProvider', 'CPUExecutionProvider'],
-        ):
-            raise RuntimeError(
-                'reranker DirectML placement probe found substantive CPU work'
-            )
+    required = getattr(instance, 'required_provider', None)
+    label = _ACCELERATOR_LABELS.get(required)
+    if label is not None:
+        # Prove the chain the realization declares: its accelerated provider,
+        # plus CPU only when it allows the shape/control borrowing ONNX
+        # Runtime needs. The proof must be no looser than the serving session.
+        chain = [required]
+        if getattr(instance, 'include_cpu_control_provider', False):
+            chain.append('CPUExecutionProvider')
+        reason = placement_failure(Path(str(instance.weights_path)), chain)
+        if reason is not None:
+            raise RuntimeError(f'reranker {label} placement probe: {reason}')
 
 
 def prepare_classifier() -> None:
