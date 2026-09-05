@@ -260,8 +260,9 @@ def _verified_served_generation(config: Any) -> int:
             "offline refresh recovery has no served index generation"
         )
     path = generation_path(config.index_path, pointer.generation)
+    # The served generation: the daemon may still be up, so its WAL is live.
     try:
-        verify_index_file(path)
+        verify_index_file(path, allow_wal=True)
         conn = storage.open_db_readonly(path, allow_wal=True)
         try:
             storage.verify_schema(

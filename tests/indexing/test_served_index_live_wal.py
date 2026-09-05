@@ -140,3 +140,41 @@ def test_health_reads_the_last_index_duration_from_the_served_generation(
     assert transport._load_last_index_duration_ms(served_index_with_live_wal) == (
         True, float(LIVE_DURATION_MS),
     )
+
+
+def test_quick_check_of_a_served_generation_reads_past_the_live_wal(
+    served_index_with_live_wal: Path,
+):
+    """The forensic default stays for a built candidate no writer holds."""
+    from daecore.storage.index_generations import (
+        IndexIntegrityError,
+        verify_index_file,
+    )
+
+    with pytest.raises(IndexIntegrityError, match='uncheckpointed WAL'):
+        verify_index_file(served_index_with_live_wal)
+    verify_index_file(served_index_with_live_wal, allow_wal=True)
+
+
+def test_offline_recovery_verifies_the_generation_a_daemon_is_serving(
+    served_index_with_live_wal: Path, monkeypatch,
+):
+    """Recovery after an escalated refresh checks the served generation while
+    the daemon may still be up; refusing its WAL failed every such recovery
+    as "not verifiable"."""
+    from daecore.operations import resource_posture
+    from daecore.storage import index_generations
+
+    pointer = SimpleNamespace(generation=7, path=served_index_with_live_wal)
+    monkeypatch.setattr(index_generations, 'read_pointer', lambda _base: pointer)
+    monkeypatch.setattr(
+        index_generations,
+        'generation_path',
+        lambda _base, _generation: served_index_with_live_wal,
+    )
+    monkeypatch.setattr(storage, 'verify_schema', lambda *_args, **_kwargs: None)
+    config = SimpleNamespace(
+        index_path=str(served_index_with_live_wal), embedder_model='embedder',
+    )
+
+    assert resource_posture._verified_served_generation(config) == 7

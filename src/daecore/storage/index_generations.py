@@ -570,12 +570,18 @@ def verify_index_file(
     path: str | Path,
     *,
     encryption_key: bytes | None = None,
+    allow_wal: bool = False,
 ) -> None:
     """PRAGMA quick_check gate — raise IndexIntegrityError unless 'ok'.
 
     Build success is claimed only after the artifact itself verifies: the
     2026-07-07 corruption shipped behind an exit-0 refresh, so the exit code
     of the build is explicitly not trusted as the success signal.
+
+    The default refuses uncheckpointed WAL data, which is right for a freshly
+    built candidate no writer holds. Checking a generation that may be served
+    needs ``allow_wal=True``: a running daemon keeps its WAL non-empty, so the
+    default would answer "not verifiable" for its whole uptime.
     """
     from daecore.security.key_material import KeyMaterialUnavailableError
     from daecore.storage.index_key import IndexKeyUnavailable
@@ -583,7 +589,9 @@ def verify_index_file(
     try:
         from daecore import storage
 
-        conn = storage.open_db_readonly(path, encryption_key=encryption_key)
+        conn = storage.open_db_readonly(
+            path, encryption_key=encryption_key, allow_wal=allow_wal,
+        )
         try:
             row = conn.execute('PRAGMA quick_check').fetchone()
         finally:
