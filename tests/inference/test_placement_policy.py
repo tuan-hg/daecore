@@ -4,18 +4,23 @@ DirectML and CUDA both leave shape assembly and mask construction on CPU. The
 proof keeps that an allowance, never a whole-graph fallback, and candidate
 preparation runs it on the exact graph and chain a realization serves.
 """
+import json
+import weakref
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
+from daecore.inference import assurance_provider
 from daecore.inference.assurance_provider import (
+    _execute_probe_graph,
     _placement_profiled_provider,
     _profile_placement_failure,
+    accelerator_label,
 )
 
 DML = 'DmlExecutionProvider'
 CUDA = 'CUDAExecutionProvider'
+ROCM = 'ROCMExecutionProvider'
 CPU = 'CPUExecutionProvider'
 
 
@@ -30,6 +35,17 @@ def _shape_event(op_name: str) -> dict:
             'op_name': op_name,
             'input_type_shape': [{'int64': [3]}],
             'output_type_shape': [{'int64': [3]}],
+        },
+    }
+
+
+def _activation_event(op_name: str) -> dict:
+    return {
+        'args': {
+            'provider': CPU,
+            'op_name': op_name,
+            'input_type_shape': [{'float': [1, 128, 768]}],
+            'output_type_shape': [{'float': [1, 128, 768]}],
         },
     }
 
@@ -54,8 +70,8 @@ def test_profile_allows_tiny_shape_ops_beside_accelerated_compute(accelerated):
 def test_profile_rejects_substantive_cpu_compute(accelerated):
     assert _profile_placement_failure([
         _event(accelerated, 'MatMul'),
-        _event(CPU, 'Softmax'),
-    ], accelerated) == 'Softmax ran on CPU'
+        _activation_event('Softmax'),
+    ], accelerated) == 'Softmax ran on CPU over model tensors'
 
 
 def test_profile_rejects_work_on_a_provider_outside_the_proved_chain():
@@ -65,81 +81,233 @@ def test_profile_rejects_work_on_a_provider_outside_the_proved_chain():
     )
 
 
-def test_only_accelerated_lead_providers_are_profiled():
+def test_every_accelerated_lead_provider_is_profiled():
+    """An accelerator the label table does not know must fail the proof
+    loudly, never skip it."""
     assert _placement_profiled_provider([DML, CPU]) == DML
     assert _placement_profiled_provider([CUDA, CPU]) == CUDA
+    assert _placement_profiled_provider([ROCM, CPU]) == ROCM
     assert _placement_profiled_provider([CPU]) is None
     assert _placement_profiled_provider([]) is None
 
 
-def _reranker_instance(required: str, *, cpu_allowance: bool = True):
-    return SimpleNamespace(
-        batch_size=2,
-        required_provider=required,
-        include_cpu_control_provider=cpu_allowance,
-        weights_path='managed/model.onnx',
-        rerank=lambda _query, passages, **_kwargs: [0.5] * len(passages),
+def test_labels_come_from_the_shared_provider_table():
+    assert accelerator_label(DML) == 'DirectML'
+    assert accelerator_label(CUDA) == 'CUDA'
+    assert accelerator_label(ROCM) == 'ROCm'
+    assert accelerator_label('FutureExecutionProvider') == 'Future'
+
+
+class _FakeSession:
+    """Enough of ``ort.InferenceSession`` for the probe's control flow."""
+
+    def __init__(self, realized, profile_events, profile_dir: Path):
+        self._realized = list(realized)
+        self._events = profile_events
+        self._profile_dir = profile_dir
+
+    def get_providers(self):
+        return list(self._realized)
+
+    def get_inputs(self):
+        return []
+
+    def run(self, _names, _inputs):
+        import numpy as np
+
+        return [np.asarray([0.5], dtype=np.float32)]
+
+    def end_profiling(self):
+        path = self._profile_dir / 'profile.json'
+        path.write_text(json.dumps(self._events), encoding='utf-8')
+        return str(path)
+
+
+class _FakeOptions:
+    def __init__(self):
+        self.entries: dict[str, str] = {}
+
+    def add_session_config_entry(self, key, value):
+        self.entries[key] = value
+
+
+def _fake_ort(monkeypatch, tmp_path, *, realized, events):
+    """A stand-in ``onnxruntime`` whose session realizes ``realized``."""
+    import numpy as np
+
+    options = _FakeOptions()
+    constructed = []
+    monkeypatch.setattr(
+        'daecore.inference.providers.resident_session_options', lambda: options,
+    )
+    monkeypatch.setattr(
+        'daecore.inference.providers._ensure_cuda_ready', lambda chain: chain,
+    )
+
+    class _Ort:
+        @staticmethod
+        def InferenceSession(path, sess_options=None, providers=None):  # noqa: N802
+            constructed.append((Path(path), sess_options, list(providers)))
+            return _FakeSession(realized, events, tmp_path)
+
+    return _Ort, np, options, constructed
+
+
+def test_a_provider_that_did_not_load_is_an_environment_fault(
+    monkeypatch, tmp_path,
+):
+    """ONNX Runtime quietly builds a CPU session when a provider library
+    fails to load; that must not read as misplaced work."""
+    ort, np, _options, _constructed = _fake_ort(
+        monkeypatch, tmp_path, realized=[CPU], events=[_event(CPU, 'MatMul')],
+    )
+
+    assert _execute_probe_graph(ort, np, tmp_path / 'model.onnx', [DML, CPU]) == (
+        f"{DML} did not load; the session fell back to ['{CPU}']"
     )
 
 
-def _serve(monkeypatch, instance, required: str, failure: str | None, probes):
-    monkeypatch.setattr(
-        'daecore.inference.lora_reranker.make_reranker', lambda **_kw: instance,
+def test_a_strict_chain_is_proved_with_cpu_fallback_disabled(
+    monkeypatch, tmp_path,
+):
+    """A realization without a CPU allowance serves from a session that
+    refuses to build when any node needs CPU; the proof is no looser."""
+    ort, np, options, _constructed = _fake_ort(
+        monkeypatch, tmp_path, realized=[DML], events=[_event(DML, 'MatMul')],
     )
-    monkeypatch.setattr(
-        'daecore.inference.providers.rerank_providers', lambda: [required, CPU],
+
+    assert _execute_probe_graph(ort, np, tmp_path / 'model.onnx', [DML]) is None
+    assert options.entries == {'session.disable_cpu_ep_fallback': '1'}
+
+
+def test_a_chain_with_a_cpu_allowance_keeps_fallback_enabled(
+    monkeypatch, tmp_path,
+):
+    ort, np, options, constructed = _fake_ort(
+        monkeypatch, tmp_path, realized=[DML, CPU],
+        events=[_event(DML, 'MatMul'), _shape_event('Concat')],
     )
+
+    assert _execute_probe_graph(ort, np, tmp_path / 'model.onnx', [DML, CPU]) is None
+    assert options.entries == {}
+    assert constructed[0][2] == [DML, CPU]
+
+
+def test_deep_inspection_carries_each_failing_role_with_its_reason(
+    monkeypatch,
+):
+    """Doctor's deep probe must be able to say WHY a graph failed; a
+    placement verdict and a graph that would not run are different faults."""
+    graphs = (
+        ('reranker', Path('reranker.onnx'), (CUDA, CPU)),
+        ('corpus-embedder', Path('embedder.onnx'), (CPU,)),
+        ('bulk-classifier', None, (CPU,)),
+    )
+    monkeypatch.setattr(assurance_provider, '_model_graphs', lambda _c, _i: graphs)
     monkeypatch.setattr(
-        'daecore.inference.assurance_provider.placement_failure',
+        assurance_provider, 'placement_failure',
         lambda path, providers: (
-            probes.append((Path(path), tuple(providers))) or failure
+            'Softmax ran on CPU over model tensors'
+            if path.name == 'reranker.onnx' else None
         ),
     )
 
+    report = assurance_provider.inspect_model_execution(object(), object())
 
-@pytest.mark.parametrize('required', [DML, CUDA])
+    assert report.probed_models == 3
+    assert report.failed_models == 2
+    assert report.failures == (
+        'reranker: Softmax ran on CPU over model tensors',
+        'bulk-classifier: no local graph',
+    )
+
+
+class _Instance:
+    def __init__(self, required: str | None, *, cpu_allowance: bool):
+        self.batch_size = 2
+        self.required_provider = required
+        self.include_cpu_control_provider = cpu_allowance
+        self.weights_path = 'managed/model.onnx'
+
+    def rerank(self, _query, passages, **_kwargs):
+        return [0.5] * len(passages)
+
+
+def _serve(monkeypatch, required: str | None, *, cpu_allowance=True, failure=None):
+    """Serve one fake reranker; returns the probes made and a weak handle."""
+    probes = []
+    handle = {}
+
+    def _make(**_kwargs):
+        instance = _Instance(required, cpu_allowance=cpu_allowance)
+        handle['ref'] = weakref.ref(instance)
+        return instance
+
+    def _placement_failure(path, providers):
+        probes.append((Path(path), tuple(providers), handle['ref']() is None))
+        return failure
+
+    monkeypatch.setattr('daecore.inference.lora_reranker.make_reranker', _make)
+    monkeypatch.setattr(
+        'daecore.inference.providers.rerank_providers',
+        lambda: [required or CPU, CPU],
+    )
+    monkeypatch.setattr(
+        'daecore.inference.assurance_provider.placement_failure',
+        _placement_failure,
+    )
+    return probes
+
+
+@pytest.mark.parametrize('required', [DML, CUDA, ROCM])
 def test_prepare_reranker_proves_the_declared_chain_on_the_served_graph(
     monkeypatch, required,
 ):
+    """The proof covers every accelerator a realization may require, and it
+    runs after the serving session is released so a CUDA graph is never
+    resident on the device twice."""
     from daecore.inference.model import prepare
 
-    probes = []
-    _serve(monkeypatch, _reranker_instance(required), required, None, probes)
+    probes = _serve(monkeypatch, required)
 
     prepare.prepare_reranker('daecore/gte-reranker-modernbert')
 
-    assert probes == [(Path('managed/model.onnx'), (required, CPU))]
+    assert probes == [(Path('managed/model.onnx'), (required, CPU), True)]
 
 
 def test_prepare_reranker_proves_a_strict_realization_without_cpu(monkeypatch):
     """A realization that declares no CPU allowance is proved without one."""
     from daecore.inference.model import prepare
 
-    probes = []
-    _serve(
-        monkeypatch,
-        _reranker_instance(CUDA, cpu_allowance=False),
-        CUDA,
-        None,
-        probes,
-    )
+    probes = _serve(monkeypatch, CUDA, cpu_allowance=False)
 
     prepare.prepare_reranker('daecore/gte-reranker-modernbert')
 
-    assert probes == [(Path('managed/model.onnx'), (CUDA,))]
+    assert probes == [(Path('managed/model.onnx'), (CUDA,), True)]
 
 
-@pytest.mark.parametrize('required, label', [(DML, 'DirectML'), (CUDA, 'CUDA')])
+def test_prepare_reranker_skips_the_proof_for_a_cpu_only_realization(monkeypatch):
+    from daecore.inference.model import prepare
+
+    probes = _serve(monkeypatch, None)
+
+    prepare.prepare_reranker('daecore/gte-reranker-modernbert')
+
+    assert probes == []
+
+
+@pytest.mark.parametrize(
+    'required, label', [(DML, 'DirectML'), (CUDA, 'CUDA'), (ROCM, 'ROCm')],
+)
 def test_prepare_reranker_refuses_with_the_probe_reason(
     monkeypatch, required, label,
 ):
     from daecore.inference.model import prepare
 
-    _serve(
-        monkeypatch, _reranker_instance(required), required, 'Softmax ran on CPU', [],
-    )
+    _serve(monkeypatch, required, failure='Softmax ran on CPU over model tensors')
 
     with pytest.raises(
-        RuntimeError, match=f'reranker {label} placement probe: Softmax ran on CPU',
+        RuntimeError,
+        match=f'reranker {label} placement probe: Softmax ran on CPU over model',
     ):
         prepare.prepare_reranker('daecore/gte-reranker-modernbert')

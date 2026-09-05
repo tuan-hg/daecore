@@ -143,9 +143,11 @@ classification stay on CPU (neither graph has a qualified CUDA realization in
 this release). The write-time classifier runs before the store writer lock and
 uses CPU under every
 profile. The registered reranker has two fixed GPU realizations — FP16 on
-CUDA (provider-only) and correctness-checked FP32 on DirectML (profiling permits
-CPU only for a named shape/control allow-list) — and no CPU realization, so the
-CPU profile serves fusion order and says so.
+CUDA and correctness-checked FP32 on DirectML — and no CPU realization, so the
+CPU profile serves fusion order and says so. Under either accelerator,
+profiling permits CPU only for the shape and mask bookkeeping ONNX Runtime
+keeps there: nodes that move a few integer or boolean values, never a model
+tensor.
 
 ```bash
 pipx upgrade --install daecore

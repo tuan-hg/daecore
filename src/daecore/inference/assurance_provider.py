@@ -21,40 +21,26 @@ from daecore.time_utils import utc_now
 # graph's shape assembly and mask construction on CPU under DirectML and CUDA
 # alike: on both release reranker graphs it is the same 97 nodes (Concat,
 # Gather, Unsqueeze, Equal, Where) over int64/bool vectors of at most five
-# elements, whatever the sequence length. Every CPU node must therefore be one
-# of these operators AND move only tiny integer/bool values. An operator-name
-# allowlist alone would pass a real embedding lookup, or a float Cast/Slice
-# round trip of a whole activation tensor, which is exactly what a partial
-# provider fallback looks like.
-_CPU_SHAPE_OPS = frozenset({
-    'Add',
-    'Cast',
-    'Concat',
-    'ConstantOfShape',
-    'Div',
-    'Equal',
-    'Expand',
-    'Gather',
-    'Identity',
-    'Mul',
-    'Reshape',
-    'Shape',
-    'Size',
-    'Slice',
-    'Squeeze',
-    'Unsqueeze',
-    'Where',
-})
+# elements, whatever the sequence length. The proof bounds what a CPU node
+# moves, not what it is called: every tensor it reads or writes must be a
+# tiny integer/bool vector. An operator-name list would pass a real embedding
+# lookup or a float Cast/Slice round trip of a whole activation tensor, which
+# is exactly what a partial provider fallback looks like, and would refuse
+# the harmless Range or Sub a future runtime export assembles a mask with.
 # Shape and Size read a tensor's metadata; only what they produce is bounded.
 _METADATA_ONLY_OPS = frozenset({'Shape', 'Size'})
 _SHAPE_VALUE_DTYPES = frozenset({'bool', 'int32', 'int64'})
 _SHAPE_VALUE_MAX_ELEMENTS = 16
+_CPU_PROVIDER = 'CPUExecutionProvider'
 
-_ACCELERATOR_LABELS = {
-    'CUDAExecutionProvider': 'CUDA',
-    'DmlExecutionProvider': 'DirectML',
-}
-_PLACEMENT_PROFILED_PROVIDERS = frozenset(_ACCELERATOR_LABELS)
+
+def accelerator_label(provider: str) -> str:
+    """The operator-facing name of an execution provider."""
+    from daecore.inference.accelerator import _ACCEL_PROVIDER_LABELS
+
+    return _ACCEL_PROVIDER_LABELS.get(
+        provider, provider.removesuffix('ExecutionProvider'),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +61,7 @@ class ModelInventory:
 class ModelExecutionReport:
     probed_models: int
     failed_models: int
+    failures: tuple[str, ...] = ()
 
 
 def _embedder_anchor(model_id: str) -> Path | None:
@@ -189,14 +176,15 @@ def placement_failure(
     Executes the graph with shape-compatible synthetic inputs, without
     staging. ``providers`` defaults to CPU; deep probes pass the active
     profile's per-role chain so the proof covers the realized route. The
-    WHOLE probe — session construction included — holds the shared device
-    serialization, so an in-daemon DirectML probe never overlaps a live
-    serving session's ``Run()``; the raw session is used inside the held lock
-    because :class:`LockedSession` would re-acquire the same non-reentrant
-    lock. A probe that cannot run at all — a provider library that will not
-    load, a graph that will not open — is reported as that rather than as
-    misplaced work, so the message tells an environment fault from a
-    placement fault.
+    WHOLE probe — session construction included — runs under the shared
+    device serialization, which locks for providers that are not
+    concurrent-safe (DirectML), so an in-daemon DirectML probe never overlaps
+    a live serving session's ``Run()``; the raw session is used inside the
+    held lock because :class:`LockedSession` would re-acquire the same
+    non-reentrant lock. A probe that cannot run at all — a graph that will
+    not open, a session that will not build — and a provider that did not
+    load are reported as that rather than as misplaced work, so the message
+    tells an environment fault from a placement fault.
     """
     try:
         import numpy as np
@@ -211,29 +199,29 @@ def placement_failure(
         return f'the probe could not run: {type(exc).__name__}: {exc}'
 
 
-def _probe_onnx_graph(
-    path: Path,
-    providers: tuple[str, ...] | list[str] | None = None,
-) -> bool:
-    """Whether one graph proves out on ``providers``; see :func:`placement_failure`."""
-    return placement_failure(path, providers) is None
-
-
 def _placement_profiled_provider(chain: list[str]) -> str | None:
     """The accelerated lead provider whose CPU borrowing the probe must bound.
 
     ONNX Runtime places a graph's shape-assembly and mask nodes on CPU under
-    both DirectML and CUDA; the trailing CPU entry in a realization's chain
+    every accelerator; the trailing CPU entry in a realization's chain
     declares that allowance. The proof below is what keeps it an allowance
-    rather than a silent whole-graph fallback.
+    rather than a silent whole-graph fallback, so every lead provider other
+    than CPU itself is profiled: an unlisted accelerator must fail the proof
+    loudly, never skip it.
     """
-    if chain and chain[0] in _PLACEMENT_PROFILED_PROVIDERS:
+    if chain and chain[0] != _CPU_PROVIDER:
         return chain[0]
     return None
 
 
 def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
-    """Run one graph on ``chain``: None when it proves out, else the failure."""
+    """Run one graph on ``chain``: None when it proves out, else the failure.
+
+    Every fault is turned into a reason INSIDE the ``except`` clause, before
+    the cleanup below runs: an in-flight traceback keeps the half-built
+    native session alive, and with it the profile file ONNX Runtime opened
+    at construction, which Windows will not let the temp directory drop.
+    """
     accelerated = _placement_profiled_provider(chain)
     options = None
     profile_dir = None
@@ -252,40 +240,65 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
         options.profile_file_prefix = str(
             Path(profile_dir.name) / 'onnxruntime-profile'
         )
+        if _CPU_PROVIDER not in chain:
+            # The serving session of a realization without a CPU allowance
+            # refuses to build when any node needs CPU; the proof must be no
+            # looser than that session.
+            options.add_session_config_entry(
+                'session.disable_cpu_ep_fallback', '1',
+            )
     session = None
     profile_path = None
     try:
-        session = ort.InferenceSession(
-            str(path),
-            sess_options=options,
-            providers=chain,
-        )
-        dtypes = {
-            "tensor(bool)": np.bool_,
-            "tensor(double)": np.float64,
-            "tensor(float)": np.float32,
-            "tensor(float16)": np.float16,
-            "tensor(int32)": np.int32,
-            "tensor(int64)": np.int64,
-            "tensor(uint8)": np.uint8,
-        }
-        inputs = {}
-        for item in session.get_inputs():
-            dtype = next(
-                (value for key, value in dtypes.items() if key in item.type),
-                None,
+        try:
+            session = ort.InferenceSession(
+                str(path),
+                sess_options=options,
+                providers=chain,
             )
-            if dtype is None:
-                return f'input {item.name} has the unsupported type {item.type}'
-            shape = tuple(
-                int(dimension)
-                if isinstance(dimension, int) and dimension > 0
-                else (8 if index == 1 else 1)
-                for index, dimension in enumerate(item.shape)
-            )
-            fill = 1 if "attention_mask" in item.name.casefold() else 0
-            inputs[item.name] = np.full(shape, fill, dtype=dtype)
-        outputs = session.run(None, inputs)
+            if accelerated is not None:
+                # ONNX Runtime builds a working CPU session when a provider
+                # library fails to load; that is an environment fault, not
+                # misplaced work, and must not read as "no node ran on CUDA".
+                realized = list(session.get_providers())
+                if accelerated not in realized:
+                    return (
+                        f'{accelerated} did not load; the session fell back '
+                        f'to {realized}'
+                    )
+            dtypes = {
+                "tensor(bool)": np.bool_,
+                "tensor(double)": np.float64,
+                "tensor(float)": np.float32,
+                "tensor(float16)": np.float16,
+                "tensor(int32)": np.int32,
+                "tensor(int64)": np.int64,
+                "tensor(uint8)": np.uint8,
+            }
+            inputs = {}
+            for item in session.get_inputs():
+                dtype = next(
+                    (value for key, value in dtypes.items() if key in item.type),
+                    None,
+                )
+                if dtype is None:
+                    return (
+                        f'input {item.name} has the unsupported type {item.type}'
+                    )
+                shape = tuple(
+                    int(dimension)
+                    if isinstance(dimension, int) and dimension > 0
+                    else (8 if index == 1 else 1)
+                    for index, dimension in enumerate(item.shape)
+                )
+                fill = 1 if "attention_mask" in item.name.casefold() else 0
+                inputs[item.name] = np.full(shape, fill, dtype=dtype)
+            outputs = session.run(None, inputs)
+            if accelerated is not None:
+                profile_path = Path(session.end_profiling())
+                events = json.loads(profile_path.read_text(encoding='utf-8'))
+        except Exception as exc:  # noqa: BLE001 - the failed proof, as a reason
+            return f'the probe could not run: {type(exc).__name__}: {exc}'
         outputs_ok = bool(outputs) and all(
             np.asarray(output).size > 0
             and np.isfinite(np.asarray(output, dtype=np.float64)).all()
@@ -295,8 +308,6 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
             return 'the graph produced empty or non-finite outputs'
         if accelerated is None:
             return None
-        profile_path = Path(session.end_profiling())
-        events = json.loads(profile_path.read_text(encoding='utf-8'))
         return _profile_placement_failure(events, accelerated)
     finally:
         # The session holds its profile file open until profiling ends, and
@@ -317,10 +328,9 @@ def _profile_placement_failure(
 ) -> str | None:
     """Why a run profile fails the placement proof, or None when it passes.
 
-    Real work must run on the accelerated provider, every CPU node must be a
-    named shape/control operator over tiny integer or boolean values, and no
-    other provider may appear: a third provider means the session is not the
-    chain being proved.
+    Real work must run on the accelerated provider, every CPU node must move
+    only tiny integer or boolean values, and no other provider may appear: a
+    third provider means the session is not the chain being proved.
     """
     if not isinstance(events, list):
         return 'the run profile is not an event list'
@@ -337,11 +347,10 @@ def _profile_placement_failure(
             continue
         if provider == accelerated_provider:
             accelerated_nodes += 1
-        elif provider == 'CPUExecutionProvider':
-            if op_name not in _CPU_SHAPE_OPS:
-                return f'{op_name} ran on CPU'
-            if not _uses_only_small_shape_values(args, op_name):
-                return f'{op_name} ran on CPU over model tensors'
+        elif provider == _CPU_PROVIDER:
+            failure = _cpu_node_failure(args, op_name)
+            if failure is not None:
+                return f'{op_name} ran on CPU {failure}'
         else:
             return f'{op_name} ran on {provider}, outside the proved chain'
     if not accelerated_nodes:
@@ -349,8 +358,13 @@ def _profile_placement_failure(
     return None
 
 
-def _uses_only_small_shape_values(args: dict[str, object], op_name: str) -> bool:
-    """Whether a profiled node moves only tiny shape values."""
+def _cpu_node_failure(args: dict[str, object], op_name: str) -> str | None:
+    """Why a CPU node is more than shape bookkeeping, or None when it is not.
+
+    A node whose profile carries no tensor metadata cannot be proved either
+    way and is refused as such, so the message tells a metadata gap from a
+    real activation on CPU.
+    """
     fields = (
         ('output_type_shape',)
         if op_name in _METADATA_ONLY_OPS
@@ -360,34 +374,46 @@ def _uses_only_small_shape_values(args: dict[str, object], op_name: str) -> bool
     for field in fields:
         values = args.get(field)
         if not isinstance(values, list) or not values:
-            return False
+            return 'without tensor metadata'
         tensors.extend(values)
     for tensor in tensors:
         if not isinstance(tensor, dict) or len(tensor) != 1:
-            return False
+            return 'without tensor metadata'
         dtype, shape = next(iter(tensor.items()))
         if dtype not in _SHAPE_VALUE_DTYPES or not isinstance(shape, list):
-            return False
+            return 'over model tensors'
         if len(shape) > 1:
-            return False
+            return 'over model tensors'
         elements = 1
         for dimension in shape:
             if type(dimension) is not int or dimension < 0:
-                return False
+                return 'over model tensors'
             elements *= dimension
         if elements > _SHAPE_VALUE_MAX_ELEMENTS:
-            return False
-    return True
+            return 'over model tensors'
+    return None
 
 
 def inspect_model_execution(config: Any, inventory: ModelInventory) -> ModelExecutionReport:
-    """Run every locally ready configured graph without downloading artifacts."""
+    """Run every locally ready configured graph without downloading artifacts.
+
+    ``failures`` names each failing role with the probe's reason, so a
+    placement fault reads as one and not as a graph that would not run.
+    """
     graphs = _model_graphs(config, inventory)
-    failures = sum(
-        path is None or not _probe_onnx_graph(path, providers)
-        for _role, path, providers in graphs
+    failures: list[str] = []
+    for role, path, providers in graphs:
+        reason = (
+            'no local graph' if path is None
+            else placement_failure(path, providers)
+        )
+        if reason is not None:
+            failures.append(f'{role}: {reason}')
+    return ModelExecutionReport(
+        probed_models=len(graphs),
+        failed_models=len(failures),
+        failures=tuple(failures),
     )
-    return ModelExecutionReport(probed_models=len(graphs), failed_models=failures)
 
 
 def _active_runtime_python() -> str | None:

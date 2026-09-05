@@ -191,12 +191,15 @@ def test_managed_classifier_bundle_gets_the_functional_probe(
         'daecore.inference.classifier._ensure_classifier_staged', lambda: staged,
     )
     monkeypatch.setattr(
-        'daecore.inference.assurance_provider._probe_onnx_graph',
+        'daecore.inference.assurance_provider.placement_failure',
         lambda path, providers=None: probed.append(
             (path, tuple(providers or ())),
-        ) or False,
+        ) or 'the graph produced empty or non-finite outputs',
     )
-    with pytest.raises(RuntimeError, match='classifier functional probe failed'):
+    with pytest.raises(
+        RuntimeError,
+        match='classifier functional probe: the graph produced empty',
+    ):
         prepare_mod.prepare_classifier()
     # The probe chain is the profile's bulk-classification placement filtered
     # to the artifact's registered providers — the CPU floor in an isolated

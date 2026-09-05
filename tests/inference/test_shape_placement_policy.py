@@ -41,6 +41,17 @@ def test_profile_allows_tiny_integer_shape_ops_on_cpu(accelerated):
 
 
 @pytest.mark.parametrize('accelerated', ACCELERATED)
+def test_the_bound_is_on_values_moved_not_on_operator_names(accelerated):
+    """A future export may assemble a mask with Range or Sub; five int64
+    elements are bookkeeping whatever the operator is called."""
+    assert _profile_placement_failure([
+        _event(accelerated, 'MatMul'),
+        _shape_event('Range', [{'int64': []}, {'int64': []}, {'int64': []}], [{'int64': [5]}]),
+        _shape_event('Sub', [{'int64': [5]}, {'int64': []}], [{'int64': [5]}]),
+    ], accelerated) is None
+
+
+@pytest.mark.parametrize('accelerated', ACCELERATED)
 def test_profile_rejects_model_tensor_arithmetic_on_cpu(accelerated):
     assert _profile_placement_failure([
         _event(accelerated, 'MatMul'),
@@ -67,7 +78,7 @@ def test_profile_rejects_model_tensor_gather_on_cpu(accelerated):
 @pytest.mark.parametrize('accelerated', ACCELERATED)
 def test_profile_rejects_a_float_round_trip_through_a_control_op(accelerated):
     """A Cast or Slice over an activation tensor is a provider fallback, not
-    shape bookkeeping, even though the operator name is on the allowlist."""
+    shape bookkeeping, whatever the operator is called."""
     for op_name in ('Cast', 'Slice', 'Reshape'):
         assert _profile_placement_failure([
             _event(accelerated, 'MatMul'),
@@ -78,11 +89,22 @@ def test_profile_rejects_a_float_round_trip_through_a_control_op(accelerated):
 
 
 @pytest.mark.parametrize('accelerated', ACCELERATED)
-def test_profile_rejects_untyped_shape_operator_on_cpu(accelerated):
+def test_profile_rejects_a_large_integer_vector_on_cpu(accelerated):
+    """Token ids are int64 too; the element bound is what tells them apart."""
+    assert _profile_placement_failure([
+        _event(accelerated, 'MatMul'),
+        _shape_event('Gather', [{'int64': [512]}, {'int64': [512]}], [{'int64': [512]}]),
+    ], accelerated) == 'Gather ran on CPU over model tensors'
+
+
+@pytest.mark.parametrize('accelerated', ACCELERATED)
+def test_profile_refuses_a_cpu_node_without_tensor_metadata(accelerated):
+    """A node the profile cannot describe is refused as a metadata gap, not
+    accused of moving model tensors."""
     assert _profile_placement_failure([
         _event(accelerated, 'MatMul'),
         _event('CPUExecutionProvider', 'Gather'),
-    ], accelerated) == 'Gather ran on CPU over model tensors'
+    ], accelerated) == 'Gather ran on CPU without tensor metadata'
 
 
 @pytest.mark.parametrize('accelerated', ACCELERATED)

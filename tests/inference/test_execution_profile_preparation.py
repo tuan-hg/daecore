@@ -30,8 +30,8 @@ def test_accelerated_classifier_also_probes_the_cpu_write_path(
         lambda: ['DmlExecutionProvider', 'CPUExecutionProvider'],
     )
     monkeypatch.setattr(
-        'daecore.inference.assurance_provider._probe_onnx_graph',
-        lambda path, providers=None: probed.append(tuple(providers or ())) or True,
+        'daecore.inference.assurance_provider.placement_failure',
+        lambda path, providers=None: probed.append(tuple(providers or ())),
     )
 
     prepare_mod.prepare_classifier()
@@ -101,10 +101,15 @@ def test_prepare_embedder_probes_both_contract_realizations(
         providers, '_embedder_providers',
         lambda: ['DmlExecutionProvider', 'CPUExecutionProvider'],
     )
+    probed = []
     monkeypatch.setattr(
-        'daecore.inference.assurance_provider._probe_onnx_graph', lambda *_a: True,
+        'daecore.inference.assurance_provider.placement_failure',
+        lambda path, providers=None: probed.append(tuple(providers or ())),
     )
     prepare_mod.prepare_embedder('release/embedder')
+    # The accelerated corpus chain is proved by the same placement probe the
+    # reranker uses, whichever accelerator leads it.
+    assert probed == [('DmlExecutionProvider', 'CPUExecutionProvider')]
     assert constructed == [
         ('DmlExecutionProvider', 'CPUExecutionProvider'),
         ('CPUExecutionProvider',),

@@ -139,15 +139,21 @@ def prepare_embedder(model_id: str) -> None:
         specific_path,
         expected_dim=spec.dim,
     )
-    if corpus_providers[0] == 'DmlExecutionProvider':
-        from daecore.inference.assurance_provider import _probe_onnx_graph
+    from daecore.inference.assurance_provider import (
+        _placement_profiled_provider,
+        accelerator_label,
+        placement_failure,
+    )
 
-        if not _probe_onnx_graph(
-            Path(specific_path) / spec.onnx_file,
-            corpus_providers,
-        ):
+    accelerated = _placement_profiled_provider(corpus_providers)
+    if accelerated is not None:
+        reason = placement_failure(
+            Path(specific_path) / spec.onnx_file, corpus_providers,
+        )
+        if reason is not None:
             raise RuntimeError(
-                'embedder DirectML placement probe found substantive CPU work'
+                f'embedder {accelerator_label(accelerated)} placement probe: '
+                f'{reason}'
             )
     if corpus_providers != ['CPUExecutionProvider']:
         construct_and_probe_embedder(
@@ -177,22 +183,28 @@ def prepare_reranker(model_id: str) -> None:
     )
     _probe_reranker(instance)
     from daecore.inference.assurance_provider import (
-        _ACCELERATOR_LABELS,
+        accelerator_label,
         placement_failure,
     )
 
+    # Prove the chain the realization declares: its accelerated provider,
+    # plus CPU only when it allows the shape/control borrowing ONNX Runtime
+    # needs. The proof runs on the exact served graph with the serving
+    # session already released: a CUDA session lives in this process, and
+    # two of them would hold the graph on the device twice.
     required = getattr(instance, 'required_provider', None)
-    label = _ACCELERATOR_LABELS.get(required)
-    if label is not None:
-        # Prove the chain the realization declares: its accelerated provider,
-        # plus CPU only when it allows the shape/control borrowing ONNX
-        # Runtime needs. The proof must be no looser than the serving session.
-        chain = [required]
-        if getattr(instance, 'include_cpu_control_provider', False):
-            chain.append('CPUExecutionProvider')
-        reason = placement_failure(Path(str(instance.weights_path)), chain)
-        if reason is not None:
-            raise RuntimeError(f'reranker {label} placement probe: {reason}')
+    if required is None:
+        return
+    chain = [required]
+    if getattr(instance, 'include_cpu_control_provider', False):
+        chain.append('CPUExecutionProvider')
+    weights_path = Path(str(instance.weights_path))
+    del instance
+    reason = placement_failure(weights_path, chain)
+    if reason is not None:
+        raise RuntimeError(
+            f'reranker {accelerator_label(required)} placement probe: {reason}'
+        )
 
 
 def prepare_classifier() -> None:
@@ -204,7 +216,7 @@ def prepare_classifier() -> None:
     floor). Raises on staging or probe failure; the CALLER decides whether
     that is a failure or the documented deterministic-stamping degradation —
     this function never swallows the evidence."""
-    from daecore.inference.assurance_provider import _probe_onnx_graph
+    from daecore.inference.assurance_provider import placement_failure
     from daecore.inference.classifier import (
         _ensure_classifier_staged,
         filter_classifier_providers,
@@ -214,12 +226,15 @@ def prepare_classifier() -> None:
     quiet_hub_download()
     staged = _ensure_classifier_staged()
     providers = filter_classifier_providers(bulk_classifier_providers())
-    if not _probe_onnx_graph(staged / 'model.onnx', providers):
-        raise RuntimeError('classifier functional probe failed')
-    if providers != ['CPUExecutionProvider'] and not _probe_onnx_graph(
-        staged / 'model.onnx', ['CPUExecutionProvider'],
-    ):
-        raise RuntimeError('classifier CPU write-path probe failed')
+    reason = placement_failure(staged / 'model.onnx', providers)
+    if reason is not None:
+        raise RuntimeError(f'classifier functional probe: {reason}')
+    if providers != ['CPUExecutionProvider']:
+        reason = placement_failure(
+            staged / 'model.onnx', ['CPUExecutionProvider'],
+        )
+        if reason is not None:
+            raise RuntimeError(f'classifier CPU write-path probe: {reason}')
 
 
 @dataclass(frozen=True, slots=True)

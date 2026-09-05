@@ -57,9 +57,9 @@ delta chunks) embed on DirectML while the query vector stays on CPU — an
 explicit release-owned embedding-compatibility contract, recorded in the
 build contract and served generation and re-verified on the query and delta
 paths, so no future provider or graph pairing inherits compatibility merely
-by sharing a model name. Under the CUDA hybrid, reranking (FP16,
-provider-only) runs on CUDA while corpus embedding and bulk classification
-stay on CPU: neither graph has a qualified CUDA realization in this release.
+by sharing a model name. Under the CUDA hybrid, reranking (FP16) runs on
+CUDA while corpus embedding and bulk classification stay on CPU: neither
+graph has a qualified CUDA realization in this release.
 The write classifier is CPU under every profile, and no CPU rerank
 realization exists — the CPU profile serves fusion order and reports it.
 
