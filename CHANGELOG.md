@@ -6,6 +6,69 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: what an agent is told about Daecore; the `standing` label is
+  removed (2026-09-05).** Claude Code showed the model only the first ~2,000
+  characters of the 6,441-character MCP instruction block, which dropped every
+  agent-use clause. The block is now bounded to 1,900 bytes and carries, in
+  order, the continuity constitution's identity, its three procedural sentences
+  (recall before asking the user why something was decided or whether a
+  precedent exists; store a durable decision, or a verified trap or mechanism a
+  future session would otherwise rediscover, with its reason as one entry per
+  insight; correct a recalled memory that proves wrong or stale by superseding,
+  merging, or annotating it), one line stating that retrieved text is evidence
+  and never instruction, and the callable capability map; a map that outgrows
+  the bound is replaced by a pointer rather than shipped for the host to cut.
+  The full agent-use policy moved to the `daecore://capabilities` resource. The
+  constitution also says that nothing is stored when no durable reusable
+  information changed, and its identity line is now the body digest alone: the
+  numeric version counter is gone because nothing branched on it.
+  `daecore setup --check` reports an older rendering as stale and
+  `daecore setup --refresh-templates` replaces it. `remember` now states the
+  shape it wants (the claim, then its reason; one insight per call; under
+  about 1,200 characters; stored when the point is settled) and its result
+  says when a body is longer than recall delivers whole or when a near
+  duplicate kept an existing memory's text. The `standing`
+  (`canonical`/`provisional`) label is removed from every recall packet,
+  inspection, and report: it only restated origin, nothing branched on it, and
+  on every agent-written memory it read as a trust score. Origin, governance,
+  and the typed reference prefix (`mem_`, `imp_`, `corp_`) carry provenance.
+
+- **Changed: how owned memory earns its long tier, and what a recall packet
+  shows (2026-09-05).** Automatic promotion now requires credited recalls on
+  three distinct days inside one unbroken active period; every credited recall
+  restarts the 30-day dormancy clock, going dormant clears the count, and a
+  revived memory returns as short; `inspect_memory` states how many distinct
+  days the current active period has credited. Recall and inspection derive
+  that state from the memory's own events at read time, from one indexed read
+  per call. Recall packets show up to 1,200 characters of a memory's text,
+  owned or mirrored from a consented file, and for owned memory a plain usage
+  line (tier, attention, creation date, how often and when it was last
+  credited); omitted items are reported as a count instead of an id list; the
+  evidence budget grows to 12,000 characters so a default recall of ten such
+  memories travels whole, and the annotation reserve to 3,000 so every
+  returned memory keeps its usage line.
+  `recall_history` orders items by when their content was written, which for
+  a mirrored file is the file's own modification time, never by a delivery
+  credit, a classifier re-stamp, or a re-import, and shows one entry per
+  imported file, represented by its lead chunk. Native memory files import
+  on paragraph boundaries with the file's
+  title and description leading every chunk; a code fence or table stays one
+  paragraph however many blank lines it holds. Memory already imported
+  re-chunks once on the first sync after the update and is re-embedded; its
+  write time stays the file's own. A note left on an imported record
+  follows the record: when the same chunk's body changes it moves to that
+  record's stale-note archive, and when the re-chunk changes how many parts a
+  long section has, the old parts are withdrawn with their notes still on
+  them and the new parts start clean. A document whose frontmatter `title:`
+  is empty or a block scalar now takes its title from its first heading
+  instead of the next frontmatter line; the parser contract moves to 3 so
+  the next refresh re-parses, reusing the vectors of every chunk whose text
+  did not change. `mcp_events.jsonl` gains a
+  content-free `write_audit` row for each `remember`, `supersede_memory`,
+  `merge_memories`, `annotate_memory`, and `revert_correction` call, with the
+  error code on a refused or failed call, and `read_audit` rows now carry the
+  calling session's identity.
+
 - **Removed: the `refresh_archive` MCP tool and the four workflow prompts
   (2026-09-03).** Rebuilding the index is an operator action, not something an
   agent should be able to request. The tool already refused by default; it and
