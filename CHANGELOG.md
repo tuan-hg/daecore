@@ -69,6 +69,15 @@ Notable changes to Daecore are recorded here. The format follows
   error code on a refused or failed call, and `read_audit` rows now carry the
   calling session's identity.
 
+- **Fixed: the installed `update` verification accepts the service-continuity
+  attention its own credential-less sweep causes (2026-09-05).** The verifier
+  calls the daemon's MCP route three times without a credential to prove the
+  refusals, and Doctor reports those three refusals as
+  `transport_legacy_relay_refused` attention, which the update profile's
+  Doctor readback did not permit; the profile had not reached that readback
+  since the sweep was added. The readback now accepts that attention at
+  exactly the swept count, so one refusal more still fails the run.
+
 - **Fixed: MCP `recall` on a CPU-only installation is served instead of
   refused forever (2026-09-05).** The CPU execution profile registers no
   rerank realization and serves fusion order by design, but the warm-admission

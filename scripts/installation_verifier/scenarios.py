@@ -31,7 +31,17 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _UPDATE_ALLOWED_ATTENTION = {
     "models.acceleration.health": {"acceleration_not_active"},
     "models.inference.health": {"reranker_provider_unavailable"},
+    "background.services.health": {"transport_legacy_relay_refused"},
 }
+# The daemon counts every credential-less frame on its MCP route as a
+# legacy-relay refusal and Doctor reports the count as service-continuity
+# attention. This run sends exactly the MCP-route entries of the sweep with
+# no credential, on purpose, so that attention is accepted only at exactly
+# that count: one refusal more would be a relay the update left behind.
+_SWEEP_MCP_REFUSALS = sum(
+    1 for _method, path, _status in runner.UNAUTHENTICATED_ROUTE_SWEEP
+    if path == "/mcp" or path.startswith("/mcp/")
+)
 
 
 def published_index_chunks(outcome: runner.Outcome) -> int | None:
@@ -218,16 +228,30 @@ def _valid_digest(value: object) -> bool:
     return isinstance(value, str) and _SHA256.fullmatch(value) is not None
 
 
+def _attention_supported(row: dict) -> bool:
+    """Whether one attention row is a limitation this sandbox run itself causes."""
+    reason = row.get("reason_code")
+    health_id = str(row.get("id") or row.get("health_id") or "")
+    if reason not in _UPDATE_ALLOWED_ATTENTION.get(health_id, set()):
+        return False
+    if reason == "transport_legacy_relay_refused":
+        counts = row.get("counts")
+        refusals = counts.get("legacy_relay_refusals") if isinstance(counts, dict) else None
+        return refusals == _SWEEP_MCP_REFUSALS
+    return True
+
+
 def _supported_update_attention(rows: object) -> bool:
-    """Accept only the two explicitly permitted sandbox model limitations."""
+    """Accept only the sandbox limitations this run is known to cause.
+
+    Two model limitations of a processor-only sandbox on accelerator
+    hardware, and the credential-less sweep's own refusals at exactly the
+    swept count.
+    """
     if not isinstance(rows, list | tuple):
         return False
     return all(
-        row.get("verdict") != "attention"
-        or row.get("reason_code") in _UPDATE_ALLOWED_ATTENTION.get(
-            str(row.get("id") or row.get("health_id") or ""),
-            set(),
-        )
+        row.get("verdict") != "attention" or _attention_supported(row)
         for row in rows
         if isinstance(row, dict)
     )

@@ -20,7 +20,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from installation_verifier import equivalence, receipt, runner, sandbox, tooling
+from installation_verifier import (
+    equivalence,
+    receipt,
+    runner,
+    sandbox,
+    scenarios,
+    tooling,
+)
 
 
 @pytest.fixture
@@ -1307,3 +1314,52 @@ def test_model_cache_publication_happens_only_after_daemon_shutdown(
     assert events.index(('record', 'no_daemon_left_listening')) < events.index(
         ('publish',)
     )
+
+
+# --- update-profile Doctor attention --------------------------------------
+
+
+def _attention(health_id: str, reason: str, **counts) -> dict:
+    return {
+        'id': health_id, 'verdict': 'attention', 'reason_code': reason,
+        'counts': dict(counts),
+    }
+
+
+def test_the_sweep_refusals_are_accepted_at_exactly_the_swept_count() -> None:
+    """The run sends the MCP-route sweep entries without a credential on
+    purpose; Doctor counts them as legacy-relay refusals."""
+    swept = sum(
+        1 for _method, path, _status in runner.UNAUTHENTICATED_ROUTE_SWEEP
+        if path == '/mcp' or path.startswith('/mcp/')
+    )
+    assert swept == 3
+    rows = [
+        {'id': 'runtime.health', 'verdict': 'pass', 'reason_code': 'ok'},
+        _attention(
+            'background.services.health', 'transport_legacy_relay_refused',
+            legacy_relay_refusals=swept,
+        ),
+    ]
+    assert scenarios._supported_update_attention(rows) is True
+
+
+def test_one_refusal_more_than_the_sweep_is_a_relay_the_update_left_behind() -> None:
+    rows = [_attention(
+        'background.services.health', 'transport_legacy_relay_refused',
+        legacy_relay_refusals=scenarios._SWEEP_MCP_REFUSALS + 1,
+    )]
+    assert scenarios._supported_update_attention(rows) is False
+    uncounted = [{
+        'id': 'background.services.health', 'verdict': 'attention',
+        'reason_code': 'transport_legacy_relay_refused',
+    }]
+    assert scenarios._supported_update_attention(uncounted) is False
+
+
+def test_an_unlisted_attention_reason_is_not_accepted() -> None:
+    rows = [
+        _attention('models.acceleration.health', 'acceleration_not_active'),
+        _attention('background.services.health', 'service_unresponsive'),
+    ]
+    assert scenarios._supported_update_attention(rows) is False
