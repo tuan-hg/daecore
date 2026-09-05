@@ -21,7 +21,6 @@ def _response(request: RetrievalRequest) -> RetrievalResponse:
             'source_path': 'guide.md',
             'section_path': None,
             'origin': None,
-            'standing': None,
             'lifecycle': None,
             'continuity_cue': None,
             'annotations': [],

@@ -16,7 +16,6 @@ from pathlib import Path
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import retrieve_memory_context
-from tests._helpers.memory_state import set_exact_record_state
 
 
 def _config(root: Path):
@@ -126,10 +125,13 @@ class RankPreservationTests(unittest.TestCase):
             ids = []
             for i in range(3):
                 ids.append(store.remember(f"widget fact number {i}", now=now).record.id)
-            sleeping = store.remember("dormant widget fact stays out", now=now).record
-            aged = store.get(sleeping.id)
-            aged.dormant_at = now - timedelta(days=1)
-            set_exact_record_state(store, [aged])
+            # Dormancy is derived from the record's own events at read time,
+            # so the sleeping record is one CREATED long enough ago for its
+            # deadline to have passed, not a fresh record with a back-dated
+            # deadline stamped on it.
+            sleeping = store.remember(
+                "dormant widget fact stays out", now=now - timedelta(days=40),
+            ).record
             hybrid = [(sleeping.id, 0.95), *((mid, 0.9) for mid in ids)]
             with patch(
                 'daecore.memory.index_projection.hybrid_memory_hits',

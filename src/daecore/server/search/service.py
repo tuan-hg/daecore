@@ -191,7 +191,6 @@ def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
             'source_path': atom.get('source_path'),
             'section_path': atom.get('section_path'),
             'origin': atom.get('origin'),
-            'standing': atom.get('standing'),
             'lifecycle': atom.get('lifecycle'),
             'continuity_cue': atom.get('continuity_cue'),
             'annotations': atom.get('annotations_summary') or [],

@@ -225,7 +225,7 @@ class ReconstituteErrorsEntriesTests(unittest.TestCase):
         coordinate while stitching the section."""
         coords = {
             'origin': 'imported', 'origin_subtype': 'claude',
-            'standing': 'provisional', 'governance': 'mirrored',
+            'governance': 'mirrored',
             'content_type': 'trap', 'corpus_state': 'sealed',
             'facet_confidence': None,
             # corpus_date must also survive the merge — a reconstituted incident
@@ -243,7 +243,6 @@ class ReconstituteErrorsEntriesTests(unittest.TestCase):
         merged = out[0]
         self.assertEqual(merged['origin'], 'imported')
         self.assertEqual(merged['origin_subtype'], 'claude')
-        self.assertEqual(merged['standing'], 'provisional')
         self.assertEqual(merged['governance'], 'mirrored')
         self.assertEqual(merged['content_type'], 'trap')
         self.assertEqual(merged['corpus_state'], 'sealed')

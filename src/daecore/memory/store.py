@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from collections.abc import Iterable
 from contextlib import contextmanager
 from datetime import datetime
 from functools import wraps
@@ -429,6 +430,12 @@ class MemoryStore:
     def subject_events_for_record(self, record_id: str) -> list[MemoryEvent]:
         """Index-served read of the events this record is the SUBJECT of."""
         return self._backend.subject_events_for_record(record_id)
+
+    def subject_events_for_records(
+        self, record_ids: Iterable[str],
+    ) -> dict[str, list[MemoryEvent]]:
+        """One index-served read of the events each record is the SUBJECT of."""
+        return self._backend.subject_events_for_records(record_ids)
 
     def edges_for_record(self, record_id: str) -> list[MemoryEdge]:
         """Indexed read of retained topology touching one record."""

@@ -5,31 +5,14 @@ import pytest
 from daecore.memory.coordinates import (
     Governance,
     Origin,
-    Standing,
     governance,
     normalize_origin_subtype,
-    standing,
     validate_coordinate_vocabulary_uniqueness,
 )
 
 
 def test_closed_coordinate_vocabularies_are_globally_unique() -> None:
     validate_coordinate_vocabulary_uniqueness()
-
-
-@pytest.mark.parametrize(
-    ("origin", "subtype", "expected"),
-    [
-        (Origin.DECLARED, None, Standing.CANONICAL),
-        (Origin.DISCOVERED, "convention", Standing.CANONICAL),
-        (Origin.DISCOVERED, "cascade", Standing.PROVISIONAL),
-        (Origin.AUTHORED, "codex", Standing.PROVISIONAL),
-        (Origin.IMPORTED, "cursor", Standing.PROVISIONAL),
-        (Origin.DERIVED, "coactivation", Standing.PROVISIONAL),
-    ],
-)
-def test_standing_is_total_and_origin_only(origin, subtype, expected) -> None:
-    assert standing(origin, subtype) is expected
 
 
 def test_governance_is_owned_only_for_daecore_owned_origins() -> None:

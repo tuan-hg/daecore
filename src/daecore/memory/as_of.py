@@ -21,7 +21,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from daecore.memory.coordinates import governance, standing
+from daecore.memory.coordinates import governance
 from daecore.memory.schema import MemoryRecord
 from daecore.time_utils import utc_now
 
@@ -125,7 +125,6 @@ def _record_labels(
         ),
         "origin": record.origin.value,
         "origin_subtype": record.origin_subtype,
-        "standing": standing(record.origin, record.origin_subtype).value,
         "governance": governance(record.origin).value,
         "zone": record.zone,
         "content_types": index_content_types(record),

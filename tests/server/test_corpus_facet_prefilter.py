@@ -151,7 +151,7 @@ def test_memory_timeline_is_read_only_and_uses_current_coordinate_labels(
     assert items[0]["memory_id"] == mem_ref("current")
     assert items[0]["kind"] == "owned_memory"
     assert items[0]["origin"] == "authored"
-    assert items[0]["standing"] == "provisional"
+    assert items[0]["governance"] == "owned"
     assert items[0]["attention"] == "active"
     assert items[0]["tier"] == "long"
 

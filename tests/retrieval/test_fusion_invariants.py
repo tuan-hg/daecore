@@ -334,8 +334,8 @@ class ToResultContractTests(unittest.TestCase):
             'content_type', 'content_types', 'facet_confidence',
             'facet_posteriors',
             # Coordinate provenance — origin channel plus its derived
-            # standing/governance coordinates; read by the evidence contract.
-            'origin', 'origin_subtype', 'standing', 'governance',
+            # governance coordinate; read by the evidence contract.
+            'origin', 'origin_subtype', 'governance',
             # No 'attention': it is derived from the owned record's dormancy
             # deadline, so it is not a chunk column and a retrieval result
             # cannot carry it. Composition reads it off the hydrated record.
@@ -361,18 +361,16 @@ class ToResultContractTests(unittest.TestCase):
         bare = s._to_result(self._row(), score=0.5)
         self.assertIsNone(bare['content_type'])
         self.assertIsNone(bare['origin'])
-        self.assertIsNone(bare['standing'])
         self.assertIsNone(bare['governance'])
         self.assertFalse(bare['overload'])
-        # When the row carries facets, they pass through (and standing /
-        # governance derive from the origin provenance).
+        # When the row carries facets, they pass through (and governance
+        # derives from the origin provenance).
         full = s._to_result(
             self._row(content_type='decision', origin='declared', origin_subtype=None),
             score=0.5,
         )
         self.assertEqual(full['content_type'], 'decision')
         self.assertEqual(full['origin'], 'declared')
-        self.assertEqual(full['standing'], 'canonical')
         self.assertEqual(full['governance'], 'mirrored')
 
     def test_text_aliases_content(self) -> None:

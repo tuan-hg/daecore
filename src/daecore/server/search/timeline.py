@@ -118,7 +118,7 @@ def _memory_timeline_items(
     overlay here: their canonical store timestamps are already available.
     """
     import daecore.server as _s
-    from daecore.memory.coordinates import Attention, governance, standing
+    from daecore.memory.coordinates import Attention, governance
     from daecore.memory.search import _tokens
     from daecore.time_utils import utc_now
 
@@ -180,7 +180,6 @@ def _memory_timeline_items(
             'corpus_date': corpus_date,
             'origin': record.origin.value,
             'origin_subtype': record.origin_subtype,
-            'standing': standing(record.origin, record.origin_subtype).value,
             'governance': governance(record.origin).value,
             'attention': (
                 attention.value

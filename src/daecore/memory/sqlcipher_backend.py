@@ -1985,21 +1985,35 @@ class SqlcipherBackend:
         row = self._connection().execute('SELECT COUNT(*) FROM events').fetchone()
         return int(row[0])
 
-    def subject_events_for_record(self, record_id: str) -> list[MemoryEvent]:
-        """Events whose SUBJECT is ``record_id`` — fully index-served.
+    def subject_events_for_records(
+        self, record_ids: Iterable[str],
+    ) -> dict[str, list[MemoryEvent]]:
+        """Events whose SUBJECT is any of ``record_ids``, grouped by record.
 
-        The record-id index serves this directly. Lifecycle, correction, and
-        inspection all use this one bounded path; no payload scan is needed.
+        One index-served read for the whole set, in event order per record.
+        Lifecycle, correction, inspection, and composed recall all use this
+        one bounded path; no payload scan is needed. Every requested id is a
+        key, so a record with no events maps to an empty list.
         """
+        ids = list(dict.fromkeys(record_ids))
+        events: dict[str, list[MemoryEvent]] = {record_id: [] for record_id in ids}
+        if not ids:
+            return events
         conn = self._connection()
-        return [
-            MemoryEvent.from_dict(json.loads(row['payload']))
-            for row in conn.execute(
-                'SELECT payload FROM events '
-                'WHERE record_id = ? ORDER BY rowid ASC',
-                (record_id,),
-            ).fetchall()
-        ]
+        placeholders = ','.join('?' * len(ids))
+        for row in conn.execute(
+            'SELECT record_id, payload FROM events '
+            f'WHERE record_id IN ({placeholders}) ORDER BY rowid ASC',
+            ids,
+        ).fetchall():
+            events[str(row['record_id'])].append(
+                MemoryEvent.from_dict(json.loads(row['payload']))
+            )
+        return events
+
+    def subject_events_for_record(self, record_id: str) -> list[MemoryEvent]:
+        """Events whose SUBJECT is ``record_id`` — fully index-served."""
+        return self.subject_events_for_records([record_id])[record_id]
 
     def edges_for_record(self, record_id: str) -> list[MemoryEdge]:
         """Coactivation edges touching ``record_id`` — fully index-served."""

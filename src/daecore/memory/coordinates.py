@@ -37,11 +37,6 @@ class Origin(str, Enum):
     DERIVED = "derived"
 
 
-class Standing(str, Enum):
-    CANONICAL = "canonical"
-    PROVISIONAL = "provisional"
-
-
 class Governance(str, Enum):
     MIRRORED = "mirrored"
     OWNED = "owned"
@@ -73,14 +68,12 @@ def _closed_coordinate_vocabularies() -> dict[str, frozenset[str]]:
         "tier_mode": frozenset(member.value for member in TierMode),
         "hold": frozenset(member.value for member in HoldType),
         "corpus_state": frozenset(member.value for member in CorpusState),
-        "standing": frozenset(member.value for member in Standing),
         "governance": frozenset(member.value for member in Governance),
     }
 
 
-# Enum-derived constant, computed once: normalize_origin_subtype runs per row
-# on the recall hot path (via standing()) and must not rebuild the nine
-# vocabularies on every call.
+# Enum-derived constant, computed once: normalize_origin_subtype runs on every
+# record construction and must not rebuild the vocabularies on every call.
 _CLOSED_TOKENS: frozenset[str] = frozenset().union(
     *_closed_coordinate_vocabularies().values()
 )
@@ -137,22 +130,6 @@ def normalize_origin_subtype(
     if normalized in _RESERVED_OPEN_SUBTYPES and not allow_reserved:
         raise ValueError(f"open origin subtype is reserved: {normalized!r}")
     return normalized
-
-
-def standing(origin: Origin | str, origin_subtype: str | None) -> Standing:
-    """Return attribution-only target standing from entry provenance."""
-
-    resolved = Origin(origin)
-    subtype = normalize_origin_subtype(
-        resolved,
-        origin_subtype,
-        allow_reserved=(resolved is Origin.AUTHORED),
-    )
-    if resolved is Origin.DECLARED:
-        return Standing.CANONICAL
-    if resolved is Origin.DISCOVERED and subtype == "convention":
-        return Standing.CANONICAL
-    return Standing.PROVISIONAL
 
 
 def governance(origin: Origin | str) -> Governance:
@@ -250,11 +227,9 @@ __all__ = [
     "Origin",
     "PRIMARY_TYPE_PRECEDENCE",
     "ROUTING_FACETS",
-    "Standing",
     "TierMode",
     "governance",
     "normalize_origin_subtype",
     "primary_content_type",
-    "standing",
     "validate_coordinate_vocabulary_uniqueness",
 ]

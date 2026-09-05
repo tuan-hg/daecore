@@ -68,7 +68,6 @@ def test_coordinates_surface_attribution_and_only_finite_top_posteriors() -> Non
             },
             origin='imported',
             origin_subtype='claude',
-            standing='provisional',
             governance='mirrored',
             attention='dormant',
             zone='api',
@@ -81,7 +80,7 @@ def test_coordinates_surface_attribution_and_only_finite_top_posteriors() -> Non
     coordinates = evidence['coordinates']
     assert coordinates['content_types'] == ['decision', 'trap']
     assert coordinates['origin'] == 'imported'
-    assert coordinates['standing'] == 'provisional'
+    assert coordinates['governance'] == 'mirrored'
     assert coordinates['attention'] == 'dormant'
     assert coordinates['valid_interval'] == {
         'valid_at': '2026-01-01',
@@ -96,7 +95,7 @@ def test_coordinates_surface_attribution_and_only_finite_top_posteriors() -> Non
 
 def test_evidence_line_contains_compact_provenance() -> None:
     [row] = attach_evidence(
-        [_result(content_types=['decision'], origin='declared', standing='canonical')],
+        [_result(content_types=['decision'], origin='declared', corpus_state='live')],
         object(),
         pipeline='hybrid',
     )
@@ -105,5 +104,5 @@ def test_evidence_line_contains_compact_provenance() -> None:
     assert 'pipeline=hybrid' in line
     assert 'content_types=decision' in line
     assert 'origin=declared' in line
-    assert 'standing=canonical' in line
+    assert 'corpus_state=live' in line
     assert format_evidence_line({'chunk_id': 'x'}) == ''

@@ -70,7 +70,7 @@ def render_inspection_markdown(payload: dict) -> str:
             f"- kind: `{record.get('kind')}`",
             f"- origin: `{record['origin']}"
             + (f".{record['origin_subtype']}" if record.get('origin_subtype') else '')
-            + f"` standing=`{record['standing']}` governance=`{record['governance']}`",
+            + f"` governance=`{record['governance']}`",
             f"- content_types: `{', '.join(record['content_types'])}` "
             f"(classifier=`{record['classifier_version']}`, tau=`{record['tau_version']}`)",
             '',

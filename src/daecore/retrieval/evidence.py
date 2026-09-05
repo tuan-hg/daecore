@@ -42,7 +42,6 @@ def _coordinate_vector(result: dict[str, Any]) -> dict[str, Any]:
     for name in (
         'origin',
         'origin_subtype',
-        'standing',
         'governance',
         'corpus_state',
         'attention',
@@ -130,7 +129,7 @@ def _format_coordinates(coordinates: dict[str, Any]) -> str:
     if origin:
         subtype = coordinates.get('origin_subtype')
         parts.append(f"origin={origin}{'.' + str(subtype) if subtype else ''}")
-    for name in ('standing', 'attention', 'corpus_state', 'zone'):
+    for name in ('attention', 'corpus_state', 'zone'):
         value = coordinates.get(name)
         if value:
             parts.append(f'{name}={value}')

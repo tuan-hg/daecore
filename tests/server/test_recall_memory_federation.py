@@ -23,7 +23,6 @@ def _corpus_item() -> dict:
         "text": "The deployment failed because the index was stale.",
         "score": 0.8,
         "origin": "declared",
-        "standing": "canonical",
         "corpus_state": "live",
     }
 
@@ -39,7 +38,6 @@ def _memory_item(*, memory_id: str, content_type: str) -> dict:
         "score": 0.95,
         "score_kind": "hybrid",
         "origin": "authored",
-        "standing": "provisional",
         "content_types": [content_type],
     }
 

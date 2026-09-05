@@ -25,7 +25,7 @@ from typing import Any
 import sqlite_vec
 
 from daecore import envconf, storage
-from daecore.memory.coordinates import governance, standing
+from daecore.memory.coordinates import governance
 from daecore.observability import profile_io as _profile_io
 from daecore.retrieval.adaptive_topk import AdaptiveTopKPolicy
 from daecore.retrieval.channel_fusion import (
@@ -1369,18 +1369,13 @@ class SemanticSearcher:
         if not isinstance(metadata, dict):
             metadata = {}
         # Minimal synthetic rows (and pre-facet callers) omit the origin
-        # column entirely — degrade standing/governance to None like any
-        # other nullable facet instead of raising out of the whole search.
-        # Chunk rows are never revalidated on read, so a non-normalizable
-        # (origin, origin_subtype) pair degrades the same way: one malformed
-        # row must not take down every recall.
+        # column entirely — degrade governance to None like any other
+        # nullable facet instead of raising out of the whole search. Chunk
+        # rows are never revalidated on read, so a malformed origin degrades
+        # the same way: one malformed row must not take down every recall.
         try:
-            row_standing = (
-                standing(origin, origin_subtype).value if origin is not None else None
-            )
             row_governance = governance(origin).value if origin is not None else None
         except ValueError:
-            row_standing = None
             row_governance = None
         return {
             'chunk_id': row['id'],
@@ -1417,7 +1412,6 @@ class SemanticSearcher:
             "workspace_id": self._row_get(row, "workspace_id"),
             "origin": origin,
             "origin_subtype": origin_subtype,
-            "standing": row_standing,
             "governance": row_governance,
             "corpus_state": self._row_get(row, "corpus_state"),
             "overload": metadata.get("overload") is True,

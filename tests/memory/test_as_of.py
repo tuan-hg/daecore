@@ -127,7 +127,6 @@ def test_apply_as_of_substitutes_predecessor(thread):
         'content': 'stable release',
         'attention': 'active',
         'origin': 'imported',
-        'standing': 'unknown',
         'governance': 'mirrored',
         'score': 0.9,
     }]
@@ -139,7 +138,6 @@ def test_apply_as_of_substitutes_predecessor(thread):
     assert out[0]['score'] == 0.9                 # inherits the head's slot/score
     assert out[0]['attention'] == 'active'
     assert out[0]['origin'] == 'authored'
-    assert out[0]['standing'] == 'provisional'
     assert out[0]['governance'] == 'owned'
     assert 'authority' not in out[0]
     assert out[0]['current'] is False
@@ -297,7 +295,6 @@ def test_resolve_history_recovers_superseded_predecessor_behind_active_noise():
     )
     recovered = next(r for r in out if r.get('memory_id') == mem_ref('pdec'))
     assert recovered['origin'] == 'authored'
-    assert recovered['standing'] == 'provisional'
     assert recovered['governance'] == 'owned'
     assert recovered['content_types'] == ['decision']
     assert 'authority' not in recovered

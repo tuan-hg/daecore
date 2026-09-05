@@ -52,7 +52,6 @@ def _corpus_item() -> dict:
         'text': 'Roll the deployment back before the index rebuild.',
         'score': 0.4,
         'origin': 'declared',
-        'standing': 'canonical',
         'corpus_state': 'live',
     }
 

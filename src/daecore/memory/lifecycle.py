@@ -25,12 +25,15 @@ Exact rules (``owned-lifecycle``):
   ``remember``. Each resets the dormancy anchor, including on a dormant
   revision, which thereby becomes active again. An annotation is additive
   context only and never changes lifecycle state.
-- an auto revision promotes to long after receipt-backed top-five delivery on
-  three distinct UTC dates inside a rolling 30-day window (at most one
-  qualifying delivery per UTC date counts toward that rule). Promotion sets
-  ``auto_long_until`` one year after the latest qualifying delivery; every
-  later receipt-backed top-five delivery renews it. On expiry the tier
-  returns to short and attention is recomputed under the short rule.
+- an auto revision promotes to long after credited top-five deliveries on
+  three distinct UTC days inside one unbroken active period. Every qualifying
+  event restarts the dormancy clock, so the count keeps accruing while the
+  revision stays active; going dormant clears it, and a dormant revision
+  revived by any qualifying event returns as short with a fresh count even
+  when it had been long. Promotion sets ``auto_long_until`` one year after
+  the latest credited delivery; every later credited delivery renews it. On
+  expiry the tier returns to short and attention is recomputed under the
+  short rule.
 - explicit long never auto-demotes; promotion evidence keeps accruing during
   the pin, and returning to auto recomputes from the retained evidence.
 - changing tier never revives a dormant revision: while dormant, a tier-mode
@@ -53,10 +56,10 @@ LIFECYCLE_POLICY_ID = 'owned-lifecycle'
 SHORT_DORMANCY = timedelta(days=30)
 LONG_DORMANCY = timedelta(days=180)
 AUTO_LONG_RENEWAL = timedelta(days=365)
-# Three distinct UTC dates fitting inside one 30-day window: the first and
-# third counted dates differ by at most 29 days.
+# Credited returns on three distinct UTC days inside one unbroken active
+# period promote an auto revision. The period is the dormancy clock itself:
+# every qualifying event restarts it, so no separate window constant exists.
 AUTO_PROMOTION_DISTINCT_DATES = 3
-AUTO_PROMOTION_WINDOW_DAYS = 30
 # Only receipt-backed delivery at final visible rank 1..5 earns lifecycle
 # credit; lower ranks remain query-history evidence without credit.
 LIFECYCLE_CREDIT_RANK_MAX = 5
@@ -140,6 +143,13 @@ class LifecycleState:
     dormancy_basis_event_type: str
     dormancy_basis_event_at: datetime
     policy_id: str = LIFECYCLE_POLICY_ID
+    # Use evidence. Recall renders the credited top-five deliveries over the
+    # revision's whole life and the latest credited instant; inspection adds
+    # the distinct credited days in the current active period, the count the
+    # promotion rule reads. Labels only; nothing ranks on them.
+    credited_deliveries: int = 0
+    active_period_credited_days: int = 0
+    last_credited_at: datetime | None = None
 
 
 def is_qualifying_event(event: MemoryEvent) -> bool:
@@ -243,17 +253,19 @@ def derive_lifecycle(
     anchor_type = MemoryEventType.CREATED.value
     promoted = False
     long_until: datetime | None = None
-    window_dates: list[date] = []
+    period_days: set[date] = set()
+    credited = 0
+    last_credited_at: datetime | None = None
     dormant_at = _dormancy_instant(
         anchor_at, mode=mode, auto_long_until=None, from_time=anchor_at,
     )
 
     def _expire_auto_long(up_to: datetime) -> None:
-        nonlocal promoted, long_until, window_dates
+        nonlocal promoted, long_until, period_days
         if promoted and long_until is not None and long_until <= up_to:
             promoted = False
             long_until = None
-            window_dates = []
+            period_days = set()
 
     for event in ordered:
         at = event.created_at
@@ -288,6 +300,14 @@ def derive_lifecycle(
             continue
 
         # Qualifying: new anchor; a dormant revision becomes active again.
+        # Dormancy is also the reset for promotion evidence: a revision that
+        # went dormant before this event returns as short with a fresh count,
+        # whatever tier it held. `dormant_at` is still the deadline projected
+        # from the previous anchor at this point in the walk.
+        if at >= dormant_at:
+            promoted = False
+            long_until = None
+            period_days = set()
         anchor_at = at
         anchor_id = event.event_id
         anchor_type = event.event_type.value
@@ -295,20 +315,14 @@ def derive_lifecycle(
             event.event_type is MemoryEventType.DELIVERED
             and _is_credit_delivery(event)
         ):
+            credited += 1
+            last_credited_at = at
+            period_days.add(at.date())
             if promoted:
                 long_until = at + AUTO_LONG_RENEWAL
-            else:
-                day = at.date()
-                if day not in window_dates:
-                    window_dates.append(day)
-                    window_dates = window_dates[-AUTO_PROMOTION_DISTINCT_DATES:]
-                if (
-                    len(window_dates) == AUTO_PROMOTION_DISTINCT_DATES
-                    and (window_dates[-1] - window_dates[0]).days
-                    < AUTO_PROMOTION_WINDOW_DAYS
-                ):
-                    promoted = True
-                    long_until = at + AUTO_LONG_RENEWAL
+            elif len(period_days) >= AUTO_PROMOTION_DISTINCT_DATES:
+                promoted = True
+                long_until = at + AUTO_LONG_RENEWAL
         dormant_at = _dormancy_instant(
             anchor_at,
             mode=mode,
@@ -332,25 +346,26 @@ def derive_lifecycle(
         dormancy_basis_event_id=anchor_id,
         dormancy_basis_event_type=anchor_type,
         dormancy_basis_event_at=anchor_at,
+        credited_deliveries=credited,
+        # A dormant revision has no open active period: the count it built
+        # is spent, and the event that revives it starts a new one at day one.
+        active_period_credited_days=(
+            len(period_days) if attention is Attention.ACTIVE else 0
+        ),
+        last_credited_at=last_credited_at,
     )
 
 
-def materialize_lifecycle(record, *, events: list, now: datetime) -> None:
-    """Stamp one owned record's derived lifecycle state in place.
+def stamp_lifecycle(record, state: LifecycleState) -> None:
+    """Stamp one derived state onto an owned record in place.
 
-    The single materialization helper every lifecycle writer shares, so the
-    stored projections always equal what :func:`derive_lifecycle` computes
-    from the same events. Mirrored records carry no lifecycle and are left
-    untouched. ``events`` are the revision's OWN events including any not yet
-    committed.
+    Shared by the writers' materialization and by read paths that must judge
+    and label a record from one derivation, so an eligibility gate and a
+    rendered label can never disagree about the same record. Mirrored
+    records carry no lifecycle and are left untouched.
     """
     if not record.is_owned:
         return
-    state = derive_lifecycle(
-        created_at=record.created_at,
-        events=events,
-        now=now,
-    )
     record.tier_mode = state.tier_mode
     record.dormant_at = state.dormant_at
     record.auto_long_until = state.auto_long_until
@@ -360,10 +375,25 @@ def materialize_lifecycle(record, *, events: list, now: datetime) -> None:
     record.lifecycle_policy_id = state.policy_id
 
 
+def materialize_lifecycle(record, *, events: list, now: datetime) -> None:
+    """Stamp one owned record's derived lifecycle state in place.
+
+    The single materialization helper every lifecycle writer shares, so the
+    stored projections always equal what :func:`derive_lifecycle` computes
+    from the same events. ``events`` are the revision's OWN events including
+    any not yet committed.
+    """
+    if not record.is_owned:
+        return
+    stamp_lifecycle(
+        record,
+        derive_lifecycle(created_at=record.created_at, events=events, now=now),
+    )
+
+
 __all__ = [
     'AUTO_LONG_RENEWAL',
     'AUTO_PROMOTION_DISTINCT_DATES',
-    'AUTO_PROMOTION_WINDOW_DAYS',
     'Attention',
     'DELIVERY_RANK_METADATA_KEY',
     'LIFECYCLE_CREDIT_RANK_MAX',
@@ -377,6 +407,7 @@ __all__ = [
     'dormancy_deadline',
     'is_qualifying_event',
     'materialize_lifecycle',
+    'stamp_lifecycle',
     'tier_for_mode',
     'tier_mode_from_user_value',
 ]

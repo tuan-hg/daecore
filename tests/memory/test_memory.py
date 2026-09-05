@@ -80,6 +80,32 @@ def test_duplicate_remember_reaffirms_and_resets_the_deadline(tmp_path) -> None:
         assert MemoryEventType.REAFFIRMED in kinds
 
 
+def test_subject_events_for_records_groups_one_read_by_record(tmp_path) -> None:
+    """One indexed read serves a whole candidate set: every requested id is a
+    key, events keep their order per record, and an id with no events maps to
+    an empty list instead of being dropped."""
+    now = datetime(2026, 5, 7, tzinfo=UTC)
+    with _store(tmp_path) as store:
+        first = store.remember("First owned memory for the grouped read.", now=now).record
+        second = store.remember("Second owned memory for the grouped read.", now=now).record
+        store.remember(
+            "First owned memory for the grouped read.", now=now + timedelta(days=1),
+        )
+        grouped = store.subject_events_for_records([first.id, second.id, "mem_missing"])
+        assert set(grouped) == {first.id, second.id, "mem_missing"}
+        assert [event.event_type for event in grouped[first.id]] == [
+            MemoryEventType.CREATED,
+            MemoryEventType.REAFFIRMED,
+        ]
+        assert [event.event_type for event in grouped[second.id]] == [
+            MemoryEventType.CREATED,
+        ]
+        assert grouped["mem_missing"] == []
+        assert [event.event_id for event in grouped[first.id]] == [
+            event.event_id for event in store.subject_events_for_record(first.id)
+        ]
+
+
 def test_duplicate_reinforcement_is_atomic(tmp_path) -> None:
     with _store(tmp_path, encryption_key=b"\x8d" * 32) as store:
         first = store.remember("Atomic duplicate reinforcement contract.").record

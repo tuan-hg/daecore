@@ -115,6 +115,23 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
     assert {edge['source_id'], edge['target_id']} == {record.id, linked.id}
 
 
+def test_dormant_inspection_reports_no_open_promotion_period(tmp_path):
+    """A dormant record has no active period to count days in; the reason
+    says what the next qualifying event does instead of quoting a count the
+    revival would reset."""
+    from datetime import UTC, datetime, timedelta
+
+    store = MemoryStore(_config(tmp_path))
+    record = store.remember(
+        'a memory nobody recalled for forty days',
+        now=datetime.now(UTC) - timedelta(days=40),
+    ).record
+    lifecycle = inspect_memory(record.id, store=store)['lifecycle']
+    assert lifecycle['attention'] == 'dormant'
+    assert lifecycle['effective_tier'] == 'short'
+    assert 'opens a new active period' in lifecycle['tier_reason']
+
+
 def test_delivered_query_history_discloses_its_bounded_tail():
     from daecore.memory.evidence_inspection import (
         _QUERY_OCCURRENCE_LIMIT,
@@ -317,7 +334,6 @@ def test_corpus_inspection_returns_exact_occurrence_and_context():
     assert occurrence['content'] == 'exact occurrence text'
     assert occurrence['identities']['passage_content_hash'] == 'hash-a'
     assert occurrence['facet_posteriors'] == {'decision': 0.9}
-    assert occurrence['standing'] == 'canonical'
     assert payload['lineage'] is None
     sibling_ids = [s['chunk_id'] for s in payload['context']['siblings']]
     assert sibling_ids == [sibling_id]

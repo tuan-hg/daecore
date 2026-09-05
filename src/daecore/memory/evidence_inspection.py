@@ -27,12 +27,16 @@ from daecore.memory.continuity_provenance import (
     describe_continuity_provenance,
 )
 from daecore.memory.coordinates import governance as _governance
-from daecore.memory.coordinates import standing as _standing
 from daecore.memory.correction import (
     AUTHORS_KEY,
     SAC_CORRECTION_PROVENANCE_KEY,
     SAC_MERGE_MARKER,
     SAC_REPLACEMENT_MARKER,
+)
+from daecore.memory.lifecycle import (
+    AUTO_PROMOTION_DISTINCT_DATES,
+    derive_lifecycle,
+    stamp_lifecycle,
 )
 from daecore.memory.schema import ANNOTATIONS_KEY, MemoryRecord
 from daecore.storage import decode_content_types, decode_posteriors
@@ -122,14 +126,14 @@ def _excerpt(text: str | None, limit: int) -> str | None:
     return text if len(text) <= limit else text[:limit]
 
 
-def _lifecycle_payload(record: MemoryRecord, *, now) -> dict[str, Any] | None:
+def _lifecycle_payload(record: MemoryRecord, *, now, state) -> dict[str, Any] | None:
     """The derived lifecycle state with the exact evidence behind it.
 
-    Every value here is either a stored materialization of the single
-    event-derived lifecycle or computed from it plus the clock — never a
-    separate authority. ``basis_event_*`` names the exact qualifying event
-    the current deadline runs from, so the derivation is inspectable rather
-    than asserted.
+    The record is stamped from ``state``, the one event-derived lifecycle,
+    before this runs, so every value here is that derivation or computed from
+    it plus the clock — never a separate authority. ``basis_event_*`` names
+    the exact qualifying event the current deadline runs from, so the
+    derivation is inspectable rather than asserted.
     """
     if record.tier_mode is None:
         return None
@@ -156,8 +160,17 @@ def _lifecycle_payload(record: MemoryRecord, *, now) -> dict[str, Any] | None:
             'long-term automatically through '
             f'{_time(record.auto_long_until)} from recurring delivery evidence'
         )
+    elif attention is not None and attention.value == 'dormant':
+        tier_reason = (
+            'short-term automatically; dormant, so the next qualifying event '
+            'opens a new active period and promotion evidence starts again'
+        )
     else:
-        tier_reason = 'short-term automatically; no current auto-long window applies'
+        tier_reason = (
+            'short-term automatically; credited on '
+            f'{state.active_period_credited_days} distinct day(s) in the '
+            f'current active period, {AUTO_PROMOTION_DISTINCT_DATES} promote'
+        )
     return {
         'tier_mode': record.tier_mode.value,
         'effective_tier': tier.value if tier else None,
@@ -188,7 +201,6 @@ def _record_payload(record: MemoryRecord) -> dict[str, Any]:
         'content': record.content,
         'origin': record.origin.value,
         'origin_subtype': record.origin_subtype,
-        'standing': _standing(record.origin, record.origin_subtype).value,
         'governance': _governance(record.origin).value,
         'workspace_id': record.workspace_id,
         'zone': record.zone,
@@ -283,13 +295,12 @@ def _lineage_payload(
 
 
 def _events_payload(
-    store, memory_id: str, *, limit: int, offset: int,
+    events, memory_id: str, *, limit: int, offset: int,
 ) -> dict[str, Any]:
     """Typed lifecycle events whose subject is this revision, paginated."""
     limit = max(1, min(int(limit), _EVENTS_PAGE_MAX))
     offset = max(0, int(offset))
-    rows = store.subject_events_for_record(memory_id)
-    rows.sort(key=lambda event: (event.created_at, event.event_type.value))
+    rows = sorted(events, key=lambda event: (event.created_at, event.event_type.value))
     page = rows[offset:offset + limit]
     next_offset = offset + len(page)
     return {
@@ -352,6 +363,14 @@ def _inspect_store_record(
     now,
 ) -> dict[str, Any]:
     owned = record.is_owned
+    # One indexed read serves both the events page and the lifecycle
+    # derivation; inspection labels the record from the same rule and events
+    # composed recall does, so the two surfaces can never disagree.
+    events = store.subject_events_for_record(record.id)
+    state = None
+    if owned:
+        state = derive_lifecycle(created_at=record.created_at, events=events, now=now)
+        stamp_lifecycle(record, state)
     payload: dict[str, Any] = {
         'schema_version': INSPECTION_SCHEMA_VERSION,
         'kind': 'evidence_inspection',
@@ -359,12 +378,12 @@ def _inspect_store_record(
         'lane': 'owned_memory' if owned else 'mirrored_memory',
         'record': _record_payload(record),
         'events': _events_payload(
-            store, record.id, limit=events_limit, offset=events_offset,
+            events, record.id, limit=events_limit, offset=events_offset,
         ),
         'edges': _edges_payload(store, record.id),
     }
     if owned:
-        payload['lifecycle'] = _lifecycle_payload(record, now=now)
+        payload['lifecycle'] = _lifecycle_payload(record, now=now, state=state)
         payload['delivered_queries'] = _delivered_queries_payload(store, record.id)
         priors = sorted(store.predecessors_of(record.id), key=lambda r: r.id)
         payload['lineage'] = _lineage_payload(store, record, priors)
@@ -494,10 +513,9 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
     origin = _row_get(row, 'origin')
     origin_subtype = _row_get(row, 'origin_subtype')
     try:
-        row_standing = _standing(origin, origin_subtype).value if origin else None
         row_governance = _governance(origin).value if origin else None
     except ValueError:
-        row_standing = row_governance = None
+        row_governance = None
     return {
         'schema_version': INSPECTION_SCHEMA_VERSION,
         'kind': 'evidence_inspection',
@@ -514,7 +532,6 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
             'title': _row_get(row, 'title'),
             'origin': origin,
             'origin_subtype': origin_subtype,
-            'standing': row_standing,
             'governance': row_governance,
             'workspace_id': _row_get(row, 'workspace_id'),
             'corpus_state': _row_get(row, 'corpus_state'),
