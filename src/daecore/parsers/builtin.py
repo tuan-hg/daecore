@@ -162,6 +162,79 @@ def _append_sized_chunks(
             section_path=sp, **extra))
 
 
+_PARAGRAPH_BREAK_RE = re.compile(r'\r?\n[ \t]*\r?\n')
+
+
+def _paragraphs(body: str) -> list[str]:
+    """Whole paragraphs of ``body``: the text between blank lines, where a
+    blank line inside a fenced block or a table belongs to that block and is
+    no boundary. Leading indentation survives, so an indented code paragraph
+    is still code when it opens a part."""
+    spans = _atomic_spans(body)
+    units: list[str] = []
+    start = 0
+    for match in _PARAGRAPH_BREAK_RE.finditer(body):
+        # The break's last newline sits inside a fence for a blank line within
+        # the block and outside it for the blank line after the closing line.
+        if _atomic_at(match.end() - 1, spans) is not None:
+            continue
+        units.append(body[start:match.start()])
+        start = match.end()
+    units.append(body[start:])
+    return [unit.strip('\r\n') for unit in units if unit.strip()]
+
+
+def _pack_paragraphs(body: str, max_chars: int) -> list[str]:
+    """Pack whole paragraphs into ≤max_chars parts; never start one mid-word.
+
+    The windowed splitter cuts at a sentence boundary but starts its next
+    window an overlap earlier, so continuation parts of prose begin at an
+    arbitrary character. Memory files are read back as evidence excerpts, so
+    each part must begin at a paragraph. A fenced block or table is one
+    paragraph however many blank lines it holds. Only a single paragraph
+    longer than the budget goes through the structural splitter, which frames
+    an oversized block in every part and is the one place a mid-sentence
+    start can remain.
+    """
+    if len(body) <= max_chars:
+        return [body]
+    parts: list[str] = []
+    current: list[str] = []
+    current_len = 0
+    for paragraph in _paragraphs(body):
+        pieces = (
+            [paragraph]
+            if len(paragraph) <= max_chars
+            else _split_long_body(paragraph, max_chars=max_chars)
+        )
+        for piece in pieces:
+            join_cost = 2 if current else 0
+            if current and current_len + join_cost + len(piece) > max_chars:
+                parts.append('\n\n'.join(current))
+                current, current_len = [], 0
+                join_cost = 0
+            current.append(piece)
+            current_len += join_cost + len(piece)
+    if current:
+        parts.append('\n\n'.join(current))
+    return parts
+
+
+def _strip_document_head(content: str, title: str | None) -> str:
+    """Drop a leading frontmatter block and a first `# H1` equal to the title.
+
+    Used only when every chunk already opens with an explicit lead built from
+    that head: repeating the frontmatter and the title line inside the first
+    chunk's body would index the same words twice.
+    """
+    stripped = _FRONTMATTER_BLOCK.sub('', content, count=1)
+    if title:
+        stripped = re.sub(
+            rf'\A\s*# {re.escape(title)}[ \t]*\r?\n', '', stripped, count=1,
+        )
+    return stripped
+
+
 def _build_section_chunks(
     *,
     content: str,
@@ -169,36 +242,54 @@ def _build_section_chunks(
     source_path: str,
     title: str | None,
     date: str | None = None,
+    lead: str | None = None,
+    paragraph_pack: bool = False,
+    strip_document_head: bool = False,
 ) -> list[ChunkDict]:
+    """Section-leaf chunks, each led by the document title or an explicit lead.
+
+    ``lead`` replaces the title as the text every chunk opens with (the title
+    itself stays the chunk's ``title`` metadata); ``paragraph_pack`` packs an
+    oversized section body by paragraphs instead of overlapping windows;
+    ``strip_document_head`` removes the leading frontmatter and title line
+    from the body the lead already summarizes.
+    """
     chunks: list[ChunkDict] = []
+    lead_text = lead if lead is not None else title
+    original = content
+    if strip_document_head:
+        content = _strip_document_head(content, title)
+
+    def _split(text: str, budget: int) -> list[str]:
+        if paragraph_pack:
+            return _pack_paragraphs(text, budget)
+        return _split_long_body(text, max_chars=budget)
+
     for path, body in _iter_section_leaves(content):
         if not body or len(body) < 30:
             continue
         prefix_parts: list[str] = []
-        if title:
-            prefix_parts.append(title)
+        if lead_text:
+            prefix_parts.append(lead_text)
         prefix_parts.extend(path)
         prefix = '\n\n'.join(prefix_parts)
         join_cost = 2 if prefix else 0
 
         # Preserve the existing split exactly when its final emitted text fits.
         # Only a proven final-envelope overflow pays the smaller body budget.
-        bodies = _split_long_body(body)
+        bodies = _split(body, MAX_SECTION_CHARS)
         if prefix and any(
             len(prefix) + join_cost + len(part) > MAX_SECTION_CHARS
             for part in bodies
         ):
             body_budget = MAX_SECTION_CHARS - len(prefix) - join_cost
             if body_budget >= 64:
-                bodies = _split_long_body(body, max_chars=body_budget)
+                bodies = _split(body, body_budget)
             else:
                 # A pathological title/breadcrumb can consume the whole
                 # envelope. Segment the assembled text rather than emitting an
                 # over-budget chunk; repeating that frame would be impossible.
-                bodies = _split_long_body(
-                    f'{prefix}\n\n{body}',
-                    max_chars=MAX_SECTION_CHARS,
-                )
+                bodies = _split(f'{prefix}\n\n{body}', MAX_SECTION_CHARS)
                 prefix = ''
                 prefix_parts = []
         for part_idx, body_part in enumerate(bodies):
@@ -223,12 +314,53 @@ def _build_section_chunks(
                 title=title,
                 section_path=section_path,
             ))
+    if not chunks and strip_document_head:
+        # Stripping the head left every section under the floor. Rebuild from
+        # the unstripped text so the parser still bounds the output: the
+        # caller's whole-file fallback is the one unbounded path, and a
+        # pathological title must be segmented here, not stored raw there.
+        return _build_section_chunks(
+            content=original,
+            source=source,
+            source_path=source_path,
+            title=title,
+            date=date,
+            lead=lead,
+            paragraph_pack=paragraph_pack,
+            strip_document_head=False,
+        )
     return chunks
 
 
 # A leading frontmatter block: YAML (`---`) or TOML (`+++`) fenced at the very
 # top of the file. The closing fence must match the opening (backreference).
 _FRONTMATTER_BLOCK = re.compile(r'\A(---|\+\+\+)[ \t]*\r?\n(.*?)\r?\n\1[ \t]*\r?\n', re.DOTALL)
+
+
+def _frontmatter_field(content: str, field_name: str) -> str | None:
+    """One single-line scalar field from a LEADING frontmatter block, or None.
+
+    Accepts YAML (`field: value`) and TOML (`field = "value"`) spellings and
+    strips one layer of matching quotes. Never reads a `field:` line from body
+    prose, never runs onto the next frontmatter line when the value is empty,
+    and returns None for a YAML block scalar (`>`, `|`, with an optional
+    chomping sign), whose text lives on the following lines.
+    """
+    block = _FRONTMATTER_BLOCK.match(content)
+    if not block:
+        return None
+    fm = re.search(
+        rf'^{re.escape(field_name)}[ \t]*[:=][ \t]*(.*)$',
+        block.group(2), re.M,
+    )
+    if not fm:
+        return None
+    value = fm.group(1).strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\'':
+        value = value[1:-1].strip()
+    if not value or value.rstrip('+-') in ('>', '|'):
+        return None
+    return value
 
 
 def _resolve_title(content: str, filepath: Path, *, title_field: str = "title") -> str | None:
@@ -241,16 +373,35 @@ def _resolve_title(content: str, filepath: Path, *, title_field: str = "title") 
     file resolves to one consistent title regardless of which shape the detector
     picks — the divergence is removed at the extractor, not in the detector.
     """
-    block = _FRONTMATTER_BLOCK.match(content)
-    if block:
-        fm = re.search(
-            rf'^{re.escape(title_field)}\s*[:=]\s*["\']?(.+?)["\']?\s*$',
-            block.group(2), re.M,
-        )
-        if fm:
-            return fm.group(1).strip()
+    from_frontmatter = _frontmatter_field(content, title_field)
+    if from_frontmatter:
+        return from_frontmatter
     h1 = re.search(r'^# (.+)$', content, re.M)
     return h1.group(1).strip() if h1 else Path(filepath).stem
+
+
+def _section_chunk_options(
+    content: str, title: str | None, options: dict[str, Any],
+) -> dict[str, Any]:
+    """Resolve the optional lead and packing mode both section extractors share.
+
+    `lead_field` names a frontmatter field whose value follows the title in
+    every chunk's opening line; `chunking: paragraph` packs oversized bodies by
+    paragraph. Native memory imports set both so each mirrored chunk opens with
+    the file's own one-line description and starts at a paragraph.
+    """
+    lead = title
+    lead_field = options.get('lead_field')
+    if lead_field and title:
+        description = _frontmatter_field(content, str(lead_field))
+        if description and description != title:
+            lead = f'{title} — {description}'
+    return {
+        'lead': lead,
+        'paragraph_pack': options.get('chunking') == 'paragraph',
+        # The lead carries the head, so the body must not repeat it.
+        'strip_document_head': bool(lead_field),
+    }
 
 
 # ----------------------------------------------------------------------------
@@ -456,6 +607,7 @@ def parse_sections(
         source=source_name,
         source_path=relpath(filepath, repo_root),
         title=title,
+        **_section_chunk_options(content, title, options),
     )
 
 
@@ -506,6 +658,7 @@ def parse_titled_sections(
         source_path=relpath(filepath, repo_root),
         title=title,
         date=date,
+        **_section_chunk_options(content, title, options),
     )
 
 

@@ -8,7 +8,11 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from daecore.evidence_identity import EvidenceKind, derive
-from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
+from daecore.memory.coordinate_runtime import (
+    IMPORTED_AT_KEY,
+    IMPORTED_SOURCE_UID_KEY,
+    SOURCE_WRITTEN_AT_KEY,
+)
 from daecore.memory.coordinates import (
     ContentType,
     Origin,
@@ -37,11 +41,27 @@ if TYPE_CHECKING:
     )
 
 
+# Mirrored memory chunks are read back as recall excerpts, so each one opens
+# with the file's title and its frontmatter description and starts at a
+# paragraph. Corpus documents keep the default windowed geometry; changing it
+# there would re-embed every indexed chunk.
+NATIVE_PARSER_OPTIONS: dict[str, object] = {
+    'chunking': 'paragraph',
+    'lead_field': 'description',
+}
+
+
 def _str_or_none(value: object) -> str | None:
     if value is None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _source_written_at(item: NativeMemoryFile) -> str:
+    """The file's modification time, in the shape the import stamp uses."""
+    written = datetime.fromtimestamp(item.path.stat().st_mtime, tz=UTC)
+    return written.isoformat(timespec='seconds').replace('+00:00', 'Z')
 
 
 def _import_file(
@@ -54,6 +74,7 @@ def _import_file(
     import daecore.memory.native_import as _pkg
     t_read = time.perf_counter()
     raw = item.path.read_bytes()
+    written_at = _source_written_at(item)
     if len(raw) > _pkg.MAX_NATIVE_MEMORY_BYTES:
         report.skipped_oversize += 1
         return set(), False
@@ -95,6 +116,7 @@ def _import_file(
             chunk,
             content_hash,
             source_path,
+            written_at,
             report,
             classifier,
         )
@@ -120,7 +142,7 @@ def _parse_native_chunks(
         raw_chunks = parse_auto(
             item.path,
             source.provenance,
-            {},
+            NATIVE_PARSER_OPTIONS,
             source.path,
         )
     except Exception:  # noqa: BLE001 - parser failure must not drop import
@@ -202,6 +224,7 @@ def _import_chunk(
     chunk: NativeMemoryChunk,
     content_hash: str,
     source_path: str,
+    written_at: str,
     report: NativeImportReport,
     classifier: FacetClassifier | None,
 ) -> bool:
@@ -273,7 +296,8 @@ def _import_chunk(
         'type': item.memory_type,
         '_daecore_provenance': source.provenance,
         '_daecore_source_path': source_path,
-        '_daecore_imported_at': _utc_now(),
+        IMPORTED_AT_KEY: _utc_now(),
+        SOURCE_WRITTEN_AT_KEY: written_at,
         '_daecore_imported_prefix': item.prefix,
         '_daecore_content_hash': content_hash,
         '_daecore_chunk_hash': chunk.chunk_hash,

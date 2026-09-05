@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.memory.coordinate_runtime import SOURCE_WRITTEN_AT_KEY
 from daecore.memory.coordinates import Origin
 from daecore.memory.native_import import (
     NATIVE_MEMORY_PROVIDERS,
@@ -241,6 +242,14 @@ def test_import_persists_provenance_attribution_and_type_mapping(tmp_path, monke
     assert record.metadata['_daecore_provenance'] == 'imported:claude-code'
     assert record.metadata['_daecore_imported_prefix'] == 'feedback'
     assert record.metadata['_daecore_source_path'].endswith('feedback_rules.md')
+    # The write time recency browsing orders on is the file's own, not the
+    # instant of this import.
+    written = datetime.fromtimestamp(
+        (claude_memory / 'feedback_rules.md').stat().st_mtime, tz=UTC,
+    ).replace(microsecond=0)
+    assert record.metadata[SOURCE_WRITTEN_AT_KEY] == (
+        written.isoformat().replace('+00:00', 'Z')
+    )
 
 
 def test_import_degrades_to_observation_without_classifier(tmp_path, monkeypatch):

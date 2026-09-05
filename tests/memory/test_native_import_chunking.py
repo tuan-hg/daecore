@@ -1,0 +1,164 @@
+"""Native memory files chunk on paragraph boundaries and open with their lead."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from daecore.chunking.structural import MAX_SECTION_CHARS
+from daecore.memory.native_import.mapping import NATIVE_PARSER_OPTIONS
+from daecore.parsers.auto import parse_auto
+from daecore.parsers.builtin import _pack_paragraphs
+
+_FRONTMATTER = (
+    '---\n'
+    'name: retrieval-trace\n'
+    'description: "Where the recall path was traced and what it found"\n'
+    'metadata:\n'
+    '  type: project\n'
+    '---\n\n'
+)
+
+
+def _paragraph(index: int, width: int = 900) -> str:
+    sentence = f'Paragraph {index:02d} records one durable finding about the trace. '
+    body = (sentence * (width // len(sentence) + 1))[:width]
+    return body.rsplit(' ', 1)[0] + '.'
+
+
+def _write_memory_file(root: Path, paragraphs: int = 20) -> Path:
+    path = root / 'project_retrieval_trace.md'
+    body = '\n\n'.join(_paragraph(index) for index in range(paragraphs))
+    path.write_text(_FRONTMATTER + '# Recall-path trace\n\n' + body, encoding='utf-8')
+    return path
+
+
+def test_pack_paragraphs_never_starts_a_part_mid_paragraph() -> None:
+    paragraphs = [_paragraph(index, 700) for index in range(12)]
+    body = '\n\n'.join(paragraphs)
+    parts = _pack_paragraphs(body, 2_000)
+    assert len(parts) > 1
+    assert all(len(part) <= 2_000 for part in parts)
+    starts = {paragraph[:40] for paragraph in paragraphs}
+    for part in parts:
+        assert part[:40] in starts, part[:60]
+    assert '\n\n'.join(parts).split('\n\n') == paragraphs
+
+
+def test_pack_paragraphs_returns_a_fitting_body_untouched() -> None:
+    body = 'one short paragraph.\n\nand another.'
+    assert _pack_paragraphs(body, 2_000) == [body]
+
+
+def test_pack_paragraphs_keeps_a_fenced_block_whole() -> None:
+    """A blank line inside a code fence separates no paragraphs: the block
+    travels in one part with balanced fences, and the parts around it still
+    start at paragraphs."""
+    fence = '```python\n' + '\n\n'.join(
+        f'def f{index}():\n    return {index}' for index in range(12)
+    ) + '\n```'
+    intro = ('Intro sentence about the fence. ' * 6).strip()
+    outro = ('Outro sentence after the fence. ' * 6).strip()
+    body = f'{intro}\n\n{fence}\n\n{outro}'
+    parts = _pack_paragraphs(body, len(fence) + 20)
+    assert len(parts) == 3
+    assert parts[1] == fence
+    assert all(part.count('```') % 2 == 0 for part in parts)
+
+
+def test_pack_paragraphs_keeps_indentation_when_a_code_paragraph_opens_a_part() -> None:
+    body = 'A' * 100 + '\n\n    indented = True\n    return indented'
+    assert _pack_paragraphs(body, 110) == [
+        'A' * 100, '    indented = True\n    return indented',
+    ]
+
+
+def test_pack_paragraphs_frames_a_fence_longer_than_the_budget() -> None:
+    """Only a single block above the budget reaches the structural splitter,
+    which closes and reopens the fence in every bounded part."""
+    fence = '```text\n' + '\n\n'.join(
+        f'line {index} ' + 'x' * 60 for index in range(60)
+    ) + '\n```'
+    parts = _pack_paragraphs('lead paragraph.\n\n' + fence, 1_000)
+    assert len(parts) > 2
+    assert all(len(part) <= 1_000 for part in parts)
+    assert all(part.count('```') % 2 == 0 for part in parts[1:])
+
+
+def test_native_chunks_open_with_title_and_description_and_start_at_paragraphs(
+    tmp_path,
+) -> None:
+    path = _write_memory_file(tmp_path)
+    chunks = parse_auto(path, 'imported:claude-code', dict(NATIVE_PARSER_OPTIONS), tmp_path)
+
+    assert len(chunks) > 1
+    lead = 'Recall-path trace — Where the recall path was traced and what it found'
+    for chunk in chunks:
+        content = chunk['content']
+        assert content.startswith(lead), content[:120]
+        assert len(content) <= MAX_SECTION_CHARS
+        # The chunk title stays the plain document title for browse displays.
+        assert chunk.get('title') == 'Recall-path trace'
+        body = content[len(lead):].lstrip('\n')
+        assert body.startswith('Paragraph '), body[:60]
+        # The head the lead summarizes is not repeated inside the body.
+        assert 'name: retrieval-trace' not in content
+        assert '# Recall-path trace' not in content
+
+
+def test_frontmatter_lead_ignores_block_scalars_and_empty_values() -> None:
+    """A folded or literal description carries its text on later lines, and an
+    empty value must not capture the next frontmatter line as the lead."""
+    from daecore.parsers.builtin import _frontmatter_field
+
+    assert _frontmatter_field(
+        '---\ndescription: >\n  folded text\n---\n# T\n', 'description',
+    ) is None
+    assert _frontmatter_field(
+        '---\ndescription: |-\n  literal text\n---\n# T\n', 'description',
+    ) is None
+    assert _frontmatter_field(
+        '---\ndescription:\ntitle: N\n---\n# T\n', 'description',
+    ) is None
+    assert _frontmatter_field(
+        '---\ndescription: "quoted value"\n---\n# T\n', 'description',
+    ) == 'quoted value'
+    assert _frontmatter_field(
+        '---\ndescription = "toml value"\n---\n# T\n', 'description',
+    ) == 'toml value'
+
+
+def test_head_stripping_never_leaves_a_file_with_zero_chunks(tmp_path) -> None:
+    """When every section body sits under the floor once the head is gone, the
+    parser rebuilds from the unstripped text so the caller never reaches its
+    unbounded whole-file fallback — including for a pathological title."""
+    from daecore.memory.native_import.mapping import NATIVE_PARSER_OPTIONS
+    from daecore.parsers.builtin import MAX_SECTION_CHARS, parse_sections
+
+    tiny = tmp_path / 'tiny.md'
+    tiny.write_text(
+        '---\ndescription: a tiny note\n---\n# Notes\n\n## A\n\ntiny\n',
+        encoding='utf-8',
+    )
+    assert len(parse_sections(tiny, 'src', NATIVE_PARSER_OPTIONS, tmp_path)) >= 1
+
+    huge = tmp_path / 'huge.md'
+    huge.write_text(
+        '# ' + 'T' * 200_000 + '\n\n## Body\n\nshort body line\n',
+        encoding='utf-8',
+    )
+    chunks = parse_sections(huge, 'src', NATIVE_PARSER_OPTIONS, tmp_path)
+    assert len(chunks) > 1
+    assert all(len(chunk['content']) <= MAX_SECTION_CHARS for chunk in chunks)
+
+
+def test_default_options_keep_the_windowed_geometry(tmp_path) -> None:
+    """Corpus documents are untouched: the same file under default options
+    still opens with the bare title, keeps its head in the body, and pays no
+    description lead."""
+    path = _write_memory_file(tmp_path)
+    chunks = parse_auto(path, 'docs', {}, tmp_path)
+    assert chunks
+    lead = 'Recall-path trace — Where the recall path was traced and what it found'
+    assert all(chunk['content'].startswith('Recall-path trace\n') for chunk in chunks)
+    assert not any(chunk['content'].startswith(lead) for chunk in chunks)
+    # The frontmatter block is body text under the default geometry.
+    assert 'name: retrieval-trace' in chunks[0]['content']
