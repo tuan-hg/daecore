@@ -68,6 +68,10 @@ def _format_remember_success_body(
     *,
     durable_outbox: bool,
 ) -> str:
+    from daecore.memory.remember import RememberDisposition
+    from daecore.memory.schema import has_complete_facet_stamp
+    from daecore.retrieval.context_composer import MEMORY_EXCERPT_LADDER_CHARS
+
     payload = result.as_payload()
     stored_record = result.record
     durability = (
@@ -84,7 +88,24 @@ def _format_remember_success_body(
         f"workspace: {_workspace_attribution_label(result.workspace_id)}",
         f"source: {result.origin_subtype or 'unknown'}",
     ]
-    from daecore.memory.schema import has_complete_facet_stamp
+    # The two shape signals a writer can act on. A near duplicate kept the
+    # existing body, so the caller learns that its wording is an alternate
+    # phrasing and where a real correction goes; a body longer than recall
+    # delivers whole is told so at the one moment splitting is still cheap.
+    whole = MEMORY_EXCERPT_LADDER_CHARS[0]
+    if result.disposition is RememberDisposition.NEAR_DUPLICATE:
+        lines.append(
+            f"near duplicate: the existing text of `{payload['memory_id']}` was "
+            'kept and your wording was saved as an alternate phrasing; if your '
+            'text corrects or extends it, call supersede_memory with that id '
+            'and the new content instead'
+        )
+    elif len(stored_record.content) > whole:
+        lines.append(
+            f'length: {len(stored_record.content):,} characters; recall shows '
+            f'the first {whole:,}, so split distinct insights into separate '
+            'entries to have each delivered whole'
+        )
 
     # A complete stamp is the normal case and needs no per-write commentary.
     # An incomplete readable write invalidates the classifier anchor in the
@@ -122,8 +143,9 @@ def remember(
 
     **Lifecycle:** a new record starts in `auto` tier mode, effectively
     `short`, and `active`. It becomes `long` automatically only after
-    receipt-backed delivery in the top five results on three distinct UTC
-    dates inside a rolling 30-day window. Agents do not operate lifecycle
+    credited top-five returns on three distinct UTC days inside one unbroken
+    active period; thirty days without a qualifying event makes it dormant
+    and clears that count. Agents do not operate lifecycle
     controls. Nothing is deleted or hidden by storage pressure; dormant memory
     stays fully searchable, and only the user's terminal `daecore forget`
     command removes content — permanently, after a fixed delay, and never
@@ -142,12 +164,22 @@ def remember(
     Attribution is provenance only; it never ranks the memory or hides it
     from other workspaces.
 
+    **Shape:** lead with the claim, then its reason; add a date only when the
+    decision predates the write. One decision or finding per call: a bundle
+    of several is delivered cut and can only be corrected whole. Keep the body
+    under about 1,200 characters so recall shows it whole instead of its first
+    1,200. No session narrative, plan-phase codes, or session identifiers;
+    those describe the work, not what a future session must know. Store when
+    the point is settled, in the same turn; a write deferred to wrap-up is the
+    one that never happens.
+
     Args:
-        content: the memory body — coherent free-form prose. State the
-            insight directly; one distinct insight per call.
+        content: the memory body — coherent free-form prose in the shape
+            above.
 
     Returns: the authoritative created, reaffirmed, or near-duplicate
-    disposition, full memory reference, provenance, and lifecycle summary.
+    disposition, full memory reference, provenance, lifecycle summary, and a
+    length note when the body exceeds what recall delivers whole.
     """
     import daecore.server as _s
     from daecore.memory.action_preflight import (
