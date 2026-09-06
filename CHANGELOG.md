@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: a daemon still loading its models no longer fails an update as
+  unidentified (2026-09-05).** After an update starts the new daemon it
+  updates stored data behind a maintenance fence, and the fence proved the
+  daemon's identity with a single health read on a one-second timeout. A
+  daemon still loading its models answers that late on a loaded host, so the
+  update failed with "daemon did not prove its identity". The proof is now
+  retried together with the credential challenge.
+
 - **Removed: the relay's second upstream protocol and the `DAECORE_RELAY_ERA`
   pin (2026-09-05).** The relay carried two ways of talking to the daemon — the
   pre-2026 session handshake and the 2026-07-28 sessionless protocol — and

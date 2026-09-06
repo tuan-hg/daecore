@@ -483,3 +483,61 @@ def test_reopen_restart_failure_is_reported_after_safe_barrier_clear(
     assert read_maintenance_intent() is None
     assert read_maintenance_manifest() is None
     assert read_lifecycle_decision().active is False
+
+
+def test_admin_credential_retries_the_identity_proof_not_only_the_challenge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A daemon still loading its models answers /health late, so the first
+    pidfile-to-health proof can fail; the proof is retried with the challenge
+    instead of one late answer reading as a listener that never proves
+    itself."""
+    import time as time_module
+
+    from daecore import relay
+
+    proofs = iter([None, None, "secret"])
+    seen: list[str] = []
+
+    def secret_for(_host, _port):
+        value = next(proofs)
+        seen.append("proof:none" if value is None else "proof:ok")
+        return value
+
+    def header(_host, _port, secret, *, timeout):
+        seen.append(f"challenge:{secret}")
+        return {"Authorization": "Ticket t"}
+
+    monkeypatch.setattr(relay, "daemon_secret_for", secret_for)
+    monkeypatch.setattr(relay, "credential_header", header)
+    monkeypatch.setattr(time_module, "sleep", lambda _seconds: None)
+
+    credential = fence_module._admin_credential(
+        "127.0.0.1", 7424, timeout=5.0, attempts=3,
+    )
+
+    assert credential == {"Authorization": "Ticket t"}
+    assert seen == ["proof:none", "proof:none", "proof:ok", "challenge:secret"]
+
+
+def test_admin_credential_gives_up_after_its_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time as time_module
+
+    from daecore import relay
+
+    proofs: list[int] = []
+    monkeypatch.setattr(
+        relay, "daemon_secret_for", lambda _h, _p: proofs.append(1),
+    )
+    monkeypatch.setattr(
+        relay, "credential_header",
+        lambda *_a, **_k: pytest.fail("no challenge without a proven secret"),
+    )
+    monkeypatch.setattr(time_module, "sleep", lambda _seconds: None)
+
+    assert fence_module._admin_credential(
+        "127.0.0.1", 7424, timeout=5.0, attempts=3,
+    ) is None
+    assert len(proofs) == 3

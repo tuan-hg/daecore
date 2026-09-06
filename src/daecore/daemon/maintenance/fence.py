@@ -77,19 +77,22 @@ def _admin_credential(
     """One per-request ticket for the daemon's admin routes, or ``None``.
 
     The daemon must prove this run's secret through the challenge before any
-    credential leaves; a transient challenge failure is retried ``attempts``
-    times and nothing is sent to a listener that never proves it.
+    credential leaves. The whole proof is retried ``attempts`` times, the
+    pidfile-to-health identity read included: a daemon that is still loading
+    its models answers ``/health`` late, and one late answer must not read
+    as a listener that never proves itself. Nothing is sent to one that
+    never does.
     """
     import time
 
     from daecore.relay import credential_header, daemon_secret_for
 
-    secret = daemon_secret_for(host, port)
-    if secret is None:
-        return None
     for attempt in range(max(1, attempts)):
         if attempt:
             time.sleep(0.2)
+        secret = daemon_secret_for(host, port)
+        if secret is None:
+            continue
         credential = credential_header(host, port, secret, timeout=timeout)
         if credential is not None:
             return credential
