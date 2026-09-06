@@ -116,6 +116,9 @@ _REASON_ACTIONS = {
         "Preserve the Daecore home for investigation, then restore a trusted "
         "checkpoint with `daecore store restore CHECKPOINT`."
     ),
+    "installation_disabled": (
+        "Run `daecore enable` to resume health monitoring, then `daecore doctor`."
+    ),
 }
 
 

@@ -6,6 +6,17 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: Doctor says the installation is disabled instead of failing
+  every component for stale proof (2026-09-05).** While `daecore disable` is
+  in effect no daemon runs and no health proof can be recorded, so the
+  standard report showed nine failures for missing or stale evidence. A check
+  whose only finding is missing or stale proof is now reported as not
+  applicable with the reason `installation_disabled` and the guidance to run
+  `daecore enable`; the report opens with the disabled notice and the tally
+  counts those components as paused. Every other finding keeps its verdict,
+  so a disabled installation cannot hide a real fault, and the exit code
+  stays zero when nothing else failed.
+
 - **Fixed: reading a source file no longer makes the daemon re-index it
   (2026-09-05).** On Windows with NTFS last-access updates enabled, the first
   read of a corpus file in an hour arrived at the source watcher as a

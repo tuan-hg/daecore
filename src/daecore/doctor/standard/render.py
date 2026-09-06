@@ -6,8 +6,17 @@ import json
 import sys
 
 from daecore import term
-from daecore.doctor.rendering import area_line, check_lines, tally
+from daecore.doctor.rendering import (
+    area_line,
+    check_lines,
+    installation_paused,
+    tally,
+)
 from daecore.doctor.standard.contracts import DoctorResult, DoctorVerdict
+
+_DISABLED_NOTICE = (
+    "Daecore is disabled on this machine: health proof is paused until `daecore enable`."
+)
 
 
 def _detail_lines(
@@ -18,6 +27,8 @@ def _detail_lines(
 ) -> list[str]:
     width = min(term.term_width(stream), 80)
     lines: list[str] = []
+    if installation_paused(result.areas):
+        lines.append(term.style(_DISABLED_NOTICE, "dim", stream=stream))
     for area in result.areas:
         lines.append(area_line(area.name, area.verdict, stream=stream))
         if area.verdict is DoctorVerdict.PASS:

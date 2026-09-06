@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping
 
 from daecore import term
 from daecore.doctor.standard.contracts import (
+    INSTALLATION_DISABLED,
     AreaResult,
     CheckResult,
     DoctorVerdict,
@@ -161,6 +162,10 @@ _REASON_MESSAGES = {
     "host_integration_not_installed": "No supported agent-host integration is installed.",
     "host_plan_failed": "The managed host-file plan could not be resolved safely.",
     "insufficient_scratch_space": "There is not enough temporary space for the complete scan.",
+    "installation_disabled": (
+        "Daecore is disabled on this machine, so no current health proof is being "
+        "recorded. This does not mean this component is broken."
+    ),
     "invalid_intent": "A saved feature-intent record is invalid.",
     "delivery_settlement_stalled": (
         "Recent recalls were issued delivery receipts, but none settled, so "
@@ -353,6 +358,22 @@ def _only_missing_or_stale_evidence(area: AreaResult) -> bool:
     )
 
 
+def _paused_by_disabled_installation(area: AreaResult) -> bool:
+    """True for a component the disable sentinel left unproven and nothing failed."""
+    return area.verdict is DoctorVerdict.NOT_APPLICABLE and any(
+        check.reason_code == INSTALLATION_DISABLED for check in area.checks
+    )
+
+
+def installation_paused(areas: Iterable[AreaResult]) -> bool:
+    """True when Doctor explained at least one check by the disable sentinel."""
+    return any(
+        check.reason_code == INSTALLATION_DISABLED
+        for area in areas
+        for check in area.checks
+    )
+
+
 def tally(areas: Iterable[AreaResult]) -> str:
     members = tuple(areas)
     unproven = sum(_only_missing_or_stale_evidence(area) for area in members)
@@ -360,7 +381,10 @@ def tally(areas: Iterable[AreaResult]) -> str:
         sum(area.verdict is DoctorVerdict.FAILED for area in members) - unproven
     )
     attention = sum(area.verdict is DoctorVerdict.ATTENTION for area in members)
-    not_applicable = sum(area.verdict is DoctorVerdict.NOT_APPLICABLE for area in members)
+    paused = sum(_paused_by_disabled_installation(area) for area in members)
+    not_applicable = (
+        sum(area.verdict is DoctorVerdict.NOT_APPLICABLE for area in members) - paused
+    )
     parts: list[str] = []
     if failed:
         parts.append(f"{failed} {'component' if failed == 1 else 'components'} failed")
@@ -372,6 +396,10 @@ def tally(areas: Iterable[AreaResult]) -> str:
     if attention:
         parts.append(
             f"{attention} {'component needs' if attention == 1 else 'components need'} attention"
+        )
+    if paused:
+        parts.append(
+            f"{paused} {'component' if paused == 1 else 'components'} paused while Daecore is disabled"
         )
     if not_applicable:
         parts.append(
@@ -385,6 +413,7 @@ __all__ = [
     "area_line",
     "check_lines",
     "detail_for_counts",
+    "installation_paused",
     "message_for_reason",
     "tally",
 ]

@@ -117,3 +117,104 @@ def test_stale_evidence_is_explained_as_old_proof_not_a_detected_fault(
     assert "Action: Run daecore doctor --deep for current evidence." in rendered
     assert "1 component could not be proven current" in rendered
     assert "1 component failed" not in rendered
+
+
+def test_a_disabled_installation_is_named_and_keeps_the_public_exit_zero(
+    monkeypatch, capsys,
+) -> None:
+    checks = tuple(
+        CheckResult(
+            check_id=f"test.health.{index}",
+            name=f"Proof {index}",
+            area=area,
+            verdict=DoctorVerdict.NOT_APPLICABLE,
+            reason_code="installation_disabled",
+            action="Run `daecore enable` to resume health monitoring, then `daecore doctor`.",
+        )
+        for index, area in enumerate(AssuranceArea)
+    )
+    result = assemble_standard_result(
+        checks, completed=True, evidence_persisted=True, duration_ms=17,
+    )
+    monkeypatch.setattr(
+        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        lambda **_kwargs: result,
+    )
+
+    code = daemon_commands.cmd_doctor(_args(json=False))
+    rendered = capsys.readouterr().out
+
+    assert code == exit_codes.OK
+    assert "Daecore is disabled on this machine" in rendered
+    assert "9 components paused while Daecore is disabled" in rendered
+    assert "not applicable" not in rendered
+    assert "does not mean this component is broken" in rendered
+
+    monkeypatch.setattr(
+        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        lambda **_kwargs: result,
+    )
+    code = daemon_commands.cmd_doctor(_args())
+    payload = json.loads(capsys.readouterr().out)
+    assert code == exit_codes.OK
+    assert payload["verdict"] == "not_applicable"
+    assert {
+        check["reason_code"] for area in payload["areas"] for check in area["checks"]
+    } == {"installation_disabled"}
+
+
+def test_a_paused_check_inside_a_proven_component_stays_visible(
+    monkeypatch, capsys,
+) -> None:
+    """One paused check next to a proven one reads the component as paused,
+    not proven, and the paused check is listed; the other components pass."""
+    areas = tuple(AssuranceArea)
+    checks = tuple(
+        CheckResult(
+            check_id=f"test.health.{index}",
+            name=f"Proof {index}",
+            area=area,
+            verdict=DoctorVerdict.PASS,
+        )
+        for index, area in enumerate(areas)
+    ) + (
+        CheckResult(
+            check_id="test.health.paused",
+            name="Daemon liveness proof",
+            area=areas[0],
+            verdict=DoctorVerdict.NOT_APPLICABLE,
+            reason_code="installation_disabled",
+            action="Run `daecore enable` to resume health monitoring, then `daecore doctor`.",
+        ),
+    )
+    result = assemble_standard_result(
+        checks, completed=True, evidence_persisted=True, duration_ms=17,
+    )
+    monkeypatch.setattr(
+        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        lambda **_kwargs: result,
+    )
+
+    code = daemon_commands.cmd_doctor(_args(json=False))
+    rendered = capsys.readouterr().out
+
+    assert code == exit_codes.OK
+    assert "Daecore is disabled on this machine" in rendered
+    assert "Daemon liveness proof" in rendered
+    assert "1 component paused while Daecore is disabled" in rendered
+
+    monkeypatch.setattr(
+        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        lambda **_kwargs: result,
+    )
+    code = daemon_commands.cmd_doctor(_args())
+    payload = json.loads(capsys.readouterr().out)
+    assert code == exit_codes.OK
+    assert payload["verdict"] == "not_applicable"
+    verdicts = {
+        area["verdict"]
+        for area in payload["areas"]
+        if any(check["reason_code"] == "installation_disabled" for check in area["checks"])
+    }
+    assert verdicts == {"not_applicable"}
+    assert sum(area["verdict"] == "pass" for area in payload["areas"]) == len(areas) - 1

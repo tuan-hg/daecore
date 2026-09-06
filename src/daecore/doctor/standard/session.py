@@ -32,7 +32,13 @@ from daecore.assurance.providers import (
 )
 from daecore.backup.checkpoint import CanonicalCheckpointEngine
 from daecore.doctor.guidance import action_for_reason
-from daecore.doctor.standard.contracts import CheckResult, DoctorResult, doctor_verdict
+from daecore.doctor.standard.contracts import (
+    INSTALLATION_DISABLED,
+    CheckResult,
+    DoctorResult,
+    DoctorVerdict,
+    doctor_verdict,
+)
 from daecore.doctor.standard.engine import assemble_standard_result
 from daecore.doctor.standard.runner import StandardDoctorRunner
 from daecore.time_utils import format_time, utc_now
@@ -40,6 +46,50 @@ from daecore.time_utils import format_time, utc_now
 
 def _read_intents(home: Path, catalog: AssuranceCatalog) -> IntentRegistry:
     return load_validated_intent_registry(home, catalog.capabilities.values())
+
+
+# Reasons that only say "no current proof". While the installation is
+# disabled no daemon runs and no proof can be recorded, so these are explained
+# by the disable sentinel rather than by a fault. Every other reason keeps its
+# verdict: a disabled installation cannot hide a real fault.
+_UNPROVEN_REASONS = frozenset({"evidence_missing", "evidence_stale", "evidence_stale_grace"})
+
+
+def _installation_disabled(home: Path) -> bool:
+    from daecore.relay import disable_sentinel_state, user_sentinel_path
+
+    try:
+        return disable_sentinel_state([user_sentinel_path(Path(home))]) == "disabled"
+    except Exception:  # noqa: BLE001 - an unreadable sentinel is not a disabled installation
+        return False
+
+
+def _explain_disabled_installation(result: DoctorResult, home: Path) -> DoctorResult:
+    """Re-attribute missing or stale proof to the disabled installation."""
+    if not _installation_disabled(home):
+        return result
+    checks: list[CheckResult] = []
+    changed = False
+    for area in result.areas:
+        for check in area.checks:
+            if check.reason_code in _UNPROVEN_REASONS:
+                check = replace(
+                    check,
+                    verdict=DoctorVerdict.NOT_APPLICABLE,
+                    reason_code=INSTALLATION_DISABLED,
+                    message=None,
+                    action=action_for_reason(INSTALLATION_DISABLED),
+                )
+                changed = True
+            checks.append(check)
+    if not changed:
+        return result
+    return assemble_standard_result(
+        checks,
+        completed=result.completed,
+        evidence_persisted=result.evidence_persisted,
+        duration_ms=result.duration_ms,
+    )
 
 
 def _ephemeral_result(
@@ -185,7 +235,7 @@ def run_standard_doctor(
                 integrity_owner=authority.integrity,
             )
             result = StandardDoctorRunner(catalog, monitor, ledger, clock=clock).run()
-            return replace(
+            result = replace(
                 result,
                 duration_ms=max(0, round((clock() - started) * 1000)),
             )
@@ -195,7 +245,7 @@ def run_standard_doctor(
             AuthorityState.LOCKED: "store_locked",
             AuthorityState.UNAVAILABLE: "assurance_record_unavailable",
         }[exc.state]
-        return _ephemeral_result(
+        result = _ephemeral_result(
             catalog,
             home,
             reason_code=reason_code,
@@ -206,7 +256,7 @@ def run_standard_doctor(
     except (OSError, RuntimeError, ValueError):
         # A store/open/projection/write failure cannot claim a sealed standard
         # result and must not fall through to repair admission.
-        return _ephemeral_result(
+        result = _ephemeral_result(
             catalog,
             home,
             reason_code="assurance_record_unavailable",
@@ -214,6 +264,7 @@ def run_standard_doctor(
             started=started,
             clock=clock,
         )
+    return _explain_disabled_installation(result, home)
 
 
 __all__ = ["run_standard_doctor"]

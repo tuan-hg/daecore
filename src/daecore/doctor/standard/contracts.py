@@ -10,6 +10,11 @@ from daecore.assurance.providers import ObservationVerdict, normalize_counts
 
 DOCTOR_JSON_SCHEMA_VERSION = 4
 
+# Reason of a check whose only finding was missing or stale proof while the
+# installation is disabled. Not a fault, but not proof either: it outranks a
+# pass when a component and the report roll up.
+INSTALLATION_DISABLED = "installation_disabled"
+
 
 class DoctorVerdict(str, Enum):
     PASS = "pass"

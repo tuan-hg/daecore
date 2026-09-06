@@ -5,11 +5,16 @@ from collections.abc import Iterable
 
 from daecore.assurance.contracts import AssuranceArea
 from daecore.doctor.standard.contracts import (
+    INSTALLATION_DISABLED,
     AreaResult,
     CheckResult,
     DoctorResult,
     DoctorVerdict,
 )
+
+
+def _paused(checks: Iterable[CheckResult]) -> bool:
+    return any(check.reason_code == INSTALLATION_DISABLED for check in checks)
 
 
 def roll_up_area(checks: Iterable[CheckResult]) -> DoctorVerdict:
@@ -21,6 +26,11 @@ def roll_up_area(checks: Iterable[CheckResult]) -> DoctorVerdict:
         return DoctorVerdict.FAILED
     if DoctorVerdict.ATTENTION in verdicts:
         return DoctorVerdict.ATTENTION
+    # A paused proof outranks a pass: the component is not proven while the
+    # disabled installation records nothing for it, and a passing verdict
+    # would drop the paused check from the report.
+    if _paused(members):
+        return DoctorVerdict.NOT_APPLICABLE
     if DoctorVerdict.PASS in verdicts:
         return DoctorVerdict.PASS
     return DoctorVerdict.NOT_APPLICABLE
@@ -34,6 +44,8 @@ def _roll_up_result(areas: tuple[AreaResult, ...], *, completed: bool) -> Doctor
         return DoctorVerdict.FAILED
     if DoctorVerdict.ATTENTION in verdicts:
         return DoctorVerdict.ATTENTION
+    if _paused(check for area in areas for check in area.checks):
+        return DoctorVerdict.NOT_APPLICABLE
     if DoctorVerdict.PASS in verdicts:
         return DoctorVerdict.PASS
     return DoctorVerdict.NOT_APPLICABLE
