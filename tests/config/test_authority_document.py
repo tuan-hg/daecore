@@ -220,6 +220,7 @@ def test_unknown_top_level_key_is_rejected() -> None:
         ('[fusion]\nrrf_k = true\n', 'fusion.rrf_k'),
         ('[live_reindex]\nquiet_window_ms = "500"\n', 'live_reindex.quiet_window_ms'),
         ('[daemon]\nkeep_running = "yes"\n', 'daemon.keep_running'),
+        ('[posture]\ntrusted_principals = "Everyone"\n', 'posture.trusted_principals'),
         ('[mcp]\ntool_timeout_sec = "30"\n', 'mcp.tool_timeout_sec'),
         ('[setup.daemon]\nbind_host = ""\n', 'setup.daemon.bind_host'),
     ],

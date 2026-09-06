@@ -60,6 +60,7 @@ _GLOBAL_TABLE_SCHEMA: dict[str, dict[str, object]] = {
         # Retained only so the loader can emit its precise retired-key error.
         'idle_timeout_sec': int,
     },
+    'posture': {'trusted_principals': list},
     'update': {
         # Retained only so the loader can emit its precise retired-key errors.
         'auto': bool,
@@ -194,6 +195,7 @@ def _validate_closed_table(
                     str: 'string',
                     int: 'integer',
                     bool: 'boolean',
+                    list: 'list',
                 }.get(expected, 'supported scalar')
             )
             raise _fail(
@@ -617,6 +619,7 @@ def semantic_group_identities(doc: AuthorityDocument, registry=None) -> dict[str
         'fusion': asdict(cfg.fusion),
         'live_reindex': asdict(cfg.live_reindex),
         'daemon': asdict(cfg.daemon),
+        'posture': asdict(cfg.posture),
         'mcp': asdict(cfg.mcp),
         'cross_workspace': asdict(cfg.cross_workspace),
         'memory': asdict(cfg.memory),

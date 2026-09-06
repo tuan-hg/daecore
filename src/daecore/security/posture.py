@@ -11,8 +11,13 @@ observe-only: an access-control exposure is reported through health and
 Doctor for the operator to restrict, never rewritten by the daemon.
 
 Trusted Windows principals are the owner, the current user, the local system
-account, the Administrators alias, and the creator/owner-rights placeholders.
-Every other trustee holding an allow entry is exposure.
+account, the Administrators alias, the creator/owner-rights placeholders, and
+any principal the operator names in ``[posture] trusted_principals`` (a SID or
+an account name, matched case-insensitively; a local account may omit the
+local machine's prefix, any other authority is named in full). A configured
+grant is reported private with a detail naming it, so
+the health block still shows who else can read the home. Every other trustee
+holding an allow entry is exposure.
 """
 from __future__ import annotations
 
@@ -99,16 +104,30 @@ def governed_paths(home: Path | str) -> tuple[GovernedPath, ...]:
     )
 
 
-def inspect_posture(home: Path | str, *, enforce: bool = False) -> PostureReport:
+def inspect_posture(
+    home: Path | str,
+    *,
+    enforce: bool = False,
+    trusted_principals: Sequence[str] = (),
+) -> PostureReport:
     """Observe the governed paths; on POSIX, ``enforce`` also repairs mode bits.
 
     Windows is observe-only: access-control exposure is reported, never
     rewritten, so the operator restricts the paths deliberately.
+    ``trusted_principals`` names the operator's own grants (SIDs or account
+    names); it has no effect on POSIX, where posture is mode bits and
+    ownership.
     """
     paths = governed_paths(home)
     if os.name == 'nt':
-        return _inspect_windows(paths)
+        return _inspect_windows(paths, trusted_principals=trusted_principals)
     return _inspect_posix(paths, enforce=enforce)
+
+
+def configured_trusted_principals(config) -> tuple[str, ...]:
+    """The ``[posture] trusted_principals`` of a loaded configuration."""
+    posture = getattr(config, 'posture', None)
+    return tuple(getattr(posture, 'trusted_principals', ()) or ())
 
 
 # --------------------------------------------------------------------------- #
@@ -201,7 +220,48 @@ def _trustee_name(win32security, sid, sid_text: str) -> str:
     return f'{domain}\\{name}' if domain else name
 
 
-def _inspect_windows(paths: Sequence[GovernedPath]) -> PostureReport:
+def _normalized_principals(trusted_principals: Sequence[str]) -> frozenset[str]:
+    return frozenset(
+        name.strip().lower() for name in trusted_principals if name and name.strip()
+    )
+
+
+def _local_machine_name(win32api) -> str | None:
+    try:
+        return str(win32api.GetComputerName())
+    except Exception:  # noqa: BLE001 - then only full names and SIDs match
+        return None
+
+
+def _principal_is_configured(
+    configured: frozenset[str],
+    sid_text: str,
+    trustee: str,
+    *,
+    machine_name: str | None,
+) -> bool:
+    """True when the SID or the trustee name is one the operator declared.
+
+    A local account or group resolves as ``MACHINE\\Name`` and may be declared
+    without the prefix. Any other authority (a domain, ``BUILTIN``,
+    ``NT AUTHORITY``) must be declared in full or by SID, so a same-named
+    principal from another domain never inherits a local grant.
+    """
+    if not configured:
+        return False
+    candidates = {sid_text.lower(), trustee.lower()}
+    authority, separator, leaf = trustee.rpartition('\\')
+    if separator and machine_name and authority.lower() == machine_name.lower():
+        candidates.add(leaf.lower())
+    return bool(candidates & configured)
+
+
+def _inspect_windows(
+    paths: Sequence[GovernedPath],
+    *,
+    trusted_principals: Sequence[str] = (),
+) -> PostureReport:
+    configured = _normalized_principals(trusted_principals)
     api = _windows_security()
     if api is None:
         return PostureReport('windows', tuple(
@@ -209,6 +269,7 @@ def _inspect_windows(paths: Sequence[GovernedPath]) -> PostureReport:
             for label, _path, kind in paths
         ))
     win32api, win32security, ntsecuritycon = api
+    machine_name = _local_machine_name(win32api)
     try:
         user_sid = _current_user_sid(win32api, win32security)
     except Exception as exc:  # noqa: BLE001 - pywintypes.error is not an OSError
@@ -243,6 +304,7 @@ def _inspect_windows(paths: Sequence[GovernedPath]) -> PostureReport:
             ))
             continue
         foreign: list[str] = []
+        declared: list[str] = []
         unverified: str | None = None
         for index in range(dacl.GetAceCount()):
             try:
@@ -257,13 +319,25 @@ def _inspect_windows(paths: Sequence[GovernedPath]) -> PostureReport:
             sid_text = win32security.ConvertSidToStringSid(sid)
             if sid_text in WINDOWS_TRUSTED_SIDS:
                 continue
-            foreign.append(_trustee_name(win32security, sid, sid_text))
+            trustee = _trustee_name(win32security, sid, sid_text)
+            if _principal_is_configured(
+                configured, sid_text, trustee, machine_name=machine_name,
+            ):
+                declared.append(trustee)
+                continue
+            foreign.append(trustee)
         if unverified is not None:
             items.append(PostureItem(label, kind, STATE_UNVERIFIED, unverified))
         elif foreign:
             items.append(PostureItem(
                 label, kind, STATE_EXPOSED,
                 'access granted to ' + ', '.join(sorted(set(foreign))),
+            ))
+        elif declared:
+            items.append(PostureItem(
+                label, kind, STATE_PRIVATE,
+                'access granted to ' + ', '.join(sorted(set(declared)))
+                + ' by [posture] trusted_principals',
             ))
         else:
             items.append(PostureItem(label, kind, STATE_PRIVATE))
@@ -283,6 +357,7 @@ __all__ = [
     'WINDOWS_TRUSTED_SIDS',
     'PostureItem',
     'PostureReport',
+    'configured_trusted_principals',
     'governed_paths',
     'inspect_posture',
 ]

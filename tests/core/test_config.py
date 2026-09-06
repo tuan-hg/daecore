@@ -154,6 +154,30 @@ class LoadConfigTests(unittest.TestCase):
         self.assertEqual(cfg.live_reindex.quiet_window_ms, 8000)
         self.assertEqual(cfg.live_reindex.max_wait_ms, 45000)
 
+    def test_posture_trusted_principals_parse_trimmed_and_deduplicated(self):
+        f = self._write(
+            'schema_version = 1\n'
+            '[posture]\n'
+            'trusted_principals = [" CodexSandboxUsers ", "S-1-5-21-7-1001", "CodexSandboxUsers"]\n'
+            '[[sources]]\nname = "x"\npath = "x"\n'
+        )
+        cfg = load_test_config(f)
+        self.assertEqual(
+            cfg.posture.trusted_principals, ('CodexSandboxUsers', 'S-1-5-21-7-1001'),
+        )
+
+    def test_posture_defaults_to_no_declared_principals(self):
+        f = self._write('schema_version = 1\n[[sources]]\nname = "x"\npath = "x"\n')
+        self.assertEqual(load_test_config(f).posture.trusted_principals, ())
+
+    def test_posture_rejects_an_empty_principal_name(self):
+        f = self._write(
+            'schema_version = 1\n[posture]\ntrusted_principals = ["Everyone", "  "]\n'
+            '[[sources]]\nname = "x"\npath = "x"\n'
+        )
+        with self.assertRaisesRegex(Exception, r'posture\.trusted_principals.*empty'):
+            load_test_config(f)
+
     def test_daemon_keep_running_parses(self):
         # [daemon] keep_running must survive as a bool; default is False.
         f = self._write(

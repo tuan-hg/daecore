@@ -18,6 +18,7 @@ from daecore.config.schema import (
     FusionConfig,
     LiveReindexConfig,
     McpConfig,
+    PostureConfig,
     SourceConfig,
 )
 
@@ -36,6 +37,7 @@ __all__ = [
     "FusionConfig",
     "LiveReindexConfig",
     "McpConfig",
+    "PostureConfig",
     "SourceConfig",
     # loader
     "load_config",

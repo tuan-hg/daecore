@@ -256,33 +256,6 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
 
     enforce_read_only_model_home()
 
-    # The pidfile publishes this run's attach secret and the relay directory
-    # holds the script every host launches, so both must stay private to the
-    # owning user. POSIX mode bits are repaired here; Windows access-control
-    # lists are observed only and surface through Doctor with a repair.
-    from daecore.paths import home as _daecore_home
-    from daecore.security.posture import inspect_posture
-
-    try:
-        posture_report = inspect_posture(_daecore_home(), enforce=True)
-    except Exception as exc:  # noqa: BLE001 - posture is observed; boot never depends on it
-        term.step(
-            'warn', 'home posture unverified',
-            detail=f'{type(exc).__name__}: {exc}', stream=sys.stderr,
-        )
-    else:
-        if not posture_report.private:
-            # Windows is observe-only, and a POSIX path another user owns cannot
-            # be repaired from here: say so at boot rather than serving silently.
-            term.step(
-                'warn', 'home posture not private',
-                detail=', '.join(
-                    f'{item.label}: {item.detail or item.state}'
-                    for item in (*posture_report.exposed, *posture_report.unverified)
-                ),
-                stream=sys.stderr,
-            )
-
     # A crashed workspace intake may still hold the configuration authority
     # and registry apart. Serving against an ambiguous pair would make recall
     # and later writes disagree, so startup stops when recovery cannot prove a
@@ -372,6 +345,45 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                 )
                 raise SystemExit(exit_codes.USAGE) from None
             _bootstrap_cfg = _daemon_cfg
+
+            # The pidfile publishes this run's attach secret and the relay
+            # directory holds the script every host launches, so both must
+            # stay private to the owning user. POSIX mode bits are repaired
+            # here; Windows access-control lists are observed only and surface
+            # through Doctor, with the principals the operator declared in
+            # `[posture] trusted_principals` counted as trusted.
+            from daecore.paths import home as _daecore_home
+            from daecore.security.posture import (
+                configured_trusted_principals,
+                inspect_posture,
+            )
+
+            try:
+                posture_report = inspect_posture(
+                    _daecore_home(),
+                    enforce=True,
+                    trusted_principals=configured_trusted_principals(_daemon_cfg),
+                )
+            except Exception as exc:  # noqa: BLE001 - posture is observed; boot never depends on it
+                term.step(
+                    'warn', 'home posture unverified',
+                    detail=f'{type(exc).__name__}: {exc}', stream=sys.stderr,
+                )
+            else:
+                if not posture_report.private:
+                    # Windows is observe-only, and a POSIX path another user
+                    # owns cannot be repaired from here: say so at boot rather
+                    # than serving silently.
+                    term.step(
+                        'warn', 'home posture not private',
+                        detail=', '.join(
+                            f'{item.label}: {item.detail or item.state}'
+                            for item in (
+                                *posture_report.exposed, *posture_report.unverified,
+                            )
+                        ),
+                        stream=sys.stderr,
+                    )
             from daecore.security import lock_state as _lock_state
             from daecore.security.key_material import KeyMaterialUnavailableError
             _lock_state.clear_locked()

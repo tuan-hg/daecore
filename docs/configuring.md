@@ -144,12 +144,23 @@ The authority accepts these top-level tables:
 | `[fusion]` | `mode`, `alpha`, `rrf_k` | daemon restart |
 | `[live_reindex]` | `quiet_window_ms`, `max_wait_ms` | daemon restart |
 | `[daemon]` | `keep_running` | daemon restart |
+| `[posture]` | `trusted_principals` | daemon restart |
 | `[mcp]` | `rate_limit_per_min`, `tool_timeout_sec` | daemon restart |
 | `[recall.cross_workspace]` | `default` (`active`, `all`, or `global`) | daemon restart |
 | `[memory]` | `near_dup_dedup`, `near_dup_threshold` | daemon restart |
 | `[maintenance]` | `artifact_prune_enabled` | daemon restart |
 | `[setup.daemon]` | `port`, `bind_host` | `daecore setup` |
 | `[setup.codex]` | `approval_mode` (`approve` or `auto`) | `daecore setup` |
+
+`[posture] trusted_principals` lists the principals you have deliberately
+granted access to the Daecore home, its relay directory, or its pidfile: a
+Windows SID or an account name such as `CodexSandboxUsers`, with or without
+the local machine's `MACHINE\` prefix, matched case-insensitively. A principal
+of any other authority (a domain, `BUILTIN`, `NT AUTHORITY`) is named in full
+or by SID, so a same-named account elsewhere never inherits the grant. Health
+and Doctor report a listed principal as trusted, naming the grant, instead of
+raising `home_posture_exposed`; any other trustee is still exposure. The list
+has no effect on POSIX, where posture is mode bits and ownership.
 
 `[embedder]`, `[reranker]`, `[induce]`,
 `live_reindex.enabled`, `update.auto`, `update.auto_reconcile`,

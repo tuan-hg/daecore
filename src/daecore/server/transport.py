@@ -2011,9 +2011,23 @@ def _build_health_snapshot(*, include_posture: bool = True) -> dict:
     # the block, so an anonymous read never pays for it.
     posture_block: dict | None = None
     if include_posture:
+        # The declared principals come from configuration. A configuration
+        # fault must not hide an exposure, so it leaves the built-in trusted
+        # set in place and the posture is still reported.
+        trusted_principals: tuple[str, ...] = ()
+        try:
+            from daecore.security.posture import configured_trusted_principals
+            from daecore.server import _get_config
+
+            trusted_principals = configured_trusted_principals(_get_config())
+        except Exception:  # noqa: BLE001 - a declared grant then reads as exposure
+            pass
         try:
             from daecore.security.posture import inspect_posture
-            posture_block = inspect_posture(_daecore_home_path()).as_dict()
+
+            posture_block = inspect_posture(
+                _daecore_home_path(), trusted_principals=trusted_principals,
+            ).as_dict()
         except Exception as exc:  # noqa: BLE001
             posture_block = {'error': str(exc)}
 

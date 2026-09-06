@@ -6,6 +6,17 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: `[posture] trusted_principals` names the principals you granted
+  access to the Daecore home on purpose (2026-09-05).** Health and Doctor
+  inspect the home root, relay directory, and pidfile for access beyond the
+  owning user, and on Windows a deliberate grant — a sandbox account such as
+  the Codex sandbox group — read as exposure at every run. A principal listed
+  in the new table, by SID or account name with or without the machine
+  prefix, is now reported as trusted with the grant named in the health
+  block, so the report stays honest about who can read the home while Doctor
+  stops raising `home_posture_exposed` for it. The list has no effect on
+  POSIX, where posture is mode bits and ownership. Applies at daemon startup.
+
 - **Changed: Doctor says the installation is disabled instead of failing
   every component for stale proof (2026-09-05).** While `daecore disable` is
   in effect no daemon runs and no health proof can be recorded, so the

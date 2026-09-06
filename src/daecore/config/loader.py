@@ -61,6 +61,7 @@ from daecore.config.schema import (
     MaintenanceConfig,
     McpConfig,
     MemoryConfig,
+    PostureConfig,
     RetiredConfigKeyError,
     SourceConfig,
     validate_current_config_data,
@@ -270,6 +271,23 @@ def _parse_cross_workspace(d: dict) -> CrossWorkspaceConfig:
             f"{VALID_CROSS_WORKSPACE_DEFAULTS} (got {raw!r})"
         )
     return CrossWorkspaceConfig(default=raw)
+
+
+def _parse_posture(d: dict) -> PostureConfig:
+    """Parse `[posture]` — principals trusted on the private home posture."""
+    raw = d.get("trusted_principals", [])
+    if not isinstance(raw, list) or any(not isinstance(item, str) for item in raw):
+        raise ConfigError("posture.trusted_principals must be a list of strings")
+    principals: list[str] = []
+    for item in raw:
+        name = item.strip()
+        if not name:
+            raise ConfigError(
+                "posture.trusted_principals must not contain an empty name"
+            )
+        if name not in principals:
+            principals.append(name)
+    return PostureConfig(trusted_principals=tuple(principals))
 
 
 def _parse_maintenance(d: dict) -> MaintenanceConfig:
@@ -766,6 +784,7 @@ def _build_config(
     memory_cfg = _parse_memory(data.get("memory") or {})
     maintenance_cfg = _parse_maintenance(data.get("maintenance") or {})
     discovery_cfg = _parse_discovery(data.get("discovery") or {})
+    posture_cfg = _parse_posture(data.get("posture") or {})
 
     return Config(
         repo_root=repo_root,
@@ -778,6 +797,7 @@ def _build_config(
         discovery=discovery_cfg,
         live_reindex=live_reindex,
         daemon=daemon_cfg,
+        posture=posture_cfg,
         mcp=mcp_cfg,
         cross_workspace=cross_workspace_cfg,
         memory=memory_cfg,

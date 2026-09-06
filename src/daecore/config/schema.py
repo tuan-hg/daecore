@@ -177,6 +177,26 @@ class LiveReindexConfig:
 
 
 @dataclass(frozen=True)
+class PostureConfig:
+    """`[posture]` table — principals trusted on the private home posture.
+
+    The daemon home, relay directory, and pidfile are inspected for access
+    granted beyond the owning user. A principal named here — a Windows SID
+    such as `S-1-5-21-…-1001`, or an account name such as
+    `CodexSandboxUsers` with or without the local machine's `MACHINE\\`
+    prefix, matched case-insensitively — is reported as trusted with a
+    detail naming the grant rather than as exposure, so a deliberate grant
+    to a sandbox account does not fail Doctor. A principal of any other
+    authority (a domain, `BUILTIN`, `NT AUTHORITY`) is named in full or by
+    SID, so a same-named account elsewhere never inherits a local grant.
+    POSIX posture is mode bits and ownership only; the list has no effect
+    there. Applies at daemon startup; a mid-session change requires a
+    restart.
+    """
+    trusted_principals: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class DaemonConfig:
     """`[daemon]` table — daemon lifetime policy.
 
@@ -374,6 +394,7 @@ class Config:
     discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
     live_reindex: LiveReindexConfig = field(default_factory=LiveReindexConfig)
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
+    posture: PostureConfig = field(default_factory=PostureConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     cross_workspace: CrossWorkspaceConfig = field(default_factory=CrossWorkspaceConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)

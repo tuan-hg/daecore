@@ -243,3 +243,63 @@ class TestWindowsAcl:
 
         assert report.private
         assert [item.state for item in report.items] == ['missing'] * 3
+
+    @pytest.mark.parametrize('declared', ['S-1-1-0', 'everyone', 'EVERYONE'])
+    def test_a_declared_principal_is_private_with_its_grant_named(
+        self, private_home, declared,
+    ):
+        _grant_everyone_read(private_home)
+
+        report = posture.inspect_posture(private_home, trusted_principals=(declared,))
+
+        assert report.private, report.as_dict()
+        home_item = next(item for item in report.items if item.label == 'home')
+        assert home_item.state == 'private'
+        assert 'trusted_principals' in home_item.detail
+        assert 'Everyone' in home_item.detail or 'S-1-1-0' in home_item.detail
+
+    def test_a_declared_principal_does_not_cover_another_trustee(self, private_home):
+        _grant_everyone_read(private_home)
+
+        report = posture.inspect_posture(
+            private_home, trusted_principals=('CodexSandboxUsers',),
+        )
+
+        assert not report.private
+        (item,) = report.exposed
+        assert item.label == 'home'
+
+
+def test_principal_matching_accepts_a_local_name_without_its_machine_prefix():
+    configured = posture._normalized_principals(
+        (' CodexSandboxUsers ', 'S-1-5-21-7-1001', 'CORP\\Build'),
+    )
+
+    def declared(sid_text, trustee, machine_name='MACHINE'):
+        return posture._principal_is_configured(
+            configured, sid_text, trustee, machine_name=machine_name,
+        )
+
+    assert declared('S-1-5-21-7-2002', 'machine\\codexsandboxusers')
+    assert declared('S-1-5-21-7-2002', 'CodexSandboxUsers')
+    assert declared('S-1-5-21-7-1001', 'MACHINE\\Other')
+    assert declared('S-1-5-21-9-5', 'corp\\build')
+    # A same-named principal of another authority never inherits a local
+    # grant, and an unknown machine name matches full names and SIDs only.
+    assert not declared('S-1-5-21-9-7', 'CORP\\CodexSandboxUsers')
+    assert not declared('S-1-5-32-9', 'BUILTIN\\CodexSandboxUsers')
+    assert not declared('S-1-5-21-8-2', 'OTHERPC\\CodexSandboxUsers')
+    assert not declared('S-1-5-21-7-2002', 'MACHINE\\CodexSandboxUsers', machine_name=None)
+    assert not declared('S-1-1-0', 'Everyone')
+    assert not posture._principal_is_configured(
+        frozenset(), 'S-1-1-0', 'CodexSandboxUsers', machine_name='MACHINE',
+    )
+
+
+def test_configured_trusted_principals_reads_the_posture_table():
+    from types import SimpleNamespace
+
+    config = SimpleNamespace(posture=SimpleNamespace(trusted_principals=('a', 'b')))
+    assert posture.configured_trusted_principals(config) == ('a', 'b')
+    assert posture.configured_trusted_principals(SimpleNamespace()) == ()
+    assert posture.configured_trusted_principals(None) == ()
