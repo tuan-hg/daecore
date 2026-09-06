@@ -132,8 +132,8 @@ def test_human_renderer_aligns_explicit_verdicts_and_marks_non_green_checks(
     assert "Model evidence is approaching its freshness limit." in stream.getvalue()
     assert "Test proof" not in stream.getvalue()
     assert "healthy" not in stream.getvalue().lower()
-    assert "▲ 1 area needs attention" in stream.getvalue()
-    assert "✗ 1 area needs attention" not in stream.getvalue()
+    assert "▲ 1 component needs attention" in stream.getvalue()
+    assert "✗ 1 component needs attention" not in stream.getvalue()
 
 
 def test_human_renderer_keeps_area_labels_bold_and_child_labels_subdued(

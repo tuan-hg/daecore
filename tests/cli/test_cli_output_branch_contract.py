@@ -60,7 +60,7 @@ def test_doctor_human_report_is_flat_and_closes_with_timed_verdict(
     assert "Runtime & configuration " in rendered
     assert "..." in rendered
     assert "lifecycle:" not in rendered
-    assert "All 9 areas passed" in rendered
+    assert "All 9 components passed" in rendered
     assert "0.0s" in rendered
 
 

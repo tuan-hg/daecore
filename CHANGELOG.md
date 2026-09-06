@@ -39,6 +39,10 @@ Notable changes to Daecore are recorded here. The format follows
   home. A pidfile from a NEWER runtime than this one is still recognized and
   still replacement-only.
 
+- **Changed: Doctor calls its nine rows components (2026-09-05).** The
+  summary line and the evidence notes said "area"; they now say "component",
+  which is what the rows are.
+
 - **Fixed: the installed verification waits for a new memory to be indexed
   (2026-09-05).** Writing a memory commits the record and the obligation to
   project it; the daemon projects it into the served index afterwards, which on

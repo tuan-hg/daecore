@@ -112,8 +112,8 @@ def test_stale_evidence_is_explained_as_old_proof_not_a_detected_fault(
     rendered = capsys.readouterr().out
 
     assert code == exit_codes.FAILED
-    assert "does not mean this area is broken" in rendered
+    assert "does not mean this component is broken" in rendered
     assert f"Last checked: {observed_at}" in rendered
     assert "Action: Run daecore doctor --deep for current evidence." in rendered
-    assert "1 area could not be proven current" in rendered
-    assert "1 area failed" not in rendered
+    assert "1 component could not be proven current" in rendered
+    assert "1 component failed" not in rendered

@@ -144,11 +144,11 @@ _REASON_MESSAGES = {
     "continuity_shadow_pending": "A recent tool-transport handoff is still awaiting confirmation.",
     "deep_scan_busy": "Another complete diagnostic scan is already running.",
     "evidence_missing": (
-        "No current health proof has been recorded. This does not mean this area is broken."
+        "No current health proof has been recorded. This does not mean this component is broken."
     ),
     "evidence_stale": (
         "The last health proof is too old to confirm current health. "
-        "This does not mean this area is broken."
+        "This does not mean this component is broken."
     ),
     "evidence_stale_grace": (
         "The last health proof is getting old, but remains within its accepted window."
@@ -363,19 +363,22 @@ def tally(areas: Iterable[AreaResult]) -> str:
     not_applicable = sum(area.verdict is DoctorVerdict.NOT_APPLICABLE for area in members)
     parts: list[str] = []
     if failed:
-        parts.append(f"{failed} {'area' if failed == 1 else 'areas'} failed")
+        parts.append(f"{failed} {'component' if failed == 1 else 'components'} failed")
     if unproven:
         parts.append(
             f"{unproven} "
-            f"{'area could' if unproven == 1 else 'areas could'} not be proven current"
+            f"{'component could' if unproven == 1 else 'components could'} not be proven current"
         )
     if attention:
-        parts.append(f"{attention} {'area needs' if attention == 1 else 'areas need'} attention")
+        parts.append(
+            f"{attention} {'component needs' if attention == 1 else 'components need'} attention"
+        )
     if not_applicable:
         parts.append(
-            f"{not_applicable} {'area' if not_applicable == 1 else 'areas'} not applicable"
+            f"{not_applicable} "
+            f"{'component' if not_applicable == 1 else 'components'} not applicable"
         )
-    return " · ".join(parts) if parts else f"All {len(members)} areas passed"
+    return " · ".join(parts) if parts else f"All {len(members)} components passed"
 
 
 __all__ = [
