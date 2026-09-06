@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: the installed verification waits for a new memory to be indexed
+  (2026-09-05).** Writing a memory commits the record and the obligation to
+  project it; the daemon projects it into the served index afterwards, which on
+  a processor-only host costs one embedding. The verification searched for its
+  marker immediately after writing it, so a correct installation failed the
+  step intermittently. It now waits up to 20 seconds for the projection and
+  records how long it waited, so the receipt shows that latency instead of
+  hiding it.
+
 - **Changed: what an agent is told about Daecore; the `standing` label is
   removed (2026-09-05).** Claude Code showed the model only the first ~2,000
   characters of the 6,441-character MCP instruction block, which dropped every

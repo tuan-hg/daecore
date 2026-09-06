@@ -44,6 +44,45 @@ _SWEEP_MCP_REFUSALS = sum(
 )
 
 
+# A memory write commits the canonical record and its projection obligation;
+# the daemon's outbox drainer projects it into the served index afterwards,
+# which on a processor-only host costs one embedding. A search issued in
+# that window is not a lost record, so the readback polls for the marker
+# within the cost of that projection and reports what it waited.
+PROJECTION_POLL_DEADLINE_SEC = 20.0
+PROJECTION_POLL_INTERVAL_SEC = 0.5
+
+
+def poll_until_named(
+    run,
+    token: str,
+    *,
+    deadline_sec: float = PROJECTION_POLL_DEADLINE_SEC,
+    interval_sec: float = PROJECTION_POLL_INTERVAL_SEC,
+    clock=time.monotonic,
+    sleep=time.sleep,
+) -> tuple[runner.Outcome, dict[str, object]]:
+    """Repeat ``run()`` until its output names ``token`` or the deadline passes.
+
+    Returns the last outcome with ``{attempts, waited_ms}``; the caller's
+    ``assert_names`` decides the step from that outcome, so a marker that
+    never appears still fails with the last output retained.
+    """
+    started = clock()
+    attempts = 0
+    while True:
+        attempts += 1
+        outcome = run()
+        text = (outcome.stdout + outcome.stderr).lower()
+        if not outcome.accepted or token.lower() in text:
+            break
+        if clock() - started >= deadline_sec:
+            break
+        sleep(interval_sec)
+    waited_ms = round((clock() - started) * 1000.0, 3)
+    return outcome, {"attempts": attempts, "waited_ms": waited_ms}
+
+
 def published_index_chunks(outcome: runner.Outcome) -> int | None:
     """Return a positive public chunk count, never infer from exit zero."""
     if not outcome.ok:

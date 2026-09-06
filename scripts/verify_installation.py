@@ -1201,11 +1201,19 @@ def _exercise_custody(drive: runner.Runner) -> bool:
         'The quolvane ledger seals a replica set after the zarvintel handshake.',
     )
     if later.ok:
+        # The write committed the record and its projection obligation; the
+        # daemon projects it next, so the readback waits for that projection
+        # and reports how long it took.
+        projected, waited = scenarios.poll_until_named(
+            lambda: drive.run('search', 'quolvane', '--type', 'memory'),
+            'quolvane',
+        )
         drive.assert_names(
             'post_checkpoint_memory_is_live',
-            drive.run('search', 'quolvane', '--type', 'memory'),
+            projected,
             'quolvane',
             why='the memory written after the checkpoint is not in the live home',
+            data=waited,
         )
     else:
         # The write itself failed. Asserting the memory live anyway would

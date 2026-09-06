@@ -720,7 +720,13 @@ class Runner:
             self.failures.append(outcome)
 
     def assert_names(
-        self, name: str, outcome: Outcome, token: str, *, why: str
+        self,
+        name: str,
+        outcome: Outcome,
+        token: str,
+        *,
+        why: str,
+        data: dict[str, object] | None = None,
     ) -> Step:
         """Require a command's own output to name what it was asked about.
 
@@ -736,20 +742,21 @@ class Runner:
         entirely — leaving a reader to infer from an absent row that nobody
         asked. It is recorded as failed, which is what it is.
         """
+        evidence = {**outcome.receipt_evidence(), **(data or {})}
         if not outcome.accepted:
             return self.record(
                 name,
                 status=STATUS_FAILED,
                 detail=f'{why}; the command did not answer acceptably: '
                        f'{outcome.failure_summary()}',
-                data=outcome.receipt_evidence(),
+                data=evidence,
             )
         if token.lower() in (outcome.stdout + outcome.stderr).lower():
             return self.record(
                 name,
                 status=STATUS_PASSED,
                 detail='the output contains the required synthetic marker',
-                data=outcome.receipt_evidence(),
+                data=evidence,
             )
         # Exited zero, so `_launch` kept nothing: an output that is wrong
         # rather than absent is exactly the case a reader needs to see.
@@ -758,7 +765,7 @@ class Runner:
             name,
             status=STATUS_FAILED,
             detail=f'{why}; {outcome.failure_summary()}',
-            data=outcome.receipt_evidence(),
+            data=evidence,
         )
 
     def attach_diagnosis(self, label: str, source: Path) -> bool:

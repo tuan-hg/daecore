@@ -1363,3 +1363,50 @@ def test_an_unlisted_attention_reason_is_not_accepted() -> None:
         _attention('background.services.health', 'service_unresponsive'),
     ]
     assert scenarios._supported_update_attention(rows) is False
+
+
+# --- projection poll ----------------------------------------------------------
+
+
+def _outcome(stdout: str, accepted: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(stdout=stdout, stderr='', accepted=accepted)
+
+
+def test_the_poll_returns_as_soon_as_the_marker_is_projected() -> None:
+    answers = iter([_outcome(''), _outcome(''), _outcome('1. quolvane ledger')])
+    clock = iter([0.0, 0.4, 0.8, 1.2, 1.2])
+    slept: list[float] = []
+    outcome, waited = scenarios.poll_until_named(
+        lambda: next(answers), 'quolvane',
+        deadline_sec=20.0, interval_sec=0.5,
+        clock=lambda: next(clock), sleep=slept.append,
+    )
+    assert 'quolvane' in outcome.stdout
+    assert waited['attempts'] == 3
+    assert slept == [0.5, 0.5]
+
+
+def test_the_poll_gives_up_at_the_deadline_with_the_last_output() -> None:
+    clock = iter([0.0, 5.0, 25.0, 25.0])
+    outcome, waited = scenarios.poll_until_named(
+        lambda: _outcome('nothing yet'), 'quolvane',
+        deadline_sec=20.0, interval_sec=0.5,
+        clock=lambda: next(clock), sleep=lambda _s: None,
+    )
+    assert outcome.stdout == 'nothing yet'
+    assert waited['attempts'] == 2
+    assert waited['waited_ms'] == 25000.0
+
+
+def test_the_poll_stops_on_a_command_that_did_not_run() -> None:
+    calls: list[int] = []
+
+    def _run():
+        calls.append(1)
+        return _outcome('', accepted=False)
+
+    outcome, waited = scenarios.poll_until_named(
+        _run, 'quolvane', clock=lambda: 0.0, sleep=lambda _s: None,
+    )
+    assert outcome.accepted is False
+    assert waited['attempts'] == 1 and len(calls) == 1
