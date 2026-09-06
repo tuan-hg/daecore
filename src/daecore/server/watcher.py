@@ -252,6 +252,88 @@ def _stat_identity(path: Path) -> tuple[int, int] | None:
     return (stat.st_mtime_ns, stat.st_size)
 
 
+class _ModificationGate:
+    """Admit a modified event only when the file's identity moved.
+
+    Windows raises a "modified" notification for a last-access or attribute
+    update, so with NTFS access times enabled every first read of a source
+    file in an hour arrives as an edit. A modified event is admitted only when
+    the file's ``(mtime_ns, size)`` moved since the last admitted event for
+    that path; the first event after boot always passes, and the bytes check
+    behind the gate answers a true repeat for one hash. Each observer handler
+    owns one gate, so two observers watching the same file each see their own
+    transition, and a handler consults it only for paths it accepts, so the
+    map holds source files and nothing else.
+    """
+
+    # FAT, exFAT, and some SMB shares round mtime to whole seconds, so two
+    # same-size saves inside one tick share an identity. A file written within
+    # this window is admitted regardless; the bytes check settles it.
+    SETTLE_SECONDS = 2.0
+
+    def __init__(self) -> None:
+        self._seen: dict[str, tuple[int, int]] = {}
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _key(path: Path) -> str:
+        return os.path.normcase(str(path))
+
+    def observable(self, path: Path) -> bool:
+        """True when ``path`` changed size or mtime since its last admitted event."""
+        identity = _stat_identity(path)
+        if identity is None:
+            return True  # vanished between the event and the stat: the delta decides
+        key = self._key(path)
+        with self._lock:
+            previous = self._seen.get(key)
+            self._seen[key] = identity
+        if previous != identity:
+            return True
+        return time.time() - identity[0] / 1e9 < self.SETTLE_SECONDS
+
+    def forget(self, path: Path) -> None:
+        with self._lock:
+            self._seen.pop(self._key(path), None)
+
+    def forget_tree(self, root: Path) -> None:
+        """Drop every entry under a deleted or renamed directory."""
+        prefix = self._key(root).rstrip(os.sep) + os.sep
+        with self._lock:
+            for key in [key for key in self._seen if key.startswith(prefix)]:
+                del self._seen[key]
+
+
+# watchdog's default Windows mask also reports last-access, attribute, and
+# security changes as modifications; an ACL change on a workspace root then
+# arrives as an edit of every file under it. The mask is a module global read
+# at every directory read, so narrowing it before an observer starts covers
+# every watch of every observer in this process, including the build's
+# hint-capture observer, which wants the same edits and nothing more.
+_WINDOWS_EDIT_NOTIFY_FLAGS = (
+    'FILE_NOTIFY_CHANGE_FILE_NAME',
+    'FILE_NOTIFY_CHANGE_DIR_NAME',
+    'FILE_NOTIFY_CHANGE_SIZE',
+    'FILE_NOTIFY_CHANGE_LAST_WRITE',
+    'FILE_NOTIFY_CHANGE_CREATION',
+)
+
+
+def _narrow_windows_notify_flags() -> None:
+    """Subscribe Windows observers to edits, creations, and renames only."""
+    if sys.platform != 'win32':
+        return
+    try:
+        from watchdog.observers import winapi
+
+        mask = 0
+        for name in _WINDOWS_EDIT_NOTIFY_FLAGS:
+            mask |= int(getattr(winapi, name))
+    except Exception:  # noqa: BLE001 - an unknown backend keeps its own mask
+        return
+    winapi.WATCHDOG_FILE_NOTIFY_FLAGS = mask
+
+
 def _cached_registry():
     """Load the workspace registry through the stat-guarded routing memo."""
     global _registry_memo
@@ -542,6 +624,7 @@ def _apply_delta_event(abs_path: Path, config: Config | None = None) -> bool:
     from daecore.retrieval.indexer import (
         delta_update_discovered_file,
         delta_update_for_file,
+        unchanged_source_projection,
     )
     # A path the startup sweep enqueued is a replay. The claim is consumed
     # here, on the first attempt that reaches the worker, so it can never
@@ -586,28 +669,35 @@ def _apply_delta_event(abs_path: Path, config: Config | None = None) -> bool:
 
     try:
         with _state._rebuild_lock:
-            # One daemon-owned resident session embeds every incremental
-            # change. The handle is lazy: only a delta that actually inserts
-            # chunks resolves (and, cold, constructs) the session — a
-            # deletion or unchanged-content event stays model-free. A
-            # suspended corpus-embedding role raises at that first embed and
-            # the generic failure path defers this event for retry.
-            from daecore.server.lifecycle import ResidentDeltaEmbedderHandle
+            # A file whose bytes the index already projected changes nothing:
+            # a policy change rebuilds the whole workspace and never arrives
+            # as a file event. Ending here keeps a read-triggered or touched
+            # file from re-running admission, the classifier, and an index
+            # transaction; the event still records the replay.
+            result = unchanged_source_projection(config, abs_path)
+            if result is None:
+                # One daemon-owned resident session embeds every incremental
+                # change. The handle is lazy: only a delta that actually
+                # inserts chunks resolves (and, cold, constructs) the
+                # session — a deletion stays model-free. A suspended
+                # corpus-embedding role raises at that first embed and the
+                # generic failure path defers this event for retry.
+                from daecore.server.lifecycle import ResidentDeltaEmbedderHandle
 
-            document_embedder = ResidentDeltaEmbedderHandle()
-            if route == "discovered":
-                result, config = delta_update_discovered_file(
-                    config, abs_path, document_embedder=document_embedder,
-                )
-                workspace_id = str(config.workspace_id or "")
-                if workspace_id:
-                    with _state._singleton_lock:
-                        if _state._watcher_workspace_configs is not None:
-                            _state._watcher_workspace_configs[workspace_id] = config
-            else:
-                result = delta_update_for_file(
-                    config, abs_path, document_embedder=document_embedder,
-                )
+                document_embedder = ResidentDeltaEmbedderHandle()
+                if route == "discovered":
+                    result, config = delta_update_discovered_file(
+                        config, abs_path, document_embedder=document_embedder,
+                    )
+                    workspace_id = str(config.workspace_id or "")
+                    if workspace_id:
+                        with _state._singleton_lock:
+                            if _state._watcher_workspace_configs is not None:
+                                _state._watcher_workspace_configs[workspace_id] = config
+                else:
+                    result = delta_update_for_file(
+                        config, abs_path, document_embedder=document_embedder,
+                    )
     except (
         storage.PassageGeometryMismatchError,
         storage.EmbeddingCompatibilityMismatchError,
@@ -1848,33 +1938,42 @@ def _make_watcher_handler():
                 pass
             return candidate.suffix.lower() in ADMISSION_ELIGIBLE_SUFFIXES
 
-        def _handle(self, src_path: str) -> None:
-            if not self._accept(src_path):
-                return
-            _enqueue_event(src_path)
+        def __init__(self) -> None:
+            super().__init__()
+            self._gate = _ModificationGate()
 
         def on_created(self, event):
-            if not event.is_directory:
-                self._handle(event.src_path)
+            if event.is_directory or not self._accept(event.src_path):
+                return
+            self._gate.observable(Path(event.src_path))
+            _enqueue_event(event.src_path)
 
         def on_modified(self, event):
-            if not event.is_directory:
-                self._handle(event.src_path)
+            if event.is_directory or not self._accept(event.src_path):
+                return
+            if self._gate.observable(Path(event.src_path)):
+                _enqueue_event(event.src_path)
 
         def on_deleted(self, event):
             if event.is_directory:
+                self._gate.forget_tree(Path(event.src_path))
                 return
+            self._gate.forget(Path(event.src_path))
             if self._accept_deleted(event.src_path):
                 _enqueue_event(event.src_path)
 
         def on_moved(self, event):
             if event.is_directory:
+                self._gate.forget_tree(Path(event.src_path))
                 return
             # Treat as DELETE(old) + CREATE(new). Net result: chunks for old
             # path go away; new path gets indexed if it matches.
+            self._gate.forget(Path(event.src_path))
             if self._accept_deleted(event.src_path):
                 _enqueue_event(event.src_path)
-            self._handle(event.dest_path)
+            if self._accept(event.dest_path):
+                self._gate.observable(Path(event.dest_path))
+                _enqueue_event(event.dest_path)
 
     return _Handler()
 
@@ -1884,30 +1983,43 @@ def _make_native_watcher_handler():
     from watchdog.events import FileSystemEventHandler
 
     class _Handler(FileSystemEventHandler):
+        def __init__(self) -> None:
+            super().__init__()
+            self._gate = _ModificationGate()
+
         def _accept(self, path: str) -> bool:
             return _is_native_memory_event_path(_get_config(), Path(path))
 
-        def _handle(self, path: str) -> None:
-            if self._accept(path):
-                _enqueue_event(path)
-
         def on_created(self, event):
-            if not event.is_directory:
-                self._handle(event.src_path)
+            if event.is_directory or not self._accept(event.src_path):
+                return
+            self._gate.observable(Path(event.src_path))
+            _enqueue_event(event.src_path)
 
         def on_modified(self, event):
-            if not event.is_directory:
-                self._handle(event.src_path)
+            if event.is_directory or not self._accept(event.src_path):
+                return
+            if self._gate.observable(Path(event.src_path)):
+                _enqueue_event(event.src_path)
 
         def on_deleted(self, event):
-            if not event.is_directory:
-                self._handle(event.src_path)
+            if event.is_directory:
+                self._gate.forget_tree(Path(event.src_path))
+                return
+            self._gate.forget(Path(event.src_path))
+            if self._accept(event.src_path):
+                _enqueue_event(event.src_path)
 
         def on_moved(self, event):
             if event.is_directory:
+                self._gate.forget_tree(Path(event.src_path))
                 return
-            self._handle(event.src_path)
-            self._handle(event.dest_path)
+            self._gate.forget(Path(event.src_path))
+            if self._accept(event.src_path):
+                _enqueue_event(event.src_path)
+            if self._accept(event.dest_path):
+                self._gate.observable(Path(event.dest_path))
+                _enqueue_event(event.dest_path)
 
     return _Handler()
 
@@ -2375,6 +2487,7 @@ def _start_native_memory_watcher(config: Config) -> None:
             return
         try:
             from watchdog.observers import Observer
+            _narrow_windows_notify_flags()
             observer = Observer()
             handler = _make_native_watcher_handler()
         except Exception as exc:  # noqa: BLE001 - periodic reconciliation remains alive
@@ -2474,6 +2587,7 @@ def _start_file_watcher() -> None:
             return
 
         try:
+            _narrow_windows_notify_flags()
             observer = Observer()
             handler = _make_watcher_handler()
         except Exception as exc:  # noqa: BLE001 — record the enabled boot failure

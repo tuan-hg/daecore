@@ -578,6 +578,170 @@ class FreshnessWatermarkTests(unittest.TestCase):
             self.assertNotEqual(nonce_after, nonce_before)
 
 
+class UnchangedProjectionShortCircuitTests(unittest.TestCase):
+    """The watcher's bytes check answers a projected file whose bytes did not
+    change without a delta, so a read-triggered or touched file costs no
+    admission, no classification, and no index write."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self._tmp.name).resolve()
+        (self.repo / "docs").mkdir()
+        self.f = self.repo / "docs" / "lessons.md"
+        self.f.write_text(
+            f"## H2 A\n\n{LONG_BODY_A}\n\n## H2 B\n\n{LONG_BODY_B}\n"
+        )
+        self.cfg = _make_config(self.repo)
+        _seed(self.cfg)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_touched_file_is_answered_without_a_delta(self) -> None:
+        nonce_before = _meta(self.cfg.index_path, "rebuild_nonce")
+        os.utime(self.f, None)  # the mtime moves, the bytes do not
+
+        result = indexer.unchanged_source_projection(self.cfg, self.f)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result["action"], "no_chunks")
+        self.assertIs(result["content_unchanged"], True)
+        self.assertEqual(result["unchanged"], 2)
+        self.assertEqual(result["chunk_count"], 2)
+        self.assertEqual((result["inserted"], result["deleted"]), (0, 0))
+        self.assertEqual(result["source_path"], "docs/lessons.md")
+        self.assertEqual(_meta(self.cfg.index_path, "rebuild_nonce"), nonce_before)
+
+    def test_changed_new_and_deleted_files_fall_through_to_the_delta(self) -> None:
+        self.f.write_text(
+            f"## H2 A\n\n{LONG_BODY_A}\n\n## H2 C\n\n{LONG_BODY_C}\n"
+        )
+        self.assertIsNone(indexer.unchanged_source_projection(self.cfg, self.f))
+
+        fresh = self.repo / "docs" / "fresh.md"
+        fresh.write_text(f"## Fresh\n\n{LONG_BODY_A}\n")
+        self.assertIsNone(indexer.unchanged_source_projection(self.cfg, fresh))
+
+        self.f.unlink()
+        self.assertIsNone(indexer.unchanged_source_projection(self.cfg, self.f))
+
+    def test_an_unreadable_index_is_not_an_answer(self) -> None:
+        cfg = replace(self.cfg, index_path=self.repo / "nowhere" / "index.db")
+        self.assertIsNone(indexer.unchanged_source_projection(cfg, self.f))
+
+    def test_a_file_another_source_now_owns_falls_through(self) -> None:
+        """A renamed or reordered `[[sources]]` block re-projects its file
+        under the new owner even when the bytes did not change."""
+        renamed = replace(
+            self.cfg, sources=(replace(self.cfg.sources[0], name="renamed"),),
+        )
+        self.assertIsNone(indexer.unchanged_source_projection(renamed, self.f))
+        self.assertIsNotNone(indexer.unchanged_source_projection(self.cfg, self.f))
+
+    def test_the_answer_never_takes_a_write_handle(self) -> None:
+        with mock.patch.object(
+            storage, "open_db", side_effect=AssertionError("write handle"),
+        ):
+            self.assertIsNotNone(indexer.unchanged_source_projection(self.cfg, self.f))
+
+    def test_a_stale_embedding_identity_is_left_to_the_delta(self) -> None:
+        """The delta refuses an index whose embedding identity moved and the
+        watcher pauses on that refusal; a replay must not hide the drift."""
+        with mock.patch.object(
+            indexer, "_embed_compat_mismatch", return_value="contract moved",
+        ):
+            self.assertIsNone(indexer.unchanged_source_projection(self.cfg, self.f))
+
+
+class _CountingClassifier:
+    """A classifier that records every section it is asked to stamp."""
+
+    version = "stub@1"
+    tau_version = "stub-tau"
+
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    def classify_batch(self, texts, *, on_progress=None):
+        from daecore.inference.classifier import FacetStamps
+
+        self.seen.extend(texts)
+        return [
+            FacetStamps(
+                content_types=("mechanism",),
+                posteriors={"mechanism": 0.7},
+                classifier_version=self.version,
+                tau_version=self.tau_version,
+            )
+            for _ in texts
+        ]
+
+
+class DeltaStampReuseTests(unittest.TestCase):
+    """An edit re-classifies only the sections whose content changed; the
+    sections that survived keep the stamps the index already holds."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self._tmp.name).resolve()
+        (self.repo / "docs").mkdir()
+        self.f = self.repo / "docs" / "lessons.md"
+        self.f.write_text(
+            f"## H2 A\n\n{LONG_BODY_A}\n\n## H2 B\n\n{LONG_BODY_B}\n"
+        )
+        self.cfg = _make_config(self.repo)
+        self.classifier = _CountingClassifier()
+        with mock.patch.object(
+            indexer, "_load_ingest_classifier", return_value=self.classifier,
+        ):
+            _seed(self.cfg)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _stamped_versions(self) -> set[str | None]:
+        conn = storage.open_db(self.cfg.index_path)
+        try:
+            rows = conn.execute(
+                "SELECT classifier_version FROM chunks WHERE source_path = ?",
+                ("docs/lessons.md",),
+            ).fetchall()
+        finally:
+            conn.close()
+        return {row[0] for row in rows}
+
+    def test_only_the_new_section_reaches_the_classifier(self) -> None:
+        self.assertEqual(len(self.classifier.seen), 2, "seed stamps both sections")
+        self.assertEqual(self._stamped_versions(), {"stub@1"})
+        self.classifier.seen.clear()
+
+        self.f.write_text(
+            f"## H2 A\n\n{LONG_BODY_A}\n\n## H2 B\n\n{LONG_BODY_B}\n\n"
+            f"## H2 C\n\n{LONG_BODY_C}\n"
+        )
+        with mock.patch.object(
+            indexer, "_load_ingest_classifier", return_value=self.classifier,
+        ):
+            result = indexer.delta_update_for_file(self.cfg, self.f)
+
+        self.assertEqual(result["inserted"], 1)
+        self.assertEqual(result["unchanged"], 2)
+        self.assertEqual(len(self.classifier.seen), 1)
+        self.assertIn(LONG_BODY_C, self.classifier.seen[0])
+        self.assertEqual(self._stamped_versions(), {"stub@1"})
+        self.assertEqual(_chunk_count(self.cfg.index_path), 3)
+
+    def test_a_touched_file_never_reaches_the_classifier(self) -> None:
+        self.classifier.seen.clear()
+        os.utime(self.f, None)
+        with mock.patch.object(
+            indexer, "_load_ingest_classifier", return_value=self.classifier,
+        ):
+            result = indexer.delta_update_for_file(self.cfg, self.f)
+        self.assertEqual(result["action"], "no_chunks")
+        self.assertEqual(self.classifier.seen, [])
+
+
 if __name__ == "__main__":
     unittest.main()
 

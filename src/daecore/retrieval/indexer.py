@@ -3127,10 +3127,20 @@ def delta_update_for_file(
         # would make a source's label depend on the passage cut points.
         facets_restamped = False
         if file_is_projected and canonical_chunks:
+            # Sections whose content survived the edit keep their stored
+            # stamps (the classifier is keyed by content, and the cache is
+            # invalidated by classifier identity); only new sections reach
+            # the model, and the lazily loaded classifier never loads when
+            # every section hits.
             _classify_and_stamp_facets(
                 config,
                 canonical_chunks,
                 classifier=_load_ingest_classifier(config),
+                facet_cache=_read_existing_facets(
+                    conn,
+                    workspace_id=str(workspace_id or '') or None,
+                    source_path=source_path_str,
+                ),
                 workspace_id=workspace_id,
             )
             resolved_workspace_id = str(workspace_id or "")
@@ -3414,6 +3424,92 @@ def delta_update_for_file(
     return result
 
 
+def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
+    """The no-op delta result for a file the index already projected, else None.
+
+    The watcher asks this before re-admission and the delta. A file whose bytes
+    hash to the input the parser entries of its owning source recorded changes
+    no projection: a policy change rebuilds the whole workspace and never
+    arrives as a single file event. The owning source is resolved exactly as
+    the delta resolves it, so a file another `[[sources]]` block now owns is
+    re-projected under that block, and an index whose embedding identity no
+    longer matches the active profile is left to the delta, whose refusal
+    pauses the watcher. The result carries the same fields as
+    `delta_update_for_file` so the caller records the replay exactly as a
+    delta; ``unchanged`` counts the file's live chunks and ``chunk_count`` the
+    index total. None means changed, new, deleted, re-owned, unreadable, or
+    unknown — every case the delta must see — so a failed read here costs one
+    delta, never a missed edit.
+    """
+    abs_path = Path(abs_path)
+    if not abs_path.is_file():
+        return None
+    try:
+        match = _matching_source(config, abs_path)
+    except OSError:
+        return None
+    if match is None:
+        return None
+    source, source_path = match
+    digest = _file_sha256_for_delta(abs_path)
+    if digest is None:
+        return None
+    from daecore.storage.index_generations import resolve_index_path
+
+    workspace_id = str(getattr(config, 'workspace_id', None) or '')
+    try:
+        db_path = resolve_index_path(Path(config.index_path))
+        if not db_path.exists():
+            return None
+        conn = storage.open_db_readonly(str(db_path), allow_wal=True)
+    except Exception:  # noqa: BLE001 - an unreadable index is the delta's to report
+        return None
+    try:
+        if _embed_compat_mismatch(conn):
+            return None
+        rows = conn.execute(
+            "SELECT input_content_sha256 FROM ingestion_report_entries "
+            "WHERE workspace_id = ? AND entry_kind = 'parser' "
+            "AND source_name = ? AND source_path = ?",
+            (workspace_id, source.name, source_path),
+        ).fetchall()
+        if not rows or any(row[0] != digest for row in rows):
+            return None
+        if workspace_id:
+            unchanged = conn.execute(
+                "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL "
+                "AND source_path = ? AND workspace_id = ?",
+                (source_path, workspace_id),
+            ).fetchone()[0]
+        else:
+            unchanged = conn.execute(
+                "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL "
+                "AND source_path = ?",
+                (source_path,),
+            ).fetchone()[0]
+        chunk_count = storage.get_chunk_count(conn)
+    except Exception:  # noqa: BLE001 - fall through to the delta
+        return None
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    return {
+        'action': 'no_chunks',
+        'source_path': source_path,
+        'inserted': 0,
+        'deleted': 0,
+        'unchanged': int(unchanged),
+        'chunk_count': int(chunk_count),
+        'inserted_ids': [],
+        'deleted_ids': [],
+        'parse_outcome': None,
+        'facets_restamped': False,
+        'content_unchanged': True,
+    }
+
+
 def delta_update_discovered_file(
     config: Config,
     abs_path: Path,
@@ -3575,7 +3671,12 @@ def _read_existing_embeddings(
     return cache
 
 
-def _read_existing_facets(conn) -> dict[str, object]:
+def _read_existing_facets(
+    conn,
+    *,
+    workspace_id: str | None = None,
+    source_path: str | None = None,
+) -> dict[str, object]:
     """Read ``{chunk_id: FacetStamps}`` of classifier-derived stamps from the
     existing index, for warm-rebuild reuse (see `_classify_and_stamp_facets`).
 
@@ -3583,18 +3684,30 @@ def _read_existing_facets(conn) -> dict[str, object]:
     deterministic frontmatter stamps are cheap to
     recompute and carry no classifier_version. Reuse is gated downstream on the
     cached (classifier_version, tau_version) matching the live classifier, so a
-    model or threshold update invalidates every entry. Fail-soft: any read
-    error returns an empty cache, so the rebuild just re-classifies.
+    model or threshold update invalidates every entry. A full rebuild reads the
+    whole index; a single-file delta narrows the read to its own workspace and
+    source path so an edit re-classifies only the sections it changed.
+    Fail-soft: any read error returns an empty cache, so the caller just
+    re-classifies.
     """
     from daecore.inference.classifier import FacetStamps
+    where = "classifier_version IS NOT NULL"
+    params: list[str] = []
+    if source_path is not None:
+        where += " AND source_path = ?"
+        params.append(source_path)
+    if workspace_id:
+        where += " AND workspace_id = ?"
+        params.append(workspace_id)
     try:
         rows = conn.execute(
             "SELECT id, content_types, facet_posteriors, classifier_version, "
             "tau_version, content, source_path, section_path, workspace_id "
-            "FROM chunks WHERE classifier_version IS NOT NULL UNION ALL "
+            f"FROM chunks WHERE {where} UNION ALL "
             "SELECT id, content_types, facet_posteriors, classifier_version, "
             "tau_version, content, source_path, section_path, workspace_id "
-            "FROM chunk_parents WHERE classifier_version IS NOT NULL"
+            f"FROM chunk_parents WHERE {where}",
+            [*params, *params],
         ).fetchall()
     except Exception:
         return {}

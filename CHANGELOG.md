@@ -6,6 +6,24 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: reading a source file no longer makes the daemon re-index it
+  (2026-09-05).** On Windows with NTFS last-access updates enabled, the first
+  read of a corpus file in an hour arrived at the source watcher as a
+  modification, and every such replay parsed the file, loaded the fp32
+  comprehension classifier, ran it over every section of the file, and wrote
+  an index transaction — for bytes that had not changed. A grep over a
+  workspace could keep the daemon on several cores for minutes. Three
+  changes: the watcher admits a modified event only when the file's size or
+  mtime moved since its last admitted event (a file written within the last
+  two seconds is always admitted, so a filesystem with coarse timestamps
+  cannot hide a same-size edit), and the Windows observers subscribe to
+  edits, creations, and renames only; a file whose bytes hash to what its
+  source already projected is answered before re-admission and the delta,
+  with the replay still recorded as `content_unchanged`; and a
+  real edit re-classifies only the sections whose content changed, reusing
+  the stamps the index holds for the rest, so the classifier never loads
+  for a file that needs no new stamp.
+
 - **Fixed: a daemon still loading its models no longer fails an update as
   unidentified (2026-09-05).** After an update starts the new daemon it
   updates stored data behind a maintenance fence, and the fence proved the

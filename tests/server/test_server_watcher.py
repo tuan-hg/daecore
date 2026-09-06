@@ -10,6 +10,7 @@ Covers:
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -506,6 +507,32 @@ class ApplyDeltaEventTests(unittest.TestCase):
         finally:
             with self.server._singleton_lock:
                 self.server._state._searcher = None
+
+    def test_unchanged_bytes_skip_the_delta_but_record_the_replay(self):
+        """A file the index already projected is answered by the bytes check:
+        no delta and no re-admission run, and the reindex row still carries
+        the content flag so cold-start telemetry keeps its denominator."""
+        test_file = self._make_test_file()
+        no_op = {
+            **self._make_delta_result(unchanged=3),
+            'action': 'no_chunks',
+            'content_unchanged': True,
+        }
+        events = []
+        with patch('daecore.retrieval.indexer.unchanged_source_projection',
+                   return_value=no_op), \
+             patch('daecore.retrieval.indexer.delta_update_for_file',
+                   side_effect=AssertionError('the delta must not run')), \
+             patch('daecore.retrieval.indexer.delta_update_discovered_file',
+                   side_effect=AssertionError('re-admission must not run')), \
+             patch('daecore.server.watcher._append_reindex_event',
+                   side_effect=events.append):
+            self.assertTrue(self.server._apply_delta_event(test_file))
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['kind'], 'no_chunks')
+        self.assertIs(events[0]['content_unchanged'], True)
+        self.assertEqual(events[0]['unchanged'], 3)
+        self.assertEqual((events[0]['inserted'], events[0]['deleted']), (0, 0))
 
     def test_searcher_invalidate_called_on_facets_restamped(self):
         """facets_restamped=True with a live searcher invalidates its caches
@@ -1493,6 +1520,153 @@ def test_enabled_workspace_event_still_applies(monkeypatch):
     outcome = watcher._apply_corpus_queued_event("C:/x/doc.md", "ws-on", object())
 
     assert outcome is QueueOutcome.APPLIED
+
+
+class ModifiedEventIdentityGateTests(unittest.TestCase):
+    """A modified notification whose file kept its size and mtime is dropped
+    at the handler: Windows reports a last-access update as a modification,
+    so without the gate every first read of a source file arrives as an edit."""
+
+    def setUp(self):
+        from daecore.server import watcher
+
+        self.watcher = watcher
+        self.tmpdir = Path(tempfile.mkdtemp())
+        self.path = self.tmpdir / 'lessons.md'
+        self.path.write_text('# one')
+        self._settle(self.path)
+
+    def tearDown(self):
+        import shutil
+
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    @staticmethod
+    def _settle(path):
+        """Age the file past the coarse-timestamp window a fresh write gets."""
+        aged = os.stat(path).st_mtime - 60
+        os.utime(path, (aged, aged))
+
+    @staticmethod
+    def _event(path, *, is_directory=False):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            src_path=str(path), dest_path=str(path), is_directory=is_directory,
+        )
+
+    def _admitted_modifications(self, handler) -> tuple[int, int]:
+        with patch.object(self.watcher, '_enqueue_event') as enqueue, \
+             patch.object(handler, '_accept', return_value=True):
+            handler.on_modified(self._event(self.path))
+            handler.on_modified(self._event(self.path))
+            first = enqueue.call_count
+            self.path.write_text('# one and two')
+            self._settle(self.path)
+            handler.on_modified(self._event(self.path))
+            return first, enqueue.call_count
+
+    def test_corpus_handler_admits_only_an_identity_change(self):
+        first, then = self._admitted_modifications(self.watcher._make_watcher_handler())
+        self.assertEqual((first, then), (1, 2))
+
+    def test_native_handler_applies_the_same_gate(self):
+        first, then = self._admitted_modifications(
+            self.watcher._make_native_watcher_handler(),
+        )
+        self.assertEqual((first, then), (1, 2))
+
+    def test_a_fresh_write_is_admitted_until_it_settles(self):
+        """FAT, exFAT, and some shares round mtime to whole seconds, so two
+        same-size saves inside one tick share an identity; a file written
+        moments ago is admitted and the bytes check settles it."""
+        handler = self.watcher._make_watcher_handler()
+        self.path.write_text('# one')
+        with patch.object(self.watcher, '_enqueue_event') as enqueue, \
+             patch.object(handler, '_accept', return_value=True):
+            handler.on_modified(self._event(self.path))
+            handler.on_modified(self._event(self.path))
+        self.assertEqual(enqueue.call_count, 2)
+
+    def test_an_unaccepted_path_costs_no_stat_and_no_entry(self):
+        handler = self.watcher._make_watcher_handler()
+        with patch.object(self.watcher, '_enqueue_event') as enqueue, \
+             patch.object(handler, '_accept', return_value=False), \
+             patch.object(self.watcher, '_stat_identity') as stat:
+            handler.on_modified(self._event(self.path))
+        self.assertEqual(enqueue.call_count, 0)
+        stat.assert_not_called()
+        self.assertEqual(handler._gate._seen, {})
+
+    def test_two_observers_gate_the_same_file_independently(self):
+        corpus = self.watcher._make_watcher_handler()
+        native = self.watcher._make_native_watcher_handler()
+        with patch.object(self.watcher, '_enqueue_event') as enqueue, \
+             patch.object(corpus, '_accept', return_value=True), \
+             patch.object(native, '_accept', return_value=True):
+            corpus.on_modified(self._event(self.path))
+            native.on_modified(self._event(self.path))
+        self.assertEqual(enqueue.call_count, 2)
+
+    def test_a_directory_deletion_forgets_every_child(self):
+        handler = self.watcher._make_watcher_handler()
+        with patch.object(self.watcher, '_enqueue_event') as enqueue, \
+             patch.object(handler, '_accept', return_value=True):
+            handler.on_modified(self._event(self.path))
+            self.assertEqual(len(handler._gate._seen), 1)
+            handler.on_deleted(self._event(self.tmpdir, is_directory=True))
+            self.assertEqual(handler._gate._seen, {})
+            handler.on_modified(self._event(self.path))
+        self.assertEqual(enqueue.call_count, 2)
+
+    def test_a_deletion_forgets_the_identity_so_a_recreation_is_admitted(self):
+        handler = self.watcher._make_watcher_handler()
+        with patch.object(self.watcher, '_enqueue_event') as enqueue, \
+             patch.object(handler, '_accept', return_value=True), \
+             patch.object(handler, '_accept_deleted', return_value=True):
+            handler.on_modified(self._event(self.path))
+            identity = self.watcher._stat_identity(self.path)
+            self.path.unlink()
+            handler.on_deleted(self._event(self.path))
+            self.path.write_text('# one')
+            os.utime(self.path, ns=(identity[0], identity[0]))  # same size and mtime
+            handler.on_modified(self._event(self.path))
+        self.assertEqual(enqueue.call_count, 3)
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'the notification mask is a Windows contract')
+class WindowsNotifyMaskTests(unittest.TestCase):
+    def test_observer_mask_reports_edits_creations_and_renames_only(self):
+        from watchdog.observers import winapi
+
+        from daecore.server import watcher
+
+        original = winapi.WATCHDOG_FILE_NOTIFY_FLAGS
+        try:
+            watcher._narrow_windows_notify_flags()
+            mask = winapi.WATCHDOG_FILE_NOTIFY_FLAGS
+            for name in (
+                'FILE_NOTIFY_CHANGE_LAST_ACCESS',
+                'FILE_NOTIFY_CHANGE_ATTRIBUTES',
+                'FILE_NOTIFY_CHANGE_SECURITY',
+            ):
+                self.assertEqual(mask & getattr(winapi, name), 0, name)
+            for name in (
+                'FILE_NOTIFY_CHANGE_LAST_WRITE',
+                'FILE_NOTIFY_CHANGE_SIZE',
+                'FILE_NOTIFY_CHANGE_FILE_NAME',
+                'FILE_NOTIFY_CHANGE_DIR_NAME',
+                'FILE_NOTIFY_CHANGE_CREATION',
+            ):
+                self.assertNotEqual(mask & getattr(winapi, name), 0, name)
+            # The directory read must consume the module global by name, or
+            # narrowing it would leave the running observer on the old mask.
+            self.assertIn(
+                'WATCHDOG_FILE_NOTIFY_FLAGS',
+                winapi.read_directory_changes.__code__.co_names,
+            )
+        finally:
+            winapi.WATCHDOG_FILE_NOTIFY_FLAGS = original
 
 
 if __name__ == '__main__':
