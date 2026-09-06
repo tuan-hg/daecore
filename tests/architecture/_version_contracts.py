@@ -540,9 +540,9 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
             'src/daecore/inference/accelerator.py:ONNX_RUNTIME_VERSION':
                 'dependency.onnxruntime',
             'src/daecore/relay.py:_MCP_PROTOCOL_VERSION':
-                'external.mcp-legacy',
+                'external.mcp-host-protocol',
             'src/daecore/relay.py:_DAEMON_MCP_PROTOCOL_VERSION':
-                'external.mcp-modern',
+                'external.mcp-daemon-protocol',
             'src/daecore/server/attribution.py:_MODERN_VERSIONS':
                 'external.mcp-modern-client-versions',
         },
