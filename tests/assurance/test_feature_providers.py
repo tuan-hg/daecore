@@ -415,6 +415,48 @@ def test_host_provider_keeps_customization_visible_as_attention() -> None:
     assert result.reason_code == "host_integration_drift"
 
 
+def test_owned_hosts_is_a_marker_fact_shared_by_doctor_and_the_daemon(monkeypatch) -> None:
+    """A host is managed when one of its artifacts carries Daecore's marker,
+    current or not; a host whose root merely exists, or whose plan failed,
+    is not. The daemon's sandbox recognition reads the same fact."""
+    from types import SimpleNamespace
+
+    from daecore.setup import assurance_provider
+    from daecore.setup.hosts import host_sandboxes
+    from daecore.setup.merge import MergeAction
+
+    def plan(host, *actions, error=None):
+        return SimpleNamespace(
+            host=host,
+            planning_error=error,
+            items=[SimpleNamespace(merge_plan=SimpleNamespace(action=a)) for a in actions],
+        )
+
+    plans = [
+        plan("claude", MergeAction.NOOP, MergeAction.CREATE),
+        plan("cursor", MergeAction.CREATE, MergeAction.MERGE_KEYS),
+        plan("codex", MergeAction.STALE_REFRESH),
+        plan("copilot", error="template missing"),
+    ]
+
+    assert assurance_provider.owned_hosts(plans) == frozenset({"claude", "codex"})
+    assert assurance_provider.owned_hosts(
+        [plan("codex", MergeAction.CUSTOMIZED)],
+    ) == frozenset({"codex"})
+    assert assurance_provider.owned_hosts(
+        [plan("codex", MergeAction.ORPHAN_FILE_NO_MARKER)],
+    ) == frozenset()
+
+    monkeypatch.setattr(assurance_provider, "_plan_host_inventory", lambda: plans)
+    assert assurance_provider.managed_host_sandboxes() == host_sandboxes(["claude", "codex"])
+
+    monkeypatch.setattr(
+        assurance_provider, "_plan_host_inventory",
+        lambda: [plan("codex", MergeAction.CREATE)],
+    )
+    assert assurance_provider.managed_host_sandboxes() == ()
+
+
 def test_retrieval_source_coverage_requires_a_report_on_both_sides() -> None:
     from daecore.retrieval.assurance_provider import _source_coverage_faults
 

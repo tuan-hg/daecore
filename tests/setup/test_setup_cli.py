@@ -725,3 +725,22 @@ def test_cursor_node_advisory_fires_only_for_cursor_without_node(monkeypatch):
 
     monkeypatch.setattr('shutil.which', lambda _name: 'C:/tools/node.exe')
     assert cli._cursor_node_advisory([claude, cursor]) is None
+
+
+def test_host_sandbox_notes_name_the_sandbox_of_a_selected_host_on_its_platform():
+    """Codex's Windows sandbox reaches the daemon through a grant the
+    operator never made, so setup says how that grant will be reported —
+    only for a selected Codex, and only on the platform the sandbox exists."""
+    codex = SimpleNamespace(enabled=True, host='codex')
+    claude = SimpleNamespace(enabled=True, host='claude')
+    skipped_codex = SimpleNamespace(enabled=False, host='codex')
+
+    assert cli._host_sandbox_notes([claude], platform='nt') == []
+    assert cli._host_sandbox_notes([skipped_codex], platform='nt') == []
+    assert cli._host_sandbox_notes([claude, codex], platform='posix') == []
+
+    (note,) = cli._host_sandbox_notes([claude, codex], platform='nt')
+    assert note[0] == 'codex sandbox'
+    assert 'CodexSandboxUsers' in note[1]
+    assert 'Codex sandbox' in note[1]
+    assert 'not as exposure' in note[1]

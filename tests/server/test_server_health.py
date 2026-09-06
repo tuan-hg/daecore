@@ -55,6 +55,119 @@ class TestHealthTiers:
         assert snap['transport']['legacy_relay_suspected'] is False
         assert set(snap['posture']) >= {'platform', 'private', 'items'}
 
+    def test_snapshot_hands_the_managed_host_sandboxes_to_the_posture_inspection(
+        self, monkeypatch, tmp_path,
+    ):
+        """The daemon, not the operator, knows which hosts it manages; the
+        posture inspection receives their sandbox principals beside the
+        configured ones so a Codex grant is named rather than flagged."""
+        from types import SimpleNamespace
+
+        from daecore.security import posture
+        from daecore.server import transport
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        monkeypatch.setattr(server, '_daemon_started_mono', None)
+        monkeypatch.setattr(server, '_daemon_started_wall', None)
+        codex = (('CodexSandboxUsers', 'Codex sandbox'),)
+        monkeypatch.setattr(transport, '_host_sandboxes_cached', lambda: codex)
+        seen: dict[str, object] = {}
+
+        def recording_inspect(home, **kwargs):
+            seen.update(kwargs)
+            return SimpleNamespace(as_dict=lambda: {'platform': 'test', 'private': True, 'items': []})
+
+        monkeypatch.setattr(posture, 'inspect_posture', recording_inspect)
+
+        snap = server._build_health_snapshot()
+
+        assert snap['posture'] == {'platform': 'test', 'private': True, 'items': []}
+        assert seen['host_sandboxes'] == codex
+        assert 'trusted_principals' in seen
+
+
+class TestHostSandboxCache:
+    """Planning the host inventory parses every host file, seconds on a large
+    Codex config, so a health read never plans: the daemon plans at start,
+    a moved host artifact re-plans in the background, and a planning fault
+    trusts no sandbox rather than a stale one."""
+
+    @pytest.fixture
+    def cache(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from daecore.server import transport
+        from daecore.setup import assurance_provider
+
+        monkeypatch.setattr(transport, '_HOST_SANDBOXES_STAMP', None)
+        monkeypatch.setattr(transport, '_HOST_SANDBOXES_CACHE', ())
+        monkeypatch.setattr(transport, '_HOST_SANDBOXES_PLANNING', False)
+        state = SimpleNamespace(stamp=(('codex-config', 1),), plans=0, result=None)
+        state.result = (SimpleNamespace(principal='CodexSandboxUsers', label='Codex sandbox'),)
+        monkeypatch.setattr(transport, '_host_artifact_stamp', lambda: state.stamp)
+
+        def plan():
+            state.plans += 1
+            if isinstance(state.result, Exception):
+                raise state.result
+            return state.result
+
+        monkeypatch.setattr(assurance_provider, 'managed_host_sandboxes', plan)
+        return state
+
+    def _settled(self, transport, timeout=5.0):
+        import time
+
+        deadline = time.monotonic() + timeout
+        while transport._HOST_SANDBOXES_PLANNING and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not transport._HOST_SANDBOXES_PLANNING, 'background plan did not land'
+
+    def test_start_plans_once_and_reads_reuse_it(self, cache):
+        from daecore.server import transport
+
+        expected = (('CodexSandboxUsers', 'Codex sandbox'),)
+        assert transport._host_sandboxes_cached(wait=True, platform='nt') == expected
+        assert transport._host_sandboxes_cached(platform='nt') == expected
+        assert transport._host_sandboxes_cached(platform='nt') == expected
+        assert cache.plans == 1, 'an unchanged inventory reuses the plan'
+
+    def test_a_moved_artifact_replans_in_the_background(self, cache):
+        from types import SimpleNamespace
+
+        from daecore.server import transport
+
+        before = (('CodexSandboxUsers', 'Codex sandbox'),)
+        assert transport._host_sandboxes_cached(wait=True, platform='nt') == before
+
+        cache.stamp = (('codex-config', 2),)
+        cache.result = (SimpleNamespace(principal='Other', label='Other sandbox'),)
+        assert transport._host_sandboxes_cached(platform='nt') == before, (
+            'a read serves the last planned set instead of planning'
+        )
+        self._settled(transport)
+        assert transport._host_sandboxes_cached(platform='nt') == (('Other', 'Other sandbox'),)
+        assert cache.plans == 2
+
+    def test_a_planning_fault_trusts_no_sandbox(self, cache):
+        from daecore.server import transport
+
+        assert transport._host_sandboxes_cached(wait=True, platform='nt') != ()
+        cache.stamp = (('codex-config', 2),)
+        cache.result = RuntimeError('template missing')
+        assert transport._host_sandboxes_cached(wait=True, platform='nt') == ()
+
+    def test_a_never_planned_process_and_posix_trust_no_sandbox(self, cache):
+        from daecore.server import transport
+
+        assert transport._host_sandboxes_cached(platform='posix') == ()
+        assert cache.plans == 0, 'no host sandbox exists outside Windows'
+        assert transport._host_sandboxes_cached(platform='nt') == (), (
+            'a read before the start plan lands trusts nothing'
+        )
+        self._settled(transport)
+        assert cache.plans == 1
+
 
 class TestHealthSnapshot:
     def test_snapshot_carries_required_top_level_fields(self, monkeypatch, tmp_path):

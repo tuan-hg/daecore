@@ -17,7 +17,8 @@ simply omit that row rather than approximating it through project files.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -70,6 +71,27 @@ class ArtifactSpec:
 
 
 @dataclass(frozen=True)
+class HostSandbox:
+    """A local security principal a host's own sandbox runs under.
+
+    Some hosts execute commands as a separate account inside a sandbox and
+    grant that account read access to profile folders, the Daecore home
+    included. Declaring the principal here lets the private-posture
+    inspection report such a grant as the host's sandbox reaching the
+    daemon, named as such, instead of as exposure by an unknown trustee.
+    Only a principal of the local machine's authority matches; a same-named
+    account from a domain or another machine never inherits the recognition.
+    """
+
+    principal: str
+    """Account or group name without any authority prefix."""
+    label: str
+    """How health, Doctor, and setup name the grant."""
+    platform: str = 'nt'
+    """The `os.name` on which this sandbox exists."""
+
+
+@dataclass(frozen=True)
 class HostIntegration:
     """One supported host: identity, detection, and its artifact rows."""
 
@@ -80,6 +102,8 @@ class HostIntegration:
     root: Callable[[], Path]
     detect: Callable[[], tuple[bool, str]]
     artifacts: tuple[ArtifactSpec, ...]
+    sandboxes: tuple[HostSandbox, ...] = ()
+    """Principals the host's own sandbox runs under, if it has one."""
 
     def artifact_path(self, artifact: ArtifactSpec) -> Path:
         if artifact.target is not None:
@@ -259,6 +283,11 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                 rationale='Daecore MCP blocks in Codex config.toml',
             ),
         ),
+        # Codex's Windows sandbox runs commands as the CodexSandboxOffline
+        # and CodexSandboxOnline accounts of the local CodexSandboxUsers
+        # group and grants that group read access on profile folders, the
+        # Daecore home among them; removing the grant is undone by Codex.
+        sandboxes=(HostSandbox(principal='CodexSandboxUsers', label='Codex sandbox'),),
     ),
     HostIntegration(
         key='copilot',
@@ -307,12 +336,35 @@ def host_integration(key: str) -> HostIntegration:
     raise ValueError(f'unknown host {key!r}; expected one of {HOST_KEYS}')
 
 
+def host_sandboxes(
+    managed_hosts: Iterable[str],
+    *,
+    platform: str = os.name,
+) -> tuple[HostSandbox, ...]:
+    """The sandbox principals of the managed hosts that exist on this platform.
+
+    Recognition follows management, not detection: a host whose sandbox is
+    present on the machine but which Daecore does not manage keeps reading
+    as an unknown trustee.
+    """
+    managed = set(managed_hosts)
+    return tuple(
+        sandbox
+        for entry in HOST_INTEGRATIONS
+        if entry.key in managed
+        for sandbox in entry.sandboxes
+        if sandbox.platform == platform
+    )
+
+
 __all__ = [
     'CONSTITUTION_SECTION',
     'HOST_INTEGRATIONS',
     'HOST_KEYS',
     'ArtifactSpec',
     'HostIntegration',
+    'HostSandbox',
     'RemovalSpec',
     'host_integration',
+    'host_sandboxes',
 ]

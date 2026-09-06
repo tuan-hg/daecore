@@ -24,17 +24,16 @@ class HostInspection:
     identity_digest: str
 
 
-def inspect_host_integrations() -> HostInspection:
-    """Plan every managed host target without applying any merge.
+def _plan_host_inventory():
+    """Plan every host in the inventory without applying any merge.
 
     All supported integration is user-scoped, so one plan over the host
-    inventory covers the complete managed surface — inspection takes no
-    project roots.
+    inventory covers the complete managed surface and takes no project
+    roots.
     """
     from daecore import _version
     from daecore.setup.config import load_setup_config
     from daecore.setup.hosts import HOST_KEYS
-    from daecore.setup.merge import MergeAction
     from daecore.setup.plan import build_plan
     from daecore.setup.render import build_render_params
 
@@ -44,11 +43,50 @@ def inspect_host_integrations() -> HostInspection:
         daemon_port=setup_config.daemon_port,
         codex_approval_mode=setup_config.codex_approval_mode,
     )
+    return build_plan(
+        enabled_hosts=dict.fromkeys(HOST_KEYS, True),
+        render_params=params,
+    )
+
+
+def owned_hosts(plans) -> frozenset[str]:
+    """The hosts whose artifacts carry Daecore's own marker: the managed hosts.
+
+    Ownership is a plan fact — an installed marker that is current, stale,
+    or customized — never detection of the host's root, so a host that
+    merely exists on the machine is not managed.
+    """
+    from daecore.setup.merge import MergeAction
+
     ownership_actions = {
         MergeAction.NOOP,
         MergeAction.STALE_REFRESH,
         MergeAction.CUSTOMIZED,
     }
+    return frozenset(
+        plan.host
+        for plan in plans
+        if any(item.merge_plan.action in ownership_actions for item in plan.items)
+    )
+
+
+def managed_host_sandboxes():
+    """Sandbox principals of the hosts Daecore manages on this platform.
+
+    The daemon reports a read grant held by one of these as that host's
+    sandbox. The same ownership fact drives the host-integration provider
+    below, so health and Doctor cannot disagree about which hosts are
+    managed.
+    """
+    from daecore.setup.hosts import host_sandboxes
+
+    return host_sandboxes(owned_hosts(_plan_host_inventory()))
+
+
+def inspect_host_integrations() -> HostInspection:
+    """Plan every managed host target without applying any merge."""
+    from daecore.setup.merge import MergeAction
+
     drift_actions = {
         MergeAction.CREATE,
         MergeAction.MERGE_KEYS,
@@ -56,19 +94,11 @@ def inspect_host_integrations() -> HostInspection:
         MergeAction.ORPHAN_FILE_NO_MARKER,
         MergeAction.STALE_REFRESH,
     }
-    managed: set[str] = set()
     target_facts: dict[str, dict[str, object]] = {}
     failures = 0
-    plans = build_plan(
-        enabled_hosts=dict.fromkeys(HOST_KEYS, True),
-        render_params=params,
-    )
-    owned = {
-        plan.host
-        for plan in plans
-        if any(item.merge_plan.action in ownership_actions for item in plan.items)
-    }
-    managed.update(owned)
+    plans = _plan_host_inventory()
+    owned = owned_hosts(plans)
+    managed = set(owned)
     for plan in plans:
         if plan.planning_error is not None:
             failures += 1

@@ -162,6 +162,15 @@ and Doctor report a listed principal as trusted, naming the grant, instead of
 raising `home_posture_exposed`; any other trustee is still exposure. The list
 has no effect on POSIX, where posture is mode bits and ownership.
 
+You do not need to list a managed host's own sandbox account. When Codex is
+one of the hosts `daecore setup` manages, the read grant its Windows
+`CodexSandboxUsers` group holds on the home is reported as the Codex sandbox
+by name, and `daecore setup` says so whenever Codex is among its selected
+hosts on Windows. Only the local machine's group is recognised; the grant is
+a Codex sandbox mechanism, and removing it is undone by Codex. The daemon
+learns which hosts it manages at start and again when a host file changes,
+so a setup change is recognised on a later health read without a restart.
+
 `[embedder]`, `[reranker]`, `[induce]`,
 `live_reindex.enabled`, `update.auto`, `update.auto_reconcile`,
 `maintenance.decay_enabled`, and

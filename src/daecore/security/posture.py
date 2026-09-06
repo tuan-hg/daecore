@@ -11,13 +11,15 @@ observe-only: an access-control exposure is reported through health and
 Doctor for the operator to restrict, never rewritten by the daemon.
 
 Trusted Windows principals are the owner, the current user, the local system
-account, the Administrators alias, the creator/owner-rights placeholders, and
-any principal the operator names in ``[posture] trusted_principals`` (a SID or
+account, the Administrators alias, the creator/owner-rights placeholders, any
+principal the operator names in ``[posture] trusted_principals`` (a SID or
 an account name, matched case-insensitively; a local account may omit the
-local machine's prefix, any other authority is named in full). A configured
-grant is reported private with a detail naming it, so
-the health block still shows who else can read the home. Every other trustee
-holding an allow entry is exposure.
+local machine's prefix, any other authority is named in full), and the
+sandbox principal of a host Daecore manages (a local group such as Codex's
+``CodexSandboxUsers``, matched only under this machine's authority). A
+configured or recognised grant is reported private with a detail naming it,
+so the health block still shows who else can read the home. Every other
+trustee holding an allow entry is exposure.
 """
 from __future__ import annotations
 
@@ -48,6 +50,8 @@ KIND_DIR = 'dir'
 KIND_FILE = 'file'
 
 GovernedPath = tuple[str, Path, str]
+HostSandboxGrant = tuple[str, str]
+"""``(principal, label)``: a managed host's sandbox account and how to name it."""
 
 
 @dataclass(frozen=True)
@@ -109,18 +113,24 @@ def inspect_posture(
     *,
     enforce: bool = False,
     trusted_principals: Sequence[str] = (),
+    host_sandboxes: Sequence[HostSandboxGrant] = (),
 ) -> PostureReport:
     """Observe the governed paths; on POSIX, ``enforce`` also repairs mode bits.
 
     Windows is observe-only: access-control exposure is reported, never
     rewritten, so the operator restricts the paths deliberately.
     ``trusted_principals`` names the operator's own grants (SIDs or account
-    names); it has no effect on POSIX, where posture is mode bits and
-    ownership.
+    names) and ``host_sandboxes`` the sandbox principals of the hosts Daecore
+    manages, each with the label its grant is reported under; neither has an
+    effect on POSIX, where posture is mode bits and ownership.
     """
     paths = governed_paths(home)
     if os.name == 'nt':
-        return _inspect_windows(paths, trusted_principals=trusted_principals)
+        return _inspect_windows(
+            paths,
+            trusted_principals=trusted_principals,
+            host_sandboxes=host_sandboxes,
+        )
     return _inspect_posix(paths, enforce=enforce)
 
 
@@ -256,12 +266,43 @@ def _principal_is_configured(
     return bool(candidates & configured)
 
 
+def _normalized_sandboxes(host_sandboxes: Sequence[HostSandboxGrant]) -> dict[str, str]:
+    return {
+        principal.strip().lower(): label
+        for principal, label in host_sandboxes
+        if principal and principal.strip()
+    }
+
+
+def _host_sandbox_label(
+    sandboxes: dict[str, str],
+    trustee: str,
+    *,
+    machine_name: str | None,
+) -> str | None:
+    """The label of the managed host sandbox a trustee belongs to, or None.
+
+    Only this machine's own principal matches: the trustee must resolve as
+    ``MACHINE\\Name`` under the local authority. A sandbox is never matched
+    by SID, whose relative id is minted per machine, nor by a bare name,
+    which is how an unresolvable SID reports.
+    """
+    if not sandboxes or not machine_name:
+        return None
+    authority, separator, leaf = trustee.rpartition('\\')
+    if not separator or authority.lower() != machine_name.lower():
+        return None
+    return sandboxes.get(leaf.lower())
+
+
 def _inspect_windows(
     paths: Sequence[GovernedPath],
     *,
     trusted_principals: Sequence[str] = (),
+    host_sandboxes: Sequence[HostSandboxGrant] = (),
 ) -> PostureReport:
     configured = _normalized_principals(trusted_principals)
+    sandboxes = _normalized_sandboxes(host_sandboxes)
     api = _windows_security()
     if api is None:
         return PostureReport('windows', tuple(
@@ -304,6 +345,7 @@ def _inspect_windows(
             ))
             continue
         foreign: list[str] = []
+        recognised: list[str] = []
         declared: list[str] = []
         unverified: str | None = None
         for index in range(dacl.GetAceCount()):
@@ -320,6 +362,10 @@ def _inspect_windows(
             if sid_text in WINDOWS_TRUSTED_SIDS:
                 continue
             trustee = _trustee_name(win32security, sid, sid_text)
+            sandbox = _host_sandbox_label(sandboxes, trustee, machine_name=machine_name)
+            if sandbox is not None:
+                recognised.append(f'{trustee} ({sandbox})')
+                continue
             if _principal_is_configured(
                 configured, sid_text, trustee, machine_name=machine_name,
             ):
@@ -333,12 +379,19 @@ def _inspect_windows(
                 label, kind, STATE_EXPOSED,
                 'access granted to ' + ', '.join(sorted(set(foreign))),
             ))
-        elif declared:
-            items.append(PostureItem(
-                label, kind, STATE_PRIVATE,
-                'access granted to ' + ', '.join(sorted(set(declared)))
-                + ' by [posture] trusted_principals',
-            ))
+        elif recognised or declared:
+            notes: list[str] = []
+            if recognised:
+                notes.append(
+                    'access granted to ' + ', '.join(sorted(set(recognised)))
+                    + ' as a known host sandbox'
+                )
+            if declared:
+                notes.append(
+                    'access granted to ' + ', '.join(sorted(set(declared)))
+                    + ' by [posture] trusted_principals'
+                )
+            items.append(PostureItem(label, kind, STATE_PRIVATE, '; '.join(notes)))
         else:
             items.append(PostureItem(label, kind, STATE_PRIVATE))
     return PostureReport('windows', tuple(items))
@@ -355,6 +408,7 @@ __all__ = [
     'STATE_REPAIRED',
     'STATE_UNVERIFIED',
     'WINDOWS_TRUSTED_SIDS',
+    'HostSandboxGrant',
     'PostureItem',
     'PostureReport',
     'configured_trusted_principals',

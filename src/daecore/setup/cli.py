@@ -819,6 +819,8 @@ def _run(opts: CliOptions, *, flow=None) -> int:
             persistent=True,
             stream=sys.stdout,
         )
+    for label, note in _host_sandbox_notes(list(getattr(resolved, 'host_plans', ()))):
+        term.step('ok', label, detail=note, persistent=True, stream=sys.stdout)
     if opts.check:
         return _do_check(list(resolved.host_plans))
     if not resolved.has_actions:
@@ -1226,6 +1228,34 @@ def _cursor_node_advisory(plans: list[HostPlan]) -> str | None:
         'under Node.js at session start; install Node.js so the installed '
         'hook can deliver'
     )
+
+
+def _host_sandbox_notes(
+    plans: list[HostPlan],
+    *,
+    platform: str = os.name,
+) -> list[tuple[str, str]]:
+    """One line per selected host whose sandbox this platform recognises.
+
+    A host that runs commands under its own sandbox account reaches the
+    daemon through the read grant that account holds on the Daecore home.
+    Health and Doctor report that grant as the host's sandbox once the host
+    is managed, so setup says so here rather than leaving the operator to
+    find a grant they never made.
+    """
+    from .hosts import host_sandboxes
+
+    selected = [plan.host for plan in plans if plan.enabled]
+    return [
+        (
+            sandbox.label.lower(),
+            f'commands run inside the {sandbox.label} use the local '
+            f'{sandbox.principal} group; a read grant it holds on the Daecore '
+            'home is reported by health and Doctor as that sandbox, not as '
+            'exposure',
+        )
+        for sandbox in host_sandboxes(selected, platform=platform)
+    ]
 
 
 def _do_check(plans: list[HostPlan]) -> int:

@@ -189,6 +189,8 @@ class PostureConfig:
     to a sandbox account does not fail Doctor. A principal of any other
     authority (a domain, `BUILTIN`, `NT AUTHORITY`) is named in full or by
     SID, so a same-named account elsewhere never inherits a local grant.
+    The sandbox group of a host `daecore setup` manages (Codex's
+    `CodexSandboxUsers` on Windows) is recognised without being listed.
     POSIX posture is mode bits and ownership only; the list has no effect
     there. Applies at daemon startup; a mid-session change requires a
     restart.

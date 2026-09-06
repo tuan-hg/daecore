@@ -314,3 +314,25 @@ def test_detection_probes_read_each_host_root_and_never_write(
 
     assert {key for key, signal in populated.items() if signal.detected} == set(HOST_KEYS)
     assert all(signal.host == key for key, signal in populated.items())
+
+
+def test_host_sandboxes_are_local_principals_recognised_only_for_managed_hosts():
+    """A host's sandbox account is inventory data: declared once, bare of
+    any authority prefix, and selected by management rather than detection,
+    so a present-but-unmanaged Codex keeps reading as an unknown trustee."""
+    from daecore.setup.hosts import host_sandboxes
+
+    declared = {
+        entry.key: entry.sandboxes for entry in HOST_INTEGRATIONS if entry.sandboxes
+    }
+    assert set(declared) == {'codex'}
+    for sandbox in declared['codex']:
+        assert sandbox.principal and '\\' not in sandbox.principal
+        assert sandbox.label and sandbox.platform == 'nt'
+    assert {sandbox.principal for sandbox in declared['codex']} == {'CodexSandboxUsers'}
+
+    assert host_sandboxes(['codex'], platform='nt') == declared['codex']
+    assert host_sandboxes(['codex', 'claude'], platform='nt') == declared['codex']
+    assert host_sandboxes(['claude', 'cursor', 'copilot'], platform='nt') == ()
+    assert host_sandboxes(['codex'], platform='posix') == ()
+    assert host_sandboxes([], platform='nt') == ()

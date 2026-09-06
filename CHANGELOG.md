@@ -6,6 +6,19 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: the Codex sandbox is recognised without configuration
+  (2026-09-06).** Codex's Windows sandbox runs commands as accounts in the
+  local `CodexSandboxUsers` group and grants that group read access to
+  profile folders, the Daecore home included, so every Codex user on Windows
+  saw `home_posture_exposed` until they listed the group under
+  `[posture] trusted_principals`, and removing the grant is undone by Codex.
+  Once Codex is a host `daecore setup` manages, health and Doctor report
+  that grant as the Codex sandbox by name, and `daecore setup` says so
+  whenever Codex is among its selected hosts on Windows. Only the local
+  machine's group matches; the table remains for any other principal. The
+  daemon learns which hosts it manages once at start and again in the
+  background when a host file changes, so a health read never pays for it.
+
 - **Added: `[posture] trusted_principals` names the principals you granted
   access to the Daecore home on purpose (2026-09-05).** Health and Doctor
   inspect the home root, relay directory, and pidfile for access beyond the

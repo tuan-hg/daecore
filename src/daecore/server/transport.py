@@ -93,6 +93,15 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
             _accelerator_info_cached()
         except Exception as exc:  # noqa: BLE001 - visibility is noncritical
             print(f"daecore: accelerator visibility skipped ({exc})", file=sys.stderr)
+        # Recognising a managed host's sandbox on the private-posture read
+        # needs the host inventory planned, which parses every host file.
+        # Plan it here, off the /health path, so a read only compares stamps.
+        try:
+            t = time.perf_counter()
+            _host_sandboxes_cached(wait=True)
+            _profile('host_sandboxes_plan', (time.perf_counter() - t) * 1000)
+        except Exception as exc:  # noqa: BLE001 - a grant then reads as exposure
+            print(f"daecore: host sandbox recognition skipped ({exc})", file=sys.stderr)
         try:
             t = time.perf_counter()
             _start_file_watcher()
@@ -1659,6 +1668,13 @@ _ACCEL_INFO_DONE = False
 # Serializes first-call detection: without it, concurrent /health GETs during
 # startup each spawn the (blocking, subprocess-heavy) accelerator probe.
 _ACCEL_INFO_LOCK = threading.Lock()
+# The managed hosts' sandbox principals: planned once at daemon start and
+# re-planned in the background when a host artifact changes on disk (see
+# `_host_sandboxes_cached`).
+_HOST_SANDBOXES_LOCK = threading.Lock()
+_HOST_SANDBOXES_STAMP: tuple | None = None
+_HOST_SANDBOXES_CACHE: tuple[tuple[str, str], ...] = ()
+_HOST_SANDBOXES_PLANNING = False
 _LAST_INDEX_DURATION_CACHE_LOCK = threading.Lock()
 _LAST_INDEX_DURATION_CACHE_KEY: tuple[str, int] | None = None
 _LAST_INDEX_DURATION_CACHE_VALUE: float | None = None
@@ -1805,6 +1821,99 @@ def _reassert_execution_profile() -> None:
         # The recorded mode's requirement is realized again; only the
         # boot-scoped profile marker clears — role-scoped degradations stay.
         execution_profile.clear_suspect('profile')
+
+
+def _host_artifact_stamp() -> tuple:
+    """Path and mtime of every host artifact the setup inventory manages.
+
+    Which hosts Daecore manages changes only when one of these files does,
+    so the stamp is the invalidation key for the sandbox set below. A path
+    that cannot be resolved or read stamps as absent rather than failing
+    the read.
+    """
+    from daecore.setup.hosts import HOST_INTEGRATIONS
+
+    stamp: list[tuple[str, int | None]] = []
+    for entry in HOST_INTEGRATIONS:
+        for artifact in entry.artifacts:
+            try:
+                paths = entry.artifact_paths(artifact)
+            except ValueError:
+                stamp.append((f'{entry.key}:{artifact.relpath}', None))
+                continue
+            for path in paths:
+                try:
+                    stamp.append((str(path), path.stat().st_mtime_ns))
+                except OSError:
+                    stamp.append((str(path), None))
+    return tuple(stamp)
+
+
+def _plan_host_sandboxes(stamp: tuple) -> None:
+    """Plan the managed hosts' sandboxes and publish them for ``stamp``.
+
+    A planning fault trusts no sandbox, so its grant then reads as exposure
+    rather than as silently private.
+    """
+    global _HOST_SANDBOXES_CACHE, _HOST_SANDBOXES_PLANNING, _HOST_SANDBOXES_STAMP
+    try:
+        from daecore.setup.assurance_provider import managed_host_sandboxes
+
+        sandboxes = tuple(
+            (sandbox.principal, sandbox.label)
+            for sandbox in managed_host_sandboxes()
+        )
+    except Exception:  # noqa: BLE001 - an unplannable inventory trusts no sandbox
+        sandboxes = ()
+    with _HOST_SANDBOXES_LOCK:
+        _HOST_SANDBOXES_CACHE = sandboxes
+        _HOST_SANDBOXES_STAMP = stamp
+        _HOST_SANDBOXES_PLANNING = False
+
+
+def _host_sandboxes_cached(
+    *,
+    wait: bool = False,
+    platform: str = os.name,
+) -> tuple[tuple[str, str], ...]:
+    """Sandbox principals of the managed hosts, as ``(principal, label)``.
+
+    Deciding which hosts are managed plans the whole host inventory, which
+    parses every host file — seconds on a large Codex ``config.toml`` — far
+    beyond what an authenticated ``/health`` read may cost while ``status``
+    and the relay poll it. The daemon therefore plans once at start
+    (``wait=True``) and a read never plans: it compares the host artifacts'
+    mtimes with the planned stamp, and a moved artifact starts one
+    background re-plan while the read serves the last planned set, so a
+    ``daecore setup`` that connects a host is recognised on a later read
+    without a restart. Only Windows has host sandboxes to recognise; an
+    unreadable inventory, or a process that never planned, trusts none.
+    """
+    global _HOST_SANDBOXES_PLANNING
+    if platform != 'nt':
+        return ()
+    try:
+        stamp = _host_artifact_stamp()
+    except Exception:  # noqa: BLE001 - an unreadable inventory trusts no sandbox
+        return ()
+    with _HOST_SANDBOXES_LOCK:
+        if stamp == _HOST_SANDBOXES_STAMP:
+            return _HOST_SANDBOXES_CACHE
+        if _HOST_SANDBOXES_PLANNING and not wait:
+            return _HOST_SANDBOXES_CACHE
+        _HOST_SANDBOXES_PLANNING = True
+        current = _HOST_SANDBOXES_CACHE
+    if wait:
+        _plan_host_sandboxes(stamp)
+        with _HOST_SANDBOXES_LOCK:
+            return _HOST_SANDBOXES_CACHE
+    threading.Thread(
+        target=_plan_host_sandboxes,
+        args=(stamp,),
+        name='daecore-host-sandboxes',
+        daemon=True,
+    ).start()
+    return current
 
 
 def _accelerator_info_cached() -> dict | None:
@@ -2011,9 +2120,10 @@ def _build_health_snapshot(*, include_posture: bool = True) -> dict:
     # the block, so an anonymous read never pays for it.
     posture_block: dict | None = None
     if include_posture:
-        # The declared principals come from configuration. A configuration
-        # fault must not hide an exposure, so it leaves the built-in trusted
-        # set in place and the posture is still reported.
+        # The declared principals come from configuration and the recognised
+        # host sandboxes from the managed-host plan. A fault in either must
+        # not hide an exposure, so it leaves the built-in trusted set in
+        # place and the posture is still reported.
         trusted_principals: tuple[str, ...] = ()
         try:
             from daecore.security.posture import configured_trusted_principals
@@ -2026,7 +2136,9 @@ def _build_health_snapshot(*, include_posture: bool = True) -> dict:
             from daecore.security.posture import inspect_posture
 
             posture_block = inspect_posture(
-                _daecore_home_path(), trusted_principals=trusted_principals,
+                _daecore_home_path(),
+                trusted_principals=trusted_principals,
+                host_sandboxes=_host_sandboxes_cached(),
             ).as_dict()
         except Exception as exc:  # noqa: BLE001
             posture_block = {'error': str(exc)}

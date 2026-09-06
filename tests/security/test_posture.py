@@ -159,6 +159,33 @@ def _grant_everyone_read(path) -> None:
     )
 
 
+def _grant_local_group_read(path, group: str) -> bool:
+    """Grant a local group read on ``path``; False when this machine has no
+    such local group, so a test can skip instead of inventing one."""
+    import ntsecuritycon  # type: ignore
+    import win32api  # type: ignore
+    import win32security  # type: ignore
+
+    try:
+        sid, domain, _kind = win32security.LookupAccountName(None, group)
+    except Exception:  # noqa: BLE001 - pywintypes.error is not an OSError
+        return False
+    if domain.lower() != win32api.GetComputerName().lower():
+        return False
+    descriptor = win32security.GetFileSecurity(
+        str(path), win32security.DACL_SECURITY_INFORMATION,
+    )
+    dacl = descriptor.GetSecurityDescriptorDacl()
+    dacl.AddAccessAllowedAce(
+        win32security.ACL_REVISION, ntsecuritycon.FILE_GENERIC_READ, sid,
+    )
+    descriptor.SetSecurityDescriptorDacl(1, dacl, 0)
+    win32security.SetFileSecurity(
+        str(path), win32security.DACL_SECURITY_INFORMATION, descriptor,
+    )
+    return True
+
+
 def _set_private_acl(path) -> None:
     """Test fixture: give ``path`` an owner/SYSTEM/Administrators-only DACL.
 
@@ -268,6 +295,64 @@ class TestWindowsAcl:
         assert not report.private
         (item,) = report.exposed
         assert item.label == 'home'
+
+    def test_a_managed_host_sandbox_grant_is_private_and_named(self, private_home):
+        if not _grant_local_group_read(private_home, 'CodexSandboxUsers'):
+            pytest.skip('this machine has no local CodexSandboxUsers group')
+        codex = (('CodexSandboxUsers', 'Codex sandbox'),)
+
+        unmanaged = posture.inspect_posture(private_home)
+        assert not unmanaged.private
+        (item,) = unmanaged.exposed
+        assert item.label == 'home' and 'CodexSandboxUsers' in item.detail
+
+        report = posture.inspect_posture(private_home, host_sandboxes=codex)
+        assert report.private, report.as_dict()
+        home_item = next(item for item in report.items if item.label == 'home')
+        assert home_item.state == 'private'
+        assert 'CodexSandboxUsers (Codex sandbox)' in home_item.detail
+        assert 'known host sandbox' in home_item.detail
+        assert 'trusted_principals' not in home_item.detail
+
+    def test_a_recognised_sandbox_and_a_declared_grant_are_both_named(self, private_home):
+        if not _grant_local_group_read(private_home, 'CodexSandboxUsers'):
+            pytest.skip('this machine has no local CodexSandboxUsers group')
+        _grant_everyone_read(private_home)
+
+        report = posture.inspect_posture(
+            private_home,
+            trusted_principals=('Everyone',),
+            host_sandboxes=(('CodexSandboxUsers', 'Codex sandbox'),),
+        )
+
+        assert report.private, report.as_dict()
+        home_item = next(item for item in report.items if item.label == 'home')
+        assert 'Codex sandbox' in home_item.detail
+        assert 'by [posture] trusted_principals' in home_item.detail
+        assert 'Everyone' in home_item.detail or 'S-1-1-0' in home_item.detail
+
+
+def test_host_sandbox_matching_requires_the_local_authority():
+    sandboxes = posture._normalized_sandboxes(
+        ((' CodexSandboxUsers ', 'Codex sandbox'), ('', 'ignored')),
+    )
+
+    def label(trustee, machine_name='MACHINE'):
+        return posture._host_sandbox_label(sandboxes, trustee, machine_name=machine_name)
+
+    assert label('machine\\codexsandboxusers') == 'Codex sandbox'
+    assert label('MACHINE\\CodexSandboxUsers') == 'Codex sandbox'
+    # A bare name is how an unresolvable SID reports; a sandbox is matched
+    # only under this machine's authority, never by SID or another authority.
+    assert label('CodexSandboxUsers') is None
+    assert label('CORP\\CodexSandboxUsers') is None
+    assert label('BUILTIN\\CodexSandboxUsers') is None
+    assert label('OTHERPC\\CodexSandboxUsers') is None
+    assert label('MACHINE\\CodexSandboxUsers', machine_name=None) is None
+    assert label('MACHINE\\Everyone') is None
+    assert posture._host_sandbox_label(
+        {}, 'MACHINE\\CodexSandboxUsers', machine_name='MACHINE',
+    ) is None
 
 
 def test_principal_matching_accepts_a_local_name_without_its_machine_prefix():
