@@ -429,6 +429,9 @@ class SemanticSearcher:
         # or failed reranker. Read from the profile authority at construction
         # so a searcher republished after an index swap carries the answer
         # before `_init_reranker` has run on it; that method refreshes it.
+        # The answer cannot go stale inside one process: the activation
+        # transaction stops the daemon before the profile record moves, so
+        # no serving process outlives a profile change.
         self._reranker_unserved = _reranking_unserved()
         self._fusion_only_noted = False
         self._rerank_degradation: RerankDegradation | None = None
