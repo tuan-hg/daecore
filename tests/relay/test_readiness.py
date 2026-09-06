@@ -606,7 +606,6 @@ def _post(relay, host, port, timeout=5.0):
             "method": "tools/call",
             "params": {"name": "recall", "arguments": {}},
         },
-        session_id="session-under-test",
         timeout=timeout,
         # A stub endpoint the test named: no local secret describes it.
         explicit=True,
@@ -642,10 +641,9 @@ def test_attach_unrelated_503_is_answered_not_reclassified(relay):
     body = json.dumps({"error": "server overloaded", "state": "running"}).encode("utf-8")
     seen: list = []
     with _stub_daemon(_refusing_daemon(seen, 503, body, "application/json")) as (host, port):
-        frames, session_id = _post(relay, host, port)
+        frames = _post(relay, host, port)
 
     assert frames == [{"error": "server overloaded", "state": "running"}]
-    assert session_id == "session-under-test"
 
 
 def test_attach_unparseable_503_is_neither_drain_nor_a_forged_frame(relay):
@@ -654,10 +652,9 @@ def test_attach_unparseable_503_is_neither_drain_nor_a_forged_frame(relay):
     with _stub_daemon(
         _refusing_daemon(seen, 503, b"service unavailable", "text/plain"),
     ) as (host, port):
-        frames, session_id = _post(relay, host, port)
+        frames = _post(relay, host, port)
 
     assert frames == []
-    assert session_id == "session-under-test"
 
 
 def test_attach_drain_refusal_survives_an_sse_content_type(relay):

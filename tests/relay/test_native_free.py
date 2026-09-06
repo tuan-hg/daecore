@@ -25,15 +25,6 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 
-@pytest.fixture(autouse=True)
-def _pin_legacy_era(monkeypatch):
-    """Era-neutral default for this module: forced-legacy never probes, so
-    pre-era tests exercise the handshake path with byte-identical upstream
-    traffic. Era-specific tests override via ``_run_pump(era=...)`` or their
-    own env manipulation."""
-    monkeypatch.setenv("DAECORE_RELAY_ERA", "legacy")
-
-
 # --------------------------------------------------------------------------- #
 # THE critical test: native-free subprocess assertion.
 # --------------------------------------------------------------------------- #
@@ -208,7 +199,7 @@ def test_relay_disabled_recovery_fails_back_without_probe(monkeypatch, tmp_path)
         7424,
         frame,
         state,
-        {"id": None, "timeout": 1.0},
+        {"timeout": 1.0, "attached": False, "discover": None},
         out,
         0.1,
     )

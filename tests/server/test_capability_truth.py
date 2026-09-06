@@ -73,7 +73,6 @@ def _run_truth_probe(tmp_path) -> dict:
     env = dict(os.environ)
     env['PYTHONPATH'] = str(SRC)
     env['DAECORE_HOME'] = str(tmp_path / 'home')
-    env.pop('DAECORE_RELAY_ERA', None)
     proc = subprocess.run(
         [sys.executable, '-c', _TRUTH_PROBE],
         capture_output=True,

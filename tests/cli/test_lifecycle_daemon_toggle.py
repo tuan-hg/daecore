@@ -487,11 +487,18 @@ def test_stop_helper_refuses_before_drain_when_process_identity_changes(
 ):
     # The pidfile/health pair passed the first check but changed before PID
     # capture. No drain or signal is safe after that race.
+    from daecore.scripts import mcp_launcher
+
     pidfile = tmp_path / "daemon.pid"
-    pidfile.write_text('{"pid": 4242, "host": "127.0.0.1", "port": 9999}', "utf-8")
+    pidfile.write_text(
+        '{"schema": 2, "state": "running", "pid": 4242, '
+        '"host": "127.0.0.1", "port": 9999}',
+        "utf-8",
+    )
     calls = _stop_helper_seams(
         monkeypatch, tmp_path, pid=None, tcp_down_ok=False,
     )
+    monkeypatch.setattr(mcp_launcher, "_process_alive", lambda _pid: True)
 
     result = daemon_commands._stop_daemon_for_lifecycle()
 
@@ -673,7 +680,11 @@ def test_stop_helper_clears_a_stale_pidfile_when_the_daemon_is_absent(
     from daecore.scripts import mcp_launcher
 
     pidfile = tmp_path / "daemon.pid"
-    pidfile.write_text('{"pid": 4242, "host": "127.0.0.1", "port": 7424}', "utf-8")
+    pidfile.write_text(
+        '{"schema": 2, "state": "running", "pid": 4242, '
+        '"host": "127.0.0.1", "port": 7424}',
+        "utf-8",
+    )
     _stop_helper_seams(monkeypatch, tmp_path, tcp_alive=False)
     monkeypatch.setattr(mcp_launcher, "_process_alive", lambda _pid: False)
 
@@ -691,9 +702,34 @@ def test_stop_helper_leaves_a_pidfile_whose_process_still_runs(
     from daecore.scripts import mcp_launcher
 
     pidfile = tmp_path / "daemon.pid"
-    pidfile.write_text('{"pid": 4242, "host": "127.0.0.1", "port": 7424}', "utf-8")
+    pidfile.write_text(
+        '{"schema": 2, "state": "running", "pid": 4242, '
+        '"host": "127.0.0.1", "port": 7424}',
+        "utf-8",
+    )
     _stop_helper_seams(monkeypatch, tmp_path, tcp_alive=False)
     monkeypatch.setattr(mcp_launcher, "_process_alive", lambda _pid: True)
+
+    result = daemon_commands._stop_daemon_for_lifecycle()
+
+    assert result.status == "absent"
+    assert pidfile.exists()
+
+
+def test_stop_helper_leaves_a_pre_schema_pidfile_untouched(tmp_path, monkeypatch):
+    # A pidfile from a daemon older than the versioned contract is not a
+    # record: no reader adopts its pid or endpoint, so the recycled-pid hazard
+    # the clearing rule exists for cannot arise, and an unreadable document is
+    # left exactly as found rather than deleted on a guess.
+    from daecore.scripts import mcp_launcher
+
+    pidfile = tmp_path / "daemon.pid"
+    pidfile.write_text('{"pid": 4242, "host": "127.0.0.1", "port": 7424}', "utf-8")
+    _stop_helper_seams(monkeypatch, tmp_path, tcp_alive=False)
+    monkeypatch.setattr(
+        mcp_launcher, "_process_alive",
+        lambda _pid: pytest.fail("a pre-schema pidfile must not name a process"),
+    )
 
     result = daemon_commands._stop_daemon_for_lifecycle()
 

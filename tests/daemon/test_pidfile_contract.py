@@ -223,22 +223,6 @@ class TransitionTests:
 
 
 class ClassificationTests:
-    def test_bare_integer_is_legacy(self):
-        parsed = parse_pidfile_document('  4242 \n')
-        assert parsed.kind == 'legacy'
-        assert parsed.schema is None
-        assert parsed.state == STATE_RUNNING
-        assert parsed.pid == 4242
-        assert parsed.fields == {'pid': 4242}
-        assert parsed.trusted_schema is False
-
-    def test_pre_schema_dict_is_legacy_with_fields(self):
-        raw = json.dumps({'pid': 7, 'host': 'h', 'port': 1, 'state': 'draining'})
-        parsed = parse_pidfile_document(raw)
-        assert parsed.kind == 'legacy'
-        assert parsed.state == 'draining'
-        assert parsed.fields['host'] == 'h'
-
     def test_newer_schema_is_unsupported_but_surfaced(self):
         raw = json.dumps({'schema': PIDFILE_SCHEMA + 1, 'pid': 7})
         parsed = parse_pidfile_document(raw)
@@ -265,6 +249,10 @@ class ClassificationTests:
         '', '   ', 'not json {', '[1, 2]', '"just a string"', 'null',
         json.dumps({'schema': 'two', 'pid': 7}),
         json.dumps({'schema': 1, 'pid': 7}),
+        # Pre-schema shapes: no supported daemon writes a bare integer PID
+        # or a dict without ``schema``, so a reader adopts neither.
+        '  4242 \n', '0', '-1',
+        json.dumps({'pid': 7, 'host': 'h', 'port': 1, 'state': 'draining'}),
     ])
     def test_malformed_and_unwritten_shapes_refuse(self, raw):
         assert parse_pidfile_document(raw) is None
@@ -276,10 +264,6 @@ class ClassificationTests:
         assert parsed is not None
         assert parsed.pid is None
         assert parsed.fields['pid'] is None
-
-    @pytest.mark.parametrize('raw', ['0', '-1'])
-    def test_bare_legacy_pid_must_be_positive(self, raw):
-        assert parse_pidfile_document(raw) is None
 
     def test_read_missing_file_is_none(self, tmp_path):
         assert read_pidfile(tmp_path / 'absent.pid') is None
@@ -315,8 +299,28 @@ class CrossReaderTrustTests:
         url, host, port, explicit = mcp_launcher._resolve_daemon_url()
         assert (host, port, explicit) == ('127.0.0.1', 7424, False)
 
+    def test_launcher_reads_a_pre_schema_document_as_no_record(
+        self, tmp_path, monkeypatch,
+    ):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        from daecore.scripts import mcp_launcher
+
+        (tmp_path / 'daemon.pid').write_text(
+            json.dumps({
+                key: value for key, value in _record().items()
+                if key != 'schema'
+            }),
+            encoding='utf-8',
+        )
+        monkeypatch.setattr(mcp_launcher, '_process_alive', lambda _pid: True)
+
+        assert mcp_launcher._read_pidfile() is None
+        assert not mcp_launcher._pidfile_claims_daemon('127.0.0.1', 7424)
+        assert mcp_launcher._pidfile_daemon_pid(
+            '127.0.0.1', 7424, health={'pid': 4321},
+        ) is None
+
     @pytest.mark.parametrize('document', [
-        lambda: {key: value for key, value in _record().items() if key != 'schema'},
         lambda: {**_record(), 'schema': PIDFILE_SCHEMA + 1},
     ])
     def test_launcher_replaces_but_never_adopts_noncurrent_records(

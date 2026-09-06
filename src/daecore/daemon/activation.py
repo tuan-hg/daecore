@@ -1166,7 +1166,7 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
     record = read_pidfile(pidfile)
     if (
         record is None
-        or record.kind not in {"current", "legacy"}
+        or record.kind != "current"
         or record.pid is None
         or record.pid <= 0
     ):
@@ -1179,10 +1179,12 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
         except (TypeError, ValueError, OSError):
             return False
         if not explicit and _tcp_alive(host, port):
+            # No verb of this runtime terminates a process it cannot tie to
+            # the pidfile, so the remedy is the runtime that started it.
             raise RuntimeError(
                 f"{host}:{port} is live but daemon ownership cannot be proven "
-                "from the installation pidfile; run `daecore restart` "
-                "before updating"
+                "from the installation pidfile; stop that daemon with the "
+                "runtime that started it, then update again"
             )
         return False
     try:

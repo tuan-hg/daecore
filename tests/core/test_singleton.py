@@ -29,6 +29,8 @@ def test_singleton_refuses_tcp_only_listener_even_when_pidfile_matches(
         import os
         alive_pid = os.getpid()
         pidfile.write_text(json.dumps({
+            "schema": 2,
+            "state": "running",
             "pid": alive_pid,
             "host": "127.0.0.1",
             "port": port,
@@ -51,6 +53,8 @@ def test_singleton_clears_stale_pidfile(tmp_path):
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(json.dumps({
+        "schema": 2,
+        "state": "running",
         "pid": 99999999,   # no such process
         "host": "127.0.0.1",
         "port": 7424,
@@ -76,6 +80,8 @@ def test_singleton_refuses_on_env_mismatch(tmp_path, capsys):
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(json.dumps({
+        "schema": 2,
+        "state": "running",
         "pid": alive_pid,
         "host": "127.0.0.1",
         "port": 7424,
@@ -88,3 +94,30 @@ def test_singleton_refuses_on_env_mismatch(tmp_path, capsys):
     assert result == 2, f"expected 2 for env mismatch, got {result!r}"
     captured = capsys.readouterr()
     assert "refusing to start" in captured.err or "different interpreter" in captured.err
+
+
+def test_singleton_treats_a_pre_schema_pidfile_as_no_record(tmp_path):
+    """A pidfile from a daemon older than the versioned contract is not read.
+
+    Its endpoint and interpreter are never adopted, so the guard proceeds as
+    if the file were absent; `daemon.lock`, which that daemon holds for its
+    lifetime, is what refuses a second daemon on the same home.
+    """
+    import os
+
+    from daecore.cli.daemon_commands.serve import _check_singleton
+
+    srv, port = _bind_free_port()
+    try:
+        pidfile = tmp_path / "daemon.pid"
+        pidfile.write_text(json.dumps({
+            "pid": os.getpid(),
+            "host": "127.0.0.1",
+            "port": port,
+            "python_executable": sys.executable,
+            "config": None,
+        }), encoding="utf-8")
+
+        assert _check_singleton("127.0.0.1", port, pidfile) is None
+    finally:
+        srv.close()

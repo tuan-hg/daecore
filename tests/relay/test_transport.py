@@ -1,4 +1,4 @@
-"""Legacy relay framing, recovery, ordering, and real-pipe transport."""
+"""Relay framing, recovery, ordering, and real-pipe transport."""
 
 from __future__ import annotations
 
@@ -11,22 +11,13 @@ import time
 
 import pytest
 
-from tests.relay._support import RELAY_FILE, SRC
+from tests.relay._support import RELAY_FILE, SRC, stub_reachable_daemon
 from tests.relay._support import FakeTransport as _FakeTransport
 from tests.relay._support import load_relay as _load_relay
 from tests.relay._support import run_pump as _run_pump
 
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
-
-
-@pytest.fixture(autouse=True)
-def _pin_legacy_era(monkeypatch):
-    """Era-neutral default for this module: forced-legacy never probes, so
-    pre-era tests exercise the handshake path with byte-identical upstream
-    traffic. Era-specific tests override via ``_run_pump(era=...)`` or their
-    own env manipulation."""
-    monkeypatch.setenv("DAECORE_RELAY_ERA", "legacy")
 
 
 # --------------------------------------------------------------------------- #
@@ -73,7 +64,7 @@ def test_resolve_daemon_url_from_pidfile(monkeypatch, tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     (home / "daemon.pid").write_text(
-        json.dumps({"pid": 123, "host": "127.0.0.1", "port": 9999}),
+        json.dumps({"schema": 2, "pid": 123, "host": "127.0.0.1", "port": 9999}),
         encoding="utf-8",
     )
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -269,7 +260,7 @@ def test_daecore_serve_commands_include_pidfile_python(monkeypatch, tmp_path):
     py = tmp_path / "venv-python.exe"
     py.write_text("", encoding="utf-8")
     (home / "daemon.pid").write_text(
-        json.dumps({"pid": 1, "host": "127.0.0.1", "port": 7424, "python_executable": str(py)}),
+        json.dumps({"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "python_executable": str(py)}),
         encoding="utf-8",
     )
     monkeypatch.delenv("DAECORE_CLI", raising=False)
@@ -288,7 +279,7 @@ def test_resolve_tool_timeout_prefers_pidfile(monkeypatch, tmp_path):
     # Daemon published 120s (e.g. operator raised mcp.tool_timeout_sec in
     # config); the relay env carries the stale 25s default.
     (home / "daemon.pid").write_text(
-        json.dumps({"pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}),
+        json.dumps({"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}),
         encoding="utf-8",
     )
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -319,7 +310,7 @@ def test_resolve_tool_timeout_ignores_corrupt_pidfile_field(monkeypatch, tmp_pat
     home.mkdir()
     (home / "daemon.pid").write_text(
         json.dumps(
-            {"pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": "not-a-number"}
+            {"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": "not-a-number"}
         ),
         encoding="utf-8",
     )
@@ -339,7 +330,7 @@ def test_run_relay_read_timeout_tracks_pidfile_tool_timeout(monkeypatch, tmp_pat
     home = tmp_path / "home"
     home.mkdir()
     (home / "daemon.pid").write_text(
-        json.dumps({"pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}),
+        json.dumps({"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}),
         encoding="utf-8",
     )
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -347,11 +338,11 @@ def test_run_relay_read_timeout_tracks_pidfile_tool_timeout(monkeypatch, tmp_pat
 
     seen_timeouts: list[float] = []
 
-    def _capture(url, payload, *, session_id, timeout):
+    def _capture(url, payload, *, timeout, explicit=None):
         seen_timeouts.append(timeout)
         if payload.get("id") is None:
-            return [], session_id
-        return [{"jsonrpc": "2.0", "id": payload["id"], "result": {}}], session_id
+            return []
+        return [{"jsonrpc": "2.0", "id": payload["id"], "result": {}}]
 
     in_stream = io.StringIO(
         json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}}) + "\n"
@@ -385,7 +376,7 @@ def test_read_timeout_refreshes_across_daemon_swap(monkeypatch, tmp_path):
     home.mkdir()
     pid = home / "daemon.pid"
     pid.write_text(
-        json.dumps({"pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 25.0}),
+        json.dumps({"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 25.0}),
         encoding="utf-8",
     )
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -394,33 +385,30 @@ def test_read_timeout_refreshes_across_daemon_swap(monkeypatch, tmp_path):
     seen: list[tuple[str, float]] = []
     fired_404 = {"done": False}
 
-    def _transport(url, payload, *, session_id, timeout):
+    def _transport(url, payload, *, timeout, explicit=None):
         method = payload.get("method")
         seen.append((method, timeout))
-        # First tools/list 404s once (stale session = the daemon was swapped);
-        # at that instant the new daemon has rewritten the pidfile to 120s.
+        # The first tools/list draws a bodyless 404 (the endpoint changed
+        # shape under a swap); at that instant the new daemon has rewritten
+        # the pidfile to 120s.
         if method == "tools/list" and not fired_404["done"]:
             fired_404["done"] = True
             pid.write_text(
                 json.dumps(
-                    {"pid": 2, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}
+                    {"schema": 2, "pid": 2, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}
                 ),
                 encoding="utf-8",
             )
-            raise relay._SessionTerminated()
-        if method == "initialize":
-            return [
-                {"jsonrpc": "2.0", "id": payload["id"], "result": {"protocolVersion": "2025-06-18"}}
-            ], "sess-new"
-        if payload.get("id") is None:
-            return [], session_id
-        return [{"jsonrpc": "2.0", "id": payload["id"], "result": {"echo": method}}], session_id
+            raise relay._EndpointChanged()
+        return [{"jsonrpc": "2.0", "id": payload["id"], "result": {"echo": method}}]
 
     frames = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
     ]
+    stub_reachable_daemon(relay, monkeypatch)
     in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
     out_stream = io.StringIO()
     saved = relay._post_jsonrpc
@@ -432,14 +420,19 @@ def test_read_timeout_refreshes_across_daemon_swap(monkeypatch, tmp_path):
         relay._post_jsonrpc = saved
 
     buffer = relay._READ_TIMEOUT_BUFFER_SEC
-    # The FIRST tools/list used the pre-swap timeout (25 + buffer).
-    first_list = next(t for (m, t) in seen if m == "tools/list")
-    assert first_list == pytest.approx(25.0 + buffer)
-    # The in-band RETRY (the second tools/list, after the 404 reconnect) used the
-    # refreshed post-swap timeout (120 + buffer).
+    # The FIRST tools/list used the pre-swap timeout (25 + buffer). Recovery
+    # re-read the pidfile before re-attaching, so its in-band replay of that
+    # read and the host's next read both used the post-swap timeout.
     list_timeouts = [t for (m, t) in seen if m == "tools/list"]
-    assert len(list_timeouts) == 2, "expected an in-band retry after the swap 404"
-    assert list_timeouts[1] == pytest.approx(120.0 + buffer)
+    assert list_timeouts == [
+        pytest.approx(25.0 + buffer),
+        pytest.approx(120.0 + buffer),
+        pytest.approx(120.0 + buffer),
+    ]
+    out = [json.loads(line) for line in out_stream.getvalue().splitlines() if line.strip()]
+    by_id = {f.get("id"): f for f in out if "id" in f}
+    assert by_id[2]["result"] == {"echo": "tools/list"}
+    assert by_id[3]["result"] == {"echo": "tools/list"}
 
 
 def test_update_in_progress_active_live_pid_ignores_stale_mtime(monkeypatch, tmp_path):
@@ -519,7 +512,7 @@ def test_relay_state_captures_handshake():
     state.observe_downstream(init)
     state.observe_downstream(notif)
     assert state.initialize_request == init
-    assert state.initialized_notification == notif
+    assert state.pending == {"h": init}
 
 
 # --------------------------------------------------------------------------- #
@@ -541,34 +534,38 @@ def test_pump_forwards_initialize_and_tool_call():
     assert by_id[2]["result"]["echo"] == "tools/call"
 
 
-def test_pump_tool_call_404_fails_back_with_retry_me():
-    """A stale-session 404 on a tools/call re-initializes (new session) and fails
-    the call back to the host with the retry-me error -- never a silent stall or
-    a blind replay."""
+def test_pump_tool_call_404_fails_back_with_retry_me(monkeypatch):
+    """A bodyless 404 on a tools/call takes the recovery path: the call is
+    failed back to the host with the retry-me error -- never a silent stall
+    or a blind replay, because a 404 does not prove the call never ran --
+    and the relay re-attaches before the host's re-send is posted."""
     relay = _load_relay()
+    stub_reachable_daemon(relay, monkeypatch)
     transport = _FakeTransport()
     transport.fail_next_404_for_method = "tools/call"
     frames = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "brief"}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "brief"}},
     ]
     out = _run_pump(relay, frames, transport)
-    # The tools/call (id=2) must come back as a retry-me error, and a
-    # list_changed nudge must have been emitted after the reconnect.
     call_reply = next(f for f in out if f.get("id") == 2)
     assert "error" in call_reply
     assert call_reply["error"]["code"] == -32000
     assert "retry" in call_reply["error"]["message"].lower()
+    # Recovery nudged a tool re-list, the host's re-send reached the
+    # re-attached daemon, and no handshake was ever posted upstream.
     assert any(f.get("method") == "notifications/tools/list_changed" for f in out)
-    # A SECOND initialize happened (re-handshake under a fresh session).
-    init_calls = [c for c in transport.calls if c[0].get("method") == "initialize"]
-    assert len(init_calls) == 2
+    assert next(f for f in out if f.get("id") == 3)["result"] == {"echo": "tools/call"}
+    assert transport.methods() == [
+        "server/discover", "tools/call", "server/discover", "tools/call",
+    ]
 
 
 def test_pump_preflights_daemon_generation_change_before_tool_call(monkeypatch, tmp_path):
     """If the pidfile proves the daemon changed before a tools/call is sent,
-    re-handshake first so the call reaches the fresh session exactly once."""
+    re-discover first so the call is posted exactly once to the new daemon."""
     relay = _load_relay()
     home = tmp_path / "home"
     home.mkdir()
@@ -576,6 +573,7 @@ def test_pump_preflights_daemon_generation_change_before_tool_call(monkeypatch, 
     pid.write_text(
         json.dumps(
             {
+                "schema": 2,
                 "pid": 1,
                 "host": "127.0.0.1",
                 "port": 7424,
@@ -591,12 +589,15 @@ def test_pump_preflights_daemon_generation_change_before_tool_call(monkeypatch, 
 
     transport = _FakeTransport()
 
-    def _transport(url, payload, *, session_id, timeout):
+    def _transport(url, payload, *, timeout, explicit=None):
         method = payload.get("method")
-        if method == "notifications/initialized" and session_id == "sess-1":
+        # The daemon is swapped while it answers the tools/list; the new
+        # daemon republishes the pidfile before the host's next frame.
+        if method == "tools/list":
             pid.write_text(
                 json.dumps(
                     {
+                        "schema": 2,
                         "pid": 2,
                         "host": "127.0.0.1",
                         "port": 7424,
@@ -607,38 +608,45 @@ def test_pump_preflights_daemon_generation_change_before_tool_call(monkeypatch, 
                 ),
                 encoding="utf-8",
             )
-        if method == "tools/call" and session_id == "sess-1":
-            raise relay._SessionTerminated()
-        return transport(url, payload, session_id=session_id, timeout=timeout)
+        return transport(url, payload, timeout=timeout)
 
     frames = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "brief"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "brief"}},
     ]
     out = _run_pump(relay, frames, _transport, url="http://127.0.0.1:7424/mcp")
 
-    call_reply = next(f for f in out if f.get("id") == 2)
+    call_reply = next(f for f in out if f.get("id") == 3)
     assert call_reply.get("result", {}).get("echo") == "tools/call"
-    tool_calls = [c for c in transport.calls if c[0].get("method") == "tools/call"]
-    assert [session_id for _payload, session_id in tool_calls] == ["sess-2"]
+    # Re-discovered BEFORE the call was posted, and posted exactly once.
+    assert transport.methods() == [
+        "server/discover", "tools/list", "server/discover", "tools/call",
+    ]
     assert any(f.get("method") == "notifications/tools/list_changed" for f in out)
 
 
-def test_pump_protocol_read_404_replays_under_fresh_session():
-    """A stale-session 404 on a protocol read (tools/list) is retried once under
-    the fresh session and the host gets the real result, not a fail-back."""
+def test_pump_protocol_read_404_is_replayed_under_the_fresh_attachment(monkeypatch):
+    """A bodyless 404 on a protocol read (tools/list) is replayed once after
+    recovery re-attaches: the host gets the real result, not a fail-back,
+    and a later read is posted plainly."""
     relay = _load_relay()
+    stub_reachable_daemon(relay, monkeypatch)
     transport = _FakeTransport()
     transport.fail_next_404_for_method = "tools/list"
     frames = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
     ]
     out = _run_pump(relay, frames, transport)
-    list_reply = next(f for f in out if f.get("id") == 2)
-    assert list_reply.get("result", {}).get("echo") == "tools/list"
+    assert next(f for f in out if f.get("id") == 2)["result"] == {"echo": "tools/list"}
+    assert next(f for f in out if f.get("id") == 3)["result"] == {"echo": "tools/list"}
+    assert transport.methods() == [
+        "server/discover", "tools/list", "server/discover", "tools/list", "tools/list",
+    ]
 
 
 def _run_pump_with_recovery(
@@ -656,7 +664,7 @@ def _run_pump_with_recovery(
     ``daemon_alive`` controls the tcp_alive probe the recovery path uses to
     distinguish "down" (spawn) from "slow but up" (skip spawn).
     """
-    transport._terminated = relay._SessionTerminated
+    transport._endpoint_changed = relay._EndpointChanged
     in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
     out_stream = io.StringIO()
     spawn_calls = {"n": 0}
@@ -701,23 +709,21 @@ class _UnreachableTransport(_FakeTransport):
         self.healed = False
         self.unreachable_for = "tools/call"
 
-    def __call__(self, url, payload, *, session_id, timeout, era="legacy"):
+    def __call__(self, url, payload, *, timeout, explicit=None):
         method = payload.get("method")
         if not self.healed and method == self.unreachable_for:
             raise self._DaemonUnreachable("daemon unreachable (timeout/reset)")
-        return super().__call__(url, payload, session_id=session_id, timeout=timeout, era=era)
+        return super().__call__(url, payload, timeout=timeout)
 
 
 class _RefusedTransport(_UnreachableTransport):
     """A REFUSED connection (never_sent=True): the daemon never received the POST,
     so the relay may safely REPLAY the triggering tools/call after recovery."""
 
-    def __call__(self, url, payload, *, session_id, timeout, era="legacy"):
+    def __call__(self, url, payload, *, timeout, explicit=None):
         if not self.healed and payload.get("method") == self.unreachable_for:
             raise self._DaemonUnreachable("connection refused", never_sent=True)
-        return _FakeTransport.__call__(
-            self, url, payload, session_id=session_id, timeout=timeout, era=era
-        )
+        return _FakeTransport.__call__(self, url, payload, timeout=timeout)
 
 
 def test_pump_unreachable_during_update_fails_back_without_spawning():
@@ -757,7 +763,7 @@ def test_pump_unreachable_respawns_but_fails_back_tools_call_at_most_once():
     relay = _load_relay()
     transport = _UnreachableTransport()
     transport._DaemonUnreachable = relay._DaemonUnreachable
-    transport._terminated = relay._SessionTerminated
+    transport._endpoint_changed = relay._EndpointChanged
     spawn_calls = {"n": 0}
 
     def _heal_on_spawn(host, port, timeout):
@@ -860,7 +866,7 @@ def test_pump_refused_tools_call_replays_exactly_once():
     relay = _load_relay()
     transport = _RefusedTransport()
     transport._DaemonUnreachable = relay._DaemonUnreachable
-    transport._terminated = relay._SessionTerminated
+    transport._endpoint_changed = relay._EndpointChanged
     spawn_calls = {"n": 0}
 
     def _heal_on_spawn(host, port, timeout):
@@ -930,7 +936,7 @@ def test_pump_unreachable_protocol_read_recovers_after_spawn():
         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
     ]
-    transport._terminated = relay._SessionTerminated
+    transport._endpoint_changed = relay._EndpointChanged
     in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
     out_stream = io.StringIO()
     saved_post = relay._post_jsonrpc
@@ -974,7 +980,7 @@ def test_recover_path_refreshes_read_timeout_after_respawn(monkeypatch, tmp_path
     home.mkdir()
     pid = home / "daemon.pid"
     pid.write_text(
-        json.dumps({"pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 25.0}),
+        json.dumps({"schema": 2, "pid": 1, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 25.0}),
         encoding="utf-8",
     )
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -982,21 +988,21 @@ def test_recover_path_refreshes_read_timeout_after_respawn(monkeypatch, tmp_path
 
     transport = _UnreachableTransport()
     transport._DaemonUnreachable = relay._DaemonUnreachable
-    transport._terminated = relay._SessionTerminated
+    transport._endpoint_changed = relay._EndpointChanged
     transport.unreachable_for = "tools/list"
     seen: list[tuple[str, float]] = []
 
     saved_post = relay._post_jsonrpc
 
-    def _record(url, payload, *, session_id, timeout, era="legacy"):
+    def _record(url, payload, *, timeout, explicit=None):
         seen.append((payload.get("method"), timeout))
-        return transport(url, payload, session_id=session_id, timeout=timeout, era=era)
+        return transport(url, payload, timeout=timeout)
 
     def _heal_on_spawn(host, port, timeout):
         # The respawned daemon enforces a larger cap and republishes the pidfile.
         transport.healed = True
         pid.write_text(
-            json.dumps({"pid": 2, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}),
+            json.dumps({"schema": 2, "pid": 2, "host": "127.0.0.1", "port": 7424, "tool_timeout_sec": 120.0}),
             encoding="utf-8",
         )
         return True
@@ -1068,21 +1074,20 @@ def test_pump_unreachable_but_daemon_alive_skips_spawn():
 
 class _AllUnreachableTransport(_FakeTransport):
     """Raises _DaemonUnreachable for EVERY call — the forward AND the recovery
-    reinitialize. Models an alive-but-slow daemon that dies in the
-    probe->reinit window, so _reinitialize raises from inside the recovery
-    path."""
+    re-attach. Models an alive-but-slow daemon that dies before the recovery
+    discover, so _reattach raises from inside the recovery path."""
 
-    def __call__(self, url, payload, *, session_id, timeout, era="legacy"):
+    def __call__(self, url, payload, *, timeout, explicit=None):
         raise self._DaemonUnreachable("daemon died during recovery")
 
 
-def test_pump_survives_reinit_failure_during_alive_but_slow_recovery():
-    """REGRESSION (GAP-2): an alive-but-slow daemon that dies in the
-    probe->reinit window makes _reinitialize raise from inside the recovery
-    path. The relay must fail that frame back with retry-me and KEEP PUMPING —
-    never let the raise escape the read loop and kill the host's MCP. Before the
-    guard, the first frame's reinit raise propagated out of the loop and the
-    second frame was never processed."""
+def test_pump_survives_reattach_failure_during_alive_but_slow_recovery():
+    """REGRESSION (GAP-2): an alive-but-slow daemon that dies before the
+    recovery discover makes _reattach raise from inside the recovery path.
+    The relay must fail that frame back with retry-me and KEEP PUMPING —
+    never let the raise escape the read loop and kill the host's MCP. Before
+    the guard, the first frame's re-attach raise propagated out of the loop
+    and the second frame was never processed."""
     relay = _load_relay()
     transport = _AllUnreachableTransport()
     transport._DaemonUnreachable = relay._DaemonUnreachable
@@ -1099,42 +1104,40 @@ def test_pump_survives_reinit_failure_during_alive_but_slow_recovery():
         daemon_alive=True,  # alive-but-slow -> the guarded reinit branch
     )
     assert spawn_n == 0, "alive daemon -> no spawn"
-    # BOTH frames answered with retry-me => the pump survived the first reinit
-    # raise and went on to process the second frame.
+    # BOTH frames answered with retry-me => the pump survived the first
+    # re-attach raise and went on to process the second frame.
     reply1 = next((f for f in out if f.get("id") == 1), None)
     reply2 = next((f for f in out if f.get("id") == 2), None)
     assert reply1 is not None and reply1["error"]["code"] == -32000
     assert reply2 is not None and reply2["error"]["code"] == -32000, (
         "second frame must be processed — the relay pump must not die on a "
-        "recovery-path reinit failure"
+        "recovery-path re-attach failure"
     )
 
 
 # --------------------------------------------------------------------------- #
-# Half-duplex is deliberate: a mid-call cancel is observed AFTER the call, and
-# the daemon does not honor cancellation anyway (documented constraint).
+# Half-duplex is deliberate: a mid-call cancel is read AFTER the call, and the
+# daemon does not honor cancellation anyway (documented constraint).
 # --------------------------------------------------------------------------- #
 
 
-def test_cancel_during_tool_call_is_processed_after_the_call_completes():
+def test_cancel_during_tool_call_is_dropped_after_the_call_completes():
     """A ``notifications/cancelled`` queued behind an in-flight ``tools/call`` is
-    forwarded only AFTER the call completes -- the relay is half-duplex.
+    read only AFTER the call completes -- the relay is half-duplex -- and is
+    then dropped: the protocol defines no client->server notifications over
+    HTTP and the daemon has no cancellation handling.
 
     This pins the DELIBERATE constraint (not a latent full-duplex contract): the
     relay reads one stdin frame at a time, so a cancel buffered in the pipe is
-    not acted on mid-call. It is functionally harmless because the daemon does
-    not honor cancellation (synchronous worker-thread tools); the cancel is a
-    no-op the relay simply forwards in order. If the daemon ever gains real
-    cancellation, this test must flip to assert the cancel is seen mid-call."""
+    not acted on mid-call. If the daemon ever gains real cancellation, this
+    test must flip to assert the cancel is seen mid-call."""
     relay = _load_relay()
     order: list[str] = []
 
-    def _transport(url, payload, *, session_id, timeout):
+    def _transport(url, payload, *, timeout, explicit=None):
         method = payload.get("method")
         order.append(method)
-        if payload.get("id") is None:
-            return [], session_id  # notification: 202, no body
-        return [{"jsonrpc": "2.0", "id": payload["id"], "result": {"echo": method}}], session_id
+        return [{"jsonrpc": "2.0", "id": payload["id"], "result": {"echo": method}}]
 
     frames = [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "brief"}},
@@ -1149,9 +1152,9 @@ def test_cancel_during_tool_call_is_processed_after_the_call_completes():
     finally:
         relay._post_jsonrpc = saved
 
-    # The tools/call was forwarded and answered BEFORE the cancel was forwarded:
-    # strict ordering proves the relay did not read the cancel mid-call.
-    assert order == ["tools/call", "notifications/cancelled"]
+    # The tools/call was forwarded and answered; the cancel never reached the
+    # daemon, and the call's answer proves it was not read mid-call.
+    assert order == ["server/discover", "tools/call"]
     out = [json.loads(line) for line in out_stream.getvalue().splitlines() if line.strip()]
     call_reply = next(f for f in out if f.get("id") == 1)
     assert call_reply["result"]["echo"] == "tools/call"

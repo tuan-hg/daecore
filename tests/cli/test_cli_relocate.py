@@ -383,8 +383,12 @@ def test_relocate_home_live_move_stops_and_restarts_daemon(tmp_path):
     source.mkdir()
     (source / "memory").mkdir()
     (source / "memory" / "records.jsonl").write_text('{"id":"m1"}\n', encoding="utf-8")
-    # Mock a running daemon by writing a pidfile.
-    (source / "daemon.pid").write_text("12345", encoding="utf-8")
+    # Mock a running daemon by writing a current-schema pidfile.
+    (source / "daemon.pid").write_text(
+        json.dumps({"schema": 2, "state": "running", "pid": 12345,
+                    "host": "127.0.0.1", "port": 7424}),
+        encoding="utf-8",
+    )
 
     target = tmp_path / "local" / "daecore"
 
@@ -1110,7 +1114,11 @@ def test_stop_daemon_returns_false_on_dead_pidfile(tmp_path):
     source = tmp_path / "stale-home"
     source.mkdir()
     # PID 0 is reserved on every supported platform → never alive.
-    (source / "daemon.pid").write_text("0", encoding="utf-8")
+    (source / "daemon.pid").write_text(
+        json.dumps({"schema": 2, "state": "running", "pid": 0,
+                    "host": "127.0.0.1", "port": 7424}),
+        encoding="utf-8",
+    )
 
     assert stop_daemon(source) is False
 

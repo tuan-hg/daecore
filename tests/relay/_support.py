@@ -9,10 +9,10 @@ individual test modules still own their request handlers and assertions.
 from __future__ import annotations
 
 import contextlib
+import copy
 import importlib.util
 import io
 import json
-import os
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -32,85 +32,79 @@ def load_relay(module_name: str = "daecore_mcp_relay_under_test"):
     return module
 
 
+DISCOVER_RESULT = {
+    "capabilities": {"tools": {}},
+    "instructions": "fake daemon",
+}
+
+
 class FakeTransport:
-    """Scriptable legacy daemon adapter used by relay-pump tests."""
+    """Scriptable daemon adapter used by relay-pump tests.
 
-    _terminated = None
+    Answers ``server/discover`` with ``discover`` (a result, or None for an
+    endpoint that is not a daemon), echoes every other request's method, and
+    answers a notification with no frames. ``calls`` holds every posted
+    payload in order.
+    """
 
-    def __init__(self) -> None:
-        self.calls = []
-        self.eras = []
-        self.session_counter = 0
+    _endpoint_changed = None
+
+    def __init__(self, discover: dict | None = DISCOVER_RESULT) -> None:
+        self.calls: list[dict] = []
+        self.discover = discover
         self.fail_next_404_for_method = None
 
-    def __call__(self, url, payload, *, session_id, timeout, era="legacy"):
-        self.calls.append((payload, session_id))
-        self.eras.append(era)
+    def __call__(self, url, payload, *, timeout, explicit=None):
+        self.calls.append(payload)
         method = payload.get("method")
         if method == self.fail_next_404_for_method:
             self.fail_next_404_for_method = None
-            raise self._terminated()
+            raise self._endpoint_changed()
         if method == "server/discover":
-            return (
-                [
-                    {
-                        "jsonrpc": "2.0",
-                        "id": None,
-                        "error": {
-                            "code": -32600,
-                            "message": "Bad Request: Missing session ID",
-                        },
-                    }
-                ],
-                session_id,
-            )
-        if method == "initialize":
-            self.session_counter += 1
-            next_session = f"sess-{self.session_counter}"
-            return (
-                [
+            if self.discover is None:
+                return [
                     {
                         "jsonrpc": "2.0",
                         "id": payload["id"],
-                        "result": {"protocolVersion": "2025-06-18"},
+                        "error": {"code": -32601, "message": "Method not found"},
                     }
-                ],
-                next_session,
-            )
-        if method == "notifications/initialized" or payload.get("id") is None:
-            return [], session_id
-        return (
-            [
-                {
-                    "jsonrpc": "2.0",
-                    "id": payload["id"],
-                    "result": {"echo": method},
-                }
-            ],
-            session_id,
-        )
+                ]
+            return [
+                {"jsonrpc": "2.0", "id": payload["id"], "result": copy.deepcopy(self.discover)}
+            ]
+        if payload.get("id") is None:
+            return []
+        return [{"jsonrpc": "2.0", "id": payload["id"], "result": {"echo": method}}]
+
+    def methods(self) -> list[str]:
+        return [payload.get("method") for payload in self.calls]
 
 
-def run_pump(relay, frames, transport, *, url="http://x/mcp", era="legacy"):
+def stub_reachable_daemon(relay, monkeypatch) -> None:
+    """Make ``relay``'s recovery path see an alive, identified local daemon
+    without touching the network or spawning anything, so a pump test can
+    exercise re-attachment through ``_recover_unreachable_daemon``."""
+    def _never_spawn(*_args, **_kwargs):
+        raise AssertionError("an alive daemon must not be respawned")
+
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
+    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: True)
+    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
+    monkeypatch.setattr(relay, "_native_lifecycle_disabled", lambda: False)
+    monkeypatch.setattr(relay, "_maybe_spawn_daemon", _never_spawn)
+
+
+def run_pump(relay, frames, transport, *, url="http://x/mcp"):
     """Drive the relay over scripted host frames and return its responses."""
-    transport._terminated = relay._SessionTerminated
+    transport._endpoint_changed = relay._EndpointChanged
     incoming = io.StringIO("".join(json.dumps(frame) + "\n" for frame in frames))
     outgoing = io.StringIO()
     original_post = relay._post_jsonrpc
-    prior_era = os.environ.get("DAECORE_RELAY_ERA")
     relay._post_jsonrpc = transport
-    if era is None:
-        os.environ.pop("DAECORE_RELAY_ERA", None)
-    else:
-        os.environ["DAECORE_RELAY_ERA"] = era
     try:
         relay.run_relay(incoming, outgoing, url=url, timeout=5.0)
     finally:
         relay._post_jsonrpc = original_post
-        if prior_era is None:
-            os.environ.pop("DAECORE_RELAY_ERA", None)
-        else:
-            os.environ["DAECORE_RELAY_ERA"] = prior_era
     return [json.loads(line) for line in outgoing.getvalue().splitlines() if line.strip()]
 
 
@@ -129,8 +123,10 @@ def run_http_server(handler_cls):
 
 
 __all__ = [
+    "DISCOVER_RESULT",
     "FakeTransport",
     "LOOPBACK",
+    "stub_reachable_daemon",
     "RELAY_FILE",
     "ROOT",
     "SRC",

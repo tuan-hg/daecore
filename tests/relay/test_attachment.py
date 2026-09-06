@@ -313,7 +313,7 @@ def test_close_catches_a_lease_published_at_the_join_boundary(monkeypatch):
 def test_pidfile_ipv6_host_is_bracketed(monkeypatch, tmp_path, kind):
     home = tmp_path / "home"
     home.mkdir()
-    payload = {"pid": 123, "host": "::1", "port": 7424}
+    payload = {"schema": 2, "pid": 123, "host": "::1", "port": 7424}
     (home / "daemon.pid").write_text(json.dumps(payload), encoding="utf-8")
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
@@ -329,7 +329,7 @@ def test_pidfile_ipv6_host_is_bracketed(monkeypatch, tmp_path, kind):
 def test_boolean_pidfile_port_falls_back_to_default(monkeypatch, tmp_path, kind):
     home = tmp_path / "home"
     home.mkdir()
-    payload = {"pid": 123, "host": "127.0.0.1", "port": True}
+    payload = {"schema": 2, "pid": 123, "host": "127.0.0.1", "port": True}
     (home / "daemon.pid").write_text(json.dumps(payload), encoding="utf-8")
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.setenv("DAECORE_DAEMON_PORT", "7424")

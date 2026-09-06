@@ -6,6 +6,39 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Removed: the relay's second upstream protocol and the `DAECORE_RELAY_ERA`
+  pin (2026-09-05).** The relay carried two ways of talking to the daemon — the
+  pre-2026 session handshake and the 2026-07-28 sessionless protocol — and
+  negotiated between them on every attachment and every daemon swap. Every
+  supported daemon has answered `server/discover` since the sessionless
+  cutover, so the second path could only downgrade a healthy attachment, and
+  its fallback turned a daemon that was merely refusing frames into a
+  handshake conversation the daemon never asked for. The relay now speaks one
+  protocol: it discovers the daemon, answers the host's `initialize` from that
+  result, and posts every request sessionless. A process at the daemon address
+  that answers no `server/discover` is no longer read as an older daemon: the
+  handshake is answered with a distinct error naming what answered and
+  pointing at `daecore restart`, while a daemon that refuses the probe with
+  its own error has that error relayed, and a daemon that is merely not ready
+  is waited for. A bodyless 404 mid-conversation now takes the same recovery
+  path as an unreachable daemon: the relay proves the listener's identity,
+  re-attaches, replays a protocol read once, and fails a tool call back.
+  Everything else the host sees is unchanged, including the at-most-once rule
+  for tool calls across a swap.
+
+- **Removed: a pre-schema daemon pidfile is no longer read (2026-09-05).** A
+  `daemon.pid` holding only a process id, or an object with no `schema` field,
+  was written by daemons before 2026-08-25 and was still parsed — trusted far
+  enough to prove liveness and drive the replacement of that daemon. No
+  supported daemon writes one, so the shape now reads as no record at all and
+  the endpoint it names is never adopted. This runtime terminates only a
+  daemon it can identify, so `daecore restart` and `daecore update` leave a
+  daemon that old running and say so; stop it with the runtime that started
+  it, then `daecore restart` starts the current one. `daecore status` reports
+  such a file as a pidfile this runtime cannot read rather than as an empty
+  home. A pidfile from a NEWER runtime than this one is still recognized and
+  still replacement-only.
+
 - **Fixed: the installed verification waits for a new memory to be indexed
   (2026-09-05).** Writing a memory commits the record and the obligation to
   project it; the daemon projects it into the served index afterwards, which on

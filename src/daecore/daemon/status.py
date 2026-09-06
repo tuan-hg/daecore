@@ -49,11 +49,15 @@ def build_snapshot(
     )
     alive = bool(identity_complete and process_alive)
     health = None
-    health_error = (
-        "daemon_identity_unavailable"
-        if process_alive and not identity_complete
-        else None
-    )
+    if process_alive and not identity_complete:
+        health_error = "daemon_identity_unavailable"
+    elif pid_record is None and _pidfile_present(home):
+        # A daemon.pid this runtime cannot read (a pre-schema shape, or
+        # damage): its endpoint is never adopted, but a status that said
+        # "no daemon" would hide the process that may still be serving.
+        health_error = "daemon_pidfile_unreadable"
+    else:
+        health_error = None
     if alive and host is not None and port is not None:
         probe_host = _loopback_host(str(host))
         if probe_host is None:
@@ -209,6 +213,13 @@ def _read_pidfile(home: Path) -> PidfileRead | None:
     except OSError:
         return None
     return record
+
+
+def _pidfile_present(home: Path) -> bool:
+    try:
+        return (home / "daemon.pid").is_file()
+    except OSError:
+        return False
 
 
 def _coerce_float(value: Any) -> float | None:

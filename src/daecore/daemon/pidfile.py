@@ -28,11 +28,11 @@ Runtime state           ``state``, ``pid``
 Assurance probes        ``pid`` (liveness input only)
 ======================  =====================================================
 
-A document without a ``schema`` field is a legacy shape (rich dict, draining
-dict, or bare integer PID) from a pre-schema daemon; it is classified
-``legacy`` and is trusted only far enough to validate liveness and drive
-replacement of that daemon. A document with a newer schema than this runtime
-understands is ``unsupported`` and receives the same replacement-only trust.
+A document without a ``schema`` field (a bare integer PID or a pre-schema
+dict) is malformed: no supported daemon writes one, so a reader treats it as
+no record. A document with a newer schema than this runtime understands is
+``unsupported`` and is trusted only far enough to validate liveness and drive
+replacement of that daemon.
 
 The document parser and the schema and state constants live in
 ``daecore.relay``, which the stable stdio relay runs from without this
@@ -103,8 +103,8 @@ def _publish_payload(path: Path, payload: bytes) -> None:
 class PidfileRead:
     """One classified parse of a pidfile document.
 
-    ``kind`` is ``'current'`` (this schema), ``'legacy'`` (pre-schema shapes,
-    including a bare integer PID), or ``'unsupported'`` (newer schema).
+    ``kind`` is ``'current'`` (this schema) or ``'unsupported'`` (newer
+    schema).
     ``fields`` carries the raw surviving key/value pairs for display and for
     the caller-specific trust rows above.
     """
@@ -221,7 +221,7 @@ def transition_state(path: Path, state: str, *, pid: int) -> None:
     """Rewrite the pidfile with ``state`` changed and identity preserved.
 
     Only the process named by an existing current-schema record may change
-    it. A missing, unreadable, legacy, unsupported, or foreign-process record
+    it. A missing, unreadable, unsupported, or foreign-process record
     is never replaced: doing so could either discard the endpoint/token or
     let a retiring process overwrite a successor daemon's identity.
     """

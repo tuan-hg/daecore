@@ -169,7 +169,7 @@ def _read_pidfile():
     """Return the classified pidfile record, or None if absent / corrupt.
 
     Preserve ``kind`` instead of flattening to fields: current records may be
-    adopted, while legacy/newer records are replacement-only evidence. Losing
+    adopted, while newer records are replacement-only evidence. Losing
     that label would let a future schema silently inherit this runtime's trust.
     Tolerates a partial file because publication is write-then-rename.
     """
@@ -843,7 +843,7 @@ def _pidfile_daemon_pid(
     """
     pidfile_record = _read_pidfile()
     if pidfile_record is None or pidfile_record.kind not in {
-        'current', 'legacy', 'unsupported',
+        'current', 'unsupported',
     }:
         return None
     pidfile = pidfile_record.fields

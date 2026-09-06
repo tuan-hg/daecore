@@ -189,13 +189,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'this marker alone grants nothing (process plumbing, not an operator knob)',
         OwnerCategory.DAEMON,
     ),
-    'DAECORE_RELAY_ERA': EnvVar(
-        'DAECORE_RELAY_ERA', str, None,
-        'Pins the native-free relay to one protocol era for transport drills; '
-        'ordinary hosts auto-negotiate (process plumbing, not an operator knob)',
-        OwnerCategory.DAEMON,
-        documented=False,
-    ),
     'DAECORE_WMI_SPAWN_COMMAND': EnvVar(
         'DAECORE_WMI_SPAWN_COMMAND', str, None,
         'Carries one already-rendered daemon command into the short-lived '

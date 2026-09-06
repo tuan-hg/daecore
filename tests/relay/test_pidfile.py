@@ -32,22 +32,14 @@ def relay():
 # --------------------------------------------------------------------------- #
 
 
-def test_attach_parse_reads_a_bare_integer_as_a_legacy_running_daemon(relay):
-    """A pre-schema daemon wrote nothing but its pid; it still classifies."""
-    record = relay.parse_pidfile_document("4321")
-
-    assert record == {
-        "kind": "legacy",
-        "schema": None,
-        "state": "running",
-        "pid": 4321,
-        "fields": {"pid": 4321},
-    }
+def test_attach_parse_refuses_a_bare_integer(relay):
+    """No supported daemon writes only its pid; the shape is malformed."""
+    assert relay.parse_pidfile_document("4321") is None
 
 
-def test_attach_parse_tolerates_whitespace_around_a_bare_integer(relay):
+def test_attach_parse_tolerates_whitespace_around_a_document(relay):
     """The daemon wrote-then-renamed, but a reader may still see stray newlines."""
-    assert relay.parse_pidfile_document("  4321\n")["pid"] == 4321
+    assert relay.parse_pidfile_document("  " + _current_document() + "\n")["pid"] == 4321
 
 
 def test_attach_parse_surfaces_the_current_schema_fields_verbatim(relay):
@@ -64,15 +56,12 @@ def test_attach_parse_surfaces_the_current_schema_fields_verbatim(relay):
     assert record["fields"]["tool_timeout_sec"] == 30.0
 
 
-def test_attach_parse_classifies_a_pre_schema_dict_as_legacy(relay):
-    """A rich dict with no ``schema`` key predates the versioned contract."""
+def test_attach_parse_refuses_a_pre_schema_dict(relay):
+    """A rich dict with no ``schema`` key predates the versioned contract;
+    its endpoint is never adopted."""
     document = json.dumps({"pid": 4321, "host": LOOPBACK, "port": 7424})
 
-    record = relay.parse_pidfile_document(document)
-
-    assert record["kind"] == "legacy"
-    assert record["schema"] is None
-    assert record["fields"]["host"] == LOOPBACK
+    assert relay.parse_pidfile_document(document) is None
 
 
 def test_attach_parse_classifies_a_newer_schema_as_unsupported(relay):

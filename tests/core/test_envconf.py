@@ -32,10 +32,9 @@ class EntryStubVarsTests(unittest.TestCase):
         self.assertNotIn('DAECORE_INSTALL_TRANSACTION_ID', unknown)
 
     def test_internal_relay_process_vars_are_owned_but_not_documented(self):
-        for name in ('DAECORE_RELAY_ERA', 'DAECORE_WMI_SPAWN_COMMAND'):
-            spec = envconf.REGISTRY[name]
-            self.assertIs(spec.owner, OwnerCategory.DAEMON)
-            self.assertFalse(spec.documented)
+        spec = envconf.REGISTRY['DAECORE_WMI_SPAWN_COMMAND']
+        self.assertIs(spec.owner, OwnerCategory.DAEMON)
+        self.assertFalse(spec.documented)
 
 
 class GetTests(unittest.TestCase):

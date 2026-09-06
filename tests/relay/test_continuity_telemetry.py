@@ -30,7 +30,7 @@ def _run_relay_with(observer, monkeypatch, *, outcomes: list[str]) -> io.StringI
     """Run the pump over len(outcomes) frames; 'fail' raises unreachable."""
     calls = iter(outcomes)
 
-    def fake_forward(url, frame, state, session, out, timeout):
+    def fake_forward(url, frame, state, session, out):
         if next(calls) == 'fail':
             raise mcp_relay._DaemonUnreachable('boom', never_sent=True)
 
@@ -80,7 +80,7 @@ class RelayObserverTests:
         seen: list[str] = []
         outcomes = iter(['fail', 'settle', 'ok'])
 
-        def fake_forward(url, frame, state, session, out, timeout):
+        def fake_forward(url, frame, state, session, out):
             step = next(outcomes)
             if step == 'fail':
                 raise mcp_relay._DaemonUnreachable('boom', never_sent=True)
@@ -241,7 +241,7 @@ class NeverSentClassificationTests:
                 mcp_relay._post_jsonrpc(
                     f'http://127.0.0.1:{port}/mcp',
                     {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call'},
-                    session_id=None, timeout=5.0, era=mcp_relay._ERA_LEGACY,
+                    timeout=5.0,
                     # A stub endpoint the test named: no local secret describes it.
                     explicit=True,
                 )
@@ -292,7 +292,7 @@ class DrainingRecoveryTests:
         mcp_relay._recover_unreachable_daemon(
             'http://127.0.0.1:1/mcp', '127.0.0.1', 1,
             {'jsonrpc': '2.0', 'id': 7, 'method': 'tools/call'},
-            state, {'id': None, 'timeout': 1.0, 'era': None, 'discover': None},
+            state, {'timeout': 1.0, 'attached': False, 'discover': None},
             out, 0.2, never_sent=True, draining=draining,
         )
         return spawned
@@ -329,7 +329,7 @@ class DrainingRecoveryTests:
             'http://127.0.0.1:1/mcp', '127.0.0.1', 1,
             {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
             mcp_relay._RelayState(),
-            {'id': None, 'timeout': 1.0, 'era': None, 'discover': None},
+            {'timeout': 1.0, 'attached': False, 'discover': None},
             io.StringIO(), 0.2, never_sent=True,
         )
 

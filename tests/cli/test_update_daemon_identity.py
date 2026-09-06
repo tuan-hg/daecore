@@ -62,15 +62,16 @@ def _stop_with_pidfile(tmp_path, monkeypatch, content, *, health_owned=True,
     )
 
 
-@pytest.mark.parametrize('payload', [
-    {'pid': 4242, 'host': '127.0.0.1', 'port': 7424},
-    {'schema': PIDFILE_SCHEMA, 'state': 'running', 'pid': 4242,
-     'host': '127.0.0.1', 'port': 7424},
-])
+_CURRENT = {
+    'schema': PIDFILE_SCHEMA, 'state': 'running', 'pid': 4242,
+    'host': '127.0.0.1', 'port': 7424,
+}
+
+
 def test_matching_pidfile_and_daecore_health_pid_is_terminated(
-    tmp_path, monkeypatch, payload,
+    tmp_path, monkeypatch,
 ):
-    probe = _stop_with_pidfile(tmp_path, monkeypatch, json.dumps(payload))
+    probe = _stop_with_pidfile(tmp_path, monkeypatch, json.dumps(_CURRENT))
     assert probe.result is True
     probe.terminate.assert_called_once_with(4242)
     assert not probe.pidfile.exists()
@@ -78,16 +79,22 @@ def test_matching_pidfile_and_daecore_health_pid_is_terminated(
     assert probe.health_claims.call_args.args[0]['pid'] == 4242
 
 
-def test_bare_pid_is_not_process_ownership(tmp_path, monkeypatch):
-    probe = _stop_with_pidfile(tmp_path, monkeypatch, '4244')
+@pytest.mark.parametrize('content', [
+    '4244',
+    json.dumps({'pid': 4242, 'host': '127.0.0.1', 'port': 7424}),
+])
+def test_a_pre_schema_pidfile_proves_no_ownership(tmp_path, monkeypatch, content):
+    """A bare pid or a schema-less dict is no record: with the endpoint live,
+    ownership cannot be proven and nothing is signalled."""
+    probe = _stop_with_pidfile(tmp_path, monkeypatch, content)
     assert isinstance(probe.result, RuntimeError)
-    assert 'does not carry a valid endpoint' in str(probe.result)
+    assert 'ownership cannot be proven' in str(probe.result)
     probe.terminate.assert_not_called()
     probe.health_claims.assert_not_called()
 
 
 def test_health_pid_must_match_the_pidfile(tmp_path, monkeypatch):
-    raw = json.dumps({'pid': 4242, 'host': '127.0.0.1', 'port': 7424})
+    raw = json.dumps(_CURRENT)
     probe = _stop_with_pidfile(tmp_path, monkeypatch, raw, health_pid=9999)
     assert isinstance(probe.result, RuntimeError)
     assert 'different processes' in str(probe.result)
@@ -96,7 +103,7 @@ def test_health_pid_must_match_the_pidfile(tmp_path, monkeypatch):
 
 
 def test_non_daecore_health_never_reaches_process_termination(tmp_path, monkeypatch):
-    raw = json.dumps({'pid': 4242, 'host': '127.0.0.1', 'port': 7424})
+    raw = json.dumps(_CURRENT)
     probe = _stop_with_pidfile(tmp_path, monkeypatch, raw, health_owned=False)
     assert isinstance(probe.result, RuntimeError)
     assert 'does not prove Daecore identity' in str(probe.result)
@@ -165,7 +172,7 @@ def test_daemon_refusal_of_the_candidate_stops_no_process(tmp_path, monkeypatch)
     # A pidfile with no recorded version cannot pre-judge the candidate, so
     # the daemon itself does: /admin/replace answers 409, the sender reads
     # 'refused', and the running process is left exactly as it was.
-    raw = json.dumps({'pid': 4242, 'host': '127.0.0.1', 'port': 7424})
+    raw = json.dumps(_CURRENT)
     probe = _stop_with_pidfile(
         tmp_path, monkeypatch, raw,
         replacement_version='9.9.8', drain='refused',

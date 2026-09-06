@@ -327,8 +327,7 @@ def _read_pid_state() -> tuple[str, int] | None:
     """Classified ``daemon.pid`` read via the one schema-aware parser.
 
     Returns ``(state, pid)``: schema-2 records carry ``"running"`` /
-    ``"draining"`` (the legacy bare-integer and pre-schema forms default to
-    ``"running"``); ``pid`` is 0 when the record carries none. None on
+    ``"draining"``; ``pid`` is 0 when the record carries none. None on
     missing / unparseable / empty.
     """
     from daecore.daemon.pidfile import read_pidfile

@@ -824,7 +824,7 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
         claimed_host = str(data['host'])
         claimed_port = int(data['port'])
     except (KeyError, TypeError, ValueError):
-        return None  # unreadable shape (legacy bare-int included) — stale
+        return None  # unreadable shape — stale
 
     # Check process liveness
     alive = False

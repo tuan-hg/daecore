@@ -100,6 +100,12 @@ def _make_target(home_dir: Path, name: str = "daecore-1.0.0") -> Path:
 
 
 def _write_pid(home_dir: Path, content: str) -> None:
+    """Write a current-schema pidfile from a bare pid or a JSON field dict;
+    an empty string leaves the file empty."""
+    if content.isdigit():
+        content = json.dumps({"schema": 2, "state": "running", "pid": int(content)})
+    elif content.startswith("{"):
+        content = json.dumps({"schema": 2, **json.loads(content)})
     (home_dir / "daemon.pid").write_text(content)
 
 

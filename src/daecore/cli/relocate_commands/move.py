@@ -305,7 +305,7 @@ def _read_daemon_pid(source: Path) -> int | None:
         return None
     if (
         record is None
-        or record.kind not in {'current', 'legacy'}
+        or record.kind != 'current'
         or record.pid is None
         or record.pid <= 0
     ):

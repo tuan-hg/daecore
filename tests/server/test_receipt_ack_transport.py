@@ -3,7 +3,7 @@
 `tests/conftest.py` installs a fake MCP server module for the whole pytest
 process, so the only place the real SDK's inbound envelope ladder runs is a
 fresh subprocess. This probe builds the acknowledgement exactly as the relay
-does, drives the real ``daecore.server`` application on the 2026 era, and
+does, drives the real ``daecore.server`` application on the 2026 protocol, and
 then reads the encrypted store: the claim under test is not the outcome
 string but that one rank-1 owned delivery leaves exactly one settlement
 row, one query occurrence, its result link, one qualifying ``DELIVERED``
@@ -87,8 +87,8 @@ app = srv.mcp.streamable_http_app()
 
 
 async def drive(frame):
-    """One POST on the sessionless era, exactly as the relay sends it."""
-    headers = relay._era_headers(frame, session_id=None, era=relay._ERA_MODERN)
+    """One POST on the sessionless protocol, exactly as the relay sends it."""
+    headers = relay._daemon_headers(frame)
     payload = json.dumps(frame).encode('utf-8')
     messages, sent, never = [], False, asyncio.Event()
 
@@ -140,7 +140,7 @@ async def session():
         assert delivery.outstanding_count() == 1
 
         # The relay's real request settles.
-        ack = relay._ack_request(token, digest, relay._RelayState(), relay._ERA_MODERN)
+        ack = relay._ack_request(token, digest, relay._RelayState())
         status, frames = await drive(ack)
         assert status == 200, (status, frames)
         answer = next(f for f in frames if f.get('id') == ack['id'])
@@ -148,7 +148,7 @@ async def session():
         assert answer['result']['credited'] == [record.id]
 
         # A replay is a duplicate and writes nothing twice.
-        again = relay._ack_request(token, digest, relay._RelayState(), relay._ERA_MODERN)
+        again = relay._ack_request(token, digest, relay._RelayState())
         status, frames = await drive(again)
         assert relay._classify_ack_frames(frames, again['id']) == relay.ACK_OUTCOME_DUPLICATE
     finally:

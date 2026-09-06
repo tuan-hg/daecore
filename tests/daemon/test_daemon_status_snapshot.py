@@ -251,7 +251,11 @@ def test_foreign_health_cannot_claim_the_daemon(tmp_path, monkeypatch) -> None:
     assert snapshot["health_error"] == "daemon_identity_mismatch"
 
 
-def test_legacy_pid_reuse_cannot_claim_a_running_daemon(tmp_path, monkeypatch) -> None:
+def test_a_pre_schema_pidfile_never_claims_a_running_daemon(tmp_path, monkeypatch) -> None:
+    """A bare-integer pidfile is not a record even when that pid is alive:
+    its endpoint is never probed, and the snapshot still says a pidfile is
+    present that this runtime cannot read, so status does not report an
+    empty home."""
     (tmp_path / "daemon.pid").write_text("12345", encoding="utf-8")
     monkeypatch.setattr("daecore.daemon.filelock.pid_is_alive", lambda _pid: True)
     monkeypatch.setattr(
@@ -262,7 +266,15 @@ def test_legacy_pid_reuse_cannot_claim_a_running_daemon(tmp_path, monkeypatch) -
     snapshot = build_snapshot(daecore_home=tmp_path, now=1000.0)
 
     assert snapshot["alive"] is False
-    assert snapshot["health_error"] == "daemon_identity_unavailable"
+    assert snapshot["pid"] is None
+    assert snapshot["health_error"] == "daemon_pidfile_unreadable"
+
+
+def test_an_absent_pidfile_reports_no_error(tmp_path) -> None:
+    snapshot = build_snapshot(daecore_home=tmp_path, now=1000.0)
+
+    assert snapshot["alive"] is False
+    assert snapshot["health_error"] is None
 
 
 def test_non_loopback_pidfile_endpoint_is_never_probed(tmp_path, monkeypatch) -> None:
