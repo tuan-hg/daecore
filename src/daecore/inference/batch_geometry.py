@@ -1,0 +1,272 @@
+"""Batch geometry for accelerated sessions, planned against the live device budget.
+
+An accelerated realization is qualified with a memory model — resident
+session cost plus a marginal cost per row per padded token — and a time
+reference. A session turns that model into concrete batch sizes from the
+budget the device reports when the session is built, re-plans when the
+budget itself moves (another process took or released memory), learns a
+lower ceiling for a length bucket the moment the device refuses an
+allocation, and treats a batch that ran far slower than its reference as
+the silent overflow Windows produces instead of an error. Row counts are
+therefore never a swept constant: the same graph runs sixteen rows on an
+8 GB card with nothing else resident and four beside a resident reranker.
+"""
+from __future__ import annotations
+
+import math
+import threading
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from daecore.inference.device_memory import DeviceMemory
+
+PAD_MULTIPLE = 32
+_MIB = 1024 * 1024
+_BUDGET_MOVE_FRACTION = 0.10
+_SPILL_FACTOR = 6.0
+# A warm batch is read as paged only when it exceeds its reference by the
+# spill factor AND by this much wall time: scheduler jitter on a short batch
+# is tens of milliseconds, paging on the batches large enough to page is
+# seconds, and a mis-read halves a bucket for the session's life.
+_SPILL_FLOOR_SECONDS = 0.25
+
+_OUT_OF_MEMORY_MARKERS = (
+    'out of memory',
+    'not enough memory resources',
+    '8007000e',
+    'e_outofmemory',
+    'failed to allocate memory',
+    'cudaerrormemoryallocation',
+    'cudnn_status_alloc_failed',
+    'cublas_status_alloc_failed',
+    'bad allocation',
+)
+
+
+@dataclass(frozen=True)
+class RealizationGeometry:
+    """The qualified batch envelope and memory model of one accelerated realization.
+
+    ``floor_rows`` always fits the smallest host the realization is
+    qualified for and is what a session plans with when the device budget
+    cannot be read; ``max_rows`` is the qualified ceiling no budget may
+    exceed, which also bounds how many distinct shapes DirectML compiles.
+    ``bytes_per_row_token`` is the marginal device cost of one row of one
+    padded token, measured at ``max_tokens`` where attention scratch is
+    largest, so shorter rows are planned conservatively.
+    """
+
+    max_tokens: int
+    floor_rows: int
+    max_rows: int
+    session_bytes: int
+    bytes_per_row_token: int
+    reference_ms_per_row: float
+    headroom_fraction: float = 0.10
+    headroom_floor_bytes: int = 512 * _MIB
+
+    def __post_init__(self) -> None:
+        if self.max_tokens <= 0 or self.floor_rows <= 0 or self.max_rows < self.floor_rows:
+            raise ValueError('realization geometry rows and tokens must be positive with floor <= max')
+        if self.session_bytes < 0 or self.bytes_per_row_token <= 0 or self.reference_ms_per_row <= 0:
+            raise ValueError('realization geometry costs must be positive')
+
+    def headroom(self, budget_bytes: int) -> int:
+        return max(self.headroom_floor_bytes, int(budget_bytes * self.headroom_fraction))
+
+    def batch_bytes(self, rows: int, padded_tokens: int) -> int:
+        return rows * padded_tokens * self.bytes_per_row_token
+
+    def expected_seconds(self, rows: int, padded_tokens: int) -> float:
+        # Attention cost grows faster than linearly with length; a linear
+        # scale is the conservative reference for shorter rows.
+        return rows * self.reference_ms_per_row * (padded_tokens / self.max_tokens) / 1000.0
+
+
+def padded_length(tokens: int, *, multiple: int = PAD_MULTIPLE) -> int:
+    """The padded row length the tokenizer will produce for ``tokens``."""
+    return max(multiple, int(math.ceil(max(1, tokens) / multiple)) * multiple)
+
+
+def is_out_of_memory(exc: BaseException) -> bool:
+    """Whether a runtime exception is the device refusing an allocation."""
+    text = str(exc).casefold()
+    return any(marker in text for marker in _OUT_OF_MEMORY_MARKERS)
+
+
+class SessionGeometry:
+    """The live batch plan of one accelerated session.
+
+    Capacity is what the device leaves this session beyond its own resident
+    cost and a headroom: the physical memory other processes are not using,
+    bounded by the OS budget for this process where one exists. This
+    session's own arena growth is excluded from that arithmetic (the runtime
+    keeps freed blocks, so a plan read from raw "used" would shrink under
+    its own footprint); another application claiming memory moves the plan
+    once capacity has moved by more than ten percent. A refused allocation
+    halves the learned ceiling of its length bucket for the session's
+    lifetime; a warm batch slower than six times its reference is treated
+    the same way, since Windows pages an over-budget allocation instead of
+    refusing it.
+    """
+
+    def __init__(self, geometry: RealizationGeometry, reading: DeviceMemory | None) -> None:
+        self.geometry = geometry
+        self._lock = threading.Lock()
+        self._capacity_bytes: int | None = None
+        self._sources: tuple[str, ...] = ()
+        self._high_water_bytes = 0
+        self._ceilings: dict[int, int] = {}
+        # Rows per padded length are fixed once planned so a session presents
+        # each input shape repeatedly: DirectML compiles kernels per shape,
+        # and a plan that drifted with every batch would compile forever.
+        self._planned_rows: dict[int, int] = {}
+        self._seen_shapes: set[tuple[int, int]] = set()
+        self._overflow_events = 0
+        self.observe_budget(reading)
+
+    @property
+    def capacity_bytes(self) -> int | None:
+        return self._capacity_bytes
+
+    @property
+    def overflow_events(self) -> int:
+        return self._overflow_events
+
+    def observe_budget(self, reading: DeviceMemory | None) -> bool:
+        """Re-plan from ``reading`` when the capacity it implies moved; True when it did."""
+        if reading is None:
+            return False
+        geometry = self.geometry
+        with self._lock:
+            capacity = reading.capacity_bytes(
+                session_bytes=geometry.session_bytes,
+                headroom_bytes=geometry.headroom(reading.total_bytes),
+                own_bytes=geometry.session_bytes + self._high_water_bytes,
+            )
+            if capacity is None:
+                return False
+            previous = self._capacity_bytes
+            self._sources = tuple(reading.sources)
+            if previous is not None and abs(capacity - previous) <= previous * _BUDGET_MOVE_FRACTION:
+                return False
+            self._capacity_bytes = capacity
+            self._planned_rows.clear()
+            return True
+
+    def memory_limit_bytes(self) -> int | None:
+        """The hard device allocation cap for this session, when capacity is known.
+
+        Handing this to a runtime that can enforce it turns the silent
+        overflow into a refused allocation the plan can react to. The cap
+        never sits below the session plus one row at the realization's token
+        ceiling: a contended device that leaves less than that still gets to
+        try a single row, and the device — not an arena starved by its own
+        cap — says whether the row fits.
+        """
+        with self._lock:
+            return self._memory_limit_locked()
+
+    def _memory_limit_locked(self) -> int | None:
+        if self._capacity_bytes is None:
+            return None
+        geometry = self.geometry
+        one_row = geometry.batch_bytes(1, geometry.max_tokens)
+        return geometry.session_bytes + max(self._capacity_bytes, one_row)
+
+    def rows_for(self, padded_tokens: int) -> int:
+        geometry = self.geometry
+        tokens = max(PAD_MULTIPLE, int(padded_tokens))
+        with self._lock:
+            rows = self._planned_rows.get(tokens)
+            if rows is None:
+                if self._capacity_bytes is None:
+                    rows = geometry.floor_rows
+                else:
+                    rows = self._capacity_bytes // geometry.batch_bytes(1, tokens)
+                    rows = max(1, min(geometry.max_rows, rows))
+                self._planned_rows[tokens] = rows
+            ceiling = self._ceilings.get(tokens)
+            if ceiling is not None:
+                rows = min(rows, ceiling)
+            rows = max(1, rows)
+            self._high_water_bytes = max(self._high_water_bytes, geometry.batch_bytes(rows, tokens))
+            return rows
+
+    def note_overflow(self, rows: int, padded_tokens: int) -> int | None:
+        """Halve the ceiling of ``padded_tokens`` after a refused or paged batch.
+
+        Returns the new ceiling, or ``None`` when a single row already
+        overflowed — that is not a geometry problem but a provider fault.
+        """
+        tokens = max(PAD_MULTIPLE, int(padded_tokens))
+        with self._lock:
+            self._overflow_events += 1
+            if rows <= 1:
+                return None
+            ceiling = max(1, rows // 2)
+            current = self._ceilings.get(tokens)
+            self._ceilings[tokens] = ceiling if current is None else min(current, ceiling)
+            return self._ceilings[tokens]
+
+    def ran_like_overflow(self, rows: int, padded_tokens: int, seconds: float) -> bool:
+        """Whether a completed batch ran like paged overflow.
+
+        The first run of an input shape is never judged: DirectML compiles
+        that shape's kernels on first use, which costs seconds and looks
+        exactly like paging. Only a shape the session has already run warm
+        can be slow for memory reasons.
+        """
+        shape = (int(rows), max(PAD_MULTIPLE, int(padded_tokens)))
+        with self._lock:
+            if shape not in self._seen_shapes:
+                self._seen_shapes.add(shape)
+                return False
+        expected = self.geometry.expected_seconds(rows, padded_tokens)
+        return rows > 1 and seconds > max(
+            expected * _SPILL_FACTOR, expected + _SPILL_FLOOR_SECONDS,
+        )
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {
+                'capacity_bytes': self._capacity_bytes,
+                'memory_limit_bytes': self._memory_limit_locked(),
+                'sources': list(self._sources),
+                'learned_ceilings': dict(self._ceilings),
+                'overflow_events': self._overflow_events,
+            }
+
+
+def plan_batches(
+    token_lengths: Sequence[int],
+    *,
+    rows_for,
+    pad_multiple: int = PAD_MULTIPLE,
+) -> list[list[int]]:
+    """Group row indexes, longest first, so each group fits its padded length.
+
+    ``rows_for(padded_tokens)`` answers how many rows of that padded length
+    may share one batch. Groups are formed over the length-sorted order the
+    caller already uses for padding efficiency, so every row in a group is
+    no longer than the row that sized it.
+    """
+    order = sorted(range(len(token_lengths)), key=lambda index: token_lengths[index], reverse=True)
+    groups: list[list[int]] = []
+    position = 0
+    while position < len(order):
+        padded = padded_length(token_lengths[order[position]], multiple=pad_multiple)
+        rows = max(1, int(rows_for(padded)))
+        groups.append(order[position:position + rows])
+        position += rows
+    return groups
+
+
+__all__ = [
+    'PAD_MULTIPLE',
+    'RealizationGeometry',
+    'SessionGeometry',
+    'is_out_of_memory',
+    'padded_length',
+    'plan_batches',
+]

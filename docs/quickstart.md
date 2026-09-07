@@ -43,9 +43,9 @@ data changes, but it keeps the daemon stopped. `daecore enable` starts the
 updated version when normal operation is restored.
 
 Install resolves the machine's execution profile automatically — headless
-installs included: DirectML on Windows x64 with a supported NVIDIA/AMD/Intel
-GPU, the CUDA hybrid on Linux x64 with supported NVIDIA hardware, CPU
-everywhere else. Every required model bundle is downloaded, verified, and
+installs included: the CUDA hybrid on Windows or Linux x64 with supported
+NVIDIA hardware, DirectML on Windows x64 with a supported AMD or Intel GPU,
+CPU everywhere else. Every required model bundle is downloaded, verified, and
 probed before the install reports ready, so first use never starts a hidden
 download. A working accelerated runtime is preserved:
 

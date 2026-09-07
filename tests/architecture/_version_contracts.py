@@ -121,6 +121,13 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='persisted-schema', compatibility='fail-soft-reset', disposition='current',
+        test_owner='tests/inference/test_provider_incidents.py', rows={
+            'src/daecore/inference/profile/incidents.py:_SCHEMA':
+                'inference.provider-circuits',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='fail-soft-reset', disposition='current',
         test_owner='tests/inference/test_execution_profile.py', rows={
             'src/daecore/inference/residency.py:RESIDENCY_PROFILE_VERSION':
                 'inference.residency-profile',
@@ -717,8 +724,8 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/server/__init__.py:writer:schema_version=2': 1,
     }),
     **_literal_group(disposition='retrieval-evaluation', rows={
-        "src/daecore/inference/classifier.py:constructor:classifier_version='mb5-v0-interim'": 1,
-        "src/daecore/inference/classifier.py:constructor:revision='6c2719f35780924b365594b9a7055074359639c6'": 1,
+        "src/daecore/inference/classifier.py:constructor:classifier_version='gliclass-std-base-v3-daecore-5facet-qint8-v2'": 1,
+        "src/daecore/inference/classifier.py:constructor:revision='8ac074c0fc0dc90911ea552c5b30ae3574168fd9'": 1,
         "src/daecore/inference/classifier.py:default:classifier_version=''": 1,
         "src/daecore/inference/lora_reranker.py:constructor:revision='f7481e6055501a30fb19d090657df9ec1f79ab2c'": 1,
         "src/daecore/inference/model/registry.py:constructor:revision='e7f32e3c00f91d699e8c43b53106206bcc72bb22'": 1,

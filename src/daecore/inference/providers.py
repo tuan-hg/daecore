@@ -97,8 +97,8 @@ def bulk_classifier_providers() -> list[str]:
     """Providers for bulk-ingest facet classification.
 
     The active profile's bulk-classification placement. Distinct from the
-    asynchronous write classifier, which stays on CPU under every profile
-    because accelerator sessions are thread-affine on the write path.
+    asynchronous write classifier, whose placement is its own: only a
+    thread-safe provider may serve the write path, which crosses threads.
     """
     return _role_chain(ModelRole.BULK_CLASSIFICATION)
 
@@ -107,10 +107,25 @@ def write_classifier_providers() -> list[str]:
     """Providers for asynchronous durable-memory classification.
 
     This route is separate from bulk ingest because the long-lived write
-    classifier crosses worker threads. The release profile keeps it on CPU;
-    callers ask the named role instead of borrowing another CPU-shaped route.
+    classifier crosses worker threads: CUDA sessions are thread-safe and the
+    CUDA profile serves writes there, DirectML's worker serialises every
+    caller and keeps writes on CPU. Callers ask the named role instead of
+    borrowing another route.
     """
     return _role_chain(ModelRole.WRITE_CLASSIFICATION)
+
+
+def classifier_providers(role: ModelRole) -> list[str]:
+    """The provider chain of one classifier role, through its named helper.
+
+    The classifier resolves its chain here rather than through the role
+    directly so a caller that pins one of the named helpers — the admission
+    benchmark pins bulk classification to CPU for a controlled run — is
+    honoured by every session the classifier builds.
+    """
+    if role is ModelRole.WRITE_CLASSIFICATION:
+        return write_classifier_providers()
+    return bulk_classifier_providers()
 
 
 def _configured_intra_op_threads() -> int | None:
@@ -206,10 +221,45 @@ def resident_session_options(
     return so
 
 
+def provider_entries(
+    providers: list[str],
+    *,
+    cuda_memory_limit_bytes: int | None = None,
+) -> list:
+    """The ``providers`` argument every product session is built with.
+
+    CUDA always runs with TensorFloat-32 disabled: ONNX Runtime enables it by
+    default on Ampere and later, which rounds fp32 matrix products to ten
+    mantissa bits and moved the release classifier's posteriors by 7.5e-4
+    against the CPU reference, past the 1e-4 parity gate; with it off the
+    same graph agrees to 2e-6. Provider parity is a release invariant, so
+    the option is not per caller. ``cuda_memory_limit_bytes`` caps the CUDA
+    arena at the budget a batch plan was made against, extended only by what
+    a request needs, so exceeding the plan is a refused allocation the plan
+    can react to instead of the silent paging Windows would do. The proof
+    session in candidate preparation uses the same entries, so what it proves
+    is what serves.
+    """
+    entries: list = []
+    for provider in providers:
+        if provider != 'CUDAExecutionProvider':
+            entries.append(provider)
+            continue
+        options = {'use_tf32': '0'}
+        if cuda_memory_limit_bytes is not None:
+            if cuda_memory_limit_bytes <= 0:
+                raise ValueError('CUDA memory limit must be positive')
+            options['gpu_mem_limit'] = str(int(cuda_memory_limit_bytes))
+            options['arena_extend_strategy'] = 'kSameAsRequested'
+        entries.append((provider, options))
+    return entries
+
+
 __all__ = [
     '_embedder_providers',
     'admission_intra_op_threads',
     'bulk_classifier_providers',
+    'provider_entries',
     'query_path_providers',
     'rerank_providers',
     'resident_intra_op_threads',

@@ -5,6 +5,7 @@ import hashlib
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -280,6 +281,9 @@ class OnnxConstructionBoundaryTests(unittest.TestCase):
             def enable_padding(self, **_kwargs):
                 pass
 
+            def no_padding(self):
+                pass
+
         class _Session:
             @staticmethod
             def get_providers():
@@ -309,6 +313,16 @@ class OnnxConstructionBoundaryTests(unittest.TestCase):
             classifier._session = None
             classifier._tok = None
             classifier._entail_idx = None
+            classifier._role = cc.ModelRole.BULK_CLASSIFICATION
+            classifier._tiers = None
+            classifier._tier_index = 0
+            classifier._campaign_provider = None
+            classifier._geometry = None
+            classifier._length_tok = None
+            classifier._lead_provider = None
+            classifier._tier_lock = threading.RLock()
+            classifier._session_generation = 0
+            classifier._primary_hold_until = 0.0
             with (
                 mock.patch.dict(sys.modules, {
                     'tokenizers': mock.Mock(Tokenizer=_Tokenizer),
@@ -327,6 +341,13 @@ class OnnxConstructionBoundaryTests(unittest.TestCase):
             'CPUExecutionProvider',
         ])
         self.assertEqual(captured['log_severity_level'], 3)
+        # The pinned DirectML realization plans its batches against the
+        # device budget and owns its own retry, so the worker's crash retry
+        # is off; a CUDA arena cap is never requested for DirectML.
+        self.assertIsNone(captured['cuda_memory_limit_bytes'])
+        self.assertFalse(captured['retry_on_crash'])
+        self.assertIsNotNone(classifier._geometry)
+        self.assertEqual(classifier._geometry.geometry.max_rows, 8)
 
 
 class ArtifactMetadataContractTests(unittest.TestCase):
@@ -434,6 +455,36 @@ class ArtifactMetadataContractTests(unittest.TestCase):
                 )
                 with self.assertRaisesRegex(ValueError, 'config'):
                     FacetClassifier(d, backend='onnx')
+
+    def test_the_pinned_identity_must_carry_the_pinned_contract_table(self):
+        """The composer reads the contract table from the pin; a staged
+        metadata file that declares the pinned identity with another table
+        would stamp atoms the composer misreads, so it is refused."""
+        from daecore.inference.classifier import CLASSIFIER_BUNDLE
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            metadata = _write_gliclass_artifact(d)
+            metadata['classifier_version'] = CLASSIFIER_BUNDLE.classifier_version
+            metadata['threshold_tables']['contract']['version'] = (
+                CLASSIFIER_BUNDLE.contract_tau_version
+            )
+            (d / 'classifier-metadata.json').write_text(
+                json.dumps(metadata), encoding='utf-8',
+            )
+            with self.assertRaisesRegex(ValueError, 'contract threshold table differs'):
+                FacetClassifier(d, backend='onnx')
+            metadata['threshold_tables']['contract']['values'] = (
+                CLASSIFIER_BUNDLE.contract_tau
+            )
+            (d / 'classifier-metadata.json').write_text(
+                json.dumps(metadata), encoding='utf-8',
+            )
+            classifier = FacetClassifier(d, backend='onnx')
+            self.assertEqual(classifier.contract_tau, CLASSIFIER_BUNDLE.contract_tau)
+            self.assertEqual(
+                classifier.contract_tau_version, CLASSIFIER_BUNDLE.contract_tau_version,
+            )
 
     def test_gliclass_requires_its_own_two_threshold_tables(self):
         with tempfile.TemporaryDirectory() as tmp:

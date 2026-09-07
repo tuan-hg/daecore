@@ -1156,6 +1156,55 @@ def cmd_update(args) -> int:
             update_lock.release()
 
 
+def _select_target_profile(accelerator, profile_record, pre_python):
+    """The profile an update activates, with the mode, source, and reason it records.
+
+    An explicit override may select only a release-registered profile this
+    machine supports (``auto`` re-resolves from hardware). An ordinary update
+    preserves the working execution profile — the persisted record is the
+    authority, never a fresh hardware probe — except that a recorded profile
+    of a superseded (or not yet activated) milestone converges to the
+    selectable successor of its mode, because this runtime's models serve
+    that one; the record keeps its mode and source. Without a record the
+    mode the active runtime realizes is adopted once, as an explicit
+    migration, after which the record is authoritative.
+    """
+    from daecore.inference import profile as execution_profile
+    from daecore.inference.accelerator import detect_runtime_mode
+
+    if accelerator:
+        resolution = execution_profile.resolve_requested(accelerator)
+        return resolution.profile, accelerator, 'explicit', resolution.reason
+    if profile_record is not None:
+        requested_mode = profile_record.requested_mode
+        requested_source = profile_record.requested_source
+        target_profile = execution_profile.get_profile(
+            profile_record.active_profile,
+        )
+        if target_profile is None:
+            resolution = execution_profile.resolve_requested(requested_mode)
+            return (
+                resolution.profile, requested_mode, requested_source,
+                f're-resolved: {resolution.reason}',
+            )
+        if not execution_profile.is_selectable(target_profile.profile_id):
+            successor = execution_profile.successor_for(target_profile)
+            return (
+                successor, requested_mode, requested_source,
+                f'{target_profile.profile_id} succeeded by '
+                f'{successor.profile_id} for mode {target_profile.mode}',
+            )
+        return (
+            target_profile, requested_mode, requested_source,
+            profile_record.selection_reason,
+        )
+    adopted_mode = detect_runtime_mode(pre_python)
+    return (
+        execution_profile.profile_for_mode(adopted_mode), 'auto', 'auto',
+        f'adopted from the active runtime ({adopted_mode})',
+    )
+
+
 def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
     """Explicitly update Daecore side-by-side, then converge host templates.
 
@@ -1219,7 +1268,6 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
     from daecore.daemon import activation
     from daecore.inference import profile as execution_profile
     from daecore.inference.accelerator import (
-        detect_runtime_mode,
         runtime_install_plan,
         verify_runtime_provider,
     )
@@ -1278,34 +1326,9 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         or profile_record.suspect is not None
     )
     try:
-        if accelerator:
-            # An explicit override may select only a release-registered
-            # profile this machine supports; `auto` re-resolves from hardware.
-            resolution = execution_profile.resolve_requested(accelerator)
-            target_profile = resolution.profile
-            selection_reason = resolution.reason
-            requested_mode, requested_source = accelerator, 'explicit'
-        elif profile_record is not None:
-            # Ordinary update preserves the working execution profile: the
-            # persisted record is the authority, never a fresh hardware probe.
-            requested_mode = profile_record.requested_mode
-            requested_source = profile_record.requested_source
-            selection_reason = profile_record.selection_reason
-            target_profile = execution_profile.get_profile(
-                profile_record.active_profile,
-            )
-            if target_profile is None:
-                resolution = execution_profile.resolve_requested(requested_mode)
-                target_profile = resolution.profile
-                selection_reason = f're-resolved: {resolution.reason}'
-        else:
-            # No record yet (first update on this release) or an unreadable
-            # one: adopt the mode the active runtime actually realizes, once,
-            # as an explicit migration — afterwards the record is authoritative.
-            adopted_mode = detect_runtime_mode(pre_python)
-            target_profile = execution_profile.profile_for_mode(adopted_mode)
-            requested_mode, requested_source = 'auto', 'auto'
-            selection_reason = f'adopted from the active runtime ({adopted_mode})'
+        (
+            target_profile, requested_mode, requested_source, selection_reason,
+        ) = _select_target_profile(accelerator, profile_record, pre_python)
     except execution_profile.ProfileNotSupported as exc:
         term.step(
             'fail',

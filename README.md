@@ -123,9 +123,9 @@ baseline; configure and evaluate a multilingual model before relying on it.
 Daecore runs one release-registered **execution profile** per installation:
 CPU, DirectML, or CUDA. A new install resolves the supported profile for the
 machine automatically — headless installs included — with fixed rules:
-Windows x64 with a supported NVIDIA/AMD/Intel GPU gets DirectML, Linux x64
-with supported NVIDIA hardware gets the CUDA hybrid, and everything else
-(no GPU, Windows ARM, macOS today) gets CPU. Every required model bundle is
+Windows or Linux x64 with supported NVIDIA hardware gets the CUDA hybrid,
+Windows x64 with a supported AMD or Intel GPU gets DirectML, and everything
+else (no GPU, Windows ARM, macOS today) gets CPU. Every required model bundle is
 downloaded, verified, and probed before the install reports ready. The base
 install finishes its approved work before replacing its own runtime; a corpus
 provider change then re-embeds existing chunks and switches runtime/index as

@@ -824,8 +824,14 @@ def create_resident_session(
     disable_cpu_fallback: bool = False,
     retry_on_crash: bool = True,
     operation_timeout_sec: float | None = None,
+    cuda_memory_limit_bytes: int | None = None,
 ):
-    """Create a resident session, isolating DirectML and keeping others local."""
+    """Create a resident session, isolating DirectML and keeping others local.
+
+    ``cuda_memory_limit_bytes`` caps the CUDA arena at the device budget the
+    caller planned against, so an over-budget batch is refused instead of
+    silently paged (see ``providers.provider_entries``).
+    """
     if providers and providers[0] == _DML_PROVIDER:
         return DirectMLSession(
             model_path,
@@ -838,7 +844,10 @@ def create_resident_session(
 
     import onnxruntime as ort
 
-    from daecore.inference.providers import resident_session_options
+    from daecore.inference.providers import (
+        provider_entries,
+        resident_session_options,
+    )
 
     options = resident_session_options(log_severity_level=log_severity_level)
     if disable_cpu_fallback:
@@ -846,7 +855,9 @@ def create_resident_session(
     return ort.InferenceSession(
         str(model_path),
         sess_options=options,
-        providers=providers,
+        providers=provider_entries(
+            providers, cuda_memory_limit_bytes=cuda_memory_limit_bytes,
+        ),
     )
 
 

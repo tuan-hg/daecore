@@ -1,0 +1,315 @@
+"""An accelerated classifier session batches by the live device budget.
+
+The planned path groups rows longest first, sizes each group from the
+realization's memory model and the budget read at the call, halves a length
+bucket the moment the device refuses it or pages it, and never silently
+drops or duplicates a row.
+"""
+import threading
+
+import pytest
+
+import daecore.inference.classifier as cc
+from daecore.inference.batch_geometry import RealizationGeometry, SessionGeometry
+from daecore.inference.classifier import FACETS, ClassifierRealization, FacetClassifier
+from daecore.inference.device_memory import DeviceMemory
+from daecore.inference.profile import incidents
+from daecore.inference.profile.incidents import ProviderCircuits
+from daecore.inference.providers import provider_entries
+
+MIB = 1024 * 1024
+GEOMETRY = RealizationGeometry(
+    max_tokens=768, floor_rows=8, max_rows=32, session_bytes=657 * MIB,
+    bytes_per_row_token=284_000, reference_ms_per_row=45.0,
+)
+
+
+class _LengthTokenizer:
+    """Token length equals character count; keeps the planning arithmetic visible."""
+
+    def encode_batch(self, texts):
+        class _Encoding:
+            def __init__(self, text):
+                self.ids = list(range(len(text)))
+
+        return [_Encoding(text) for text in texts]
+
+
+def _reading(budget_mib: int) -> DeviceMemory:
+    return DeviceMemory(
+        provider='CUDAExecutionProvider', adapter='test', total_bytes=8192 * MIB, device_used_bytes=None,
+        process_budget_bytes=budget_mib * MIB, process_used_bytes=0, sources=('test',),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _isolated_circuits(tmp_path, monkeypatch):
+    circuits = ProviderCircuits(tmp_path)
+    monkeypatch.setattr(incidents, '_persist_suspect', lambda role, reason, home: None)
+    monkeypatch.setattr(incidents, '_clear_suspect', lambda role, home: None)
+    monkeypatch.setattr(incidents, 'default_circuits', lambda: circuits)
+    return circuits
+
+
+def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_mib=None) -> FacetClassifier:
+    """An instance serving on CUDA with a planned session; a rebuild on CUDA
+    installs a session planned from ``rebuilt_budget_mib``, a fallthrough to
+    CPU installs the fixed-batch session."""
+    classifier = object.__new__(FacetClassifier)
+    classifier._length_tok = _LengthTokenizer()
+    classifier._prompt_prefix = ''
+    classifier._lead_provider = 'CUDAExecutionProvider'
+    classifier._role = cc.ModelRole.BULK_CLASSIFICATION
+    classifier._providers = None
+    classifier._tiers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
+    classifier._tier_index = 0
+    classifier._campaign_provider = None
+    classifier._session = object()
+    classifier._tier_lock = threading.RLock()
+    classifier._session_generation = 1
+    classifier._primary_hold_until = 0.0
+    classifier._geometry = SessionGeometry(GEOMETRY, None if budget_mib is None else _reading(budget_mib))
+    classifier.builds = []
+
+    def build():
+        tier = classifier._tiers[classifier._tier_index]
+        classifier.builds.append(tier)
+        classifier._lead_provider = tier
+        classifier._session = object()
+        classifier._geometry = (
+            SessionGeometry(GEOMETRY, None if rebuilt_budget_mib is None else _reading(rebuilt_budget_mib))
+            if tier == 'CUDAExecutionProvider'
+            else None
+        )
+        classifier._session_generation += 1
+
+    monkeypatch.setattr(classifier, '_build_session', build)
+    monkeypatch.setattr(cc, 'device_memory', lambda provider: None)
+    return classifier
+
+
+def _probs_recorder(calls, *, refuse=None, slow=None):
+    """A direct_probs double that records batches and can refuse or stall one."""
+    refused = {'done': False}
+
+    def direct_probs(batch):
+        calls.append(list(batch))
+        if refuse is not None and len(batch) >= refuse and not refused['done']:
+            refused['done'] = True
+            raise RuntimeError('Not enough memory resources are available to complete this operation.')
+        return [[0.1, 0.2, 0.3, 0.4, 0.5] for _ in batch]
+
+    return direct_probs
+
+
+def test_rows_are_grouped_longest_first_by_the_budget_plan(monkeypatch):
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256)
+    texts = ['a' * 700, 'b' * 100, 'c' * 700, 'd' * 40, 'e' * 320]
+    calls: list = []
+    posteriors = [{} for _ in texts]
+    progress = []
+    classifier._classify_planned(texts, _probs_recorder(calls), posteriors, lambda done, total: progress.append((done, total)))
+    rows_at_768 = classifier._geometry.rows_for(768)
+    assert rows_at_768 > 2
+    assert calls[0] == ['a' * 700, 'c' * 700, 'e' * 320, 'b' * 100, 'd' * 40][:rows_at_768]
+    assert all(posterior == dict(zip(FACETS, [0.1, 0.2, 0.3, 0.4, 0.5], strict=False)) for posterior in posteriors)
+    assert progress[-1] == (len(calls), len(calls))
+    assert [done for done, _ in progress] == list(range(1, len(calls) + 1))
+
+
+def test_an_unreadable_budget_plans_the_qualified_floor(monkeypatch):
+    classifier = _planned_classifier(monkeypatch, budget_mib=None)
+    texts = ['x' * 768] * 20
+    calls: list = []
+    classifier._classify_planned(texts, _probs_recorder(calls), [{} for _ in texts], None)
+    assert [len(batch) for batch in calls] == [8, 8, 4]
+
+
+def test_a_refused_allocation_halves_the_bucket_and_replans_only_those_rows(monkeypatch):
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256)
+    rows = classifier._geometry.rows_for(768)
+    texts = ['x' * 768] * (rows * 2)
+    calls: list = []
+    posteriors = [{} for _ in texts]
+    classifier._classify_planned(texts, _probs_recorder(calls, refuse=rows), posteriors, None)
+    assert len(calls[0]) == rows  # the refused attempt
+    assert all(len(batch) <= rows // 2 for batch in calls[1:])
+    assert sum(len(batch) for batch in calls[1:]) == len(texts)
+    assert all(posteriors)
+    assert classifier._geometry.rows_for(768) == rows // 2
+
+
+def test_a_single_refused_row_finishes_the_call_on_the_next_tier_without_an_incident(monkeypatch, capsys):
+    """Contention is not a provider fault: the row the device cannot hold at
+    any batch size runs on the floor, nothing is counted, the fallthrough is
+    announced, and the primary is held off before it is tried again."""
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256)
+    texts = ['x' * 768, 'y' * 700]
+    calls: list = []
+
+    def direct_probs(batch):
+        calls.append((classifier._lead_provider, list(batch)))
+        if classifier._lead_provider == 'CUDAExecutionProvider':
+            raise RuntimeError('CUDA out of memory')
+        return [[0.1, 0.2, 0.3, 0.4, 0.5] for _ in batch]
+
+    posteriors = [{} for _ in texts]
+    classifier._classify_planned(texts, direct_probs, posteriors, None)
+    assert all(posteriors)
+    assert classifier.builds == ['CPUExecutionProvider']
+    assert classifier._tier_index == 1 and classifier._geometry is None
+    assert calls[-1][0] == 'CPUExecutionProvider' and sorted(calls[-1][1]) == sorted(texts)
+    assert classifier._primary_hold_until > 0
+    assert incidents.default_circuits().snapshot_all() == {}
+    assert 'falls through CUDAExecutionProvider -> CPUExecutionProvider' in capsys.readouterr().err
+
+
+def test_a_refused_row_on_the_floor_propagates(monkeypatch):
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256)
+    classifier._tiers = ['CUDAExecutionProvider']
+
+    def direct_probs(batch):
+        raise RuntimeError('CUDA out of memory')
+
+    with pytest.raises(RuntimeError, match='out of memory'):
+        classifier._classify_planned(['x' * 768], direct_probs, [{}], None)
+
+
+def test_a_session_replaced_mid_call_replans_the_pending_rows_against_it(monkeypatch):
+    """A retry rebuilds the session with a fresh budget read; the rows still
+    pending follow the new plan, not the one made for the old session."""
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256, rebuilt_budget_mib=2000)
+    rows = classifier._geometry.rows_for(768)
+    assert rows > 4
+    texts = ['x' * 768] * (rows * 2)
+    calls: list = []
+
+    def direct_probs(batch):
+        calls.append(list(batch))
+        if len(calls) == 1:
+            raise RuntimeError('CUDNN_STATUS_INTERNAL_ERROR')
+        return [[0.1, 0.2, 0.3, 0.4, 0.5] for _ in batch]
+
+    posteriors = [{} for _ in texts]
+    classifier._classify_planned(texts, direct_probs, posteriors, None)
+    assert classifier.builds == ['CUDAExecutionProvider']
+    rebuilt_rows = classifier._geometry.rows_for(768)
+    assert rebuilt_rows < rows
+    # The faulted batch itself is retried whole on the rebuilt session; the
+    # rows still pending after it follow the rebuilt session's plan.
+    assert [len(batch) for batch in calls[:2]] == [rows, rows]
+    assert all(len(batch) <= rebuilt_rows for batch in calls[2:])
+    assert sum(len(batch) for batch in calls[2:]) == len(texts) - rows
+    assert all(posteriors)
+
+
+def test_a_fallthrough_mid_call_finishes_in_fixed_batches_on_the_floor(monkeypatch):
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256)
+    texts = ['x' * 768] * 100
+    calls: list = []
+
+    def direct_probs(batch):
+        calls.append((classifier._lead_provider, len(batch)))
+        if classifier._lead_provider == 'CUDAExecutionProvider':
+            raise RuntimeError('Could not find an implementation for GatherElements')
+        return [[0.1, 0.2, 0.3, 0.4, 0.5] for _ in batch]
+
+    posteriors = [{} for _ in texts]
+    classifier._classify_planned(texts, direct_probs, posteriors, None)
+    assert classifier.builds == ['CPUExecutionProvider']
+    floor_calls = [size for provider, size in calls if provider == 'CPUExecutionProvider']
+    assert sum(floor_calls) == len(texts) and max(floor_calls) == cc.BATCH_SIZE
+    assert all(posteriors)
+
+
+def test_paging_is_judged_on_the_attempt_that_answered_not_on_a_retry(monkeypatch):
+    """A retry's rebuild takes seconds; that time is not the batch's and
+    must not halve its bucket."""
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256, rebuilt_budget_mib=7256)
+    rows = classifier._geometry.rows_for(768)
+    texts = ['x' * 768] * (rows * 3)
+    calls: list = []
+
+    def direct_probs(batch):
+        calls.append(list(batch))
+        if len(calls) == 2:
+            raise RuntimeError('CUDNN_STATUS_INTERNAL_ERROR')
+        return [[0.1, 0.2, 0.3, 0.4, 0.5] for _ in batch]
+
+    # perf_counter: start/end of batch 1; start of the faulting attempt;
+    # start/end of its quick retry (the rebuild happened between); batch 3.
+    clock = iter([0.0, 0.1, 1.0, 100.0, 100.1, 200.0, 200.1] + [float(i) for i in range(300, 400)])
+    monkeypatch.setattr(cc.time, 'perf_counter', lambda: next(clock))
+    posteriors = [{} for _ in texts]
+    classifier._classify_planned(texts, direct_probs, posteriors, None)
+    assert classifier.builds == ['CUDAExecutionProvider']
+    assert classifier._geometry.snapshot()['learned_ceilings'] == {}
+    assert all(posteriors)
+
+
+def test_other_runtime_errors_propagate_untouched(monkeypatch):
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256)
+
+    def direct_probs(batch):
+        raise ValueError('input_ids has invalid dimensions')
+
+    with pytest.raises(ValueError, match='invalid dimensions'):
+        classifier._classify_planned(['x' * 10, 'y' * 10], direct_probs, [{}, {}], None)
+
+
+def test_a_batch_that_ran_like_paged_overflow_shrinks_the_remaining_queue(monkeypatch):
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256)
+    rows = classifier._geometry.rows_for(768)
+    texts = ['x' * 768] * (rows * 3)
+    calls: list = []
+    # First run of the full-row shape compiles and is not judged; the second
+    # warm run of the same shape is far slower than reference and is.
+    clock = iter([0.0, 0.1, 100.0, 1100.0] + [float(i) for i in range(2000, 2200)])
+    monkeypatch.setattr(cc.time, 'perf_counter', lambda: next(clock))
+    classifier._classify_planned(texts, _probs_recorder(calls), [{} for _ in texts], None)
+    assert [len(batch) for batch in calls[:2]] == [rows, rows]
+    assert all(len(batch) <= rows // 2 for batch in calls[2:])
+    assert sum(len(batch) for batch in calls) == len(texts)
+
+
+def test_the_bundle_derives_qualified_providers_from_its_realizations():
+    spec = cc.ClassifierBundleSpec(
+        bundle_id='daecore/classifier', hf_repo='x/y', revision='r', onnx_file='model.onnx',
+        realizations=(
+            ClassifierRealization('CPUExecutionProvider', 'k-cpu'),
+            ClassifierRealization('CUDAExecutionProvider', 'k-cuda', GEOMETRY),
+        ),
+    )
+    assert spec.qualified_providers == ('CPUExecutionProvider', 'CUDAExecutionProvider')
+    assert spec.realization_for('CUDAExecutionProvider').geometry is GEOMETRY
+    assert spec.realization_for('DmlExecutionProvider') is None
+    assert cc.CLASSIFIER_BUNDLE.qualified_providers == (
+        'CPUExecutionProvider', 'CUDAExecutionProvider', 'DmlExecutionProvider',
+    )
+    assert cc.CLASSIFIER_BUNDLE.realization_for('CPUExecutionProvider').geometry is None
+    for provider in ('CUDAExecutionProvider', 'DmlExecutionProvider'):
+        geometry = cc.CLASSIFIER_BUNDLE.realization_for(provider).geometry
+        assert (geometry.floor_rows, geometry.max_rows, geometry.max_tokens) == (4, 8, cc.GLICLASS_MAX_LEN)
+
+
+class TestProviderEntries:
+    def test_cuda_always_runs_without_tensorfloat32(self):
+        assert provider_entries(['CUDAExecutionProvider', 'CPUExecutionProvider']) == [
+            ('CUDAExecutionProvider', {'use_tf32': '0'}),
+            'CPUExecutionProvider',
+        ]
+
+    def test_a_memory_limit_caps_the_cuda_arena_at_the_planned_budget(self):
+        entries = provider_entries(['CUDAExecutionProvider'], cuda_memory_limit_bytes=1234)
+        assert entries == [('CUDAExecutionProvider', {
+            'use_tf32': '0', 'gpu_mem_limit': '1234', 'arena_extend_strategy': 'kSameAsRequested',
+        })]
+
+    def test_other_providers_pass_through_unchanged(self):
+        assert provider_entries(['DmlExecutionProvider', 'CPUExecutionProvider'], cuda_memory_limit_bytes=5) == [
+            'DmlExecutionProvider', 'CPUExecutionProvider',
+        ]
+
+    def test_a_non_positive_limit_is_refused(self):
+        with pytest.raises(ValueError):
+            provider_entries(['CUDAExecutionProvider'], cuda_memory_limit_bytes=0)

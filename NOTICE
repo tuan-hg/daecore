@@ -1,0 +1,21 @@
+Daecore
+Copyright 2026 Tuan Hoang 
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party model artifacts
+
+Daecore downloads and executes the following model artifacts at runtime.
+They are not part of this source distribution; each is fetched from its
+public repository at the exact revision pinned in the source and verified by
+checksum before use. Their licenses accompany them in their repositories.
+
+- Daecore/gliclass-std-base-v3-5facet-qint8-v2 (Apache License 2.0), the
+  five-facet memory classifier. A modified derivative of
+  knowledgator/gliclass-base-v3.0 (Apache License 2.0), which builds on
+  microsoft/deberta-v3-base (MIT License): fine-tuned, exported to ONNX, and
+  INT8-quantized on its token-embedding table by the Daecore maintainers.
+  Neither upstream author endorses the derivative.
+- Alibaba-NLP/gte-modernbert-base (Apache License 2.0), the embedding model,
+  served from its published INT8 ONNX graph unmodified.
+- Alibaba-NLP/gte-reranker-modernbert-base (Apache License 2.0), the
+  cross-encoder reranker, served from its published ONNX graphs unmodified.

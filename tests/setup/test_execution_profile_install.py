@@ -23,7 +23,7 @@ class AccelerationApplyTests:
         return profile
 
     @staticmethod
-    def _plan(action: str, profile_id: str = 'dml.v1'):
+    def _plan(action: str, profile_id: str = 'dml.c1'):
         from daecore.inference import profile
 
         selected = profile.get_profile(profile_id)
@@ -42,12 +42,12 @@ class AccelerationApplyTests:
     ):
         profile = self._sandbox_home(tmp_path, monkeypatch)
         note = install._apply_acceleration_install_plan(
-            self._plan('record', 'cpu.v1'), install.RuntimeConfigPlan(),
+            self._plan('record', 'cpu.c1'), install.RuntimeConfigPlan(),
         )
         assert note is None
         active = profile.active_profile()
         assert active.provenance == 'record'
-        assert active.profile.profile_id == 'cpu.v1'
+        assert active.profile.profile_id == 'cpu.c1'
         assert active.record.acceleration_unfinished is None
 
     def test_activation_runs_the_update_owned_transition(
@@ -86,8 +86,8 @@ class AccelerationApplyTests:
         )
         assert 'Repair: `daecore update --accelerator auto`' in note
         active = profile.active_profile()
-        assert active.profile.profile_id == 'cpu.v1'
-        assert active.record.acceleration_unfinished['profile'] == 'dml.v1'
+        assert active.profile.profile_id == 'cpu.c1'
+        assert active.record.acceleration_unfinished['profile'] == 'dml.c1'
         assert active.record.acceleration_unfinished['repair'] == (
             'daecore update --accelerator auto'
         )
@@ -150,14 +150,14 @@ def _preflight():
 
 def test_auto_resolution_plans_activation_without_writing(tmp_path, monkeypatch):
     helper = _preflight()
-    helper._patch_resolution(monkeypatch, 'dml.v1')
+    helper._patch_resolution(monkeypatch, 'dml.c1')
     monkeypatch.setattr(
         'daecore.inference.accelerator.verify_runtime_provider',
         lambda _plan, **_kw: (False, 'DmlExecutionProvider missing'),
     )
     plan = install._resolve_acceleration_plan(helper._opts(tmp_path, yes=True))
     assert plan.action == 'activate'
-    assert plan.profile_id == 'dml.v1'
+    assert plan.profile_id == 'dml.c1'
     assert plan.requested_source == 'auto'
     assert 'accelerated runtime will be installed' in plan.notice
     assert not (tmp_path / 'daecore.toml').exists()
@@ -165,7 +165,7 @@ def test_auto_resolution_plans_activation_without_writing(tmp_path, monkeypatch)
 
 def test_runtime_already_serving_profile_only_records(tmp_path, monkeypatch):
     helper = _preflight()
-    helper._patch_resolution(monkeypatch, 'dml.v1')
+    helper._patch_resolution(monkeypatch, 'dml.c1')
     monkeypatch.setattr(
         'daecore.inference.accelerator.verify_runtime_provider',
         lambda _plan, **_kw: (True, 'DmlExecutionProvider executed'),
@@ -182,7 +182,7 @@ def test_resolution_failure_uses_the_visible_cpu_floor(tmp_path, monkeypatch):
     monkeypatch.setattr('daecore.inference.profile.resolve_requested', explode)
     plan = install._resolve_acceleration_plan(_preflight()._opts(tmp_path, yes=True))
     assert plan.action == 'unfinished'
-    assert plan.profile_id == 'cpu.v1'
+    assert plan.profile_id == 'cpu.c1'
     assert 'installing on CPU' in plan.notice
     assert 'onnxruntime is not importable' in plan.notice
 
@@ -255,7 +255,7 @@ def test_unfinished_acceleration_never_hides_a_dead_daemon(tmp_path, monkeypatch
 
 def test_cpu_request_replaces_an_accelerated_runtime(tmp_path, monkeypatch):
     helper = _preflight()
-    helper._patch_resolution(monkeypatch, 'cpu.v1')
+    helper._patch_resolution(monkeypatch, 'cpu.c1')
     monkeypatch.setattr(
         'daecore.inference.accelerator.verify_runtime_provider',
         lambda plan, **_kw: (
@@ -280,7 +280,7 @@ def test_failed_pending_rebuild_preserves_the_candidate(tmp_path, monkeypatch):
         verification_detail='test',
     )
     execution_profile.record_pending(
-        profile=execution_profile.get_profile('dml.v1'),
+        profile=execution_profile.get_profile('dml.c1'),
         runtime_target=str(tmp_path / 'candidate'),
         reason='corpus-execution-change', served_generation=1,
     )

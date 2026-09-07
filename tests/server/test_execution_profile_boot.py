@@ -54,13 +54,28 @@ def test_unrealized_recorded_mode_is_marked_suspect(profile_home, monkeypatch):
 
 
 def test_realized_mode_clears_a_stale_boot_suspect(profile_home, monkeypatch):
-    _record("cpu.v1")
+    _record("cpu.c1")
     execution_profile.record_suspect("profile", "stale marker from a prior boot")
     _providers(monkeypatch, ["CPUExecutionProvider"])
 
     transport._reassert_execution_profile()
 
     assert execution_profile.load_state().record.suspect is None
+
+
+def test_a_retained_profile_whose_classifier_this_runtime_cannot_serve_is_suspect(profile_home, monkeypatch):
+    """A B0 record on the C1 runtime names the interim classifier realization,
+    which the pinned bundle no longer serves; boot says so and names the
+    successor an ordinary update converges to."""
+    _record("cpu.v1")
+    _providers(monkeypatch, ["CPUExecutionProvider"])
+
+    transport._reassert_execution_profile()
+
+    marker = execution_profile.load_state().record.suspect["profile"]
+    assert "fp32-cpu" in marker["reason"]
+    assert "cpu.c1" in marker["reason"]
+    assert execution_profile.PROFILE_STATE_REPAIR in marker["reason"]
 
 
 def test_role_scoped_suspect_survives_a_clean_boot(profile_home, monkeypatch):

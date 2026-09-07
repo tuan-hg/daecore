@@ -646,11 +646,6 @@ def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | No
     from daecore.inference import profile as execution_profile
 
     active = execution_profile.active_profile()
-    requested = (
-        active.record.requested_mode
-        if active.provenance == "record" and active.record is not None
-        else "auto"
-    )
     snapshot = execution_profile.HardwareSnapshot(
         platform=str(status.platform),
         machine=platform.machine().upper(),
@@ -660,11 +655,6 @@ def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | No
             status.gpu_hardware_detail
         ) if status.gpu_hardware_detected else None,
     )
-    try:
-        selected = execution_profile.resolve_requested(requested, snapshot).profile
-    except execution_profile.ProfileError:
-        return None
-    plan = runtime_install_plan(selected.mode)
     providers = tuple(status.providers)
     realized = (
         "CUDAExecutionProvider" if "CUDAExecutionProvider" in providers
@@ -672,6 +662,27 @@ def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | No
         else "CPUExecutionProvider" if "CPUExecutionProvider" in providers
         else None
     )
+    if active.provenance == "record" and active.record is not None:
+        requested = active.record.requested_mode
+    else:
+        # Without a record the mode a healthy accelerated runtime already
+        # realizes is adopted — the same rule the updater applies — so an
+        # installed DirectML runtime on NVIDIA hardware is preserved, not
+        # nagged towards the automatic choice.
+        realized_mode = {
+            "CUDAExecutionProvider": "cuda",
+            "DmlExecutionProvider": "dml",
+        }.get(realized or "")
+        requested = (
+            realized_mode
+            if realized_mode in execution_profile.supported_modes(snapshot)
+            else "auto"
+        )
+    try:
+        selected = execution_profile.resolve_requested(requested, snapshot).profile
+    except execution_profile.ProfileError:
+        return None
+    plan = runtime_install_plan(selected.mode)
     if (
         status.import_error is None
         and status.shadowed_provider_package is None

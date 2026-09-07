@@ -6,6 +6,58 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: the five-facet classifier is the GLiClass single-pass bundle,
+  qualified on CPU, CUDA, and DirectML (2026-09-06).** The shipped classifier
+  pin moves to `Daecore/gliclass-std-base-v3-5facet-qint8-v2` at one immutable
+  revision, five checksummed files including its metadata. Its execution was
+  qualified on all three providers with posterior parity within 3e-6 of CPU
+  and zero stamp flips; CUDA classifies a section in about 19 ms and restamps
+  56 sections per second on an 8 GB card, DirectML 33, CPU 1.5. Every CUDA
+  session now runs with TensorFloat-32 disabled because it moved posteriors
+  past the parity gate. The execution profiles that serve it (`cpu.c1`,
+  `dml.c1`, `cuda-hybrid.c1`) keep every retrieval placement of their
+  predecessors and change only the classifier; asynchronous writes run on
+  CUDA under the CUDA profile. Automatic resolution is vendor-based: NVIDIA
+  hardware selects CUDA on Windows as on Linux, AMD and Intel select DirectML.
+  An installation recorded on a predecessor profile keeps serving and
+  converges to the successor through an ordinary `daecore update`; the daemon
+  reports the stale record as suspect until then. The interim classifier is
+  no longer pinned; the governed restamp brings every record under the new
+  tables and, until it does, strict-role cues abstain on old stamps.
+- **Added: accelerated batches follow the device's free memory (2026-09-06).**
+  Each accelerated classifier realization carries a measured memory model and
+  a row ceiling; a session plans its batches from the memory other processes
+  leave free (bounded on Windows by the process's video-memory budget) less
+  headroom, caps the CUDA arena at that plan, never below one full-length
+  row, so an over-plan is refused instead of silently paged, halves a length
+  bucket the device refuses or pages, and falls back to a qualified floor
+  when no budget can be read. DirectML reads the Windows budget alone and
+  never wakes the CUDA runtime. Batch sizes are
+  no longer a constant swept on one machine.
+- **Added: provider faults fall through once, visibly (2026-09-06).** A
+  retryable provider fault retries the whole batch once on a rebuilt session;
+  a second failure counts an incident, marks the role suspect, and falls
+  through to CPU. A session that cannot be built on an accelerator falls
+  through the same way instead of disabling the classifier for the process,
+  and a row the device refuses at any batch size finishes the call on CPU
+  without an incident, holding the accelerator off for a minute. Two
+  incidents in 24 hours open that provider's circuit for the role; after 30
+  minutes a half-open campaign of 25 batches must pass to close it, with a
+  doubled cooldown on failure. Incidents persist in `provider-circuits.json`,
+  are re-read when another process wrote them, and render in the status
+  snapshot. CUDA and DirectML each fall through to CPU only; no second
+  accelerator runtime is ever installed beside the first.
+- **Changed: the strict-role cue table is read from the classifier pin
+  (2026-09-06).** The pin carries its contract threshold table in source; the
+  context composer reads it there, and a staged metadata file that declares
+  the pinned identity with a different table is refused at load.
+- **Changed: the placement proof admits one float scalar on CPU
+  (2026-09-06).** A graph that derives its attention scale from a dimension
+  keeps that single number on CPU; the proof previously read it as a model
+  tensor and refused an accelerated realization whose every matrix product
+  ran on the accelerator. Float vectors of any length still fail.
+- **Added: `NOTICE` attributes the model artifacts Daecore downloads and
+  ships with the distribution (2026-09-06).**
 - **Changed: the Codex sandbox is recognised without configuration
   (2026-09-06).** Codex's Windows sandbox runs commands as accounts in the
   local `CodexSandboxUsers` group and grants that group read access to

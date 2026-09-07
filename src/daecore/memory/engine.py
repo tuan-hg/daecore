@@ -62,11 +62,14 @@ from daecore.memory.zone import derive_zone as _derive_zone
 # InferenceSession on the same instance concurrently. The embedder avoids this
 # via its own singleton lock plus a startup warmup; this mirrors that proven path.
 #
-# The write classifier is pinned to CPU. Inference completes before the
-# canonical writer lock is taken, so its latency is visible to this remember
-# call but never blocks another store writer. Keeping these small calls on CPU
-# also leaves the DirectML worker available for corpus batches and reranking.
-# Output is bit-identical across the registered CPU and DirectML realizations.
+# The write classifier follows the active profile's write-classification
+# placement: CUDA under the CUDA profile (thread-safe sessions; about 20 ms a
+# section against 331 ms on CPU), CPU under DirectML (its worker is
+# thread-affine and serialises every caller) and on CPU-only hosts. Inference
+# completes before the canonical writer lock is taken, so its latency is
+# visible to this remember call but never blocks another store writer. The
+# qualified accelerators agree with the CPU reference to 2e-6 in posterior; a
+# restamp under the same profile runs the same realization.
 _write_classifier = None
 _write_classifier_loaded = False
 _write_classifier_lock = threading.Lock()
@@ -102,16 +105,21 @@ def _get_write_classifier():
             return _write_classifier
         from daecore.inference import classifier as _cc
         from daecore.inference.providers import write_classifier_providers
-        # Pin CPU. DML is ~4x faster per classify (≈25ms vs ≈103ms), but this
-        # singleton is built on the warmup thread and run from the drainer / the
-        # public store.remember() API on other threads; DML sessions are
-        # thread-affine + device-serialized, so cross-thread run crashes the GPU
-        # (0xc0000374) and a lock cannot fix affinity (empirically: DML here
-        # segfaults, CPU does not). The write path is async so CPU's latency is
-        # invisible, and CPU keeps the GPU free for the heavy index build.
+        # The role's placement chooses the provider. This singleton is built
+        # on the warmup thread and run from the drainer / the public
+        # store.remember() API on other threads, which is why only a
+        # thread-safe provider is ever placed here: DirectML sessions are
+        # thread-affine + device-serialized, so a cross-thread run crashes
+        # the GPU (0xc0000374) and a lock cannot fix affinity (empirically:
+        # DML here segfaults, CPU and CUDA do not).
         clf = None
         try:
-            clf = _cc.load_default(providers=write_classifier_providers())
+            from daecore.inference.profile import ModelRole
+
+            clf = _cc.load_default(
+                providers=write_classifier_providers(),
+                role=ModelRole.WRITE_CLASSIFICATION,
+            )
             if clf is not None:
                 clf.classify('warmup')  # force the ONNX session build here,
                                         # under the lock, on the warming thread

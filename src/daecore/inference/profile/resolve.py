@@ -17,9 +17,6 @@ from daecore.inference.profile.contracts import (
     Resolution,
 )
 from daecore.inference.profile.registry import (
-    CPU_V1,
-    CUDA_V1,
-    DML_V1,
     ExecutionProfile,
     profile_for_mode,
 )
@@ -101,39 +98,42 @@ def supported_modes(hardware: HardwareSnapshot | None = None) -> tuple[str, ...]
     """Explicit modes this machine can serve, always including ``auto``/``cpu``."""
     snapshot = hardware or probe_hardware()
     modes = ["auto", "cpu"]
-    for profile in (DML_V1, CUDA_V1):
-        if _applicability(profile, snapshot) is None:
-            modes.append(profile.mode)
+    for mode in ("dml", "cuda"):
+        if _applicability(profile_for_mode(mode), snapshot) is None:
+            modes.append(mode)
     return tuple(modes)
 
 
 def resolve_auto(hardware: HardwareSnapshot | None = None) -> Resolution:
-    """The release's automatic selection order.
+    """The release's automatic selection order, vendor-based and never a benchmark.
 
-    Windows x64 with a supported NVIDIA/AMD/Intel GPU resolves to DirectML
-    first — including NVIDIA machines, where DirectML is the qualified
-    default and CUDA remains an explicit choice. Linux x64 with supported
-    NVIDIA hardware resolves to the CUDA hybrid. Everything else — no GPU,
-    unsupported vendors, Windows ARM, macOS — resolves to CPU.
+    Windows and Linux x64 with supported NVIDIA hardware resolve to the CUDA
+    profile; Windows x64 with a supported AMD or Intel GPU resolves to
+    DirectML; everything else — no GPU, unsupported vendors, Windows ARM,
+    macOS — resolves to CPU. Each mode maps to its currently selectable
+    profile, so a newly qualified profile re-points the mode without changing
+    what existing installations recorded.
     """
     snapshot = hardware or probe_hardware()
-    if _applicability(DML_V1, snapshot) is None:
+    cuda = profile_for_mode("cuda")
+    dml = profile_for_mode("dml")
+    if _applicability(cuda, snapshot) is None:
         return Resolution(
-            profile=DML_V1,
+            profile=cuda,
+            reason=f"{snapshot.platform} x64 with NVIDIA GPU ({snapshot.gpu_detail})",
+        )
+    if _applicability(dml, snapshot) is None:
+        return Resolution(
+            profile=dml,
             reason=f"windows x64 with supported GPU ({snapshot.gpu_detail})",
         )
-    if snapshot.platform != "win32" and _applicability(CUDA_V1, snapshot) is None:
-        return Resolution(
-            profile=CUDA_V1,
-            reason=f"linux x64 with NVIDIA GPU ({snapshot.gpu_detail})",
-        )
     if snapshot.platform == "win32":
-        detail = _applicability(DML_V1, snapshot)
+        detail = _applicability(dml, snapshot)
     elif snapshot.platform == "linux":
-        detail = _applicability(CUDA_V1, snapshot)
+        detail = _applicability(cuda, snapshot)
     else:
         detail = f"no accelerated profile is registered for {snapshot.platform}"
-    return Resolution(profile=CPU_V1, reason=f"cpu floor: {detail}")
+    return Resolution(profile=profile_for_mode("cpu"), reason=f"cpu floor: {detail}")
 
 
 def resolve_requested(

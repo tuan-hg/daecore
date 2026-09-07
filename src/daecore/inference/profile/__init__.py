@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from daecore.inference.profile import circuit
+from daecore.inference.profile import circuit, incidents
 from daecore.inference.profile.contracts import (
     CPU_PROVIDER,
     CUDA_PROVIDER,
@@ -41,13 +41,20 @@ from daecore.inference.profile.contracts import (
     RolePlacement,
 )
 from daecore.inference.profile.registry import (
+    CANDIDATE_PROFILES,
     COMPATIBILITY_CONTRACTS,
     FLOOR_PROFILE,
+    REGISTERED_PROFILES,
     RELEASE_PROFILES,
+    RETAINED_PROFILES,
+    SELECTABLE_PROFILES,
     SUPPORTED_MODES,
     get_compatibility_contract,
     get_profile,
+    is_selectable,
     profile_for_mode,
+    registration_state,
+    successor_for,
 )
 from daecore.inference.profile.resolve import (
     classify_gpu_vendor,
@@ -128,6 +135,10 @@ def status_snapshot(
         "pending": dict(record.pending) if record and record.pending else None,
         "suspect": dict(record.suspect) if record and record.suspect else None,
         "live": circuit.snapshot_all() if include_live else None,
+        # Provider incident circuits are durable (they survive restarts), so
+        # they render for every caller, daemon or not — from the ledger of
+        # the home this snapshot describes.
+        "provider_circuits": incidents.circuits_for(home).snapshot_all(),
     }
 
 
@@ -135,8 +146,12 @@ __all__ = [
     "CPU_PROVIDER",
     "CUDA_PROVIDER",
     "DML_PROVIDER",
+    "CANDIDATE_PROFILES",
     "COMPATIBILITY_CONTRACTS",
     "FLOOR_PROFILE",
+    "REGISTERED_PROFILES",
+    "RETAINED_PROFILES",
+    "SELECTABLE_PROFILES",
     "PROFILE_STATE_REPAIR",
     "RELEASE_PROFILES",
     "SUPPORTED_MODES",
@@ -164,6 +179,7 @@ __all__ = [
     "get_compatibility_contract",
     "get_profile",
     "invalidate_cache",
+    "is_selectable",
     "load_state",
     "load_state_strict",
     "placement",
@@ -171,6 +187,7 @@ __all__ = [
     "profile_for_mode",
     "record_pending",
     "record_suspect",
+    "registration_state",
     "remove_state",
     "restore_record",
     "resolve_auto",
@@ -178,6 +195,7 @@ __all__ = [
     "roles_payload",
     "state_path",
     "status_snapshot",
+    "successor_for",
     "supported_modes",
     "write_activation",
 ]

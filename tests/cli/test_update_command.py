@@ -884,7 +884,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(self._transition_calls, 0)
         self.assertIsNotNone(self._profile_after)
-        self.assertEqual(self._profile_after.active_profile, 'dml.v1')
+        self.assertEqual(self._profile_after.active_profile, 'dml.c1')
         self.assertEqual(self._profile_after.verification['result'], 'pass')
         self.assertEqual(
             self._profile_after.active_runtime['distribution'],
@@ -1009,7 +1009,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         execution_profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=execution_profile.get_profile('cpu.v1'),
+            profile=execution_profile.get_profile('cpu.c1'),
             runtime_target=str(active),
             onnx_runtime_version='1.24.4',
             selection_reason='seeded for the noop case',

@@ -22,8 +22,9 @@ class ModelRole(str, Enum):
     The three release-fixed model roles fan out into five placements because
     the embedder and classifier each serve two distinct paths whose providers
     intentionally differ: bulk corpus embedding may accelerate while the
-    single query vector stays on CPU, and bulk ingest classification may
-    accelerate while the asynchronous write classifier stays on CPU.
+    single query vector stays on CPU, and bulk ingest classification and the
+    asynchronous write classifier are placed separately — the write path
+    crosses threads, which only a thread-safe provider may serve.
     """
 
     CORPUS_EMBEDDING = "corpus_embedding"
@@ -44,6 +45,11 @@ class RolePlacement:
     are constructed with — a trailing CPU entry is the realization's declared
     shape/control allowance, never a silent whole-graph fallback; consumers
     that require provider-only execution enforce that themselves.
+    ``fallback_realizations`` names, in order, the qualified realizations the
+    role falls through to when its lead provider faults (a whole batch is
+    retried once on a rebuilt lead session first); each is a realization key
+    of the role's registered model, and CPU is every role's terminal floor
+    whether or not it is listed.
     """
 
     role: ModelRole
@@ -52,6 +58,7 @@ class RolePlacement:
     realization: str | None
     model_id: str | None
     detail: str
+    fallback_realizations: tuple[str, ...] = ()
 
     @property
     def served(self) -> bool:

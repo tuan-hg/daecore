@@ -23,13 +23,20 @@ from daecore.time_utils import utc_now
 # Gather, Unsqueeze, Equal, Where) over int64/bool vectors of at most five
 # elements, whatever the sequence length. The proof bounds what a CPU node
 # moves, not what it is called: every tensor it reads or writes must be a
-# tiny integer/bool vector. An operator-name list would pass a real embedding
-# lookup or a float Cast/Slice round trip of a whole activation tensor, which
-# is exactly what a partial provider fallback looks like, and would refuse
-# the harmless Range or Sub a future runtime export assembles a mask with.
-# Shape and Size read a tensor's metadata; only what they produce is bounded.
+# tiny integer/bool vector, or one float scalar. The scalar allowance exists
+# because a graph that derives its attention scale from a dimension (the
+# release classifier's DeBERTa encoder) carries that one number through
+# Cast, Mul, and Sqrt on CPU beside the shape math it came from; an
+# activation always has more than one element, so a float vector of any
+# size still reads as provider fallback. An operator-name list would pass a
+# real embedding lookup or a float Cast/Slice round trip of a whole
+# activation tensor, which is exactly what a partial provider fallback looks
+# like, and would refuse the harmless Range or Sub a future runtime export
+# assembles a mask with. Shape and Size read a tensor's metadata; only what
+# they produce is bounded.
 _METADATA_ONLY_OPS = frozenset({'Shape', 'Size'})
 _SHAPE_VALUE_DTYPES = frozenset({'bool', 'int32', 'int64'})
+_SCALAR_VALUE_DTYPES = frozenset({'float', 'float16', 'double', 'bfloat16'})
 _SHAPE_VALUE_MAX_ELEMENTS = 16
 _CPU_PROVIDER = 'CPUExecutionProvider'
 
@@ -247,14 +254,18 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
             options.add_session_config_entry(
                 'session.disable_cpu_ep_fallback', '1',
             )
+    from daecore.inference.providers import provider_entries
+
     session = None
     profile_path = None
     try:
         try:
+            # The same provider entries the serving session is built with,
+            # so the proof covers the numerics the product serves.
             session = ort.InferenceSession(
                 str(path),
                 sess_options=options,
-                providers=chain,
+                providers=provider_entries(chain),
             )
             if accelerated is not None:
                 # ONNX Runtime builds a working CPU session when a provider
@@ -363,7 +374,9 @@ def _cpu_node_failure(args: dict[str, object], op_name: str) -> str | None:
 
     A node whose profile carries no tensor metadata cannot be proved either
     way and is refused as such, so the message tells a metadata gap from a
-    real activation on CPU.
+    real activation on CPU. Integer and boolean values pass as a tiny vector;
+    a float passes only as a rank-0 scalar, the shape-derived scale factor
+    described above, never as a vector of any length.
     """
     fields = (
         ('output_type_shape',)
@@ -380,9 +393,13 @@ def _cpu_node_failure(args: dict[str, object], op_name: str) -> str | None:
         if not isinstance(tensor, dict) or len(tensor) != 1:
             return 'without tensor metadata'
         dtype, shape = next(iter(tensor.items()))
-        if dtype not in _SHAPE_VALUE_DTYPES or not isinstance(shape, list):
+        if not isinstance(shape, list) or len(shape) > 1:
             return 'over model tensors'
-        if len(shape) > 1:
+        if dtype in _SCALAR_VALUE_DTYPES:
+            if shape:
+                return 'over model tensors'
+            continue
+        if dtype not in _SHAPE_VALUE_DTYPES:
             return 'over model tensors'
         elements = 1
         for dimension in shape:

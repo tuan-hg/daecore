@@ -20,6 +20,7 @@ from collections import Counter
 from html import escape
 from typing import Any
 
+from daecore.inference.classifier import CLASSIFIER_BUNDLE
 from daecore.memory.coordinates import governance
 from daecore.memory.correction import annotations_for, correction_summary
 from daecore.memory.lifecycle import (
@@ -123,14 +124,12 @@ FOCUS_VALUES: tuple[str, ...] = tuple(FOCUS_PROFILES)
 # classifier's own evidence. A cue is emitted only when the atom carries a
 # complete posterior map AND the producing threshold identities, so an
 # incomplete stamp stays explicitly incomplete instead of reading as absence.
-STRICT_ROLE_TAU: dict[str, float] = {
-    'trap': 0.8315,
-    'decision': 0.5773,
-    'constraint': 0.8878,
-    'mechanism': 0.7077,
-    'procedure': 0.2870,
-}
-STRICT_ROLE_TABLE_ID = 'mb5-v0-interim-contract'
+# The values and identity are the pinned classifier bundle's contract table,
+# read from the pin so the composer and the loader can never disagree; an
+# atom stamped under another table identity yields no strict cue until the
+# governed restamp brings it under this one.
+STRICT_ROLE_TAU: dict[str, float] = CLASSIFIER_BUNDLE.contract_tau
+STRICT_ROLE_TABLE_ID = CLASSIFIER_BUNDLE.contract_tau_version
 
 # Deterministic inspection-hint reason codes. A hint is emitted only when its
 # reason is structurally present in the delivered atom — never speculatively.

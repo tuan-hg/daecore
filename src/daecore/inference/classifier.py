@@ -54,16 +54,33 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore.inference._locked_session import LockedSession
+from daecore.inference.batch_geometry import (
+    RealizationGeometry,
+    SessionGeometry,
+    is_out_of_memory,
+    padded_length,
+    plan_batches,
+)
+from daecore.inference.device_memory import device_memory
 from daecore.inference.directml_worker import create_resident_session
 from daecore.inference.model.assets import (
     ArtifactFile,
     ManagedBundle,
     bundle_ready,
     stage_managed_bundle,
+)
+from daecore.inference.profile.contracts import CPU_PROVIDER, ModelRole
+from daecore.inference.provider_faults import (
+    CAPACITY,
+    INPUT,
+    RETRYABLE,
+    classify_fault,
 )
 from daecore.memory.coordinates import CLASSIFIER_FACETS
 
@@ -89,6 +106,11 @@ MAX_LEN = 320
 # ~63 ms/chunk steady-state, 32/96 no better — no spill cliff in range, unlike
 # the embedder's window-scaled cap.
 BATCH_SIZE = 48
+# How long a capacity refusal keeps an accelerated primary off before it is
+# tried again: long enough that the write path does not rebuild a session
+# per call while another application holds the device, short enough that a
+# freed device is back in use within a minute.
+_CAPACITY_HOLD_SECONDS = 60.0
 
 # Serving-bundle metadata. This is intentionally smaller than a training
 # manifest: it binds only the two facts runtime cannot safely infer from an
@@ -153,10 +175,12 @@ class _ArtifactContract:
     prompt_prefix: str | None = None
     probability_calibration: dict[str, object] | None = None
 
-# Pinned thresholds, frozen with the promoted artifact. Two operating points:
-# the recall-leaning table (write path — stamps lean toward recall; precision
-# is recovered read-side by ranking) and the contract table (the per-facet
-# precision-contract tiers). Calibrated against classifier mb5-v0-interim.
+# Default thresholds of the metadata-free NLI-pair architecture, frozen with
+# the retained interim artifact `mb5-v0-interim` (its recall-leaning table
+# stamped the write path; its contract table defined the precision tiers).
+# The pinned GLiClass bundle carries its own two tables and their identities
+# in `classifier-metadata.json`; these constants serve only legacy NLI
+# bundles and the parity harnesses that compare against them.
 TAU_RECALL_LEANING: dict[str, float] = {
     'trap': 0.6419, 'decision': 0.4152, 'constraint': 0.7226,
     'mechanism': 0.7077, 'procedure': 0.0602,
@@ -769,6 +793,22 @@ def _detect_backend(model_dir: Path) -> str:
 
 
 @dataclass(frozen=True)
+class ClassifierRealization:
+    """One provider-bound execution of the pinned classifier graph.
+
+    ``key`` is the realization identity the execution-profile registry binds
+    a placement to, so a profile can name exactly which qualified execution
+    it selects. ``geometry`` is the qualified batch envelope and memory model
+    of an accelerated realization, from which a session plans its batches
+    against the live device budget; ``None`` keeps the fixed CPU batch.
+    """
+
+    provider: str
+    key: str
+    geometry: RealizationGeometry | None = None
+
+
+@dataclass(frozen=True)
 class ClassifierBundleSpec:
     """What to download to stand up the classifier bundle on
     first use. The ONNX engine hardcodes `model.onnx`; the bundle's
@@ -784,7 +824,32 @@ class ClassifierBundleSpec:
     # artifact. Provider qualification is per-graph evidence, not a property
     # of ONNX files in general: an unlisted provider is filtered before
     # session construction rather than trusted to execute the graph.
-    qualified_providers: tuple[str, ...] = ('CPUExecutionProvider',)
+    realizations: tuple[ClassifierRealization, ...] = (
+        ClassifierRealization('CPUExecutionProvider', 'fp32-cpu'),
+    )
+    # The contract threshold table of the pinned metadata file, carried in
+    # source so the Composer's strict-role cues and the loader read ONE
+    # table: a staged metadata file that declares this bundle's identity but
+    # carries a different contract table is refused at load.
+    contract_thresholds: tuple[tuple[str, float], ...] = ()
+
+    @property
+    def qualified_providers(self) -> tuple[str, ...]:
+        return tuple(entry.provider for entry in self.realizations)
+
+    @property
+    def contract_tau(self) -> dict[str, float]:
+        return dict(self.contract_thresholds)
+
+    @property
+    def contract_tau_version(self) -> str:
+        return f'{self.classifier_version}-contract'
+
+    def realization_for(self, provider: str) -> ClassifierRealization | None:
+        for entry in self.realizations:
+            if entry.provider == provider:
+                return entry
+        return None
 
     def managed_bundle(self) -> ManagedBundle:
         return ManagedBundle(
@@ -795,46 +860,79 @@ class ClassifierBundleSpec:
         )
 
 
-# The single bundle daecore stages for the classifier. Pins are
-# immutable: the revision is a commit SHA (not `main`), and every artifact
-# carries its exact byte count and sha256 so a corrupt copy is never trusted.
+# The single bundle daecore stages for the classifier: the five-facet GLiClass
+# single-pass bundle, qualified on CPU, CUDA, and DirectML and published once
+# at an immutable revision (2026-09-06). Pins are immutable: the revision is a
+# commit SHA (not `main`), and every artifact carries its exact byte count and
+# sha256 so a corrupt copy is never trusted. The fifth file binds the
+# architecture, prompts, calibration, and both threshold tables; the nominee
+# receipt binds it by canonical JSON hash.
+#
+# The realizations are the provider qualification evidence of that exact
+# graph on the 8 GB reference card: the resident session cost, the marginal
+# device cost per row per padded token at the 768-token ceiling, and the warm
+# per-row time at that ceiling. Throughput is flat from four rows upward on
+# both accelerators and DirectML's per-shape compilation grows with rows, so
+# eight rows is the ceiling by design and four the floor for an unreadable
+# budget. CPU keeps the fixed batch.
 CLASSIFIER_BUNDLE = ClassifierBundleSpec(
     bundle_id='daecore/classifier',
-    # Temporary publication source for the live interim artifact. The
-    # promotion transaction will replace this repo, revision, and file set
-    # together after the qualified successor is published.
-    hf_repo='Daecore/comprehension-classifier',
-    revision='6c2719f35780924b365594b9a7055074359639c6',
+    hf_repo='Daecore/gliclass-std-base-v3-5facet-qint8-v2',
+    revision='8ac074c0fc0dc90911ea552c5b30ae3574168fd9',
     onnx_file='model.onnx',
     artifacts=(
         ArtifactFile(
             'model.onnx', 'model.onnx',
-            '4ee59d0132cf9a361581c371e627759b7348fb36f1724f7315275f54938ff582',
-            599_027_211,
+            '690e50920e7780db5ecd14e4b209f0d3c86199214063e8bb59d399c93861324c',
+            452_812_018,
         ),
         ArtifactFile(
             'tokenizer.json', 'tokenizer.json',
-            '6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30',
-            3_583_228,
+            '519648948c4c59da1af88f2cf2c8b4f84417b5c673981bc9809abf84cda1b7cc',
+            8_649_234,
         ),
         ArtifactFile(
             'config.json', 'config.json',
-            'c11dd530208f9e9c0e6b69f128fc748271659aa052076c0829ee9044a967a4d6',
-            2_103,
+            '9bad60c87ac3e047bc838ca7e6897a6fe265180eeffce4e62aabc1e9c828d606',
+            2_118,
         ),
         ArtifactFile(
             'tokenizer_config.json', 'tokenizer_config.json',
-            '94945a9b4fd4889a497ddf7b56e16b3dd48ea6a176b60c0c39fbcdcaa693040f',
-            21_784,
+            '9d5220b355d2cb9a7df69deccca45509ce1c9a857990fb1047c48403b0f6ddfb',
+            1_692,
+        ),
+        ArtifactFile(
+            ARTIFACT_METADATA_FILENAME, ARTIFACT_METADATA_FILENAME,
+            '00d8c3b36be47f96ddd113bd6ddbf525c3599de27064c68ef7a1aacf4c0408e5',
+            2_596,
         ),
     ),
-    classifier_version='mb5-v0-interim',
-    # Only providers with release evidence are admitted. CUDA is deliberately
-    # absent until its exact graph and production shapes are qualified; a
-    # standard-operator graph is not evidence that every provider serves it.
-    qualified_providers=(
-        'CPUExecutionProvider',
-        'DmlExecutionProvider',
+    classifier_version='gliclass-std-base-v3-daecore-5facet-qint8-v2',
+    contract_thresholds=(
+        ('trap', 0.9759885),
+        ('decision', 0.48485),
+        ('constraint', 0.9928175),
+        ('mechanism', 0.8998575),
+        ('procedure', 0.5776285),
+    ),
+    realizations=(
+        ClassifierRealization('CPUExecutionProvider', 'gliclass-fp32-cpu'),
+        ClassifierRealization(
+            'CUDAExecutionProvider', 'gliclass-fp32-cuda',
+            RealizationGeometry(
+                max_tokens=GLICLASS_MAX_LEN, floor_rows=4, max_rows=8,
+                session_bytes=657 * 1024 * 1024, bytes_per_row_token=284_000,
+                reference_ms_per_row=45.0,
+            ),
+        ),
+        ClassifierRealization(
+            'DmlExecutionProvider', 'gliclass-fp32-dml',
+            RealizationGeometry(
+                max_tokens=GLICLASS_MAX_LEN, floor_rows=4, max_rows=8,
+                session_bytes=481 * 1024 * 1024, bytes_per_row_token=378_000,
+                reference_ms_per_row=71.0,
+            ),
+        ),
     ),
 )
 
@@ -926,6 +1024,7 @@ class FacetClassifier:
         backend: str | None = None,
         providers: list[str] | None = None,
         version_tag: str | None = None,
+        role: ModelRole = ModelRole.BULK_CLASSIFICATION,
     ) -> None:
         if backend not in (None, 'onnx', 'torch'):
             raise ValueError(f'unknown backend {backend!r}')
@@ -975,6 +1074,14 @@ class FacetClassifier:
             self.contract_tau_version = (
                 contract.contract_tau_version or contract.tau_version
             )
+            if contract.classifier_version == CLASSIFIER_BUNDLE.classifier_version and (
+                self.contract_tau != CLASSIFIER_BUNDLE.contract_tau
+                or self.contract_tau_version != CLASSIFIER_BUNDLE.contract_tau_version
+            ):
+                raise ValueError(
+                    'classifier metadata declares the pinned bundle identity '
+                    'but its contract threshold table differs from the pin'
+                )
         else:
             self.tau = (
                 dict(tau)
@@ -1000,14 +1107,39 @@ class FacetClassifier:
         # over one bundle); None auto-detects at first load.
         self._backend: str | None = backend
         # Explicit ONNX execution providers, or None for the active profile's
-        # bulk-classification placement. The shared write-path classifier pins
-        # CPU because its small asynchronous calls do not justify contending
-        # with corpus embedding and reranking in the DirectML worker.
+        # placement of `role` (the write role follows its own placement: CUDA
+        # under the CUDA profile, CPU under DirectML whose worker serialises
+        # every caller).
         self._providers = providers
+        # The placement role this instance serves: it selects the provider
+        # tiers, and its incident circuits decide whether an accelerated
+        # tier may be used or is being re-proved by a half-open campaign.
+        self._role = role
         self._model = None
         self._tokenizer = None
         self._session = None
         self._tok = None
+        # Unpadded twin of `_tok` for measuring token lengths ahead of batch
+        # planning; the live batch plan of an accelerated session; the lead
+        # provider whose device budget that plan follows; the ordered
+        # provider tiers this instance may fall through and the one it is
+        # on; the provider a half-open campaign is currently re-proving.
+        self._length_tok = None
+        self._geometry: SessionGeometry | None = None
+        self._lead_provider: str | None = None
+        self._tiers: list[str] | None = None
+        self._tier_index = 0
+        self._campaign_provider: str | None = None
+        # Session transitions (first build, rebuild, fallthrough, restore)
+        # happen under one re-entrant lock; every completed build bumps the
+        # generation so a caller whose batch faulted against a session
+        # another thread has already replaced runs again instead of replacing
+        # it a second time. After a capacity refusal the primary is held off
+        # for a while so the write path does not rebuild an accelerated
+        # session on every call while another application holds the device.
+        self._tier_lock = threading.RLock()
+        self._session_generation = 0
+        self._primary_hold_until = 0.0
         self._entail_idx: int | None = None
         self._version: str | None = (
             contract.classifier_version
@@ -1038,40 +1170,72 @@ class FacetClassifier:
         return self._version
 
     def _load(self) -> None:
-        if self._model is not None or self._session is not None:
-            return
-        if self._backend is None:
-            self._backend = _detect_backend(self.model_dir)
-        if (
-            self._architecture == ARCHITECTURE_GLICLASS_SINGLE_PASS
-            and self._backend != 'onnx'
-        ):
-            raise ValueError(
-                'GLiClass production serving requires model.onnx and '
-                'tokenizer.json'
-            )
-        if self._backend == 'onnx':
-            self._load_onnx()
-        else:
-            self._load_torch()
+        # Under the transition lock: two threads on a lockless path could
+        # otherwise each build an inference session on the same instance.
+        with self._tier_lock:
+            if self._model is not None or self._session is not None:
+                return
+            if self._backend is None:
+                self._backend = _detect_backend(self.model_dir)
+            if (
+                self._architecture == ARCHITECTURE_GLICLASS_SINGLE_PASS
+                and self._backend != 'onnx'
+            ):
+                raise ValueError(
+                    'GLiClass production serving requires model.onnx and '
+                    'tokenizer.json'
+                )
+            if self._backend == 'onnx':
+                self._load_onnx()
+            else:
+                self._load_torch()
 
     def release(self) -> None:
         """Drop any loaded inference session/model so its accelerator memory is
         freed before another model loads. Used by sequential build residency,
         where the embedder and this classifier must not be resident at once.
         Idempotent — a later classify lazily reloads (`_load`)."""
-        self._session = None
-        self._model = None
-        self._tokenizer = None
-        self._tok = None
+        with self._tier_lock:
+            self._session = None
+            self._model = None
+            self._tokenizer = None
+            self._tok = None
+            self._length_tok = None
+            self._geometry = None
+            self._lead_provider = None
         import gc
 
         gc.collect()
 
     def _load_onnx(self) -> None:
-        from tokenizers import Tokenizer
+        """Bind the tokenizers once, then build on the first usable tier.
 
-        from daecore.inference.providers import bulk_classifier_providers
+        The first build is governed by the same fault policy as a rebuild: a
+        provider fault at construction falls through the tiers instead of
+        escaping, so a card that cannot host the session serves the floor
+        rather than disabling the classifier for the life of the process.
+        """
+        from daecore.inference.providers import classifier_providers
+
+        if self._tok is None:
+            self._bind_tokenizers()
+        if self._tiers is None:
+            # Explicit `providers` wins; otherwise the active profile's
+            # placement for this role, resolved through the named helper so
+            # a caller that pins one (the admission benchmark pins bulk
+            # classification to CPU) is honoured. Either way the chain is
+            # filtered to the providers registered for this exact artifact;
+            # an unqualified provider never reaches session construction.
+            self._tiers = self._provider_tiers(
+                filter_classifier_providers(
+                    self._providers or classifier_providers(self._role),
+                ),
+            )
+            self._tier_index = self._first_usable_tier()
+        self._build_on_current_tier()
+
+    def _bind_tokenizers(self) -> None:
+        from tokenizers import Tokenizer
 
         config = json.loads(
             (self.model_dir / 'config.json').read_text(encoding='utf-8'),
@@ -1117,35 +1281,67 @@ class FacetClassifier:
             pad_to_multiple_of=32,
         )
         self._tok = tok
-        # Explicit `providers` (the write path pins CPU) wins; otherwise the
-        # active profile's bulk-classification placement. Either way the
-        # chain is filtered to
-        # the providers registered for this exact classifier artifact; an
-        # unqualified provider never reaches session construction.
-        # DirectML construction and execution live in the crash-contained
-        # worker; LockedSession still serializes any local unknown provider.
-        # The log floor stays at ERROR: the previous DeBERTa-v3 bundle emitted
-        # ~70 benign constant-folding WARNINGs per session build, and quieting
-        # remains harmless for any bundle. Scoped to this session only; the
-        # global default logger is left untouched.
-        # resident_session_options: this session lives for the daemon's whole
-        # life (write-classifier singleton, ingest classifier) — capped thread
-        # pools + spinning disabled, or an idle daemon's native pool can hold
-        # whole cores (see providers.resident_session_options).
-        provider_chain = filter_classifier_providers(
-            self._providers or bulk_classifier_providers(),
+        # Batch planning needs each row's true length before padding; the
+        # padded tokenizer answers only the batch maximum, so a second,
+        # unpadded instance with the same truncation measures lengths.
+        length_tok = Tokenizer.from_file(str(self.model_dir / 'tokenizer.json'))
+        length_tok.enable_truncation(
+            self._max_length,
+            strategy=(
+                'only_first'
+                if self._architecture == ARCHITECTURE_NLI_PAIR
+                else 'longest_first'
+            ),
         )
+        length_tok.no_padding()
+        self._length_tok = length_tok
+
+    def _build_session(self) -> None:
+        """Construct the inference session on the current tier.
+
+        An accelerated realization plans its batches against the device
+        budget read now, and a CUDA session is capped at that plan so an
+        over-plan is refused rather than paged; CPU keeps the fixed batch. A
+        qualified accelerated realization owns its own retry (one whole-batch
+        retry on a rebuilt session, then fallthrough), so the DirectML
+        worker's crash retry is disabled for it: one retry, one owner.
+        DirectML construction and execution live in the crash-contained
+        worker; LockedSession still serializes any local unknown provider.
+        The log floor stays at ERROR, scoped to this session: the previous
+        DeBERTa-v3 bundle emitted ~70 benign constant-folding WARNINGs per
+        build, and quieting is harmless for any bundle. The session lives for
+        the daemon's whole life (write-classifier singleton, ingest
+        classifier): capped thread pools, spinning disabled, or an idle
+        daemon's native pool can hold whole cores (see
+        providers.resident_session_options).
+        """
+        assert self._tiers is not None
+        lead = self._tiers[self._tier_index]
+        provider_chain = [lead] if lead == CPU_PROVIDER else [lead, CPU_PROVIDER]
+        realization = CLASSIFIER_BUNDLE.realization_for(lead)
+        geometry = None
+        memory_limit = None
+        if realization is not None and realization.geometry is not None:
+            geometry = SessionGeometry(realization.geometry, device_memory(lead))
+            if lead == 'CUDAExecutionProvider':
+                memory_limit = geometry.memory_limit_bytes()
         session = create_resident_session(
             self.model_dir / 'model.onnx',
             providers=provider_chain,
             log_severity_level=3,
+            retry_on_crash=geometry is None,
+            cuda_memory_limit_bytes=memory_limit,
         )
         if self._architecture in {
             ARCHITECTURE_DIRECT_MULTILABEL,
             ARCHITECTURE_GLICLASS_SINGLE_PASS,
         }:
             _validate_onnx_session_geometry(session)
+        self._geometry = geometry
+        self._lead_provider = lead
         self._session = LockedSession(session)
+        self._session_generation += 1
+
 
     def _load_torch(self) -> None:
         import torch
@@ -1275,6 +1471,356 @@ class FacetClassifier:
     def classify(self, text: str) -> FacetStamps:
         return self.classify_batch([text])[0]
 
+    def _provider_tiers(self, chain: list[str]) -> list[str]:
+        """The ordered providers this instance may serve on, lead first.
+
+        The lead is the filtered chain's head; the fallbacks are the role
+        placement's ``fallback_realizations`` mapped through the bundle's
+        registered realizations, in order; CPU is the terminal floor whether
+        or not the placement lists it. A fallback tier whose provider this
+        runtime cannot load (DirectML under the CUDA distribution, whose
+        worker needs its own runtime) is dropped with a note, never
+        silently. The lead is never dropped: a lead this runtime cannot load
+        fails at session construction with the real error, which boot
+        already reports as a suspect profile.
+        """
+        import sys
+
+        lead = chain[0]
+        tiers = [lead]
+        if self._providers is None:
+            from daecore.inference.profile import placement
+
+            for key in placement(self._role).fallback_realizations:
+                entry = next(
+                    (item for item in CLASSIFIER_BUNDLE.realizations if item.key == key),
+                    None,
+                )
+                if entry is not None and entry.provider not in tiers:
+                    tiers.append(entry.provider)
+        if CPU_PROVIDER not in tiers:
+            tiers.append(CPU_PROVIDER)
+        try:
+            import onnxruntime as ort
+
+            loadable = set(ort.get_available_providers())
+        except Exception:  # noqa: BLE001 - session construction reports the real error
+            loadable = set(tiers)
+        usable = [lead]
+        for provider in tiers[1:]:
+            if provider == CPU_PROVIDER or provider in loadable:
+                usable.append(provider)
+            else:
+                print(
+                    f'daecore: classifier {self._role.value} fallback tier '
+                    f'{provider} is not loadable in this runtime and is skipped',
+                    file=sys.stderr,
+                )
+        return usable
+
+    def _first_usable_tier(self) -> int:
+        """The first tier whose incident circuit allows use, marking a campaign."""
+        import sys
+
+        from daecore.inference.profile import incidents
+
+        assert self._tiers is not None
+        circuits = incidents.default_circuits()
+        self._campaign_provider = None
+        for index, provider in enumerate(self._tiers):
+            if provider == CPU_PROVIDER:
+                return index
+            decision = circuits.decide(self._role, provider)
+            if decision.use == incidents.BLOCKED:
+                print(
+                    f'daecore: classifier {self._role.value} skips {provider} '
+                    f'({decision.reason})',
+                    file=sys.stderr,
+                )
+                continue
+            if decision.use == incidents.USE_CAMPAIGN:
+                self._campaign_provider = provider
+            return index
+        return len(self._tiers) - 1
+
+    def _drop_session(self) -> None:
+        """Release the current session so its device memory is free before a
+        replacement is built. Called under the transition lock."""
+        self._session = None
+        self._geometry = None
+        import gc
+
+        gc.collect()
+
+    def _build_on_current_tier(self) -> None:
+        """Build on the current tier, falling through the tiers on a provider fault.
+
+        Construction is governed like execution: a capacity refusal holds the
+        primary off for a while without counting an incident (the device is
+        contended, not faulty); any other provider fault counts one incident
+        on that tier; an input error and a failure on the CPU floor
+        propagate. Called under the transition lock.
+        """
+        from daecore.inference.profile import incidents
+
+        assert self._tiers is not None
+        circuits = incidents.default_circuits()
+        while True:
+            lead = self._tiers[self._tier_index]
+            try:
+                self._build_session()
+                return
+            except Exception as exc:  # noqa: BLE001 - classified below
+                kind = classify_fault(exc)
+                if kind == INPUT or lead == CPU_PROVIDER:
+                    raise
+                reason = f'{type(exc).__name__}: {exc}'[:200]
+                if kind == CAPACITY:
+                    self._hold_primary()
+                else:
+                    self._record_fault(circuits, lead, reason)
+                self._drop_session()
+                if not self._advance_tier(reason):
+                    raise
+
+    def _record_fault(self, circuits, lead: str, reason: str) -> None:
+        if self._campaign_provider == lead:
+            circuits.note_campaign_batch(
+                self._role, lead, passed=False, reason=reason,
+            )
+        else:
+            circuits.note_incident(self._role, lead, reason)
+
+    def _hold_primary(self) -> None:
+        self._primary_hold_until = time.monotonic() + _CAPACITY_HOLD_SECONDS
+
+    def _advance_tier(self, reason: str) -> bool:
+        """Point at the next tier, announcing the fallthrough; False on the floor."""
+        import sys
+
+        assert self._tiers is not None
+        if self._tier_index + 1 >= len(self._tiers):
+            return False
+        previous = self._tiers[self._tier_index]
+        self._tier_index += 1
+        self._campaign_provider = None
+        print(
+            f'daecore: classifier {self._role.value} falls through '
+            f'{previous} -> {self._tiers[self._tier_index]} ({reason})',
+            file=sys.stderr,
+        )
+        return True
+
+    def _rebuild_session(self) -> None:
+        """Replace the session on the current tier; a rebuild that faults
+        counts its fault and falls through. Called under the transition lock."""
+        self._drop_session()
+        self._build_on_current_tier()
+
+    def _fall_through(self, reason: str) -> bool:
+        """Move to the next tier and build there; False when the floor is
+        already serving. Called under the transition lock."""
+        if not self._advance_tier(reason):
+            return False
+        self._drop_session()
+        self._build_on_current_tier()
+        return True
+
+    def _yield_for_capacity(self, reason: str) -> bool:
+        """Finish on the next tier after a refusal geometry cannot shrink.
+
+        Contention is not a provider fault: nothing is counted, the
+        fallthrough is announced, and the primary is retried after a hold.
+        Called under the transition lock.
+        """
+        self._hold_primary()
+        return self._fall_through(reason)
+
+    def _maybe_restore_primary(self) -> None:
+        """Return to the primary tier when its circuit admits it and no
+        capacity hold stands."""
+        from daecore.inference.profile import incidents
+
+        with self._tier_lock:
+            if self._tiers is None or self._tier_index == 0 or self._session is None:
+                return
+            if time.monotonic() < self._primary_hold_until:
+                return
+            primary = self._tiers[0]
+            decision = incidents.default_circuits().decide(self._role, primary)
+            if decision.use == incidents.BLOCKED:
+                return
+            self._tier_index = 0
+            self._campaign_provider = (
+                primary if decision.use == incidents.USE_CAMPAIGN else None
+            )
+            self._drop_session()
+            # A primary that cannot be rebuilt counts its fault and lands
+            # back on the tier that was serving, or an earlier one.
+            self._build_on_current_tier()
+
+    def _run_direct(
+        self, direct_probs, batch: list[str],
+    ) -> tuple[list[list[float]], float]:
+        """Run one batch under the provider-fault policy.
+
+        Returns the posteriors and the wall time of the attempt that produced
+        them. A capacity refusal or an input error propagates untouched (the
+        planner owns capacity). A retryable provider fault is retried exactly
+        once on a rebuilt session of the same tier; a second failure, or a
+        fault the provider cannot recover from, counts one incident on that
+        tier and the batch falls through to the next tier (a campaign failure
+        reopens the circuit). CPU is the floor: its faults propagate. Several
+        threads may share one instance: a fault raised against a session
+        another thread has already replaced runs again on the replacement.
+        """
+        from daecore.inference.profile import incidents
+
+        circuits = incidents.default_circuits()
+        retried = False
+        while True:
+            with self._tier_lock:
+                generation = self._session_generation
+                lead = self._lead_provider or CPU_PROVIDER
+            started = time.perf_counter()
+            try:
+                result = direct_probs(batch)
+            except Exception as exc:  # noqa: BLE001 - classified below
+                with self._tier_lock:
+                    if self._session_generation != generation:
+                        continue
+                    kind = classify_fault(exc)
+                    if kind in (CAPACITY, INPUT) or lead == CPU_PROVIDER:
+                        raise
+                    reason = f'{type(exc).__name__}: {exc}'[:200]
+                    if kind == RETRYABLE and not retried:
+                        tier_before = self._tier_index
+                        self._rebuild_session()
+                        # A rebuild that fell through starts the new tier
+                        # with its own retry.
+                        retried = self._tier_index == tier_before
+                        continue
+                    self._record_fault(circuits, lead, reason)
+                    if not self._fall_through(reason):
+                        raise
+                    retried = False
+                    continue
+            seconds = time.perf_counter() - started
+            if self._campaign_provider == lead:
+                decision = circuits.note_campaign_batch(self._role, lead, passed=True)
+                if decision.use == incidents.USE_PRIMARY:
+                    self._campaign_provider = None
+            elif self._tier_index == 0 and lead != CPU_PROVIDER:
+                circuits.note_recovery(self._role, lead)
+            return result, seconds
+
+    def _token_lengths(self, texts: list[str]) -> list[int]:
+        """True token count of each row as the serving tokenizer will see it."""
+        assert self._length_tok is not None
+        prefix = self._prompt_prefix or ''
+        lengths: list[int] = []
+        # Chunked so a long restamp never materialises every encoding at once.
+        for start in range(0, len(texts), 512):
+            chunk = [f'{prefix}{text}' for text in texts[start:start + 512]]
+            lengths.extend(
+                len(encoding.ids)
+                for encoding in self._length_tok.encode_batch(chunk)
+            )
+        return lengths
+
+    def _classify_planned(
+        self,
+        texts: list[str],
+        direct_probs,
+        posteriors: list[dict[str, float]],
+        on_progress,
+    ) -> None:
+        """Run ``texts`` through the session in batches planned for it.
+
+        Under an accelerated session rows are grouped longest first so each
+        batch's padded length is set by its first row, and each group is as
+        many rows as the live device budget allows at that length; a CPU
+        session takes fixed batches. A refused allocation halves that
+        length's ceiling and re-plans everything still pending; a batch that
+        ran like paged overflow halves the ceiling for everything still
+        pending; a single row the device refuses finishes the call on the
+        next tier. Whenever the session is replaced mid-call — a retry, a
+        fallthrough, another thread's transition — the pending rows are
+        re-planned against the session now serving.
+        """
+        lengths: list[int] | None = None
+        pending: set[int] = set(range(len(texts)))
+        queue: list[list[int]] = []
+        planned_generation: int | None = None
+        done = 0
+
+        def plan(geometry: SessionGeometry | None) -> list[list[int]]:
+            nonlocal lengths
+            if geometry is None:
+                order = sorted(
+                    sorted(pending), key=lambda index: len(texts[index]), reverse=True,
+                )
+                return [
+                    order[start:start + BATCH_SIZE]
+                    for start in range(0, len(order), BATCH_SIZE)
+                ]
+            if lengths is None:
+                lengths = self._token_lengths(texts)
+            indexes = sorted(pending)
+            groups = plan_batches(
+                [lengths[index] for index in indexes], rows_for=geometry.rows_for,
+            )
+            return [[indexes[position] for position in group] for group in groups]
+
+        while pending:
+            with self._tier_lock:
+                generation = self._session_generation
+                geometry = self._geometry
+                lead = self._lead_provider or CPU_PROVIDER
+            if generation != planned_generation:
+                planned_generation = generation
+                if geometry is not None:
+                    geometry.observe_budget(device_memory(lead))
+                queue = plan(geometry)
+            idxs = queue.pop(0)
+            padded = (
+                padded_length(max(lengths[index] for index in idxs))
+                if geometry is not None and lengths is not None
+                else None
+            )
+            try:
+                probabilities, seconds = self._run_direct(
+                    direct_probs, [texts[index] for index in idxs],
+                )
+            except Exception as exc:  # noqa: BLE001 - only an allocation refusal is re-planned
+                if geometry is None or padded is None or not is_out_of_memory(exc):
+                    raise
+                with self._tier_lock:
+                    if self._session_generation != generation:
+                        continue
+                    if geometry.note_overflow(len(idxs), padded) is None:
+                        if not self._yield_for_capacity(
+                            f'{type(exc).__name__}: {exc}'[:200],
+                        ):
+                            raise
+                        continue
+                queue = plan(geometry)
+                continue
+            for offset, row in enumerate(probabilities):
+                posteriors[idxs[offset]] = dict(zip(FACETS, row, strict=True))
+            pending.difference_update(idxs)
+            done += 1
+            if (
+                queue
+                and geometry is not None
+                and padded is not None
+                and geometry.ran_like_overflow(len(idxs), padded, seconds)
+            ):
+                geometry.note_overflow(len(idxs), padded)
+                queue = plan(geometry)
+            if on_progress is not None:
+                on_progress(done, done + len(queue))
+
     def classify_batch(
         self, texts: list[str], *, on_progress=None,
     ) -> list[FacetStamps]:
@@ -1289,6 +1835,7 @@ class FacetClassifier:
             ARCHITECTURE_DIRECT_MULTILABEL,
             ARCHITECTURE_GLICLASS_SINGLE_PASS,
         }:
+            self._maybe_restore_primary()
             if self._architecture == ARCHITECTURE_GLICLASS_SINGLE_PASS:
                 direct_probs = self._gliclass_probs_onnx
             else:
@@ -1298,24 +1845,9 @@ class FacetClassifier:
                 )
             normalized = [(text or '') for text in texts]
             posteriors: list[dict[str, float]] = [{} for _ in texts]
-            order = sorted(
-                range(len(normalized)),
-                key=lambda index: len(normalized[index]),
-                reverse=True,
+            self._classify_planned(
+                normalized, direct_probs, posteriors, on_progress,
             )
-            n_batches = (len(normalized) + BATCH_SIZE - 1) // BATCH_SIZE
-            done_units = 0
-            for start in range(0, len(order), BATCH_SIZE):
-                idxs = order[start:start + BATCH_SIZE]
-                batch = [normalized[index] for index in idxs]
-                probabilities = direct_probs(batch)
-                for offset, row in enumerate(probabilities):
-                    posteriors[idxs[offset]] = dict(
-                        zip(FACETS, row, strict=True),
-                    )
-                done_units += 1
-                if on_progress is not None:
-                    on_progress(done_units, n_batches)
             version = self.version
             return [
                 stamps_from_posteriors(
@@ -1442,6 +1974,8 @@ def resolved_model_identity() -> str | None:
 
 def load_default(
     providers: list[str] | None = None,
+    *,
+    role: ModelRole = ModelRole.BULK_CLASSIFICATION,
 ) -> FacetClassifier | None:
     """The resolved classifier, or None when its managed bundle or dependencies
     are unavailable. Callers treat None as
@@ -1449,9 +1983,10 @@ def load_default(
     behavior, never an error. Resolution is offline: staging the bundle is a
     preparation-time concern, never paid on the load path.
 
-    `providers` pins the ONNX execution providers; None uses the active
-    profile's bulk-classification placement. The async write path passes CPU (see
-    `engine._get_write_classifier`); batched corpus ingest keeps the default."""
+    `providers` pins the ONNX execution providers; None uses the placement of
+    `role` (bulk classification unless the caller serves the asynchronous
+    write role, see `engine._get_write_classifier`). The role also selects
+    the incident circuits and fallback tiers the instance answers to."""
     if not available():
         return None
     model_dir = _resolve_model_dir()
@@ -1461,7 +1996,8 @@ def load_default(
 
     record_runtime_bundle(CLASSIFIER_BUNDLE.managed_bundle())
     classifier = FacetClassifier(
-        str(model_dir), providers=providers, version_tag=_CLASSIFIER_BUNDLE_TAG
+        str(model_dir), providers=providers, version_tag=_CLASSIFIER_BUNDLE_TAG,
+        role=role,
     )
     return classifier
 

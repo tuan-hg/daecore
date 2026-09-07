@@ -42,26 +42,28 @@ MACOS = _hw('darwin', 'ARM64', False, None)
 @pytest.mark.parametrize(
     ('snapshot', 'expected'),
     [
-        (WIN_NVIDIA, 'dml.v1'),
-        (WIN_AMD, 'dml.v1'),
-        (WIN_INTEL, 'dml.v1'),
-        (WIN_VIRTUAL, 'cpu.v1'),
-        (WIN_NO_GPU, 'cpu.v1'),
-        (WIN_ARM, 'cpu.v1'),
-        (LINUX_NVIDIA, 'cuda-hybrid.v1'),
-        (LINUX_NO_GPU, 'cpu.v1'),
-        (LINUX_ARM_NVIDIA, 'cpu.v1'),
-        (MACOS, 'cpu.v1'),
+        (WIN_NVIDIA, 'cuda-hybrid.c1'),
+        (WIN_AMD, 'dml.c1'),
+        (WIN_INTEL, 'dml.c1'),
+        (WIN_VIRTUAL, 'cpu.c1'),
+        (WIN_NO_GPU, 'cpu.c1'),
+        (WIN_ARM, 'cpu.c1'),
+        (LINUX_NVIDIA, 'cuda-hybrid.c1'),
+        (LINUX_NO_GPU, 'cpu.c1'),
+        (LINUX_ARM_NVIDIA, 'cpu.c1'),
+        (MACOS, 'cpu.c1'),
     ],
 )
 def test_automatic_resolution_is_deterministic(snapshot, expected):
     assert profile.resolve_auto(snapshot).profile.profile_id == expected
 
 
-def test_windows_nvidia_auto_prefers_directml_but_cuda_stays_explicit():
-    assert profile.resolve_auto(WIN_NVIDIA).profile.profile_id == 'dml.v1'
-    explicit = profile.resolve_requested('cuda', WIN_NVIDIA)
-    assert explicit.profile.profile_id == 'cuda-hybrid.v1'
+def test_windows_nvidia_auto_selects_cuda_and_directml_stays_explicit():
+    """Resolution is vendor-based: NVIDIA hardware selects the CUDA profile
+    on Windows as on Linux, DirectML remains an explicit choice there."""
+    assert profile.resolve_auto(WIN_NVIDIA).profile.profile_id == 'cuda-hybrid.c1'
+    explicit = profile.resolve_requested('dml', WIN_NVIDIA)
+    assert explicit.profile.profile_id == 'dml.c1'
     assert profile.supported_modes(WIN_NVIDIA) == ('auto', 'cpu', 'dml', 'cuda')
 
 
@@ -86,7 +88,7 @@ def test_unsupported_explicit_overrides_are_refused_with_the_supported_list(
 
 def test_explicit_cpu_is_supported_everywhere():
     for snapshot in (WIN_NVIDIA, LINUX_NO_GPU, MACOS, WIN_ARM):
-        assert profile.resolve_requested('cpu', snapshot).profile.profile_id == 'cpu.v1'
+        assert profile.resolve_requested('cpu', snapshot).profile.profile_id == 'cpu.c1'
 
 
 class TestPersistedState:
@@ -113,7 +115,7 @@ class TestPersistedState:
 
     def test_missing_state_is_the_visible_unconfigured_floor(self, tmp_path):
         active = profile.active_profile(tmp_path)
-        assert active.profile.profile_id == 'cpu.v1'
+        assert active.profile.profile_id == 'cpu.c1'
         assert active.provenance == 'unconfigured'
         assert active.repair == 'daecore update --accelerator auto'
         assert profile.load_state_strict(tmp_path) is None
@@ -125,7 +127,7 @@ class TestPersistedState:
         profile.invalidate_cache()
         active = profile.active_profile(tmp_path)
         assert active.provenance == 'corrupt'
-        assert active.profile.profile_id == 'cpu.v1'
+        assert active.profile.profile_id == 'cpu.c1'
         with pytest.raises(profile.ProfileStateError, match='--accelerator auto'):
             profile.load_state_strict(tmp_path)
 
@@ -181,7 +183,7 @@ class TestPersistedState:
 
         active = profile.active_profile(tmp_path)
         assert active.provenance == 'corrupt'
-        assert active.profile.profile_id == 'cpu.v1'
+        assert active.profile.profile_id == 'cpu.c1'
 
     @pytest.mark.parametrize(
         ('field', 'mutate'),
@@ -420,16 +422,26 @@ class TestRegistryDriftGuards:
             assert corpus.provider not in spec.unsupported_providers
 
     def test_classifier_placements_use_only_qualified_providers(self):
+        """A selectable profile names only realizations the pinned bundle
+        serves; a candidate profile names only the candidate's qualified
+        realizations, and every fallback tier is a registered key."""
         from daecore.inference.classifier import CLASSIFIER_BUNDLE
         from daecore.inference.profile import registry
 
-        for spec in registry.RELEASE_PROFILES.values():
-            for role in (
-                ModelRole.BULK_CLASSIFICATION,
-                ModelRole.WRITE_CLASSIFICATION,
-            ):
-                entry = spec.placement(role)
-                assert entry.provider in CLASSIFIER_BUNDLE.qualified_providers
+        pinned = {entry.key: entry.provider for entry in CLASSIFIER_BUNDLE.realizations}
+        assert registry.CANDIDATE_PROFILES == {}
+        for family, keys in (
+            (registry.SELECTABLE_PROFILES, pinned),
+        ):
+            for spec in family.values():
+                for role in (
+                    ModelRole.BULK_CLASSIFICATION,
+                    ModelRole.WRITE_CLASSIFICATION,
+                ):
+                    entry = spec.placement(role)
+                    assert keys[entry.realization] == entry.provider, (spec.profile_id, role)
+                    for fallback in entry.fallback_realizations:
+                        assert fallback in keys, (spec.profile_id, role, fallback)
 
     def test_every_profile_shares_the_single_release_contract(self):
         from daecore.inference.profile import registry

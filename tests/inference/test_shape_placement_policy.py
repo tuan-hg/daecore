@@ -115,3 +115,28 @@ def test_reading_a_model_tensor_shape_is_bookkeeping(accelerated):
         _shape_event('Shape', [{'float': [1, 128, 768]}], [{'int64': [3]}]),
         _shape_event('Size', [{'float16': [1, 128, 768]}], [{'int64': []}]),
     ], accelerated) is None
+
+
+@pytest.mark.parametrize('accelerated', ACCELERATED)
+def test_a_single_float_derived_from_shape_arithmetic_is_bookkeeping(accelerated):
+    """The release classifier's encoder derives its attention scale from a
+    dimension: one int64 scalar is cast to float, multiplied, and square-rooted
+    on CPU beside the shape math it came from. One number is not an
+    activation, whatever its dtype."""
+    assert _profile_placement_failure([
+        _event(accelerated, 'MatMul'),
+        _shape_event('Cast', [{'int64': []}], [{'float': []}]),
+        _shape_event('Mul', [{'float': []}, {'float': []}], [{'float': []}]),
+        _shape_event('Sqrt', [{'float': []}], [{'float': []}]),
+    ], accelerated) is None
+
+
+@pytest.mark.parametrize('accelerated', ACCELERATED)
+@pytest.mark.parametrize('shape', [[1], [2], [16]])
+def test_a_float_vector_of_any_length_on_cpu_is_provider_fallback(accelerated, shape):
+    """The scalar allowance stops at rank 0: a float vector, even of one
+    element, is not proved to be shape bookkeeping and fails as model work."""
+    assert _profile_placement_failure([
+        _event(accelerated, 'MatMul'),
+        _shape_event('Mul', [{'float': shape}, {'float': []}], [{'float': shape}]),
+    ], accelerated) == 'Mul ran on CPU over model tensors'

@@ -62,7 +62,7 @@ def test_concurrent_callers_build_session_exactly_once():
     build_calls: list = []
     instances: list = []
 
-    def _load_default(providers=None):
+    def _load_default(providers=None, role=None):
         clf = _FakeClassifier(build_calls, delay=0.05)
         instances.append(clf)
         return clf
@@ -99,7 +99,7 @@ def test_build_failure_degrades_to_none_without_rebuild_storm():
     build_calls: list = []
     instances: list = []
 
-    def _load_default(providers=None):
+    def _load_default(providers=None, role=None):
         clf = _FakeClassifier(build_calls, fail=True)
         instances.append(clf)
         return clf
@@ -127,7 +127,7 @@ def test_load_default_raising_degrades_to_none_without_rebuild_storm():
     """
     calls: list = []
 
-    def _load_default(providers=None):
+    def _load_default(providers=None, role=None):
         calls.append(providers)
         raise RuntimeError('model dir resolution blew up')
 
@@ -164,8 +164,9 @@ def test_write_classifier_is_cpu_routed():
 
     captured: dict = {}
 
-    def _load_default(providers=None):
+    def _load_default(providers=None, role=None):
         captured['providers'] = providers
+        captured['role'] = role
         return None  # availability is irrelevant; we assert the routing arg
 
     with mock.patch(
@@ -176,6 +177,11 @@ def test_write_classifier_is_cpu_routed():
 
     assert captured['providers'] == write_classifier_providers()
     assert captured['providers'] == ['CPUExecutionProvider']
+    # The write path names its own role so its incident circuits and
+    # fallback tiers never borrow the bulk role's.
+    from daecore.inference.profile import ModelRole
+
+    assert captured['role'] is ModelRole.WRITE_CLASSIFICATION
 
 
 def test_warm_write_classifier_builds_once_and_swallows():
@@ -183,7 +189,7 @@ def test_warm_write_classifier_builds_once_and_swallows():
 
     with mock.patch(
         'daecore.inference.classifier.load_default',
-        side_effect=lambda providers=None: _FakeClassifier(build_calls),
+        side_effect=lambda providers=None, role=None: _FakeClassifier(build_calls),
     ):
         _engine.warm_write_classifier()  # must not raise
     assert len(build_calls) == 1  # warmup built the session on this thread
