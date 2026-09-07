@@ -26,9 +26,21 @@ def cmd_drift_plan(args) -> int:
     try:
         from daecore import __version__
         from daecore.cli.common import _load_config
+        from daecore.inference import profile
         from daecore.reconcile import plan_current
 
         runtime_version = __version__
+        # Older updaters trust this response after installing the candidate.
+        # Clean data cannot certify an obsolete serving profile as complete.
+        active = profile.active_profile()
+        if active.provenance == 'corrupt':
+            raise profile.ProfileError(active.detail)
+        if not profile.is_selectable(active.profile.profile_id):
+            successor = profile.successor_for(active.profile)
+            raise profile.ProfileError(
+                f'execution profile {active.profile.profile_id} requires '
+                f'update to {successor.profile_id}; run `daecore update`'
+            )
         plan = plan_current(_load_config(None), verify_stamps=True)
     except Exception as exc:  # noqa: BLE001 - internal machine boundary
         from daecore.cli import machine
