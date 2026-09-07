@@ -106,6 +106,18 @@ def _say(message: str) -> None:
     sys.stdout.flush()
 
 
+def _verifier_closure_sha256() -> str:
+    """Bind scenarios, fixture inputs, transport probes, and receipt policy."""
+    root = Path(__file__).resolve().parent
+    members = [Path(__file__).resolve(), root / 'build_release.py', *sorted((root / 'installation_verifier').rglob('*.py'))]
+    digest = hashlib.sha256()
+    for path in members:
+        name = path.relative_to(root).as_posix().encode('utf-8')
+        digest.update(len(name).to_bytes(8, 'big') + name)
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def _bound_artifact(packages: Path, entry: dict, kind: str) -> Path:
     """Resolve one manifest entry to a file whose bytes the manifest attests.
 
@@ -246,6 +258,14 @@ def main(argv: list[str] | None = None) -> int:
         help='Retain the sandbox for diagnosis instead of removing it.',
     )
     parser.add_argument(
+        '--update-crash-at', choices=scenarios.UPDATE_CRASH_BOUNDARIES,
+        help='Interrupt the candidate at one durable boundary, then require normal update recovery in this fresh sandbox.',
+    )
+    parser.add_argument(
+        '--accelerator', choices=('cpu', 'cuda', 'dml'), default='cpu',
+        help='Execution mode to qualify in the update sandbox (default: cpu).',
+    )
+    parser.add_argument(
         '--repeats',
         type=_positive_int,
         default=5,
@@ -254,6 +274,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     explicit_receipt = args.receipt is not None
     profile = profiles.resolve(args.profile)
+    if args.update_crash_at and profile.name != profiles.UPDATE:
+        parser.error('--update-crash-at requires --profile update')
+    if args.accelerator != 'cpu' and profile.name != profiles.UPDATE:
+        parser.error('--accelerator requires --profile update for accelerated qualification')
     args.measurement_obligations = profile.measurements
     if profile.requires_baseline and args.baseline_manifest is None:
         parser.error('--profile update requires --baseline-manifest')
@@ -301,7 +325,7 @@ def main(argv: list[str] | None = None) -> int:
         receipt = Receipt(
             path=args.receipt.resolve(),
             profile=args.profile,
-            required_scenarios=profile.scenarios,
+            required_scenarios=profile.scenarios + (('candidate_update_interrupted',) if args.update_crash_at else ()),
             run_id=box.run_id,
             started_at=runner.utc_stamp(),
             roles={
@@ -321,6 +345,9 @@ def main(argv: list[str] | None = None) -> int:
         sandbox.remove(box)
         raise
     receipt.artifact(
+        verifier_closure_sha256=_verifier_closure_sha256(),
+        update_crash_boundary=args.update_crash_at,
+        requested_accelerator=args.accelerator,
         candidate_manifest=str(manifest.name),
         candidate_wheel=wheel.name,
         candidate_sdist=sdist.name,
@@ -517,6 +544,8 @@ def _exercise_update(
         candidate_manifest=candidate_manifest,
         candidate_version=str(candidate_payload['package']['version']),
         candidate_source=args.candidate_source,
+        crash_at=args.update_crash_at,
+        accelerator=args.accelerator,
     )
 
 

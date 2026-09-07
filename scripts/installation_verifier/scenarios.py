@@ -28,6 +28,12 @@ _DOCTOR_AREA_NAMES = (
 )
 _DOCTOR_SCHEMA_VERSION = 4
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_UPDATE_PROBE = Path(__file__).with_name('update_probe.py')
+UPDATE_CRASH_BOUNDARIES = (
+    'update-checkpoint-sealed', 'update-projection-converged',
+    'update-runtime-selected', 'update-data-verified',
+    'maintenance-selected-before-reopen', 'maintenance-reopened',
+)
 _UPDATE_ALLOWED_ATTENTION = {
     "models.acceleration.health": {"acceleration_not_active"},
     "models.inference.health": {"reranker_provider_unavailable"},
@@ -785,11 +791,12 @@ def record_unauthenticated_route_sweep(
     return passed
 
 
-def _seed_update_baseline(drive: runner.Runner, *, token: str) -> bool:
+def _seed_update_baseline(drive: runner.Runner, *, token: str, accelerator: str = 'cpu') -> bool:
     """Create one complete predecessor installation with durable state."""
     runner.workspace_seed(drive.box.workspace)
     installed = drive.run(
         "install",
+        '--accelerator', accelerator,
         "--yes",
         "--host",
         "codex",
@@ -1030,12 +1037,54 @@ def exercise_quick(drive: runner.Runner) -> bool:
     return exact and routes_refused and memory_ok and deep_completed
 
 
+def _update_pipeline_readback(drive, *, python=None, probe_models=False):
+    script = _UPDATE_PROBE.read_text(encoding='utf-8') + '\nprint(json.dumps(snapshot(probe_models=' + repr(probe_models) + '), sort_keys=True))\n'
+    outcome = drive.probe_python(script, python=python, timeout=300)
+    try:
+        payload = json.loads(outcome.stdout) if outcome.ok else None
+    except (TypeError, ValueError):
+        payload = None
+    if not isinstance(payload, dict) or payload.get('schema') != 1:
+        payload = None
+    return outcome, payload
+
+
+def _update_pipelines_match(before, after):
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return False
+    required = ('memory_records', 'corpus_chunks', 'corpus_atoms', 'canonical_sha256', 'embedding_identity', 'corpus_atoms_sha256', 'corpus_content_sha256', 'corpus_vectors_sha256', 'memory_vectors_sha256')
+    if any(key not in before or key not in after for key in required):
+        return False
+    if before['canonical_sha256'] != after['canonical_sha256'] or before['memory_records'] != after['memory_records']:
+        return False
+    if before['corpus_atoms'] <= 0 or after['corpus_atoms'] != before['corpus_atoms']:
+        return False
+    if after['corpus_chunks'] <= 0 or before['corpus_atoms_sha256'] != after['corpus_atoms_sha256']:
+        return False
+    if after.get('valid_corpus_vectors') != after['corpus_chunks']:
+        return False
+    if not after.get('classifier_current') or not after.get('projection_matches') or after.get('maintenance_active') is not False or after.get('drift') != []:
+        return False
+    if after.get('pending_projection') != 0 or after.get('pending_withdrawals') != 0:
+        return False
+    if before['embedding_identity'] == after['embedding_identity'] and any(before[key] != after[key] for key in ('corpus_content_sha256', 'corpus_vectors_sha256', 'memory_vectors_sha256')):
+        return False
+    placements = after.get('classifier_placements')
+    return bool(
+        isinstance(placements, list) and len(placements) == 2
+        and {row.get('role') for row in placements} == {'write_classification', 'bulk_classification'}
+        and all(row.get('expected_provider') == row.get('actual_provider') and row.get('actual_provider') for row in placements)
+    )
+
+
 def exercise_update(
     drive: runner.Runner,
     *,
     candidate_manifest: Path,
     candidate_version: str,
     candidate_source: Path,
+    crash_at: str | None = None,
+    accelerator: str = 'cpu',
 ) -> bool:
     """Promote one explicit supported baseline and prove state continuity."""
     capability = drive.run("update", "--help", timeout=120)
@@ -1044,8 +1093,8 @@ def exercise_update(
     )
     handoff = (
         drive.probe_python(
-            "from daecore.operations.runtime import "
-            "yield_operation_admission; print('UPDATE-HANDOFF-OK')",
+            "from daecore.daemon.update_transaction import PROTOCOL_VERSION; "
+            "print('UPDATE-HANDOFF-OK' if PROTOCOL_VERSION == 1 else 'UNSUPPORTED')",
         )
         if source_update
         else None
@@ -1060,7 +1109,7 @@ def exercise_update(
         "baseline_update_capability",
         status=STATUS_PASSED if supported else STATUS_FAILED,
         detail=(
-            "the explicit baseline supports source update and safe offline-child handoff"
+            "the explicit baseline supports the candidate-owned update protocol"
             if supported
             else "the explicit baseline lacks the required update handoff protocol"
         ),
@@ -1077,7 +1126,7 @@ def exercise_update(
     )
     if not supported:
         return False
-    if not _seed_update_baseline(drive, token="promotaris"):
+    if not _seed_update_baseline(drive, token="promotaris", accelerator=accelerator):
         drive.receipt.open_claim(
             name="candidate_source_update",
             status=STATUS_NOT_RUN,
@@ -1085,15 +1134,55 @@ def exercise_update(
         )
         return False
 
-    source = Path(candidate_source).resolve()
-    if not (source / "pyproject.toml").is_file():
-        drive.record(
-            "candidate_source_precondition",
-            status=STATUS_FAILED,
-            detail="candidate source has no pyproject.toml",
-        )
+    before_probe, before_state = _update_pipeline_readback(drive)
+    baseline_complete = bool(before_state and before_state['memory_records'] > 0 and before_state['corpus_chunks'] > 0 and before_state['corpus_atoms'] > 0 and before_state['projection_matches'] and before_state['pending_projection'] == 0)
+    drive.record(
+        'baseline_pipeline_snapshot', status=STATUS_PASSED if baseline_complete else STATUS_FAILED,
+        detail='baseline canonical content, facets, and projection were captured before update',
+        data={**before_probe.receipt_evidence(), **(before_state or {})},
+    )
+    if not baseline_complete:
         return False
 
+    try:
+        source = equivalence.freeze_candidate_source(
+            Path(candidate_source).resolve(), candidate_manifest.resolve(),
+            drive.box.root / 'candidate-source',
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        drive.record(
+            'candidate_source_frozen',
+            status=STATUS_FAILED,
+            detail=f'candidate source could not be frozen: {type(exc).__name__}',
+        )
+        return False
+    drive.record(
+        'candidate_source_frozen', status=STATUS_PASSED,
+        detail='normal update and repeat use one immutable source-archive extraction',
+        data={'payload_sha256': _manifest_payload_identity(candidate_manifest)},
+    )
+
+    if crash_at is not None:
+        crashed = drive.run('update', '--source', str(source), timeout=3600, crash_at=crash_at, accept=(1,))
+        probe = drive.probe_python(
+            "import json; from daecore.daemon.update_transaction import _read_request, _state; "
+            "from daecore.daemon.maintenance.status import read_maintenance_status; "
+            "request,directory=_read_request(); state=_state(directory); "
+            "observed=json.loads((directory/'child-exit.json').read_text()); "
+            "print(json.dumps({'child_exit':observed['returncode'], 'maintenance_active':read_maintenance_status().active, 'decided':state.get('decided',False), 'request_sha256':observed['request_sha256']}))"
+        )
+        try:
+            crash_state = json.loads(probe.stdout) if probe.ok else {}
+        except ValueError:
+            crash_state = {}
+        proven_crash = bool(crashed.returncode == 1 and crash_state.get('child_exit') == 97 and crash_state.get('maintenance_active') is (crash_at != 'maintenance-reopened'))
+        drive.record(
+            'candidate_update_interrupted', status=STATUS_PASSED if proven_crash else STATUS_FAILED,
+            detail='the exact candidate process died at the selected durable boundary',
+            data={'boundary': crash_at, **crashed.receipt_evidence(), **crash_state},
+        )
+        if not proven_crash:
+            return False
     promoted = drive.run("update", "--source", str(source), timeout=3600)
     drive.step(
         "candidate_source_update",
@@ -1129,6 +1218,17 @@ def exercise_update(
     if active_python is None or not payload_matches:
         return False
 
+    after_probe, after_state = _update_pipeline_readback(drive, python=active_python, probe_models=True)
+    pipelines_match = _update_pipelines_match(before_state, after_state) and after_state.get('profile_mode') == accelerator
+    drive.record(
+        'candidate_pipeline_convergence', status=STATUS_PASSED if pipelines_match else STATUS_FAILED,
+        detail=('the candidate preserved canonical content and verified classifier, projection, and vector identity'
+                if pipelines_match else 'candidate content, provider, or projection readback did not match'),
+        data={**after_probe.receipt_evidence(), **(after_state or {})},
+    )
+    if not pipelines_match:
+        return False
+
     relay_current, relay_evidence = _stable_relay_readback(drive, active_python)
     drive.record(
         "candidate_relay_stable_path",
@@ -1160,7 +1260,7 @@ def exercise_update(
         and identity_before is not None
         and identity_before.get("runtime_fingerprint") == expected_fingerprint
     )
-    mcp_outcome, mcp_payload = drive.probe_mcp()
+    mcp_outcome, mcp_payload = drive.probe_mcp(first_call='recall', query='promotaris marker')
     mcp_ready = _mcp_probe_passed(mcp_outcome, mcp_payload)
     if not mcp_ready:
         drive.retain_for_diagnosis(mcp_outcome)

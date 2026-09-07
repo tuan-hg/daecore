@@ -112,12 +112,14 @@ WHEEL_METADATA_MEMBERS = frozenset({
     'WHEEL',
     'entry_points.txt',
     'licenses/LICENSE',
+    'licenses/NOTICE',
 })
 SDIST_METADATA_FILES = frozenset({
     'PKG-INFO',
     'pyproject.toml',
     'README.md',
     'LICENSE',
+    'NOTICE',
     'CHANGELOG.md',
     'LIMITATIONS.md',
     '.gitignore',

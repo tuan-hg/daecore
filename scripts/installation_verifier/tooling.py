@@ -151,9 +151,11 @@ def _exclusive_lock(
         raise ToolingError("verifier tooling lock name must be one filename")
     path = root / name
     handle = path.open("a+b")
-    handle.seek(0)
-    if handle.read(1) == b"":
-        handle.seek(0)
+    # A Windows byte-range lock also blocks reading that byte. Inspect the
+    # length without reading it, then let the acquisition loop handle a busy
+    # owner. Append mode safely initializes an empty file before locking.
+    handle.seek(0, os.SEEK_END)
+    if handle.tell() == 0:
         handle.write(b"0")
         handle.flush()
     deadline = time.monotonic() + timeout

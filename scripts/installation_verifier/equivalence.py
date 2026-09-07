@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -112,6 +113,34 @@ def installed_payload(site_packages: Path) -> dict[str, str]:
     if entry.is_file():
         members[RUNTIME_ENTRY] = _sha256(entry)
     return members
+
+
+def freeze_candidate_source(source_root: Path, manifest_path: Path, destination: Path) -> Path:
+    """Build from the sealed source archive after proving checkout equivalence.
+
+    The checkout may keep changing while a sandbox runs. Normal update and its
+    repeat must see the same source bytes, including the artifact's build
+    configuration, so the verifier uses a fresh sandbox-owned extraction.
+    """
+    expected = manifest_payload(manifest_path, 'sdist')
+    if source_payload(source_root) != expected:
+        raise ValueError('candidate source runtime payload differs from its custody manifest')
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    entry = manifest['artifacts']['sdist']
+    archive = manifest_path.parent / 'packages' / entry['filename']
+    if archive.name != entry['filename'] or _sha256(archive) != entry['sha256']:
+        raise ValueError('candidate source archive failed its custody verification')
+    destination.mkdir(parents=True, exist_ok=False)
+    with tarfile.open(archive, 'r:gz') as stream:
+        members = stream.getmembers()
+        roots = {Path(member.name).parts[0] for member in members}
+        if len(roots) != 1 or any(member.issym() or member.islnk() for member in members):
+            raise ValueError('candidate source archive has an invalid root or link')
+        stream.extractall(destination, filter='data')
+    extracted = destination / roots.pop()
+    if not (extracted / 'pyproject.toml').is_file() or source_payload(extracted) != expected:
+        raise ValueError('frozen candidate source does not match its custody manifest')
+    return extracted
 
 
 # The source archive keeps the repository's `src/` layout while the wheel lays
@@ -210,6 +239,7 @@ def site_packages_of(venv_python: Path) -> Path:
 __all__ = [
     'Comparison',
     'compare',
+    'freeze_candidate_source',
     'installed_payload',
     'manifest_payload',
     'site_packages_of',

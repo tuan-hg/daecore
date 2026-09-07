@@ -96,8 +96,9 @@ the matching profile through `scripts/verify_installation.py`:
   setup, schema, storage, migration, or activation change depends on prior
   installed state. The baseline is explicit; the verifier never guesses a tag
   or treats the operator installation as its predecessor. A supported baseline
-  must expose both local-source update and the admission handoff needed by an
-  offline child migration; older baselines are refused before state is seeded.
+  must expose local-source update and version 1 of the candidate-owned update
+  protocol; older baselines are refused before state is seeded. A release that
+  changes models must first establish this compatible updater baseline.
   The sandbox predecessor completes workspace and index setup through its
   public install-plus-absorb path and proves a readable served generation
   before update, so the gate never manufactures an invalid baseline and blames
@@ -108,7 +109,25 @@ the matching profile through `scripts/verify_installation.py`:
   The sandbox keeps only its own predecessor daemon resident, then promotion
   uses the ordinary public update path. The first post-update MCP call must
   reattach, wait through candidate warm-up, and leave public status fully ready
-  without a separate restart. It also proves an identical no-op update.
+  without a separate restart. It also proves an identical no-op update. The
+  candidate checkout must match its custody bundle; update and repeat then use
+  one sandbox extraction of that sealed source archive, so later checkout edits
+  cannot change the tested payload.
+  Before/after probes compare canonical memory and corpus source atoms, require
+  complete classifier stamps and exact memory projections, reject pending work,
+  and execute both classifier roles on their recorded providers. Unchanged
+  embedding identity requires unchanged vectors. Changed embedding identity may
+  replace vectors but cannot excuse lost canonical content. Every corpus chunk
+  and passage must have a present, correctly sized, finite vector; overflow
+  parents intentionally have none. Canonical memory requires complete facet
+  evidence as well as current version labels.
+  `--accelerator cpu|cuda|dml` selects the one profile being qualified (default
+  CPU); a pass does not establish untested hardware. `--update-crash-at` can
+  interrupt checkpoint, projection, runtime selection, data verification,
+  selected-identity publication or reopening. Each fresh sandbox must then
+  recover through ordinary update and pass the same pipeline and no-op checks.
+  Source crash tests exercise every boundary; installed receipts identify the
+  exact boundaries actually run. The receipt also binds the verifier source.
   If the cut requires an operator-run migration that
   intentionally lives outside the product, rehearse that exact predecessor,
   migration, update, and readback in an isolated home as a separate recorded

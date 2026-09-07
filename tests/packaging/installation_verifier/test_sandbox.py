@@ -11,6 +11,33 @@ import pytest
 from installation_verifier import receipt, runner, sandbox
 
 
+def test_tooling_contention_waits_on_the_lock_without_reading_a_locked_byte(tmp_path):
+    import subprocess
+
+    from installation_verifier import tooling
+
+    probe = '''
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from installation_verifier import tooling
+try:
+    with tooling._exclusive_lock(Path(sys.argv[2]), timeout=0.2):
+        print('acquired')
+except tooling.ToolingError as exc:
+    assert str(exc) == 'verifier tooling lock timed out'
+    print('busy')
+'''
+    argv = [sys.executable, '-c', probe, str(Path(tooling.__file__).parents[1]), str(tmp_path)]
+    with tooling._exclusive_lock(tmp_path):
+        blocked = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+        assert blocked.returncode == 0, blocked.stderr
+        assert blocked.stdout.strip() == 'busy'
+    acquired = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+    assert acquired.returncode == 0, acquired.stderr
+    assert acquired.stdout.strip() == 'acquired'
+
+
 @pytest.fixture
 def box(tmp_path, monkeypatch):
     """A sandbox rooted under the test's own temp directory."""

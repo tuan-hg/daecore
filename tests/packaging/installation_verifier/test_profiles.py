@@ -981,7 +981,7 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
 
     assert scenarios._seed_update_baseline(Drive(), token='promotaris') is True
     assert calls[0] == (
-        'install', '--yes', '--host', 'codex', '--skip', 'absorb',
+        'install', '--accelerator', 'cpu', '--yes', '--host', 'codex', '--skip', 'absorb',
         '--skip', 'refresh', '--skip', 'doctor',
     )
     assert calls[1] == ('absorb', str(tmp_path), '--yes')
@@ -1029,7 +1029,7 @@ def test_update_restarts_the_live_daemon_then_checks_noop_and_doctor(
 
     class Drive:
         receipt = SimpleNamespace(open_claim=lambda **_kwargs: None)
-        box = SimpleNamespace(port=61234, home=home)
+        box = SimpleNamespace(port=61234, home=home, root=tmp_path)
 
         def run(self, *args, **kwargs):
             calls.append(args)
@@ -1126,6 +1126,12 @@ def test_update_restarts_the_live_daemon_then_checks_noop_and_doctor(
         def retain_for_diagnosis(self, *_args, **_kwargs):
             pytest.fail("a passing update must not retain diagnosis state")
 
+    monkeypatch.setattr(scenarios.equivalence, 'freeze_candidate_source', lambda *args: tmp_path)
+    from test_update_pipelines import complete_pipeline
+    monkeypatch.setattr(
+        scenarios, '_update_pipeline_readback',
+        lambda *_a, **_kw: (runner.Outcome(command=('python', '-c'), returncode=0, stdout='{}', stderr='', duration_ms=1.0), complete_pipeline()),
+    )
     monkeypatch.setattr(scenarios, "_seed_update_baseline", lambda *_a, **_k: True)
     monkeypatch.setattr(
         scenarios, "_installed_payload_identity", lambda _python: "d" * 64,
