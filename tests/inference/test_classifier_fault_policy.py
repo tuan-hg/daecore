@@ -98,7 +98,8 @@ def test_a_primary_batch_after_a_fallthrough_clears_the_visible_degradation(monk
     monkeypatch.setattr(incidents, '_clear_suspect', lambda role, home: cleared.append(role))
     rebuilds: list = []
     classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds)
-    classifier._run_direct(_faulting([RuntimeError('device lost'), RuntimeError('device lost')]), ['a'])
+    with pytest.raises(cc._SessionReplaced):
+        classifier._run_direct(_faulting([RuntimeError('device lost'), RuntimeError('device lost')]), ['a'])
     assert classifier._tier_index == 1 and cleared == []
     # a new instance starts on the primary (one incident: circuit closed)
     fresh = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds)
@@ -112,11 +113,14 @@ def test_a_rebuild_that_faults_counts_an_incident_and_falls_through(monkeypatch,
     rebuilds: list = []
     classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds, failing_builds={CUDA})
     probs = _faulting([RuntimeError('CUDNN_STATUS_INTERNAL_ERROR')])
-    assert classifier._run_direct(probs, ['a'])[0] == [[0.5] * 5]
+    with pytest.raises(cc._SessionReplaced):
+        classifier._run_direct(probs, ['a'])
     assert rebuilds == [CUDA, CPU]
     assert classifier._tier_index == 1 and classifier._lead_provider == CPU
     assert classifier._session is not None
     assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['incidents_in_window'] == 1
+    # The planner re-plans and the floor answers.
+    assert classifier._run_direct(probs, ['a'])[0] == [[0.5] * 5]
 
 
 def test_a_primary_that_cannot_be_rebuilt_on_restore_lands_back_on_the_serving_tier(monkeypatch, circuits):
@@ -170,7 +174,7 @@ def test_the_floor_cannot_be_built_propagates_the_construction_error(monkeypatch
     assert rebuilds == [CUDA, CPU]
 
 
-def test_a_fault_against_a_session_another_thread_already_replaced_runs_again_without_a_second_rebuild(monkeypatch, circuits):
+def test_a_fault_against_a_session_another_thread_already_replaced_is_replanned_without_a_second_rebuild(monkeypatch, circuits):
     rebuilds: list = []
     classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds)
     calls = []
@@ -183,6 +187,8 @@ def test_a_fault_against_a_session_another_thread_already_replaced_runs_again_wi
             raise RuntimeError('CUDA error: device-side assert')
         return [[0.5] * 5 for _ in batch]
 
+    with pytest.raises(cc._SessionReplaced):
+        classifier._run_direct(direct_probs, ['a'])
     assert classifier._run_direct(direct_probs, ['a'])[0] == [[0.5] * 5]
     assert rebuilds == [] and len(calls) == 2
     assert circuits.snapshot_all() == {}
@@ -207,7 +213,17 @@ def test_transitions_are_serialized_across_threads(monkeypatch, circuits):
         return [[0.5] * 5 for _ in batch]
 
     results = []
-    workers = [threading.Thread(target=lambda: results.append(classifier._run_direct(direct_probs, ['a'])[0])) for _ in range(2)]
+
+    def run() -> None:
+        # What the planner does: a replaced session means re-plan and run again.
+        while True:
+            try:
+                results.append(classifier._run_direct(direct_probs, ['a'])[0])
+                return
+            except cc._SessionReplaced:
+                continue
+
+    workers = [threading.Thread(target=run) for _ in range(2)]
     for worker in workers:
         worker.start()
     for worker in workers:
@@ -221,20 +237,24 @@ def test_a_second_fault_counts_an_incident_and_falls_through_to_the_next_tier(mo
     rebuilds: list = []
     classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds)
     probs = _faulting([RuntimeError('CUDA error: device-side assert'), RuntimeError('CUDA error again')])
-    assert classifier._run_direct(probs, ['a'])[0] == [[0.5] * 5]
+    with pytest.raises(cc._SessionReplaced):
+        classifier._run_direct(probs, ['a'])
     assert rebuilds == [CUDA, CPU]
     assert classifier._tier_index == 1 and classifier._lead_provider == CPU
     assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['incidents_in_window'] == 1
     assert 'falls through CUDAExecutionProvider -> CPUExecutionProvider' in capsys.readouterr().err
+    assert classifier._run_direct(probs, ['a'])[0] == [[0.5] * 5]
 
 
 def test_a_non_retryable_fault_falls_through_at_once(monkeypatch, circuits):
     rebuilds: list = []
     classifier = _classifier(monkeypatch, [DML, CPU], rebuilds=rebuilds)
     probs = _faulting([RuntimeError('Could not find an implementation for GatherElements')])
-    assert classifier._run_direct(probs, ['a'])[0]
+    with pytest.raises(cc._SessionReplaced):
+        classifier._run_direct(probs, ['a'])
     assert rebuilds == [CPU]
     assert circuits.snapshot_all()[f'{ROLE.value}:{DML}']['incidents_in_window'] == 1
+    assert classifier._run_direct(probs, ['a'])[0]
 
 
 @pytest.mark.parametrize('fault', [RuntimeError('CUDA out of memory'), ValueError('bad input')])
@@ -261,7 +281,8 @@ def test_two_incidents_open_the_circuit_and_a_campaign_later_restores_the_primar
     for _ in range(2):
         classifier._tier_index = 0
         classifier._lead_provider = CUDA
-        classifier._run_direct(_faulting([RuntimeError('device lost'), RuntimeError('device lost')]), ['a'])
+        with pytest.raises(cc._SessionReplaced):
+            classifier._run_direct(_faulting([RuntimeError('device lost'), RuntimeError('device lost')]), ['a'])
     assert circuits.decide(ROLE, CUDA).use == incidents.BLOCKED
     classifier._maybe_restore_primary()
     assert classifier._tier_index == 1  # still blocked: nothing moves
@@ -287,21 +308,26 @@ def test_a_failing_campaign_batch_reopens_the_circuit_and_falls_through(monkeypa
     classifier._lead_provider = CPU
     classifier._maybe_restore_primary()
     assert classifier._campaign_provider == CUDA
-    classifier._run_direct(_faulting([RuntimeError('device lost'), RuntimeError('device lost')]), ['a'])
+    with pytest.raises(cc._SessionReplaced):
+        classifier._run_direct(_faulting([RuntimeError('device lost'), RuntimeError('device lost')]), ['a'])
     assert classifier._tier_index == 1 and classifier._campaign_provider is None
     assert circuits.decide(ROLE, CUDA).use == incidents.BLOCKED
     assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['cooldown_seconds'] == 2 * incidents.HALF_OPEN_WAIT_SECONDS
 
 
 class TestTiers:
-    def _bundle(self, monkeypatch):
-        import dataclasses
+    REALIZATIONS = (
+        ClassifierRealization(CPU, 'g-cpu'),
+        ClassifierRealization(CUDA, 'g-cuda'),
+        ClassifierRealization(DML, 'g-dml'),
+    )
 
-        monkeypatch.setattr(cc, 'CLASSIFIER_BUNDLE', dataclasses.replace(cc.CLASSIFIER_BUNDLE, realizations=(
-            ClassifierRealization(CPU, 'g-cpu'),
-            ClassifierRealization(CUDA, 'g-cuda'),
-            ClassifierRealization(DML, 'g-dml'),
-        )))
+    def _instance(self, providers=None, role=ROLE) -> FacetClassifier:
+        classifier = object.__new__(FacetClassifier)
+        classifier._role = role
+        classifier._providers = providers
+        classifier._realizations = self.REALIZATIONS
+        return classifier
 
     def _placement(self, monkeypatch, fallbacks):
         import daecore.inference.profile as profile
@@ -312,43 +338,27 @@ class TestTiers:
         ))
 
     def test_tiers_follow_the_placement_fallbacks_and_end_on_cpu(self, monkeypatch):
-        self._bundle(monkeypatch)
         self._placement(monkeypatch, ('g-dml', 'g-cpu'))
         monkeypatch.setattr('onnxruntime.get_available_providers', lambda: [CUDA, DML, CPU])
-        classifier = object.__new__(FacetClassifier)
-        classifier._role = ROLE
-        classifier._providers = None
-        assert classifier._provider_tiers([CUDA, CPU]) == [CUDA, DML, CPU]
+        assert self._instance()._provider_tiers([CUDA, CPU]) == [CUDA, DML, CPU]
 
     def test_an_unloadable_tier_is_dropped_with_a_note(self, monkeypatch, capsys):
-        self._bundle(monkeypatch)
         self._placement(monkeypatch, ('g-dml',))
         monkeypatch.setattr('onnxruntime.get_available_providers', lambda: [CUDA, CPU])
-        classifier = object.__new__(FacetClassifier)
-        classifier._role = ROLE
-        classifier._providers = None
-        assert classifier._provider_tiers([CUDA, CPU]) == [CUDA, CPU]
+        assert self._instance()._provider_tiers([CUDA, CPU]) == [CUDA, CPU]
         assert 'fallback tier DmlExecutionProvider is not loadable in this runtime' in capsys.readouterr().err
 
     def test_the_lead_is_never_dropped_for_loadability(self, monkeypatch, capsys):
         """A lead this runtime cannot load fails at construction with the real
         error (boot reports the profile suspect); it is never quietly
         replaced by CPU under a message naming it a fallback."""
-        self._bundle(monkeypatch)
         self._placement(monkeypatch, ('g-cpu',))
         monkeypatch.setattr('onnxruntime.get_available_providers', lambda: [CPU])
-        classifier = object.__new__(FacetClassifier)
-        classifier._role = ROLE
-        classifier._providers = None
-        assert classifier._provider_tiers([DML, CPU]) == [DML, CPU]
+        assert self._instance()._provider_tiers([DML, CPU]) == [DML, CPU]
         assert capsys.readouterr().err == ''
 
-    def test_explicit_providers_never_fall_through_beyond_cpu(self, monkeypatch):
-        self._bundle(monkeypatch)
-        classifier = object.__new__(FacetClassifier)
-        classifier._role = ModelRole.WRITE_CLASSIFICATION
-        classifier._providers = [CPU]
-        assert classifier._provider_tiers([CPU]) == [CPU]
+    def test_explicit_providers_never_fall_through_beyond_cpu(self):
+        assert self._instance([CPU], ModelRole.WRITE_CLASSIFICATION)._provider_tiers([CPU]) == [CPU]
 
     def test_a_blocked_primary_is_skipped_and_a_campaign_is_marked(self, monkeypatch, circuits, capsys):
         classifier = object.__new__(FacetClassifier)
@@ -377,6 +387,9 @@ def test_load_default_passes_the_role(monkeypatch, tmp_path):
     cc.load_default(providers=[CPU], role=ModelRole.WRITE_CLASSIFICATION)
     assert captured['role'] is ModelRole.WRITE_CLASSIFICATION
     assert captured['providers'] == [CPU]
+    # The production instance serves the pinned bundle's realizations; an
+    # evaluation instance over another directory passes none.
+    assert captured['realizations'] is cc.CLASSIFIER_BUNDLE.realizations
 
 
 def test_the_classifier_resolves_its_chain_through_the_named_helper_so_a_pin_holds(monkeypatch):

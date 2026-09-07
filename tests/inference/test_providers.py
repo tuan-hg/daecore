@@ -80,7 +80,7 @@ class RecordedProfileSelectionTests(_IsolatedHome):
         self.assertEqual(query_path_providers(), ["CPUExecutionProvider"])
 
     def test_query_path_is_cpu_under_every_registered_profile(self):
-        for profile_id in execution_profile.RELEASE_PROFILES:
+        for profile_id in execution_profile.SELECTABLE_PROFILES:
             self._activate(profile_id)
             self.assertEqual(
                 query_path_providers(),

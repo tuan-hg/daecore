@@ -17,7 +17,6 @@ from daecore.inference.profile.contracts import ModelRole
 def test_the_three_families_each_carry_one_selectable_profile():
     modes = sorted(profile.mode for profile in registry.SELECTABLE_PROFILES.values())
     assert modes == ['cpu', 'cuda', 'dml']
-    assert registry.RELEASE_PROFILES is registry.SELECTABLE_PROFILES
     assert set(registry.REGISTERED_PROFILES) == (
         set(registry.SELECTABLE_PROFILES) | set(registry.CANDIDATE_PROFILES) | set(registry.RETAINED_PROFILES)
     )
@@ -53,11 +52,9 @@ def test_the_cuda_bridge_names_its_fallback_tiers_as_data():
     assert registry.CPU_C1.placement(ModelRole.BULK_CLASSIFICATION).fallback_realizations == ()
 
 
-def test_registration_state_and_succession():
-    assert registry.registration_state('cuda-hybrid.c1') == 'selectable'
-    assert registry.registration_state('cuda-hybrid.v1') == 'retained'
-    assert registry.registration_state('nope') is None
+def test_selectability_and_succession():
     assert registry.is_selectable('cpu.c1') and not registry.is_selectable('cpu.v1')
+    assert not registry.is_selectable('nope') and registry.get_profile('nope') is None
     assert registry.get_profile('dml.v1') is registry.DML_V1
     assert registry.profile_for_mode('dml') is registry.DML_C1
     assert registry.successor_for(registry.DML_V1) is registry.DML_C1

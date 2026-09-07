@@ -54,6 +54,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -102,9 +103,10 @@ FACET_HYPOTHESES: dict[str, str] = {
 
 PREMISE_CHARS = 1100
 MAX_LEN = 320
-# Swept on 8GB DirectML at near-max premises (seq<=320): 48 and 64 plateau at
-# ~63 ms/chunk steady-state, 32/96 no better — no spill cliff in range, unlike
-# the embedder's window-scaled cap.
+# Rows per forward pass of the legacy pairwise NLI path and of a lead with no
+# registered realization, swept on 8 GB DirectML for the retired 320-token NLI
+# bundle. The pinned realizations carry their own row policy: an accelerated
+# one plans against the live device budget, the CPU one serves single rows.
 BATCH_SIZE = 48
 # How long a capacity refusal keeps an accelerated primary off before it is
 # tried again: long enough that the write path does not rebuild a session
@@ -800,12 +802,19 @@ class ClassifierRealization:
     a placement to, so a profile can name exactly which qualified execution
     it selects. ``geometry`` is the qualified batch envelope and memory model
     of an accelerated realization, from which a session plans its batches
-    against the live device budget; ``None`` keeps the fixed CPU batch.
+    against the live device budget; a realization without one serves
+    ``fixed_rows`` per forward pass. The CPU realization serves one row at a
+    time: its threads already saturate the cores on a single row, every
+    further row only pads to the batch's longest row and grows the attention
+    scratch, and at real section lengths (median 472 tokens, a fifth at the
+    768 cap) 48 rows ran 1.9 times slower per section than single rows while
+    peaking at 8.5 GiB of process memory against 0.9.
     """
 
     provider: str
     key: str
     geometry: RealizationGeometry | None = None
+    fixed_rows: int = 1
 
 
 @dataclass(frozen=True)
@@ -818,15 +827,14 @@ class ClassifierBundleSpec:
     hf_repo: str
     revision: str          # immutable HF commit pin — never stage from a mutable `main`
     onnx_file: str         # name within the HF repo; copied flat to model.onnx
+    # Execution providers registered as serving realizations for THIS exact
+    # artifact, always stated: provider qualification is per-graph evidence,
+    # not a property of ONNX files in general, so an unlisted provider is
+    # filtered before session construction rather than trusted to execute
+    # the graph.
+    realizations: tuple[ClassifierRealization, ...]
     artifacts: tuple[ArtifactFile, ...] = field(default_factory=tuple)
     classifier_version: str = ''
-    # Execution providers registered as serving realizations for THIS exact
-    # artifact. Provider qualification is per-graph evidence, not a property
-    # of ONNX files in general: an unlisted provider is filtered before
-    # session construction rather than trusted to execute the graph.
-    realizations: tuple[ClassifierRealization, ...] = (
-        ClassifierRealization('CPUExecutionProvider', 'fp32-cpu'),
-    )
     # The contract threshold table of the pinned metadata file, carried in
     # source so the Composer's strict-role cues and the loader read ONE
     # table: a staged metadata file that declares this bundle's identity but
@@ -874,7 +882,8 @@ class ClassifierBundleSpec:
 # per-row time at that ceiling. Throughput is flat from four rows upward on
 # both accelerators and DirectML's per-shape compilation grows with rows, so
 # eight rows is the ceiling by design and four the floor for an unreadable
-# budget. CPU keeps the fixed batch.
+# budget. The CPU realization serves one row per pass (see
+# ``ClassifierRealization``).
 CLASSIFIER_BUNDLE = ClassifierBundleSpec(
     bundle_id='daecore/classifier',
     hf_repo='Daecore/gliclass-std-base-v3-5facet-qint8-v2',
@@ -937,14 +946,18 @@ CLASSIFIER_BUNDLE = ClassifierBundleSpec(
 )
 
 
-def filter_classifier_providers(providers) -> list[str]:
-    """Restrict a provider chain to the release classifier's registered set.
+def filter_classifier_providers(
+    providers, realizations: tuple[ClassifierRealization, ...] | None = None,
+) -> list[str]:
+    """Restrict a provider chain to the providers a bundle's realizations qualify.
 
     Pure data policy mirroring the embedder's ``filter_embed_providers``:
     unqualified providers are dropped, and the result can never be empty —
-    CPU is every graph's floor realization.
+    CPU is every graph's floor realization. ``realizations`` defaults to the
+    pinned release bundle's.
     """
-    qualified = set(CLASSIFIER_BUNDLE.qualified_providers)
+    registered = CLASSIFIER_BUNDLE.realizations if realizations is None else realizations
+    qualified = {entry.provider for entry in registered}
     filtered = [p for p in providers if p in qualified]
     return filtered or ['CPUExecutionProvider']
 
@@ -1005,6 +1018,14 @@ def stamps_from_posteriors(
     )
 
 
+class _SessionReplaced(Exception):
+    """The session serving a batch was replaced by another tier, or by another
+    thread's transition, before the batch answered. The planner re-plans its
+    pending rows, the faulted batch's included, against the session now
+    serving, so a batch sized for an accelerator is never run whole on the
+    floor."""
+
+
 class FacetClassifier:
     """Architecture-aware classifier over a local model directory.
 
@@ -1025,6 +1046,7 @@ class FacetClassifier:
         providers: list[str] | None = None,
         version_tag: str | None = None,
         role: ModelRole = ModelRole.BULK_CLASSIFICATION,
+        realizations: tuple[ClassifierRealization, ...] = (),
     ) -> None:
         if backend not in (None, 'onnx', 'torch'):
             raise ValueError(f'unknown backend {backend!r}')
@@ -1115,6 +1137,12 @@ class FacetClassifier:
         # tiers, and its incident circuits decide whether an accelerated
         # tier may be used or is being re-proved by a half-open campaign.
         self._role = role
+        # The qualified realizations of the bundle this instance serves: the
+        # providers it may build on, each one's batch policy (a device-budget
+        # geometry or fixed rows), and the tiers a placement's fallbacks name.
+        # An evaluation instance over another directory passes none and is
+        # served on its explicit providers with the legacy fixed batch.
+        self._realizations = tuple(realizations)
         self._model = None
         self._tokenizer = None
         self._session = None
@@ -1126,6 +1154,7 @@ class FacetClassifier:
         # on; the provider a half-open campaign is currently re-proving.
         self._length_tok = None
         self._geometry: SessionGeometry | None = None
+        self._fixed_rows: int | None = None
         self._lead_provider: str | None = None
         self._tiers: list[str] | None = None
         self._tier_index = 0
@@ -1224,13 +1253,13 @@ class FacetClassifier:
             # placement for this role, resolved through the named helper so
             # a caller that pins one (the admission benchmark pins bulk
             # classification to CPU) is honoured. Either way the chain is
-            # filtered to the providers registered for this exact artifact;
-            # an unqualified provider never reaches session construction.
-            self._tiers = self._provider_tiers(
-                filter_classifier_providers(
-                    self._providers or classifier_providers(self._role),
-                ),
-            )
+            # filtered to the providers this instance's realizations qualify,
+            # so an unqualified provider never reaches session construction;
+            # an instance without realizations serves its explicit chain.
+            chain = self._providers or classifier_providers(self._role)
+            if self._realizations:
+                chain = filter_classifier_providers(chain, self._realizations)
+            self._tiers = self._provider_tiers(chain)
             self._tier_index = self._first_usable_tier()
         self._build_on_current_tier()
 
@@ -1296,12 +1325,18 @@ class FacetClassifier:
         length_tok.no_padding()
         self._length_tok = length_tok
 
+    def _realization_for(self, provider: str) -> ClassifierRealization | None:
+        return next(
+            (entry for entry in self._realizations if entry.provider == provider), None,
+        )
+
     def _build_session(self) -> None:
         """Construct the inference session on the current tier.
 
         An accelerated realization plans its batches against the device
         budget read now, and a CUDA session is capped at that plan so an
-        over-plan is refused rather than paged; CPU keeps the fixed batch. A
+        over-plan is refused rather than paged; a realization without a
+        budget serves its fixed rows. A
         qualified accelerated realization owns its own retry (one whole-batch
         retry on a rebuilt session, then fallthrough), so the DirectML
         worker's crash retry is disabled for it: one retry, one owner.
@@ -1318,9 +1353,10 @@ class FacetClassifier:
         assert self._tiers is not None
         lead = self._tiers[self._tier_index]
         provider_chain = [lead] if lead == CPU_PROVIDER else [lead, CPU_PROVIDER]
-        realization = CLASSIFIER_BUNDLE.realization_for(lead)
+        realization = self._realization_for(lead)
         geometry = None
         memory_limit = None
+        fixed_rows = realization.fixed_rows if realization is not None else None
         if realization is not None and realization.geometry is not None:
             geometry = SessionGeometry(realization.geometry, device_memory(lead))
             if lead == 'CUDAExecutionProvider':
@@ -1338,10 +1374,10 @@ class FacetClassifier:
         }:
             _validate_onnx_session_geometry(session)
         self._geometry = geometry
+        self._fixed_rows = fixed_rows
         self._lead_provider = lead
         self._session = LockedSession(session)
         self._session_generation += 1
-
 
     def _load_torch(self) -> None:
         import torch
@@ -1475,8 +1511,8 @@ class FacetClassifier:
         """The ordered providers this instance may serve on, lead first.
 
         The lead is the filtered chain's head; the fallbacks are the role
-        placement's ``fallback_realizations`` mapped through the bundle's
-        registered realizations, in order; CPU is the terminal floor whether
+        placement's ``fallback_realizations`` mapped through this instance's
+        realizations, in order; CPU is the terminal floor whether
         or not the placement lists it. A fallback tier whose provider this
         runtime cannot load (DirectML under the CUDA distribution, whose
         worker needs its own runtime) is dropped with a note, never
@@ -1484,8 +1520,6 @@ class FacetClassifier:
         fails at session construction with the real error, which boot
         already reports as a suspect profile.
         """
-        import sys
-
         lead = chain[0]
         tiers = [lead]
         if self._providers is None:
@@ -1493,8 +1527,7 @@ class FacetClassifier:
 
             for key in placement(self._role).fallback_realizations:
                 entry = next(
-                    (item for item in CLASSIFIER_BUNDLE.realizations if item.key == key),
-                    None,
+                    (item for item in self._realizations if item.key == key), None,
                 )
                 if entry is not None and entry.provider not in tiers:
                     tiers.append(entry.provider)
@@ -1520,8 +1553,6 @@ class FacetClassifier:
 
     def _first_usable_tier(self) -> int:
         """The first tier whose incident circuit allows use, marking a campaign."""
-        import sys
-
         from daecore.inference.profile import incidents
 
         assert self._tiers is not None
@@ -1596,8 +1627,6 @@ class FacetClassifier:
 
     def _advance_tier(self, reason: str) -> bool:
         """Point at the next tier, announcing the fallthrough; False on the floor."""
-        import sys
-
         assert self._tiers is not None
         if self._tier_index + 1 >= len(self._tiers):
             return False
@@ -1669,10 +1698,13 @@ class FacetClassifier:
         planner owns capacity). A retryable provider fault is retried exactly
         once on a rebuilt session of the same tier; a second failure, or a
         fault the provider cannot recover from, counts one incident on that
-        tier and the batch falls through to the next tier (a campaign failure
-        reopens the circuit). CPU is the floor: its faults propagate. Several
-        threads may share one instance: a fault raised against a session
-        another thread has already replaced runs again on the replacement.
+        tier and the role falls through to the next tier (a campaign failure
+        reopens the circuit). Whenever the session that will answer is not
+        the one the batch was planned for — a rebuild that fell through,
+        another thread's transition — the call is handed back to the planner
+        as ``_SessionReplaced`` so the rows are re-planned for the tier now
+        serving instead of run as an accelerator-sized batch on the floor.
+        CPU is the floor: its faults propagate.
         """
         from daecore.inference.profile import incidents
 
@@ -1688,7 +1720,7 @@ class FacetClassifier:
             except Exception as exc:  # noqa: BLE001 - classified below
                 with self._tier_lock:
                     if self._session_generation != generation:
-                        continue
+                        raise _SessionReplaced from exc
                     kind = classify_fault(exc)
                     if kind in (CAPACITY, INPUT) or lead == CPU_PROVIDER:
                         raise
@@ -1696,15 +1728,16 @@ class FacetClassifier:
                     if kind == RETRYABLE and not retried:
                         tier_before = self._tier_index
                         self._rebuild_session()
-                        # A rebuild that fell through starts the new tier
-                        # with its own retry.
-                        retried = self._tier_index == tier_before
+                        if self._tier_index != tier_before:
+                            # The rebuild fell through: the new tier plans
+                            # its own rows.
+                            raise _SessionReplaced from exc
+                        retried = True
                         continue
                     self._record_fault(circuits, lead, reason)
                     if not self._fall_through(reason):
                         raise
-                    retried = False
-                    continue
+                    raise _SessionReplaced from exc
             seconds = time.perf_counter() - started
             if self._campaign_provider == lead:
                 decision = circuits.note_campaign_batch(self._role, lead, passed=True)
@@ -1739,14 +1772,16 @@ class FacetClassifier:
 
         Under an accelerated session rows are grouped longest first so each
         batch's padded length is set by its first row, and each group is as
-        many rows as the live device budget allows at that length; a CPU
-        session takes fixed batches. A refused allocation halves that
+        many rows as the live device budget allows at that length; a session
+        without a device budget takes its realization's fixed rows, one on
+        CPU. A refused allocation halves that
         length's ceiling and re-plans everything still pending; a batch that
         ran like paged overflow halves the ceiling for everything still
         pending; a single row the device refuses finishes the call on the
-        next tier. Whenever the session is replaced mid-call — a retry, a
-        fallthrough, another thread's transition — the pending rows are
-        re-planned against the session now serving.
+        next tier. Whenever the session is replaced mid-call — a rebuild that
+        fell through, another thread's transition — the pending rows, the
+        faulted batch's included, are re-planned against the session now
+        serving.
         """
         lengths: list[int] | None = None
         pending: set[int] = set(range(len(texts)))
@@ -1754,16 +1789,14 @@ class FacetClassifier:
         planned_generation: int | None = None
         done = 0
 
-        def plan(geometry: SessionGeometry | None) -> list[list[int]]:
+        def plan(geometry: SessionGeometry | None, fixed_rows: int | None) -> list[list[int]]:
             nonlocal lengths
             if geometry is None:
+                rows = fixed_rows if fixed_rows is not None else BATCH_SIZE
                 order = sorted(
                     sorted(pending), key=lambda index: len(texts[index]), reverse=True,
                 )
-                return [
-                    order[start:start + BATCH_SIZE]
-                    for start in range(0, len(order), BATCH_SIZE)
-                ]
+                return [order[start:start + rows] for start in range(0, len(order), rows)]
             if lengths is None:
                 lengths = self._token_lengths(texts)
             indexes = sorted(pending)
@@ -1776,12 +1809,13 @@ class FacetClassifier:
             with self._tier_lock:
                 generation = self._session_generation
                 geometry = self._geometry
+                fixed_rows = self._fixed_rows
                 lead = self._lead_provider or CPU_PROVIDER
             if generation != planned_generation:
                 planned_generation = generation
                 if geometry is not None:
                     geometry.observe_budget(device_memory(lead))
-                queue = plan(geometry)
+                queue = plan(geometry, fixed_rows)
             idxs = queue.pop(0)
             padded = (
                 padded_length(max(lengths[index] for index in idxs))
@@ -1792,6 +1826,8 @@ class FacetClassifier:
                 probabilities, seconds = self._run_direct(
                     direct_probs, [texts[index] for index in idxs],
                 )
+            except _SessionReplaced:
+                continue
             except Exception as exc:  # noqa: BLE001 - only an allocation refusal is re-planned
                 if geometry is None or padded is None or not is_out_of_memory(exc):
                     raise
@@ -1804,7 +1840,7 @@ class FacetClassifier:
                         ):
                             raise
                         continue
-                queue = plan(geometry)
+                queue = plan(geometry, fixed_rows)
                 continue
             for offset, row in enumerate(probabilities):
                 posteriors[idxs[offset]] = dict(zip(FACETS, row, strict=True))
@@ -1817,7 +1853,7 @@ class FacetClassifier:
                 and geometry.ran_like_overflow(len(idxs), padded, seconds)
             ):
                 geometry.note_overflow(len(idxs), padded)
-                queue = plan(geometry)
+                queue = plan(geometry, fixed_rows)
             if on_progress is not None:
                 on_progress(done, done + len(queue))
 
@@ -1995,11 +2031,10 @@ def load_default(
     from daecore.inference.model.cache import record_runtime_bundle
 
     record_runtime_bundle(CLASSIFIER_BUNDLE.managed_bundle())
-    classifier = FacetClassifier(
+    return FacetClassifier(
         str(model_dir), providers=providers, version_tag=_CLASSIFIER_BUNDLE_TAG,
-        role=role,
+        role=role, realizations=CLASSIFIER_BUNDLE.realizations,
     )
-    return classifier
 
 
 __all__ = [

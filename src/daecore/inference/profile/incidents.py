@@ -117,7 +117,7 @@ class _Circuit:
         if last_campaign_at is not None and not isinstance(last_campaign_at, int | float):
             raise ValueError('circuit last_campaign_at must be null or a timestamp')
         passed = payload.get('campaign_passed')
-        if not isinstance(passed, int) or passed < 0:
+        if isinstance(passed, bool) or not isinstance(passed, int) or passed < 0:
             raise ValueError('circuit campaign_passed must be a non-negative integer')
         marked = payload.get('suspect_marked', False)
         if not isinstance(marked, bool):

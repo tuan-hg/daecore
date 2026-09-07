@@ -54,7 +54,7 @@ def _isolated_circuits(tmp_path, monkeypatch):
 def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_mib=None) -> FacetClassifier:
     """An instance serving on CUDA with a planned session; a rebuild on CUDA
     installs a session planned from ``rebuilt_budget_mib``, a fallthrough to
-    CPU installs the fixed-batch session."""
+    CPU installs the single-row session of the pinned CPU realization."""
     classifier = object.__new__(FacetClassifier)
     classifier._length_tok = _LengthTokenizer()
     classifier._prompt_prefix = ''
@@ -69,6 +69,8 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
     classifier._session_generation = 1
     classifier._primary_hold_until = 0.0
     classifier._geometry = SessionGeometry(GEOMETRY, None if budget_mib is None else _reading(budget_mib))
+    classifier._realizations = cc.CLASSIFIER_BUNDLE.realizations
+    classifier._fixed_rows = None
     classifier.builds = []
 
     def build():
@@ -81,6 +83,7 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
             if tier == 'CUDAExecutionProvider'
             else None
         )
+        classifier._fixed_rows = classifier._realization_for(tier).fixed_rows
         classifier._session_generation += 1
 
     monkeypatch.setattr(classifier, '_build_session', build)
@@ -158,7 +161,9 @@ def test_a_single_refused_row_finishes_the_call_on_the_next_tier_without_an_inci
     assert all(posteriors)
     assert classifier.builds == ['CPUExecutionProvider']
     assert classifier._tier_index == 1 and classifier._geometry is None
-    assert calls[-1][0] == 'CPUExecutionProvider' and sorted(calls[-1][1]) == sorted(texts)
+    floor = [batch for provider, batch in calls if provider == 'CPUExecutionProvider']
+    assert [len(batch) for batch in floor] == [1] * len(texts)
+    assert sorted(text for batch in floor for text in batch) == sorted(texts)
     assert classifier._primary_hold_until > 0
     assert incidents.default_circuits().snapshot_all() == {}
     assert 'falls through CUDAExecutionProvider -> CPUExecutionProvider' in capsys.readouterr().err
@@ -203,7 +208,9 @@ def test_a_session_replaced_mid_call_replans_the_pending_rows_against_it(monkeyp
     assert all(posteriors)
 
 
-def test_a_fallthrough_mid_call_finishes_in_fixed_batches_on_the_floor(monkeypatch):
+def test_a_fallthrough_mid_call_finishes_one_row_at_a_time_on_the_floor(monkeypatch):
+    """The CPU realization serves single rows: a batch only pads and grows
+    attention scratch there, with no throughput gain."""
     classifier = _planned_classifier(monkeypatch, budget_mib=7256)
     texts = ['x' * 768] * 100
     calls: list = []
@@ -218,8 +225,19 @@ def test_a_fallthrough_mid_call_finishes_in_fixed_batches_on_the_floor(monkeypat
     classifier._classify_planned(texts, direct_probs, posteriors, None)
     assert classifier.builds == ['CPUExecutionProvider']
     floor_calls = [size for provider, size in calls if provider == 'CPUExecutionProvider']
-    assert sum(floor_calls) == len(texts) and max(floor_calls) == cc.BATCH_SIZE
+    assert cc.CLASSIFIER_BUNDLE.realization_for('CPUExecutionProvider').fixed_rows == 1
+    assert floor_calls == [1] * len(texts)
     assert all(posteriors)
+
+
+def test_a_lead_without_a_registered_realization_keeps_the_legacy_batch(monkeypatch):
+    classifier = _planned_classifier(monkeypatch, budget_mib=None)
+    classifier._geometry = None
+    classifier._fixed_rows = None
+    texts = ['x' * 10] * (cc.BATCH_SIZE + 1)
+    calls: list = []
+    classifier._classify_planned(texts, _probs_recorder(calls), [{} for _ in texts], None)
+    assert [len(batch) for batch in calls] == [cc.BATCH_SIZE, 1]
 
 
 def test_paging_is_judged_on_the_attempt_that_answered_not_on_a_retry(monkeypatch):

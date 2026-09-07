@@ -331,9 +331,6 @@ RETAINED_PROFILES: dict[str, ExecutionProfile] = {
     CUDA_V1.profile_id: CUDA_V1,
 }
 
-# The existing name of the selectable set, kept for its consumers.
-RELEASE_PROFILES = SELECTABLE_PROFILES
-
 REGISTERED_PROFILES: dict[str, ExecutionProfile] = {
     **RETAINED_PROFILES,
     **SELECTABLE_PROFILES,
@@ -358,17 +355,6 @@ def profile_for_mode(mode: str) -> ExecutionProfile:
         return _PROFILE_BY_MODE[mode]
     except KeyError:
         raise ValueError(f"unknown accelerator mode: {mode!r}") from None
-
-
-def registration_state(profile_id: str) -> str | None:
-    """``selectable`` | ``candidate`` | ``retained``, or ``None`` when unregistered."""
-    if profile_id in SELECTABLE_PROFILES:
-        return "selectable"
-    if profile_id in CANDIDATE_PROFILES:
-        return "candidate"
-    if profile_id in RETAINED_PROFILES:
-        return "retained"
-    return None
 
 
 def is_selectable(profile_id: str) -> bool:
@@ -407,7 +393,6 @@ __all__ = [
     "FLOOR_PROFILE",
     "GTE_INT8_QUERY_CPU_V1",
     "REGISTERED_PROFILES",
-    "RELEASE_PROFILES",
     "RERANKER_MODEL_ID",
     "RERANK_CUDA_FP16",
     "RERANK_DML_FP32",
@@ -418,6 +403,5 @@ __all__ = [
     "get_profile",
     "is_selectable",
     "profile_for_mode",
-    "registration_state",
     "successor_for",
 ]

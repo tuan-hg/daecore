@@ -323,6 +323,8 @@ class OnnxConstructionBoundaryTests(unittest.TestCase):
             classifier._tier_lock = threading.RLock()
             classifier._session_generation = 0
             classifier._primary_hold_until = 0.0
+            classifier._realizations = cc.CLASSIFIER_BUNDLE.realizations
+            classifier._fixed_rows = None
             with (
                 mock.patch.dict(sys.modules, {
                     'tokenizers': mock.Mock(Tokenizer=_Tokenizer),

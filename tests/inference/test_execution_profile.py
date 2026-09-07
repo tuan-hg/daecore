@@ -417,36 +417,32 @@ class TestRegistryDriftGuards:
 
         spec = get_embed_spec(registry.EMBED_MODEL_ID)
         assert 'CUDAExecutionProvider' in spec.unsupported_providers
-        for profile_spec in registry.RELEASE_PROFILES.values():
+        for profile_spec in registry.SELECTABLE_PROFILES.values():
             corpus = profile_spec.placement(ModelRole.CORPUS_EMBEDDING)
             assert corpus.provider not in spec.unsupported_providers
 
     def test_classifier_placements_use_only_qualified_providers(self):
         """A selectable profile names only realizations the pinned bundle
-        serves; a candidate profile names only the candidate's qualified
-        realizations, and every fallback tier is a registered key."""
+        serves, on the provider each is qualified for, and every fallback
+        tier is one of them."""
         from daecore.inference.classifier import CLASSIFIER_BUNDLE
         from daecore.inference.profile import registry
 
         pinned = {entry.key: entry.provider for entry in CLASSIFIER_BUNDLE.realizations}
-        assert registry.CANDIDATE_PROFILES == {}
-        for family, keys in (
-            (registry.SELECTABLE_PROFILES, pinned),
-        ):
-            for spec in family.values():
-                for role in (
-                    ModelRole.BULK_CLASSIFICATION,
-                    ModelRole.WRITE_CLASSIFICATION,
-                ):
-                    entry = spec.placement(role)
-                    assert keys[entry.realization] == entry.provider, (spec.profile_id, role)
-                    for fallback in entry.fallback_realizations:
-                        assert fallback in keys, (spec.profile_id, role, fallback)
+        for spec in registry.SELECTABLE_PROFILES.values():
+            for role in (
+                ModelRole.BULK_CLASSIFICATION,
+                ModelRole.WRITE_CLASSIFICATION,
+            ):
+                entry = spec.placement(role)
+                assert pinned[entry.realization] == entry.provider, (spec.profile_id, role)
+                for fallback in entry.fallback_realizations:
+                    assert fallback in pinned, (spec.profile_id, role, fallback)
 
     def test_every_profile_shares_the_single_release_contract(self):
         from daecore.inference.profile import registry
 
-        for spec in registry.RELEASE_PROFILES.values():
+        for spec in registry.SELECTABLE_PROFILES.values():
             assert (
                 spec.embedding_compatibility.contract_id
                 == registry.GTE_INT8_QUERY_CPU_V1.contract_id

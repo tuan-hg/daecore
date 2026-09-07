@@ -20,6 +20,7 @@ to the realization's qualified floor geometry.
 from __future__ import annotations
 
 import ctypes
+import functools
 import os
 import shutil
 import subprocess
@@ -282,7 +283,9 @@ def _dxgi_reading(provider: str) -> DeviceMemory | None:
 # --- Device-wide picture: the CUDA runtime, then nvidia-smi ------------------
 
 
+@functools.cache
 def _cudart_library():
+    """The CUDA runtime library, loaded once per process (``None`` once, when absent)."""
     candidates: list[str] = []
     try:
         import nvidia.cuda_runtime as runtime_package  # type: ignore[import-not-found]

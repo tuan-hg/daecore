@@ -37,6 +37,7 @@ def _fixture_spec() -> C.ClassifierBundleSpec:
         hf_repo='org/test-clf',
         revision=_REV,
         onnx_file='model.onnx',
+        realizations=(C.ClassifierRealization('CPUExecutionProvider', 'test-cpu'),),
         artifacts=tuple(
             ma.ArtifactFile(name, name, _sha256_bytes(data), len(data))
             for name, data in _CONTENTS.items()
@@ -176,6 +177,7 @@ class ClassifierStagingTests(unittest.TestCase):
         bad = C.ClassifierBundleSpec(
             bundle_id='daecore/test-clf', hf_repo='org/test-clf',
             revision=_REV, onnx_file='model.onnx',
+            realizations=self.spec.realizations,
         )
         with self.assertRaises(ValueError):
             bad.managed_bundle()
@@ -185,6 +187,7 @@ class ClassifierStagingTests(unittest.TestCase):
             C.ClassifierBundleSpec(
                 bundle_id='daecore/test-clf', hf_repo='org/test-clf',
                 revision='main', onnx_file='model.onnx',
+                realizations=self.spec.realizations,
                 artifacts=self.spec.artifacts,
             ).managed_bundle()
 

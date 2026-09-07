@@ -33,7 +33,13 @@ Notable changes to Daecore are recorded here. The format follows
   bucket the device refuses or pages, and falls back to a qualified floor
   when no budget can be read. DirectML reads the Windows budget alone and
   never wakes the CUDA runtime. Batch sizes are
-  no longer a constant swept on one machine.
+  no longer a constant swept on one machine. The CPU realization serves one
+  row per pass: at real section lengths a 48-row batch ran 1.9× slower per
+  section than single rows and peaked at 8.5 GiB of process memory against
+  0.9, with identical stamps. A fallthrough re-plans the faulted batch for
+  the tier now serving instead of running the accelerator-sized batch whole
+  on CPU, and an instance applies only the realizations of the bundle it
+  serves.
 - **Added: provider faults fall through once, visibly (2026-09-06).** A
   retryable provider fault retries the whole batch once on a rebuilt session;
   a second failure counts an incident, marks the role suspect, and falls
