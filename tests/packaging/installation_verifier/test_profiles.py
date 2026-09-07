@@ -868,6 +868,7 @@ def test_update_refuses_an_incapable_baseline_before_creating_state(
     assert scenarios.exercise_update(
         Drive(),
         candidate_manifest=tmp_path / "candidate.json",
+        baseline_manifest=tmp_path / "baseline.json",
         candidate_version="0.2.0",
         candidate_source=tmp_path,
     ) is False
@@ -912,21 +913,24 @@ def test_update_refuses_a_baseline_without_offline_child_handoff(
     assert scenarios.exercise_update(
         Drive(),
         candidate_manifest=tmp_path / 'candidate.json',
+        baseline_manifest=tmp_path / 'baseline.json',
         candidate_version='0.2.0',
         candidate_source=tmp_path,
     ) is False
     assert calls == [('update', '--help')]
 
 
+@pytest.mark.parametrize('accelerator', ['cpu', 'cuda'])
 def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     tmp_path,
     monkeypatch,
+    accelerator,
 ) -> None:
     calls = []
     rows = []
 
     class Drive:
-        box = SimpleNamespace(workspace=tmp_path, port=61234)
+        box = SimpleNamespace(root=tmp_path, workspace=tmp_path, port=61234)
 
         def run(self, *args, **_kwargs):
             calls.append(args)
@@ -971,6 +975,9 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
 
     monkeypatch.setattr(runner, 'workspace_seed', lambda _path: None)
     monkeypatch.setattr(
+        scenarios.equivalence, 'freeze_source_archive', lambda *_args: tmp_path / 'source',
+    )
+    monkeypatch.setattr(
         scenarios, '_record_host_setup', lambda *_args, **_kwargs: True,
     )
     monkeypatch.setattr(
@@ -979,16 +986,22 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
         lambda *_args, **_kwargs: calls.append(('port_probe',)) or True,
     )
 
-    assert scenarios._seed_update_baseline(Drive(), token='promotaris') is True
+    assert scenarios._seed_update_baseline(
+        Drive(), token='promotaris', baseline_manifest=tmp_path / 'baseline.json',
+        accelerator=accelerator,
+    ) is True
     assert calls[0] == (
         'install', '--accelerator', 'cpu', '--yes', '--host', 'codex', '--skip', 'absorb',
         '--skip', 'refresh', '--skip', 'doctor',
     )
-    assert calls[1] == ('absorb', str(tmp_path), '--yes')
-    assert calls[2] == ('remember', 'The promotaris marker must survive installed-runtime promotion.')
-    assert calls[3] == ('refresh',)
-    assert calls[4] == ('reports', 'stats', '--json')
-    assert calls[5] == ('search', 'promotaris', '--type', 'memory', '--json')
+    offset = int(accelerator != 'cpu')
+    if offset:
+        assert calls[1] == ('update', '--source', str(tmp_path / 'source'), '--accelerator', accelerator)
+    assert calls[1 + offset] == ('absorb', str(tmp_path), '--yes')
+    assert calls[2 + offset] == ('remember', 'The promotaris marker must survive installed-runtime promotion.')
+    assert calls[3 + offset] == ('refresh',)
+    assert calls[4 + offset] == ('reports', 'stats', '--json')
+    assert calls[5 + offset] == ('search', 'promotaris', '--type', 'memory', '--json')
     assert calls[-3:] == [
         ('restart',),
         ('port_probe',),
@@ -1010,9 +1023,11 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     assert rows[-1][1]['data']['status']['keep_running'] is True
 
 
-def test_update_restarts_the_live_daemon_then_checks_noop_and_doctor(
+@pytest.mark.parametrize('accelerator', ['cpu', 'cuda'])
+def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
     tmp_path,
     monkeypatch,
+    accelerator,
 ) -> None:
     (tmp_path / "pyproject.toml").write_text("[project]\nname='candidate'\n")
     calls = []
@@ -1165,12 +1180,21 @@ def test_update_restarts_the_live_daemon_then_checks_noop_and_doctor(
         scenarios, "_port_settles", lambda *_args, **_kwargs: True,
     )
 
-    assert scenarios.exercise_update(
+    passed = scenarios.exercise_update(
         Drive(),
         candidate_manifest=tmp_path / "candidate.json",
+        baseline_manifest=tmp_path / "baseline.json",
         candidate_version="0.2.0",
         candidate_source=tmp_path,
-    ) is True
+        accelerator=accelerator,
+    )
+    if accelerator != 'cpu':
+        assert passed is False
+        assert calls == [('update', '--help')]
+        assert rows[-1][0] == 'baseline_pipeline_snapshot'
+        assert rows[-1][1]['status'] == STATUS_FAILED
+        return
+    assert passed is True
     update_calls = [call for call in calls if call and call[0] == "update"]
     assert update_calls[1:] == [
         ("update", "--source", str(tmp_path.resolve())),

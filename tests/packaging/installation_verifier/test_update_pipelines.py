@@ -218,3 +218,6 @@ def test_frozen_source_keeps_the_repeat_update_independent_of_checkout_edits(tmp
     assert (frozen / "pyproject.toml").read_bytes() == (source / "pyproject.toml").read_bytes()
     with pytest.raises(ValueError, match="differs from its custody manifest"):
         equivalence.freeze_candidate_source(source, manifest, tmp_path / "rejected")
+    archive.write_bytes(archive.read_bytes() + b'changed')
+    with pytest.raises(ValueError, match="failed its custody verification"):
+        equivalence.freeze_source_archive(manifest, tmp_path / "tampered")

@@ -791,12 +791,15 @@ def record_unauthenticated_route_sweep(
     return passed
 
 
-def _seed_update_baseline(drive: runner.Runner, *, token: str, accelerator: str = 'cpu') -> bool:
+def _seed_update_baseline(
+    drive: runner.Runner, *, token: str, baseline_manifest: Path,
+    accelerator: str = 'cpu',
+) -> bool:
     """Create one complete predecessor installation with durable state."""
     runner.workspace_seed(drive.box.workspace)
     installed = drive.run(
         "install",
-        '--accelerator', accelerator,
+        '--accelerator', 'cpu',
         "--yes",
         "--host",
         "codex",
@@ -819,6 +822,23 @@ def _seed_update_baseline(drive: runner.Runner, *, token: str, accelerator: str 
     )
     if not host_ready:
         return False
+
+    # A locally installed wheel cannot rebuild its provider overlay without
+    # source. Use that same release's sealed archive through normal update.
+    if accelerator != 'cpu':
+        source = equivalence.freeze_source_archive(
+            baseline_manifest.resolve(), drive.box.root / 'baseline-source',
+        )
+        activated = drive.run(
+            'update', '--source', str(source), '--accelerator', accelerator,
+            timeout=3600,
+        )
+        drive.step(
+            'baseline_provider_activation', activated,
+            proof='the predecessor activated the requested provider from its exact source archive',
+        )
+        if not activated.ok:
+            return False
 
     absorbed = drive.run(
         "absorb",
@@ -1081,6 +1101,7 @@ def exercise_update(
     drive: runner.Runner,
     *,
     candidate_manifest: Path,
+    baseline_manifest: Path,
     candidate_version: str,
     candidate_source: Path,
     crash_at: str | None = None,
@@ -1126,7 +1147,10 @@ def exercise_update(
     )
     if not supported:
         return False
-    if not _seed_update_baseline(drive, token="promotaris", accelerator=accelerator):
+    if not _seed_update_baseline(
+        drive, token="promotaris", baseline_manifest=baseline_manifest,
+        accelerator=accelerator,
+    ):
         drive.receipt.open_claim(
             name="candidate_source_update",
             status=STATUS_NOT_RUN,
@@ -1135,10 +1159,22 @@ def exercise_update(
         return False
 
     before_probe, before_state = _update_pipeline_readback(drive)
-    baseline_complete = bool(before_state and before_state['memory_records'] > 0 and before_state['corpus_chunks'] > 0 and before_state['corpus_atoms'] > 0 and before_state['projection_matches'] and before_state['pending_projection'] == 0)
+    baseline_complete = bool(
+        before_state
+        and before_state['memory_records'] > 0
+        and before_state['corpus_chunks'] > 0
+        and before_state['corpus_atoms'] > 0
+        and before_state['projection_matches']
+        and before_state['pending_projection'] == 0
+        and before_state.get('profile_mode') == accelerator
+    )
     drive.record(
         'baseline_pipeline_snapshot', status=STATUS_PASSED if baseline_complete else STATUS_FAILED,
-        detail='baseline canonical content, facets, and projection were captured before update',
+        detail=(
+            'baseline content, projection, and requested profile were verified before update'
+            if baseline_complete
+            else 'baseline content, projection, or requested profile did not match'
+        ),
         data={**before_probe.receipt_evidence(), **(before_state or {})},
     )
     if not baseline_complete:

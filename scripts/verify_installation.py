@@ -542,6 +542,7 @@ def _exercise_update(
     return scenarios.exercise_update(
         drive,
         candidate_manifest=candidate_manifest,
+        baseline_manifest=args.baseline_manifest,
         candidate_version=str(candidate_payload['package']['version']),
         candidate_source=args.candidate_source,
         crash_at=args.update_crash_at,

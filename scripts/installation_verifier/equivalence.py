@@ -125,21 +125,27 @@ def freeze_candidate_source(source_root: Path, manifest_path: Path, destination:
     expected = manifest_payload(manifest_path, 'sdist')
     if source_payload(source_root) != expected:
         raise ValueError('candidate source runtime payload differs from its custody manifest')
+    return freeze_source_archive(manifest_path, destination)
+
+
+def freeze_source_archive(manifest_path: Path, destination: Path) -> Path:
+    """Extract one verified artifact source for an installed-runtime update."""
+    expected = manifest_payload(manifest_path, 'sdist')
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     entry = manifest['artifacts']['sdist']
     archive = manifest_path.parent / 'packages' / entry['filename']
     if archive.name != entry['filename'] or _sha256(archive) != entry['sha256']:
-        raise ValueError('candidate source archive failed its custody verification')
+        raise ValueError('source archive failed its custody verification')
     destination.mkdir(parents=True, exist_ok=False)
     with tarfile.open(archive, 'r:gz') as stream:
         members = stream.getmembers()
         roots = {Path(member.name).parts[0] for member in members}
         if len(roots) != 1 or any(member.issym() or member.islnk() for member in members):
-            raise ValueError('candidate source archive has an invalid root or link')
+            raise ValueError('source archive has an invalid root or link')
         stream.extractall(destination, filter='data')
     extracted = destination / roots.pop()
     if not (extracted / 'pyproject.toml').is_file() or source_payload(extracted) != expected:
-        raise ValueError('frozen candidate source does not match its custody manifest')
+        raise ValueError('frozen source does not match its custody manifest')
     return extracted
 
 
@@ -240,6 +246,7 @@ __all__ = [
     'Comparison',
     'compare',
     'freeze_candidate_source',
+    'freeze_source_archive',
     'installed_payload',
     'manifest_payload',
     'site_packages_of',
