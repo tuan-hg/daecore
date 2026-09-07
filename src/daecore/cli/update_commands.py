@@ -477,79 +477,40 @@ def _remaining_reconcile_rules(
         return None
 
 
-def _pending_reconcile_hint(
-    manual_rules: list[_ReconcileAction] | None,
-) -> str:
-    """The command sequence that actually converges the remaining drift."""
-    if manual_rules is None:
-        return 'run `daecore doctor` to inspect required data migrations'
-    commands = [
-        f'`{" ".join(command)}`'
-        for command in _migration_commands('daecore', manual_rules)
-    ]
-    if not commands:
-        return 'run `daecore doctor` to inspect required data migrations'
-    return 'run ' + ', then '.join(commands)
-
-
-def _migration_commands(
-    new_exe: str,
-    rules: list[_ReconcileAction],
-) -> list[list[str]]:
-    """Return each distinct owning command, with normal cache reuse enabled."""
-    commands: list[list[str]] = []
-    seen: set[tuple[str, ...]] = set()
-    for action in rules:
-        if action.command in seen:
-            continue
-        seen.add(action.command)
-        commands.append([new_exe, *action.command])
-    return commands
-
-
 def _converge_data_migrations(
     new_exe: str,
-    cwd: str,
     rules: list[_ReconcileAction] | None,
     *,
     expected_version: str | None,
+    update_lock,
+    skip_models: bool,
+    restart_daemon: bool,
 ) -> tuple[bool, str | None]:
-    """Run planned migrations and prove the new runtime now plans nothing.
-
-    ``None`` means the read-only plan could not be obtained and fails closed.
-    No command constructed here contains ``--cold``; a normal rebuild either
-    converges or update stops with the failing command still visible.
-    """
+    """Use the same candidate-owned transaction for an already-current package."""
     if rules is None:
-        return False, 'the new runtime could not inspect required data migrations'
+        return False, 'the runtime could not inspect required data migrations'
     if not rules:
         return True, None
-    from daecore.operations.runtime import yield_operation_admission
+    from types import SimpleNamespace
 
-    for command in _migration_commands(new_exe, rules):
-        with yield_operation_admission():
-            rc = _run(
-                command,
-                check=False,
-                quiet=True,
-                env=_update_convergence_env(),
-                isolated_python=True,
-                cwd=cwd,
-            )
-        if rc != 0:
-            rendered = ' '.join(command[1:])
-            return False, f'`daecore {rendered}` failed with exit {rc}'
-    remaining = _remaining_reconcile_rules(
-        new_exe, cwd, expected_version=expected_version,
+    from daecore.daemon import update, update_transaction
+    from daecore.inference import profile
+
+    candidate = Path(new_exe).resolve().parent.parent
+    receipt = update.read_update_state()
+    record = profile.load_state_strict()
+    if receipt is None or record is None or expected_version is None:
+        return False, 'installed runtime provenance is required before data migration'
+    request = SimpleNamespace(
+        candidate_version=expected_version, predecessor_exe=new_exe,
+        requested_mode=record.requested_mode, requested_source=record.requested_source,
+        skip_models=skip_models, restart_daemon=restart_daemon,
+        new_update_state=update.update_state_payload(receipt),
     )
-    if remaining is None:
-        return False, 'the new runtime could not verify data migration convergence'
-    if remaining:
-        return False, (
-            'data migration remains after the normal rebuild; '
-            f'{_pending_reconcile_hint(remaining)}'
-        )
-    return True, None
+    update_transaction.verify_protocol(candidate)
+    journal_id = update_transaction.prepare_request(request, candidate)
+    outcome = update_transaction.dispatch(update_lock=update_lock, journal_id=journal_id)
+    return outcome.status == 'committed', None if outcome.status == 'committed' else outcome.detail
 
 
 def _refresh_stable_launcher(target_runtime: Path) -> str | None:
@@ -715,11 +676,9 @@ def _runtime_pip_install(artifact: str):
 class _ConfigUnavailableError(RuntimeError):
     """Configuration could not load — a hard stop, not compat uncertainty.
 
-    Distinct from an unreadable index on purpose: the staged-pending path's
-    completion command (`daecore refresh --all`) needs this same
-    configuration, so failing closed into pending would hand the operator a
-    repair that fails on the identical fault. The update refuses up front
-    and names the configuration problem instead.
+    Candidate convergence needs this same configuration. An unreadable index
+    can require a fenced rebuild, but invalid configuration must be repaired
+    before the updater can plan that work.
     """
 
 
@@ -753,7 +712,8 @@ def _embedding_transition_required(
     target_corpus = target_profile.placement(ModelRole.CORPUS_EMBEDDING)
     target_query = target_profile.placement(ModelRole.QUERY_EMBEDDING)
     return (
-        served.contract != target_profile.embedding_compatibility.contract_id
+        served.generation is None
+        or served.contract != target_profile.embedding_compatibility.contract_id
         or served.corpus_provider != target_corpus.provider
         or served.corpus_realization != target_corpus.realization
         or served.query_realization != target_query.realization
@@ -778,6 +738,7 @@ def _profile_record_needs_rewrite(
     current_runtime: Path | None,
     runtime_version: str,
     runtime_distribution: str,
+    profile_suspect: bool,
 ) -> bool:
     """Whether verified runtime reality differs from the persisted authority."""
     if record is None:
@@ -792,7 +753,7 @@ def _profile_record_needs_rewrite(
         or not _runtime_targets_match(runtime.get('runtime_target'), current_runtime)
         or record.verification.get('result') != 'pass'
         or record.acceleration_unfinished is not None
-        or record.suspect is not None
+        or profile_suspect
     )
 
 
@@ -819,9 +780,8 @@ def _index_embedding_identity() -> _ServedEmbeddingIdentity | None:
 
     ``None`` means no index exists. A present generation must carry every
     execution field; missing or unreadable metadata returns one explicit
-    unreadable identity so the caller refuses before staging and names the
-    index repair. There is no pre-stamp compatibility path in this unreleased
-    schema.
+    unreadable identity so the caller requires candidate-owned convergence.
+    This never treats incomplete stamps as a compatible no-op.
     """
     from daecore.config import load_config
 
@@ -840,7 +800,7 @@ def _index_embedding_identity() -> _ServedEmbeddingIdentity | None:
         from daecore.storage.index_generations import read_pointer
 
         pointer = read_pointer(config.index_path)
-        conn = storage.open_db(config.index_path)
+        conn = storage.open_db_readonly(config.index_path, allow_wal=True)
         try:
             values = {
                 key: storage.get_meta(conn, key)
@@ -1135,6 +1095,12 @@ def cmd_update(args) -> int:
         return rail
 
     try:
+        from daecore.daemon.update_transaction import recover_pending
+
+        recovered = recover_pending(update_lock=update_lock)
+        if recovered is not None and recovered.status not in {'committed', 'failed-restored'}:
+            term.step('fail', 'update recovery', detail=recovered.detail, stream=sys.stderr)
+            return exit_codes.FAILED
         rc = _cmd_update(
             args, activate_flow=_activate_flow, update_lock=update_lock,
         )
@@ -1319,15 +1285,16 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
 
     profile_view = execution_profile.load_state()
     profile_record = profile_view.record
+    profile_suspect = execution_profile.effective_suspect(execution_profile.active_profile()) is not None
     profile_activation_unproven = (
         profile_record is None
         or profile_record.verification.get('result') != 'pass'
         or profile_record.acceleration_unfinished is not None
-        or profile_record.suspect is not None
+        or profile_suspect
     )
     try:
         (
-            target_profile, requested_mode, requested_source, selection_reason,
+            target_profile, requested_mode, requested_source, _,
         ) = _select_target_profile(accelerator, profile_record, pre_python)
     except execution_profile.ProfileNotSupported as exc:
         term.step(
@@ -1360,46 +1327,8 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         python_executable=pre_python,
     )
     accelerator_pending = not accelerator_satisfied
-    if profile_record is None and accelerator_satisfied:
-        # Establish the authority before consulting index metadata. Existing
-        # installations can have a verified accelerated runtime and a served
-        # generation from before execution identity was stamped. Leaving the
-        # record absent makes the prescribed refresh fall to the CPU floor,
-        # so the repair cannot reproduce the runtime that built the index.
-        # This writes only what the fresh provider execution probe proved; an
-        # unverified runtime still goes through candidate preparation below.
-        try:
-            profile_record = execution_profile.write_activation(
-                requested_mode=requested_mode,
-                requested_source=requested_source,
-                profile=target_profile,
-                runtime_target=(
-                    str(current_rt) if current_rt is not None else None
-                ),
-                onnx_runtime_version=target_runtime_plan.runtime_version,
-                selection_reason=selection_reason,
-                verification_detail=(
-                    'active runtime passed the provider execution check'
-                ),
-            )
-        except execution_profile.ProfileError as exc:
-            term.step(
-                'fail',
-                'execution-profile record was not written',
-                detail=str(exc),
-                stream=sys.stderr,
-            )
-            return exit_codes.FAILED
-        profile_activation_unproven = False
-        term.step(
-            'info',
-            'execution profile recorded',
-            detail=f'{target_profile.label} ({target_profile.profile_id})',
-            stream=sys.stdout,
-        )
     # The record must exist and name the target profile; anything else is
-    # repairable state drift the update converges (a plain rewrite when the
-    # runtime already realizes the profile).
+    # state drift the candidate transaction converges under its own fence.
     profile_state_pending = _profile_record_needs_rewrite(
         profile_record,
         target_profile=target_profile,
@@ -1410,13 +1339,10 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         runtime_distribution=execution_profile.distribution_for_mode(
             target_profile.mode,
         ),
+        profile_suspect=profile_suspect,
     )
-    # A corpus execution change may never activate against the served index:
-    # the candidate is staged and recorded pending. `daecore refresh`
-    # re-embeds the existing chunks through it and moves runtime/index/profile
-    # together under one journal. Installations with no index activate
-    # directly. Contract, provider, realization, and query identity are all
-    # compared; a broad compatibility label cannot bypass the rebuild.
+    # This is a read-only currency probe. The candidate's own planner repairs
+    # missing execution stamps or changed embedding identity under its fence.
     try:
         served_embedding = _index_embedding_identity()
     except _ConfigUnavailableError as exc:
@@ -1425,31 +1351,9 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
             'configuration could not be loaded',
             detail=(
                 f'{exc}; the update cannot prove embedding compatibility for '
-                'the served index, and the staged-pending completion would '
-                'fail on the same configuration. Fix the configuration '
+                'the served index. Candidate convergence needs the same '
+                'configuration. Fix the configuration '
                 '(`daecore doctor`), then re-run `daecore update`'
-            ),
-            stream=sys.stderr,
-        )
-        return exit_codes.FAILED
-    if served_embedding == _UNREADABLE_EMBEDDING_IDENTITY:
-        term.step(
-            'fail',
-            'served index execution identity is incomplete',
-            detail=(
-                'repair the index with `daecore refresh --all`, then rerun '
-                'the accelerator update; no runtime candidate was staged'
-            ),
-            stream=sys.stderr,
-        )
-        return exit_codes.FAILED
-    if served_embedding is not None and served_embedding.generation is None:
-        term.step(
-            'fail',
-            'served index is not generation-managed',
-            detail=(
-                'run `daecore refresh --all` to publish a governed generation '
-                'before changing execution profile'
             ),
             stream=sys.stderr,
         )
@@ -1553,6 +1457,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         and not launcher_pending
         and not intent_pending
         and not profile_state_pending
+        and not embedding_execution_change
     ):
         term.summary('Daecore is already up to date', stream=sys.stdout)
         return exit_codes.OK
@@ -1586,41 +1491,12 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
                 stream=sys.stdout,
             )
 
-    if code_current and not accelerator_pending and not runtime_repair_pending:
+    if (code_current and not accelerator_pending and not runtime_repair_pending
+            and not profile_state_pending and not embedding_execution_change):
         # Nothing to install. Converge every remaining owned surface through
         # the active runtime; a run with nothing pending stays a one-line no-op.
         setup_rc = 0
         launcher_error: str | None = None
-        if profile_state_pending:
-            # The runtime already realizes the target profile (the provider
-            # check above passed); only the record needs converging.
-            _stage(
-                'apply',
-                'Recording execution profile',
-                f'{target_profile.label} ({target_profile.profile_id})',
-            )
-            try:
-                execution_profile.write_activation(
-                    requested_mode=requested_mode,
-                    requested_source=requested_source,
-                    profile=target_profile,
-                    runtime_target=(
-                        str(current_rt) if current_rt is not None else None
-                    ),
-                    onnx_runtime_version=target_runtime_plan.runtime_version,
-                    selection_reason=selection_reason,
-                    verification_detail=(
-                        'active runtime passed the provider execution check'
-                    ),
-                )
-            except execution_profile.ProfileError as exc:
-                term.step(
-                    'fail',
-                    'execution-profile record was not written',
-                    detail=str(exc),
-                    stream=sys.stderr,
-                )
-                return exit_codes.FAILED
         if templates_stale:
             if flow is not None:
                 flow.stage(
@@ -1651,9 +1527,11 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         if reconcile_pending:
             _ok, migration_error = _converge_data_migrations(
                 daecore_exe_pre,
-                reconcile_cwd,
                 reconcile_rules,
                 expected_version=pre_installed_version,
+                update_lock=update_lock,
+                skip_models=bool(getattr(args, 'skip_models', False)),
+                restart_daemon=not getattr(args, 'no_restart', False),
             )
             if migration_error is not None:
                 term.step(
@@ -1802,14 +1680,8 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         candidate_version=candidate_version,
         requirement_version=requirement_version,
         runtime_root=runtime_root,
-        profile_id=target_profile.profile_id,
         requested_mode=requested_mode,
         requested_source=requested_source,
-        selection_reason=selection_reason,
-        embedding_execution_change=embedding_execution_change,
-        served_generation=(
-            served_embedding.generation if served_embedding is not None else None
-        ),
         skip_models=bool(getattr(args, 'skip_models', False)),
         restart_daemon=(
             not getattr(args, 'no_restart', False)
@@ -1818,6 +1690,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         predecessor_exe=daecore_exe_pre,
         new_update_state=update.update_state_payload(candidate_update_state),
         pip_install=pip_install,
+        explicit_accelerator=bool(accelerator),
     )
     outcome = activation.run_update_transition(
         request,
@@ -1858,6 +1731,12 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
                     else 'the new version could not be selected safely'
                 ),
             )
+        return exit_codes.FAILED
+    if outcome.status == 'committed-incomplete':
+        term.step('fail', 'new version selected; update completion needs a retry', detail=outcome.detail, stream=sys.stderr)
+        term.fix_hint('daecore update', stream=sys.stderr)
+        if flow is not None:
+            flow.finish('failed', detail='stored data is committed; startup or cleanup remains incomplete')
         return exit_codes.FAILED
     if outcome.status == 'failed':
         for note in outcome.notes:
@@ -1905,26 +1784,6 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         if flow is not None:
             flow.finish('failed', detail='the previous version is running again')
         return exit_codes.FAILED
-    if outcome.status == 'staged-pending':
-        _stage(
-            'apply',
-            'Saving the pending hardware change',
-            f'{target_profile.label} is ready; the index still needs rebuilding',
-        )
-        term.step(
-            'warn',
-            'hardware change is waiting for an index rebuild',
-            detail=outcome.detail,
-            stream=sys.stdout,
-        )
-        term.fix_hint('daecore refresh', stream=sys.stdout)
-        detail = 'new hardware settings are ready; run `daecore refresh` to finish'
-        if flow is not None:
-            flow.finish('complete', detail=detail)
-        else:
-            term.summary(detail, stream=sys.stdout)
-        return exit_codes.OK
-
     if outcome.status != 'committed':
         term.step(
             'fail',
@@ -1974,29 +1833,10 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         )
 
     new_installed_version = _installed_version(new_venv)
-    migration_rules = _remaining_reconcile_rules(
-        new_exe, reconcile_cwd, expected_version=new_installed_version,
-    )
-    if migration_rules:
-        _stage(
-            'apply', 'Updating stored data',
-            'reusing compatible index work',
-        )
-    _migration_ok, migration_error = _converge_data_migrations(
-        new_exe,
-        reconcile_cwd,
-        migration_rules,
-        expected_version=new_installed_version,
-    )
-    if migration_error is not None:
-        term.step(
-            'fail', 'stored data update',
-            detail=(
-                f'{migration_error}. `refresh --all --cold` was not run; use it '
-                'only when an explicit clean-room rebuild is intended'
-            ),
-            stream=sys.stderr,
-        )
+    # The candidate verified data under its exclusive fence. New accepted
+    # writes may accrue migration debt after reopening; that is not evidence
+    # that the already-decided update failed and must not trigger a replay.
+    migration_error = None
 
     intent_error = _reconcile_assurance_intents()
     if intent_error is not None:

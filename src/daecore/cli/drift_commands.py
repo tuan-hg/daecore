@@ -29,7 +29,7 @@ def cmd_drift_plan(args) -> int:
         from daecore.reconcile import plan_current
 
         runtime_version = __version__
-        plan = plan_current(_load_config(None))
+        plan = plan_current(_load_config(None), verify_stamps=True)
     except Exception as exc:  # noqa: BLE001 - internal machine boundary
         from daecore.cli import machine
 

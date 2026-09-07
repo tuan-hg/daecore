@@ -6,6 +6,8 @@ bucket the moment the device refuses it or pages it, and never silently
 drops or duplicates a row.
 """
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 
@@ -45,8 +47,6 @@ def _reading(budget_mib: int) -> DeviceMemory:
 @pytest.fixture(autouse=True)
 def _isolated_circuits(tmp_path, monkeypatch):
     circuits = ProviderCircuits(tmp_path)
-    monkeypatch.setattr(incidents, '_persist_suspect', lambda role, reason, home: None)
-    monkeypatch.setattr(incidents, '_clear_suspect', lambda role, home: None)
     monkeypatch.setattr(incidents, 'default_circuits', lambda: circuits)
     return circuits
 
@@ -63,7 +63,6 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
     classifier._providers = None
     classifier._tiers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
     classifier._tier_index = 0
-    classifier._campaign_provider = None
     classifier._session = object()
     classifier._tier_lock = threading.RLock()
     classifier._session_generation = 1
@@ -87,7 +86,7 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
         classifier._session_generation += 1
 
     monkeypatch.setattr(classifier, '_build_session', build)
-    monkeypatch.setattr(cc, 'device_memory', lambda provider: None)
+    monkeypatch.setattr(cc, 'device_memory', lambda provider, **_kwargs: None)
     return classifier
 
 
@@ -126,6 +125,90 @@ def test_an_unreadable_budget_plans_the_qualified_floor(monkeypatch):
     calls: list = []
     classifier._classify_planned(texts, _probs_recorder(calls), [{} for _ in texts], None)
     assert [len(batch) for batch in calls] == [8, 8, 4]
+
+
+def test_a_long_call_replans_when_the_live_budget_changes_without_a_session_transition(monkeypatch):
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256)
+    rows = classifier._geometry.rows_for(768)
+    budget = [7256]
+    monkeypatch.setattr(cc, 'device_memory', lambda _provider, **_kwargs: _reading(budget[0]))
+    calls = []
+    texts = ['x' * 768] * (rows * 3)
+    posteriors = [{} for _ in texts]
+
+    def progress(_done, _total):
+        budget[0] = 2000
+
+    classifier._classify_planned(texts, _probs_recorder(calls), posteriors, progress)
+    assert len(calls[0]) == rows
+    assert all(len(batch) < rows for batch in calls[1:])
+    assert sum(map(len, calls)) == len(texts)
+    assert all(posteriors)
+    assert classifier.builds == []
+
+
+def test_successful_tokenization_and_execution_cannot_cross_another_callers_fallthrough(monkeypatch):
+    import numpy as np
+
+    classifier = _planned_classifier(monkeypatch, budget_mib=None)
+    tokenizing = threading.Event()
+    proceed = threading.Event()
+    other_started = threading.Event()
+    other_finished = threading.Event()
+    calls = []
+
+    class Tokenizer:
+        def encode_batch(self, texts):
+            if len(texts) == 8:
+                tokenizing.set()
+                assert proceed.wait(5)
+            return [SimpleNamespace(ids=[2 if text == 'fault' else 1], attention_mask=[1]) for text in texts]
+
+    class Session:
+        def __init__(self, provider):
+            self.provider = provider
+
+        def run(self, _names, feeds):
+            rows = len(feeds['input_ids'])
+            calls.append((self.provider, rows))
+            if self.provider == 'CUDAExecutionProvider' and feeds['input_ids'][0][0] == 2:
+                raise RuntimeError('Could not find an implementation for GatherElements')
+            return [np.zeros((rows, 5), dtype=np.float32)]
+
+    build = classifier._build_session
+
+    def rebuild():
+        build()
+        classifier._session = Session(classifier._lead_provider)
+
+    monkeypatch.setattr(classifier, '_build_session', rebuild)
+    classifier._session = Session('CUDAExecutionProvider')
+    classifier._tok = Tokenizer()
+    first = [{} for _ in range(8)]
+    second = [{}]
+
+    def other():
+        other_started.set()
+        try:
+            classifier._classify_planned(['fault'], classifier._direct_probs_onnx, second, None)
+        finally:
+            other_finished.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        work = pool.submit(classifier._classify_planned, ['x' * 768] * 8, classifier._direct_probs_onnx, first, None)
+        try:
+            assert tokenizing.wait(5)
+            transition = pool.submit(other)
+            assert other_started.wait(5)
+            assert not other_finished.wait(0.1)
+            assert calls == []
+        finally:
+            proceed.set()
+        work.result(timeout=5)
+        transition.result(timeout=5)
+    assert all(first) and all(second)
+    assert calls == [('CUDAExecutionProvider', 8), ('CUDAExecutionProvider', 1), ('CPUExecutionProvider', 1)]
+    assert classifier.builds == ['CPUExecutionProvider']
 
 
 def test_a_refused_allocation_halves_the_bucket_and_replans_only_those_rows(monkeypatch):

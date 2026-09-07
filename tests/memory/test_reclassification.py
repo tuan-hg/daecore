@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -320,9 +323,11 @@ def _index_meta(args, key: str):
 def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_sides(
     tmp_path, monkeypatch,
 ) -> None:
+    from daecore import storage
     from daecore.inference.classifier import CLASSIFIER_BUNDLE
     from daecore.memory import reclassification
     from daecore.memory.facet_restamp import read_store_meta
+    from daecore.memory.index_projection import project_record
     from daecore.storage import index_generations as generations
 
     args = _args(tmp_path, monkeypatch)
@@ -332,6 +337,13 @@ def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_
         content="The ledger uses Postgres.",
     )
     record_id = _seed_unstamped(args, label="with_corpus")
+    conn = storage.open_db(_config(args).index_path)
+    try:
+        project_record(conn, _read_record(args, record_id), [0.5] * storage.EMBED_DIM)
+        conn.commit()
+        projection_before = tuple(conn.execute('SELECT * FROM chunks WHERE memory_id = ?', (record_id,)).fetchone())
+    finally:
+        conn.close()
     embedding_before = _read_chunk(args, chunk_id)["vec_embedding"]
     _install_classifier(monkeypatch)
     _allow_current_test_workspace_configs(args, monkeypatch)
@@ -370,6 +382,13 @@ def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_
     assert row["classifier_version"] == _Classifier.version
     assert row["vec_embedding"] == embedding_before
     assert _read_record(args, record_id).classifier_version == _Classifier.version
+    conn = storage.open_db_readonly(_config(args).index_path)
+    try:
+        # Canonical memory restamping creates an outbox obligation. The
+        # corpus pass must not also stamp or re-embed its projection row.
+        assert tuple(conn.execute('SELECT * FROM chunks WHERE memory_id = ?', (record_id,)).fetchone()) == projection_before
+    finally:
+        conn.close()
     # ...while the GLOBAL anchors speak the reconcile registry's package
     # vocabulary: `plan_reconciliations` compares them against
     # `CLASSIFIER_BUNDLE.classifier_version`, so anchoring the live tag left
@@ -549,6 +568,10 @@ def test_current_anchor_plus_incomplete_record_is_journaled_stamp_debt(
     assert transition.reason == 'memory_stamp_debt'
     assert transition.current_version == transition.target_version
     assert transition.memory_stamp_debt == 1
+    from daecore.reconcile import plan_current
+
+    assert plan_current(_config(args)) == ()
+    assert [rule.name for rule in plan_current(_config(args), verify_stamps=True)] == ['classifier']
 
     _install_classifier(monkeypatch)
     assert run_classifier_transition(args) == 0
@@ -629,11 +652,18 @@ def test_incomplete_write_invalidates_a_current_classifier_anchor(
         store.close()
 
 
+@pytest.mark.parametrize('store_exists', [False, True])
 def test_corpus_only_reclassify_skips_phantom_store_backup(
-    tmp_path, monkeypatch, capsys,
+    tmp_path, monkeypatch, capsys, store_exists,
 ) -> None:
+    from daecore import reconcile
+    from daecore.daemon import drift_state
+    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+    from daecore.memory.location import resolve_memory_store_location
+
     args = _args(tmp_path, monkeypatch)
-    _ensure_empty_store(args)
+    if store_exists:
+        _ensure_empty_store(args)
     chunk_id = _seed_corpus_chunk(
         args,
         source_path="docs/corpus-only.md",
@@ -641,6 +671,16 @@ def test_corpus_only_reclassify_skips_phantom_store_backup(
     )
     _install_classifier(monkeypatch)
     _allow_current_test_workspace_configs(args, monkeypatch)
+    config = _config(args)
+    store_path = resolve_memory_store_location(config).store_dir / 'store.enc'
+    before = _read_chunk(args, chunk_id)
+    assert store_path.exists() is store_exists
+    assert 'classifier' in {rule.name for rule in reconcile.plan_current(config)}
+    args.dry_run = True
+    assert run_classifier_transition(args) == 0
+    assert store_path.exists() is store_exists
+    assert _read_chunk(args, chunk_id)['classifier_version'] is None
+    args.dry_run = False
 
     assert run_classifier_transition(args) == 0
 
@@ -649,6 +689,71 @@ def test_corpus_only_reclassify_skips_phantom_store_backup(
     assert "no memory records in scope" in output
     assert "backup: skipped" in output
     assert not (_config(args).memory_root.parent / "backups").exists()
+    assert store_path.exists() is store_exists
+    after = _read_chunk(args, chunk_id)
+    assert (after['id'], after['content'], after['vec_embedding']) == (before['id'], before['content'], before['vec_embedding'])
+    assert 'classifier' not in {rule.name for rule in reconcile.plan_current(config)}
+    with background_mutation_unit('cli-activation-drift-capture') as admitted:
+        assert admitted
+        snapshot = drift_state.capture(config, source='test', include_store_axis=True, environ={})
+    assert 'classifier' not in snapshot.drifted_rules
+
+
+@pytest.mark.parametrize('with_passages', [False, True])
+def test_overflow_parents_are_eligible_and_passages_inherit_without_reembedding(tmp_path, monkeypatch, with_passages):
+    from daecore import storage
+    from daecore.chunking import HybridChunkGeometry
+    from daecore.memory import reclassification
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    class Counter:
+        identity = 'test-character-counter'
+
+        def count_total(self, text):
+            return len(text)
+
+    args = _args(tmp_path, monkeypatch)
+    _allow_current_test_workspace_configs(args, monkeypatch)
+    chunks = project_chunks([make_chunk('abcdefghijk', source='docs', source_path='docs/overflow.md', type=None)], source_name='docs')
+    geometry = HybridChunkGeometry(counter=Counter(), max_total_tokens=8).project(chunks)
+    config = _config(args)
+    conn = storage.open_db(config.index_path)
+    try:
+        storage.init_schema(conn, embed_dim=storage.EMBED_DIM)
+        for row in geometry.overflow_parents:
+            storage.stage_chunk_parent(conn, chunk=row, now_epoch=1)
+        if with_passages:
+            for row in geometry.passages:
+                storage.insert_chunk(conn, chunk=row, embedding=[0.25] * storage.EMBED_DIM, now_epoch=1)
+        conn.commit()
+        vectors = [tuple(row) for row in conn.execute('SELECT rowid, embedding FROM vec_chunks ORDER BY rowid')]
+    finally:
+        conn.close()
+    classified = []
+    classifier = _Classifier()
+    classify = classifier.classify_batch
+
+    def record_inputs(texts, **kwargs):
+        classified.extend(texts)
+        return classify(texts, **kwargs)
+
+    monkeypatch.setattr(classifier, 'classify_batch', record_inputs)
+    monkeypatch.setattr('daecore.inference.classifier.load_default', lambda: classifier)
+    assert reclassification._owed_classifier_transition(config) is not None
+    assert run_classifier_transition(args) == 0
+    assert classified == ['abcdefghijk']
+    conn = storage.open_db_readonly(config.index_path)
+    try:
+        parents = conn.execute('SELECT id, classifier_version, content_types FROM chunk_parents').fetchall()
+        assert len(parents) == 1 and parents[0]['classifier_version'] == _Classifier.version
+        for row in conn.execute('SELECT parent_id, classifier_version, content_types FROM chunks'):
+            assert row['parent_id'] == parents[0]['id']
+            assert row['classifier_version'] == parents[0]['classifier_version']
+            assert row['content_types'] == parents[0]['content_types']
+        assert [tuple(row) for row in conn.execute('SELECT rowid, embedding FROM vec_chunks ORDER BY rowid')] == vectors
+    finally:
+        conn.close()
+    assert reclassification._owed_classifier_transition(config) is None
 
 
 def test_dry_run_store_failure_stays_inside_the_contracted_json_boundary(
@@ -820,6 +925,88 @@ def test_anchor_failure_remains_owed_and_an_idempotent_retry_converges(
 
     assert run_classifier_transition(args) == 0
     assert reclassification._owed_classifier_transition(_config(args)) is None
+
+
+@pytest.mark.parametrize('boundary', [
+    'classifier-memory-restamped', 'classifier-corpus-restamped',
+    'classifier-index-anchored', 'classifier-store-anchored',
+])
+def test_process_death_recovers_the_original_obligation_across_population_and_anchor_commits(tmp_path, monkeypatch, boundary, request):
+    import socket
+
+    from daecore import storage
+    from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+    from daecore.daemon.maintenance.status import read_maintenance_status
+    from daecore.memory import reclassification
+    from tests.reconcile.test_evidence import _seed_store_meta
+
+    args = _args(tmp_path, monkeypatch)
+    record_id = _seed_unstamped(args, label='durable-restamp')
+    chunk_id = _seed_corpus_chunk(args, source_path='docs/crash.md', content='Durable corpus content.')
+    _allow_current_test_workspace_configs(args, monkeypatch)
+    config = _config(args)
+    _seed_store_meta(config, 'classifier_version', 'previous-classifier')
+    conn = storage.open_db(config.index_path)
+    try:
+        storage.set_meta(conn, 'classifier_version', 'previous-classifier')
+        conn.commit()
+    finally:
+        conn.close()
+    original = reclassification._owed_classifier_transition(config)
+    before = _read_chunk(args, chunk_id)
+    script = '''
+import sys
+from dataclasses import replace
+from types import SimpleNamespace
+from daecore.config.schema import SourceConfig
+from daecore.inference import classifier
+from daecore.memory import reclassification
+from daecore.security import key_material
+from tests.memory.test_reclassification import _Classifier, _config, run_classifier_transition
+key_material.provisioning_order = tuple
+classifier.load_default = lambda: _Classifier()
+args = SimpleNamespace(dry_run=False, json=False)
+config = _config(args)
+workspace = replace(config, sources=(SourceConfig(name='docs', path='docs'),))
+reclassification._resolve_corpus_reclassify_configs = lambda _config, rows: {'ws-test': workspace}
+if sys.argv[1] == 'recover':
+    from daecore.daemon.maintenance.automatic import attempt_automatic_maintenance_recovery
+    result = attempt_automatic_maintenance_recovery(config_override=config)
+    print(result)
+    sys.exit(0 if result.recovered else 1)
+sys.exit(run_classifier_transition(args))
+'''
+    environment = os.environ.copy()
+    repository = Path(__file__).resolve().parents[2]
+    environment['PYTHONPATH'] = os.pathsep.join((str(repository / 'src'), str(repository)))
+    environment['DAECORE_CRASHPOINT'] = f'drill:{boundary}'
+    endpoint = socket.socket()
+    endpoint.bind(('127.0.0.1', 0))
+    request.addfinalizer(endpoint.close)
+    environment['DAECORE_DAEMON_PORT'] = str(endpoint.getsockname()[1])
+    crashed = subprocess.run([sys.executable, '-c', script, 'run'], env=environment, cwd=repository, capture_output=True, text=True, timeout=30)
+    assert crashed.returncode == 97, crashed.stdout + crashed.stderr
+    assert read_maintenance_status().recovery_required
+    assert read_maintenance_manifest().operation_journal_id == original.journal_id
+    remaining = reclassification._owed_classifier_transition(config)
+    if boundary == 'classifier-index-anchored':
+        assert remaining.current_version is None
+        assert remaining.journal_id == original.journal_id
+    environment.pop('DAECORE_CRASHPOINT')
+    recovered = subprocess.run([sys.executable, '-c', script, 'recover'], env=environment, cwd=repository, capture_output=True, text=True, timeout=30)
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    assert not read_maintenance_status().active
+    assert reclassification._owed_classifier_transition(config) is None
+    record = _read_record(args, record_id)
+    assert record.classifier_version == _Classifier.version
+    assert record.declared_types == ['decision']
+    after = _read_chunk(args, chunk_id)
+    assert after['classifier_version'] == _Classifier.version
+    assert (after['id'], after['content'], after['vec_embedding']) == (before['id'], before['content'], before['vec_embedding'])
+    # A healthy replay refuses before creating another backup or re-stamp.
+    repeat = subprocess.run([sys.executable, '-c', script, 'run'], env=environment, cwd=repository, capture_output=True, text=True, timeout=30)
+    assert repeat.returncode == 1
+    assert 'no classifier transition is owed' in repeat.stderr
 
 
 def test_held_reclassification_lock_refuses_before_loading_the_classifier(

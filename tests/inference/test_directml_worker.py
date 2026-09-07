@@ -3,12 +3,86 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
 from daecore.inference import directml_worker as worker
+
+
+@pytest.fixture
+def identity_model(tmp_path):
+    import onnx
+    from onnx import TensorProto, helper
+
+    graph = helper.make_graph(
+        [helper.make_node('Identity', ['input'], ['output'])],
+        'provider-boundary',
+        [helper.make_tensor_value_info('input', TensorProto.FLOAT, [1])],
+        [helper.make_tensor_value_info('output', TensorProto.FLOAT, [1])],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 13)])
+    model.ir_version = 9
+    path = tmp_path / 'identity.onnx'
+    onnx.save(model, path)
+    return path
+
+
+def test_native_constructor_refuses_silent_provider_substitution(identity_model):
+    with pytest.warns(UserWarning, match='not in available provider names'):
+        with pytest.raises(RuntimeError, match='did not load as requested'):
+            worker.create_resident_session(
+                identity_model,
+                providers=['UnavailableTestExecutionProvider', 'CPUExecutionProvider'],
+            )
+
+
+def test_native_execution_failure_reaches_the_recovery_owner(identity_model, monkeypatch):
+    import numpy as np
+    from onnxruntime.capi.onnxruntime_pybind11_state import EPFail
+
+    session = worker.create_resident_session(identity_model, providers=['CPUExecutionProvider'])
+    np.testing.assert_array_equal(session.run(None, {'input': np.array([7], dtype=np.float32)})[0], [7])
+
+    class FailedBackend:
+        @staticmethod
+        def run(*_args):
+            raise EPFail('injected native provider failure')
+
+    # Keep ORT's real Python run/retry boundary. If its independent fallback
+    # is enabled, it reconstructs CPU and returns success instead of raising.
+    monkeypatch.setattr(session, '_sess', FailedBackend())
+    with pytest.raises(EPFail, match='injected native provider failure'):
+        session.run(None, {'input': np.array([7], dtype=np.float32)})
+
+
+def test_worker_rejects_cpu_session_before_registering_it(tmp_path, monkeypatch):
+    model = tmp_path / 'model.onnx'
+    model.write_bytes(b'constructor-double')
+
+    class CpuSession:
+        def disable_fallback(self):
+            self.fallback_disabled = True
+
+        @staticmethod
+        def get_providers():
+            return ['CPUExecutionProvider']
+
+    session = CpuSession()
+    monkeypatch.setitem(sys.modules, 'onnxruntime', SimpleNamespace(InferenceSession=lambda *_a, **_k: session))
+    monkeypatch.setattr(worker, '_build_session_options', lambda _options: None)
+    sessions = {}
+    with pytest.raises(RuntimeError, match='DmlExecutionProvider did not load'):
+        worker._handle_worker_request(
+            {'schema': 1, 'request_id': 1, 'operation': 'create_session', 'session_id': 's',
+             'model_path': str(model.resolve()), 'providers': ['DmlExecutionProvider', 'CPUExecutionProvider'],
+             'options': {}},
+            sessions=sessions, embedders={},
+        )
+    assert session.fallback_disabled
+    assert sessions == {}
 
 
 def _crash_after_ready(connection) -> None:
@@ -35,6 +109,48 @@ def _echo_after_ready(connection) -> None:
             "ok": True,
             "result": message["operation"],
         })
+
+
+def _memory_after_ready(connection) -> None:
+    import daecore.inference.device_memory as memory
+
+    def probe(provider, *, max_age_seconds):
+        return memory.DeviceMemory(
+            provider=provider, adapter=str(os.getpid()), total_bytes=8192,
+            device_used_bytes=6000, process_budget_bytes=7000,
+            process_used_bytes=5000, sources=(f'age={max_age_seconds}',),
+        )
+
+    memory.device_memory = probe
+    connection.send({'schema': 1, 'kind': 'ready'})
+    while True:
+        message = connection.recv()
+        if message.get('operation') == 'shutdown':
+            return
+        result = worker._handle_worker_request(message, sessions={'s': object()}, embedders={})
+        connection.send({'schema': 1, 'request_id': message['request_id'], 'ok': True, 'result': result})
+
+
+def test_memory_budget_is_read_in_the_serving_worker_and_stale_proxies_cannot_reuse_it(monkeypatch):
+    client = worker._WorkerClient(worker_main=_memory_after_ready, start_timeout_sec=5.0)
+    monkeypatch.setattr(worker, '_CLIENT', client)
+    try:
+        _, generation = client.request('session_memory', {'session_id': 's', 'fresh': True}, timeout_sec=5.0, start=True)
+        proxy = object.__new__(worker.DirectMLSession)
+        proxy._session_id = 's'
+        proxy._generation = generation
+        proxy._state_lock = threading.RLock()
+        proxy._operation_timeout_sec = 5.0
+        reading = proxy.device_memory(fresh=True)
+        assert int(reading.adapter) == client._process.pid != os.getpid()
+        assert reading.process_used_bytes == 5000
+        assert reading.sources == ('age=0',)
+        assert proxy.device_memory().sources == ('age=2.0',)
+        client._generation += 1
+        assert proxy.device_memory() is None
+        assert client._process.is_alive()
+    finally:
+        client.shutdown()
 
 
 def test_native_child_crash_becomes_a_parent_exception() -> None:

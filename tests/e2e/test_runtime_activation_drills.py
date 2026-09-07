@@ -62,40 +62,14 @@ def seams(verify_ok=True):
 
     return activation.ActivationSeams(
         install=install,
-        ensure_provider=lambda plan, python: None,
         validate_candidate=lambda candidate: None,
         runtime_version=lambda candidate: candidate.name.removeprefix("daecore-"),
-        prepare_models=lambda python: 0,
         snapshot_alive=lambda: False,
         stop_daemon=lambda replacement_version=None: False,
         wait_down=lambda: None,
         publish_relay=lambda candidate: None,
         restart_daemon=lambda exe: True,
         verify_daemon=lambda exe, profile_id: verify_ok,
-    )
-
-
-def request(embedding_change=False):
-    return activation.UpdateActivationRequest(
-        target_version="9.9.9",
-        candidate_version="9.9.9",
-        requirement_version="9.9.9",
-        runtime_root=home / "runtime",
-        profile_id=execution_profile.FLOOR_PROFILE.profile_id,
-        requested_mode="cpu",
-        requested_source="explicit",
-        selection_reason="drill transition",
-        embedding_execution_change=embedding_change,
-        served_generation=None,
-        skip_models=False,
-        restart_daemon=True,
-        predecessor_exe=None,
-        new_update_state=daemon_update.update_state_payload(
-            daemon_update.UpdateState(
-                source_kind="published", installed_version="9.9.9",
-                runtime_target=str(home / "runtime" / "daecore-9.9.9"),
-            )
-        ),
     )
 
 
@@ -159,20 +133,6 @@ if action == "setup":
         verification_detail="drill baseline record",
     )
     print("RESULT " + json.dumps({"ok": True}))
-elif action == "update":
-    outcome = activation.run_update_transition(request(), seams=seams())
-    print("RESULT " + json.dumps({"status": outcome.status,
-                                  "detail": outcome.detail,
-                                  "recovered": outcome.recovered_at_start}))
-elif action == "stage":
-    outcome = activation.run_update_transition(request(True), seams=seams())
-    print("RESULT " + json.dumps({"status": outcome.status,
-                                  "recovered": outcome.recovered_at_start}))
-elif action == "update-failverify":
-    outcome = activation.run_update_transition(
-        request(), seams=seams(verify_ok=False),
-    )
-    print("RESULT " + json.dumps({"status": outcome.status}))
 elif action == "pair":
     base, new_gen, pointer_file = fake_generations()
     candidate = make_runtime("daecore-9.9.9")
@@ -269,166 +229,6 @@ def _setup(home):
 
 def _read(home) -> dict:
     return result(run_driver(DRIVER, home, "read"))
-
-
-def _drill_crash_then_retry(tmp_path, boundary: str, *, wreck_checks):
-    home = tmp_path / "home"
-    home.mkdir()
-    _setup(home)
-
-    crashed = run_driver(DRIVER, home, "update", crash_at=boundary)
-    assert_crashed(crashed, boundary)
-    wreck = _read(home)
-    wreck_checks(wreck)
-
-    retried = result(run_driver(DRIVER, home, "update"))
-    assert retried["status"] == "committed", retried
-
-    final = _read(home)
-    assert final["pointer"] == "daecore-9.9.9"
-    assert final["record_runtime"] == "daecore-9.9.9"
-    assert final["journal"] is None
-    assert final["pending"] is None
-    assert final["update_runtime"] == "daecore-9.9.9"
-    assert final["pending_update_runtime"] is None
-    assert final["marker"] is False
-    return wreck, retried
-
-
-def test_crash_after_journal_publication_abandons_and_retries(tmp_path):
-    def checks(wreck):
-        assert wreck["journal"] == {"phase": "runtime-flip", "status": "activating"}
-        assert wreck["pointer"] == "daecore-1.0.0"
-        assert wreck["record_runtime"] == "daecore-1.0.0"
-
-    wreck, retried = _drill_crash_then_retry(
-        tmp_path, "profile-transition-journal-written", wreck_checks=checks,
-    )
-    assert retried["recovered"] == "abandoned"
-
-
-def test_crash_between_flip_and_record_restores_then_converges(tmp_path):
-    def checks(wreck):
-        assert wreck["journal"] == {"phase": "runtime-flip", "status": "activating"}
-        assert wreck["pointer"] == "daecore-9.9.9"
-        assert wreck["record_runtime"] == "daecore-1.0.0"
-
-    wreck, retried = _drill_crash_then_retry(
-        tmp_path, "profile-runtime-flipped", wreck_checks=checks,
-    )
-    assert retried["recovered"] == "restored"
-
-
-def test_crash_after_record_before_verification_restores_then_converges(tmp_path):
-    def checks(wreck):
-        assert wreck["journal"] == {"phase": "runtime-flip", "status": "activating"}
-        assert wreck["pointer"] == "daecore-9.9.9"
-        assert wreck["record_runtime"] == "daecore-9.9.9"
-
-    _, retried = _drill_crash_then_retry(
-        tmp_path, "profile-state-recorded", wreck_checks=checks,
-    )
-    assert retried["recovered"] == "restored"
-
-
-def test_crash_after_verification_before_commit_restores_then_converges(tmp_path):
-    def checks(wreck):
-        # Verification passed but commit never happened: the journal is the
-        # truth that this pair is not durable yet.
-        assert wreck["journal"] == {"phase": "runtime-flip", "status": "activating"}
-        assert wreck["pointer"] == "daecore-9.9.9"
-
-    _, retried = _drill_crash_then_retry(
-        tmp_path, "activation-daemon-verified", wreck_checks=checks,
-    )
-    assert retried["recovered"] == "restored"
-
-
-def test_crash_after_marker_cleanup_still_restores_from_the_journal(tmp_path):
-    def checks(wreck):
-        assert wreck["journal"] == {"phase": "runtime-flip", "status": "activating"}
-        assert wreck["pointer"] == "daecore-9.9.9"
-        assert wreck["marker"] is False
-
-    _, retried = _drill_crash_then_retry(
-        tmp_path, "activation-rollback-marker-cleared", wreck_checks=checks,
-    )
-    assert retried["recovered"] == "restored"
-
-
-@pytest.mark.parametrize("boundary", [
-    "activation-update-provenance-published",
-    "activation-pending-provenance-cleared",
-])
-def test_crash_during_provenance_commit_restores_then_converges(tmp_path, boundary):
-    def checks(wreck):
-        assert wreck["journal"] == {"phase": "runtime-flip", "status": "activating"}
-        assert wreck["update_runtime"] == "daecore-9.9.9"
-
-    _, retried = _drill_crash_then_retry(tmp_path, boundary, wreck_checks=checks)
-    assert retried["recovered"] == "restored"
-
-
-def test_crash_while_committing_pending_provenance_retries_the_same_stage(tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    _setup(home)
-    crashed = run_driver(
-        DRIVER, home, "stage", crash_at="profile-pending-recorded",
-    )
-    assert_crashed(crashed, "profile-pending-recorded")
-    wreck = _read(home)
-    assert wreck["pointer"] == "daecore-1.0.0"
-    assert wreck["pending"] == "daecore-9.9.9"
-    assert wreck["pending_update_runtime"] == "daecore-9.9.9"
-    assert wreck["journal"] == {"phase": "runtime-flip", "status": "activating"}
-
-    retried = result(run_driver(DRIVER, home, "stage"))
-    assert retried == {"status": "staged-pending", "recovered": "abandoned"}
-    final = _read(home)
-    assert final["pointer"] == "daecore-1.0.0"
-    assert final["update_runtime"] is None
-    assert final["pending_update_runtime"] == "daecore-9.9.9"
-    assert final["journal"] is None
-
-
-def test_crash_during_restoration_resumes_idempotently(tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    _setup(home)
-
-    crashed = run_driver(
-        DRIVER, home, "update-failverify", crash_at="activation-restoring",
-    )
-    assert_crashed(crashed, "activation-restoring")
-    wreck = _read(home)
-    assert wreck["journal"] == {"phase": "runtime-flip", "status": "restoring"}
-
-    retried = result(run_driver(DRIVER, home, "update"))
-    assert retried["status"] == "committed"
-    assert retried["recovered"] == "restored"
-
-    final = _read(home)
-    assert final["pointer"] == "daecore-9.9.9"
-    assert final["journal"] is None
-
-
-def test_daemon_boot_defers_recovery_of_an_uncommitted_candidate(tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    _setup(home)
-
-    crashed = run_driver(
-        DRIVER, home, "update", crash_at="profile-runtime-flipped",
-    )
-    assert_crashed(crashed, "profile-runtime-flipped")
-
-    boot = result(run_driver(DRIVER, home, "boot-recover"))
-    assert boot["recovered"] is None
-    assert "daecore update" in (boot["deferred"] or "")
-    wreck = _read(home)
-    assert wreck["journal"] == {"phase": "runtime-flip", "status": "activating"}
-    assert wreck["pointer"] == "daecore-9.9.9"
 
 
 @pytest.mark.parametrize(

@@ -109,9 +109,11 @@ def test_stored_fingerprints_degrades_when_store_filesystem_is_unsafe(
     from daecore.storage.fs_safety import StoreFsUnsafeError
 
     args = _fp_args(tmp_path, monkeypatch)
-    monkeypatch.setattr(paths, 'store_on_disk', lambda _config: True)
+    monkeypatch.setattr(paths, 'store_presence', lambda _config: ('present', None))
+    opens = []
 
     def refuse(*_args, **_kwargs):
+        opens.append(True)
         raise StoreFsUnsafeError('rule=drive-remote')
 
     monkeypatch.setattr(memory_store, 'MemoryStore', refuse)
@@ -119,6 +121,24 @@ def test_stored_fingerprints_degrades_when_store_filesystem_is_unsafe(
     fingerprints = rc.stored_fingerprints_for(_load_config(args))
 
     assert fingerprints == _EMPTY_INDEX_FINGERPRINTS
+    assert opens == [True]
+
+
+def test_old_index_plans_its_schema_rebuild_before_current_population_queries(tmp_path, monkeypatch):
+    from daecore import storage
+
+    args = _fp_args(tmp_path, monkeypatch)
+    config = _load_config(args)
+    conn = storage.open_db(config.index_path)
+    try:
+        storage.init_schema(conn)
+        conn.execute('DROP TABLE chunk_parents')
+        storage.set_meta(conn, 'schema_version', str(storage.SCHEMA_VERSION - 1))
+        conn.commit()
+    finally:
+        conn.close()
+    plan = rc.plan_current(config)
+    assert [(rule.name, rule.command) for rule in plan] == [('schema', ['refresh', '--all'])]
 
 
 def test_stored_fingerprints_reads_agreeing_classifier_version(tmp_path, monkeypatch):
@@ -286,13 +306,13 @@ def test_store_classifier_probe_opens_read_only(monkeypatch):
         def close(self):
             captured['closed'] = True
 
-    monkeypatch.setattr('daecore.paths.store_on_disk', lambda _c: True)
+    monkeypatch.setattr('daecore.paths.store_presence', lambda _c: ('present', None))
     monkeypatch.setattr(memory_store, 'MemoryStore', _FakeStore)
     monkeypatch.setattr(
         facet_restamp, 'read_store_meta', lambda _s: {'classifier_version': 'v1'},
     )
-    result = rc.store_classifier_version(object())
-    assert result == 'v1'
+    result = rc.store_classifier_state(object())
+    assert result == ('v1', True)
     assert captured.get('create') is False
     assert captured.get('recovery_ro') is True
     assert captured.get('closed') is True

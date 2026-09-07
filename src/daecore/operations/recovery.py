@@ -217,6 +217,10 @@ _CONTINUATION_ADAPTER = (
 )
 _ADAPTER_SPECS: dict[tuple[str, str], tuple[str, str]] = {
     (
+        'daecore.internal.runtime.update',
+        'runtime-update-v1',
+    ): ('daecore.daemon.update_transaction', 'UPDATE_RECOVERY_ADAPTER'),
+    (
         "daecore.cli.store.restore",
         "store-restore-v1",
     ): ("daecore.backup.core", "STORE_RESTORE_RECOVERY_ADAPTER"),

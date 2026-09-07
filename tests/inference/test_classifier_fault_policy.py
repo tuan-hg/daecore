@@ -28,8 +28,6 @@ def circuits(tmp_path, monkeypatch):
     clock = _Clock()
     circuits = ProviderCircuits(tmp_path, clock=clock)
     circuits.clock = clock
-    monkeypatch.setattr(incidents, '_persist_suspect', lambda role, reason, home: None)
-    monkeypatch.setattr(incidents, '_clear_suspect', lambda role, home: None)
     monkeypatch.setattr(incidents, 'default_circuits', lambda: circuits)
     return circuits
 
@@ -46,7 +44,6 @@ def _classifier(
     classifier._tiers = list(tiers)
     classifier._tier_index = 0
     classifier._lead_provider = tiers[0]
-    classifier._campaign_provider = None
     classifier._session = object()
     classifier._geometry = None
     classifier._tier_lock = threading.RLock()
@@ -94,17 +91,16 @@ def test_a_retryable_fault_is_retried_once_on_a_rebuilt_session_without_an_incid
 
 
 def test_a_primary_batch_after_a_fallthrough_clears_the_visible_degradation(monkeypatch, circuits):
-    cleared = []
-    monkeypatch.setattr(incidents, '_clear_suspect', lambda role, home: cleared.append(role))
     rebuilds: list = []
     classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds)
     with pytest.raises(cc._SessionReplaced):
         classifier._run_direct(_faulting([RuntimeError('device lost'), RuntimeError('device lost')]), ['a'])
-    assert classifier._tier_index == 1 and cleared == []
+    assert classifier._tier_index == 1
+    assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['degradation'] is not None
     # a new instance starts on the primary (one incident: circuit closed)
     fresh = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds)
     fresh._run_direct(_faulting([]), ['a'])
-    assert cleared == [ROLE]
+    assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['degradation'] is None
 
 
 def test_a_rebuild_that_faults_counts_an_incident_and_falls_through(monkeypatch, circuits):
@@ -148,6 +144,87 @@ def test_a_first_build_that_faults_on_the_accelerator_serves_the_floor(monkeypat
     assert 'falls through CUDAExecutionProvider -> CPUExecutionProvider' in capsys.readouterr().err
 
 
+@pytest.mark.parametrize('phase', ['build', 'execution', 'recovery', 'campaign'])
+def test_ledger_io_failure_preserves_cpu_classification_and_visible_health(monkeypatch, circuits, phase):
+    rebuilds = []
+    classifier = _classifier(
+        monkeypatch, [CUDA, CPU], rebuilds=rebuilds,
+        failing_builds={CUDA} if phase == 'build' else (),
+    )
+    if phase in {'recovery', 'campaign'}:
+        circuits.note_incident(ROLE, CUDA, 'previous fault')
+        if phase == 'campaign':
+            circuits.note_incident(ROLE, CUDA, 'another fault')
+            circuits.clock.now += 31 * 60
+            circuits.decide(ROLE, CUDA)
+    before = circuits.path().read_bytes() if circuits.path().exists() else None
+    # A real filesystem obstruction to atomic publication, introduced after
+    # admission so the native-fault and successful-batch bookkeeping paths run.
+    def block_publication():
+        if circuits.path().exists():
+            circuits.path().unlink()
+        circuits.path().mkdir()
+
+    if phase == 'build':
+        block_publication()
+        classifier._session = None
+        classifier._build_on_current_tier()
+    else:
+        def native(batch):
+            block_publication()
+            if phase == 'execution':
+                raise RuntimeError('Could not find an implementation for MatMulInteger')
+            return [[0.5] * 5 for _ in batch]
+        with pytest.raises(cc._SessionReplaced):
+            classifier._run_direct(native, ['a'])
+    assert classifier._lead_provider == CPU
+    assert classifier._run_direct(_faulting([]), ['a'])[0] == [[0.5] * 5]
+    assert classifier._primary_hold_until > 0
+    entry = circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']
+    assert entry['state'] == 'unavailable'
+    assert 'ledger' in entry['degradation']['reason']
+
+    circuits.path().rmdir()
+    if before is not None:
+        circuits.path().write_bytes(before)
+    classifier._primary_hold_until = 0
+    monkeypatch.setattr(classifier, '_build_session', lambda: (
+        setattr(classifier, '_lead_provider', CUDA),
+        setattr(classifier, '_session', object()),
+    ))
+    classifier._maybe_restore_primary()
+    classifier._run_direct(_faulting([]), ['a'])
+    assert circuits.snapshot_all().get(f'{ROLE.value}:{CUDA}', {}).get('state') != 'unavailable'
+
+
+def test_unreadable_ledger_admission_skips_acceleration_without_overwriting_evidence(monkeypatch, circuits):
+    circuits.path().mkdir()
+    classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=[])
+    assert classifier._first_usable_tier() == 1
+    assert circuits.path().is_dir()
+    assert circuits.snapshot_all()['ledger']['state'] == 'unavailable'
+
+
+def test_cold_classify_does_not_restore_the_provider_that_just_failed_construction(monkeypatch, circuits):
+    rebuilds = []
+    classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds, failing_builds={CUDA})
+    classifier._session = classifier._model = None
+    classifier._backend = 'onnx'
+    classifier._architecture = cc.ARCHITECTURE_DIRECT_MULTILABEL
+    classifier._fixed_rows = 1
+    classifier._version = 'test-classifier'
+    classifier.tau = cc.TAU_RECALL_LEANING
+    classifier.tau_version = cc.TAU_VERSION_RECALL_LEANING
+    monkeypatch.setattr(classifier, '_load_onnx', classifier._build_on_current_tier)
+    monkeypatch.setattr(classifier, '_direct_probs_onnx', _faulting([]))
+    assert len(classifier.classify_batch(['first'])) == 1
+    assert rebuilds == [CUDA, CPU]
+    assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['incidents_in_window'] == 1
+    assert len(classifier.classify_batch(['next'])) == 1
+    assert rebuilds == [CUDA, CPU, CUDA, CPU]
+    assert circuits.decide(ROLE, CUDA).use == incidents.BLOCKED
+
+
 def test_a_device_with_no_room_for_the_session_is_contention_not_a_fault(monkeypatch, circuits):
     rebuilds: list = []
     classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds, capacity_builds={CUDA})
@@ -174,63 +251,29 @@ def test_the_floor_cannot_be_built_propagates_the_construction_error(monkeypatch
     assert rebuilds == [CUDA, CPU]
 
 
-def test_a_fault_against_a_session_another_thread_already_replaced_is_replanned_without_a_second_rebuild(monkeypatch, circuits):
+def test_a_resident_session_obeys_a_circuit_opened_by_another_process(monkeypatch, circuits):
     rebuilds: list = []
     classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds)
-    calls = []
-
-    def direct_probs(batch):
-        calls.append(list(batch))
-        if len(calls) == 1:
-            # Another thread's transition completed while this batch ran.
-            classifier._session_generation += 1
-            raise RuntimeError('CUDA error: device-side assert')
-        return [[0.5] * 5 for _ in batch]
-
+    other = ProviderCircuits(circuits.path().parent, clock=circuits.clock)
+    other.note_incident(ROLE, CUDA, 'one')
+    other.note_incident(ROLE, CUDA, 'two')
+    probs = _faulting([])
     with pytest.raises(cc._SessionReplaced):
-        classifier._run_direct(direct_probs, ['a'])
-    assert classifier._run_direct(direct_probs, ['a'])[0] == [[0.5] * 5]
-    assert rebuilds == [] and len(calls) == 2
-    assert circuits.snapshot_all() == {}
+        classifier._run_direct(probs, ['a'])
+    assert rebuilds == [CPU] and probs.calls == []
+    assert classifier._run_direct(probs, ['a'])[0] == [[0.5] * 5]
 
 
-def test_transitions_are_serialized_across_threads(monkeypatch, circuits):
-    """Two threads whose batches fault at once produce one rebuild, not two
-    sessions built on the same instance."""
-    rebuilds: list = []
-    classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds)
-    gate = threading.Barrier(2)
-    faulted = {'count': 0}
-    lock = threading.Lock()
+def test_a_success_cannot_clear_a_newer_incident_from_another_process(monkeypatch, circuits):
+    classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=[])
+    other = ProviderCircuits(circuits.path().parent, clock=circuits.clock)
 
     def direct_probs(batch):
-        with lock:
-            first = faulted['count'] == 0
-            faulted['count'] += 1
-        if first or faulted['count'] == 2:
-            gate.wait(timeout=5)
-            raise RuntimeError('CUDA error: device lost')
+        other.note_incident(ROLE, CUDA, 'fault while this batch was executing')
         return [[0.5] * 5 for _ in batch]
 
-    results = []
-
-    def run() -> None:
-        # What the planner does: a replaced session means re-plan and run again.
-        while True:
-            try:
-                results.append(classifier._run_direct(direct_probs, ['a'])[0])
-                return
-            except cc._SessionReplaced:
-                continue
-
-    workers = [threading.Thread(target=run) for _ in range(2)]
-    for worker in workers:
-        worker.start()
-    for worker in workers:
-        worker.join(timeout=10)
-    assert results == [[[0.5] * 5], [[0.5] * 5]]
-    assert rebuilds == [CUDA]
-    assert circuits.snapshot_all() == {}
+    assert classifier._run_direct(direct_probs, ['a'])[0] == [[0.5] * 5]
+    assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['degradation'] is not None
 
 
 def test_a_second_fault_counts_an_incident_and_falls_through_to_the_next_tier(monkeypatch, circuits, capsys):
@@ -288,13 +331,12 @@ def test_two_incidents_open_the_circuit_and_a_campaign_later_restores_the_primar
     assert classifier._tier_index == 1  # still blocked: nothing moves
     circuits.clock.now += 31 * 60
     classifier._maybe_restore_primary()
-    assert classifier._tier_index == 0 and classifier._campaign_provider == CUDA
+    assert classifier._tier_index == 0 and circuits.decide(ROLE, CUDA).use == incidents.USE_CAMPAIGN
     probs = _faulting([])
     for _ in range(CAMPAIGN_BATCHES - 1):
         classifier._run_direct(probs, ['a'])
-        assert classifier._campaign_provider == CUDA
+        assert circuits.decide(ROLE, CUDA).use == incidents.USE_CAMPAIGN
     classifier._run_direct(probs, ['a'])
-    assert classifier._campaign_provider is None
     assert circuits.decide(ROLE, CUDA).use == incidents.USE_PRIMARY
 
 
@@ -307,10 +349,10 @@ def test_a_failing_campaign_batch_reopens_the_circuit_and_falls_through(monkeypa
     classifier._tier_index = 1
     classifier._lead_provider = CPU
     classifier._maybe_restore_primary()
-    assert classifier._campaign_provider == CUDA
+    assert circuits.decide(ROLE, CUDA).use == incidents.USE_CAMPAIGN
     with pytest.raises(cc._SessionReplaced):
         classifier._run_direct(_faulting([RuntimeError('device lost'), RuntimeError('device lost')]), ['a'])
-    assert classifier._tier_index == 1 and classifier._campaign_provider is None
+    assert classifier._tier_index == 1
     assert circuits.decide(ROLE, CUDA).use == incidents.BLOCKED
     assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['cooldown_seconds'] == 2 * incidents.HALF_OPEN_WAIT_SECONDS
 
@@ -370,7 +412,7 @@ class TestTiers:
         assert 'skips CUDAExecutionProvider' in capsys.readouterr().err
         circuits.clock.now += 31 * 60
         assert classifier._first_usable_tier() == 0
-        assert classifier._campaign_provider == CUDA
+        assert circuits.decide(ROLE, CUDA).use == incidents.USE_CAMPAIGN
 
 
 def test_load_default_passes_the_role(monkeypatch, tmp_path):

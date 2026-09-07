@@ -126,6 +126,8 @@ def _operation_exclusions(
         "daecore.internal.configuration.mutation": "runtime.configuration",
         "daecore.internal.continuity.transfer.publication": "storage.encryption",
         "daecore.internal.execution.profile.transition": "runtime.configuration",
+        "daecore.internal.runtime.update": "runtime.configuration",
+        "daecore.internal.runtime.update.cleanup": "runtime.configuration",
         "daecore.internal.host.configuration.mutation": "host.integrations",
         "daecore.internal.key.material.management": "storage.encryption",
         "daecore.internal.key.material.provision": "storage.encryption",

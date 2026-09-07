@@ -27,8 +27,9 @@ class ReconcileRule:
     (argv tail, e.g. ``['refresh', '--all']``). The fingerprint comparison
     itself never performs the action.
 
-    `subject` names the on-disk artifact this rule converges ('index' or
-    'store'). A rule is only ELIGIBLE for planning when its subject exists:
+    `subject` names the artifact or population this rule converges ('index',
+    'store', or 'facets'). Facets cover populated memory or corpus. A rule
+    is only ELIGIBLE for planning when its subject exists:
     absence is not drift -- a never-installed home has nothing to converge,
     and planning against it would report drift on a fresh system (and the
     rule's command would provision state as a side effect of what should be
@@ -42,7 +43,7 @@ class ReconcileRule:
     package_fp: Callable[..., str | None]
     command: list[str]
     order: int
-    subject: str  # 'index' | 'store' — required; validated at construction
+    subject: str  # 'index' | 'store' | 'facets'; validated at construction
 
     def __post_init__(self) -> None:
         # An unknown subject would silently pass the absence-is-not-drift
@@ -55,7 +56,7 @@ class ReconcileRule:
             )
 
 
-_KNOWN_SUBJECTS = frozenset({'index', 'store'})
+_KNOWN_SUBJECTS = frozenset({'index', 'store', 'facets'})
 
 
 def _schema_package_fp(config=None) -> str:
@@ -175,7 +176,7 @@ RECONCILE_RULES: tuple[ReconcileRule, ...] = (
         # to an explicit promotion runbook under the installation fence.
         command=['memory', 'reclassify'],
         order=1,
-        subject='store',
+        subject='facets',
     ),
 )
 
@@ -242,7 +243,7 @@ def index_fingerprints(config) -> tuple[dict[str, str | None], str | None, bool]
     }
     if not index_exists(config.index_path):
         return fingerprints, None, False
-    conn = storage.open_db(config.index_path)
+    conn = storage.open_db_readonly(config.index_path, allow_wal=True)
     try:
         fingerprints['schema_version'] = storage.get_meta(conn, 'schema_version')
         fingerprints['embedder_fingerprint'] = storage.get_meta(
@@ -268,22 +269,24 @@ def index_fingerprints(config) -> tuple[dict[str, str | None], str | None, bool]
     return fingerprints, index_classifier_version, True
 
 
-def store_classifier_version(config) -> str | None:
-    """Read the classifier anchor from the memory store, get-only.
+def store_classifier_state(config) -> tuple[str | None, bool]:
+    """Read the classifier anchor and store presence together, get-only.
 
     ``create=False`` (open-existing): a broad home probe may find a
     project-scoped audit store while the installation-global memory store is
     absent. Open-existing raises rather than provisioning a fresh encrypted
     authority inside what must stay a read-only probe. An absent,
-    unprovisioned, or unsafe store reads as no anchor.
+    unprovisioned store reads as absent. An unsafe store remains present with
+    an unknown anchor, so a corpus anchor cannot conceal an unreadable store.
     """
     from daecore.memory.facet_restamp import read_store_meta
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
-    from daecore.paths import store_on_disk
+    from daecore.paths import store_presence
     from daecore.storage.fs_safety import StoreFsUnsafeError
 
-    if not store_on_disk(config):
-        return None
+    presence, _ = store_presence(config)
+    if presence != 'present':
+        return None, presence != 'absent'
     try:
         # recovery_ro=True is the STRONGER read-only open (read-only URI,
         # query_only=ON, no WAL, never mints key material). `create=False` alone
@@ -292,21 +295,25 @@ def store_classifier_version(config) -> str | None:
         # boot detection, and update probes.
         store = MemoryStore(config, create=False, recovery_ro=True)
         try:
-            return read_store_meta(store).get('classifier_version')
+            return read_store_meta(store).get('classifier_version'), True
         finally:
             store.close()
-    except (StoreNotProvisionedError, StoreFsUnsafeError):
-        return None
+    except StoreNotProvisionedError:
+        return None, False
+    except StoreFsUnsafeError:
+        return None, True
 
 
 def resolve_classifier_fingerprint(
     index_classifier_version: str | None,
     store_classifier_version: str | None,
     has_index: bool,
+    *,
+    has_store: bool,
 ) -> str | None:
     """Combine the index + store classifier anchors per the split-brain rule.
 
-    - Index present: `memory reclassify` writes the anchor on BOTH sides, so a
+    - Both present: `memory reclassify` writes the anchor on BOTH sides, so a
       split-brain between them (one reconciled, the other not -- e.g. a
       reclassify crashed between the two writes) must never read as "current":
       a mismatch resolves to a guaranteed-mismatching ``None`` so the rule
@@ -317,7 +324,11 @@ def resolve_classifier_fingerprint(
       `memory reclassify` (growing its backup set) on EVERY update. Trust the
       store anchor alone; a crash before it is written leaves the OLD value,
       so the fail-safe re-fire still holds.
+    - No store (corpus-only): trust the index anchor alone. Reclassification
+      never provisions a memory store just to publish a second anchor.
     """
+    if not has_store:
+        return index_classifier_version if has_index else None
     if has_index:
         return (
             index_classifier_version
@@ -331,7 +342,7 @@ def stored_fingerprints_for(config) -> dict[str, str | None]:
     """Read every rule's anchor from the index + memory-store meta of `config`.
 
     Composes the pure index reads (:func:`index_fingerprints`) with the
-    store-gated classifier read (:func:`store_classifier_version`); the two
+    store classifier read (:func:`store_classifier_state`); the two
     are split so a detection pass that must not open the store (the CLI
     dispatch preamble) can take the index axes alone. Taking an already-resolved
     `config` lets a caller that knows exactly which config it means -- the daemon
@@ -341,8 +352,9 @@ def stored_fingerprints_for(config) -> dict[str, str | None]:
     one index/store.
     """
     fingerprints, index_classifier, has_index = index_fingerprints(config)
+    store_classifier, has_store = store_classifier_state(config)
     fingerprints['classifier_version'] = resolve_classifier_fingerprint(
-        index_classifier, store_classifier_version(config), has_index,
+        index_classifier, store_classifier, has_index, has_store=has_store,
     )
     return fingerprints
 
@@ -382,25 +394,18 @@ def subjects_on_disk(config) -> frozenset[str]:
 def eligible_rules(
     config, rules: tuple[ReconcileRule, ...] = RECONCILE_RULES,
 ) -> tuple[ReconcileRule, ...]:
-    """Filter the registry to rules whose subject exists on disk.
+    """Filter to existing artifacts and populated memory or corpus subjects.
 
-    Absence is not drift: a home with no index gives the schema/embedder
-    rules nothing to converge, and a home with no store gives the classifier
-    rule nothing to reclassify. Planning those rules anyway reports drift on
-    a system that was never installed — and their commands would provision
-    state as a side effect of what the caller meant as a read-only probe.
-    The None-anchor fail-safe in :func:`plan_reconciliations` (a missing
-    anchor always mismatches) still applies whenever the subject DOES exist,
-    so a crashed half-reconcile keeps re-firing. Both probes are pure path
-    checks.
+    An empty index or store has no facets to migrate. Corpus includes both
+    passages and parents, excluding generated-memory projection rows. Reads
+    never provision absent state; unreadable populations are not called empty.
     """
     from daecore.paths import store_on_disk
     from daecore.storage.index_generations import index_exists
 
     subjects = {rule.subject for rule in rules}
-    store_present = 'store' in subjects and store_on_disk(config)
     store_has_records = False
-    if store_present:
+    if subjects & {'store', 'facets'} and store_on_disk(config):
         from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 
         try:
@@ -408,40 +413,66 @@ def eligible_rules(
         except StoreNotProvisionedError:
             # The file disappeared between the path probe and the open.  That
             # is absence, not migration debt; the next pass re-observes it.
-            store_present = False
+            pass
         else:
             try:
                 store_has_records = store.has_records()
             finally:
                 store.close()
 
+    has_index = bool(subjects & {'index', 'facets'}) and index_exists(config.index_path)
+    corpus_has_rows = False
+    if 'facets' in subjects and has_index and not store_has_records:
+        from daecore import storage
+
+        conn = storage.open_db_readonly(config.index_path, allow_wal=True)
+        try:
+            # A schema rebuild precedes restamping. Old indexes need not have
+            # today's parent/projection columns; reassess their population
+            # after the schema owner has rebuilt the serving generation.
+            if storage.get_meta(conn, 'schema_version') == str(storage.SCHEMA_VERSION):
+                corpus_has_rows = any(
+                    conn.execute(f'SELECT 1 FROM {table} WHERE memory_id IS NULL LIMIT 1').fetchone() is not None
+                    for table in ('chunks', 'chunk_parents')
+                )
+        finally:
+            conn.close()
     present = {
-        'index': 'index' in subjects and index_exists(config.index_path),
+        'index': has_index,
         # An empty authority has no records to restamp.  Daemon startup may
         # provision the database before the first remember, but existence
         # alone must not manufacture an operator migration.
-        'store': store_present and store_has_records,
+        'store': store_has_records,
+        'facets': store_has_records or corpus_has_rows,
     }
     # Strict indexing: construction validates subjects, and an unknown one
     # must fail loudly here too rather than default to "eligible".
     return tuple(rule for rule in rules if present[rule.subject])
 
 
-def plan_current(config) -> tuple[ReconcileRule, ...]:
+def plan_current(config, *, verify_stamps: bool = False) -> tuple[ReconcileRule, ...]:
     """The complete live plan for `config`: eligible rules whose stored anchor
     differs from the installed package. One composed read for the callers that
     need the whole answer (installation readiness, the `_drift-plan` adapter,
     the daemon surfacing pass); detection passes that manage axes themselves
-    compose the pieces directly.
+    compose the pieces directly. Explicit update verification also inspects
+    incomplete record stamps through the reclassification owner; routine
+    diagnostic polling stays on its bounded metadata path.
     """
     rules = eligible_rules(config)
-    return tuple(
+    planned = tuple(
         plan_reconciliations(
             stored_fingerprints_for(config),
             package_fingerprints(rules, config),
             rules=rules,
         )
     )
+    if verify_stamps and not planned:
+        from daecore.memory.reclassification import _owed_classifier_transition
+
+        if _owed_classifier_transition(config) is not None:
+            return tuple(rule for rule in RECONCILE_RULES if rule.name == 'classifier')
+    return planned
 
 
 __all__ = [
@@ -454,6 +485,6 @@ __all__ = [
     'plan_current',
     'plan_reconciliations',
     'resolve_classifier_fingerprint',
-    'store_classifier_version',
+    'store_classifier_state',
     'stored_fingerprints_for',
 ]

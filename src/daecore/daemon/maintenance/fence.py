@@ -344,6 +344,7 @@ class OfflineMaintenanceFence:
     _daemon_lock: Any
     _verification: MaintenanceVerification | None = None
     _released: bool = False
+    restart_on_reopen: bool = True
 
     def _assert_held(self) -> None:
         if self._released:
@@ -415,6 +416,9 @@ class OfflineMaintenanceFence:
             outcome_path=outcome_path,
             candidate_identity_digest=verification.selected_identity_sha256,
         )
+        from daecore.testing.crashpoints import crashpoint
+
+        crashpoint('maintenance-selected-before-reopen')
         return manifest
 
     def begin_rollback(self, *, reason: str) -> MaintenanceManifest:
@@ -629,8 +633,12 @@ class OfflineMaintenanceFence:
         should_restart = (
             self.daemon_was_running
             and not self.intent.preexisting_user_disabled
+            and self.restart_on_reopen
         )
         self._release_controls()
+        from daecore.testing.crashpoints import crashpoint
+
+        crashpoint('maintenance-reopened')
         if should_restart and not _restart_daemon():
             from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
 

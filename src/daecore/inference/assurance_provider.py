@@ -746,7 +746,7 @@ class AccelerationProvider:
 
     def _result_for(self, status: Any) -> ProviderResult:
         from daecore.inference.accelerator import accelerated_provider_names
-        from daecore.inference.profile import active_profile
+        from daecore.inference.profile import active_profile, effective_suspect
 
         providers = tuple(str(value) for value in status.providers)
         # Whitelisted local-compute providers only: ONNX Runtime ships
@@ -756,6 +756,7 @@ class AccelerationProvider:
         accelerated = len(accelerated_provider_names(providers))
         active = active_profile()
         record = active.record
+        suspect = effective_suspect(active)
         counts = {
             "available_providers": len(providers),
             "accelerated_providers": accelerated,
@@ -765,7 +766,7 @@ class AccelerationProvider:
             "profile_unfinished": int(
                 bool(record and record.acceleration_unfinished)
             ),
-            "profile_suspect": len(record.suspect) if record and record.suspect else 0,
+            "profile_suspect": len(suspect) if suspect else 0,
         }
         if status.import_error:
             return self._result(ObservationVerdict.FAIL, "runtime_provider_unavailable", counts)
@@ -790,7 +791,7 @@ class AccelerationProvider:
             return self._result(
                 ObservationVerdict.WARN, "profile_activation_unfinished", counts,
             )
-        if record is not None and record.suspect is not None:
+        if suspect is not None:
             return self._result(ObservationVerdict.WARN, "profile_suspect_degraded", counts)
         if (
             record is not None

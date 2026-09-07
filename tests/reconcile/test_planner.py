@@ -79,4 +79,4 @@ def test_unknown_rule_subject_is_refused_at_construction():
 def test_every_registered_rule_declares_a_known_subject():
     from daecore.reconcile import RECONCILE_RULES
 
-    assert all(rule.subject in ('index', 'store') for rule in RECONCILE_RULES)
+    assert all(rule.subject in ('index', 'store', 'facets') for rule in RECONCILE_RULES)

@@ -1151,19 +1151,18 @@ class FacetClassifier:
         # planning; the live batch plan of an accelerated session; the lead
         # provider whose device budget that plan follows; the ordered
         # provider tiers this instance may fall through and the one it is
-        # on; the provider a half-open campaign is currently re-proving.
+        # on. The shared incident ledger owns half-open campaigns.
         self._length_tok = None
         self._geometry: SessionGeometry | None = None
         self._fixed_rows: int | None = None
         self._lead_provider: str | None = None
         self._tiers: list[str] | None = None
         self._tier_index = 0
-        self._campaign_provider: str | None = None
         # Session transitions (first build, rebuild, fallthrough, restore)
-        # happen under one re-entrant lock; every completed build bumps the
-        # generation so a caller whose batch faulted against a session
-        # another thread has already replaced runs again instead of replacing
-        # it a second time. After a capacity refusal the primary is held off
+        # and each planned native batch share one re-entrant lock. Planning,
+        # tokenization, execution and recovery cannot cross a transition.
+        # Release it between batches so callers can interleave. After a
+        # capacity refusal the primary is held off
         # for a while so the write path does not rebuild an accelerated
         # session on every call while another application holds the device.
         self._tier_lock = threading.RLock()
@@ -1358,7 +1357,10 @@ class FacetClassifier:
         memory_limit = None
         fixed_rows = realization.fixed_rows if realization is not None else None
         if realization is not None and realization.geometry is not None:
-            geometry = SessionGeometry(realization.geometry, device_memory(lead))
+            geometry = SessionGeometry(
+                realization.geometry,
+                None if lead == 'DmlExecutionProvider' else device_memory(lead, max_age_seconds=0),
+            )
             if lead == 'CUDAExecutionProvider':
                 memory_limit = geometry.memory_limit_bytes()
         session = create_resident_session(
@@ -1373,11 +1375,20 @@ class FacetClassifier:
             ARCHITECTURE_GLICLASS_SINGLE_PASS,
         }:
             _validate_onnx_session_geometry(session)
+        if geometry is not None:
+            geometry.session_started()
+            geometry.observe_budget(self._session_memory(session, lead, fresh=True))
         self._geometry = geometry
         self._fixed_rows = fixed_rows
         self._lead_provider = lead
         self._session = LockedSession(session)
         self._session_generation += 1
+
+    @staticmethod
+    def _session_memory(session, lead: str, *, fresh: bool = False):
+        if lead == 'DmlExecutionProvider':
+            return session.device_memory(fresh=fresh)
+        return device_memory(lead, max_age_seconds=0 if fresh else 2.0)
 
     def _load_torch(self) -> None:
         import torch
@@ -1557,11 +1568,10 @@ class FacetClassifier:
 
         assert self._tiers is not None
         circuits = incidents.default_circuits()
-        self._campaign_provider = None
         for index, provider in enumerate(self._tiers):
             if provider == CPU_PROVIDER:
                 return index
-            decision = circuits.decide(self._role, provider)
+            decision = self._provider_admission(circuits, provider)
             if decision.use == incidents.BLOCKED:
                 print(
                     f'daecore: classifier {self._role.value} skips {provider} '
@@ -1569,8 +1579,6 @@ class FacetClassifier:
                     file=sys.stderr,
                 )
                 continue
-            if decision.use == incidents.USE_CAMPAIGN:
-                self._campaign_provider = provider
             return index
         return len(self._tiers) - 1
 
@@ -1615,12 +1623,24 @@ class FacetClassifier:
                     raise
 
     def _record_fault(self, circuits, lead: str, reason: str) -> None:
-        if self._campaign_provider == lead:
-            circuits.note_campaign_batch(
-                self._role, lead, passed=False, reason=reason,
-            )
-        else:
+        from daecore._exclusive_lock import LockHeldError
+
+        try:
             circuits.note_incident(self._role, lead, reason)
+        except (OSError, LockHeldError) as exc:
+            circuits.note_unavailable(self._role, lead, exc)
+            self._hold_primary()
+
+    def _provider_admission(self, circuits, lead: str):
+        from daecore._exclusive_lock import LockHeldError
+        from daecore.inference.profile import incidents
+
+        try:
+            return circuits.decide(self._role, lead)
+        except (OSError, LockHeldError) as exc:
+            reason = circuits.note_unavailable(self._role, lead, exc)
+            self._hold_primary()
+            return incidents.Decision(incidents.BLOCKED, 'unavailable', reason, -1)
 
     def _hold_primary(self) -> None:
         self._primary_hold_until = time.monotonic() + _CAPACITY_HOLD_SECONDS
@@ -1632,7 +1652,6 @@ class FacetClassifier:
             return False
         previous = self._tiers[self._tier_index]
         self._tier_index += 1
-        self._campaign_provider = None
         print(
             f'daecore: classifier {self._role.value} falls through '
             f'{previous} -> {self._tiers[self._tier_index]} ({reason})',
@@ -1676,13 +1695,10 @@ class FacetClassifier:
             if time.monotonic() < self._primary_hold_until:
                 return
             primary = self._tiers[0]
-            decision = incidents.default_circuits().decide(self._role, primary)
+            decision = self._provider_admission(incidents.default_circuits(), primary)
             if decision.use == incidents.BLOCKED:
                 return
             self._tier_index = 0
-            self._campaign_provider = (
-                primary if decision.use == incidents.USE_CAMPAIGN else None
-            )
             self._drop_session()
             # A primary that cannot be rebuilt counts its fault and lands
             # back on the tier that was serving, or an earlier one.
@@ -1712,15 +1728,16 @@ class FacetClassifier:
         retried = False
         while True:
             with self._tier_lock:
-                generation = self._session_generation
                 lead = self._lead_provider or CPU_PROVIDER
-            started = time.perf_counter()
-            try:
-                result = direct_probs(batch)
-            except Exception as exc:  # noqa: BLE001 - classified below
-                with self._tier_lock:
-                    if self._session_generation != generation:
-                        raise _SessionReplaced from exc
+                admission = None if lead == CPU_PROVIDER else self._provider_admission(circuits, lead)
+                if admission is not None and admission.use == incidents.BLOCKED:
+                    if not self._fall_through(admission.reason):
+                        raise RuntimeError(f'classifier provider circuit is blocked: {admission.reason}')
+                    raise _SessionReplaced
+                started = time.perf_counter()
+                try:
+                    result = direct_probs(batch)
+                except Exception as exc:  # noqa: BLE001 - classified below
                     kind = classify_fault(exc)
                     if kind in (CAPACITY, INPUT) or lead == CPU_PROVIDER:
                         raise
@@ -1738,14 +1755,21 @@ class FacetClassifier:
                     if not self._fall_through(reason):
                         raise
                     raise _SessionReplaced from exc
-            seconds = time.perf_counter() - started
-            if self._campaign_provider == lead:
-                decision = circuits.note_campaign_batch(self._role, lead, passed=True)
-                if decision.use == incidents.USE_PRIMARY:
-                    self._campaign_provider = None
-            elif self._tier_index == 0 and lead != CPU_PROVIDER:
-                circuits.note_recovery(self._role, lead)
-            return result, seconds
+                seconds = time.perf_counter() - started
+                from daecore._exclusive_lock import LockHeldError
+
+                try:
+                    if admission is not None and admission.use == incidents.USE_CAMPAIGN:
+                        circuits.note_campaign_batch(self._role, lead, admission=admission, passed=True)
+                    elif admission is not None and self._tier_index == 0:
+                        circuits.note_recovery(self._role, lead, admission=admission)
+                except (OSError, LockHeldError) as exc:
+                    reason = circuits.note_unavailable(self._role, lead, exc)
+                    self._hold_primary()
+                    if not self._fall_through(reason):
+                        raise
+                    raise _SessionReplaced from exc
+                return result, seconds
 
     def _token_lengths(self, texts: list[str]) -> list[int]:
         """True token count of each row as the serving tokenizer will see it."""
@@ -1807,31 +1831,33 @@ class FacetClassifier:
 
         while pending:
             with self._tier_lock:
+                if self._session is None:
+                    self._load()
                 generation = self._session_generation
                 geometry = self._geometry
                 fixed_rows = self._fixed_rows
                 lead = self._lead_provider or CPU_PROVIDER
-            if generation != planned_generation:
-                planned_generation = generation
-                if geometry is not None:
-                    geometry.observe_budget(device_memory(lead))
-                queue = plan(geometry, fixed_rows)
-            idxs = queue.pop(0)
-            padded = (
-                padded_length(max(lengths[index] for index in idxs))
-                if geometry is not None and lengths is not None
-                else None
-            )
-            try:
-                probabilities, seconds = self._run_direct(
-                    direct_probs, [texts[index] for index in idxs],
+                budget_changed = geometry is not None and geometry.observe_budget(
+                    self._session_memory(self._session, lead),
                 )
-            except _SessionReplaced:
-                continue
-            except Exception as exc:  # noqa: BLE001 - only an allocation refusal is re-planned
-                if geometry is None or padded is None or not is_out_of_memory(exc):
-                    raise
-                with self._tier_lock:
+                if generation != planned_generation or budget_changed:
+                    planned_generation = generation
+                    queue = plan(geometry, fixed_rows)
+                idxs = queue.pop(0)
+                padded = (
+                    padded_length(max(lengths[index] for index in idxs))
+                    if geometry is not None and lengths is not None
+                    else None
+                )
+                try:
+                    probabilities, seconds = self._run_direct(
+                        direct_probs, [texts[index] for index in idxs],
+                    )
+                except _SessionReplaced:
+                    continue
+                except Exception as exc:  # noqa: BLE001 - only an allocation refusal is re-planned
+                    if geometry is None or padded is None or not is_out_of_memory(exc):
+                        raise
                     if self._session_generation != generation:
                         continue
                     if geometry.note_overflow(len(idxs), padded) is None:
@@ -1840,20 +1866,21 @@ class FacetClassifier:
                         ):
                             raise
                         continue
-                queue = plan(geometry, fixed_rows)
-                continue
-            for offset, row in enumerate(probabilities):
-                posteriors[idxs[offset]] = dict(zip(FACETS, row, strict=True))
-            pending.difference_update(idxs)
-            done += 1
-            if (
-                queue
-                and geometry is not None
-                and padded is not None
-                and geometry.ran_like_overflow(len(idxs), padded, seconds)
-            ):
-                geometry.note_overflow(len(idxs), padded)
-                queue = plan(geometry, fixed_rows)
+                    queue = plan(geometry, fixed_rows)
+                    continue
+                for offset, row in enumerate(probabilities):
+                    posteriors[idxs[offset]] = dict(zip(FACETS, row, strict=True))
+                pending.difference_update(idxs)
+                done += 1
+                if geometry is not None and padded is not None:
+                    # A same-tier retry may have built a new geometry. Credit
+                    # the session that answered, not its retired predecessor.
+                    active_geometry = self._geometry
+                    if active_geometry is not None:
+                        active_geometry.note_completed_batch(len(idxs), padded)
+                    if queue and geometry.ran_like_overflow(len(idxs), padded, seconds):
+                        geometry.note_overflow(len(idxs), padded)
+                        queue = plan(geometry, fixed_rows)
             if on_progress is not None:
                 on_progress(done, done + len(queue))
 
@@ -1866,12 +1893,19 @@ class FacetClassifier:
         forward pass. NLI counts ``facet x batch`` passes; direct multi-label
         counts one pass per text batch.
         """
-        self._load()
+        with self._tier_lock:
+            already_loaded = self._session is not None or self._model is not None
+            self._load()
+            if already_loaded and self._architecture in {
+                ARCHITECTURE_DIRECT_MULTILABEL, ARCHITECTURE_GLICLASS_SINGLE_PASS,
+            }:
+                # A first construction that just fell through finishes on
+                # that tier; restoration belongs to a subsequent call.
+                self._maybe_restore_primary()
         if self._architecture in {
             ARCHITECTURE_DIRECT_MULTILABEL,
             ARCHITECTURE_GLICLASS_SINGLE_PASS,
         }:
-            self._maybe_restore_primary()
             if self._architecture == ARCHITECTURE_GLICLASS_SINGLE_PASS:
                 direct_probs = self._gliclass_probs_onnx
             else:

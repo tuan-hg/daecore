@@ -14,6 +14,8 @@ carries no memory rows (fresh install, no daemon, isolated test stores).
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from collections.abc import Callable
 from typing import Any
@@ -140,6 +142,162 @@ def project_record(
 def remove_record(conn, memory_id: str) -> bool:
     """Remove a record's index row (forgotten/expired records)."""
     return storage.delete_memory_chunk(conn, memory_id)
+
+
+def _projection_matches(record: MemoryRecord, row: dict | None, *, dimensions: int) -> bool:
+    if row is None or row['id'] != storage.memory_chunk_id(record.id):
+        return False
+    vector = row.get('_embedding')
+    if vector is None or len(vector) != dimensions * 4:
+        return False
+    import numpy as np
+
+    if not np.isfinite(np.frombuffer(vector, dtype=np.float32)).all():
+        return False
+    expected = record_to_chunk(record, served_from=row['served_from'])
+    for field, value in expected.items():
+        actual = row.get(field)
+        if field in {'metadata', 'facet_posteriors', 'content_types'} and actual is not None:
+            try:
+                actual = json.loads(actual)
+            except (ValueError, TypeError):
+                return False
+        if actual != value:
+            return False
+    return True
+
+
+def converge_projection(config, store, *, fence, embed_fn: Callable[[list[str]], Any]) -> dict:
+    """Finish and verify canonical memory projection under a containing fence.
+
+    The existing outbox owns replay and acknowledgement. This explicit update
+    pass can retry previously capped work once the environment has changed;
+    a stalled or failing obligation stops convergence rather than pretending
+    an empty completed-work count means success. Reuse vectors only under
+    unchanged embedding identity and content.
+    """
+    from daecore.inference.model.registry import embed_model_fingerprint
+    from daecore.memory.native_import import consent_state
+    from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal, OutboxDrainer
+    from daecore.operations.context import current_operation_context
+    from daecore.operations.contract import Authority, Effect
+    from daecore.retrieval.indexer import _embed_compat_mismatch
+    from daecore.storage.index_generations import generation_lease, index_exists
+    from daecore.sync.consent import imported_record_is_eligible
+
+    if current_operation_context() is not fence.operation_context:
+        raise RuntimeError('projection convergence requires its active containing fence')
+    fence.operation_context.require(Authority.CANONICAL_STORE, Effect.MUTATE)
+    fence.operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
+    records = [] if store is None else store.list_records(include_inactive=True)
+    consent = consent_state()
+    expected = {record.id: record for record in records if record.is_current and imported_record_is_eligible(record, consent)}
+    dimensions = storage.infer_embed_dim(config.embedder_model)
+    if not index_exists(config.index_path):
+        if expected or (store is not None and store.backend.pending_projection(limit=1)):
+            raise RuntimeError('memory projection requires a serving index')
+        return {'memory_records': 0, 'completed_obligations': 0, 'vector_sha256': hashlib.sha256(b'').hexdigest()}
+
+    def read_rows():
+        with generation_lease(config.index_path):
+            conn = storage.open_db_readonly(config.index_path, allow_wal=True)
+            try:
+                storage.verify_schema(conn, embed_dim=dimensions, embedder_model=config.embedder_model)
+                if (
+                    storage.get_meta(conn, 'embedder_fingerprint') != embed_model_fingerprint(config.embedder_model)
+                    or _embed_compat_mismatch(conn) is not None
+                ):
+                    raise RuntimeError('memory projection requires a compatible rebuilt index')
+                rows = [dict(row) for row in conn.execute(
+                    'SELECT chunks.*, vec_chunks.embedding AS _embedding FROM chunks '
+                    'LEFT JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid WHERE chunks.memory_id IS NOT NULL'
+                )]
+            finally:
+                conn.close()
+        indexed = {row['memory_id']: row for row in rows}
+        if len(indexed) != len(rows):
+            raise RuntimeError('memory projection contains duplicate canonical identities')
+        return indexed
+
+    indexed = read_rows()
+    if store is None:
+        if indexed:
+            raise RuntimeError('projected memories exist but their canonical store is absent')
+        from daecore.paths import store_presence
+
+        def prove_no_links(_result_ids):
+            if store_presence(config)[0] != 'absent':
+                raise RuntimeError('canonical store absence was not proven during query withdrawal')
+
+        withdrawals = IndexQueryWithdrawalJournal(config.index_path)
+        completed = 0
+        while pending := withdrawals.pending():
+            for item in pending:
+                if not withdrawals.apply(item, prove_no_links):
+                    raise RuntimeError('corpus query withdrawal did not converge')
+                completed += 1
+        return {'memory_records': 0, 'completed_obligations': completed, 'vector_sha256': hashlib.sha256(b'').hexdigest()}
+    for record_id, record in expected.items():
+        if not _projection_matches(record, indexed.get(record_id), dimensions=dimensions):
+            store.backend.enqueue_projection(record_id)
+    for record_id in indexed.keys() - expected.keys():
+        store.backend.enqueue_projection(record_id, 'delete')
+
+    def project(record):
+        prior = indexed.get(record.id)
+        vector = None
+        if prior is not None and prior['content'] == record.content:
+            candidate = prior.get('_embedding')
+            if candidate is not None and len(candidate) == dimensions * 4:
+                import numpy as np
+
+                if np.isfinite(np.frombuffer(candidate, dtype=np.float32)).all():
+                    vector = candidate
+        if vector is None:
+            vectors = iter(embed_fn([record.content]))
+            vector = next(vectors)
+            if next(vectors, None) is not None:
+                raise RuntimeError('embedder returned more vectors than requested')
+        with generation_lease(config.index_path):
+            conn = storage.open_db(config.index_path)
+            try:
+                project_record(conn, record, vector, consent=consent)
+                conn.commit()
+            finally:
+                conn.close()
+
+    def remove(record_id):
+        with generation_lease(config.index_path):
+            conn = storage.open_db(config.index_path)
+            try:
+                remove_record(conn, record_id)
+                conn.commit()
+            finally:
+                conn.close()
+
+    withdrawals = IndexQueryWithdrawalJournal(config.index_path)
+    drainer = OutboxDrainer(
+        store.backend, project=project, remove=remove, start=False,
+        withdrawal_journal=withdrawals, withdraw_results=store.backend.commit_query_result_link_removal,
+    )
+    completed = 0
+    while store.backend.pending_projection(limit=1) or withdrawals.pending(limit=1):
+        step = drainer.drain_once(max_attempts=None)
+        completed += step
+        if step == 0:
+            pending = store.backend.pending_projection(limit=1)
+            detail = pending[0].last_error if pending else 'query withdrawal remains pending'
+            raise RuntimeError(f'memory projection did not converge: {detail or "no progress"}')
+    observed = read_rows()
+    if observed.keys() != expected.keys() or any(
+        not _projection_matches(record, observed.get(record_id), dimensions=dimensions)
+        for record_id, record in expected.items()
+    ):
+        raise RuntimeError('memory projection readback differs from the canonical population')
+    digest = hashlib.sha256()
+    for record_id, row in sorted(observed.items()):
+        digest.update(record_id.encode('utf-8') + b'\0' + row['_embedding'])
+    return {'memory_records': len(expected), 'completed_obligations': completed, 'vector_sha256': digest.hexdigest()}
 
 
 def project_all_records(
@@ -280,6 +438,7 @@ def hybrid_memory_hits(
 
 __all__ = [
     'hybrid_memory_hits',
+    'converge_projection',
     'index_content_types',
     'project_all_records',
     'project_record',

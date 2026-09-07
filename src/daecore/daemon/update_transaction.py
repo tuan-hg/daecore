@@ -1,0 +1,957 @@
+"""Candidate-owned, journaled convergence for the normal updater.
+
+The predecessor stages bytes and holds update.lock. One candidate process owns
+the maintenance fence and all data changes. A durable request binds that process
+to its installed payload; recovery dispatches to those same bytes before taking
+any maintenance authority. No operation context crosses the process boundary.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import uuid
+from dataclasses import asdict
+from pathlib import Path
+
+from daecore import paths
+from daecore._atomic_file import atomic_write_bytes
+from daecore.operations.rollback_snapshot import RollbackSnapshotFamily
+
+PROTOCOL_VERSION = 1
+OPERATION = "daecore.internal.runtime.update"
+JOURNAL_KIND = "runtime-update-v1"
+_FAMILY = RollbackSnapshotFamily("runtime-update", OPERATION, RuntimeError)
+_REQUEST_KEYS = frozenset(
+    {
+        "schema",
+        "id",
+        "home",
+        "home_id",
+        "candidate",
+        "candidate_sha256",
+        "candidate_fingerprint",
+        "candidate_version",
+        "old_runtime",
+        "predecessor_exe",
+        "requested_mode",
+        "requested_source",
+        "explicit_accelerator",
+        "skip_models",
+        "restart_daemon",
+        "new_update_state",
+        "cwd",
+    }
+)
+
+
+def _encode(value) -> bytes:
+    return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def _sha(value) -> str:
+    return hashlib.sha256(_encode(value)).hexdigest()
+
+
+def _write(path: Path, value) -> None:
+    if path.name == "state.json":
+        value = {**value, "state_sha256": _sha(value)}
+    if not atomic_write_bytes(path, _encode(value)):
+        raise RuntimeError(f"update evidence could not be published: {path.name}")
+
+
+def active_path() -> Path:
+    return paths.home() / "runtime-update.json"
+
+
+def executor_lock_path() -> Path:
+    return paths.home() / "runtime-update.lock"
+
+
+def _directory(journal_id: str) -> Path:
+    if len(journal_id) != 32 or any(c not in "0123456789abcdef" for c in journal_id):
+        raise RuntimeError("update journal identity is invalid")
+    return paths.home() / "recovery" / "updates" / journal_id
+
+
+def _validate_request(request, *, executing: bool = False) -> None:
+    """The same contract gates publication and every subsequent consumption."""
+    from daecore.daemon import update
+    from daecore.daemon.activation import _same_public_version
+    from daecore.daemon.identity import installed_payload_sha256, runtime_fingerprint_for_install
+    from daecore.relay import is_lower_hex
+    from daecore.security.key_material import home_identity
+
+    if (
+        not isinstance(request, dict)
+        or set(request) != _REQUEST_KEYS
+        or type(request["schema"]) is not int
+        or request["schema"] != PROTOCOL_VERSION
+    ):
+        raise RuntimeError("update request identity is invalid")
+    if not is_lower_hex(request["id"], 32):
+        raise RuntimeError("update journal identity is invalid")
+    for name in ("home", "candidate", "old_runtime", "predecessor_exe", "cwd"):
+        value = request[name]
+        if value is None and name in {"old_runtime", "predecessor_exe"}:
+            continue
+        if not isinstance(value, str) or not value or not Path(value).is_absolute():
+            raise RuntimeError(f"update path {name} is invalid")
+    if request["old_runtime"] is None and request["predecessor_exe"] is None:
+        raise RuntimeError("update predecessor runtime is missing")
+    if Path(request["home"]).resolve() != paths.home().resolve():
+        raise RuntimeError("update request belongs to another installation")
+    if request["home_id"] is not None and request["home_id"] != home_identity():
+        raise RuntimeError("update request home identity changed")
+    candidate = Path(request["candidate"]).resolve()
+    if candidate.parent != (paths.home() / "runtime").resolve() or not candidate.name.startswith(
+        "daecore-"
+    ):
+        raise RuntimeError("update candidate escapes the managed runtime directory")
+    if executing and Path(sys.prefix).resolve() != candidate:
+        raise RuntimeError("update continuation must execute in its exact candidate runtime")
+    if (
+        not is_lower_hex(request["candidate_sha256"], 64)
+        or not is_lower_hex(request["candidate_fingerprint"], 32)
+        or installed_payload_sha256(candidate) != request["candidate_sha256"]
+        or runtime_fingerprint_for_install(candidate) != request["candidate_fingerprint"]
+    ):
+        raise RuntimeError("update candidate bytes changed; recovery remains fenced")
+    for name in ("skip_models", "restart_daemon", "explicit_accelerator"):
+        if type(request[name]) is not bool:
+            raise RuntimeError(f"update option {name} is invalid")
+    if request["requested_mode"] not in ("auto", "cpu", "cuda", "dml"):
+        raise RuntimeError("update accelerator mode is invalid")
+    if request["requested_source"] not in ("auto", "explicit"):
+        raise RuntimeError("update accelerator source is invalid")
+    receipt = update.update_state_from_payload(request["new_update_state"])
+    if (
+        Path(receipt.runtime_target).resolve() != candidate
+        or not isinstance(request["candidate_version"], str)
+        or not _same_public_version(receipt.installed_version, request["candidate_version"])
+    ):
+        raise RuntimeError("update provenance does not match the candidate")
+
+
+def _read_request(journal_id: str | None = None, *, executing: bool = False):
+    active = json.loads(active_path().read_text(encoding="utf-8"))
+    if (
+        not isinstance(active, dict)
+        or set(active) != {"schema", "id", "request_sha256"}
+        or type(active["schema"]) is not int
+        or active["schema"] != PROTOCOL_VERSION
+    ):
+        raise RuntimeError("update handoff protocol is invalid")
+    if journal_id is not None and active["id"] != journal_id:
+        raise RuntimeError("maintenance names a different update request")
+    directory = _directory(active["id"])
+    request = json.loads((directory / "request.json").read_text(encoding="utf-8"))
+    _validate_request(request, executing=executing)
+    if request["id"] != active["id"] or _sha(request) != active["request_sha256"]:
+        raise RuntimeError("update request identity is invalid")
+    return request, directory
+
+
+def _state(directory: Path) -> dict:
+    value = json.loads((directory / "state.json").read_text(encoding="utf-8"))
+    digest = value.pop("state_sha256", None)
+    if (
+        digest != _sha(value)
+        or type(value.get("schema")) is not int
+        or value["schema"] != PROTOCOL_VERSION
+        or value.get("decision") not in {"forward", "rollback"}
+    ):
+        raise RuntimeError("update continuation state is invalid")
+    if value.get("decided") and not value.get(
+        "data_verified" if value["decision"] == "forward" else "rolled_back"
+    ):
+        raise RuntimeError("update decision has no completed domain verification")
+    return value
+
+
+def prepare_request(request, candidate: Path, *, explicit_accelerator: bool = False) -> str:
+    """Publish one immutable handoff while the predecessor owns update.lock."""
+    from daecore.daemon import runtime
+    from daecore.daemon.identity import installed_payload_sha256, runtime_fingerprint_for_install
+    from daecore.security.key_material import home_identity
+
+    if active_path().exists():
+        raise RuntimeError("an earlier update still needs recovery")
+    journal_id = uuid.uuid4().hex
+    directory = _directory(journal_id)
+    old = runtime.current_target()
+    payload = {
+        "schema": PROTOCOL_VERSION,
+        "id": journal_id,
+        "home": str(paths.home().resolve()),
+        "home_id": home_identity(),
+        "candidate": str(candidate.resolve()),
+        "candidate_sha256": installed_payload_sha256(candidate),
+        "candidate_fingerprint": runtime_fingerprint_for_install(candidate),
+        "candidate_version": request.candidate_version,
+        "old_runtime": str(old.resolve()) if old is not None else None,
+        "predecessor_exe": request.predecessor_exe,
+        "requested_mode": request.requested_mode,
+        "requested_source": request.requested_source,
+        "explicit_accelerator": explicit_accelerator,
+        "skip_models": request.skip_models,
+        "restart_daemon": request.restart_daemon,
+        "new_update_state": request.new_update_state,
+        # Caller origin is provenance only. Recovery runs from the stable home
+        # even if that checkout/directory no longer exists.
+        "cwd": str(Path.cwd().resolve()),
+    }
+    _validate_request(payload)
+    directory.mkdir(parents=True, exist_ok=False)
+    _write(directory / "request.json", payload)
+    _write(directory / "state.json", {"schema": PROTOCOL_VERSION, "decision": "forward"})
+    _write(
+        active_path(),
+        {"schema": PROTOCOL_VERSION, "id": journal_id, "request_sha256": _sha(payload)},
+    )
+    return journal_id
+
+
+def _child_environment() -> dict[str, str]:
+    env = dict(os.environ)
+    for name in ("PYTHONPATH", "PYTHONHOME"):
+        env.pop(name, None)
+    env["DAECORE_UPDATE_CONVERGENCE"] = "1"
+    return env
+
+
+def verify_protocol(candidate: Path) -> None:
+    """Reject unsupported candidates before publishing a durable request."""
+    from daecore.daemon.activation import _candidate_exe
+    from daecore.subprocesses import no_window_kwargs
+
+    probe = subprocess.run(
+        [_candidate_exe(candidate, "python"), "-I", "-m", __name__, "--protocol"],
+        env=_child_environment(),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+        **no_window_kwargs(),
+    )
+    try:
+        supported = probe.returncode == 0 and json.loads(probe.stdout) == {
+            "runtime_update_protocol": PROTOCOL_VERSION
+        }
+    except ValueError:
+        supported = False
+    if not supported:
+        raise RuntimeError("candidate does not support the required normal-update protocol")
+
+
+def dispatch(*, update_lock, journal_id: str | None = None, restart_service: bool = True):
+    """Run the selected candidate once; custody and execution use real locks."""
+    from daecore.daemon.activation import ActivationOutcome, _candidate_exe, update_lock_path
+    from daecore.daemon.lifecycle_gate import process_start_identity
+    from daecore.operations.runtime import yield_operation_admission
+    from daecore.subprocesses import no_window_kwargs
+
+    if not update_lock.is_held or update_lock.path.resolve() != update_lock_path().resolve():
+        raise RuntimeError("update continuation requires the actual held update lock")
+    request, directory = _read_request(journal_id)
+    with yield_operation_admission():
+        completed = subprocess.run(
+            [
+                _candidate_exe(Path(request["candidate"]), "python"),
+                "-I",
+                "-m",
+                __name__,
+                request["id"],
+                str(os.getpid()),
+                str(process_start_identity(os.getpid())),
+                *([] if restart_service else ["--defer-service-start"]),
+            ],
+            env=_child_environment(),
+            cwd=request["home"],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            **no_window_kwargs(),
+        )
+        _write(
+            directory / "child-exit.json",
+            {
+                "id": request["id"],
+                "request_sha256": _sha(request),
+                "returncode": completed.returncode,
+            },
+        )
+        if completed.returncode != 0:
+            from daecore import term
+
+            with term.suspend_live_output(stream=sys.stdout):
+                print((completed.stderr or completed.stdout)[-4000:], file=sys.stderr)
+    # A crash cannot be converted into success by an older receipt.
+    result_path = directory / "result.json"
+    if completed.returncode != 0 or not result_path.is_file():
+        return ActivationOutcome(
+            "restoration-failed",
+            "update was interrupted; its recovery evidence was kept. Retry `daecore update`.",
+            target_dir=Path(request["candidate"]),
+        )
+    result = json.loads(result_path.read_text(encoding="utf-8"))
+    if result.get("id") != request["id"] or result.get("request_sha256") != _sha(request):
+        raise RuntimeError("update result does not belong to the dispatched candidate")
+    return ActivationOutcome(
+        status=result["status"],
+        detail=result["detail"],
+        target_dir=Path(request["candidate"]),
+        daemon_restarted=result["daemon_restarted"],
+    )
+
+
+def recover_pending(*, update_lock=None, restart_service: bool = True):
+    """Route abandoned maintenance to its pinned package before fence adoption."""
+    from daecore.daemon.activation import update_lock_path
+    from daecore.daemon.filelock import acquire_held_lock
+
+    if not active_path().exists():
+        return None
+    owns_lock = update_lock is None
+    lock = update_lock or acquire_held_lock(update_lock_path())
+    if lock is None:
+        raise RuntimeError("update recovery is still owned by another updater")
+    try:
+        return dispatch(update_lock=lock, restart_service=restart_service)
+    finally:
+        if owns_lock:
+            lock.release()
+
+
+def _select_profile(request):
+    from daecore.cli.update_commands import _select_target_profile
+    from daecore.daemon.activation import _candidate_exe
+    from daecore.inference import profile
+
+    previous = profile.load_state_strict()
+    return _select_target_profile(
+        request["requested_mode"] if request["explicit_accelerator"] else None,
+        previous,
+        _candidate_exe(Path(request["predecessor_exe"]).parent.parent, "python")
+        if request["predecessor_exe"]
+        else sys.executable,
+    )
+
+
+def _capture_predecessor(directory, state, fence) -> None:
+    """Capture small predecessor metadata before fallible snapshot preparation."""
+    from daecore.daemon import update
+    from daecore.inference import profile
+
+    if "previous_profile" in state:
+        return
+    previous = profile.load_state_strict()
+    receipt = update.read_update_state()
+    pending = update.read_pending_update_state()
+    state.update(
+        previous_profile=previous.payload() if previous else None,
+        previous_update=update.update_state_payload(receipt) if receipt else None,
+        previous_pending=update.update_state_payload(pending) if pending else None,
+        daemon_was_running=fence.daemon_was_running,
+    )
+    _write(directory / "state.json", state)
+
+
+def _capture_preimage(config, request, directory, state, fence) -> None:
+    from daecore.backup import core
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.security.key_material import encrypted_artifacts_present, resolve_master
+    from daecore.testing.crashpoints import crashpoint
+
+    if state.get("preimage_sha256"):
+        if _FAMILY.snapshot_sha256(directory / "preimage") != state["preimage_sha256"]:
+            raise RuntimeError("update predecessor snapshot changed")
+        return
+    # Only the exclusive fence reaches this branch; no candidate mutation is
+    # permitted before both the verified checkpoint and sealed preimage exist.
+    _capture_predecessor(directory, state, fence)
+    crashpoint("update-before-checkpoint")
+    key = resolve_master(config=config).key if encrypted_artifacts_present() else None
+    checkpoint = CanonicalCheckpointEngine(paths.home(), key).ensure_pre_mutation()
+    if checkpoint is None:
+        raise RuntimeError("update did not produce a canonical checkpoint")
+    staging = directory / ".preimage-stage"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir()
+    core._snapshot_restore_targets(config, staging, journal_id=request["id"], family=_FAMILY)
+    if (directory / "preimage").exists():
+        shutil.rmtree(directory / "preimage")
+    staging.rename(directory / "preimage")
+    state.update(
+        preimage_sha256=_FAMILY.snapshot_sha256(directory / "preimage"),
+        checkpoint={**asdict(checkpoint), "path": str(checkpoint.path)},
+    )
+    _write(directory / "state.json", state)
+    crashpoint("update-checkpoint-sealed")
+
+
+def _converge_data(config, fence) -> dict:
+    from daecore.cli.retrieval_commands.refresh import _run_offline_rebuild
+    from daecore.memory import reclassification as restamp
+    from daecore.memory.index_projection import converge_projection
+    from daecore.reconcile import plan_current, stored_fingerprints_for
+    from daecore.retrieval.indexer import make_embedder
+    from daecore.storage.index_generations import index_exists, read_pointer
+
+    # A readable pre-generation index can carry current model stamps but still
+    # needs governed publication. Malformed activated pointers raise; they are
+    # never interpreted as an unactivated base file.
+    if index_exists(config.index_path) and read_pointer(config.index_path) is None:
+        _run_offline_rebuild(config, fence, reembed_only=False)
+    seen = set()
+    while rules := plan_current(config, verify_stamps=True):
+        signature = _sha(stored_fingerprints_for(config))
+        if signature in seen:
+            raise RuntimeError("normal update data migration made no progress")
+        seen.add(signature)
+        command = tuple(rules[0].command)
+        if command == ("refresh", "--all"):
+            _run_offline_rebuild(config, fence, reembed_only=False)
+        elif command == ("memory", "reclassify"):
+            transition = restamp._owed_classifier_transition(config)
+            if transition is None:
+                raise RuntimeError("classifier drift has no applicable transition")
+            result = restamp.execute_classifier_transition(
+                config,
+                transition=transition,
+                operation_type=OPERATION,
+                flow=restamp._RecoveryFlow(),
+                stream=sys.stdout,
+                fence=fence,
+            )
+            if result != restamp.ClassifierTransitionStatus.COMPLETED:
+                raise RuntimeError("classifier transition did not complete")
+        else:
+            raise RuntimeError(f"update has no owned implementation for migration {command}")
+    store = restamp._existing_transition_store(config)
+    try:
+        if (
+            not index_exists(config.index_path)
+            and store is not None
+            and store.list_records(include_inactive=True)
+        ):
+            _run_offline_rebuild(config, fence, reembed_only=False)
+        embedder = None
+
+        def embed(texts):
+            nonlocal embedder
+            if embedder is None:
+                embedder = make_embedder(model_id=config.embedder_model)
+            return embedder.embed(texts)
+
+        result = converge_projection(config, store, fence=fence, embed_fn=embed)
+        if plan_current(config, verify_stamps=True):
+            raise RuntimeError("data drift remains after projection convergence")
+        return result
+    finally:
+        if store is not None:
+            store.close()
+
+
+def _converge(config, request, directory, state, fence) -> None:
+    from daecore.daemon import runtime, update
+    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.inference import profile
+    from daecore.inference.accelerator import runtime_install_plan
+    from daecore.inference.model.prepare import prepare_models
+    from daecore.testing.crashpoints import crashpoint
+
+    _capture_preimage(config, request, directory, state, fence)
+    if fence.manifest.phase is MaintenancePhase.FENCED:
+        fence.mark_cutover()
+    if "new_profile" not in state:
+        selected, mode, source, reason = _select_profile(request)
+        record = profile.build_activation_record(
+            requested_mode=mode,
+            requested_source=source,
+            profile=selected,
+            runtime_target=request["candidate"],
+            onnx_runtime_version=runtime_install_plan(selected.mode).runtime_version,
+            selection_reason=reason,
+            verification_detail=(
+                "runtime and data verified; model preparation explicitly skipped"
+                if request["skip_models"]
+                else "verified by the candidate-owned normal update"
+            ),
+        )
+        state["new_profile"] = record.payload()
+        _write(directory / "state.json", state)
+    record = profile.record_from_payload(state["new_profile"])
+    selected = profile.get_profile(record.active_profile)
+    # Publish only a candidate-keyed pending record while old runtime/current
+    # remains selected. The package's normal role resolver owns realization.
+    previous = profile.load_state_strict()
+    if previous is None:
+        profile.restore_record(record)
+    else:
+        profile.record_pending(
+            profile=selected,
+            runtime_target=request["candidate"],
+            reason="runtime-transition",
+            served_generation=None,
+            requested_mode=record.requested_mode,
+            requested_source=record.requested_source,
+            selection_reason=record.selection_reason,
+            onnx_runtime_version=runtime_install_plan(selected.mode).runtime_version,
+        )
+    if not request["skip_models"]:
+        prepared = prepare_models(config)
+        if (
+            len(prepared.roles) != 3
+            or {r.role for r in prepared.roles} != {"embedder", "reranker", "classifier"}
+            or any(
+                r.state not in ({"ready", "degraded"} if r.role == "reranker" else {"ready"})
+                for r in prepared.roles
+            )
+        ):
+            raise RuntimeError(
+                "required model preparation failed: "
+                + "; ".join(r.detail for r in prepared.roles if r.state != "ready")
+            )
+        state["model_preparation"] = [asdict(role) for role in prepared.roles]
+        _write(directory / "state.json", state)
+    state["projection"] = _converge_data(config, fence)
+    crashpoint("update-projection-converged")
+    update.refresh_stable_relay(Path(request["candidate"]))
+    if runtime.current_target() != Path(request["candidate"]):
+        runtime.flip_to(Path(request["candidate"]))
+    crashpoint("update-runtime-selected")
+    profile.restore_record(record)
+    update.write_update_state(update.update_state_from_payload(request["new_update_state"]))
+    update.clear_pending_update_state()
+    _verify_candidate(config, request, state)
+    state["data_verified"] = True
+    _write(directory / "state.json", state)
+    crashpoint("update-data-verified")
+
+
+def _verify_candidate(config, request, state, *, check_data: bool = True) -> None:
+    from daecore.daemon import runtime, update
+    from daecore.daemon.activation import _profile_payload_matches
+    from daecore.inference import profile
+    from daecore.reconcile import plan_current
+
+    if runtime.current_target() != Path(request["candidate"]):
+        raise RuntimeError("selected runtime does not match the update candidate")
+    record = profile.load_state_strict()
+    expected = profile.record_from_payload(state["new_profile"])
+    if (
+        record is None
+        or not _profile_payload_matches(record.payload(), expected.payload())
+        or record.pending is not None
+    ):
+        raise RuntimeError("selected profile does not match the update candidate")
+    receipt = update.read_update_state()
+    if receipt is None or not update.same_update_provenance(
+        receipt, update.update_state_from_payload(request["new_update_state"])
+    ):
+        raise RuntimeError("selected runtime provenance is not the candidate receipt")
+    if check_data and plan_current(config, verify_stamps=True):
+        raise RuntimeError("selected candidate still owes a data migration")
+
+
+def _rollback(config, request, directory, state, fence) -> None:
+    from daecore.backup import core
+    from daecore.daemon import runtime, update
+    from daecore.daemon.maintenance.manifest import MaintenancePhase
+    from daecore.inference import profile
+    from daecore.testing.crashpoints import crashpoint
+
+    if not state.get("preimage_sha256"):
+        # No candidate mutation is admitted before the preimage is sealed.
+        # Prove that premise against the fence's frozen identity, including
+        # after a process death before predecessor metadata was persisted.
+        from daecore.daemon.maintenance.verification import (
+            installation_identity_sha256,
+            operation_evidence_sha256,
+            verify_reopen_state,
+        )
+
+        verify_reopen_state(
+            config,
+            expected_identity_sha256=installation_identity_sha256(fence.manifest.frozen_identity),
+            operation_verification_sha256=operation_evidence_sha256({"update": request["id"]}),
+            entry_identity=fence.manifest.frozen_identity,
+        )
+        _capture_predecessor(directory, state, fence)
+        _verify_predecessor(request, state)
+        if fence.manifest.phase is not MaintenancePhase.ROLLBACK:
+            fence.begin_rollback(reason="update preparation failed before candidate mutation")
+        state["rolled_back"] = True
+        _write(directory / "state.json", state)
+        return
+    if _FAMILY.snapshot_sha256(directory / "preimage") != state["preimage_sha256"]:
+        raise RuntimeError("update predecessor snapshot failed its byte verification")
+    if fence.manifest.phase is not MaintenancePhase.ROLLBACK:
+        fence.begin_rollback(reason="normal update did not complete before reopening")
+    core._restore_rollback(config, directory / "preimage", journal_id=request["id"], family=_FAMILY)
+    crashpoint("update-predecessor-data-restored")
+    old = Path(request["old_runtime"]) if request["old_runtime"] else None
+    runtime.restore_current_target(old)
+    previous = state["previous_profile"]
+    if previous is None:
+        profile.remove_state()
+    else:
+        profile.restore_record(profile.record_from_payload(previous))
+    if state["previous_update"] is None:
+        update.restore_update_state(None)
+    else:
+        update.write_update_state(update.update_state_from_payload(state["previous_update"]))
+    if state["previous_pending"] is None:
+        update.clear_pending_update_state()
+    else:
+        update.write_pending_update_state(
+            update.update_state_from_payload(state["previous_pending"])
+        )
+    predecessor = old or (
+        Path(request["predecessor_exe"]).parent.parent if request["predecessor_exe"] else None
+    )
+    if predecessor is not None:
+        update.refresh_stable_relay(predecessor)
+    _verify_predecessor(request, state)
+    state["rolled_back"] = True
+    _write(directory / "state.json", state)
+
+
+def _verify_predecessor(request, state) -> None:
+    from daecore.daemon import runtime, update
+    from daecore.daemon.activation import _profile_payload_matches
+    from daecore.inference import profile
+
+    expected_runtime = Path(request["old_runtime"]) if request["old_runtime"] else None
+    if runtime.current_target() != expected_runtime:
+        raise RuntimeError("predecessor runtime did not read back after restoration")
+    observed = profile.load_state_strict()
+    expected = state["previous_profile"]
+    if (observed is None) != (expected is None) or (
+        observed is not None and not _profile_payload_matches(observed.payload(), expected)
+    ):
+        raise RuntimeError("predecessor profile did not read back after restoration")
+    for read, name in (
+        (update.read_update_state, "previous_update"),
+        (update.read_pending_update_state, "previous_pending"),
+    ):
+        actual = read()
+        expected_receipt = state[name]
+        if (actual is None) != (expected_receipt is None) or (
+            actual is not None
+            and not update.same_update_provenance(
+                actual, update.update_state_from_payload(expected_receipt)
+            )
+        ):
+            raise RuntimeError("predecessor provenance did not read back after restoration")
+
+
+def _finalize(directory: Path, state: dict) -> None:
+    # The domain decision is durable before the fence reopens. Cleanup belongs
+    # after reopening and is never a reason to restore a historical checkpoint.
+    state["decided"] = True
+    _write(directory / "state.json", state)
+
+
+def _cleanup_committed(request, directory, state):
+    from daecore.daemon.activation import _emit_flip_event, _emit_rollback_event, gc_runtimes
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect, Initiator
+    from daecore.operations.runtime import operation_scope
+
+    if not state.get("decided"):
+        raise RuntimeError("update cleanup requires a durable domain decision")
+    with operation_scope("daecore.internal.runtime.update.cleanup", initiator=Initiator.INTERNAL):
+        require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+        for name in ("preimage", ".preimage-stage"):
+            preimage = directory / name
+            if preimage.is_symlink() or preimage.resolve().parent != directory.resolve():
+                raise RuntimeError("update predecessor cleanup target is invalid")
+            if preimage.exists():
+                shutil.rmtree(preimage)
+        candidate = Path(request["candidate"])
+        old = Path(request["old_runtime"]) if request["old_runtime"] else None
+        notes = gc_runtimes(candidate.parent, keep={p for p in (candidate, old) if p is not None})
+        if state["decision"] == "forward" and not state.get("completion_reported"):
+            _emit_flip_event(
+                target_version=request["candidate_version"], target_dir=candidate, prior_dir=old
+            )
+        elif state["decision"] == "rollback" and not state.get("completion_reported"):
+            _emit_rollback_event(target_dir=old, prior_dir=candidate)
+        state["completion_reported"] = True
+        state["cleanup_notes"] = list(notes)
+        _write(directory / "state.json", state)
+
+
+class _UpdateRecoveryAdapter:
+    @staticmethod
+    def inspect(config, request):
+        from daecore.operations.recovery import OperationRecoveryPlan
+
+        payload, directory = _read_request(request.journal_id, executing=True)
+        state = _state(directory)
+        rollback = state["decision"] == "rollback"
+        return OperationRecoveryPlan(
+            request=request,
+            disposition="roll_back" if rollback else "roll_forward",
+            resume_phase="rollback" if rollback else "cutover",
+            expected_identity_sha256=request.frozen_identity_sha256 if rollback else None,
+            artifact_sha256=_sha({"request": payload, "decision": state["decision"]}),
+            reason="finish the pinned normal-update transaction before service reopens",
+            verification_mode="preselected" if rollback else "post_commit_reobservation",
+        )
+
+    @staticmethod
+    def apply(config, plan, *, operation_context, recovery_fence):
+        request, directory = _read_request(plan.request.journal_id, executing=True)
+        state = _state(directory)
+        recovery_fence.restart_on_reopen = False
+        if state["decision"] == "rollback":
+            _rollback(config, request, directory, state, recovery_fence)
+        else:
+            _converge(config, request, directory, state, recovery_fence)
+        _finalize(directory, state)
+
+    @staticmethod
+    def verify(config, plan):
+        from daecore.daemon.maintenance.identity import capture_installation_identity
+        from daecore.daemon.maintenance.verification import (
+            installation_identity_sha256,
+            operation_evidence_sha256,
+        )
+        from daecore.operations.recovery import OperationRecoveryVerification
+
+        request, directory = _read_request(plan.request.journal_id, executing=True)
+        state = _state(directory)
+        if state["decision"] == "forward":
+            _verify_candidate(config, request, state)
+        elif not state.get("rolled_back"):
+            raise RuntimeError("predecessor restoration is incomplete")
+        else:
+            _verify_predecessor(request, state)
+        identity = installation_identity_sha256(capture_installation_identity(config))
+        return OperationRecoveryVerification(
+            identity,
+            operation_evidence_sha256(
+                {"update": request["id"], "decision": state["decision"], "identity": identity}
+            ),
+        )
+
+    @staticmethod
+    def finalize(config, plan, *, operation_context):
+        _, directory = _read_request(plan.request.journal_id, executing=True)
+        _finalize(directory, _state(directory))
+
+
+UPDATE_RECOVERY_ADAPTER = _UpdateRecoveryAdapter()
+
+
+def _execute(request, directory, *, restart_service: bool = True):
+    from daecore.config.loader import load_config
+    from daecore.daemon.maintenance.fence import enter_offline_maintenance
+    from daecore.daemon.maintenance.recovery import recover_offline_maintenance
+    from daecore.daemon.maintenance.status import read_maintenance_status
+    from daecore.inference.accelerator import ensure_runtime_provider, runtime_install_plan
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    state = _state(directory)
+    status = read_maintenance_status()
+    try:
+        config = load_config()
+        if not status.active and not state.get("decided"):
+            selected, _, _, _ = _select_profile(request)
+            ensure_runtime_provider(
+                runtime_install_plan(selected.mode), python_executable=sys.executable
+            )
+    except Exception as exc:
+        if status.active or state != {"schema": PROTOCOL_VERSION, "decision": "forward"}:
+            raise
+        # No maintenance entry, predecessor capture or live mutation began.
+        # Retrying an immutable failing accelerator/config request must not
+        # prevent the next ordinary update from selecting a working request.
+        _write(directory / "result.json", {
+            "id": request["id"], "request_sha256": _sha(request),
+            "status": "failed", "detail": f"update preparation failed before maintenance: {exc}",
+            "daemon_restarted": False,
+        })
+        active_path().unlink()
+        return
+    if status.active:
+        if not state.get("decided") and not state.get("preimage_sha256"):
+            state.update(
+                decision="rollback",
+                failure=state.get("failure") or "update preparation was interrupted before mutation",
+            )
+            _write(directory / "state.json", state)
+        # Already inside the selected candidate: call the central adoption
+        # owner directly; automatic dispatch must never recursively spawn us.
+        try:
+            recover_offline_maintenance(config, apply=True, restart_daemon=False)
+        except Exception as exc:
+            failed = _state(directory)
+            if (
+                failed.get("decided")
+                or failed["decision"] == "rollback"
+            ):
+                raise
+            # The first recovery fence has closed without reopening. Record
+            # compensation, then obtain a NEW adjudication bound to rollback;
+            # never change a disposition inside an already adjudicated plan.
+            failed.update(decision="rollback", failure=f"{type(exc).__name__}: {exc}")
+            _write(directory / "state.json", failed)
+            recover_offline_maintenance(config, apply=True, restart_daemon=False)
+        if not _state(directory).get("decided"):
+            # An interrupted entry may be safely aborted by the central owner
+            # before a domain transaction existed. Start it normally now.
+            state["decision"] = "forward"
+            _write(directory / "state.json", state)
+            return _execute(request, directory, restart_service=restart_service)
+    elif not state.get("decided"):
+        with operation_scope(OPERATION, initiator=Initiator.INTERNAL) as operation:
+            fence = enter_offline_maintenance(
+                config,
+                operation_context=operation,
+                operation_journal_kind=JOURNAL_KIND,
+                operation_journal_id=request["id"],
+            )
+            fence.restart_on_reopen = False
+            with fence:
+                try:
+                    _converge(config, request, directory, state, fence)
+                except Exception as exc:
+                    state = _state(directory)
+                    state.update(decision="rollback", failure=f"{type(exc).__name__}: {exc}")
+                    _write(directory / "state.json", state)
+                    _rollback(config, request, directory, state, fence)
+                # Persist the domain decision BEFORE selected identity can
+                # authorize reopening. Recovery of VERIFYING may select that
+                # identity without calling the domain adapter again.
+                _finalize(directory, state)
+                verify = (
+                    fence.verify_frozen_and_reopen
+                    if state["decision"] == "rollback"
+                    else fence.verify_current_and_reopen
+                )
+                verify(
+                    evidence={"update": request["id"], "decision": state["decision"]},
+                )
+    state = _state(directory)
+    # A completed reopening can accept new writes. Nothing below may restore
+    # the pre-update checkpoint, including a daemon startup or cleanup failure.
+    from daecore.daemon.activation import (
+        _candidate_exe,
+        restart_runtime_daemon,
+        verify_activated_daemon,
+    )
+    from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
+
+    if state["decision"] == "forward":
+        _verify_candidate(config, request, state, check_data=False)
+    else:
+        _verify_predecessor(request, state)
+
+    restarted = False
+    target = (
+        Path(request["candidate"])
+        if state["decision"] == "forward"
+        else (
+            Path(request["old_runtime"])
+            if request["old_runtime"]
+            else Path(request["predecessor_exe"]).parent.parent
+        )
+    )
+    expected_profile = (
+        state["new_profile"] if state["decision"] == "forward" else state["previous_profile"]
+    )
+    profile_id = expected_profile["active_profile"] if expected_profile else None
+    service_error = None
+    try:
+        _cleanup_committed(request, directory, state)
+    except Exception as exc:
+        service_error = f"update data is decided, but cleanup failed: {type(exc).__name__}: {exc}"
+    if (
+        restart_service
+        and (request["restart_daemon"] or state["decision"] == "rollback")
+        and state.get("daemon_was_running")
+        and user_disabled_spawn_refusal() is None
+    ):
+        exe = _candidate_exe(target)
+        restarted = restart_runtime_daemon(exe) and verify_activated_daemon(exe, profile_id)
+        if not restarted:
+            service_error = "data update is complete, but daemon startup failed; retry update to restore service"
+    result = {
+        "id": request["id"],
+        "request_sha256": _sha(request),
+        "status": (
+            "committed-incomplete" if state["decision"] == "forward" else "restoration-failed"
+        )
+        if service_error
+        else "committed"
+        if state["decision"] == "forward"
+        else "failed-restored",
+        "detail": service_error
+        or state.get("failure")
+        or (
+            "runtime, stored data, and projection verified; model preparation explicitly skipped"
+            if request["skip_models"]
+            else "runtime, models, stored data, and projection verified"
+        ),
+        "daemon_restarted": restarted,
+    }
+    _write(directory / "result.json", result)
+    if not service_error:
+        active_path().unlink()
+        (paths.home() / "runtime" / "current.rollback").unlink(missing_ok=True)
+
+
+def main(argv=None) -> int:
+    from daecore.daemon.activation import update_lock_path
+    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.daemon.lifecycle_gate import process_start_identity
+    from daecore.relay import read_lock_state
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args == ["--protocol"]:
+        print(json.dumps({"runtime_update_protocol": PROTOCOL_VERSION}))
+        return 0
+    restart_service = not (len(args) == 4 and args[-1] == "--defer-service-start")
+    if not restart_service:
+        args.pop()
+    if len(args) != 3:
+        raise RuntimeError("candidate continuation requires a request and live parent custody")
+    journal_id, pid_text, start = args
+    parent = int(pid_text)
+    custody = read_lock_state(update_lock_path()) or {}
+    if (
+        custody.get("pid") != parent
+        or custody.get("state") != "active"
+        or str(process_start_identity(parent)) != start
+        or start == "None"
+    ):
+        raise RuntimeError("update parent custody is no longer live")
+    probe = acquire_held_lock(update_lock_path())
+    if probe is not None:
+        probe.release()
+        raise RuntimeError("update parent does not hold the OS update lock")
+    executor = acquire_held_lock(executor_lock_path())
+    if executor is None:
+        raise RuntimeError("the update candidate is already executing")
+    with executor:
+        request, directory = _read_request(journal_id, executing=True)
+        _execute(request, directory, restart_service=restart_service)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

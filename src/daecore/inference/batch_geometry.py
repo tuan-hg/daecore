@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -98,11 +99,10 @@ class SessionGeometry:
     """The live batch plan of one accelerated session.
 
     Capacity is what the device leaves this session beyond its own resident
-    cost and a headroom: the physical memory other processes are not using,
-    bounded by the OS budget for this process where one exists. This
-    session's own arena growth is excluded from that arithmetic (the runtime
-    keeps freed blocks, so a plan read from raw "used" would shrink under
-    its own footprint); another application claiming memory moves the plan
+    cost and headroom, bounded by the OS budget for the serving process.
+    Only this session's resident cost and completed batch high-water estimate
+    receive reusable-arena credit; other sessions remain charged. Planned
+    but unexecuted batches cannot claim memory. Another allocation moves the plan
     once capacity has moved by more than ten percent. A refused allocation
     halves the learned ceiling of its length bucket for the session's
     lifetime; a warm batch slower than six times its reference is treated
@@ -110,12 +110,20 @@ class SessionGeometry:
     refusing it.
     """
 
-    def __init__(self, geometry: RealizationGeometry, reading: DeviceMemory | None) -> None:
+    def __init__(
+        self, geometry: RealizationGeometry, reading: DeviceMemory | None,
+        *, session_resident: bool = False,
+    ) -> None:
         self.geometry = geometry
         self._lock = threading.Lock()
         self._capacity_bytes: int | None = None
         self._sources: tuple[str, ...] = ()
         self._high_water_bytes = 0
+        self._high_water_completed_at_ns = 0
+        self._credited_high_water_bytes = 0
+        self._session_resident = session_resident
+        self._resident_since_ns = 0
+        self._last_observation: int | None = None
         self._ceilings: dict[int, int] = {}
         # Rows per padded length are fixed once planned so a session presents
         # each input shape repeatedly: DirectML compiles kernels per shape,
@@ -139,10 +147,16 @@ class SessionGeometry:
             return False
         geometry = self.geometry
         with self._lock:
+            if self._last_observation is not None and reading.observed_at_ns <= self._last_observation:
+                return False
+            self._last_observation = reading.observed_at_ns
+            if reading.observed_at_ns >= self._high_water_completed_at_ns:
+                self._credited_high_water_bytes = self._high_water_bytes
+            resident_observed = self._session_resident and reading.observed_at_ns >= self._resident_since_ns
             capacity = reading.capacity_bytes(
                 session_bytes=geometry.session_bytes,
                 headroom_bytes=geometry.headroom(reading.total_bytes),
-                own_bytes=geometry.session_bytes + self._high_water_bytes,
+                own_bytes=(geometry.session_bytes + self._credited_high_water_bytes) if resident_observed else 0,
             )
             if capacity is None:
                 return False
@@ -153,6 +167,20 @@ class SessionGeometry:
             self._capacity_bytes = capacity
             self._planned_rows.clear()
             return True
+
+    def session_started(self) -> None:
+        """Record construction before requesting a fresh worker/device reading."""
+        with self._lock:
+            self._session_resident = True
+            self._resident_since_ns = time.perf_counter_ns()
+
+    def note_completed_batch(self, rows: int, padded_tokens: int) -> None:
+        """Credit only memory attributable to work this session actually ran."""
+        with self._lock:
+            batch_bytes = self.geometry.batch_bytes(rows, padded_tokens)
+            if batch_bytes > self._high_water_bytes:
+                self._high_water_bytes = batch_bytes
+                self._high_water_completed_at_ns = time.perf_counter_ns()
 
     def memory_limit_bytes(self) -> int | None:
         """The hard device allocation cap for this session, when capacity is known.
@@ -190,7 +218,6 @@ class SessionGeometry:
             if ceiling is not None:
                 rows = min(rows, ceiling)
             rows = max(1, rows)
-            self._high_water_bytes = max(self._high_water_bytes, geometry.batch_bytes(rows, tokens))
             return rows
 
     def note_overflow(self, rows: int, padded_tokens: int) -> int | None:

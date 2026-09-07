@@ -401,12 +401,12 @@ class OutboxDrainer:
         if callable(close):
             close()
 
-    def drain_once(self, *, limit: int = 100) -> int:
+    def drain_once(self, *, limit: int = 100, max_attempts: int | None = MAX_PROJECTION_ATTEMPTS) -> int:
         if time.monotonic() < self._schema_retry_at:
             return 0
         completed = 0
         for item in self.backend.pending_projection(
-            limit=limit, max_attempts=MAX_PROJECTION_ATTEMPTS,
+            limit=limit, max_attempts=max_attempts,
         ):
             try:
                 if item.op == 'delete':

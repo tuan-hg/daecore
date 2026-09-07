@@ -338,6 +338,7 @@ def recover_offline_maintenance(
     config: Any,
     *,
     apply: bool,
+    restart_daemon: bool = True,
 ) -> MaintenanceRecoveryDecision:
     """Plan or execute the one disposition proven by durable evidence."""
     intent = read_maintenance_intent()
@@ -390,6 +391,7 @@ def recover_offline_maintenance(
             operation_context=operation,
             decision=decision,
         )
+        handle.restart_on_reopen = restart_daemon
         with handle:
             if operation_plan is None:
                 if (

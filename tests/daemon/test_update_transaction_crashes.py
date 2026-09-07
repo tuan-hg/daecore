@@ -1,0 +1,153 @@
+"""Real process death at normal-update data and reopening boundaries.
+
+Only candidate installation identity and native model inference are fixtures.
+The encrypted stores, checkpoint, maintenance/admission locks, selected runtime,
+profile records, journal decisions, and recovery adoption are real.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests.daemon.test_update_transaction import installation as _installation_fixture
+
+installation = _installation_fixture
+
+DRIVER = r"""
+import json, sys
+from pathlib import Path
+from daecore.daemon import identity, update, update_transaction as tx
+from daecore.inference import accelerator, classifier
+from daecore.security import key_material
+identity.installed_payload_sha256 = lambda _: 'a' * 64
+identity.runtime_fingerprint_for_install = lambda _: 'b' * 32
+accelerator.ensure_runtime_provider = lambda *a, **kw: None
+update.refresh_stable_relay = lambda _: None
+key_material.provisioning_order = tuple
+from daecore.daemon.maintenance import identity as maintenance_identity
+maintenance_identity._runtime_fingerprint = lambda: 'c' * 32
+original_read = tx._read_request
+tx._read_request = lambda journal_id=None, **kw: original_read(journal_id, executing=False)
+request, directory = tx._read_request()
+if sys.argv[1] == 'fail':
+    tx._converge_data = lambda *a: (_ for _ in ()).throw(RuntimeError('candidate migration failed'))
+if sys.argv[1] == 'accepted-write':
+    from tests.memory.test_reclassification import _seed_unstamped
+    from types import SimpleNamespace
+    record_id = _seed_unstamped(SimpleNamespace(dry_run=False,json=False), label='after reopening')
+    print(json.dumps({'record_id':record_id}))
+else:
+    tx._execute(request, directory)
+    print((directory/'result.json').read_text())
+"""
+
+
+def run(item, action, *, boundary=None):
+    env = dict(os.environ)
+    root = Path(__file__).resolve().parents[2]
+    env["PYTHONPATH"] = os.pathsep.join((str(root / "src"), str(root)))
+    if boundary:
+        env["DAECORE_CRASHPOINT"] = "drill:" + boundary
+    else:
+        env.pop("DAECORE_CRASHPOINT", None)
+    return subprocess.run(
+        [sys.executable, "-c", DRIVER, action],
+        env=env,
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        "update-checkpoint-sealed",
+        "update-projection-converged",
+        "update-runtime-selected",
+        "update-data-verified",
+        "maintenance-selected-before-reopen",
+        "maintenance-reopened",
+    ],
+)
+def test_interruption_recovers_one_selected_candidate_without_replaying_committed_data(
+    installation, boundary
+):
+    from types import SimpleNamespace
+
+    from daecore.daemon import runtime
+    from daecore.daemon import update_transaction as tx
+    from daecore.daemon.maintenance.status import read_maintenance_status
+    from tests.memory.test_reclassification import _read_record
+
+    item = installation
+    crashed = run(item, "run", boundary=boundary)
+    assert crashed.returncode == 97, crashed.stdout + crashed.stderr
+    assert read_maintenance_status().active is (boundary != "maintenance-reopened")
+    state = tx._state(item.directory)
+    if boundary in {"maintenance-selected-before-reopen", "maintenance-reopened"}:
+        assert state["decided"] is True
+    accepted = None
+    if boundary == "maintenance-reopened":
+        written = run(item, "accepted-write")
+        assert written.returncode == 0, written.stdout + written.stderr
+        accepted = json.loads(written.stdout)["record_id"]
+    recovered = run(item, "run")
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
+    assert runtime.current_target() == item.candidate
+    assert not read_maintenance_status().active
+    assert not tx.active_path().exists()
+    if accepted:
+        assert _read_record(SimpleNamespace(dry_run=False, json=False), accepted).id == accepted
+
+
+def test_interrupted_rollback_adopts_the_frozen_predecessor(installation):
+    from daecore.daemon import runtime
+    from daecore.daemon.maintenance.status import read_maintenance_status
+
+    item = installation
+    crashed = run(item, "fail", boundary="update-predecessor-data-restored")
+    assert crashed.returncode == 97, crashed.stdout + crashed.stderr
+    assert read_maintenance_status().active
+    recovered = run(item, "run")
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    assert json.loads((item.directory / "result.json").read_text())["status"] == "failed-restored"
+    assert runtime.current_target() == item.old
+    assert not read_maintenance_status().active
+
+
+def test_interrupted_preparation_recovers_without_requiring_a_snapshot(installation):
+    from daecore.daemon import runtime
+    from daecore.daemon.maintenance.status import read_maintenance_status
+
+    item = installation
+    crashed = run(item, "run", boundary="update-before-checkpoint")
+    assert crashed.returncode == 97, crashed.stdout + crashed.stderr
+    assert read_maintenance_status().active
+    recovered = run(item, "run")
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    assert json.loads((item.directory / "result.json").read_text())["status"] == "failed-restored"
+    assert runtime.current_target() == item.old
+    assert not read_maintenance_status().active
+
+
+def test_failed_forward_recovery_selects_a_new_rollback_adjudication(installation):
+    from daecore.daemon import runtime
+    from daecore.daemon.maintenance.status import read_maintenance_status
+
+    item = installation
+    crashed = run(item, "run", boundary="update-runtime-selected")
+    assert crashed.returncode == 97, crashed.stdout + crashed.stderr
+    recovered = run(item, "fail")
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    assert json.loads((item.directory / "result.json").read_text())["status"] == "failed-restored"
+    assert runtime.current_target() == item.old
+    assert not read_maintenance_status().active

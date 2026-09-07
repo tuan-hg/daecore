@@ -26,10 +26,6 @@ _REFRESH_ACTION = up._ReconcileAction('schema', ('refresh', '--all'))
 # the owner; the adapter only has to carry it to the operator intact.
 _OUTCOME_DETAIL = {
     'committed': 'the candidate pair is active and verified',
-    'staged-pending': (
-        'the staged runtime uses a different corpus embedding execution '
-        'than the served index'
-    ),
     'failed': 'candidate staging failed; the runtime pointer was not promoted',
     'failed-restored': 'daemon verification failed after the pointer moved',
     'restoration-failed': 'the runtime pointer could not be returned',
@@ -187,7 +183,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                         update.update_state_from_payload(request.new_update_state),
                     )
                 extra = {}
-                if status in ('committed', 'staged-pending'):
+                if status == 'committed':
                     extra['target_dir'] = transition_target
                     extra['reused_existing'] = reused_existing
                 if status == 'committed':
@@ -395,7 +391,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(self._install_versions, ['9.9.9+cuda'])
         self.assertEqual(self._install_requirements, ['9.9.9'])
-        self.assertTrue(self._requests[0].profile_id.startswith('cuda'))
+        self.assertEqual(self._requests[0].requested_mode, 'cuda')
 
     def test_matching_accelerator_does_not_suffix_the_target(self):
         # cuda requested while the runtime already serves cuda: nothing is
@@ -625,17 +621,6 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertNotIn('the previous version was restored', rendered)
         self.assertEqual(self._marker_writes, 0)
 
-    def test_staged_pending_exits_ok_and_names_the_completing_command(self):
-        output = io.StringIO()
-        with mock.patch('sys.stdout', output):
-            rc, calls = self._run_full(status='staged-pending')
-
-        self.assertEqual(rc, 0)
-        rendered = output.getvalue()
-        self.assertIn('fix: daecore refresh', rendered)
-        # OK, but nothing was promoted: no receipt and no convergence.
-        self.assertEqual(self._marker_writes, 0)
-        self.assertEqual(calls, [])
 
     def test_refused_downgrade_names_the_older_candidate(self):
         from daecore.cli import exit_codes
@@ -714,28 +699,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
     # --- Post-commit convergence: still the installation's, not the pair's. ---
 
-    def test_update_runs_required_normal_refresh_and_never_cold(self):
-        # A schema-changing update is not complete until the new runtime has
-        # rebuilt and re-probed the index. Cache reuse remains enabled; only an
-        # operator may request the destructive clean-room --cold path.
-        rc, calls = self._run_full(remaining_rules=['schema'])
-        self.assertEqual(rc, 0)
-        refresh = next(c for c in calls if 'refresh' in c)
-        self.assertEqual(refresh[-2:], ['refresh', '--all'])
-        self.assertNotIn('--cold', refresh)
 
-    def test_update_runs_classifier_restamp_after_index_rebuild(self):
-        rc, calls = self._run_full(remaining_rules=['schema', 'classifier'])
-        self.assertEqual(rc, 0)
-        migration_calls = [
-            c for c in calls
-            if 'refresh' in c or ('memory' in c and 'reclassify' in c)
-        ]
-        self.assertEqual(
-            [c[-2:] for c in migration_calls],
-            [['refresh', '--all'], ['memory', 'reclassify']],
-        )
-        self.assertTrue(all('--cold' not in c for c in migration_calls))
 
     def test_required_migration_finishes_inside_one_update_verdict(self):
         output = io.StringIO()
@@ -743,90 +707,18 @@ class CmdUpdateFlowTests(unittest.TestCase):
             rc, calls = self._run_full(remaining_rules=['schema'])
 
         self.assertEqual(rc, 0)
-        self.assertTrue(any(c[-2:] == ['refresh', '--all'] for c in calls), calls)
+        self.assertFalse(any('refresh' in c or 'reclassify' in c for c in calls), calls)
         rendered = output.getvalue()
         self.assertEqual(rendered.count('lifecycle: Update Daecore'), 1)
         self.assertNotIn('lifecycle: daecore reconcile', rendered)
         self.assertNotIn('data migration pending', rendered)
         self.assertIn('Daecore is updated', rendered)
 
-    def test_migration_convergence_records_update_currency(self):
-        rc, calls = self._run_full(remaining_rules=['schema'])
-        self.assertEqual(rc, 0)
-        self.assertTrue(any(c[-2:] == ['refresh', '--all'] for c in calls), calls)
-        self.assertEqual(self._marker_writes, 1)
 
-    def test_reconcile_probe_failure_reads_as_pending_unknown(self):
-        # The plan-only probe failing (None) must not silently declare
-        # currency: the committed pair is still recorded, but update itself
-        # fails closed on the drift it could not inspect.
-        from daecore.cli import exit_codes
 
-        rc, calls = self._run_full(remaining_rules=None)
 
-        self.assertEqual(rc, exit_codes.FAILED)
-        self.assertNotIn('--cold', ' '.join(' '.join(c) for c in calls))
-        self.assertEqual(self._marker_writes, 1)
 
-    def test_failed_normal_rebuild_names_the_exact_opt_in_cold_command(self):
-        from daecore.cli import exit_codes
 
-        def _fail_refresh(command):
-            if 'refresh' in command:
-                return 7
-            return None
-
-        output = io.StringIO()
-        with mock.patch('sys.stderr', output):
-            rc, calls = self._run_full(
-                remaining_rules=['schema'],
-                run_override=_fail_refresh,
-            )
-
-        self.assertEqual(rc, exit_codes.FAILED)
-        self.assertTrue(any('refresh' in command for command in calls), calls)
-        rendered = output.getvalue()
-        self.assertIn('refresh --all --cold', rendered)
-        self.assertNotIn('`refresh --cold`', rendered)
-
-    def test_failed_normal_rebuild_has_no_success_shaped_receipt(self):
-        from daecore.cli import exit_codes
-
-        def _fail_refresh(command):
-            return 7 if 'refresh' in command else None
-
-        output = io.StringIO()
-        with mock.patch('sys.stdout', output):
-            rc, _calls = self._run_full(
-                remaining_rules=['schema'],
-                run_override=_fail_refresh,
-            )
-
-        self.assertEqual(rc, exit_codes.FAILED)
-        rendered = output.getvalue().lower()
-        self.assertIn('failed', rendered)
-        self.assertNotIn('data migration  pending', rendered)
-        self.assertNotIn('Daecore is updated', rendered)
-        self.assertNotIn('runtime updated\n', rendered)
-
-    def test_nonempty_reprobe_fails_instead_of_claiming_convergence(self):
-        from daecore.cli import exit_codes
-
-        rc, calls = self._run_full(
-            remaining_rules=['schema'],
-            post_remaining_rules=['schema'],
-        )
-
-        self.assertEqual(rc, exit_codes.FAILED)
-        self.assertTrue(any(c[-2:] == ['refresh', '--all'] for c in calls), calls)
-
-    def test_classifier_rule_runs_its_dedicated_verb(self):
-        rc, calls = self._run_full(remaining_rules=['classifier'])
-        self.assertEqual(rc, 0)
-        self.assertTrue(
-            any(c[-2:] == ['memory', 'reclassify'] for c in calls),
-            calls,
-        )
 
     def test_no_workspace_still_checks_installation_data(self):
         # Package-data currency belongs to the installation, not cwd. The
@@ -834,19 +726,9 @@ class CmdUpdateFlowTests(unittest.TestCase):
         rc, calls = self._run_full(workspace=False)
         self.assertEqual(rc, 0)
         self.assertTrue(any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls)
-        self.assertEqual(self._reconcile_probes, 1)
+        self.assertEqual(len(self._requests), 1)
         self.assertFalse(any('refresh' in c for c in calls))
 
-    def test_registry_workspace_without_toml_still_detects_reconcile(self):
-        # Zero-config setups — an absorbed directory the global registry knows,
-        # with no declared sources of its own — must
-        # still run reconcile detection post-install. Live-smoke regression:
-        # gating on the toml alone silently skipped it on exactly the default
-        # setup while the receipt still read "update complete".
-        rc, _calls = self._run_full(
-            remaining_rules=['schema'], workspace=False, registry_label='daecore')
-        self.assertEqual(rc, 0)
-        self.assertEqual(self._reconcile_probes, 2)
 
     def test_host_step_renders_setup_not_install_bootstrap(self):
         # The host-config step must pass exact ownership-derived hosts with
@@ -872,41 +754,18 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
     # --- Refusals and adoption before any transition starts. ---
 
-    def test_verified_unrecorded_runtime_is_adopted_before_index_repair(self):
+    def test_unrecorded_profile_and_missing_index_stamps_stay_owned_by_the_candidate(self):
         rc, _calls = self._run_full(
             runtime_mode='dml',
             current_runtime_name='daecore-9.9.8+dml',
-            provider_results=((True, ''),),
+            provider_results=((True, 'provider execution probe'),),
             profile_record=False,
             served_compat_contract=up._UNREADABLE_EMBEDDING_IDENTITY,
         )
-
-        self.assertEqual(rc, 1)
-        self.assertEqual(self._transition_calls, 0)
-        self.assertIsNotNone(self._profile_after)
-        self.assertEqual(self._profile_after.active_profile, 'dml.c1')
-        self.assertEqual(self._profile_after.verification['result'], 'pass')
-        self.assertEqual(
-            self._profile_after.active_runtime['distribution'],
-            'onnxruntime-directml',
-        )
-        self.assertTrue(
-            self._profile_after.active_runtime['runtime_target'].endswith(
-                'daecore-9.9.8+dml',
-            ),
-        )
-
-    def test_unverified_unrecorded_runtime_is_not_adopted(self):
-        rc, _calls = self._run_full(
-            runtime_mode='dml',
-            current_runtime_name='daecore-9.9.8+dml',
-            provider_results=((False, 'provider execution failed'),),
-            profile_record=False,
-            served_compat_contract=up._UNREADABLE_EMBEDDING_IDENTITY,
-        )
-
-        self.assertEqual(rc, 1)
-        self.assertEqual(self._transition_calls, 0)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self._transition_calls, 1)
+        # The transition is isolated by this adapter fixture. No profile was
+        # written in the live predecessor before that owner acquired its fence.
         self.assertIsNone(self._profile_after)
 
     # --- The transition-journal preflight, before any currency reasoning. ---
@@ -1115,61 +974,26 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertFalse(any(c and c[-1] == 'reconcile' for c in calls), calls)
         self.assertNotIn('data migration pending', output.getvalue())
 
-    def test_reconcile_pending_with_current_code_converges_without_reinstall(self):
-        # Code is current but a reconcile is pending (e.g. a prior reconcile
-        # could not converge). `update` must not reinstall identical code. It
-        # runs the exact owning reconciliation and proves the plan is empty
-        # afterward.
-        calls = []
-        output = io.StringIO()
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            ws = Path(tmp)
-            (ws / 'daecore.toml').write_text('', encoding='utf-8')
-
-            def _record(cmd, **_kw):
-                calls.append(cmd)
-                return 0
-
-            with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
-                 mock.patch.object(up, '_code_current', return_value=True), \
-                 mock.patch.object(up, '_templates_current', return_value=True), \
-                 mock.patch.object(up, '_remaining_reconcile_rules',
-                                   side_effect=[[_REFRESH_ACTION], []]), \
-                 mock.patch(
-                     'daecore.daemon.activation.run_update_transition') as transition, \
-                 mock.patch.object(up.Path, 'cwd', return_value=ws), \
-                 mock.patch.object(up, '_run', side_effect=_record), \
-                 mock.patch('sys.stdout', output):
-                rc = up.cmd_update(self._args())
-        self.assertEqual(rc, 0)
-        transition.assert_not_called()                               # no transaction
-        self.assertTrue(any(c[-2:] == ['refresh', '--all'] for c in calls), calls)
-        self.assertFalse(any('install' in c or 'runpip' in c for c in calls), calls)
-        self.assertNotIn('data migration pending', output.getvalue())
-
-    def test_current_code_checks_global_data_from_an_unregistered_directory(self):
-        calls = []
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    def test_current_code_routes_global_data_to_the_candidate_without_reinstall(self):
+        with tempfile.TemporaryDirectory() as tmp:
             cwd = Path(tmp)
-
-            def _record(command, **_kwargs):
-                calls.append(command)
-                return 0
-
             with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
                  mock.patch.object(up, '_code_current', return_value=True), \
                  mock.patch.object(up, '_templates_current', return_value=True), \
-                 mock.patch.object(
-                     up, '_remaining_reconcile_rules',
-                     side_effect=[[_REFRESH_ACTION], []],
-                 ) as probe, \
+                 mock.patch.object(up, '_remaining_reconcile_rules', return_value=[_REFRESH_ACTION]) as probe, \
                  mock.patch.object(up.Path, 'cwd', return_value=cwd), \
-                 mock.patch.object(up, '_run', side_effect=_record):
-                rc = up.cmd_update(self._args())
-
+                 mock.patch.object(up, '_converge_data_migrations', return_value=(True, None)) as converge, \
+                 mock.patch('daecore.daemon.activation.run_update_transition') as install, \
+                 mock.patch.object(up, '_run') as child:
+                rc = up.cmd_update(self._args(no_restart=True, skip_models=True))
         self.assertEqual(rc, 0)
-        self.assertEqual(probe.call_count, 2)
-        self.assertTrue(any(c[-2:] == ['refresh', '--all'] for c in calls), calls)
+        install.assert_not_called()
+        child.assert_not_called()
+        self.assertEqual(probe.call_count, 1)
+        self.assertEqual(converge.call_args.args[1], [_REFRESH_ACTION])
+        self.assertIs(converge.call_args.kwargs['skip_models'], True)
+        self.assertIs(converge.call_args.kwargs['restart_daemon'], False)
+        self.assertIsNotNone(converge.call_args.kwargs['update_lock'])
 
     def test_current_code_fails_when_global_data_plan_is_unreadable(self):
         from daecore.cli import exit_codes

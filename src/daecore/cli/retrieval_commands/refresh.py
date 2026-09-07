@@ -710,6 +710,10 @@ def _memory_only_global_index_exists(config) -> bool:
             corpus_row = conn.execute(
                 "SELECT 1 FROM chunks WHERE memory_id IS NULL LIMIT 1"
             ).fetchone()
+            if corpus_row is None:
+                corpus_row = conn.execute(
+                    'SELECT 1 FROM chunk_parents WHERE memory_id IS NULL LIMIT 1'
+                ).fetchone()
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 - uncertainty must preserve the refusal
@@ -1537,9 +1541,18 @@ def _run_offline_rebuild(
     from daecore.retrieval.indexer import build_global_index
     from daecore.workspace.registry import load_registry
     registry = registry_override or load_registry()
+    from daecore.storage.index_generations import index_exists
+
+    if not registry.workspaces and index_exists(config.index_path) and not _memory_only_global_index_exists(config):
+        raise RuntimeError('the index contains corpus state but its workspace registry is absent; restore the registry before rebuilding')
 
     def _mark_cutover(_target):
-        fence.mark_cutover()
+        from daecore.daemon.maintenance.manifest import MaintenancePhase
+
+        if fence.manifest.phase is MaintenancePhase.FENCED:
+            fence.mark_cutover()
+        elif fence.manifest.phase is not MaintenancePhase.CUTOVER:
+            raise RuntimeError('index publication requires a fenced or cutover maintenance owner')
 
     build_options = {
         'precommit_validator': _mark_cutover,

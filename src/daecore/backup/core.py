@@ -135,8 +135,9 @@ def _load_restore_rollback_manifest(
     rollback_dir: Path,
     *,
     journal_id: str,
+    family: RollbackSnapshotFamily = _RESTORE_ROLLBACK_FAMILY,
 ) -> dict[str, Any]:
-    manifest = _RESTORE_ROLLBACK_FAMILY.load_manifest_header(
+    manifest = family.load_manifest_header(
         rollback_dir,
         journal_id=journal_id,
     )
@@ -188,6 +189,7 @@ def _snapshot_restore_targets(
     rollback_dir: Path,
     *,
     journal_id: str,
+    family: RollbackSnapshotFamily = _RESTORE_ROLLBACK_FAMILY,
 ) -> Path:
     """Snapshot destination files so a failed restore can be rolled back."""
 
@@ -198,7 +200,7 @@ def _snapshot_restore_targets(
     )
     manifest: dict[str, Any] = {
         'schema_version': 1,
-        'operation_type': 'daecore.cli.store.restore',
+        'operation_type': family.operation_type,
         'journal_id': journal_id,
         'index': [],
         'index_control': [],
@@ -273,10 +275,14 @@ def _snapshot_restore_targets(
     return manifest_path
 
 
-def _restore_rollback(config, rollback_dir: Path, *, journal_id: str) -> None:
+def _restore_rollback(
+    config, rollback_dir: Path, *, journal_id: str,
+    family: RollbackSnapshotFamily = _RESTORE_ROLLBACK_FAMILY,
+) -> None:
     manifest = _load_restore_rollback_manifest(
         rollback_dir,
         journal_id=journal_id,
+        family=family,
     )
 
     for item in manifest.get('index', []):

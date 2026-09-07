@@ -1,37 +1,14 @@
-"""Journaled runtime-activation transactions.
+"""Runtime staging and recovery of recorded runtime/index pairs.
 
-One owner controls every transition that moves the runtime pointer and the
-persisted execution-profile record — an explicit update and the staged
-embedding-contract completion. The
-complete sequence lives here: acquire the update and lifecycle authorities,
-capture and validate the exact current pair, stage and prove the candidate,
-write a durable transition journal before the first authoritative change,
-stop and prove shutdown of the owned daemon, publish the candidate stable
-relay, move the pair, and commit only
-after the post-move reads succeed: a restarted daemon's verified identity and
-profile, or — when a restart was declined or no daemon had been running — the
-pointer readback and the strict record read naming the candidate.
-Transition-only predecessor state — the journal and the runtime rollback
-marker — clears only after either the candidate commits or the exact
-predecessor has been restored and verified.
+Normal update stages an inert candidate here, then synchronously dispatches its
+versioned request to ``update_transaction``. The candidate owns the maintenance
+fence, canonical checkpoint, data convergence, decision, and reopening.
 
-An uncommitted candidate never becomes authoritative: any clean pre-commit
-failure or interrupt restores and verifies the exact predecessor pair, and
-crash recovery converges an interrupted transition back to that predecessor
-by observed pointer position. No recovery actor completes a transition
-forward, so a served new pair always carries the owner's commit-time
-verification. When restoration itself cannot complete, the journal remains —
-marked ``restoring`` — and the outcome is reported as a failed restoration,
-never as an ordinary update failure or success.
-
-The journal carries the intended and previous profile records, active and
-pending installation provenance, exact pointer targets on both sides, daemon
-posture, and stable-relay publication state. Recovery decides by where the
-runtime (and, for a pair activation, index) pointer actually is; re-running
-recovery is idempotent, and every actor serializes on the OS-held update lock —
-a journal whose lock is still held belongs to a live owner and is never acted
-on. Malformed journals and unrelated pointer states refuse recovery rather
-than destroy the only evidence needed to repair the transition safely.
+The schema-4 journal and paired completion below remain the recovery owner for
+predecessor installations that already recorded a pending runtime/index pair.
+Normal updates create no new schema-4 transition. These recorded predecessor
+states must be resolved before starting the candidate-owned protocol; malformed
+journals or unrelated pointer states preserve evidence and refuse recovery.
 """
 from __future__ import annotations
 
@@ -39,7 +16,6 @@ import datetime as _dt
 import json
 import os
 import subprocess
-import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -1519,26 +1495,22 @@ def _emit_rollback_event(
 class UpdateActivationRequest:
     """One resolved update transition, as planned by the CLI adapter.
 
-    The CLI resolves WHAT should activate — artifact, version, target
-    profile, and options; this owner resolves and validates the STATE and
-    controls the complete transition.
+    The CLI selects artifact, version, and operator options. The candidate
+    resolves its own registered profile and data migrations.
     """
 
     target_version: str
     candidate_version: str
     requirement_version: str
     runtime_root: Path
-    profile_id: str
     requested_mode: str
     requested_source: str
-    selection_reason: str
-    embedding_execution_change: bool
-    served_generation: int | None
     skip_models: bool
     restart_daemon: bool
     predecessor_exe: str | None
     new_update_state: dict
     pip_install: Callable[[Path, str], None] | None = None
+    explicit_accelerator: bool = False
 
 
 @dataclass(frozen=True)
@@ -1551,8 +1523,8 @@ class ActivationOutcome:
       transition-only predecessor artifact (journal, rollback marker) is
       cleared. Ordinary collection runs afterward while retaining the
       immediate predecessor for one later successful commit.
-    - ``staged-pending`` — the candidate is built, proven, and durably
-      recorded pending; no pointer moved. ``daecore refresh`` completes it.
+    - ``committed-incomplete`` — data is committed and admission reopened;
+      startup or cleanup needs a forward retry. It cannot restore old data.
     - ``failed`` — the transition stopped before any authoritative change;
       the active pair never moved.
     - ``failed-restored`` — the transition failed after an authoritative
@@ -1589,17 +1561,14 @@ class ActivationSeams:
     """
 
     install: Callable | None = None
-    ensure_provider: Callable | None = None
     validate_candidate: Callable | None = None
     runtime_version: Callable | None = None
-    prepare_models: Callable | None = None
     snapshot_alive: Callable | None = None
     stop_daemon: Callable | None = None
     wait_down: Callable | None = None
     publish_relay: Callable | None = None
     restart_daemon: Callable | None = None
     verify_daemon: Callable | None = None
-    lock_touch: Callable | None = None
 
 
 def _noop_notify(kind: str, label: str, detail: str | None = None) -> None:
@@ -1621,40 +1590,6 @@ def _guarded_notify(notify):
             return None
 
     return _notify
-
-
-def _default_prepare_models(candidate_python: str) -> int:
-    """Run model preparation through the candidate interpreter.
-
-    ``-m daecore.cli`` is the private direct-dispatch boundary. It deliberately
-    bypasses the public console/module redirect so model preparation continues
-    to run inside the staged candidate after public ``python -m daecore`` gains
-    runtime-current parity.
-    """
-    from daecore.subprocesses import no_window_kwargs
-
-    env = {**os.environ}
-    env.pop("PYTHONPATH", None)
-    env.pop("PYTHONHOME", None)
-    proc = subprocess.run(
-        [candidate_python, "-m", "daecore.cli", "models", "prepare"],
-        capture_output=True,
-        env=env,
-        check=False,
-        **no_window_kwargs(),
-    )
-    if proc.returncode not in {0, 4}:
-        raw_detail = proc.stderr or proc.stdout or b""
-        if isinstance(raw_detail, bytes):
-            detail = raw_detail.decode("utf-8", "replace").strip()
-        else:
-            detail = str(raw_detail).strip()
-        if detail:
-            print(
-                "candidate model preparation failed:\n" + detail[-2000:],
-                file=sys.stderr,
-            )
-    return proc.returncode
 
 
 def restart_runtime_daemon(exe: str) -> bool:
@@ -1700,19 +1635,16 @@ def _resolved_seams(seams: ActivationSeams | None) -> ActivationSeams:
     seams = seams or ActivationSeams()
     return ActivationSeams(
         install=seams.install or daemon_update.install_side_by_side,
-        ensure_provider=seams.ensure_provider,
         validate_candidate=(
             seams.validate_candidate or daemon_update.validate_runtime_candidate
         ),
         runtime_version=seams.runtime_version or runtime_version_for_install,
-        prepare_models=seams.prepare_models or _default_prepare_models,
         snapshot_alive=seams.snapshot_alive or _default_snapshot_alive,
         stop_daemon=seams.stop_daemon or request_daemon_stop,
         wait_down=seams.wait_down or wait_for_daemon_absence,
         publish_relay=seams.publish_relay or daemon_update.refresh_stable_relay,
         restart_daemon=seams.restart_daemon or restart_runtime_daemon,
         verify_daemon=seams.verify_daemon or verify_activated_daemon,
-        lock_touch=seams.lock_touch or (lambda: None),
     )
 
 
@@ -1772,106 +1704,69 @@ def run_update_transition(
     seams: ActivationSeams | None = None,
     update_lock=None,
 ) -> ActivationOutcome:
-    """Execute one complete update transition and return its typed outcome.
+    """Stage only, then let the exact candidate own fenced activation and data."""
+    from daecore.daemon import update as daemon_update
+    from daecore.daemon import update_transaction
 
-    The transaction acquires the update lock and the lifecycle maintenance
-    lease, converges any prior interrupted transition, captures and validates
-    the current pair, stages and proves the candidate (provider, import,
-    dependency, and model preparation through the candidate itself), journals
-    the transition, stops and proves the daemon down, moves the runtime
-    pointer and profile record as one recoverable pair, restarts and verifies
-    the daemon against the exact candidate, and commits. Any clean failure
-    after the first authoritative change restores and verifies the exact
-    predecessor pair automatically.
-    """
     notify = _guarded_notify(notify or _noop_notify)
     resolved = _resolved_seams(seams)
-    from daecore.daemon import update as daemon_update
-
     owns_lock = update_lock is None
-    lock = update_lock
+    lock = update_lock or daemon_update.acquire_update_lock(update_lock_path())
     if lock is None:
-        lock = daemon_update.acquire_update_lock(update_lock_path())
-        if lock is None:
-            return ActivationOutcome(
-                status="refused-busy",
-                detail=(
-                    "another daecore update is already in flight (update.lock is "
-                    "held); wait for it to finish, then re-run `daecore update`"
-                ),
-            )
-    elif (
-        not getattr(lock, "is_held", False)
-        or not _paths_match(str(getattr(lock, "path", "")), update_lock_path())
-    ):
-        return ActivationOutcome(
-            status="refused-state",
-            detail="the supplied update lock is not the live installation lock",
-        )
+        return ActivationOutcome('refused-busy', 'another update holds update.lock')
     try:
+        if not lock.is_held or not _paths_match(str(lock.path), update_lock_path()):
+            return ActivationOutcome('refused-state', 'the supplied update lock is not held')
+        if update_transaction.active_path().exists():
+            return update_transaction.recover_pending(update_lock=lock)
         with _transition_authority():
-            try:
-                # Recover before taking the new transition's maintenance
-                # lease. Recovery may need to restart and verify the exact
-                # predecessor; a daemon started while this process owns a
-                # maintenance lease would correctly refuse its own boot.
-                recovered = recover_incomplete_transition(
-                    update_lock_held=True,
-                    relay_restore=resolved.publish_relay,
-                )
-            except Exception as exc:  # noqa: BLE001 - preserve recovery evidence
-                return ActivationOutcome(
-                    status="refused-state",
-                    detail=(
-                        f"{exc}; no new transition was started. Preserve the "
-                        "journal and run `daecore doctor` before retrying the "
-                        "update"
-                    ),
-                )
-        from daecore.daemon.lifecycle_gate import (
-            LifecycleGateError,
-            LifecycleMode,
-            acquire_lifecycle_lease,
-        )
+            from daecore.inference.profile import load_state_strict
 
-        try:
-            lifecycle_attempt = acquire_lifecycle_lease(
-                LifecycleMode.MAINTENANCE,
-                operation="update",
+            load_state_strict()
+            recovered = recover_incomplete_transition(update_lock_held=True, relay_restore=resolved.publish_relay)
+            if request.runtime_root.resolve() != (paths.home() / 'runtime').resolve():
+                return ActivationOutcome('refused-state', 'candidate runtime root is outside this installation')
+            current, refusal = _classify_current_pointer(request.runtime_root)
+            if refusal:
+                return ActivationOutcome('refused-state', refusal)
+            if current is not None and current.exists():
+                from daecore.daemon.drain import _is_downgrade
+                version = _current_runtime_version(resolved, current)
+                if version is None:
+                    return ActivationOutcome('refused-state', 'active package identity is unreadable')
+                if _is_downgrade(request.candidate_version, version):
+                    return ActivationOutcome('refused-downgrade', f'the active runtime is {version}; candidate {request.candidate_version} is older')
+
+            def validate(candidate):
+                resolved.validate_candidate(candidate)
+                version = resolved.runtime_version(candidate)
+                if version is None or not _same_public_version(version, request.candidate_version):
+                    raise RuntimeError('candidate package version does not match the selected artifact')
+                provenance = daemon_update.update_state_from_payload(request.new_update_state)
+                if not _paths_match(provenance.runtime_target, candidate) or not _same_public_version(provenance.installed_version, version):
+                    raise RuntimeError('candidate provenance does not match its installed payload')
+                update_transaction.verify_protocol(candidate)
+                if on_candidate_ready:
+                    on_candidate_ready(candidate)
+
+            notify('stage', 'Installing the candidate runtime', 'side-by-side staging before maintenance')
+            staged = resolved.install(
+                target_version=request.target_version, requirement_version=request.requirement_version,
+                runtime_root=request.runtime_root, pip_install=request.pip_install, validate=validate,
             )
-        except (LifecycleGateError, OSError) as exc:
-            return ActivationOutcome(
-                status="refused-maintenance",
-                detail=f"lifecycle control unavailable: {type(exc).__name__}: {exc}",
-                maintenance_payload={
-                    "active": True,
-                    "mode": None,
-                    "operation": "update",
-                    "retryable": True,
-                    "reason": (
-                        f"lifecycle control unavailable: {type(exc).__name__}: {exc}"
-                    ),
-                },
+            if staged.status == 'error' or staged.target_dir is None:
+                return ActivationOutcome('failed', staged.detail)
+            journal_id = update_transaction.prepare_request(
+                request, staged.target_dir, explicit_accelerator=request.explicit_accelerator,
             )
-        if lifecycle_attempt.lease is None:
-            return ActivationOutcome(
-                status="refused-maintenance",
-                detail="lifecycle maintenance is active; the update was refused",
-                maintenance_payload=dict(lifecycle_attempt.decision.as_dict()),
-            )
-        release_lease = _release_once(lifecycle_attempt.lease)
-        try:
-            with _transition_authority():
-                return _run_update_transition_locked(
-                    request,
-                    notify=notify,
-                    on_candidate_ready=on_candidate_ready,
-                    seams=resolved,
-                    release_lease=release_lease,
-                    recovered=recovered,
-                )
-        finally:
-            release_lease()
+        notify('stage', 'Updating runtime and stored data', 'one candidate-owned maintenance transaction')
+        outcome = update_transaction.dispatch(update_lock=lock, journal_id=journal_id)
+        return replace(outcome, reused_existing=staged.reused_existing, recovered_at_start=recovered)
+    except Exception as exc:
+        return ActivationOutcome(
+            'restoration-failed' if update_transaction.active_path().exists() else 'failed',
+            f'{type(exc).__name__}: {exc}',
+        )
     finally:
         if owns_lock:
             lock.release()
@@ -1898,555 +1793,8 @@ def _release_once(lease) -> Callable[[], None]:
     return _release
 
 
-def _run_update_transition_locked(
-    request: UpdateActivationRequest,
-    *,
-    notify,
-    on_candidate_ready,
-    seams: ActivationSeams,
-    release_lease,
-    recovered: str | None,
-) -> ActivationOutcome:
-    from daecore.inference import profile as execution_profile
-    from daecore.testing.crashpoints import crashpoint
-
-    if recovered:
-        notify("info", "runtime transition recovery", recovered)
-
-    profile = execution_profile.get_profile(request.profile_id)
-    if profile is None:
-        return ActivationOutcome(
-            status="refused-state",
-            detail=f"target profile {request.profile_id!r} is not registered",
-        )
-    try:
-        managed_root = (paths.home() / "runtime").resolve()
-        root_matches = request.runtime_root.resolve() == managed_root
-    except OSError:
-        root_matches = False
-    if not root_matches:
-        # The pointer flip always targets the managed runtime directory; a
-        # request staging anywhere else would activate a pointer whose target
-        # was never built.
-        return ActivationOutcome(
-            status="refused-state",
-            detail=(
-                f"runtime root {request.runtime_root} is not the managed "
-                "runtime directory of this installation"
-            ),
-        )
-    runtime_plan = _runtime_install_plan(profile.mode)
-    current_rt, pointer_refusal = _classify_current_pointer(request.runtime_root)
-    if pointer_refusal is not None:
-        return ActivationOutcome(status="refused-state", detail=pointer_refusal)
-    if current_rt is not None and current_rt.exists():
-        from daecore.daemon.drain import _is_downgrade
-
-        current_version = _current_runtime_version(seams, current_rt)
-        if current_version is None:
-            return ActivationOutcome(
-                status="refused-state",
-                detail=(
-                    f"the active runtime at {current_rt} has no verifiable "
-                    "Daecore package identity; run `daecore doctor` before "
-                    "updating"
-                ),
-                recovered_at_start=recovered,
-            )
-        if _is_downgrade(request.candidate_version, current_version):
-            return ActivationOutcome(
-                status="refused-downgrade",
-                detail=(
-                    f"the active runtime is {current_version} and the candidate "
-                    f"is {request.candidate_version}; an update never selects "
-                    "an older release"
-                ),
-                recovered_at_start=recovered,
-            )
-    try:
-        previous_record = execution_profile.load_state_strict()
-    except execution_profile.ProfileError as exc:
-        return ActivationOutcome(
-            status="refused-state",
-            detail=str(exc),
-        )
-
-    staged: dict = {
-        "pending_recorded": False,
-        "original_record": previous_record,
-        "journal": None,
-        "new_record": None,
-    }
-
-    def _stage_candidate(candidate: Path) -> None:
-        candidate_python = _candidate_exe(candidate, "python")
-        notify(
-            "stage",
-            f"Verifying {runtime_plan.label} runtime",
-            "fixed version + provider execution check",
-        )
-        _ensure_provider(
-            runtime_plan,
-            candidate_python,
-            seams,
-            ensure=seams.ensure_provider,
-        )
-        if on_candidate_ready is not None:
-            on_candidate_ready(candidate)
-        seams.validate_candidate(candidate)
-        actual_version = seams.runtime_version(candidate)
-        if actual_version is None:
-            raise RuntimeError(
-                "candidate runtime has no verifiable Daecore package identity"
-            )
-        if not _same_public_version(actual_version, request.candidate_version):
-            raise RuntimeError(
-                f"candidate runtime contains Daecore {actual_version}, not "
-                f"the selected {request.candidate_version}"
-            )
-        from daecore.daemon import update as daemon_update
-
-        new_update_state = request.new_update_state
-        candidate_update = daemon_update.update_state_from_payload(
-            new_update_state,
-        )
-        if (
-            not _paths_match(candidate_update.runtime_target, candidate)
-            or not _same_public_version(
-                candidate_update.installed_version, actual_version,
-            )
-        ):
-            raise RuntimeError(
-                "candidate update provenance does not match the staged runtime"
-            )
-        previous_update = daemon_update.read_update_state()
-        previous_update_state = (
-            daemon_update.update_state_payload(previous_update)
-            if previous_update is not None
-            else None
-        )
-        previous_pending_update = daemon_update.read_pending_update_state()
-        previous_pending_update_state = (
-            daemon_update.update_state_payload(previous_pending_update)
-            if previous_pending_update is not None
-            else None
-        )
-        try:
-            daemon_was_running = seams.snapshot_alive()
-        except Exception as exc:  # noqa: BLE001 - uncertainty blocks state writes
-            raise RuntimeError(
-                f"daemon state could not be inspected before staging: {exc}"
-            ) from exc
-        new_record = execution_profile.build_activation_record(
-            requested_mode=request.requested_mode,
-            requested_source=request.requested_source,
-            profile=profile,
-            runtime_target=str(candidate),
-            onnx_runtime_version=runtime_plan.runtime_version,
-            selection_reason=request.selection_reason,
-            verification_detail=(
-                "candidate passed the provider execution check and model "
-                "preparation"
-            ),
-        )
-        journal = TransitionJournal(
-            phase="runtime-flip",
-            status="activating",
-            owner_pid=os.getpid(),
-            daemon_was_running=bool(daemon_was_running),
-            old_runtime_target=(str(current_rt) if current_rt is not None else None),
-            old_runtime_executable=request.predecessor_exe,
-            new_runtime_target=str(candidate),
-            new_record=new_record.payload(),
-            previous_record=(
-                previous_record.payload() if previous_record is not None else None
-            ),
-            new_update_state=new_update_state,
-            previous_update_state=previous_update_state,
-            previous_pending_update_state=previous_pending_update_state,
-        )
-        # The profile state below is durable and candidate model preparation
-        # may run for minutes. The journal must already exist so a hard kill
-        # can remove a transient pending marker or first-adoption baseline.
-        write_transition_journal(journal)
-        staged["journal"] = journal
-        staged["new_record"] = new_record
-        crashpoint("profile-transition-journal-written")
-        # The persisted record still names the OLD profile mid-transition, so
-        # record the TARGET as pending, keyed to this candidate's own path:
-        # the pending-candidate provenance makes the candidate's subprocesses
-        # — and only them — realize the target profile, while every other
-        # process keeps the authoritative old pair. Without this, model
-        # preparation below would resolve the OLD placements.
-        _ensure_baseline_record(
-            request, profile, current_rt, previous_record,
-        )
-        execution_profile.record_pending(
-            profile=profile,
-            runtime_target=str(candidate),
-            reason=(
-                "corpus-execution-change"
-                if request.embedding_execution_change
-                else "runtime-transition"
-            ),
-            served_generation=request.served_generation,
-            requested_mode=request.requested_mode,
-            requested_source=request.requested_source,
-            selection_reason=request.selection_reason,
-            onnx_runtime_version=runtime_plan.runtime_version,
-        )
-        staged["pending_recorded"] = True
-        # Prepare the models THROUGH the candidate BEFORE any pointer moves:
-        # the exact bundles the target profile serves are downloaded,
-        # verified, and functionally probed while the active runtime keeps
-        # serving. Exit 4 is the documented degradation (fusion-only
-        # reranking / deterministic stamping); any other failure refuses
-        # activation outright.
-        if not request.skip_models:
-            notify(
-                "stage",
-                "Preparing runtime models",
-                "through the staged candidate, before activation",
-            )
-            models_rc = seams.prepare_models(candidate_python)
-            seams.lock_touch()
-            if models_rc == 4:
-                notify(
-                    "warn",
-                    "models prepared with degradation",
-                    "a documented model fallback is in effect",
-                )
-            elif models_rc != 0:
-                raise RuntimeError(
-                    "model preparation through the candidate runtime exited "
-                    f"{models_rc}; the active runtime and its models are "
-                    "unchanged"
-                )
-
-    def _restore_after_stage_failure(
-        detail: str,
-        status: str,
-    ) -> ActivationOutcome:
-        """Restore staged profile state before discarding its journal."""
-        journal = staged["journal"]
-        if journal is None:
-            return ActivationOutcome(
-                status=status,
-                detail=detail,
-                recovered_at_start=recovered,
-            )
-        notes: list[str] = []
-        try:
-            journal = _mark_restoring(journal, None)
-            staged["journal"] = journal
-            _restore_previous_record(journal, None)
-            _restore_update_provenance(journal, None)
-            _verify_restored_update_provenance(journal, None)
-            clear_transition_journal()
-            staged["journal"] = None
-            return ActivationOutcome(
-                status=status,
-                detail=detail,
-                recovered_at_start=recovered,
-            )
-        except BaseException as exc:  # noqa: BLE001 - preserve recovery evidence
-            notes.append(str(exc))
-            outcome = ActivationOutcome(
-                status="restoration-failed",
-                detail=(
-                    f"{detail}; staged profile state could not be restored "
-                    f"({exc}). The transition journal was preserved; re-run "
-                    "`daecore update` to resume recovery"
-                ),
-                recovered_at_start=recovered,
-                notes=tuple(notes),
-            )
-            if not isinstance(exc, Exception):
-                raise
-            return outcome
-
-    notify(
-        "stage",
-        f"Installing runtime daecore-{request.target_version}",
-        "side-by-side staging + readiness gate",
-    )
-    try:
-        outcome = seams.install(
-            target_version=request.target_version,
-            requirement_version=request.requirement_version,
-            runtime_root=request.runtime_root,
-            pip_install=request.pip_install,
-            validate=_stage_candidate,
-        )
-    except BaseException as exc:
-        # Staging moved nothing authoritative, but it may have recorded the
-        # transient pending marker; an interrupt here (Ctrl-C during a model
-        # download) must not leave a marker naming a candidate that never
-        # finished its proof.
-        cleanup = _restore_after_stage_failure(str(exc), "failed")
-        if not isinstance(exc, Exception):
-            raise
-        return cleanup
-    if outcome.status == "error":
-        return _restore_after_stage_failure(
-            f"{outcome.detail}; the current runtime pointer was not promoted. "
-            "Re-run `daecore update` after fixing the cause",
-            "failed",
-        )
-    seams.lock_touch()
-    candidate = outcome.target_dir
-    if candidate is None:
-        return _restore_after_stage_failure(
-            "candidate staging returned no runtime target", "failed",
-        )
-
-    if request.embedding_execution_change:
-        # Staged, verified, models prepared — but corpus execution differs
-        # from the served index, so no pointer moves. The durable pending
-        # marker (already recorded during staging, re-recorded here as an
-        # idempotent overwrite in case an install seam bypassed validation)
-        # hands completion to `daecore refresh`.
-        if staged["journal"] is None:
-            return ActivationOutcome(
-                status="failed",
-                detail="candidate staging bypassed the journaled validation boundary",
-                recovered_at_start=recovered,
-            )
-        try:
-            from daecore.daemon import update as daemon_update
-
-            pending_update = daemon_update.update_state_from_payload(
-                staged["journal"].new_update_state,
-            )
-            daemon_update.write_pending_update_state(pending_update)
-            crashpoint("profile-pending-recorded")
-            clear_transition_journal()
-            staged["journal"] = None
-        except BaseException as exc:
-            result = _restore_after_stage_failure(
-                f"the staged transition could not commit its pending state: {exc}",
-                "failed",
-            )
-            if not isinstance(exc, Exception):
-                raise
-            return result
-        return ActivationOutcome(
-            status="staged-pending",
-            detail=(
-                "the staged runtime uses a different corpus embedding "
-                "execution than the served index; the active runtime and "
-                "index keep serving unchanged"
-            ),
-            target_dir=candidate,
-            reused_existing=outcome.reused_existing,
-            recovered_at_start=recovered,
-        )
-
-    new_record = staged["new_record"]
-    journal = staged["journal"]
-    if new_record is None or journal is None:
-        return ActivationOutcome(
-            status="failed",
-            detail="candidate staging bypassed the journaled validation boundary",
-            recovered_at_start=recovered,
-        )
-    try:
-        daemon_was_running = seams.snapshot_alive()
-    except Exception as exc:  # noqa: BLE001 - uncertainty blocks a flip
-        return _restore_after_stage_failure(
-            f"daemon state could not be inspected before the runtime flip: {exc}",
-            "failed",
-        )
-    journal = replace(journal, daemon_was_running=bool(daemon_was_running))
-    try:
-        write_transition_journal(journal)
-    except Exception as exc:  # noqa: BLE001 - restore staged durable state
-        return _restore_after_stage_failure(
-            f"daemon state could not be journaled before the runtime flip: {exc}",
-            "failed",
-        )
-    staged["journal"] = journal
-
-    swap = _PairSwap(
-        journal=journal,
-        notify=notify,
-        seams=seams,
-        release_lease=release_lease,
-        predecessor_exe=request.predecessor_exe,
-        restart_requested=request.restart_daemon,
-    )
-    try:
-        stopped = swap.stop_active_daemon(
-            replacement_version=request.candidate_version,
-        )
-    except DowngradeRefusedError as exc:
-        return swap.restore_before_move(str(exc), status="refused-downgrade")
-    except (RuntimeError, OSError) as exc:
-        return swap.restore_before_move(str(exc), status="failed")
-    if stopped:
-        journal = replace(journal, daemon_was_running=True)
-        swap.journal = journal
-        try:
-            write_transition_journal(journal)
-        except BaseException as exc:
-            result = swap.restore_before_move(
-                f"daemon shutdown could not be journaled: {exc}", status="failed",
-            )
-            if not isinstance(exc, Exception):
-                raise
-            return result
-
-    def _move_pair() -> None:
-        from daecore.daemon import runtime as runtime_mod
-
-        swap.journal = _publish_candidate_relay(swap.journal, seams, candidate)
-        runtime_mod.flip_to(candidate)
-        crashpoint("profile-runtime-flipped")
-        from daecore.inference.profile import state as profile_state
-
-        profile_state.restore_record(new_record)
-        crashpoint("profile-state-recorded")
-
-    result = swap.move_verify_commit(
-        move=_move_pair,
-        candidate=candidate,
-        expected_profile=profile.profile_id,
-        gc_root=request.runtime_root,
-    )
-    if result.status == "committed":
-        _emit_flip_event(
-            target_version=request.target_version,
-            target_dir=candidate,
-            prior_dir=current_rt,
-        )
-    return replace(
-        result,
-        target_dir=candidate,
-        reused_existing=outcome.reused_existing,
-        recovered_at_start=recovered,
-    )
-
-
-def _runtime_install_plan(mode: str):
-    from daecore.inference.accelerator import runtime_install_plan
-
-    return runtime_install_plan(mode)
-
-
-def _ensure_provider(runtime_plan, candidate_python: str, seams, *, ensure) -> None:
-    """Install and prove the candidate's ONNX runtime provider overlay."""
-    if ensure is not None:
-        ensure(runtime_plan, candidate_python)
-        return
-    from daecore.inference.accelerator import ensure_runtime_provider
-
-    def _install(requirement: str) -> int:
-        env = {**os.environ}
-        env.pop("PYTHONPATH", None)
-        env.pop("PYTHONHOME", None)
-        try:
-            completed = subprocess.run(
-                [candidate_python, "-m", "pip", "install", requirement],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=900.0,
-                env=env,
-                check=False,
-            )
-        finally:
-            seams.lock_touch()
-        if completed.returncode != 0:
-            detail = (completed.stderr or completed.stdout).strip()[-1000:]
-            raise RuntimeError(
-                f"{requirement} install failed"
-                + (
-                    f": {detail}"
-                    if detail
-                    else f" (exit {completed.returncode})"
-                )
-            )
-        return 0
-
-    ensure_runtime_provider(
-        runtime_plan,
-        python_executable=candidate_python,
-        install=_install,
-    )
-
-
-def _ensure_baseline_record(request, profile, current_rt, previous_record):
-    """Record the serving reality before any pending marker references it.
-
-    A pending marker presumes an authoritative active pair; a first-ever
-    transition on an unrecorded installation adopts what the active runtime
-    actually realizes. The captured (or freshly written) record is the exact
-    predecessor every later restoration returns to.
-    """
-    import datetime as dt
-
-    from daecore.inference import profile as execution_profile
-
-    existing = execution_profile.load_state().record
-    if existing is not None:
-        return existing
-    if previous_record is not None:
-        return previous_record
-    baseline_unfinished = {
-        "profile": profile.profile_id,
-        "reason": "no prior completed provider-and-model proof exists",
-        "repair": f"daecore update --accelerator {request.requested_mode}",
-        "recorded_at": dt.datetime.now(dt.UTC).isoformat(),
-    }
-    if request.predecessor_exe is not None:
-        try:
-            from daecore.inference.accelerator import inspect_runtime_identity
-
-            pre_python = str(
-                Path(request.predecessor_exe).parent
-                / ("python.exe" if os.name == "nt" else "python")
-            )
-            current_mode, current_onnx_version = inspect_runtime_identity(pre_python)
-            baseline_profile = execution_profile.profile_for_mode(current_mode)
-            baseline_reason = (
-                f"adopted from the active runtime ({current_mode}) ahead of a "
-                "staged transition"
-            )
-            baseline_detail = (
-                "runtime identity recorded for rollback; model proof remains "
-                "unfinished"
-            )
-        except RuntimeError as exc:
-            # An explicit repair must still be able to replace an ONNX runtime
-            # that no longer imports. Keep serving on the deterministic CPU
-            # floor and record the unresolved target plainly; never invent a
-            # provider or stamp the candidate's version onto the old runtime.
-            current_onnx_version = "unverified"
-            baseline_profile = execution_profile.FLOOR_PROFILE
-            baseline_reason = "safe CPU floor while repairing an unreadable runtime"
-            baseline_detail = f"active runtime could not be inspected: {exc}"
-            baseline_unfinished["reason"] = str(exc)
-    else:
-        current_onnx_version = "unverified"
-        baseline_profile = execution_profile.FLOOR_PROFILE
-        baseline_reason = "safe CPU floor ahead of the first managed transition"
-        baseline_detail = "no predecessor executable was available to inspect"
-    return execution_profile.write_activation(
-        requested_mode=request.requested_mode,
-        requested_source=request.requested_source,
-        profile=baseline_profile,
-        runtime_target=str(current_rt) if current_rt is not None else None,
-        onnx_runtime_version=current_onnx_version,
-        selection_reason=baseline_reason,
-        verification_detail=baseline_detail,
-        acceleration_unfinished=baseline_unfinished,
-    )
-
-
 class _PairSwap:
-    """The shared authoritative window of every activation transaction.
+    """The authoritative window for a recorded predecessor pair completion.
 
     Owns the sequence between the journal write and the commit: stop the
     daemon, move the pair, restart and verify, then commit — with one
@@ -2469,39 +1817,6 @@ class _PairSwap:
         self.release_lease = release_lease
         self.predecessor_exe = predecessor_exe
         self.restart_requested = restart_requested
-
-    def stop_active_daemon(self, *, replacement_version: str | None) -> bool:
-        self.notify(
-            "stage", "Stopping daemon", "proving shutdown before the flip",
-        )
-        stopped = self.seams.stop_daemon(replacement_version=replacement_version)
-        self.seams.wait_down()
-        return bool(stopped)
-
-    def move_verify_commit(
-        self,
-        *,
-        move: Callable[[], None],
-        candidate: Path,
-        expected_profile: str,
-        gc_root: Path | None,
-        extra_keep: set[Path] | None = None,
-    ) -> ActivationOutcome:
-        try:
-            move()
-        except BaseException as exc:
-            outcome = self.restore_pair(
-                f"activation failed while moving the pair: {exc}",
-            )
-            if not isinstance(exc, Exception):
-                raise
-            return outcome
-        return self.verify_and_commit(
-            candidate=candidate,
-            expected_profile=expected_profile,
-            gc_root=gc_root,
-            extra_keep=extra_keep,
-        )
 
     def verify_and_commit(
         self,
@@ -2658,73 +1973,6 @@ class _PairSwap:
                     "runtime gc",
                     f"{len(locked)} dir(s) still in use — kept",
                 )
-
-    def restore_before_move(
-        self, reason: str, *, status: str,
-    ) -> ActivationOutcome:
-        """Settle a stop-boundary failure without assuming the service survived.
-
-        The pointer pair has not moved, but a stop request may have drained or
-        terminated the predecessor before reporting an error. Read back the
-        predecessor authorities, then either prove its still-live daemon or
-        restart and prove it before clearing the journal.
-        """
-        notes: list[str] = []
-        try:
-            self.journal = _mark_restoring(self.journal, None)
-            runtime_current, runtime_restore, index_current, index_restore = (
-                _recovery_seams(None, None, None, None)
-            )
-            _restore_pair_state(
-                self.journal,
-                None,
-                runtime_current=runtime_current,
-                runtime_restore=runtime_restore,
-                index_current=index_current,
-                index_restore=index_restore,
-            )
-            if self.journal.relay_replacement_started:
-                predecessor_root = _predecessor_runtime_root(self.journal)
-                if predecessor_root is None:
-                    raise RuntimeError(
-                        "the predecessor runtime was not recorded for relay restoration"
-                    )
-                self.seams.publish_relay(predecessor_root)
-            self.release_lease()
-            if self.journal.daemon_was_running:
-                exe = self._predecessor_executable()
-                if exe is None:
-                    raise RuntimeError("the predecessor executable was not recorded")
-                previous_profile = self._previous_profile_id()
-                alive = bool(self.seams.snapshot_alive())
-                if alive and self.seams.verify_daemon(exe, previous_profile):
-                    pass
-                else:
-                    if alive:
-                        self.seams.stop_daemon(replacement_version=None)
-                        self.seams.wait_down()
-                    if not self.seams.restart_daemon(exe):
-                        raise RuntimeError("the previous daemon did not restart")
-                    if not self.seams.verify_daemon(exe, previous_profile):
-                        raise RuntimeError(
-                            "the previous daemon did not verify its profile state"
-                        )
-            clear_transition_journal()
-            return ActivationOutcome(status=status, detail=reason)
-        except BaseException as exc:  # noqa: BLE001 - preserve recovery evidence
-            notes.append(str(exc))
-            outcome = ActivationOutcome(
-                status="restoration-failed",
-                detail=(
-                    f"{reason}; the predecessor state could not be proven "
-                    f"({exc}). The transition journal was preserved; re-run "
-                    "`daecore update` to resume recovery"
-                ),
-                notes=tuple(notes),
-            )
-            if not isinstance(exc, Exception):
-                raise
-            return outcome
 
     def restore_pair(self, reason: str) -> ActivationOutcome:
         """Restore and verify the exact predecessor pair, or say so truthfully."""

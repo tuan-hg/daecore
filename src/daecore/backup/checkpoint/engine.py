@@ -1087,7 +1087,9 @@ class CanonicalCheckpointEngine:
         become an anchor. Permanent erasure never calls this: a completed
         forget deliberately leaves no recovery material at all.
         """
-        with domain_authority_scope(
+        from daecore.operations.context import checkpoint_preparation_scope
+
+        with checkpoint_preparation_scope(), domain_authority_scope(
             internal_operation_type=_CREATE_OPERATION,
             authority=Authority.CANONICAL_STORE,
             effect=Effect.MUTATE,

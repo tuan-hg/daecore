@@ -41,44 +41,30 @@ class _Clock:
 
 
 @pytest.fixture
-def circuits(tmp_path, monkeypatch):
-    # Suspect markers are best-effort against the profile record; keep them
-    # observable without a real record on disk.
-    markers: dict[str, str] = {}
-    monkeypatch.setattr(profile_state, 'record_suspect', lambda role, reason, home=None: markers.__setitem__(role.value, reason))
-
-    class _View:
-        record = None
-
-    monkeypatch.setattr(profile_state, 'load_state', lambda home=None: _View())
+def circuits(tmp_path):
     clock = _Clock()
     circuits = ProviderCircuits(tmp_path, clock=clock)
-    circuits.markers = markers
     circuits.clock = clock
     return circuits
 
 
-def test_one_incident_leaves_the_provider_in_use_but_marks_the_fallthrough_visible(circuits, monkeypatch):
+def test_one_incident_leaves_the_provider_in_use_but_marks_the_fallthrough_visible(circuits):
     """A single fallthrough is a degradation health must show; the circuit
     threshold only decides whether the primary may be retried at once."""
-    cleared = []
-    monkeypatch.setattr(incidents, '_clear_suspect', lambda role, home: cleared.append(role))
     decision = circuits.note_incident(ROLE, CUDA, 'cudnn failure')
     assert (decision.use, decision.state) == (USE_PRIMARY, CLOSED)
     assert circuits.decide(ROLE, CUDA).use == USE_PRIMARY
-    assert circuits.markers[ROLE.value] == 'CUDAExecutionProvider fell through: cudnn failure'
-    circuits.note_recovery(ROLE, CUDA)
-    assert cleared == [ROLE]
+    assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['degradation']['reason'] == 'CUDAExecutionProvider fell through: cudnn failure'
+    circuits.note_recovery(ROLE, CUDA, admission=circuits.decide(ROLE, CUDA))
+    assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['degradation'] is None
     assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['incidents_in_window'] == 1
 
 
-def test_recovery_never_clears_an_open_circuit(circuits, monkeypatch):
-    cleared = []
-    monkeypatch.setattr(incidents, '_clear_suspect', lambda role, home: cleared.append(role))
+def test_recovery_never_clears_an_open_circuit(circuits):
     circuits.note_incident(ROLE, CUDA, 'one')
     circuits.note_incident(ROLE, CUDA, 'two')
-    circuits.note_recovery(ROLE, CUDA)
-    assert cleared == []
+    circuits.note_recovery(ROLE, CUDA, admission=circuits.decide(ROLE, CUDA))
+    assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['degradation'] is not None
 
 
 def test_two_incidents_in_a_day_open_the_circuit_and_mark_the_role_suspect(circuits):
@@ -87,7 +73,7 @@ def test_two_incidents_in_a_day_open_the_circuit_and_mark_the_role_suspect(circu
     decision = circuits.note_incident(ROLE, CUDA, 'second')
     assert (decision.use, decision.state) == (BLOCKED, OPEN)
     assert circuits.decide(ROLE, CUDA).use == BLOCKED
-    assert 'circuit open' in circuits.markers[ROLE.value]
+    assert 'circuit open' in circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['degradation']['reason']
 
 
 def test_incidents_older_than_the_window_do_not_count(circuits):
@@ -98,9 +84,7 @@ def test_incidents_older_than_the_window_do_not_count(circuits):
     assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['incidents_in_window'] == 1
 
 
-def test_a_campaign_opens_after_the_wait_and_a_clean_one_closes_the_circuit(circuits, monkeypatch):
-    cleared = []
-    monkeypatch.setattr(incidents, '_clear_suspect', lambda role, home: cleared.append(role))
+def test_a_campaign_opens_after_the_wait_and_a_clean_one_closes_the_circuit(circuits):
     circuits.note_incident(ROLE, CUDA, 'first')
     circuits.note_incident(ROLE, CUDA, 'second')
     circuits.clock.advance(29 * 60)
@@ -109,10 +93,9 @@ def test_a_campaign_opens_after_the_wait_and_a_clean_one_closes_the_circuit(circ
     decision = circuits.decide(ROLE, CUDA)
     assert (decision.use, decision.state) == (USE_CAMPAIGN, HALF_OPEN)
     for _ in range(CAMPAIGN_BATCHES - 1):
-        assert circuits.note_campaign_batch(ROLE, CUDA, passed=True).use == USE_CAMPAIGN
-    final = circuits.note_campaign_batch(ROLE, CUDA, passed=True)
+        assert circuits.note_campaign_batch(ROLE, CUDA, admission=circuits.decide(ROLE, CUDA), passed=True).use == USE_CAMPAIGN
+    final = circuits.note_campaign_batch(ROLE, CUDA, admission=circuits.decide(ROLE, CUDA), passed=True)
     assert (final.use, final.state) == (USE_PRIMARY, CLOSED)
-    assert cleared == [ROLE]
     assert circuits.decide(ROLE, CUDA).use == USE_PRIMARY
     assert circuits.snapshot_all() == {}
 
@@ -122,8 +105,8 @@ def test_a_failed_campaign_reopens_with_a_doubled_cooldown_and_one_campaign_per_
     circuits.note_incident(ROLE, CUDA, 'second')
     circuits.clock.advance(31 * 60)
     assert circuits.decide(ROLE, CUDA).use == USE_CAMPAIGN
-    circuits.note_campaign_batch(ROLE, CUDA, passed=True)
-    failed = circuits.note_campaign_batch(ROLE, CUDA, passed=False, reason='device reset')
+    circuits.note_campaign_batch(ROLE, CUDA, admission=circuits.decide(ROLE, CUDA), passed=True)
+    failed = circuits.note_campaign_batch(ROLE, CUDA, admission=circuits.decide(ROLE, CUDA), passed=False, reason='device reset')
     assert (failed.use, failed.state) == (BLOCKED, OPEN)
     snapshot = circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']
     assert snapshot['cooldown_seconds'] == 2 * incidents.HALF_OPEN_WAIT_SECONDS
@@ -133,14 +116,14 @@ def test_a_failed_campaign_reopens_with_a_doubled_cooldown_and_one_campaign_per_
     # cooldown over, but a campaign already ran inside this hour window? it
     # started 61 minutes ago, so a new one may begin
     assert circuits.decide(ROLE, CUDA).use == USE_CAMPAIGN
-    circuits.note_campaign_batch(ROLE, CUDA, passed=False, reason='again')
+    circuits.note_campaign_batch(ROLE, CUDA, admission=circuits.decide(ROLE, CUDA), passed=False, reason='again')
     circuits.clock.advance(int(4 * HOUR))  # cooldown is now 2 h; wait it out
     assert circuits.decide(ROLE, CUDA).use == USE_CAMPAIGN
-    circuits.note_campaign_batch(ROLE, CUDA, passed=False, reason='third')
+    circuits.note_campaign_batch(ROLE, CUDA, admission=circuits.decide(ROLE, CUDA), passed=False, reason='third')
     circuits.clock.advance(int(8 * HOUR) + 1)
     first = circuits.decide(ROLE, CUDA)
     assert first.use == USE_CAMPAIGN
-    circuits.note_campaign_batch(ROLE, CUDA, passed=False, reason='fourth')
+    circuits.note_campaign_batch(ROLE, CUDA, admission=circuits.decide(ROLE, CUDA), passed=False, reason='fourth')
     circuits.clock.advance(int(16 * HOUR) + 1)
     assert circuits.decide(ROLE, CUDA).use == USE_CAMPAIGN
 
@@ -149,7 +132,7 @@ def test_circuits_survive_a_restart_through_the_ledger(circuits, tmp_path):
     circuits.note_incident(ROLE, CUDA, 'first')
     circuits.note_incident(ROLE, CUDA, 'second')
     ledger = json.loads((tmp_path / incidents.FILENAME).read_text(encoding='utf-8'))
-    assert ledger['schema'] == 1
+    assert ledger['schema'] == 2
     entry = ledger['circuits'][f'{ROLE.value}:{CUDA}']
     assert len(entry['incidents']) == 2 and entry['opened_at'] is not None
     reborn = ProviderCircuits(tmp_path, clock=circuits.clock)
@@ -162,6 +145,31 @@ def test_a_malformed_ledger_is_ignored_not_fatal(tmp_path, capsys):
     circuits = ProviderCircuits(tmp_path, clock=_Clock())
     assert circuits.decide(ROLE, CUDA).use == USE_PRIMARY
     assert 'ignored' in capsys.readouterr().err
+
+
+def test_unreadable_accelerator_ledger_does_not_degrade_cpu_placement(tmp_path):
+    from daecore.inference import profile
+
+    (tmp_path / incidents.FILENAME).mkdir()
+    snapshot = profile.status_snapshot(tmp_path, include_live=False)
+    assert snapshot['provider_circuits']['ledger']['state'] == 'unavailable'
+    assert snapshot['suspect'] is None
+
+
+def test_cached_absence_cannot_hide_a_later_stat_permission_error(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    ledger = ProviderCircuits(tmp_path)
+    assert ledger.snapshot_all() == {}
+    original = Path.stat
+    def fail(path, *a, **kw):
+        if path == ledger.path():
+            raise PermissionError('ledger cannot be inspected')
+        return original(path, *a, **kw)
+    monkeypatch.setattr(Path, 'stat', fail)
+    assert ledger.snapshot_all()['ledger']['state'] == 'unavailable'
+    with pytest.raises(PermissionError):
+        ledger.decide(ROLE, CUDA)
 
 
 def test_providers_and_roles_have_independent_circuits(circuits):
@@ -210,23 +218,24 @@ def test_the_ledger_follows_what_another_process_wrote(circuits, tmp_path):
     assert circuits.decide(ROLE, CUDA).use == USE_CAMPAIGN
 
 
-def test_the_marker_is_cleared_once_by_the_recovery_that_earns_it_even_after_the_window(circuits, monkeypatch):
-    cleared = []
-    monkeypatch.setattr(incidents, '_clear_suspect', lambda role, home: cleared.append(role))
+def test_recovery_clears_degradation_even_after_incident_history_ages_out(circuits):
     circuits.note_incident(ROLE, CUDA, 'overnight fault')
     circuits.clock.advance(25 * HOUR)
     assert circuits.decide(ROLE, CUDA).reason == '0 incident(s) in the window'
-    circuits.note_recovery(ROLE, CUDA)
-    circuits.note_recovery(ROLE, CUDA)
-    assert cleared == [ROLE]
+    assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['degradation'] is not None
+    circuits.note_recovery(ROLE, CUDA, admission=circuits.decide(ROLE, CUDA))
+    after = circuits.path().read_bytes()
+    circuits.note_recovery(ROLE, CUDA, admission=circuits.decide(ROLE, CUDA))
+    assert circuits.path().read_bytes() == after
     reborn = ProviderCircuits(circuits.path().parent, clock=circuits.clock)
-    reborn.note_recovery(ROLE, CUDA)
-    assert cleared == [ROLE]
+    reborn.note_recovery(ROLE, CUDA, admission=reborn.decide(ROLE, CUDA))
+    assert reborn.snapshot_all() == {}
+    assert circuits.path().read_bytes() == after
 
 
 def test_recovery_without_a_marker_touches_nothing(circuits, monkeypatch):
     monkeypatch.setattr(profile_state, 'load_state', lambda home=None: (_ for _ in ()).throw(AssertionError('no state read')))
-    circuits.note_recovery(ROLE, CUDA)
+    circuits.note_recovery(ROLE, CUDA, admission=circuits.decide(ROLE, CUDA))
 
 
 def test_a_status_snapshot_reads_the_circuits_of_the_home_it_describes(tmp_path, monkeypatch):

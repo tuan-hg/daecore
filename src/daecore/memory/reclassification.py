@@ -79,7 +79,9 @@ def _owed_classifier_transition(config) -> ClassifierTransitionPlan | None:
     if target is None:
         raise ValueError('the packaged classifier has no durable version')
     reason = 'version_transition' if version_owed else 'memory_stamp_debt'
-    journal_material = f'{current or "unanchored"}->{target}:{reason}'
+    # Anchors can be split by interruption after either commit. They are
+    # observations, not the identity of the obligation recovery must finish.
+    journal_material = f'{target}:{reason}'
     journal_id = 'classifier-' + hashlib.sha256(
         journal_material.encode('utf-8')
     ).hexdigest()[:16]
@@ -119,13 +121,14 @@ def _memory_stamp_debt(config) -> int:
 def _preview_classifier_transition(config, plan: ClassifierTransitionPlan) -> dict:
     """Read the complete owed scope without locks, models, or mutation."""
     from daecore.memory.facet_restamp import needs_facet_restamp
-    from daecore.memory.store import MemoryStore
+    from daecore.memory.sqlcipher_backend import RecordPopulationPreview
 
-    store = MemoryStore(config, create=False, recovery_ro=True)
+    store = _existing_transition_store(config, recovery_ro=True)
     try:
-        population = store.backend.preview_record_population()
+        population = store.backend.preview_record_population() if store is not None else RecordPopulationPreview((), 0, 0)
     finally:
-        store.close()
+        if store is not None:
+            store.close()
     corpus_rows, _ = _corpus_reclassify_scope(config)
     if corpus_rows:
         _resolve_corpus_reclassify_configs(config, corpus_rows)
@@ -143,6 +146,16 @@ def _preview_classifier_transition(config, plan: ClassifierTransitionPlan) -> di
         records_requiring_hold=population.records_requiring_hold,
         corpus_rows=len(corpus_rows),
     )
+
+
+def _existing_transition_store(config, *, recovery_ro: bool = False):
+    """A corpus-only transition never creates a phantom memory authority."""
+    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+
+    try:
+        return MemoryStore(config, create=False, recovery_ro=recovery_ro)
+    except StoreNotProvisionedError:
+        return None
 
 
 def _corpus_reclassify_scope(config) -> tuple[list[dict], int]:
@@ -427,8 +440,8 @@ def _anchor_classifier_version(config, store) -> None:
     """Write the classifier-version anchors after successful reclassification.
 
     Index-side write is skipped when no index exists yet (nothing to anchor);
-    store-side always runs (a MemoryStore always has a memory_dir once
-    constructed). The two storage surfaces cannot share one transaction, so an
+    store-side runs only for an existing memory authority. The two storage
+    surfaces cannot share one transaction, so an
     interrupt can leave them split. Callers catch that interrupt and require a
     safe ``memory reclassify`` rerun instead of printing a success summary.
 
@@ -449,6 +462,7 @@ def _anchor_classifier_version(config, store) -> None:
     from daecore.inference import classifier as cc
     from daecore.memory.facet_restamp import write_store_meta
     from daecore.storage.index_generations import index_exists
+    from daecore.testing.crashpoints import crashpoint
 
     version = cc.CLASSIFIER_BUNDLE.classifier_version
     if index_exists(config.index_path):
@@ -458,7 +472,10 @@ def _anchor_classifier_version(config, store) -> None:
             conn.commit()
         finally:
             conn.close()
-    write_store_meta(store, 'classifier_version', version)
+        crashpoint('classifier-index-anchored')
+    if store is not None:
+        write_store_meta(store, 'classifier_version', version)
+        crashpoint('classifier-store-anchored')
 
 
 def _reclassify_retry_command() -> str:
@@ -507,17 +524,18 @@ def execute_classifier_transition(
     flow,
     stream,
     operation_type: str = 'daecore.cli.memory.reclassify.apply',
+    fence=None,
 ) -> ClassifierTransitionStatus:
     """Execute one already-owed transition under its recovery fence.
 
     The memory owner controls the global scope, lock, backup, cutover, and
-    recovery evidence. Command adapters supply only an admitted operation type
-    and presentation sink.
+    recovery evidence. A containing update can supply its active fence; the
+    same owned work then returns without reopening that caller's transaction.
     """
     from daecore.daemon.filelock import acquire_held_lock
     from daecore.daemon.maintenance.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.manifest import MaintenancePhase
-    from daecore.memory.store import MemoryStore
+    from daecore.memory.location import resolve_memory_store_location
     from daecore.operations.runtime import domain_operation_scope
     from daecore.storage.index_generations import (
         GenerationLeaseHeldError,
@@ -525,9 +543,9 @@ def execute_classifier_transition(
     )
 
     def _run(*, fence) -> ClassifierTransitionStatus:
-        store = MemoryStore(config)
+        store = _existing_transition_store(config)
         try:
-            lock_path = store.memory_dir / 'reclassify.lock'
+            lock_path = resolve_memory_store_location(config).store_dir / 'reclassify.lock'
             flow.stage(
                 'preflight',
                 'Acquiring reclassification lock',
@@ -564,7 +582,15 @@ def execute_classifier_transition(
                     term.fix_hint('daecore memory reclassify', stream=sys.stderr)
                     return ClassifierTransitionStatus.FAILED
         finally:
-            store.close()
+            if store is not None:
+                store.close()
+
+    if fence is not None:
+        from daecore.operations.context import current_operation_context
+
+        if current_operation_context() is not fence.operation_context or not fence.operation_context.offline_ready:
+            raise RuntimeError('classifier transition requires its active containing fence')
+        return _run(fence=fence)
 
     journal_id = transition.journal_id
     with domain_operation_scope(operation_type) as operation:
@@ -672,6 +698,7 @@ def _execute_classifier_transition_locked(
     )
     from daecore.paths import home
     from daecore.storage.index_generations import index_exists
+    from daecore.testing.crashpoints import crashpoint
 
     cutover_started = False
 
@@ -736,7 +763,7 @@ def _execute_classifier_transition_locked(
     # preflight failure can then verify and reopen the actual current state
     # instead of falsely demanding the pre-hold frozen identity.
     begin_authoritative_restamp()
-    records = store.list_records(include_inactive=True)
+    records = store.list_records(include_inactive=True) if store is not None else []
 
     # Store-owned memory is installation-global. Reclassification must never
     # interpret provenance workspace_id as a membership boundary.
@@ -751,7 +778,7 @@ def _execute_classifier_transition_locked(
             f'{len(corpus_rows)} corpus row(s)'
         ),
     )
-    term.step('info', 'store', detail=str(store.memory_dir), stream=stream)
+    term.step('info', 'store', detail=str(store.memory_dir) if store is not None else 'not provisioned', stream=stream)
     stale = sum(1 for r in memory_records if needs_facet_restamp(r))
     term.step(
         'info', 'memory',
@@ -942,6 +969,7 @@ def _execute_classifier_transition_locked(
                 restamped = restamp_records(
                     store, memory_records, classifier=classifier, on_progress=bar.update,
                 )
+            crashpoint('classifier-memory-restamped')
         if corpus_rows:
             with term.Progress(
                 'Reclassifying corpus', len(corpus_rows),
@@ -954,6 +982,7 @@ def _execute_classifier_transition_locked(
                     on_progress=bar.update,
                     workspace_configs=workspace_configs,
                 )
+            crashpoint('classifier-corpus-restamped')
     except KeyboardInterrupt:
         # The owned-memory re-stamp is one store transaction and the corpus
         # pass is another: an interrupt leaves each population wholly
@@ -1026,10 +1055,6 @@ def recover_classifier_transition(config, journal_id: str, *, fence) -> None:
     """Finish the exact classifier obligation named by an adopted journal."""
     import io
 
-    from daecore.daemon.filelock import acquire_held_lock
-    from daecore.memory.store import MemoryStore
-    from daecore.storage.index_generations import generation_lease
-
     transition = _owed_classifier_transition(config)
     if transition is None:
         return
@@ -1037,22 +1062,9 @@ def recover_classifier_transition(config, journal_id: str, *, fence) -> None:
         raise RuntimeError(
             "classifier recovery journal does not match the current obligation"
         )
-    store = MemoryStore(config)
-    try:
-        lock = acquire_held_lock(store.memory_dir / "reclassify.lock")
-        if lock is None:
-            raise RuntimeError("classifier recovery is owned by another writer")
-        with lock, generation_lease(config.index_path):
-            status = _execute_classifier_transition_locked(
-                config=config,
-                store=store,
-                expected_transition=transition,
-                flow=_RecoveryFlow(),
-                fence=fence,
-                stream=io.StringIO(),
-            )
-    finally:
-        store.close()
+    status = execute_classifier_transition(
+        config, transition, flow=_RecoveryFlow(), fence=fence, stream=io.StringIO(),
+    )
     if status is not ClassifierTransitionStatus.COMPLETED:
         raise RuntimeError("classifier recovery did not complete")
     if _owed_classifier_transition(config) is not None:

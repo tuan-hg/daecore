@@ -18,7 +18,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore.cli import update_commands
 from daecore.daemon import activation, update
 from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.contract import Initiator
@@ -144,47 +143,43 @@ def test_durable_maintenance_intent_refuses_real_children(
     assert 'maintenance' in combined.lower()
 
 
-def test_update_yields_shared_admission_to_its_offline_migration(
-    isolated_control: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The child refresh must not wait on its parent update's shared lease."""
-    child_entered_exclusive = False
+@pytest.mark.parametrize('restart_service', [False, True])
+def test_update_yields_shared_admission_to_its_candidate_owner(
+    isolated_control, tmp_path, monkeypatch, restart_service,
+):
+    from types import SimpleNamespace
 
-    def _offline_child(_command, **_kwargs):
-        nonlocal child_entered_exclusive
-        lease = acquire_operation_admission_lease(
-            exclusive=True,
-            timeout_sec=0.1,
-        )
-        if lease is None:
-            return 1
-        child_entered_exclusive = True
+    from daecore.daemon import update_transaction as transaction
+
+    payload = {
+        'id': 'a' * 32, 'candidate': str(tmp_path / 'candidate'),
+        'home': str(tmp_path), 'cwd': str(tmp_path / 'removed-source'),
+    }
+    monkeypatch.setattr(transaction, '_read_request', lambda *_a, **_kw: (payload, tmp_path))
+    entered = []
+    def child(_argv, **kwargs):
+        assert _argv[1:4] == ['-I', '-m', 'daecore.daemon.update_transaction']
+        assert ('--defer-service-start' in _argv) is not restart_service
+        assert kwargs['cwd'] == str(tmp_path)
+        lease = acquire_operation_admission_lease(exclusive=True, timeout_sec=0.1)
+        assert lease is not None, 'candidate waited on its own parent'
+        entered.append(True)
         lease.release()
-        return 0
-
-    monkeypatch.setattr(update_commands, '_run', _offline_child)
-    monkeypatch.setattr(
-        update_commands, '_remaining_reconcile_rules',
-        lambda *_args, **_kwargs: [],
-    )
-    action = update_commands._ReconcileAction(
-        'schema', ('refresh', '--all'),
-    )
-
-    with operation_scope(
-        'daecore.cli.update', initiator=Initiator.CLI,
-    ):
-        ok, error = update_commands._converge_data_migrations(
-            'C:/runtime/daecore.exe',
-            'C:/workspace',
-            [action],
-            expected_version='0.2.0',
-        )
-
-    assert ok is True
-    assert error is None
-    assert child_entered_exclusive is True
+        assert kwargs['capture_output'] is True
+        transaction._write(tmp_path / 'result.json', {
+            'id': payload['id'], 'request_sha256': transaction._sha(payload),
+            'status': 'committed', 'detail': 'verified', 'daemon_restarted': False,
+        })
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+    monkeypatch.setattr(transaction.subprocess, 'run', child)
+    lock = update.acquire_update_lock(activation.update_lock_path())
+    assert lock is not None
+    try:
+        with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
+            assert transaction.dispatch(update_lock=lock, restart_service=restart_service).status == 'committed'
+    finally:
+        lock.release()
+    assert entered == [True]
 
 
 def test_live_update_lock_admits_its_marked_child_through_the_disabled_gate(

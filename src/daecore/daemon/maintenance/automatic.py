@@ -51,6 +51,7 @@ def _recovery_config(config_override: Any | None = None):
 def attempt_automatic_maintenance_recovery(
     *,
     config_override: Any | None = None,
+    restart_daemon: bool = True,
 ) -> AutomaticRecoveryResult:
     """Apply one journal-proven disposition, or leave the barrier closed."""
     status = read_maintenance_status()
@@ -70,9 +71,23 @@ def attempt_automatic_maintenance_recovery(
             action=status.action,
         )
     try:
+        from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+
+        manifest = read_maintenance_manifest()
+        if manifest is not None and manifest.operation_journal_kind == 'runtime-update-v1':
+            from daecore.daemon.update_transaction import recover_pending
+
+            outcome = recover_pending(restart_service=restart_daemon)
+            if outcome is None or outcome.status not in {'committed', 'failed-restored'}:
+                raise RuntimeError(outcome.detail if outcome is not None else 'update request is missing')
+            return AutomaticRecoveryResult(
+                AutomaticRecoveryState.RECOVERED, operation=manifest.operation_type,
+                reason=outcome.detail,
+            )
         decision = recover_offline_maintenance(
             _recovery_config(config_override),
             apply=True,
+            restart_daemon=restart_daemon,
         )
     except Exception as exc:  # exact domain errors vary by operation adapter
         return AutomaticRecoveryResult(

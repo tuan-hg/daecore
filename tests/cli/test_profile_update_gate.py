@@ -39,6 +39,12 @@ def test_no_served_index_needs_no_transition_rebuild():
     )
 
 
+def test_present_base_index_is_debt_even_when_execution_stamps_match():
+    assert update_commands._embedding_transition_required(
+        _identity('cpu.c1', generation=None), profile.get_profile('cpu.c1'),
+    )
+
+
 def test_profile_record_rewrites_when_its_runtime_target_is_stale():
     current = Path('C:/runtime/current')
     record = profile.build_activation_record(
@@ -54,6 +60,7 @@ def test_profile_record_rewrites_when_its_runtime_target_is_stale():
         requested_mode='auto', requested_source='auto',
         current_runtime=current, runtime_version='1.24.4',
         runtime_distribution='onnxruntime',
+        profile_suspect=False,
     )
 
 
@@ -143,19 +150,6 @@ def test_model_preparation_cannot_be_skipped_during_profile_activation():
     assert 'activation prerequisite' in reason
 
 
-def test_profile_only_drift_runs_its_registered_refresh_command():
-    action = update_commands._ReconcileAction(
-        'embedding-compatibility', ('refresh', '--all'),
-    )
-
-    assert update_commands._migration_commands('daecore', [action]) == [
-        ['daecore', 'refresh', '--all'],
-    ]
-    assert update_commands._pending_reconcile_hint([action]) == (
-        'run `daecore refresh --all`'
-    )
-
-
 def test_suspect_runtime_requires_a_fresh_proof(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     profile.invalidate_cache()
@@ -174,4 +168,23 @@ def test_suspect_runtime_requires_a_fresh_proof(tmp_path, monkeypatch):
         requested_mode='cpu', requested_source='explicit',
         current_runtime=None, runtime_version='1.24.4',
         runtime_distribution='onnxruntime',
+        profile_suspect=profile.effective_suspect(profile.active_profile()) is not None,
+    )
+
+
+def test_classifier_ledger_degradation_requires_fresh_update_proof(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    selected = profile.get_profile('cuda-hybrid.c1')
+    profile.write_activation(
+        requested_mode='cuda', requested_source='explicit', profile=selected,
+        runtime_target=None, onnx_runtime_version='1.24.4', selection_reason='test', verification_detail='test',
+    )
+    record = profile.load_state_strict()
+    assert record.suspect is None
+    kwargs = dict(target_profile=selected, requested_mode='cuda', requested_source='explicit',
+                  current_runtime=None, runtime_version='1.24.4', runtime_distribution='onnxruntime-gpu')
+    assert not update_commands._profile_record_needs_rewrite(record, **kwargs, profile_suspect=False)
+    profile.incidents.default_circuits().note_incident(profile.ModelRole.BULK_CLASSIFICATION, 'CUDAExecutionProvider', 'native fault')
+    assert update_commands._profile_record_needs_rewrite(
+        record, **kwargs, profile_suspect=profile.effective_suspect(profile.active_profile()) is not None,
     )

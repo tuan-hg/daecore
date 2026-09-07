@@ -205,20 +205,14 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         '_spawn_and_wait_with_backoff',
     )
 
-    # The update transition owner holds the lifecycle maintenance lease from
-    # before the daemon stop and provably releases it before any replacement
-    # daemon spawns: a spawn under an active maintenance lease is refused, so
-    # the release must precede the restart on every path.
+    # Normal update's candidate releases its complete offline fence before
+    # restoring service; the paired-activation contract below remains separate.
     transaction = _function_source(
-        'src/daecore/daemon/activation.py', 'run_update_transition',
+        'src/daecore/daemon/update_transaction.py', '_execute',
     )
-    assert 'acquire_lifecycle_lease' in transaction
-    assert 'LifecycleMode.MAINTENANCE' in transaction
-    assert 'operation="update"' in transaction
-    locked = _function_source(
-        'src/daecore/daemon/activation.py', '_run_update_transition_locked',
-    )
-    assert locked.index('stop_active_daemon') < locked.index('_move_pair')
+    assert 'enter_offline_maintenance(' in transaction
+    assert transaction.index('verify(') < transaction.index('restart_runtime_daemon(exe)')
+    assert 'fence.restart_on_reopen = False' in transaction
     verify = _function_source(
         'src/daecore/daemon/activation.py', '_PairSwap.verify_and_commit',
     )

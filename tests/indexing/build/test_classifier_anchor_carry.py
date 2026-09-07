@@ -45,13 +45,13 @@ def test_carried_anchor_stops_the_permanent_false_reclassify(tmp_path):
 
     # Before the carry-forward the new generation has no anchor at all.
     assert _resolve_classifier_fingerprint(
-        storage.get_meta(candidate, 'classifier_version'), store_anchor, True,
+        storage.get_meta(candidate, 'classifier_version'), store_anchor, True, has_store=True,
     ) is None, 'a missing index anchor must read as drift'
 
     _carry_classifier_anchor(candidate, serving)
 
     assert _resolve_classifier_fingerprint(
-        storage.get_meta(candidate, 'classifier_version'), store_anchor, True,
+        storage.get_meta(candidate, 'classifier_version'), store_anchor, True, has_store=True,
     ) == store_anchor, 'a carried anchor must agree with the store'
 
 

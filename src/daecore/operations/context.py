@@ -34,6 +34,7 @@ class OperationContext:
     registry_generation: str
     effective_posture: Posture
     started_monotonic: float = field(default_factory=time.monotonic)
+    _preparing_checkpoint: bool = field(default=False, init=False, repr=False)
     deadline_monotonic: float | None = None
     _capability: object = field(default_factory=object, repr=False)
     _nonce: str = field(default_factory=lambda: secrets.token_hex(16), repr=False)
@@ -152,12 +153,21 @@ class OperationContext:
             and effect is Effect.DESTROY
             and self._offline_phase == "verifying"
         )
+        checkpoint_bookkeeping = (
+            self._preparing_checkpoint
+            and self._offline_phase == 'fenced'
+            and (
+                (authority is Authority.CANONICAL_STORE and effect is Effect.MUTATE)
+                or authority is Authority.RECOVERY_ARTIFACT
+            )
+        )
         if (
             self.descriptor.minimum_posture is Posture.OFFLINE
             and effect is not Effect.OBSERVE
             and self._offline_phase not in {"cutover", "rollback"}
             and not recovery_preparation
             and not recovery_finalization
+            and not checkpoint_bookkeeping
         ):
             raise OperationAuthorityError(
                 "offline mutation requires a durable cutover or rollback phase"
@@ -188,6 +198,39 @@ class OperationContext:
 
 def current_operation_context() -> OperationContext | None:
     return _current_context.get()
+
+
+@contextmanager
+def checkpoint_preparation_scope() -> Iterator[None]:
+    """Let the checkpoint owner record its bookkeeping before model/data cutover.
+
+    This does not enlarge the descriptor's claims or admit another actor.
+    Runtime, index and configuration mutation remain blocked. Only the
+    existing checkpoint engine enters this scope around its sealed snapshot.
+    """
+    current = current_operation_context()
+    if current is None or current.descriptor.minimum_posture is not Posture.OFFLINE:
+        yield
+        return
+    if not current.offline_ready:
+        raise OperationAuthorityError('checkpoint preparation requires a fenced offline owner')
+    if current._offline_phase in {'cutover', 'rollback'}:
+        # Recovery may adopt before preparation finished; the ordinary mutation
+        # guard already permits bookkeeping in these durable phases.
+        yield
+        return
+    if current._offline_phase != 'fenced':
+        raise OperationAuthorityError('checkpoint preparation requires a fenced offline owner')
+    if not all(current.descriptor.permits(authority, effect) for authority, effect in (
+        (Authority.CANONICAL_STORE, Effect.MUTATE), (Authority.RECOVERY_ARTIFACT, Effect.MUTATE),
+    )):
+        raise OperationAuthorityError('checkpoint preparation exceeds the operation grant')
+    previous = current._preparing_checkpoint
+    current._preparing_checkpoint = True
+    try:
+        yield
+    finally:
+        current._preparing_checkpoint = previous
 
 
 def _mint_operation_context(
@@ -232,6 +275,7 @@ def activate_operation_context(context: OperationContext) -> Iterator[OperationC
 __all__ = [
     "OperationContext",
     "activate_operation_context",
+    "checkpoint_preparation_scope",
     "current_operation_context",
     "require_operation_authority",
 ]

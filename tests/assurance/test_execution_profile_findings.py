@@ -100,6 +100,31 @@ def test_suspect_profile_is_a_distinct_warning(tmp_path, monkeypatch) -> None:
     assert result.reason_code == "profile_suspect_degraded"
 
 
+def test_classifier_health_derives_from_ledger_without_mutating_profile(tmp_path, monkeypatch):
+    profile = _seed_profile(tmp_path, monkeypatch, profile_id='cuda-hybrid.c1')
+    role = profile.ModelRole.WRITE_CLASSIFICATION
+    profile.record_suspect(profile.ModelRole.RERANKING, 'independent reranker fault')
+    original = profile.state_path().read_bytes()
+    circuits = profile.incidents.default_circuits()
+    circuits.note_incident(role, 'CUDAExecutionProvider', 'classifier fault')
+    assert profile.state_path().read_bytes() == original
+    snapshot = profile.status_snapshot(include_live=False)
+    assert set(snapshot['suspect']) == {'reranking', 'write_classification'}
+    provider = AccelerationProvider(status_supplier=lambda: _accel_status(('CUDAExecutionProvider', 'CPUExecutionProvider')))
+    result = provider.observe(_health(provider.provider_id))
+    assert result.reason_code == 'profile_suspect_degraded'
+    assert result.counts['profile_suspect'] == 2
+    circuits.note_recovery(role, 'CUDAExecutionProvider', admission=circuits.decide(role, 'CUDAExecutionProvider'))
+    assert profile.state_path().read_bytes() == original
+    assert set(profile.status_snapshot(include_live=False)['suspect']) == {'reranking'}
+
+
+def test_inactive_classifier_provider_does_not_degrade_a_cpu_profile(tmp_path, monkeypatch):
+    profile = _seed_profile(tmp_path, monkeypatch, profile_id='cpu.c1')
+    profile.incidents.default_circuits().note_incident(profile.ModelRole.WRITE_CLASSIFICATION, 'CUDAExecutionProvider', 'prior CUDA fault')
+    assert profile.status_snapshot(include_live=False)['suspect'] is None
+
+
 def test_corrupt_profile_state_is_a_distinct_warning(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     state = execution_profile.state_path()

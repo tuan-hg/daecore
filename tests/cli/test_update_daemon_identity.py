@@ -279,9 +279,8 @@ def test_offline_transition_refuses_an_older_candidate_before_staging(
     request = activation.UpdateActivationRequest(
         target_version='1.0.0', candidate_version='1.0.0',
         requirement_version='1.0.0',
-        runtime_root=runtime_root, profile_id='cpu.v1', requested_mode='cpu',
-        requested_source='explicit', selection_reason='test',
-        embedding_execution_change=False, served_generation=None,
+        runtime_root=runtime_root, requested_mode='cpu',
+        requested_source='explicit',
         skip_models=True, restart_daemon=False, predecessor_exe=None,
         new_update_state=update.update_state_payload(update.UpdateState(
             source_kind='published', installed_version='1.0.0',

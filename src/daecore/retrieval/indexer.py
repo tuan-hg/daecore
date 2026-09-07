@@ -35,9 +35,6 @@ from daecore.inference.providers import (
 from daecore.inference.providers import (
     rerank_providers as rerank_providers,
 )
-from daecore.inference.providers import (
-    write_classifier_providers as write_classifier_providers,
-)
 from daecore.observability import profile_io as _profile_io
 from daecore.parsers import expand_paths
 from daecore.retrieval.ingest_governor import (
@@ -5084,7 +5081,7 @@ def _build_global_index_leased(
         embedder_providers=embedder_providers,
     )
     classifier_providers = (
-        write_classifier_providers()
+        ["CPUExecutionProvider"]
         if residency_decision.mode
         is residency.ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER
         else None

@@ -1,5 +1,6 @@
 """Accelerated batch geometry follows the live device picture, never a swept constant."""
 import os
+from dataclasses import asdict
 
 import pytest
 
@@ -63,22 +64,43 @@ def test_padded_length_snaps_to_the_tokenizer_multiple():
     assert padded_length(768) == 768
 
 
+def test_cached_observation_cannot_credit_later_allocations_as_new_capacity():
+    reading = _reading(process_budget_mib=7256, process_used_mib=6000)
+    geometry = SessionGeometry(WIDE, reading, session_resident=True)
+    capacity, rows = geometry.capacity_bytes, geometry.rows_for(768)
+    for _ in range(5):
+        geometry.note_completed_batch(rows, 768)
+        # DirectML marshals a new Python object for the same cached reading.
+        assert not geometry.observe_budget(DeviceMemory(**asdict(reading)))
+        assert (geometry.capacity_bytes, geometry.rows_for(768)) == (capacity, rows)
+    # Another classifier can refresh the process cache during this batch,
+    # before its allocation. Newer than our last read is not new enough.
+    concurrent_reading = _reading(process_budget_mib=7256, process_used_mib=6000)
+    geometry.note_completed_batch(rows + 1, 768)
+    geometry.observe_budget(concurrent_reading)
+    assert geometry.capacity_bytes == capacity
+    allocated = WIDE.batch_bytes(rows + 1, 768)
+    fresh = _reading(process_budget_mib=7256, process_used_mib=6000 + allocated // MIB)
+    geometry.observe_budget(fresh)
+    assert geometry.rows_for(768) == rows
+
+
 class TestCapacity:
     def test_capacity_is_what_other_processes_leave_bounded_by_the_process_budget(self):
         reading = _reading(total_mib=8192, device_used_mib=3000, process_budget_mib=7000, process_used_mib=1000)
         # others hold 2000 MiB -> 6192 left physically; the budget (7000) is looser
-        assert reading.capacity_bytes(session_bytes=500 * MIB, headroom_bytes=500 * MIB, own_bytes=None) == (8192 - 2000 - 500 - 500) * MIB
+        assert reading.capacity_bytes(session_bytes=500 * MIB, headroom_bytes=500 * MIB, own_bytes=1000 * MIB) == (8192 - 2000 - 500 - 500) * MIB
         tighter = _reading(total_mib=8192, device_used_mib=3000, process_budget_mib=5000, process_used_mib=1000)
-        assert tighter.capacity_bytes(session_bytes=500 * MIB, headroom_bytes=500 * MIB, own_bytes=None) == (5000 - 500 - 500) * MIB
+        assert tighter.capacity_bytes(session_bytes=500 * MIB, headroom_bytes=500 * MIB, own_bytes=1000 * MIB) == (5000 - 500 - 500) * MIB
 
     def test_without_a_process_figure_the_callers_own_estimate_stands_in(self):
         reading = _reading(total_mib=8192, device_used_mib=3000)
         assert reading.capacity_bytes(session_bytes=500 * MIB, headroom_bytes=500 * MIB, own_bytes=1000 * MIB) == (8192 - 2000 - 500 - 500) * MIB
-        assert reading.capacity_bytes(session_bytes=500 * MIB, headroom_bytes=500 * MIB, own_bytes=None) is None
+        assert reading.capacity_bytes(session_bytes=500 * MIB, headroom_bytes=500 * MIB, own_bytes=None) == (8192 - 3000 - 500 - 500) * MIB
 
     def test_a_budget_alone_still_answers(self):
         reading = _reading(total_mib=8192, process_budget_mib=7000, process_used_mib=100)
-        assert reading.capacity_bytes(session_bytes=0, headroom_bytes=0, own_bytes=None) == 7000 * MIB
+        assert reading.capacity_bytes(session_bytes=0, headroom_bytes=0, own_bytes=None) == 6900 * MIB
 
     def test_nothing_known_answers_unknown(self):
         assert _reading(total_mib=8192).capacity_bytes(session_bytes=0, headroom_bytes=0, own_bytes=None) is None
@@ -112,8 +134,9 @@ def test_the_memory_limit_is_the_session_plus_its_capacity():
 def test_the_plan_follows_other_processes_not_this_sessions_own_arena():
     """The runtime arena keeps freed blocks, so this session's own growth must
     not shrink its plan; another application claiming memory must."""
-    session = SessionGeometry(WIDE, _reading(total_mib=8192, device_used_mib=700, process_budget_mib=7600, process_used_mib=700))
+    session = SessionGeometry(WIDE, _reading(total_mib=8192, device_used_mib=700, process_budget_mib=7600, process_used_mib=700), session_resident=True)
     rows = session.rows_for(768)
+    session.note_completed_batch(rows, 768)
     # our own arena grew by 3 GB: device use and process use rise together
     assert session.observe_budget(_reading(total_mib=8192, device_used_mib=3700, process_budget_mib=7600, process_used_mib=3700)) is False
     assert session.rows_for(768) == rows
@@ -128,8 +151,9 @@ def test_the_plan_follows_other_processes_not_this_sessions_own_arena():
 def test_without_a_process_figure_the_high_water_mark_stands_in_for_own_use():
     """Linux CUDA has no per-process figure: the session's own resident cost
     plus its largest planned batch is what is subtracted from device use."""
-    session = SessionGeometry(WIDE, _reading(total_mib=8192, device_used_mib=700))
+    session = SessionGeometry(WIDE, _reading(total_mib=8192, device_used_mib=700), session_resident=True)
     rows = session.rows_for(768)
+    session.note_completed_batch(rows, 768)
     own = WIDE.session_bytes + WIDE.batch_bytes(rows, 768)
     grown = _reading(total_mib=8192, device_used_mib=(700 * MIB + own) // MIB)
     assert session.observe_budget(grown) is False
@@ -163,10 +187,40 @@ def test_rows_per_length_are_fixed_for_the_session_until_capacity_moves():
     session = SessionGeometry(WIDE, _reading(total_mib=8192, process_budget_mib=7256, process_used_mib=0))
     rows = session.rows_for(768)
     assert session.rows_for(768) == rows
-    assert session.observe_budget(_reading(total_mib=8192, process_budget_mib=7000, process_used_mib=6000)) is False
+    assert session.observe_budget(_reading(total_mib=8192, process_budget_mib=7000, process_used_mib=0)) is False
     assert session.rows_for(768) == rows
     assert session.observe_budget(_reading(total_mib=8192, process_budget_mib=3500, process_used_mib=0)) is True
     assert session.rows_for(768) < rows
+
+
+@pytest.mark.parametrize('device_picture', [True, False])
+def test_neighboring_sessions_remain_charged_to_physical_and_process_capacity(device_picture):
+    reading = _reading(
+        device_used_mib=7000 if device_picture else None,
+        process_used_mib=6000, process_budget_mib=7256,
+    )
+    session = SessionGeometry(GEOMETRY, reading, session_resident=True)
+    available = (8192 - 1000 - 6000 if device_picture else 7256 - 6000) * MIB
+    assert session.capacity_bytes == max(0, available - GEOMETRY.headroom(8192 * MIB))
+    assert session.rows_for(768) <= 2
+
+
+def test_planned_but_unexecuted_batches_cannot_claim_neighbor_allocations():
+    reading = _reading(device_used_mib=657, process_used_mib=657, process_budget_mib=7256)
+    session = SessionGeometry(GEOMETRY, reading, session_resident=True)
+    assert session.rows_for(768) == 8
+    changed = _reading(device_used_mib=6200, process_used_mib=6200, process_budget_mib=7256)
+    assert session.observe_budget(changed)
+    # Planning did not allocate an arena: the other session's new footprint
+    # cannot be reclaimed by this session's speculative high-water estimate.
+    assert session.capacity_bytes == (7256 - 6200) * MIB - GEOMETRY.headroom(8192 * MIB)
+    assert session.rows_for(768) == 1
+
+
+def test_new_session_does_not_credit_residency_before_construction():
+    reading = _reading(device_used_mib=6000, process_used_mib=6000, process_budget_mib=7256)
+    session = SessionGeometry(GEOMETRY, reading)
+    assert session.capacity_bytes == max(0, (7256 - 6000) * MIB - GEOMETRY.session_bytes - GEOMETRY.headroom(8192 * MIB))
 
 
 def test_plan_batches_groups_longest_first_within_each_padded_length():
@@ -196,6 +250,33 @@ def test_geometry_refuses_impossible_envelopes(bad):
 
 
 class TestDeviceMemoryProbe:
+    def test_allocation_during_a_probe_cannot_make_old_usage_earn_new_credit(self, monkeypatch):
+        from dataclasses import replace
+
+        total, used = 32 * 1024 * MIB, 20 * 1024 * MIB
+        row = GEOMETRY.batch_bytes(1, GEOMETRY.max_tokens)
+        budget = used + GEOMETRY.headroom(total) + int(1.2 * row)
+        first = DeviceMemory('CUDAExecutionProvider', 'test', total, None, budget, used, ('dxgi',))
+        geometry = SessionGeometry(GEOMETRY, first, session_resident=True)
+        capacity = geometry.capacity_bytes
+        assert geometry.rows_for(768) == 1
+        monkeypatch.setattr(device_memory.os, 'name', 'nt')
+        monkeypatch.setattr(device_memory, '_dxgi_reading', lambda provider: replace(first))
+
+        def device_probe(provider):
+            # DXGI has already sampled usage. CUDA finishes its reading after
+            # the other caller completes an allocation in the same process.
+            geometry.note_completed_batch(1, 768)
+            return DeviceMemory(provider, 'test', total, used + row, None, None, ('cudart',))
+
+        monkeypatch.setattr(device_memory, '_cudart_reading', device_probe)
+        merged = device_memory._probe('CUDAExecutionProvider')
+        geometry.observe_budget(merged)
+        assert (geometry.capacity_bytes, geometry.rows_for(768)) == (capacity, 1)
+        fresh = DeviceMemory('CUDAExecutionProvider', 'test', total, used + row, budget, used + row, ('dxgi', 'cudart'))
+        geometry.observe_budget(fresh)
+        assert (geometry.capacity_bytes, geometry.rows_for(768)) == (capacity, 1)
+
     def test_cpu_has_no_device_budget(self):
         assert device_memory.device_memory('CPUExecutionProvider') is None
 

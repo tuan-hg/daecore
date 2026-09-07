@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 CPU_PROVIDER = 'CPUExecutionProvider'
 CUDA_PROVIDER = 'CUDAExecutionProvider'
@@ -61,25 +61,30 @@ class DeviceMemory:
     process_budget_bytes: int | None
     process_used_bytes: int | None
     sources: tuple[str, ...]
+    # Kept through memoization and worker transport. A caller must not credit
+    # allocations completed after this observation against its old usage.
+    observed_at_ns: int = field(default_factory=time.perf_counter_ns)
 
     def capacity_bytes(
         self, *, session_bytes: int, headroom_bytes: int, own_bytes: int | None,
     ) -> int | None:
         """Bytes a session may plan its batches with, beyond the session itself.
 
-        Other processes' use is the device-wide use less this process's own
-        (``own_bytes``: the DXGI figure where the platform has one, else the
-        caller's estimate), so this process's own arena growth never shrinks
-        its plan while another application claiming memory does. The process
-        budget bounds the result where the OS grants one.
+        ``own_bytes`` is this session's resident/arena estimate, never the
+        entire process footprint. Other sessions in the same process consume
+        both physical room and the process budget. Before construction the
+        caller supplies zero; an unknown own footprint earns no credit.
         """
-        own = self.process_used_bytes if self.process_used_bytes is not None else own_bytes
+        own = max(0, own_bytes or 0)
+        for used in (self.process_used_bytes, self.device_used_bytes):
+            if used is not None:
+                own = min(own, max(0, used))
         limits: list[int] = []
-        if self.device_used_bytes is not None and own is not None:
+        if self.device_used_bytes is not None:
             others = max(0, self.device_used_bytes - own)
             limits.append(self.total_bytes - others)
-        if self.process_budget_bytes is not None:
-            limits.append(self.process_budget_bytes)
+        if self.process_budget_bytes is not None and self.process_used_bytes is not None:
+            limits.append(self.process_budget_bytes - max(0, self.process_used_bytes - own))
         if not limits:
             return None
         return max(0, min(limits) - session_bytes - headroom_bytes)
@@ -116,6 +121,7 @@ def device_memory(provider: str, *, max_age_seconds: float = _CACHE_SECONDS) -> 
 
 
 def _probe(provider: str) -> DeviceMemory | None:
+    started_at_ns = time.perf_counter_ns()
     process = _guarded(_dxgi_reading, provider) if os.name == 'nt' else None
     device = None
     if provider == CUDA_PROVIDER:
@@ -144,6 +150,13 @@ def _probe(provider: str) -> DeviceMemory | None:
             for reading in (process, device)
             if reading is not None
             for source in reading.sources
+        ),
+        # The readings are not atomic. An allocation may complete while a
+        # slower native/subprocess probe is still running, so merged usage
+        # cannot earn the freshness of the last probe to finish.
+        observed_at_ns=min(
+            started_at_ns,
+            *(reading.observed_at_ns for reading in (process, device) if reading is not None),
         ),
     )
 

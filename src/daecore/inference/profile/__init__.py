@@ -84,6 +84,33 @@ from daecore.inference.profile.state import (
 PROFILE_STATUS_SCHEMA = 1
 
 
+def effective_suspect(
+    active: ActiveProfile, *, home: Path | None = None, provider_circuits: dict | None = None,
+) -> dict[str, dict[str, str]] | None:
+    """Combine raw profile markers with the active classifier ledger's truth.
+
+    Classifier degradation is never copied into the operating record. An
+    incident on an inactive provider cannot degrade a selected CPU profile.
+    """
+    classifier_roles = (ModelRole.BULK_CLASSIFICATION, ModelRole.WRITE_CLASSIFICATION)
+    scopes = {role.value for role in classifier_roles}
+    markers = {
+        scope: dict(marker)
+        for scope, marker in (active.record.suspect or {}).items()
+        if scope not in scopes
+    } if active.record is not None else {}
+    snapshot = incidents.circuits_for(home).snapshot_all() if provider_circuits is None else provider_circuits
+    for role in classifier_roles:
+        placement = active.profile.placement(role)
+        entry = snapshot.get(f'{role.value}:{placement.provider}', {})
+        degradation = entry.get('degradation')
+        if placement.provider != CPU_PROVIDER:
+            degradation = snapshot.get('ledger', {}).get('degradation') or degradation
+        if placement.served and degradation is not None:
+            markers[role.value] = dict(degradation)
+    return markers or None
+
+
 def status_snapshot(
     home: Path | None = None,
     *,
@@ -98,6 +125,7 @@ def status_snapshot(
     """
     active = active_profile(home)
     record = active.record
+    provider_circuits = incidents.circuits_for(home).snapshot_all()
     return {
         "schema": PROFILE_STATUS_SCHEMA,
         "active_profile": active.profile.profile_id,
@@ -128,12 +156,12 @@ def status_snapshot(
             else None
         ),
         "pending": dict(record.pending) if record and record.pending else None,
-        "suspect": dict(record.suspect) if record and record.suspect else None,
+        "suspect": effective_suspect(active, home=home, provider_circuits=provider_circuits),
         "live": circuit.snapshot_all() if include_live else None,
         # Provider incident circuits are durable (they survive restarts), so
         # they render for every caller, daemon or not — from the ledger of
         # the home this snapshot describes.
-        "provider_circuits": incidents.circuits_for(home).snapshot_all(),
+        "provider_circuits": provider_circuits,
     }
 
 
@@ -167,6 +195,7 @@ __all__ = [
     "clear_pending",
     "clear_suspect",
     "distribution_for_mode",
+    "effective_suspect",
     "get_compatibility_contract",
     "get_profile",
     "invalidate_cache",

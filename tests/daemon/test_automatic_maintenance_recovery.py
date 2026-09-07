@@ -82,7 +82,7 @@ def test_exact_recovery_runs_once_and_reports_the_adjudicated_owner(monkeypatch)
     )
     monkeypatch.setattr(
         "daecore.daemon.maintenance.automatic.recover_offline_maintenance",
-        lambda candidate, *, apply: calls.append((candidate, apply))
+        lambda candidate, *, apply, restart_daemon: calls.append((candidate, apply, restart_daemon))
         or SimpleNamespace(
             operation_type="daecore.cli.store.restore",
             reason="the trusted checkpoint restores the predecessor",
@@ -91,10 +91,29 @@ def test_exact_recovery_runs_once_and_reports_the_adjudicated_owner(monkeypatch)
 
     result = attempt_automatic_maintenance_recovery()
 
-    assert calls == [(config, True)]
+    assert calls == [(config, True, True)]
     assert result.state is AutomaticRecoveryState.RECOVERED
     assert result.operation == "daecore.cli.store.restore"
     assert "trusted checkpoint" in result.reason
+
+
+def test_boot_update_recovery_defers_service_start_to_its_caller(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        'daecore.daemon.maintenance.automatic.read_maintenance_status', lambda: _status(),
+    )
+    monkeypatch.setattr(
+        'daecore.daemon.maintenance.manifest.read_maintenance_manifest',
+        lambda: SimpleNamespace(operation_journal_kind='runtime-update-v1', operation_type='update'),
+    )
+    monkeypatch.setattr(
+        'daecore.daemon.update_transaction.recover_pending',
+        lambda *, restart_service: calls.append(restart_service)
+        or SimpleNamespace(status='committed', detail='verified'),
+    )
+    result = attempt_automatic_maintenance_recovery(restart_daemon=False)
+    assert result.recovered
+    assert calls == [False]
 
 
 def test_failed_recovery_preserves_the_barrier_and_owner_action(monkeypatch) -> None:

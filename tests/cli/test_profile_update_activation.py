@@ -84,47 +84,6 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
             stderr=stderr.getvalue(),
         )
 
-    def test_pending_transition_names_the_command_that_completes_it(self):
-        result = self._render(activation.ActivationOutcome(
-            status='staged-pending',
-            detail=(
-                'the staged runtime uses a different corpus embedding '
-                'execution than the served index'
-            ),
-            target_dir=Path('C:/rt/daecore-9.9.9'),
-        ))
-
-        self.assertEqual(result.rc, exit_codes.OK)
-        self.assertIn('waiting for an index rebuild', result.stdout)
-        self.assertIn('different corpus embedding execution', result.stdout)
-        self.assertIn('fix: daecore refresh', result.stdout)
-        self.assertIn('new hardware settings are ready', result.stdout)
-        self.assertNotIn('without a final check', result.stdout)
-        # Staged is not promoted: the run is OK, but no provenance is claimed.
-        result.receipt.assert_not_called()
-
-    def test_a_corpus_execution_change_is_declared_in_the_request(self):
-        served = up._ServedEmbeddingIdentity(
-            'legacy-embed-space.v0',
-            'CPUExecutionProvider',
-            'int8-cpu',
-            'int8-cpu',
-            7,
-        )
-        result = self._render(
-            activation.ActivationOutcome(
-                status='staged-pending',
-                detail='the served index owes new corpus vectors',
-                target_dir=Path('C:/rt/daecore-9.9.9'),
-            ),
-            served=served,
-        )
-
-        request = result.requests[0]
-        self.assertTrue(request.embedding_execution_change)
-        self.assertEqual(request.served_generation, 7)
-        self.assertEqual(result.rc, exit_codes.OK)
-
     def test_restored_failure_says_which_runtime_is_serving_now(self):
         result = self._render(activation.ActivationOutcome(
             status='failed-restored',

@@ -39,7 +39,7 @@ class _Fence:
 def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
     tmp_path, monkeypatch, failure_stage,
 ):
-    config = SimpleNamespace(index_path=tmp_path / 'missing-index.db')
+    config = SimpleNamespace(index_path=tmp_path / 'missing-index.db', memory_root=tmp_path / 'projects')
     record = SimpleNamespace(content_type='observation', content='record')
 
     def _records(include_inactive):
@@ -61,7 +61,7 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
         return fence
 
     monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: config)
-    monkeypatch.setattr('daecore.memory.store.MemoryStore', lambda _config: store)
+    monkeypatch.setattr('daecore.memory.store.MemoryStore', lambda _config, **_kwargs: store)
     monkeypatch.setattr(
         memory,
         '_owed_classifier_transition',
@@ -132,7 +132,10 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
 def test_recovery_refuses_an_obligation_that_reappears_before_return(
     tmp_path,
     monkeypatch,
+    offline_store_replacement_authority,
 ) -> None:
+    from daecore.operations.context import current_operation_context
+
     transition = memory.ClassifierTransitionPlan("old", "new", "classifier-test")
     obligations = iter((transition, transition))
     store = SimpleNamespace(memory_dir=tmp_path, close=lambda: None)
@@ -142,7 +145,7 @@ def test_recovery_refuses_an_obligation_that_reappears_before_return(
         "_execute_classifier_transition_locked",
         lambda **_kwargs: memory.ClassifierTransitionStatus.COMPLETED,
     )
-    monkeypatch.setattr("daecore.memory.store.MemoryStore", lambda _cfg: store)
+    monkeypatch.setattr("daecore.memory.store.MemoryStore", lambda _cfg, **_kwargs: store)
     monkeypatch.setattr(
         "daecore.daemon.filelock.acquire_held_lock",
         lambda _path: nullcontext(),
@@ -154,7 +157,7 @@ def test_recovery_refuses_an_obligation_that_reappears_before_return(
 
     with pytest.raises(RuntimeError, match="outstanding obligation"):
         memory.recover_classifier_transition(
-            SimpleNamespace(index_path=tmp_path / "index.db"),
+            SimpleNamespace(index_path=tmp_path / "index.db", memory_root=tmp_path / 'projects'),
             "classifier-test",
-            fence=object(),
+            fence=SimpleNamespace(operation_context=current_operation_context()),
         )

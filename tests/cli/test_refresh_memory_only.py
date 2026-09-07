@@ -60,20 +60,32 @@ def test_refresh_all_rebuilds_an_existing_memory_only_index(
     assert calls == ["global"]
 
 
-def test_memory_only_refresh_gate_refuses_unowned_corpus_rows(tmp_path):
+@pytest.mark.parametrize('population', ['chunk', 'overflow_parent'])
+def test_memory_only_refresh_gate_refuses_unowned_corpus_rows(tmp_path, population):
     """A lost registry must not turn corpus rows into disposable state."""
     from tests._helpers.chunks import projected_chunk
 
     config = _config(tmp_path)
     conn = storage.open_db(config.index_path)
     storage.init_schema(conn, embed_dim=3)
-    storage.insert_chunk(
-        conn,
-        chunk=projected_chunk(workspace_id="ws-lost"),
-        embedding=[1.0, 0.0, 0.0],
-        now_epoch=1,
-    )
+    chunk = projected_chunk('abcdefghijk', workspace_id="ws-lost")
+    if population == 'chunk':
+        storage.insert_chunk(conn, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)
+    else:
+        from daecore.chunking import HybridChunkGeometry
+
+        counter = SimpleNamespace(identity='test-character-counter', count_total=len)
+        geometry = HybridChunkGeometry(counter=counter, max_total_tokens=8).project([chunk])
+        assert len(geometry.overflow_parents) == 1
+        storage.stage_chunk_parent(conn, chunk=geometry.overflow_parents[0], now_epoch=1)
     conn.commit()
     conn.close()
 
     assert _memory_only_global_index_exists(config) is False
+    from daecore.cli.retrieval_commands.refresh import _run_offline_rebuild
+    from daecore.workspace.registry import load_registry
+
+    before = config.index_path.read_bytes()
+    with pytest.raises(RuntimeError, match='workspace registry is absent'):
+        _run_offline_rebuild(config, None, reembed_only=False, registry_override=load_registry())
+    assert config.index_path.read_bytes() == before

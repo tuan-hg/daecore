@@ -227,14 +227,13 @@ def capture(
         package_fingerprints,
         plan_reconciliations,
         resolve_classifier_fingerprint,
-        store_classifier_version,
+        store_classifier_state,
     )
 
     if include_store_axis:
         eligible = eligible_rules(config)
     else:
-        # The classifier rule's subject is the store, which this pass must not
-        # open: eligibility for a store rule opens it, so only the
+        # Classifier population eligibility can open the store, so only the
         # index-subject rules are offered for assessment here.
         eligible = eligible_rules(
             config, tuple(rule for rule in RECONCILE_RULES if rule.subject == 'index'),
@@ -250,9 +249,9 @@ def capture(
     axes: dict[str, str | None] = dict(index_axes)
     probed = ['schema_version', 'embedder_model']
     if include_store_axis:
-        store_classifier = store_classifier_version(config)
+        store_classifier, has_store = store_classifier_state(config)
         axes['classifier_version'] = resolve_classifier_fingerprint(
-            index_classifier, store_classifier, has_index,
+            index_classifier, store_classifier, has_index, has_store=has_store,
         )
         probed.append('classifier_version')
 

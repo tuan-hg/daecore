@@ -151,6 +151,8 @@ INTERNAL_OPERATION_TYPES: Mapping[str, str] = {
     "execution-profile-transition": _op(
         "internal", "execution profile transition",
     ),
+    "runtime-update": _op('internal', 'runtime update'),
+    "runtime-update-cleanup": _op('internal', 'runtime update cleanup'),
     "key-material-provision": _op("internal", "key material provision"),
     "key-material-management": _op("internal", "key material management"),
     "recovery-checkpoint-create": _op("internal", "recovery checkpoint create"),
@@ -845,6 +847,33 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
         initiator=Initiator.INTERNAL,
         claims=_STORE_WRITE_CLAIMS,
+    )
+    descriptors[INTERNAL_OPERATION_TYPES['runtime-update']] = _descriptor(
+        INTERNAL_OPERATION_TYPES['runtime-update'],
+        initiator=Initiator.INTERNAL,
+        **_offline_spec(
+            'daemon.activation',
+            claims=_claims(
+                (Authority.CONTROL_PLANE, Effect.MUTATE),
+                (Authority.CONFIGURATION, Effect.MUTATE),
+                (Authority.RUNTIME, Effect.REPLACE),
+                (Authority.HOST_INTEGRATION, Effect.MUTATE),
+                (Authority.CANONICAL_STORE, Effect.REPLACE),
+                (Authority.INDEX_GENERATION, Effect.REPLACE),
+                (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+                (Authority.KEY_MATERIAL, Effect.MUTATE),
+            ),
+        ),
+    )
+    descriptors[INTERNAL_OPERATION_TYPES['runtime-update-cleanup']] = _descriptor(
+        INTERNAL_OPERATION_TYPES['runtime-update-cleanup'],
+        initiator=Initiator.INTERNAL,
+        claims=_claims(
+            (Authority.RUNTIME, Effect.REPLACE),
+            (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+        ),
+        recovery=RecoveryKind.RETRY_FROM_START,
+        idempotency=Idempotency.IDEMPOTENT,
     )
     descriptors[INTERNAL_OPERATION_TYPES["assurance-repair-admission"]] = _descriptor(
         INTERNAL_OPERATION_TYPES["assurance-repair-admission"],

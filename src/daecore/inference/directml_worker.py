@@ -146,6 +146,22 @@ def _validate_providers(raw: Any) -> list[str]:
     return providers
 
 
+def _bind_session_provider(session: Any, providers: list[str]) -> None:
+    """Require the requested lead and leave runtime recovery to the role owner.
+
+    ORT can silently substitute CPU during construction and retry on CPU
+    after an execution-provider failure. Neither may keep the requested
+    accelerated identity. This does not prohibit qualified CPU shape nodes.
+    """
+    session.disable_fallback()
+    actual = session.get_providers()
+    if not providers or not actual or actual[0] != providers[0]:
+        raise RuntimeError(
+            f'Execution provider {providers[0] if providers else "<missing>"} '
+            f'did not load as requested; realized providers: {actual}'
+        )
+
+
 def _worker_main(connection) -> None:
     sessions: dict[str, Any] = {}
     embedders: dict[str, Any] = {}
@@ -234,6 +250,7 @@ def _handle_worker_request(
             sess_options=_build_session_options(message["options"]),
             providers=providers,
         )
+        _bind_session_provider(session, providers)
         sessions[session_id] = session
         return _session_metadata(session)
 
@@ -263,6 +280,19 @@ def _handle_worker_request(
         ):
             raise ValueError("DirectML feeds must be a string-keyed object")
         return session.run(output_names, feeds)
+
+    if operation == "session_memory":
+        required = {"schema", "request_id", "operation", "session_id", "fresh"}
+        if set(message) != required or not isinstance(message["fresh"], bool):
+            raise ValueError("DirectML session-memory request has unexpected fields")
+        if str(message["session_id"]) not in sessions:
+            raise RuntimeError("DirectML session is no longer available")
+        from dataclasses import asdict
+
+        from daecore.inference.device_memory import device_memory
+
+        reading = device_memory(_DML_PROVIDER, max_age_seconds=0 if message["fresh"] else 2.0)
+        return None if reading is None else asdict(reading)
 
     if operation == "release_session":
         required = {"schema", "request_id", "operation", "session_id"}
@@ -680,6 +710,27 @@ class DirectMLSession:
     def get_outputs(self) -> list[_NodeArg]:
         return list(self._outputs)
 
+    def device_memory(self, *, fresh: bool = False):
+        """Read the serving worker's budget, never the caller's DXGI usage.
+
+        Like local probes this is best-effort. A dead worker is still
+        surfaced by run(), where the role's one recovery policy owns it.
+        """
+        from daecore.inference.device_memory import DeviceMemory
+
+        with self._state_lock:
+            try:
+                result, _generation = _CLIENT.request(
+                    "session_memory",
+                    {"session_id": self._session_id, "fresh": fresh},
+                    timeout_sec=self._operation_timeout_sec,
+                    start=False,
+                    generation=self._generation,
+                )
+                return None if result is None else DeviceMemory(**result)
+            except (DirectMLWorkerError, TypeError, ValueError):
+                return None
+
     def run(self, output_names, feeds):
         with self._state_lock:
             try:
@@ -852,13 +903,15 @@ def create_resident_session(
     options = resident_session_options(log_severity_level=log_severity_level)
     if disable_cpu_fallback:
         options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
-    return ort.InferenceSession(
+    session = ort.InferenceSession(
         str(model_path),
         sess_options=options,
         providers=provider_entries(
             providers, cuda_memory_limit_bytes=cuda_memory_limit_bytes,
         ),
     )
+    _bind_session_provider(session, providers)
+    return session
 
 
 def create_embedder(

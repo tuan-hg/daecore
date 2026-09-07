@@ -15,6 +15,24 @@ from daecore.relay import (
 REPLACEMENT_REQUEST_SCHEMA = 1
 
 
+def installed_payload_sha256(runtime_root: Path) -> str:
+    """Bind a continuation to installed package bytes, not only its RECORD."""
+    package = installed_package_root(runtime_root)
+    if package is None or not package.is_dir():
+        raise RuntimeError('candidate has no installed Daecore package')
+    digest = hashlib.sha256()
+    for path in sorted(package.rglob('*')):
+        if '__pycache__' in path.parts or path.suffix == '.pyc':
+            continue
+        if path.is_symlink():
+            raise RuntimeError('candidate package contains a symbolic link')
+        if path.is_file():
+            name = path.relative_to(package).as_posix().encode('utf-8')
+            digest.update(len(name).to_bytes(8, 'big') + name)
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def _fingerprint(
     package_root: Path,
     version: str,
