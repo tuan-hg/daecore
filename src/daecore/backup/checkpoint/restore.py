@@ -682,6 +682,21 @@ def _restore_checkpoint_owned(
                 if plan.custody_binding_required:
                     _bind_restored_custody(config, home, master_key)
                 record_count = _verify_live_state(home, manifest, master_key)
+                # Verify checkpoint bytes before converting the restored copy.
+                # The sealed checkpoint and its historical hashes stay intact.
+                from daecore.security.key_material import derive_project_key
+                from daecore.storage.encrypted import open_encrypted_db
+                from daecore.storage.query_projection import upgrade_queries
+
+                for project in manifest['canonical']['projects']:
+                    conn = open_encrypted_db(
+                        home / 'projects' / project['id'] / 'store.enc',
+                        derive_project_key(master_key, project['id']),
+                    )
+                    try:
+                        upgrade_queries(conn)
+                    finally:
+                        conn.close()
                 erasure_refused_count = _enforce_erasure_authority(
                     config, home, master_key,
                 )

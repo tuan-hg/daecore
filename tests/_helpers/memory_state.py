@@ -60,7 +60,7 @@ def _rebuild_projection_outbox(
 
 def _replace_records_for_fixture(backend, conn, records: dict[str, MemoryRecord]) -> None:
     from daecore.memory.reference_cleanup import owned_record_references
-    from daecore.memory.sqlcipher_backend import _RECORD_INSERT_SQL, _record_row
+    from daecore.memory.sqlcipher_backend import _write_record
     from daecore.memory.validation import validate_record
 
     ordered = sorted(records.values(), key=lambda record: (record.created_at, record.id))
@@ -74,10 +74,8 @@ def _replace_records_for_fixture(backend, conn, records: dict[str, MemoryRecord]
     conn.execute(
         'DELETE FROM records WHERE id NOT IN (SELECT record_id FROM record_holds)'
     )
-    conn.executemany(
-        _RECORD_INSERT_SQL,
-        (_record_row(record, payload=payload) for record, payload in payloads),
-    )
+    for record, payload in payloads:
+        _write_record(conn, record, payload)
     references = [
         ('record', record.id, target_id)
         for record, payload in payloads

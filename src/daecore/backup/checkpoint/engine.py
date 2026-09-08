@@ -185,13 +185,15 @@ def _meta_change_identity(conn: Any) -> tuple[str, int]:
 
 
 def _project_change_identity(conn: Any) -> str:
+    from daecore.storage.query_projection import QUERY_TABLES
+
     tables = tuple(
         str(row[0])
         for row in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' "
             "AND name NOT LIKE 'sqlite_%' ORDER BY name"
         ).fetchall()
-        if str(row[0]) not in _PROJECT_CHANGE_EXCLUSIONS
+        if str(row[0]) not in _PROJECT_CHANGE_EXCLUSIONS | QUERY_TABLES
     )
     queries = tuple(
         (table, f'SELECT * FROM "{table.replace(chr(34), chr(34) * 2)}"', ())

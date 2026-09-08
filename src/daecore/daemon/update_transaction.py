@@ -463,16 +463,33 @@ def _converge_data(config, fence) -> dict:
 
 
 def _converge(config, request, directory, state, fence) -> None:
+    from daecore.backup.checkpoint.verify import load_manifest
     from daecore.daemon import runtime, update
     from daecore.daemon.maintenance.manifest import MaintenancePhase
     from daecore.inference import profile
     from daecore.inference.accelerator import runtime_install_plan
     from daecore.inference.model.prepare import prepare_models
+    from daecore.security.key_material import derive_project_key, resolve_master
+    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.query_projection import upgrade_queries
     from daecore.testing.crashpoints import crashpoint
 
     _capture_preimage(config, request, directory, state, fence)
     if fence.manifest.phase is MaintenancePhase.FENCED:
         fence.mark_cutover()
+    checkpoint, _ = load_manifest(Path(state['checkpoint']['path']))
+    projects = checkpoint['canonical']['projects']
+    if projects:
+        master = resolve_master(config=config).key
+        for project in projects:
+            store_path = paths.home() / 'projects' / project['id'] / 'store.enc'
+            if not store_path.is_file() or store_path.is_symlink():
+                raise RuntimeError('a checkpointed canonical store is unavailable during query conversion')
+            conn = open_encrypted_db(store_path, derive_project_key(master, project['id']))
+            try:
+                upgrade_queries(conn, after_batch=lambda progress: crashpoint('update-query-' + progress['phase']))
+            finally:
+                conn.close()
     if "new_profile" not in state:
         selected, mode, source, reason = _select_profile(request)
         record = profile.build_activation_record(

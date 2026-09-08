@@ -54,6 +54,10 @@ def test_create_copy_rename_keeps_the_checked_records_contract(
             'CREATE INDEX idx_records_superseded_by '
             'ON records(superseded_by)'
         )
+        from daecore.storage.query_projection import QUERY_TRIGGERS
+
+        for statement in QUERY_TRIGGERS:
+            connection.execute(statement)
         connection.commit()
 
         stored = connection.execute(
@@ -91,6 +95,10 @@ def test_constraint_changes_remain_a_schema_mismatch() -> None:
             'CREATE INDEX idx_records_superseded_by '
             'ON records(superseded_by)'
         )
+        from daecore.storage.query_projection import QUERY_TRIGGERS
+
+        for statement in QUERY_TRIGGERS:
+            connection.execute(statement)
         connection.commit()
 
         with pytest.raises(EncryptedSchemaMismatchError, match='checked contract'):

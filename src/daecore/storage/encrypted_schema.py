@@ -19,11 +19,14 @@ from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.sqlite_identity import sql_contract_tokens
+from daecore.storage.query_projection import (
+    EVENT_ACTIVITY_DDL, QUERY_DDL, QUERY_INDEX_DDL, QUERY_INDEXES, QUERY_TABLES, QUERY_TRIGGERS,
+    RECORD_QUERIES_DDL, RECORDS_FTS_DDL,
+)
 
-# Version 11 adds the record-incarnation coordinate used by final erasure.
-# The value is opaque, survives restore/import, and changes only when content
-# is deliberately remembered as a new record incarnation.
-ENCRYPTED_SCHEMA_VERSION = 11
+# Version 12 adds indexed chronology. Canonical record/event payloads and
+# incarnation identities are unchanged; the updater owns conversion from 11.
+ENCRYPTED_SCHEMA_VERSION = 12
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -480,9 +483,11 @@ CURRENT_DDL = (
     MIRROR_RECONCILE_STATE_DDL,
     DURABLE_REFERENCE_INDEX_DDL,
     RUNTIME_STATE_DDL,
+    *QUERY_DDL,
 )
 
 INDEX_DDL = (
+    *QUERY_INDEX_DDL,
     "CREATE INDEX IF NOT EXISTS idx_records_origin ON records(origin, origin_subtype)",
     "CREATE INDEX IF NOT EXISTS idx_records_superseded_by ON records(superseded_by)",
     "CREATE INDEX IF NOT EXISTS idx_events_record_id ON events(record_id)",
@@ -520,6 +525,7 @@ EXPECTED_ENCRYPTED_TABLES = frozenset(
         "mirror_reconcile_state",
         "durable_reference_index",
         "runtime_state",
+        *QUERY_TABLES,
     }
 )
 EXPECTED_ENCRYPTED_INDEXES = frozenset(
@@ -539,7 +545,7 @@ def open_store_snapshot(path: Path, key: bytes):
     conn = open_encrypted_db(path, key, mode='recovery-ro')
     try:
         conn.execute('BEGIN')
-        validate_encrypted_schema(conn)
+        validate_checkpoint_schema(conn)
         yield conn
     finally:
         try:
@@ -564,7 +570,7 @@ def read_encrypted_store_identity(conn: Any) -> dict[str, object]:
         'SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM projection_outbox',
     ).fetchone()
     return {
-        'semantic_sha256': semantic_database_digest(conn),
+        'semantic_sha256': semantic_database_digest(conn, exclude_tables=QUERY_TABLES),
         'schema_version': str(schema_row[0]),
         'record_count': record_count,
         'projection_outbox_count': int(outbox_row[0]),
@@ -605,10 +611,28 @@ def _schema_inventory(
 def validate_encrypted_schema(conn: Any) -> None:
     """Validate the exact current store without changing durable state."""
 
+    _validate_schema(conn, version=ENCRYPTED_SCHEMA_VERSION, projection=True)
+
+
+def validate_checkpoint_schema(conn: Any) -> None:
+    """Inspect current stores and the named rollback predecessor, read-only."""
+    from daecore.storage.query_projection import PREDECESSOR_SCHEMA, PROGRESS_KEY
+
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='daecore_meta'").fetchone() is None:
+        raise EncryptedSchemaMismatchError('encrypted store is missing required table: daecore_meta')
+    row = conn.execute("SELECT value FROM daecore_meta WHERE key='encrypted_schema_version'").fetchone()
+    if row is not None and str(row[0]) == str(PREDECESSOR_SCHEMA):
+        pending = conn.execute('SELECT 1 FROM daecore_meta WHERE key=?', (PROGRESS_KEY,)).fetchone()
+        _validate_schema(conn, version=PREDECESSOR_SCHEMA, projection=pending is not None)
+    else:
+        validate_encrypted_schema(conn)
+
+
+def _validate_schema(conn: Any, *, version: int, projection: bool) -> None:
+
     tables, indexes, triggers, views = _schema_inventory(conn)
-    # Version first. A non-current store also fails later table checks, but
-    # those describe symptoms. Product code owns only the current contract;
-    # any one-time predecessor conversion remains outside the runtime.
+    # Serving admits only the current schema. Checkpoint inspection and the
+    # fenced updater additionally recognize the named rollback predecessor.
     if 'daecore_meta' not in tables:
         raise EncryptedSchemaMismatchError(
             'encrypted store is missing required table: daecore_meta'
@@ -617,31 +641,40 @@ def validate_encrypted_schema(conn: Any) -> None:
         "SELECT value FROM daecore_meta WHERE key = 'encrypted_schema_version'"
     ).fetchone()
     actual_version = None if row is None else str(row[0]).strip()
-    if actual_version != str(ENCRYPTED_SCHEMA_VERSION):
+    if actual_version != str(version):
         raise EncryptedSchemaMismatchError(
             "encrypted store schema version mismatch: "
-            f"runtime={ENCRYPTED_SCHEMA_VERSION}, store={actual_version or 'missing'}"
+            f"runtime={version}, store={actual_version or 'missing'}"
             "; this runtime only opens the current store schema. Convert the "
             "store before starting this runtime; the failed open did not change it"
         )
-    missing_tables = sorted(EXPECTED_ENCRYPTED_TABLES - tables)
+    expected_tables = EXPECTED_ENCRYPTED_TABLES if projection else EXPECTED_ENCRYPTED_TABLES - QUERY_TABLES
+    missing_tables = sorted(expected_tables - tables)
     if missing_tables:
         raise EncryptedSchemaMismatchError(
             "encrypted store is missing required tables: " + ", ".join(missing_tables)
         )
     unexpected_tables = sorted(
-        tables - EXPECTED_ENCRYPTED_TABLES - {'sqlite_sequence'}
+        tables - expected_tables - {'sqlite_sequence'}
     )
     if unexpected_tables:
         raise EncryptedSchemaMismatchError(
             'encrypted store contains tables outside the current contract: '
             + ', '.join(unexpected_tables)
         )
-    if triggers:
+    expected_triggers = {
+        sql_contract_tokens(statement.replace('IF NOT EXISTS ', '', 1))[2]: statement
+        for statement in (QUERY_TRIGGERS if projection else ())
+    }
+    if triggers != set(expected_triggers):
         raise EncryptedSchemaMismatchError(
-            'encrypted store contains triggers outside the current contract: '
-            + ', '.join(sorted(triggers))
+            'encrypted store triggers differ from the current contract: '
+            + ', '.join(sorted(triggers ^ set(expected_triggers)))
         )
+    for name, statement in expected_triggers.items():
+        actual = conn.execute('SELECT sql FROM sqlite_master WHERE name=?', (name,)).fetchone()[0]
+        if sql_contract_tokens(actual) != sql_contract_tokens(statement.replace('IF NOT EXISTS ', '', 1)):
+            raise EncryptedSchemaMismatchError(f'encrypted store trigger differs from its contract: {name}')
     if views:
         raise EncryptedSchemaMismatchError(
             'encrypted store contains views outside the current contract: '
@@ -661,6 +694,9 @@ def validate_encrypted_schema(conn: Any) -> None:
     checked_contracts = (
         ("records", records_ddl(if_not_exists=False)),
         ("events", events_ddl(if_not_exists=False)),
+        ("records_fts", RECORDS_FTS_DDL.replace('IF NOT EXISTS ', '', 1)),
+        ("record_queries", RECORD_QUERIES_DDL.replace('IF NOT EXISTS ', '', 1)),
+        ("event_activity", EVENT_ACTIVITY_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("memory_source_bindings", bindings_ddl(if_not_exists=False)),
         ("projection_outbox", projection_outbox_ddl(if_not_exists=False)),
         ("stamp_ledger", stamp_ledger_ddl(if_not_exists=False)),
@@ -677,6 +713,8 @@ def validate_encrypted_schema(conn: Any) -> None:
         ),
     )
     for name, expected_ddl in checked_contracts:
+        if not projection and name in QUERY_TABLES:
+            continue
         actual_row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
             (name,),
@@ -695,14 +733,15 @@ def validate_encrypted_schema(conn: Any) -> None:
                 f"encrypted {name} table does not match the current checked "
                 "contract"
             )
-    missing_indexes = sorted(EXPECTED_ENCRYPTED_INDEXES - indexes)
+    expected_indexes = EXPECTED_ENCRYPTED_INDEXES if projection else EXPECTED_ENCRYPTED_INDEXES - QUERY_INDEXES
+    missing_indexes = sorted(expected_indexes - indexes)
     if missing_indexes:
         raise EncryptedSchemaMismatchError(
             "encrypted store is missing required indexes: " + ", ".join(missing_indexes)
         )
     unexpected_indexes = sorted(
         index
-        for index in indexes - EXPECTED_ENCRYPTED_INDEXES
+        for index in indexes - expected_indexes
         if not index.startswith('sqlite_autoindex_')
     )
     if unexpected_indexes:
@@ -710,6 +749,13 @@ def validate_encrypted_schema(conn: Any) -> None:
             'encrypted store contains indexes outside the current contract: '
             + ', '.join(unexpected_indexes)
         )
+    for statement in INDEX_DDL:
+        name = statement.split(' ON ', 1)[0].rsplit(' ', 1)[-1]
+        if name not in expected_indexes:
+            continue
+        actual = conn.execute('SELECT sql FROM sqlite_master WHERE type=? AND name=?', ('index', name)).fetchone()[0]
+        if sql_contract_tokens(actual) != sql_contract_tokens(statement.replace('IF NOT EXISTS ', '', 1)):
+            raise EncryptedSchemaMismatchError(f'encrypted store index differs from its contract: {name}')
     # This was historically called one line after schema validation by the
     # backend. Keeping it inside the validator makes the public contract true:
     # callers cannot accidentally prove only DDL while skipping existing rows

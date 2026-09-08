@@ -105,11 +105,13 @@ def test_existing_noncurrent_store_is_refused_without_self_migration(damage: str
         conn.execute("CREATE TABLE records (id TEXT PRIMARY KEY)")
     conn.commit()
 
-    before = "\n".join(conn.iterdump())
+    # A malformed external-content table may no longer be queryable by
+    # iterdump. Compare the complete database bytes without reading its FTS.
+    before = conn.serialize()
     with pytest.raises(EncryptedSchemaMismatchError):
         init_encrypted_schema(conn)
 
-    assert "\n".join(conn.iterdump()) == before
+    assert conn.serialize() == before
 
 
 _UNCONSTRAINED_EVENTS_DDL = """

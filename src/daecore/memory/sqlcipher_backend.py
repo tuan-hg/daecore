@@ -83,19 +83,24 @@ from daecore.storage.encrypted_schema import (
     validate_encrypted_schema,
 )
 
+from daecore.storage.query_projection import write_event_activity, write_record_query
+
 _RECORD_INSERT_SQL = (
-    "INSERT OR REPLACE INTO records ("
+    "INSERT INTO records ("
     + ", ".join(RECORD_COLUMNS)
     + ") VALUES ("
     + ", ".join("?" for _ in RECORD_COLUMNS)
-    + ")"
+    + ") ON CONFLICT(id) DO UPDATE SET "
+    + ", ".join(f"{column}=excluded.{column}" for column in RECORD_COLUMNS if column != 'id')
+    + " RETURNING rowid"
 )
+
 
 _EVENT_INSERT_SQL = (
     'INSERT INTO events ('
     'event_id, record_id, event_type, created_at, reason, '
     'schema_version, payload'
-    ') VALUES (?,?,?,?,?,?,?)'
+    ') VALUES (?,?,?,?,?,?,?) RETURNING rowid'
 )
 
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
@@ -862,7 +867,8 @@ class SqlcipherBackend:
     @staticmethod
     def _insert_event_core(conn: Any, event: MemoryEvent) -> None:
         payload = event.to_dict()
-        conn.execute(_EVENT_INSERT_SQL, _event_row(event, payload=payload))
+        rowid = conn.execute(_EVENT_INSERT_SQL, _event_row(event, payload=payload)).fetchone()[0]
+        write_event_activity(conn, rowid, payload)
         SqlcipherBackend._replace_reference_index_core(
             conn,
             owner_kind='event',
@@ -884,7 +890,7 @@ class SqlcipherBackend:
         if held is not None:
             raise ValueError(f'record {record.id!r} is held and cannot be mutated')
         payload = record.to_dict()
-        conn.execute(_RECORD_INSERT_SQL, _record_row(record, payload=payload))
+        _write_record(conn, record, payload)
         self._replace_reference_index_core(
             conn,
             owner_kind='record',
@@ -2304,7 +2310,7 @@ class SqlcipherBackend:
                 if kind == 'record':
                     validate_record(item)
                     payload = item.to_dict()
-                    conn.execute(_RECORD_INSERT_SQL, _record_row(item, payload=payload))
+                    _write_record(conn, item, payload)
                     self._replace_reference_index_core(
                         conn,
                         owner_kind='record',
@@ -2417,6 +2423,12 @@ def _decode_transfer_member(kind: str, identity: Any, payload: Any, factory: Any
             f'{kind} {identity!r} payload is malformed ({type(exc).__name__}); '
             'run `daecore doctor --verbose`'
         ) from exc
+
+def _write_record(conn, record, payload):
+    rowid = conn.execute(_RECORD_INSERT_SQL, _record_row(record, payload=payload)).fetchone()[0]
+    write_record_query(conn, rowid, record.id, payload)
+
+
 
 def _record_row(
     record: MemoryRecord,

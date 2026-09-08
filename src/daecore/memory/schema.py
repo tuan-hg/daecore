@@ -396,6 +396,12 @@ class MemoryEventType(str, Enum):
     HOLD_REVALIDATION_FAILED = 'hold_revalidation_failed'
 
 
+ACTIVITY_EVENT_TYPES = (
+    MemoryEventType.CREATED, MemoryEventType.ANNOTATED,
+    MemoryEventType.CORRECTION_REVERTED, MemoryEventType.SUPERSEDED,
+)
+
+
 class MemoryEdgeType(str, Enum):
     COACTIVATED = 'coactivated'
 

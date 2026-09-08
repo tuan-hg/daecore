@@ -174,7 +174,18 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
             "maintenance identity could not open the canonical store read-only"
         ) from exc
     try:
-        raw = store.read_identity_snapshot()
+        from daecore.storage.encrypted_schema import EncryptedSchemaMismatchError
+
+        try:
+            raw = store.read_identity_snapshot()
+        except EncryptedSchemaMismatchError:
+            # The updater may inspect its named predecessor or its durable
+            # conversion progress. Ordinary memory readers remain current-only.
+            from daecore.storage.encrypted_schema import open_store_snapshot, read_encrypted_store_identity
+
+            backend = store.backend
+            with open_store_snapshot(backend.store_path, backend._key) as conn:
+                raw = read_encrypted_store_identity(conn)
     except Exception as exc:
         backend = store.backend
         store_path = getattr(backend, "store_path", None)

@@ -495,6 +495,16 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
 
     monkeypatch.setattr(classifier, "load_default", lambda *args, **kwargs: Model())
     monkeypatch.setattr(indexer, "make_embedder", lambda **kwargs: _FakeEmbedder())
+    from daecore.retrieval.build import identity as build_identity
+    from tests._helpers.chunk_geometry import character_geometry
+
+    # Inference is controlled above; bind its artifact identity and geometry
+    # to local fixture bytes too. This test proves update/rebuild publication.
+    bundle = item.home / 'test-embedder'
+    bundle.mkdir()
+    (bundle / 'model.onnx').write_bytes(b'controlled update model')
+    monkeypatch.setattr(build_identity, 'stage_embedder_bundle', lambda _model: bundle)
+    monkeypatch.setattr(build_identity, 'passage_geometry_for_config', lambda *a, **kw: character_geometry())
     with operation_scope("daecore.cli.refresh", initiator=Initiator.INTERNAL):
         indexer.build_global_index(config, load_registry())
     conn = storage.open_db(config.index_path)
@@ -570,11 +580,13 @@ def test_lost_profile_publication_cannot_pass_readback(installation, monkeypatch
 
 @pytest.mark.parametrize("fail_after_restamp", [False, True])
 @pytest.mark.parametrize("current_anchors", [False, True])
+@pytest.mark.parametrize('predecessor_schema', [False, True])
 def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_together(
     installation,
     monkeypatch,
     fail_after_restamp,
     current_anchors,
+    predecessor_schema,
 ):
     from daecore import storage
     from daecore.inference import classifier
@@ -661,6 +673,18 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
 
         assert plan_current(config) == ()
         assert [r.name for r in plan_current(config, verify_stamps=True)] == ['classifier']
+    if predecessor_schema:
+        from tests._helpers.predecessor_store import make_schema_11
+
+        store = MemoryStore(config, create=False)
+        try:
+            with operation_scope(
+                INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL,
+            ):
+                make_schema_11(store.backend._connection())
+            store_path, store_key = store.backend.store_path, store.backend._key
+        finally:
+            store.close()
     monkeypatch.setattr(
         "daecore.retrieval.indexer.make_embedder",
         lambda **kw: pytest.fail("unchanged vectors must be reused"),
@@ -675,7 +699,24 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
         monkeypatch.setattr(transaction, "_converge_data", fail)
     transaction._execute(item.payload, item.directory)
     assert not read_maintenance_status().active
-    memory_after = _read_record(args, record_id)
+    if predecessor_schema and fail_after_restamp:
+        from daecore.memory.schema import MemoryRecord
+        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.encrypted_schema import EncryptedSchemaMismatchError, validate_encrypted_schema
+        from tests._helpers.predecessor_store import SCHEMA_11_CATALOG, catalog_digest
+
+        conn = open_encrypted_db(store_path, store_key, mode='recovery-ro')
+        try:
+            assert catalog_digest(conn) == SCHEMA_11_CATALOG
+            with pytest.raises(EncryptedSchemaMismatchError):
+                validate_encrypted_schema(conn)
+            memory_after = MemoryRecord.from_dict(json.loads(conn.execute(
+                'SELECT payload FROM records WHERE id=?', (record_id,),
+            ).fetchone()[0]))
+        finally:
+            conn.close()
+    else:
+        memory_after = _read_record(args, record_id)
     corpus_after = _read_chunk(args, chunk_id)
     if fail_after_restamp:
         assert runtime.current_target() == item.old

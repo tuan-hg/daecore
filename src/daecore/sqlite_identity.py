@@ -85,7 +85,7 @@ def _encoded_value(value: Any) -> bytes:
     return b"r" + repr(value).encode("utf-8")
 
 
-def semantic_database_digest(conn: Any) -> str:
+def semantic_database_digest(conn: Any, *, exclude_tables=()) -> str:
     """Hash user-table schemas and row multisets from one SQLite snapshot.
 
     Each row is reduced to a fixed-width digest before sorting. Memory use is
@@ -99,6 +99,8 @@ def semantic_database_digest(conn: Any) -> str:
     ).fetchall()
     for table in tables:
         name = str(table[0])
+        if name in exclude_tables:
+            continue
         schema = str(table[1] or "")
         digest.update(_framed(name.encode("utf-8")))
         digest.update(_framed(schema.encode("utf-8")))

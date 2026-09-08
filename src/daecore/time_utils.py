@@ -20,4 +20,21 @@ def format_time(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace('+00:00', 'Z')
 
 
-__all__ = ['format_time', 'parse_time', 'utc_now']
+def sortable_time(value: str | None) -> str | None:
+    """Normalize optional stored dates to UTC for exact chronological ordering.
+
+    Fixed fractional precision makes string ordering agree with time ordering.
+    Undated or malformed evidence has no temporal position.
+    """
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC).isoformat(timespec='microseconds').replace('+00:00', 'Z')
+    except (ValueError, OverflowError):
+        return None
+
+
+__all__ = ['format_time', 'parse_time', 'sortable_time', 'utc_now']

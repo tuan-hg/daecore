@@ -79,6 +79,10 @@ def test_same_columns_with_an_obsolete_constraint_are_refused() -> None:
     conn.execute(
         'CREATE INDEX idx_records_superseded_by ON records(superseded_by)'
     )
+    from daecore.storage.query_projection import QUERY_TRIGGERS
+
+    for statement in QUERY_TRIGGERS:
+        conn.execute(statement)
     conn.commit()
 
     with pytest.raises(

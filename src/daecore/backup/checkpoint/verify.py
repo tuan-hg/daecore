@@ -427,13 +427,15 @@ _NON_RESTORABLE_PROJECT_TABLES = frozenset(
 
 
 def _canonical_project_row_count(conn: Any) -> int:
+    from daecore.storage.query_projection import QUERY_TABLES
+
     tables = tuple(
         str(row[0])
         for row in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' "
             "AND name NOT LIKE 'sqlite_%' ORDER BY name"
         ).fetchall()
-        if str(row[0]) not in _NON_RESTORABLE_PROJECT_TABLES
+        if str(row[0]) not in _NON_RESTORABLE_PROJECT_TABLES | QUERY_TABLES
     )
     total = 0
     for table in tables:
