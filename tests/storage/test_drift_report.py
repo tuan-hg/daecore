@@ -62,10 +62,10 @@ class CheckVersionDriftTests(unittest.TestCase):
             self.conn.execute(
                 'CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB)'
             )
-        if with_fts:
-            self.conn.executescript(
-                'CREATE VIRTUAL TABLE chunks_fts USING fts5(content, section_path);'
-            )
+        from daecore.storage.search_atoms import init_search_schema
+        init_search_schema(self.conn)
+        if not with_fts:
+            self.conn.execute('DROP TABLE chunks_fts')
         storage.set_meta(self.conn, 'schema_version', version)
         if embedder_dim is not None:
             storage.set_meta(self.conn, 'embedder_dim', embedder_dim)

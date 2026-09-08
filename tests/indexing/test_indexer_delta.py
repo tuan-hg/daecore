@@ -26,12 +26,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from daecore import storage
-from daecore.config import (
-    Config,
-    FusionConfig,
-    LiveReindexConfig,
-    SourceConfig,
-)
+from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.retrieval import indexer
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
 
@@ -70,7 +65,6 @@ def _make_config(repo: Path) -> Config:
         index_path=repo / "index.db",
         embedder_model=storage.DEFAULT_EMBED_MODEL,
         reranker_model=storage.DEFAULT_RERANKER_MODEL,
-        fusion=FusionConfig(),
         sources=(
             SourceConfig(
                 name="docs",

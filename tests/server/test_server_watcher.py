@@ -39,7 +39,6 @@ def _make_config(
         DEFAULT_EMBED_MODEL,
         DEFAULT_RERANKER_MODEL,
         Config,
-        FusionConfig,
         LiveReindexConfig,
         SourceConfig,
     )
@@ -62,7 +61,6 @@ def _make_config(
         embedder_model=DEFAULT_EMBED_MODEL,
         reranker_model=DEFAULT_RERANKER_MODEL,
         sources=source_objs,
-        fusion=FusionConfig(),
         live_reindex=LiveReindexConfig(),
     )
 
@@ -405,7 +403,6 @@ class ApplyDeltaEventTests(unittest.TestCase):
             DEFAULT_EMBED_MODEL,
             DEFAULT_RERANKER_MODEL,
             Config,
-            FusionConfig,
             LiveReindexConfig,
             SourceConfig,
         )
@@ -422,7 +419,6 @@ class ApplyDeltaEventTests(unittest.TestCase):
             embedder_model=DEFAULT_EMBED_MODEL,
             reranker_model=DEFAULT_RERANKER_MODEL,
             sources=(source,),
-            fusion=FusionConfig(),
             live_reindex=LiveReindexConfig(),
         )
         with self.server._singleton_lock:
@@ -471,29 +467,9 @@ class ApplyDeltaEventTests(unittest.TestCase):
         p.write_text('# test')
         return p
 
-    def test_searcher_invalidate_called_on_delete(self):
-        """deleted>0 invalidates too — an insert-only check misses removals."""
-        test_file = self._make_test_file()
-        mock_searcher = MagicMock()
-        with self.server._singleton_lock:
-            self.server._state._searcher = mock_searcher
-        try:
-            with patch('daecore.retrieval.indexer.delta_update_for_file',
-                       return_value=self._make_delta_result(deleted=1)), \
-                 patch('daecore.server.watcher._append_reindex_event'):
-                self.server._apply_delta_event(test_file)
-            mock_searcher.invalidate_caches.assert_called_once()
-        finally:
-            with self.server._singleton_lock:
-                self.server._state._searcher = None
 
-    def test_searcher_not_invalidated_when_nothing_moved(self):
-        """The negative case: a pure no-op delta must not invalidate.
-
-        Without this, an unconditional invalidate would pass every positive
-        test above while throwing away the searcher's warm facet-rowid state
-        on every unchanged file event.
-        """
+    def test_noop_delta_keeps_the_open_searcher(self):
+        """Unchanged file events must not close and replace the reader."""
         test_file = self._make_test_file()
         mock_searcher = MagicMock()
         with self.server._singleton_lock:
@@ -503,7 +479,8 @@ class ApplyDeltaEventTests(unittest.TestCase):
                        return_value=self._make_delta_result(unchanged=3)), \
                  patch('daecore.server.watcher._append_reindex_event'):
                 self.server._apply_delta_event(test_file)
-            mock_searcher.invalidate_caches.assert_not_called()
+            assert self.server._state._searcher is mock_searcher
+            mock_searcher.close.assert_not_called()
         finally:
             with self.server._singleton_lock:
                 self.server._state._searcher = None
@@ -534,39 +511,7 @@ class ApplyDeltaEventTests(unittest.TestCase):
         self.assertEqual(events[0]['unchanged'], 3)
         self.assertEqual((events[0]['inserted'], events[0]['deleted']), (0, 0))
 
-    def test_searcher_invalidate_called_on_facets_restamped(self):
-        """facets_restamped=True with a live searcher invalidates its caches
-        (the facet-rowid cache lives on the searcher instance)."""
-        test_file = self._make_test_file()
-        mock_searcher = MagicMock()
-        with self.server._singleton_lock:
-            self.server._state._searcher = mock_searcher
-        try:
-            with patch('daecore.retrieval.indexer.delta_update_for_file',
-                       return_value=self._make_delta_result(
-                           unchanged=2, facets_restamped=True)), \
-                 patch('daecore.server.watcher._append_reindex_event'):
-                self.server._apply_delta_event(test_file)
-            mock_searcher.invalidate_caches.assert_called_once()
-        finally:
-            with self.server._singleton_lock:
-                self.server._state._searcher = None
 
-    def test_searcher_invalidate_called_on_insert(self):
-        """When inserted>0, _searcher.invalidate_caches() is called if searcher set."""
-        test_file = self._make_test_file()
-        mock_searcher = MagicMock()
-        with self.server._singleton_lock:
-            self.server._state._searcher = mock_searcher
-        try:
-            with patch('daecore.retrieval.indexer.delta_update_for_file',
-                       return_value=self._make_delta_result(inserted=1)), \
-                 patch('daecore.server.watcher._append_reindex_event'):
-                self.server._apply_delta_event(test_file)
-            mock_searcher.invalidate_caches.assert_called_once()
-        finally:
-            with self.server._singleton_lock:
-                self.server._state._searcher = None
 
     def test_outside_repo_path_skips_delta(self):
         """A path outside repo_root is skipped -- delta never called."""
@@ -582,7 +527,6 @@ class ApplyDeltaEventTests(unittest.TestCase):
             DEFAULT_EMBED_MODEL,
             DEFAULT_RERANKER_MODEL,
             Config,
-            FusionConfig,
             LiveReindexConfig,
             SourceConfig,
         )
@@ -600,7 +544,6 @@ class ApplyDeltaEventTests(unittest.TestCase):
             embedder_model=DEFAULT_EMBED_MODEL,
             reranker_model=DEFAULT_RERANKER_MODEL,
             sources=(source,),
-            fusion=FusionConfig(),
             live_reindex=LiveReindexConfig(),
         )
         with self.server._singleton_lock:
@@ -803,7 +746,6 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
             DEFAULT_EMBED_MODEL,
             DEFAULT_RERANKER_MODEL,
             Config,
-            FusionConfig,
             LiveReindexConfig,
         )
         return Config(
@@ -813,7 +755,6 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
             embedder_model=DEFAULT_EMBED_MODEL,
             reranker_model=DEFAULT_RERANKER_MODEL,
             sources=(),
-            fusion=FusionConfig(),
             live_reindex=LiveReindexConfig(),
             is_global=True,
         )

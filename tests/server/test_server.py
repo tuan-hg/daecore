@@ -2,7 +2,6 @@
 import inspect
 import json
 import tempfile
-import types
 import unittest
 from pathlib import Path
 
@@ -40,7 +39,7 @@ class AutoToolRegistrationTests(unittest.TestCase):
         tool_names = set(server.mcp._tools)
         self.assertIn('recall', tool_names)
         self.assertIn('recall_timeline', tool_names)
-        self.assertIn('recall_history', tool_names)
+        self.assertIn('recent_context', tool_names)
         self.assertIn('inspect_memory', tool_names)
         # Generic diagnostic; index rebuild remains operator-only through CLI.
         self.assertNotIn('refresh_archive', tool_names)
@@ -66,7 +65,7 @@ class AutoToolRegistrationTests(unittest.TestCase):
         server, _ = _load_server_with_config(ws_toml)
         tool_names = set(server.mcp._tools)
 
-        for fixed in ('recall', 'recall_timeline', 'recall_history'):
+        for fixed in ('recall', 'recall_timeline', 'recent_context'):
             self.assertIn(fixed, tool_names, f'{fixed} must always register')
 
         # No per-source tools are minted, even for explicitly declared sources.
@@ -83,7 +82,7 @@ class AutoToolRegistrationTests(unittest.TestCase):
         functions = [
             recall_tools.recall,
             recall_tools._make_timeline_recall_tool(),
-            recall_tools._make_history_recall_tool(),
+            recall_tools._make_recent_context_tool(),
         ]
         for function in functions:
             parameters = inspect.signature(function).parameters
@@ -134,63 +133,18 @@ class PublicToolInventoryTests(unittest.TestCase):
         self.assertEqual(registered, PUBLIC_MCP_TOOL_NAMES)
 
 
-class ReconstituteErrorsTests(unittest.TestCase):
-    def test_groups_sibling_bullets_in_canonical_order(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        results = [
-            {
-                'text': 'Sample\n**Fix:** ran the fix',
-                'source': 'errors',
-                'source_path': 'errors.md',
-                'section_path': '## 2026-04-22 — Sample :: Fix',
-                'date': '2026-04-22', 'title': 'Sample', 'score': 0.85,
-            },
-            {
-                'text': 'Some unrelated lesson',
-                'source': 'lessons', 'source_path': 'lessons.md',
-                'section_path': None, 'date': None, 'title': None, 'score': 0.62,
-            },
-            {
-                'text': 'Sample\n**Issue:** the issue',
-                'source': 'errors',
-                'source_path': 'errors.md',
-                'section_path': '## 2026-04-22 — Sample :: Issue',
-                'date': '2026-04-22', 'title': 'Sample', 'score': 0.78,
-            },
-        ]
-        out = server._reconstitute_errors_entries(results)
-        self.assertEqual(len(out), 2)
-        merged = out[0]
-        self.assertIn('**Issue:**', merged['text'])
-        self.assertIn('**Fix:**', merged['text'])
-        self.assertLess(merged['text'].index('**Issue:**'), merged['text'].index('**Fix:**'))
-        self.assertEqual(merged['score'], 0.85)
-
-    def test_passes_non_bullet_chunks_through(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        results = [
-            {'text': 'A', 'section_path': '## A', 'source_path': 'a.md', 'score': 0.9,
-             'title': None, 'date': None, 'source': 'rules'},
-            {'text': 'B', 'section_path': None, 'source_path': 'b.md', 'score': 0.8,
-             'title': None, 'date': None, 'source': 'lessons'},
-        ]
-        out = server._reconstitute_errors_entries(results)
-        self.assertEqual([r['text'] for r in out], ['A', 'B'])
-
-
 class ResolveContextPathTests(unittest.TestCase):
     def test_path_inside_repo_root_resolves(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as tmp:
             doc = Path(tmp) / 'doc.md'
             doc.write_text('hi', encoding='utf-8')
-            from daecore.config import Config, FusionConfig
+            from daecore.config import Config
             cfg = Config(
                 repo_root=Path(tmp),
                 config_path=None,
                 index_path=Path(tmp) / 'index.db',
                 embedder_model='x', reranker_model='y',
-                fusion=FusionConfig(),
                 sources=(),
             )
             resolved = server._resolve_context_path(str(doc), cfg)
@@ -198,7 +152,7 @@ class ResolveContextPathTests(unittest.TestCase):
 
     def test_path_outside_repo_root_rejected(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
-        from daecore.config import Config, FusionConfig
+        from daecore.config import Config
         with tempfile.TemporaryDirectory() as repo_dir, tempfile.TemporaryDirectory() as outside_dir:
             outside_doc = Path(outside_dir) / 'doc.md'
             outside_doc.write_text('hi', encoding='utf-8')
@@ -207,7 +161,6 @@ class ResolveContextPathTests(unittest.TestCase):
                 config_path=None,
                 index_path=Path(repo_dir) / 'index.db',
                 embedder_model='x', reranker_model='y',
-                fusion=FusionConfig(),
                 sources=(),
             )
             result = server._resolve_context_path(str(outside_doc), cfg)
@@ -218,13 +171,12 @@ class ResolveContextPathTests(unittest.TestCase):
 class CollectTermsTests(unittest.TestCase):
     def test_description_and_headings_extracted(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
-        from daecore.config import Config, FusionConfig
+        from daecore.config import Config
         cfg = Config(
             repo_root=Path('.'),
             config_path=None,
             index_path=Path('x.db'),
             embedder_model='x', reranker_model='y',
-            fusion=FusionConfig(),
             sources=(),
         )
         content = (
@@ -239,194 +191,3 @@ class CollectTermsTests(unittest.TestCase):
             terms,
             ['review webhook flow', 'Doc Title', 'First Heading'],
         )
-
-
-class SearchCorpusQueryVariantTests(unittest.TestCase):
-    def test_search_corpus_passes_decomposed_query_variants(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        from daecore.config import FusionConfig
-
-        query = "What caused webhook retries and how should workers handle idempotency?"
-        calls = {}
-
-        class _FakeSearcher:
-            def _rowids_for_facets(self, *_args, **_kwargs):
-                return {1, 2, 3}
-
-            def hybrid_search(self, query_text, query_embedding, **kwargs):
-                calls['query_text'] = query_text
-                calls['query_embedding'] = query_embedding
-                calls['kwargs'] = kwargs
-                return [{'text': 'hit', 'score': 0.9}]
-
-        class _FakeModel:
-            def embed(self, texts, *, input_role):
-                assert input_role == "query"
-                calls['embedded_texts'] = list(texts)
-                for idx, _ in enumerate(calls['embedded_texts'], start=1):
-                    yield f'variant-emb-{idx}'
-
-        old_get_config = server._get_config
-        old_get_searcher = server._get_searcher
-        old_get_model = server._get_model
-        try:
-            server._get_config = lambda: types.SimpleNamespace(
-                fusion=FusionConfig(),
-                sources=(),
-                index_signature=lambda: 'sig-1',
-            )
-            server._get_searcher = lambda: _FakeSearcher()
-            server._get_model = lambda: _FakeModel()
-            out = server._search_corpus(
-                query,
-                'full-emb',
-                top_k=5,
-                top_n=20,
-                dense_threshold=0.35,
-            )
-        finally:
-            server._get_config = old_get_config
-            server._get_searcher = old_get_searcher
-            server._get_model = old_get_model
-
-        self.assertEqual(out[0]['text'], 'hit')
-        self.assertEqual(out[0]['score'], 0.9)
-        self.assertIn('evidence', out[0])
-        self.assertEqual(calls['query_text'], query)
-        self.assertEqual(calls['query_embedding'], 'full-emb')
-        # _QUERY_VARIANT_MAX caps decomposition at the original + ONE subquery
-        # (each variant runs a dense pass per lane — the cap is the dense-time
-        # budget, not a parsing limit).
-        self.assertEqual(
-            calls['kwargs']['query_variants'],
-            [
-                (query, 'full-emb'),
-                ('What caused webhook retries', 'variant-emb-1'),
-            ],
-        )
-        self.assertEqual(
-            calls['embedded_texts'],
-            ['What caused webhook retries'],
-        )
-
-    def test_search_corpus_attaches_evidence_contract(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        from daecore.config import FusionConfig
-
-        class _FakeSearcher:
-            def _rowids_for_facets(self, *_args, **_kwargs):
-                return {1, 2, 3}
-
-            def hybrid_search(self, *_args, **_kwargs):
-                return [{
-                    'chunk_id': 'abc123',
-                    'text': 'hit',
-                    'source': 'lessons',
-                    'source_path': 'docs/lessons.md',
-                    'section_path': '## Hit',
-                    'score': 0.9,
-                }]
-
-        old_get_config = server._get_config
-        old_get_searcher = server._get_searcher
-        old_get_model = server._get_model
-        try:
-            server._get_config = lambda: types.SimpleNamespace(
-                fusion=FusionConfig(),
-                sources=(),
-                index_signature=lambda: 'sig-1',
-            )
-            server._get_searcher = lambda: _FakeSearcher()
-            server._get_model = lambda: types.SimpleNamespace(embed=lambda texts: iter([]))
-            out = server._search_corpus(
-                'query',
-                'emb',
-                top_k=5,
-                top_n=20,
-                dense_threshold=0.35,
-            )
-        finally:
-            server._get_config = old_get_config
-            server._get_searcher = old_get_searcher
-            server._get_model = old_get_model
-
-        evidence = out[0]['evidence']
-        self.assertEqual(evidence['chunk_id'], 'abc123')
-        self.assertEqual(evidence['source_path'], 'docs/lessons.md')
-        self.assertEqual(evidence['retrieval_pipeline'], 'hybrid_rerank')
-        self.assertEqual(evidence['index_signature'], 'sig-1')
-        # Corpus rows never carry pending memory obligations; pending_projection
-        # belongs to the generated-memory channel exclusively.
-        self.assertNotIn('pending_projection', out[0])
-        self.assertNotIn('pending_projection', evidence)
-
-    def test_search_corpus_uses_one_unfiltered_global_search(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        from daecore.config import FusionConfig
-
-        query = "What prior traps apply to this review?"
-        calls = {}
-
-        class _FakeSearcher:
-            def _rowids_for_facets(self, content_types, **kwargs):
-                calls['facet_args'] = (content_types, kwargs)
-                return {1, 2, 3}
-
-            def hybrid_search(self, query_text, query_embedding, **kwargs):
-                calls['query_text'] = query_text
-                calls['query_embedding'] = query_embedding
-                calls['kwargs'] = kwargs
-                return [{
-                    'chunk_id': 'abc123',
-                    'text': 'hit',
-                    'source': 'lessons',
-                    'source_path': 'docs/lessons.md',
-                    'section_path': '## Hit',
-                    'score': 0.9,
-                }]
-
-        class _FakeModel:
-            def embed(self, texts, *, input_role):
-                assert input_role == "query"
-                calls['embedded_texts'] = list(texts)
-                for idx, _ in enumerate(calls['embedded_texts'], start=1):
-                    yield f'variant-emb-{idx}'
-
-        old_get_config = server._get_config
-        old_get_searcher = server._get_searcher
-        old_get_model = server._get_model
-        try:
-            server._get_config = lambda: types.SimpleNamespace(
-                fusion=FusionConfig(),
-                sources=(
-                    types.SimpleNamespace(reconstitute=False),
-                    types.SimpleNamespace(reconstitute=False),
-                ),
-                index_signature=lambda: 'sig-1',
-            )
-            server._get_searcher = lambda: _FakeSearcher()
-            server._get_model = lambda: _FakeModel()
-            out = server._search_corpus(
-                query,
-                'full-emb',
-                top_k=5,
-                top_n=20,
-                dense_threshold=0.35,
-            )
-        finally:
-            server._get_config = old_get_config
-            server._get_searcher = old_get_searcher
-            server._get_model = old_get_model
-
-        self.assertEqual(out[0]['text'], 'hit')
-        self.assertEqual(calls['query_text'], query)
-        self.assertEqual(calls['query_embedding'], 'full-emb')
-        self.assertNotIn('source_filter', calls['kwargs'])
-        self.assertEqual(calls['kwargs']['top_k'], 5)
-        self.assertEqual(calls['kwargs']['top_n'], 20)
-        # The global search is unfiltered by source and by facet; corpus-only
-        # membership is structural — `_rowids_for_facets` returns corpus rowids
-        # exclusively (memory rows come from `_rowids_for_memory`, a separate
-        # channel) and serving always narrows to live corpus_state.
-        self.assertEqual(calls['facet_args'], (None, {'corpus_state': 'live'}))
-        self.assertEqual(calls['kwargs']['facet_rowids'], {1, 2, 3})

@@ -71,6 +71,21 @@ def test_serving_vector_cache_requires_exact_embedding_semantics(tmp_path: Path)
     assert pipeline._serving_vectors_compatible(serving, _contract()) is True
 
 
+@pytest.mark.parametrize('schema', ['19', '99', ''])
+def test_unknown_predecessor_is_not_admitted_for_vector_reuse(tmp_path, schema):
+    serving = storage.open_db(tmp_path / 'serving.db')
+    try:
+        storage.init_schema(serving, embed_dim=3)
+        for key, value in {'embedder_model': 'model', 'embedder_dim': '3',
+                           'embedder_max_seq': '16', 'embedding_semantic_sha256': 'a' * 64,
+                           'schema_version': schema}.items():
+            storage.set_meta(serving, key, value)
+        serving.commit()
+        assert pipeline._serving_vectors_compatible(serving, _contract()) is False
+    finally:
+        serving.close()
+
+
 def test_memory_store_open_failure_clears_resumed_candidate_rows(
     monkeypatch,
     tmp_path: Path,

@@ -356,6 +356,39 @@ def test_snapshot_index_copy_preserves_ciphertext_layout(
         copied.close()
 
 
+def test_snapshot_index_copy_preserves_shared_text_eligibility(tmp_path, monkeypatch):
+    from daecore import storage
+    from daecore.storage.search_atoms import search_integrity_faults, search_schema_faults
+    from tests.storage.test_search_atoms import _put
+
+    home = tmp_path / 'home'
+    _install_key(monkeypatch, home, b's' * 32)
+    source, target = home / 'source.db', home / 'copy.db'
+    conn = storage.open_db(source)
+    try:
+        storage.init_schema(conn, embed_dim=3)
+        first = _put(conn, 'first.md', 'anchor shared')
+        _put(conn, 'second.md', 'anchor shared')
+        _put(conn, 'third.md', 'anchor distinct', vector=(0., 1., 0.))
+        conn.execute('DELETE FROM chunks WHERE rowid=?', (first,))
+        conn.commit()
+        before = [tuple(row) for row in conn.execute('SELECT * FROM search_occurrences ORDER BY id')]
+        vectors = [tuple(row) for row in conn.execute('SELECT rowid,embedding FROM vec_chunks ORDER BY rowid')]
+    finally:
+        conn.close()
+    storage.snapshot_index_copy(source, target)
+    copied = storage.open_db(target)
+    try:
+        copied.execute('VACUUM')
+        assert search_schema_faults(copied) == []
+        assert search_integrity_faults(copied) == []
+        assert [tuple(row) for row in copied.execute('SELECT * FROM search_occurrences ORDER BY id')] == before
+        assert [tuple(row) for row in copied.execute('SELECT rowid,embedding FROM vec_chunks ORDER BY rowid')] == vectors
+        assert len(copied.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH 'anchor'").fetchall()) == 2
+    finally:
+        copied.close()
+
+
 def test_orphaned_plaintext_index_sidecars_survive_a_deleted_generation(
     tmp_path,
 ) -> None:

@@ -69,7 +69,7 @@ def test_erasure_scrubs_record_and_event_references_via_reverse_index(tmp_path):
         metadata={'merge_targets': [target.id]},
     )
     with store._locked():
-        store.backend._append_event_unlocked(event)
+        store.backend.commit_correction([], [event], enqueue_projection=False)
     _schedule(config, target)
 
     execute_due_forgets(config, now=_DUE, store=store)

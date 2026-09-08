@@ -9,23 +9,13 @@ from daecore.retrieval.searcher import query_variants
 def query_variant_pairs(
     model,
     query_text: str,
-    query_embedding,
 ) -> list[tuple[str, Any]]:
-    """Return query variants paired with their embeddings.
-
-    The first variant is the original query and reuses the caller-provided
-    embedding. Follow-up variants are embedded here so every caller uses the
-    same query decomposition behavior.
-    """
+    """Encode the original query and its subqueries in one role-aware batch."""
     variants = query_variants(query_text)
     if not variants:
-        return [(query_text, query_embedding)]
-    if len(variants) == 1:
-        return [(variants[0], query_embedding)]
-    embedded = list(
-        model.embed(variants[1:], input_role='query')
-    )
-    return [(variants[0], query_embedding), *zip(variants[1:], embedded, strict=True)]
+        return []
+    embedded = model.embed(variants, input_role='query')
+    return list(zip(variants, embedded, strict=True))
 
 
 def matches_substring_for(content: str | None) -> str:

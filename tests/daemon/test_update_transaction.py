@@ -98,6 +98,169 @@ def test_empty_installation_update_checkpoints_before_selecting_and_reopens(inst
     assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
 
 
+def test_save_between_preparation_and_fence_cannot_commit_a_different_index(installation, monkeypatch):
+    import tomlkit
+
+    from daecore.daemon.maintenance import fence as fence_module
+
+    item = installation
+    active = item.home / 'daecore.toml'
+    enter = fence_module.enter_offline_maintenance
+    authored = []
+
+    def save_before_fence(config, **kwargs):
+        document = tomlkit.parse(active.read_text(encoding='utf-8'))
+        document['index'] = {'path': str(item.home / 'operator-index.db')}
+        authored.append(tomlkit.dumps(document).encode())
+        active.write_bytes(authored[-1])
+        return enter(config, **kwargs)
+
+    monkeypatch.setattr(fence_module, 'enter_offline_maintenance', save_before_fence)
+    transaction._execute(item.payload, item.directory)
+    result = json.loads((item.directory / 'result.json').read_text())
+    assert result['status'] == 'failed-restored'
+    assert 'configuration changed during update preparation' in result['detail']
+    assert runtime.current_target() == item.old
+    assert not transaction._state(item.directory).get('preimage_sha256')
+    assert active.read_bytes() == authored[0]
+    assert not read_maintenance_status().active
+    assert not transaction.active_path().exists()
+
+
+@pytest.mark.parametrize('retired_file,retired_bytes', [
+    ('daecore.toml', b'\n[fusion]\nmode="rrf"\n'),
+    ('daecore.toml.last-valid', b'\n[fusion]\nmode="rrf"\n'),
+    ('daecore.toml.last-valid', b'\n[broken recovery copy'),
+])
+def test_current_runtime_update_routes_configuration_debt_to_native_transaction(
+    installation, monkeypatch, capsys, retired_file, retired_bytes,
+):
+    from daecore import __version__
+    from daecore.cli import drift_commands, exit_codes, update_commands
+
+    item = installation
+    active = item.home / 'daecore.toml'
+    retired = item.home / retired_file
+    retired.write_bytes(active.read_bytes() + retired_bytes)
+    original = retired.read_bytes()
+    code = drift_commands.cmd_drift_plan(None)
+    output = capsys.readouterr().out
+    assert code == exit_codes.DRIFT
+    assert retired.read_bytes() == original
+    payload = json.loads(output)
+    assert payload['planned'] == [{'name': 'configuration', 'command': ['update']}]
+    # Exercise the actual protocol parser; only its process transport is replaced.
+    monkeypatch.setattr(update_commands.subprocess, 'run', lambda *a, **kw: SimpleNamespace(
+        returncode=code, stdout=output,
+    ))
+    actions = update_commands._remaining_reconcile_rules(
+        str(item.old / 'Scripts' / 'daecore.exe'), str(item.home), expected_version=__version__,
+    )
+    assert actions == [update_commands._ReconcileAction('configuration', ('update',))]
+    transaction.active_path().unlink()  # discard the fixture's unstarted newer-runtime request
+    monkeypatch.setattr(transaction, 'verify_protocol', lambda _: None)
+    journals = []
+
+    def dispatch(*, update_lock, journal_id):
+        request, directory = transaction._read_request(journal_id)
+        journals.append(journal_id)
+        transaction._execute(request, directory)
+        result = json.loads((directory / 'result.json').read_text())
+        return SimpleNamespace(status=result['status'], detail=result['detail'])
+
+    monkeypatch.setattr(transaction, 'dispatch', dispatch)
+    ok, error = update_commands._converge_data_migrations(
+        str(item.old / 'Scripts' / 'daecore.exe'), actions, expected_version=__version__,
+        update_lock=None, skip_models=True, restart_daemon=False,
+    )
+    assert ok and error is None and len(journals) == 1
+    assert runtime.current_target() == item.old
+    assert b'[fusion]' not in active.read_bytes()
+    assert active.read_bytes() == (item.home / 'daecore.toml.last-valid').read_bytes()
+    assert drift_commands.cmd_drift_plan(None) == exit_codes.OK
+    assert not read_maintenance_status().active
+
+
+@pytest.mark.parametrize('rollback', [False, True])
+def test_update_recovers_when_configuration_publication_loses_its_process(
+    installation, monkeypatch, rollback,
+):
+    item = installation
+    # The fixture supplies inert runtime directories; recovery still checks
+    # the candidate process identity before admitting its actual transaction.
+    monkeypatch.setattr(transaction.sys, 'prefix', str(item.candidate))
+    active = item.home / 'daecore.toml'
+    original = active.read_bytes() + b'\n[fusion]\nmode="rrf"\n'
+    active.write_bytes(original)
+    rename = Path.rename
+    stopped = []
+
+    def interrupt_after_claim(path, destination):
+        result = rename(path, destination)
+        if path == active and not stopped:
+            stopped.append(True)
+            raise SystemExit('process ended after config custody')
+        return result
+
+    monkeypatch.setattr(Path, 'rename', interrupt_after_claim)
+    with pytest.raises(SystemExit):
+        transaction._execute(item.payload, item.directory)
+    assert not active.exists()
+    assert read_maintenance_status().active
+    if rollback:
+        state = transaction._state(item.directory)
+        state['decision'] = 'rollback'
+        transaction._write(item.directory / 'state.json', state)
+    transaction._execute(item.payload, item.directory)
+    result = json.loads((item.directory / 'result.json').read_text())
+    assert result['status'] == ('failed-restored' if rollback else 'committed')
+    assert active.read_bytes() == (original if rollback else original.split(b'\n[fusion]')[0] + b'\n')
+    assert runtime.current_target() == (item.old if rollback else item.candidate)
+    assert not read_maintenance_status().active
+    assert not transaction.active_path().exists()
+    assert not (item.directory / 'configuration-claims').exists()
+
+
+@pytest.mark.parametrize('rollback', [False, True])
+def test_normal_update_retires_configuration_with_exact_failure_rollback(installation, monkeypatch, rollback):
+    item = installation
+    active = item.home / 'daecore.toml'
+    recovery = item.home / 'daecore.toml.last-valid'
+    original = active.read_bytes() + b'\n# Authored tuning\n[fusion]\nmode = "tm2c2"\nalpha = 0.3\n'
+    old_recovery = b'# Previous valid save\nschema_version = 2\n'
+    active.write_bytes(original)
+    recovery.write_bytes(old_recovery)
+    converge = transaction._converge_data
+    calls = []
+
+    def inspect_configuration(config, fence):
+        calls.append(True)
+        assert b'[fusion]' not in active.read_bytes()
+        assert b'# Authored tuning' in active.read_bytes()
+        assert active.read_bytes() == recovery.read_bytes()
+        result = converge(config, fence)
+        if rollback:
+            raise RuntimeError('fault after configuration conversion')
+        return result
+
+    monkeypatch.setattr(transaction, '_converge_data', inspect_configuration)
+    transaction._execute(item.payload, item.directory)
+    assert calls == [True]
+    assert not read_maintenance_status().active
+    if rollback:
+        assert runtime.current_target() == item.old
+        assert active.read_bytes() == original
+        assert recovery.read_bytes() == old_recovery
+    else:
+        assert runtime.current_target() == item.candidate
+        assert b'[fusion]' not in active.read_bytes()
+        assert active.read_bytes() == recovery.read_bytes()
+    assert not transaction.active_path().exists()
+    assert json.loads((item.directory / "result.json").read_text())["status"] == (
+        'failed-restored' if rollback else 'committed'
+    )
+
+
 @pytest.mark.parametrize('skip_models,restart_daemon', [(False, True), (True, False)])
 def test_current_package_data_convergence_preserves_options_and_probes_before_handoff(
     installation, monkeypatch, skip_models, restart_daemon,
@@ -247,7 +410,7 @@ def test_preparation_failure_cannot_reopen_changed_canonical_state(installation,
 def test_failure_before_maintenance_allows_a_fresh_update(installation, monkeypatch, failure):
     item = installation
     target = (
-        'daecore.config.loader.load_config' if failure == 'config'
+        'daecore.config.update.prepare_configuration' if failure == 'config'
         else 'daecore.inference.accelerator.ensure_runtime_provider'
     )
     def fail(*a, **kw):
@@ -648,7 +811,7 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
             conn.commit()
             vector_before = bytes(
                 conn.execute(
-                    "SELECT embedding FROM vec_chunks JOIN chunks ON chunks.rowid = vec_chunks.rowid WHERE memory_id=?",
+                    "SELECT embedding FROM chunk_vectors JOIN chunks ON chunks.rowid = chunk_vectors.rowid WHERE memory_id=?",
                     (record_id,),
                 ).fetchone()[0]
             )
@@ -731,7 +894,7 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
     conn = storage.open_db_readonly(config.index_path, allow_wal=True)
     try:
         row = conn.execute(
-            "SELECT chunks.*, vec_chunks.embedding AS vector FROM chunks JOIN vec_chunks ON chunks.rowid=vec_chunks.rowid WHERE memory_id=?",
+            "SELECT chunks.*, chunk_vectors.embedding AS vector FROM chunks JOIN chunk_vectors ON chunks.rowid=chunk_vectors.rowid WHERE memory_id=?",
             (record_id,),
         ).fetchone()
         assert bytes(row["vector"]) == vector_before

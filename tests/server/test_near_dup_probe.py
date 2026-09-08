@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 from tests._helpers.evidence_ids import mem_ref
 
@@ -39,18 +40,20 @@ class _FakeSearcher:
     """No-ONNX stand-in exposing only the surface the probe touches."""
     chunk_count = 3
 
-    def _rowids_for_memory(self):
-        # Membership is structural only: every current projected row, dormant
-        # included, because a dormant record still owns its duplicate identity.
-        return {10, 11}  # 12 is a corpus row -> excluded
+    conn = SimpleNamespace(execute=lambda *_args: SimpleNamespace(fetchone=lambda: (1,)))
 
-    def _dense_retrieve_within(self, embedding, rowids, top_n=None):
+    def read_snapshot(self, **_kwargs):
+        from contextlib import nullcontext
+
+        return nullcontext()
+
+    def _dense_retrieve(self, query_embedding, top_n, *, selection=None):
         # Ranked WITHIN the memory set: 12 is corpus and cannot appear at all.
         pairs = [(11, 0.95), (10, 0.40)]
         return pairs if top_n is None else pairs[:top_n]
 
-    def _fetch_rows(self, rowids):
-        assert rowids == [11]
+    def _fetch_rows(self, atom_ids, *, selection=None):
+        assert atom_ids == [11]
         return [{'memory_id': mem_ref('target_11')}]
 
     def _row_get(self, row, key):
@@ -106,22 +109,21 @@ def test_model_cold_but_searcher_warm_returns_none(monkeypatch):
 
 def test_empty_index_returns_none(monkeypatch):
     class Empty(_FakeSearcher):
-        chunk_count = 0
+        conn = SimpleNamespace(execute=lambda *_args: SimpleNamespace(fetchone=lambda: None))
     _set_searcher(monkeypatch, Empty())
     assert L._make_near_dup_probe()('x') is None
 
 
 def test_no_memory_rows_returns_none(monkeypatch):
     class NoMem(_FakeSearcher):
-        def _rowids_for_memory(self):
-            return set()
+        conn = None
     _set_searcher(monkeypatch, NoMem())
     assert L._make_near_dup_probe()('x') is None
 
 
 def test_no_in_set_dense_hit_returns_none(monkeypatch):
     class OnlyCorpus(_FakeSearcher):
-        def _dense_retrieve_within(self, embedding, rowids, top_n=None):
+        def _dense_retrieve(self, query_embedding, top_n, *, selection=None):
             return []  # no member of the memory set is dense-reachable
     _set_searcher(monkeypatch, OnlyCorpus())
     assert L._make_near_dup_probe()('x') is None
@@ -129,7 +131,7 @@ def test_no_in_set_dense_hit_returns_none(monkeypatch):
 
 def test_missing_memory_id_returns_none(monkeypatch):
     class NoId(_FakeSearcher):
-        def _fetch_rows(self, rowids):
+        def _fetch_rows(self, atom_ids, *, selection=None):
             return [{'memory_id': None}]
     _set_searcher(monkeypatch, NoId())
     assert L._make_near_dup_probe()('x') is None
@@ -158,7 +160,7 @@ def test_the_fake_matches_the_production_signature():
 
     # Parameters only: the return annotation is documentation, not a
     # call-compatibility fact, and pinning it would fail on a pure re-typing.
-    assert (
-        list(inspect.signature(_FakeSearcher._rowids_for_memory).parameters)
-        == list(inspect.signature(SemanticSearcher._rowids_for_memory).parameters)
-    )
+    for name in ('_dense_retrieve', '_fetch_rows'):
+        assert list(inspect.signature(getattr(_FakeSearcher, name)).parameters) == list(
+            inspect.signature(getattr(SemanticSearcher, name)).parameters,
+        )

@@ -124,16 +124,11 @@ removed the per-row hydrate.
 ### What works
 
 - **One incident per `## YYYY` or `## YYYY-MM-DD` heading.**
-  Auto-detection keys chunks on the date-prefixed H2; recall against
-  *"how was the X bug fixed?"* returns the right incident as one
-  chunk including all bullets under it.
-- **`reconstitute = true` on the workspace source entry.** Tells the recall surface
-  to merge sibling bullets (`Issue:` + `Fix:` + `Followup:`) at query
-  time so the agent gets the whole post-mortem in one shot, not just
-  whichever bullet matched the query.
+  Auto-detection recognizes the dated heading and indexes the incident's
+  bullets as passages. Recall preserves selected passages; inspect the source
+  when the complete incident is needed.
 - **Stable bullet labels.** `Issue:` / `Fix:` / `Followup:` are the
-  defaults; the consistency is what makes reconstitution reliable.
-  Mixing in `Cause:` or `Root cause:` is fine but reduces predictability.
+  defaults. Consistent labels keep each passage's purpose clear.
 
 ### What breaks
 
@@ -312,20 +307,21 @@ returns from both. The agent doesn't notice; you regain a scannable live file.
 ## Evaluating retrieval quality
 
 Once the corpus has enough real chunks, an *evaluation surface* — a
-JSONL set of (query, expected-chunk) pairs — lets you score the recall
-pipeline objectively. ~30 entries gives a usable signal floor; ~150
-gives statistically tight bootstrap CIs.
+JSONL set of questions and expected source passages — lets you measure ranking
+against explicit expectations. Include a range of questions and report confidence
+intervals; a fixed question count alone does not establish a reliable result.
 
 Author the JSONL file manually or with tooling of your choice. In a Daecore
 source checkout, score it with the repository-owned harness:
 
 ```sh
-python eval/run_eval.py --golden-path eval/golden_set.jsonl --output results.md
+python eval/run_eval.py --golden-path eval/private/golden.jsonl --output private/baselines/results.md
 ```
 
 This produces `recall@k`, `MRR@k`, `nDCG@k`, `hit@k`, `covers_all@k`
 plus 95% bias-corrected accelerated bootstrap CIs. The schema is
-locked at `schema_version=1` for stable comparison across releases.
+recorded with the serving configuration and expectation policy. Compare reports
+only when their corpus and golden-set inputs match.
 
 ---
 
@@ -337,8 +333,8 @@ locked at `schema_version=1` for stable comparison across releases.
 2. **Date-anchor what changes**. Lessons + errors get dates; decisions
    + rules don't.
 3. **One file per decision.** The recall unit IS the decision.
-4. **Bullet structure on lessons + errors.** One rule per chunk;
-   `reconstitute=true` merges siblings at recall time.
+4. **Bullet structure on lessons + errors.** Keep each passage understandable
+   on its own; recall preserves selected passages without merging them.
 5. **`.agent/rules/` for invariants** that the team *enforces*; the
    live `lessons.md` for observations the team *accretes*.
 6. **Add archive rotation only when the live file crosses ~500

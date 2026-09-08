@@ -756,25 +756,6 @@ def _apply_delta_event(abs_path: Path, config: Config | None = None) -> bool:
 
     duration_ms = int((time.perf_counter() - t0) * 1000)
 
-    # Cache invalidation on any insert or delete.
-    #
-    # The MCP result cache entries point at chunks that may have been replaced
-    # or removed — clear and rebind it to the updated generation/database
-    # identity.
-    #
-    # The live SemanticSearcher._vocab_cache was materialised against the old
-    # chunk set. After an insert with new terms, _query_definitely_misses
-    # would report stale vocabulary. invalidate_caches() drops the per-instance
-    # vocab without touching the SQLite handle.
-    # `facets_restamped` covers a zero-insert/zero-delete edit (a frontmatter
-    # authority/type/status flip) that still moved an unchanged chunk's
-    # facet-filter columns — the live searcher's facet-rowid cache would
-    # otherwise serve a stale rowid set until the next insert/delete.
-    if result['inserted'] or result['deleted'] or result.get('facets_restamped'):
-        with _state._singleton_lock:
-            if _state._searcher is not None:
-                _state._searcher.invalidate_caches()
-
     event = {
         'kind': result['action'],
         'source_path': result['source_path'],
@@ -928,8 +909,6 @@ def _rebuild_workspace_for_policy_change(scope: str) -> bool:
         # pre-publication sentinel may be `{}`, and filling only this scope
         # would strand every other workspace outside live routing.
         _state._watcher_workspace_configs = None
-        if _state._searcher is not None:
-            _state._searcher.invalidate_caches()
     recovery = (
         'workspace-policy-rebuild'
         if result.get('scoped') is True
@@ -1009,8 +988,6 @@ def _rebuild_all_for_config_change() -> bool:
 
     with _state._singleton_lock:
         _state._watcher_workspace_configs = None
-        if _state._searcher is not None:
-            _state._searcher.invalidate_caches()
     _append_reindex_event({
         'kind': 'watcher_recovered',
         'scope': '*',

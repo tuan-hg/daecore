@@ -46,7 +46,6 @@ class LoadConfigTests(unittest.TestCase):
         self.assertEqual(len(cfg.sources), 1)
         self.assertEqual(cfg.sources[0].name, 'docs')
         self.assertEqual(cfg.sources[0].parser, 'auto')
-        self.assertEqual(cfg.fusion.mode, 'rrf')
 
     def test_parser_field_is_rejected(self):
         f = self._write(
@@ -81,13 +80,13 @@ class LoadConfigTests(unittest.TestCase):
         with self.assertRaises(config.ConfigError):
             load_test_config(f)
 
-    def test_invalid_fusion_mode_raises(self):
+    def test_retired_fusion_settings_are_rejected(self):
         f = self._write(
             'schema_version = 1\n'
-            '[fusion]\nmode = "garbage"\n'
+            '[fusion]\nmode = "rrf"\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
-        with self.assertRaises(config.ConfigError):
+        with self.assertRaisesRegex(config.ConfigError, 'is retired'):
             load_test_config(f)
 
     def test_retired_model_env_overrides_are_inert(self):
@@ -355,7 +354,6 @@ class IndexSignatureTests(unittest.TestCase):
     def _build(self, repo_root: str | None = None, **overrides):
         toml = (
             'schema_version = 1\n'
-            f'[fusion]\nmode = "{overrides.get("fusion_mode", "rrf")}"\n'
             f'[[sources]]\nname = "{overrides.get("source_name", "docs")}"\n'
             f'path = "{overrides.get("source_path", "docs")}"\n'
         )
@@ -381,11 +379,6 @@ class IndexSignatureTests(unittest.TestCase):
         b = self._build(source_path='different-docs')
         self.assertNotEqual(a.index_signature(), b.index_signature())
 
-    def test_signature_unchanged_when_fusion_mode_changes(self):
-        # Fusion is query-time only.
-        a = self._build()
-        b = self._build(fusion_mode='tm2c2')
-        self.assertEqual(a.index_signature(), b.index_signature())
 
     def test_signature_changes_when_repo_root_changes(self):
         # Critical security property: two repos with identical

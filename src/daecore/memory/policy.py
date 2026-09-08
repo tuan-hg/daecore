@@ -5,6 +5,27 @@ from daecore.memory.lifecycle import Attention
 from daecore.memory.schema import MemoryRecord
 
 
+def canonical_selection_sql(consent: dict, *, current: bool = False, database: str = 'main'):
+    """Native eligibility over the canonical record alias r, before a query limit."""
+    import json
+
+    from daecore.sync.consent import eligible_consent_keys
+
+    if database not in ('main', 'canonical_memory'):
+        raise ValueError('unknown canonical memory database')
+    keys = eligible_consent_keys(consent)
+    predicate = "r.origin='authored'"
+    parameters = ()
+    if keys:
+        predicate = ("(r.origin='authored' OR (r.origin='imported' AND "
+                     'r.source_consent_key IN (SELECT value FROM json_each(?))))')
+        parameters = (json.dumps(keys),)
+    predicate += f' AND NOT EXISTS (SELECT 1 FROM {database}.record_holds h WHERE h.record_id=r.id)'
+    if current:
+        predicate += ' AND r.invalid_at IS NULL AND r.superseded_by IS NULL'
+    return predicate, parameters
+
+
 def may_earn_lifecycle_events(record: MemoryRecord) -> bool:
     """Whether ``record`` is an exact current owned revision.
 

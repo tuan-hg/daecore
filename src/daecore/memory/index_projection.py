@@ -209,8 +209,8 @@ def converge_projection(config, store, *, fence, embed_fn: Callable[[list[str]],
                 ):
                     raise RuntimeError('memory projection requires a compatible rebuilt index')
                 rows = [dict(row) for row in conn.execute(
-                    'SELECT chunks.*, vec_chunks.embedding AS _embedding FROM chunks '
-                    'LEFT JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid WHERE chunks.memory_id IS NOT NULL'
+                    'SELECT chunks.*, chunk_vectors.embedding AS _embedding FROM chunks '
+                    'LEFT JOIN chunk_vectors ON chunk_vectors.rowid = chunks.rowid WHERE chunks.memory_id IS NOT NULL'
                 )]
             finally:
                 conn.close()
@@ -363,81 +363,9 @@ def project_all_records(
     return count
 
 
-def hybrid_memory_hits(
-    searcher,
-    store,
-    query: str,
-    query_embedding,
-    *,
-    limit: int,
-):
-    """Retrieve memory records through the hybrid index.
-
-    Returns a list of MemorySearchHit (record + score + reasons), or None
-    when the index carries no written/imported rows — the caller then falls
-    back to the lexical scorer (fresh install / isolated store). Lifecycle
-    gating against the LIVE record stays
-    with the caller: the index row may lag the record by one outbox hop, so
-    every governance decision reads the store copy.
-
-    Store-owned memory is installation-global. Workspace attribution never
-    changes candidates, scores, or order on this path — no workspace boost
-    or foreign floor is threaded, so the returned order is workspace-
-    invariant by construction. The carried order is the retrieval stack's
-    own query/content relevance; lifecycle metadata rides along as labels
-    only, and reactive membership is lossless across attention states.
-    """
-    from daecore.memory.search import MemorySearchHit
-
-    rowids = searcher._rowids_for_memory()
-    if not rowids:
-        return None
-    raw = searcher.hybrid_search(
-        query,
-        query_embedding,
-        top_k=max(limit * 4, limit),
-        top_n=max(limit * 4, 20),
-        dense_threshold=None,
-        facet_rowids=rowids,
-    )
-    hits = []
-    seen: set[str] = set()
-    missed = False
-    for row in raw:
-        memory_id = row.get('memory_id')
-        if not memory_id:
-            continue
-        record = store.get(memory_id)
-        if record is None:
-            # This index row references an id absent from the live store: the
-            # served generation lags the store. Note it so the stranded records are
-            # recovered from the store below instead of silently vanishing.
-            missed = True
-            continue
-        score = float(row.get('score') or 0.0)
-        hits.append(MemorySearchHit(
-            record=record,
-            score=round(score, 6),
-            reasons=[f'hybrid={score:.4f}'],
-        ))
-        seen.add(record.id)
-    if missed:
-        # One or more served rows failed to hydrate. Union in a lexical scan over
-        # the live store, keyed on the content-only id both paths share, so a
-        # record stranded off this generation is still recalled. Clean records
-        # dedup against the hybrid hits (identical id); only the stranded subset is
-        # net-new. Fires only during index lag — transient and operator-visible via
-        # `daecore doctor` / the next refresh — never on a genuinely empty match.
-        from daecore.memory.search import search_memory
-        for h in search_memory(store, query, limit=max(limit * 4, limit)):
-            if h.record.id not in seen:
-                hits.append(h)
-                seen.add(h.record.id)
-    return hits
 
 
 __all__ = [
-    'hybrid_memory_hits',
     'converge_projection',
     'index_content_types',
     'project_all_records',

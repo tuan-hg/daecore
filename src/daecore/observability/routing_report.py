@@ -4,7 +4,7 @@ Summarizes HOW agents reach for evidence, broken down by `agent_runtime`.
 Read-only over the existing `queries.jsonl`; no capture change.
 
 There is one relevance recall (`recall`) plus two browse surfaces
-(`recall_timeline`, `recall_history`), so routing is no longer a choice
+(`recall_timeline`, `recent_context`), so routing is no longer a choice
 between tools. What an agent still chooses is the `focus` it states:
 
   - focus_share      = recall calls with `focus_explicit` / recall calls.
@@ -23,7 +23,7 @@ from typing import Any
 # The single relevance recall. Everything focus-related is scoped to it.
 RECALL_TOOLS = frozenset({'recall'})
 # Browse surfaces: chronology and recent continuity, neither focus-bearing.
-BROWSE_TOOLS = frozenset({'recall_timeline', 'recall_history'})
+BROWSE_TOOLS = frozenset({'recall_timeline', 'recent_context'})
 
 
 def _share(n: int, d: int) -> float:

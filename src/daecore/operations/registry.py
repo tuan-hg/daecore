@@ -103,7 +103,7 @@ MCP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     name: _op("mcp", name)
     for name in (
         "annotate_memory", "health", "inspect_memory", "merge_memories",
-        "recall", "recall_history", "recall_timeline",
+        "recall", "recent_context", "recall_timeline",
         "remember", "revert_correction",
         "supersede_memory",
     )
@@ -695,7 +695,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             # they mutate nothing. Delivery evidence is committed only at the
             # separate private acknowledgement boundary, never by the read.
             "recall",
-            "recall_history",
+            "recent_context",
             "recall_timeline",
         }:
             claims = _READ_CLAIMS

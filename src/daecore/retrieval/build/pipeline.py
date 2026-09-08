@@ -154,6 +154,12 @@ def _boundary_pressure(snapshot) -> dict:
 def _serving_vectors_compatible(serving, contract: BuildSemanticContract) -> bool:
     if serving is None:
         return False
+    from daecore.storage.search_atoms import chunk_vector_relation
+
+    try:
+        chunk_vector_relation(serving)
+    except storage.SchemaMismatchError:
+        return False
     return (
         storage.get_meta(serving, "embedder_model") == contract.embedder_model
         and storage.get_meta(serving, "embedder_dim") == str(contract.embedder_dim)
@@ -721,9 +727,9 @@ def run_candidate_pipeline(
 
         metrics.vectors_reused_candidate = int(
             conn.execute(
-                "SELECT COUNT(*) FROM chunks "
-                "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
-                "WHERE chunks.memory_id IS NULL"
+                "SELECT COUNT(*) FROM vec_chunks v WHERE EXISTS ("
+                "SELECT 1 FROM chunk_search_atoms r WHERE r.atom_id=v.rowid "
+                "AND r.memory_id IS NULL)"
             ).fetchone()[0]
         )
         serving_reuse = None
@@ -743,13 +749,19 @@ def run_candidate_pipeline(
                 serving_reuse.reused_by_content
             )
             metrics.bytes_copied += serving_reuse.bytes_copied
-        missing = int(
-            conn.execute(
-                "SELECT COUNT(*) FROM chunks "
-                "LEFT JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
-                "WHERE chunks.memory_id IS NULL AND vec_chunks.rowid IS NULL"
-            ).fetchone()[0]
-        )
+        # Model work is per distinct text; coverage receipts remain per chunk.
+        # Count and estimate pending work in one pass without expanding copies.
+        missing = embed_units = 0
+        for (length,) in conn.execute(
+            "SELECT length(a.content) FROM search_atoms a "
+            "LEFT JOIN vec_chunks v ON v.rowid=a.atom_id WHERE v.rowid IS NULL "
+            "AND EXISTS (SELECT 1 FROM chunk_search_atoms r "
+            "WHERE r.atom_id=a.atom_id AND r.memory_id IS NULL)"
+        ):
+            missing += 1
+            embed_units += ix._estimate_embed_progress_units_from_len(
+                int(length or 0), contract.embedder_model,
+            )
         # Facet sweep 1: stamp everything that needs no model forward
         # (deterministic facets, serving warm-cache hits, ineligible defaults)
         # so the classify segment's total below counts only real model work.
@@ -774,16 +786,6 @@ def run_candidate_pipeline(
         classify_units = ix._estimate_classify_progress_units(
             facet_prepare.model_sections
         )
-        embed_units = 0
-        if missing:
-            for (length,) in conn.execute(
-                "SELECT LENGTH(chunks.content) FROM chunks "
-                "LEFT JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
-                "WHERE chunks.memory_id IS NULL AND vec_chunks.rowid IS NULL"
-            ):
-                embed_units += ix._estimate_embed_progress_units_from_len(
-                    int(length or 0), contract.embedder_model,
-                )
         reuse_activity.stop(
             detail=(
                 f"{sum(workspace_counts.values())} corpus chunks · "

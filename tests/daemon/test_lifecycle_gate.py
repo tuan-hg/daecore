@@ -347,7 +347,7 @@ def test_cmd_serve_refuses_maintenance_before_singleton_or_bind(
     monkeypatch.setattr(
         automatic,
         "attempt_automatic_maintenance_recovery",
-        lambda: recovery_calls.append("attempted"),
+        lambda *, restart_daemon: recovery_calls.append(restart_daemon),
     )
 
     maintenance = acquire_lifecycle_lease(
@@ -380,7 +380,7 @@ def test_cmd_serve_refuses_maintenance_before_singleton_or_bind(
     assert payload['mode'] == 'maintenance'
     assert payload['operation'] == 'uninstall'
     assert payload['retryable'] is True
-    assert recovery_calls == ["attempted"]
+    assert recovery_calls == [False]
 
 
 def test_cmd_serve_returns_uninstalled_tombstone_without_singleton_or_bind(

@@ -217,14 +217,13 @@ class ReembedOnlyTests(unittest.TestCase):
 
     def _build_minimal_config(self, repo_root: Path, db_path: Path,
                               model: str = 'Alibaba-NLP/gte-modernbert-base'):
-        from daecore.config import DEFAULT_RERANKER_MODEL, Config, FusionConfig
+        from daecore.config import DEFAULT_RERANKER_MODEL, Config
         return Config(
             repo_root=repo_root,
             config_path=None,
             index_path=db_path,
             embedder_model=model,
             reranker_model=DEFAULT_RERANKER_MODEL,
-            fusion=FusionConfig(),
             sources=(),
         )
 
@@ -446,6 +445,36 @@ class ReembedOnlyTests(unittest.TestCase):
                               'rollback must restore the original dim-4 vec table')
                 vec_n = conn.execute('SELECT COUNT(*) FROM vec_chunks').fetchone()[0]
                 self.assertEqual(vec_n, 6, 'rollback must restore the original vec rows')
+            finally:
+                conn.close()
+
+    def test_reembed_refuses_orphan_text_and_preserves_previous_vectors(self):
+        from unittest.mock import patch
+
+        from daecore import storage
+        from daecore.storage.search_atoms import exact_text_sha256
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'index.db'
+            self._seed_real_index(db, dim=4, n=2, embedder_model='old/model-sentinel')
+            conn = storage.open_db(str(db))
+            try:
+                before = [tuple(row) for row in conn.execute('SELECT rowid, embedding FROM vec_chunks ORDER BY rowid')]
+                conn.execute('INSERT INTO search_atoms(text_sha256, content) VALUES (?, ?)',
+                             (exact_text_sha256('orphan text'), 'orphan text'))
+                conn.commit()
+            finally:
+                conn.close()
+            cfg = self._build_minimal_config(Path(tmp), db)
+            fake = _RecordingEmbedder(dim=768)
+            with patch.object(indexer, 'make_embedder', return_value=fake):
+                with self.assertRaisesRegex(RuntimeError, 'no canonical occurrence'):
+                    indexer._reembed_core(cfg, str(db), 'Alibaba-NLP/gte-modernbert-base', 768)
+            conn = storage.open_db(str(db))
+            try:
+                after = [tuple(row) for row in conn.execute('SELECT rowid, embedding FROM vec_chunks ORDER BY rowid')]
+                self.assertEqual(after, before)
+                self.assertEqual(storage.get_meta(conn, 'embedder_model'), 'old/model-sentinel')
             finally:
                 conn.close()
 

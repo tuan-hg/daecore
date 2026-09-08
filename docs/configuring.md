@@ -95,7 +95,6 @@ Supported source fields are:
 | `glob` | string | File pattern within a directory source. |
 | `recursive` | boolean | Walk nested directories; default `false`. |
 | `exclude_globs` | list of strings | Per-source exclusions. |
-| `reconstitute` | boolean | Recombine related dated-incident sections at retrieval time. |
 | `parser_options` | table | Shape-specific parser options, such as `labels`. |
 | `purpose` | string | Human-readable source intent. |
 | `examples` | list of strings | Representative questions or uses. |
@@ -141,12 +140,10 @@ The authority accepts these top-level tables:
 | Table | Supported keys | Application owner |
 |---|---|---|
 | `[index]` | `path` | `daecore refresh` |
-| `[fusion]` | `mode`, `alpha`, `rrf_k` | daemon restart |
 | `[live_reindex]` | `quiet_window_ms`, `max_wait_ms` | daemon restart |
 | `[daemon]` | `keep_running` | daemon restart |
 | `[posture]` | `trusted_principals` | daemon restart |
 | `[mcp]` | `rate_limit_per_min`, `tool_timeout_sec` | daemon restart |
-| `[recall.cross_workspace]` | `default` (`active`, `all`, or `global`) | daemon restart |
 | `[memory]` | `near_dup_dedup`, `near_dup_threshold` | daemon restart |
 | `[maintenance]` | `artifact_prune_enabled` | daemon restart |
 | `[setup.daemon]` | `port`, `bind_host` | `daecore setup` |
@@ -196,8 +193,11 @@ its derived deadline; reactivation is part of the same lifecycle derivation,
 not a separate control. An annotation is additive context only and never
 moves that deadline.
 
-Generated/imported memory remains installation-global regardless of
-`[recall.cross_workspace]`; that setting scopes only canonical corpus recall.
+Generated/imported memory remains installation-global. Corpus scope follows
+each request's `workspaces` argument; it defaults to the current workspace.
+Ranking is fixed by the release. The normal updater removes retired `[fusion]`,
+`[recall.cross_workspace]`, and source `reconstitute` settings while preserving
+the remaining configuration and its comments.
 
 See [environment variables](env-vars.md) for the remaining process and
 operational controls. Retired model, index, and config-path overrides are not

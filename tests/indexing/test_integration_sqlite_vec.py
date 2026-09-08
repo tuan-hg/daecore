@@ -155,30 +155,6 @@ class SqliteVecIntegrationTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_cosine_null_distance_does_not_consume_knn_slot(self):
-        """An invalid zero vector cannot displace a valid top-k candidate."""
-        conn = storage.open_db(str(self.db_path))
-        try:
-            storage.init_schema(conn, embed_dim=EMBED_DIM)
-            conn.execute(
-                'INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?)',
-                (1, sqlite_vec.serialize_float32([0.0] * EMBED_DIM)),
-            )
-            conn.execute(
-                'INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?)',
-                (2, sqlite_vec.serialize_float32(_unit_vec(1))),
-            )
-
-            searcher = SemanticSearcher.__new__(SemanticSearcher)
-            searcher.conn = conn
-            searcher._drift = None
-
-            pairs = searcher._dense_retrieve(_unit_vec(1), top_n=1)
-
-            self.assertEqual(pairs, [(2, 1.0)])
-        finally:
-            conn.close()
-
     def test_real_sqlite_vec_search_returns_ranked_results(self):
         """The C extension MATCH produces a valid ranked result set."""
         self._build_corpus()

@@ -5,52 +5,11 @@ unit-test runtime, not in human-driven smoke. The CLI subcommands
 themselves are exercised end-to-end in cli-smoke runs; these tests pin
 the helper invariants the smoke can't easily distinguish from no-op.
 """
-import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
 
-
-def _stub_deps():
-    """Same stub pattern test_searcher.py uses — keep these tests
-    importable in the dev env without sqlite-vec / mcp installed."""
-    if 'sqlite_vec' not in sys.modules:
-        m = types.ModuleType('sqlite_vec')
-        m.load = lambda _c: None
-        m.serialize_float32 = lambda v: v
-        sys.modules['sqlite_vec'] = m
-
-
-_stub_deps()
-from daecore.cli.retrieval_commands import search as search_commands  # noqa: E402
-from tests._config_factory import load_test_config as load_config  # noqa: E402
-
-
-class TruncateAtSentenceBoundaryTests(unittest.TestCase):
-    def test_short_text_passes_through(self):
-        self.assertEqual(search_commands._truncate_at_sentence_boundary('hi', 100), 'hi')
-
-    def test_strips_leading_trailing_whitespace(self):
-        self.assertEqual(search_commands._truncate_at_sentence_boundary('  hi  ', 100), 'hi')
-
-    def test_cuts_at_period_within_lookback(self):
-        text = 'A' * 400 + '. ' + 'B' * 200
-        out = search_commands._truncate_at_sentence_boundary(text, 500)
-        self.assertTrue(out.endswith(' …'))
-        # Must include the period, must not extend past it into Bs.
-        self.assertIn('A. ', out)
-        self.assertNotIn('B', out)
-
-    def test_falls_back_to_whitespace_when_no_sentence_boundary(self):
-        text = ('word' * 200)  # no spaces, no punctuation
-        out = search_commands._truncate_at_sentence_boundary(text, 50)
-        # No internal whitespace — falls through to hard cut + ellipsis.
-        self.assertTrue(out.endswith('…'))
-        self.assertLessEqual(len(out), 51 + 1)  # 50 + ellipsis
-
-    def test_handles_none(self):
-        self.assertEqual(search_commands._truncate_at_sentence_boundary(None, 100), '')
+from tests._config_factory import load_test_config as load_config
 
 
 class UniversalParserDefaultTests(unittest.TestCase):

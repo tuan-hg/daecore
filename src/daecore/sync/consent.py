@@ -81,6 +81,18 @@ _SOURCE_TRANSITION_LOCKS: dict[str, threading.RLock] = {}
 _SOURCE_TRANSITION_LOCAL = threading.local()
 
 
+def _consent_entry_is_eligible(entry: dict[str, Any] | None) -> bool:
+    return (
+        entry is not None and entry.get('enabled') is True
+        and entry.get('lifecycle') not in {LIFECYCLE_DISCONNECTING, LIFECYCLE_DISCONNECTED}
+    )
+
+
+def eligible_consent_keys(state: dict[str, dict[str, Any]]) -> tuple[str, ...]:
+    """Resolve a consent snapshot once for a native population query."""
+    return tuple(key for key, entry in state.items() if _consent_entry_is_eligible(entry))
+
+
 def imported_record_is_eligible(record: Any, state: dict[str, dict[str, Any]] | None = None) -> bool:
     """Recall eligibility for one imported record follows current consent."""
     from daecore.memory.coordinates import Origin
@@ -94,11 +106,7 @@ def imported_record_is_eligible(record: Any, state: dict[str, dict[str, Any]] | 
     from daecore.memory.native_import import consent_state
 
     entry = (state if state is not None else consent_state()).get(consent_key)
-    if entry is None:
-        return False
-    if entry.get('enabled') is not True:
-        return False
-    return entry.get('lifecycle') not in {LIFECYCLE_DISCONNECTING, LIFECYCLE_DISCONNECTED}
+    return _consent_entry_is_eligible(entry)
 
 
 def filter_consent_eligible_records(records: list[Any]) -> list[Any]:

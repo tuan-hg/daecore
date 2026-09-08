@@ -176,7 +176,7 @@ try:
             attempts = attempt
             frames, session = mcp_post({
                 "jsonrpc": "2.0", "id": 100 + attempt, "method": "tools/call",
-                "params": {"name": "recall_history", "arguments": {}},
+                "params": {"name": "recent_context", "arguments": {}},
             }, session)
             reply = next(
                 (f for f in frames if f.get("id") == 100 + attempt), None,

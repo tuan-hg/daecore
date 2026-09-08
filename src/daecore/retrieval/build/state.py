@@ -836,9 +836,10 @@ def vector_membership(conn: sqlite3.Connection) -> Iterable[str]:
     return (
         str(row[0])
         for row in conn.execute(
-            "SELECT chunks.id FROM chunks "
-            "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
-            "WHERE chunks.memory_id IS NULL ORDER BY chunks.id"
+            "SELECT c.id FROM chunks c "
+            "JOIN chunk_search_atoms r ON r.chunk_id=c.id "
+            "JOIN vec_chunks v ON v.rowid=r.atom_id "
+            "WHERE c.memory_id IS NULL ORDER BY c.id"
         )
     )
 
@@ -867,15 +868,23 @@ def _vector_payload_membership(conn: sqlite3.Connection) -> Iterable[str]:
     """Return ordered vector identities bound to the exact float bytes."""
 
     for row in conn.execute(
-        "SELECT chunks.id, vec_chunks.embedding FROM chunks "
-        "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
-        "WHERE chunks.memory_id IS NULL ORDER BY chunks.id"
+        "SELECT c.id, v.embedding FROM chunks c "
+        "JOIN chunk_search_atoms r ON r.chunk_id=c.id "
+        "JOIN vec_chunks v ON v.rowid=r.atom_id "
+        "WHERE c.memory_id IS NULL ORDER BY c.id"
     ):
         digest = hashlib.sha256(bytes(row[1])).hexdigest()
         yield f"{row[0]}\x00{digest}"
 
 
 def _verify_fts_integrity(conn: sqlite3.Connection) -> None:
+    from daecore.storage.search_atoms import search_integrity_faults
+
+    faults = search_integrity_faults(conn)
+    if faults:
+        raise BuildStateIntegrityError(
+            f'candidate search ownership is inconsistent: {", ".join(faults)}'
+        )
     try:
         conn.execute(
             "INSERT INTO chunks_fts(chunks_fts, rank) VALUES('integrity-check', 1)"

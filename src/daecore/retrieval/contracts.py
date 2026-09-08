@@ -14,10 +14,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-RETRIEVAL_REQUEST_SCHEMA_VERSION = 1
-RETRIEVAL_RESPONSE_SCHEMA_VERSION = 1
-DEFAULT_RETRIEVAL_LIMIT = 10
-MAX_RETRIEVAL_LIMIT = 50
+from daecore.retrieval.prefix_selection import MAX_SELECTED
+
+RETRIEVAL_REQUEST_SCHEMA_VERSION = 2
+RETRIEVAL_RESPONSE_SCHEMA_VERSION = 2
 
 RetrievalMode = Literal['search', 'inspect']
 RetrievalType = Literal['memory', 'corpus']
@@ -27,9 +27,8 @@ _REQUEST_KEYS = frozenset({
     'mode',
     'query',
     'reference',
-    'limit',
-    'workspace',
-    'all_workspaces',
+    'workspaces',
+    'focus',
     'result_type',
     'cwd',
     'include_bodies',
@@ -42,6 +41,8 @@ _RESPONSE_KEYS = frozenset({
     'request',
     'items',
     'ranking',
+    'selection',
+    'pending',
     'channels',
     'notices',
     'inspection',
@@ -53,7 +54,9 @@ _ITEM_KEYS = frozenset({
     'reference', 'kind', 'channel', 'rank', 'score', 'score_kind', 'excerpt',
     'source', 'source_path', 'section_path', 'origin', 'lifecycle',
     'continuity_cue', 'annotations', 'evidence', 'fused_rank', 'hybrid_rank',
-    'pending_projection',
+    'pending_projection', 'usefulness_probability', 'selection_confident',
+    'search_text_id', 'provenance', 'provenance_count', 'original_length',
+    'truncated', 'created_at', 'revised_at',
 })
 _RANKING_KEYS = frozenset({
     'pipeline', 'fusion', 'embedder', 'reranker', 'reranker_state',
@@ -62,6 +65,11 @@ _RANKING_KEYS = frozenset({
 _CHANNEL_KEYS = frozenset({'corpus', 'memory'})
 _CHANNEL_STATE_KEYS = frozenset({'attempted', 'delivered', 'degraded', 'reason'})
 _NOTICE_KEYS = frozenset({'code', 'message', 'count', 'requested', 'served', 'reason'})
+_PROVENANCE_KEYS = frozenset({
+    'id', 'memory_id', 'workspace_id', 'source', 'source_path', 'section_path',
+    'qrel_target_id', 'atom_identity', 'content_revision_id',
+    'revision_occurrence_id', 'correction_revision_identity',
+})
 
 
 class RetrievalContractError(ValueError):
@@ -69,6 +77,8 @@ class RetrievalContractError(ValueError):
 
 
 def _closed_keys(value: dict[str, Any], allowed: frozenset[str], *, field: str) -> None:
+    if not isinstance(value, dict):
+        raise RetrievalContractError(f'{field} must be an object')
     unknown = set(value).difference(allowed)
     if unknown:
         raise RetrievalContractError(
@@ -91,16 +101,72 @@ def _integer(value: object, *, field: str, minimum: int = 0) -> int:
     return value
 
 
+def _sha256(value: object) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(c in '0123456789abcdef' for c in value)
+
+
+def _validate_selection(selection: object, items: tuple[dict, ...]) -> None:
+    from daecore.retrieval.prefix_selection import SELECTOR_POLICY
+
+    if not isinstance(selection, dict):
+        raise RetrievalContractError('a search requires selection metadata')
+    _exact_keys(selection, frozenset({'policy', 'status', 'depth', 'calibration_id', 'utility'}), field='selection')
+    status = selection['status']
+    if selection['policy'] != SELECTOR_POLICY or status not in (
+        'confident', 'low_confidence_best_available', 'ranking_degraded',
+        'calibration_unavailable', 'calibration_mismatch', 'ranking_invalid', 'no_candidates',
+    ):
+        raise RetrievalContractError('selection policy or status is invalid')
+    if status == 'no_candidates' and items:
+        raise RetrievalContractError('no_candidates cannot carry evidence')
+    if _integer(selection['depth'], field='selection depth') != len(items):
+        raise RetrievalContractError('selection depth differs from the returned prefix')
+    confident = status == 'confident'
+    calibrated = confident or status == 'low_confidence_best_available'
+    if any(item['selection_confident'] != confident for item in items):
+        raise RetrievalContractError('item confidence differs from the selection status')
+    if calibrated:
+        utility = selection['utility']
+        if not _sha256(selection['calibration_id']) or type(utility) not in (int, float) or not math.isfinite(utility):
+            raise RetrievalContractError('calibrated selection requires its exact receipt and finite utility')
+        if (confident and (utility <= 0 or not items)) or (not confident and utility != 0):
+            raise RetrievalContractError('selection confidence does not match its utility')
+        if any(item['usefulness_probability'] is None for item in items):
+            raise RetrievalContractError('calibrated items require usefulness probabilities')
+    elif selection['calibration_id'] is not None or selection['utility'] is not None or any(
+        item['usefulness_probability'] is not None for item in items
+    ):
+        raise RetrievalContractError('uncalibrated selection cannot claim calibrated scores')
+    maximum = MAX_SELECTED if confident else 3 if calibrated else 5
+    if len(items) > maximum:
+        raise RetrievalContractError('selection exceeds its permitted depth')
+
+
+def _validate_pending(pending: tuple[dict, ...]) -> None:
+    from daecore.evidence_identity import EvidenceKind, parse_canonical
+
+    if len(pending) > 1:
+        raise RetrievalContractError('only one pending write may accompany recall')
+    for item in pending:
+        _exact_keys(item, frozenset({'reference', 'excerpt'}), field='pending write')
+        try:
+            identity = parse_canonical(item['reference'])
+        except ValueError as exc:
+            raise RetrievalContractError('pending write requires an exact memory reference') from exc
+        if identity.kind is EvidenceKind.CORPUS or not isinstance(item['excerpt'], str) or len(item['excerpt']) > 800:
+            raise RetrievalContractError('pending write requires bounded memory evidence')
+
+
 def _validate_item(item: dict[str, Any]) -> None:
     _exact_keys(item, _ITEM_KEYS, field='retrieval item')
     reference = item.get('reference')
     if not isinstance(reference, str) or not reference:
         raise RetrievalContractError('retrieval item reference must be a non-empty string')
     kind = item.get('kind')
-    if kind not in {'owned_memory', 'imported_memory', 'corpus'}:
+    if kind not in ('owned_memory', 'imported_memory', 'corpus'):
         raise RetrievalContractError('retrieval item kind is invalid')
     channel = item.get('channel')
-    if channel not in {'memory', 'corpus'}:
+    if channel not in ('memory', 'corpus'):
         raise RetrievalContractError('retrieval item channel is invalid')
     from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind, parse_canonical
 
@@ -151,6 +217,43 @@ def _validate_item(item: dict[str, Any]) -> None:
             _integer(value, field=f'retrieval item {field}')
     if not isinstance(item.get('pending_projection'), bool):
         raise RetrievalContractError('retrieval item pending_projection must be a boolean')
+    if item['pending_projection']:
+        raise RetrievalContractError('a pending write cannot occupy a ranked result slot')
+    probability = item['usefulness_probability']
+    if probability is not None and (
+        type(probability) not in (int, float) or not math.isfinite(probability) or not 0 <= probability <= 1
+    ):
+        raise RetrievalContractError('usefulness probability must be within zero and one')
+    if not isinstance(item['selection_confident'], bool) or not isinstance(item['truncated'], bool):
+        raise RetrievalContractError('confidence and truncation must be booleans')
+    original = _integer(item['original_length'], field='original length')
+    if len(item['excerpt']) > original or not item['truncated'] and len(item['excerpt']) != original:
+        raise RetrievalContractError('excerpt length differs from its truncation disclosure')
+    if item['search_text_id'] is not None and not _sha256(item['search_text_id']):
+        raise RetrievalContractError('search text identity must be a full digest')
+    for field in ('created_at', 'revised_at'):
+        if item[field] is not None and not isinstance(item[field], str):
+            raise RetrievalContractError(f'{field} must be a string or null')
+    provenance = item['provenance']
+    if not isinstance(provenance, list) or len(provenance) > 8:
+        raise RetrievalContractError('provenance must be a bounded reference page')
+    seen = set()
+    for reference in provenance:
+        _closed_keys(reference, _PROVENANCE_KEYS, field='provenance')
+        try:
+            identity = parse_canonical(reference.get('id'))
+        except EvidenceIdentityError as exc:
+            raise RetrievalContractError('provenance requires canonical occurrence references') from exc
+        if identity.text in seen:
+            raise RetrievalContractError('provenance references must not repeat')
+        seen.add(identity.text)
+        if reference.get('memory_id') != (None if identity.kind is EvidenceKind.CORPUS else identity.text):
+            raise RetrievalContractError('provenance reference and memory identity do not agree')
+        for name, value in reference.items():
+            if value is not None and not isinstance(value, str):
+                raise RetrievalContractError(f'provenance {name} must be a string or null')
+    if _integer(item['provenance_count'], field='provenance count', minimum=1) < len(provenance):
+        raise RetrievalContractError('provenance count cannot be smaller than its page')
 
 
 def _validate_ranking(ranking: dict[str, Any]) -> None:
@@ -190,9 +293,9 @@ def _validate_search_semantics(
     channels: dict[str, Any],
 ) -> None:
     """Bind returned rows and channel arithmetic to the exact request."""
-    if len(items) > request.limit:
+    if len(items) > MAX_SELECTED:
         raise RetrievalContractError(
-            'retrieval response exceeds the requested result limit'
+            'retrieval response exceeds the selector maximum'
         )
     ranks = [int(item['rank']) for item in items]
     if ranks != list(range(1, len(items) + 1)):
@@ -203,13 +306,13 @@ def _validate_search_semantics(
     if len(set(references)) != len(references):
         raise RetrievalContractError('retrieval response contains duplicate references')
 
-    expected_attempted = {
+    requested_channels = {
         'corpus': request.result_type != 'memory',
         'memory': request.result_type != 'corpus',
     }
-    for name, attempted in expected_attempted.items():
+    for name, requested in requested_channels.items():
         state = channels[name]
-        if state['attempted'] is not attempted:
+        if state['attempted'] and not requested:
             raise RetrievalContractError(
                 f'{name} channel attempted state does not match the request'
             )
@@ -218,6 +321,8 @@ def _validate_search_semantics(
             raise RetrievalContractError(
                 f'{name} channel delivered count does not match response items'
             )
+        if not state['attempted'] and (delivered or state['degraded'] or state['reason'] is not None):
+            raise RetrievalContractError(f'{name} channel did not run but claims results or a failure')
 
 
 def _validate_notice(notice: dict[str, Any]) -> None:
@@ -268,7 +373,7 @@ def _validate_inspection(inspection: dict[str, Any]) -> None:
             f'inspection reference is not canonical: {exc}'
         ) from exc
     lane = inspection.get('lane')
-    if lane not in {'owned_memory', 'mirrored_memory', 'source_projection'}:
+    if lane not in ('owned_memory', 'mirrored_memory', 'source_projection'):
         raise RetrievalContractError('inspection lane is invalid')
     expected_lane = {
         EvidenceKind.MEMORY: 'owned_memory',
@@ -313,160 +418,82 @@ def _absolute_cwd(value: object) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class RetrievalRequest:
-    """One validated search or exact-inspection request.
-
-    ``workspace`` and ``all_workspaces`` affect only the corpus channel.
-    Generated and imported memory remain installation-global.  Inspection has
-    no relevance or workspace parameters because it resolves one typed
-    reference deliberately.
-    """
+    """One closed request. Corpus scope is request-local; memory stays global."""
 
     mode: RetrievalMode
     query: str | None = None
     reference: str | None = None
-    limit: int = DEFAULT_RETRIEVAL_LIMIT
-    workspace: str | None = None
-    all_workspaces: bool = False
+    workspaces: str | tuple[str, ...] = 'current'
+    focus: str = 'general'
     result_type: RetrievalType | None = None
     cwd: str | None = None
     include_bodies: bool = False
     cursor: str | None = None
 
     def __post_init__(self) -> None:
-        if self.mode not in {'search', 'inspect'}:
+        from daecore.retrieval.presentation import FOCUS_VALUES
+
+        if self.mode not in ('search', 'inspect'):
             raise RetrievalContractError("mode must be 'search' or 'inspect'")
-        if isinstance(self.limit, bool) or not isinstance(self.limit, int):
-            raise RetrievalContractError('limit must be an integer')
-        if not 1 <= self.limit <= MAX_RETRIEVAL_LIMIT:
-            raise RetrievalContractError(
-                f'limit must be between 1 and {MAX_RETRIEVAL_LIMIT}'
-            )
-        if self.result_type not in {None, 'memory', 'corpus'}:
+        if self.result_type not in (None, 'memory', 'corpus'):
             raise RetrievalContractError("result_type must be 'memory', 'corpus', or null")
-        if not isinstance(self.all_workspaces, bool):
-            raise RetrievalContractError('all_workspaces must be a boolean')
         if not isinstance(self.include_bodies, bool):
             raise RetrievalContractError('include_bodies must be a boolean')
-        if self.workspace is not None and self.all_workspaces:
-            raise RetrievalContractError('workspace and all_workspaces are mutually exclusive')
-
-        query = _optional_text(self.query, field='query')
-        reference = _optional_text(self.reference, field='reference')
-        workspace = _optional_text(self.workspace, field='workspace')
-        cursor = _optional_text(self.cursor, field='cursor')
-        cwd = _absolute_cwd(self.cwd)
-        object.__setattr__(self, 'query', query)
-        object.__setattr__(self, 'reference', reference)
-        object.__setattr__(self, 'workspace', workspace)
-        object.__setattr__(self, 'cursor', cursor)
-        object.__setattr__(self, 'cwd', cwd)
-
-        if self.mode == 'search':
-            if query is None:
-                raise RetrievalContractError('search requires a non-empty query')
-            if reference is not None or self.include_bodies or cursor is not None:
-                raise RetrievalContractError(
-                    'reference, include_bodies, and cursor belong only to inspect mode'
-                )
-            if self.result_type == 'memory' and (
-                workspace is not None or self.all_workspaces
-            ):
-                raise RetrievalContractError(
-                    'workspace selection applies only to searches that include corpus'
-                )
+        if self.focus not in FOCUS_VALUES:
+            raise RetrievalContractError('focus must be one of ' + ', '.join(FOCUS_VALUES))
+        scope = self.workspaces
+        if isinstance(scope, str):
+            if scope not in {'current', 'all'}:
+                raise RetrievalContractError("workspaces must be 'current', 'all', or a nonempty list of exact names")
+        elif isinstance(scope, list | tuple) and scope and all(isinstance(name, str) and name.strip() for name in scope):
+            if len(set(scope)) != len(scope):
+                raise RetrievalContractError('workspace names must not repeat')
+            scope = tuple(scope)
         else:
-            if reference is None:
+            raise RetrievalContractError("workspaces must be 'current', 'all', or a nonempty list of exact names")
+        object.__setattr__(self, 'workspaces', scope)
+        for name in ('query', 'reference', 'cursor'):
+            object.__setattr__(self, name, _optional_text(getattr(self, name), field=name))
+        object.__setattr__(self, 'cwd', _absolute_cwd(self.cwd))
+        if self.mode == 'search':
+            if self.query is None:
+                raise RetrievalContractError('search requires a non-empty query')
+            if self.reference is not None or self.include_bodies or self.cursor is not None:
+                raise RetrievalContractError('reference, include_bodies, and cursor belong only to inspect mode')
+            if self.result_type == 'memory' and scope != 'current':
+                raise RetrievalContractError('workspace selection applies only to searches that include corpus')
+        else:
+            if self.reference is None:
                 raise RetrievalContractError('inspect requires a non-empty reference')
-            if (
-                query is not None
-                or workspace is not None
-                or self.all_workspaces
-                or self.result_type is not None
-            ):
-                raise RetrievalContractError(
-                    'inspect does not accept query, workspace, all_workspaces, or result_type'
-                )
-
-    @property
-    def corpus_selector(self) -> str | None:
-        if self.all_workspaces:
-            return 'all'
-        return self.workspace
+            if self.query is not None or scope != 'current' or self.focus != 'general' or self.result_type is not None:
+                raise RetrievalContractError('search options do not belong to inspect mode')
 
     @classmethod
-    def search(
-        cls,
-        query: str,
-        *,
-        limit: int = DEFAULT_RETRIEVAL_LIMIT,
-        workspace: str | None = None,
-        all_workspaces: bool = False,
-        result_type: RetrievalType | None = None,
-        cwd: str | None = None,
-    ) -> RetrievalRequest:
-        return cls(
-            mode='search',
-            query=query,
-            limit=limit,
-            workspace=workspace,
-            all_workspaces=all_workspaces,
-            result_type=result_type,
-            cwd=cwd,
-        )
+    def search(cls, query: str, *, workspaces='current', focus='general', result_type=None, cwd=None):
+        return cls(mode='search', query=query, workspaces=workspaces, focus=focus,
+                   result_type=result_type, cwd=cwd)
 
     @classmethod
-    def inspect(
-        cls,
-        reference: str,
-        *,
-        include_bodies: bool = False,
-        cursor: str | None = None,
-        cwd: str | None = None,
-    ) -> RetrievalRequest:
-        return cls(
-            mode='inspect',
-            reference=reference,
-            cwd=cwd,
-            include_bodies=include_bodies,
-            cursor=cursor,
-        )
+    def inspect(cls, reference: str, *, include_bodies=False, cursor=None, cwd=None):
+        return cls(mode='inspect', reference=reference, include_bodies=include_bodies,
+                   cursor=cursor, cwd=cwd)
 
     @classmethod
     def from_payload(cls, payload: object) -> RetrievalRequest:
         if not isinstance(payload, dict):
             raise RetrievalContractError('request body must be a JSON object')
-        if payload.get('schema_version') != RETRIEVAL_REQUEST_SCHEMA_VERSION:
-            raise RetrievalContractError(
-                'unsupported retrieval request schema: '
-                f"{payload.get('schema_version')!r}"
-            )
+        if type(payload.get('schema_version')) is not int or payload['schema_version'] != RETRIEVAL_REQUEST_SCHEMA_VERSION:
+            raise RetrievalContractError('unsupported retrieval request schema')
         _exact_keys(payload, _REQUEST_KEYS, field='request')
-        return cls(
-            mode=payload.get('mode'),
-            query=payload.get('query'),
-            reference=payload.get('reference'),
-            limit=payload.get('limit', DEFAULT_RETRIEVAL_LIMIT),
-            workspace=payload.get('workspace'),
-            all_workspaces=payload.get('all_workspaces', False),
-            result_type=payload.get('result_type'),
-            cwd=payload.get('cwd'),
-            include_bodies=payload.get('include_bodies', False),
-            cursor=payload.get('cursor'),
-        )
+        return cls(**{key: value for key, value in payload.items() if key != 'schema_version'})
 
     def to_payload(self) -> dict[str, Any]:
         return {
-            'schema_version': RETRIEVAL_REQUEST_SCHEMA_VERSION,
-            'mode': self.mode,
-            'query': self.query,
-            'reference': self.reference,
-            'limit': self.limit,
-            'workspace': self.workspace,
-            'all_workspaces': self.all_workspaces,
-            'result_type': self.result_type,
-            'cwd': self.cwd,
-            'include_bodies': self.include_bodies,
-            'cursor': self.cursor,
+            'schema_version': RETRIEVAL_REQUEST_SCHEMA_VERSION, 'mode': self.mode,
+            'query': self.query, 'reference': self.reference,
+            'workspaces': list(self.workspaces) if isinstance(self.workspaces, tuple) else self.workspaces,
+            'focus': self.focus, 'result_type': self.result_type, 'cwd': self.cwd,
+            'include_bodies': self.include_bodies, 'cursor': self.cursor,
         }
 
 
@@ -479,6 +506,8 @@ class RetrievalResponse:
     request: dict[str, Any]
     items: tuple[dict[str, Any], ...] = ()
     ranking: dict[str, Any] | None = None
+    selection: dict[str, Any] | None = None
+    pending: tuple[dict[str, str], ...] = ()
     channels: dict[str, Any] | None = None
     notices: tuple[dict[str, Any], ...] = ()
     inspection: dict[str, Any] | None = None
@@ -487,7 +516,7 @@ class RetrievalResponse:
     retryable: bool = False
 
     def __post_init__(self) -> None:
-        if self.mode not in {'search', 'inspect'}:
+        if self.mode not in ('search', 'inspect'):
             raise RetrievalContractError('response mode is invalid')
         if not isinstance(self.ok, bool) or not isinstance(self.retryable, bool):
             raise RetrievalContractError('response booleans are invalid')
@@ -511,6 +540,8 @@ class RetrievalResponse:
                     )
                 for item in self.items:
                     _validate_item(item)
+                _validate_selection(self.selection, self.items)
+                _validate_pending(self.pending)
                 _validate_ranking(self.ranking)
                 _validate_channels(self.channels)
                 _validate_search_semantics(request, self.items, self.channels)
@@ -520,6 +551,8 @@ class RetrievalResponse:
                 self.inspection is None
                 or self.items
                 or self.ranking is not None
+                or self.selection is not None
+                or self.pending
                 or self.channels is not None
                 or self.notices
             ):
@@ -544,7 +577,7 @@ class RetrievalResponse:
                 raise RetrievalContractError('a failed response must carry error and code')
             if self.items or self.ranking is not None or self.channels is not None:
                 raise RetrievalContractError('a failed response cannot carry search results')
-            if self.notices or self.inspection is not None:
+            if self.notices or self.inspection is not None or self.selection is not None or self.pending:
                 raise RetrievalContractError('a failed response cannot carry result details')
             if self.request:
                 try:
@@ -564,6 +597,8 @@ class RetrievalResponse:
         items: list[dict[str, Any]],
         ranking: dict[str, Any],
         channels: dict[str, Any],
+        selection: dict[str, Any],
+        pending: list[dict[str, str]],
         notices: list[dict[str, Any]] | None = None,
     ) -> RetrievalResponse:
         return cls(
@@ -573,6 +608,8 @@ class RetrievalResponse:
             items=tuple(items),
             ranking=ranking,
             channels=channels,
+            selection=selection,
+            pending=tuple(pending),
             notices=tuple(notices or ()),
         )
 
@@ -616,6 +653,8 @@ class RetrievalResponse:
             'request': dict(self.request),
             'items': [dict(item) for item in self.items],
             'ranking': dict(self.ranking) if self.ranking is not None else None,
+            'selection': dict(self.selection) if self.selection is not None else None,
+            'pending': [dict(item) for item in self.pending],
             'channels': dict(self.channels) if self.channels is not None else None,
             'notices': [dict(item) for item in self.notices],
             'inspection': (
@@ -638,6 +677,9 @@ class RetrievalResponse:
         _exact_keys(payload, _RESPONSE_KEYS, field='response')
         items = payload.get('items')
         notices = payload.get('notices')
+        pending = payload.get('pending')
+        if not isinstance(pending, list) or not all(isinstance(row, dict) for row in pending):
+            raise RetrievalContractError('pending must be an array of objects')
         if not isinstance(items, list) or not all(isinstance(row, dict) for row in items):
             raise RetrievalContractError('response items must be an array of objects')
         if not isinstance(notices, list) or not all(
@@ -647,7 +689,7 @@ class RetrievalResponse:
         for field in ('request',):
             if not isinstance(payload.get(field), dict):
                 raise RetrievalContractError(f'response {field} must be an object')
-        for field in ('ranking', 'channels', 'inspection'):
+        for field in ('ranking', 'channels', 'inspection', 'selection'):
             if payload.get(field) is not None and not isinstance(payload.get(field), dict):
                 raise RetrievalContractError(f'response {field} must be an object or null')
         for field in ('error', 'code'):
@@ -665,6 +707,8 @@ class RetrievalResponse:
                 dict(payload['channels']) if payload.get('channels') is not None else None
             ),
             notices=tuple(dict(row) for row in notices),
+            selection=payload.get('selection'),
+            pending=tuple(dict(row) for row in pending),
             inspection=(
                 dict(payload['inspection'])
                 if payload.get('inspection') is not None
@@ -677,8 +721,6 @@ class RetrievalResponse:
 
 
 __all__ = [
-    'DEFAULT_RETRIEVAL_LIMIT',
-    'MAX_RETRIEVAL_LIMIT',
     'RETRIEVAL_REQUEST_SCHEMA_VERSION',
     'RETRIEVAL_RESPONSE_SCHEMA_VERSION',
     'RetrievalContractError',

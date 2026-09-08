@@ -1,6 +1,8 @@
 """Recall never queues behind another process's model download."""
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from daecore.inference.profile import circuit
@@ -17,6 +19,8 @@ def _fresh_breaker():
 
 def test_recall_initializes_the_reranker_without_waiting(monkeypatch) -> None:
     searcher = SemanticSearcher.__new__(SemanticSearcher)
+    searcher._reranker_lock = threading.RLock()
+    searcher._reranker_active = 0
     searcher._reranker = None
     searcher._reranker_warmed = False
     searcher._reranker_init_attempted = False

@@ -22,7 +22,7 @@ from daecore.config.loader import (
     _load_authority_for_install,
     load_config,
 )
-from daecore.config.schema import Config, ConfigError, FusionConfig
+from daecore.config.schema import Config, ConfigError
 from daecore.workspace.identity import mint_workspace_source_ref
 from daecore.workspace.registry import REGISTRY_VERSION, load_registry
 from tests._authority_fixtures import write_authority
@@ -46,11 +46,11 @@ def _registry_file(home: Path, *ids_and_roots: tuple[str, str]) -> None:
 
 def test_bare_load_reads_the_authority_file(_isolate_config_env) -> None:
     home = _isolate_config_env
-    write_authority(home, top_level='[fusion]\nmode = "tm2c2"\nalpha = 0.4')
+    write_authority(home, top_level='[mcp]\nrate_limit_per_min = 17')
     cfg = load_config()
     assert cfg.config_path == home / 'daecore.toml'
     assert cfg.sources == ()
-    assert cfg.fusion.mode == 'tm2c2'
+    assert cfg.mcp.rate_limit_per_min == 17
     assert cfg.is_global is True
 
 
@@ -63,6 +63,8 @@ def test_bare_load_reads_the_authority_file(_isolate_config_env) -> None:
         '[reranker]\nmodel = "someone/else"',
         '[embedder]\nmodel = "Alibaba-NLP/gte-modernbert-base"',
         '[reranker]\nmodel = "daecore/gte-reranker-modernbert"',
+        '[fusion]\nmode = "rrf"',
+        '[recall.cross_workspace]\ndefault = "active"',
     ),
 )
 def test_model_selection_is_release_managed(_isolate_config_env, table) -> None:
@@ -260,7 +262,6 @@ def test_index_signature_hashes_carried_policy_not_disk(tmp_path: Path) -> None:
         index_path=tmp_path / 'index.db',
         embedder_model='embed-x',
         reranker_model='rerank-x',
-        fusion=FusionConfig(),
         sources=(),
     )
     with_policy = dataclasses.replace(base, ignore_patterns=('docs/tmp/',))

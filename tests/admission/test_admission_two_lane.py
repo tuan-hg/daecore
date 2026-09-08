@@ -30,7 +30,7 @@ import pytest
 
 import daecore.admission.cascade as admission
 from daecore.config.loader import ConfigError, _parse_discovery
-from daecore.config.schema import Config, DiscoveryConfig, FusionConfig
+from daecore.config.schema import Config, DiscoveryConfig
 from tests._authority_fixtures import write_authority
 from tests.admission._support import _AbstainingStudent
 
@@ -176,7 +176,6 @@ def test_config_discovery_field_has_safe_default_for_bare_construction():
         index_path=Path("./index.db"),
         embedder_model="x",
         reranker_model="y",
-        fusion=FusionConfig(),
         sources=(),
     )
     assert cfg.discovery == DiscoveryConfig()

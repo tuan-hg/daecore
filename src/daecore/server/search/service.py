@@ -16,9 +16,6 @@ from daecore.server.search.degradation import (
     CORPUS_INDEX_UNAVAILABLE as _CORPUS_INDEX_DEGRADATION,
 )
 from daecore.server.search.degradation import (
-    DENSE_POOL_TRUNCATED as _DENSE_POOL_TRUNCATED,
-)
-from daecore.server.search.degradation import (
     MEMORY_EMBEDDER_UNAVAILABLE as _MEMORY_EMBEDDER_DEGRADATION,
 )
 from daecore.server.search.degradation import (
@@ -46,13 +43,12 @@ class RetrievalExecution:
     query: str | None = None
     operation_now: object | None = None
     bundle: dict[str, Any] | None = None
+    selected_items: tuple[dict, ...] = ()
     corpus_results: list[dict[str, Any]] | None = None
     memory_context: dict[str, Any] | None = None
     corpus_selection: object | None = None
     embedder_degradation: str | None = None
-    dense_truncation: object | None = None
     rerank_degradation: object | None = None
-    expansion_metadata: dict[str, Any] | None = None
     sealed_excluded_count: int = 0
     elapsed_ms: float = 0.0
 
@@ -92,7 +88,7 @@ def _memory_context(
 ) -> dict[str, Any]:
     """Hydrate the fused memory rows and run live store-side eligibility."""
     import daecore.server as server
-    from daecore.retrieval.context_composer import retrieve_memory_context
+    from daecore.retrieval.context_composer import prepare_memory_context
     from daecore.server.search import MEMORY_STORE_UNAVAILABLE
 
     if request.result_type == 'corpus':
@@ -134,16 +130,24 @@ def _memory_context(
         context['attempted'] = True
         return context
     try:
-        context = retrieve_memory_context(
+        if memory_hits is None and not store.backend.has_records():
+            return {
+                'items': [], 'pending': [], 'attempted': False,
+                'ranking_pipeline': None, 'score_kind': None,
+                'degraded': False, 'degradation_reason': None,
+                'dropped': [], 'filtered_total': 0, 'filtered_reasons': {},
+            }
+        context = prepare_memory_context(
             store,
             request.query or '',
-            limit=request.limit,
-            prefetched_hits=memory_hits,
-            prefetched=True,
+            hits=None if index_degradation else memory_hits,
             now=operation_now,
         )
         for item in context.get('items') or []:
-            item.update(memory_rank_metadata.get(item.get('memory_id'), {}))
+            metadata = memory_rank_metadata.get(item.get('memory_id'), {})
+            item.update(metadata)
+            if 'score_kind' in metadata:
+                item.setdefault('evidence', {})['score_kind'] = metadata['score_kind']
     except Exception as exc:  # noqa: BLE001 - corpus can still answer
         context = _memory_unavailable(
             'memory_context_unavailable',
@@ -151,7 +155,7 @@ def _memory_context(
             exc,
         )
     context['attempted'] = True
-    if index_degradation and context.get('ranking_pipeline') == 'memory_lexical_fallback':
+    if index_degradation:
         context['degraded'] = True
         context['degradation_reason'] = index_degradation
     if query_embedding is None and not context.get('degraded'):
@@ -197,7 +201,16 @@ def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
             'evidence': atom.get('evidence') or {},
             'fused_rank': atom.get('fused_rank'),
             'hybrid_rank': atom.get('hybrid_rank'),
-            'pending_projection': bool(atom.get('pending_projection')),
+            'pending_projection': False,
+            'usefulness_probability': atom.get('usefulness_probability'),
+            'selection_confident': bool(atom.get('selection_confident')),
+            'search_text_id': atom.get('search_text_id'),
+            'provenance': atom.get('provenance') or [],
+            'provenance_count': atom.get('provenance_count') or 1,
+            'original_length': atom['original_length'],
+            'truncated': not atom['excerpt_exact'],
+            'created_at': atom.get('created_at'),
+            'revised_at': atom.get('revised_at'),
         })
     return output
 
@@ -205,7 +218,6 @@ def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
 def _ranking_identity(
     config,
     *,
-    result_type: str | None,
     items: list[dict[str, Any]],
     query_embedding,
     rerank_served: bool,
@@ -213,19 +225,9 @@ def _ranking_identity(
     memory_context: dict[str, Any],
     served_generation: int | None,
     served_index_signature: str | None,
-    index_degradation: str | None = None,
 ) -> dict[str, Any]:
     """Describe the ranking that actually served, then bind it by digest."""
-    memory_lexical_only = (
-        memory_context.get('ranking_pipeline') == 'memory_lexical_fallback'
-        and (
-            result_type == 'memory'
-            or index_degradation == _CORPUS_INDEX_DEGRADATION
-        )
-    )
-    if memory_lexical_only:
-        reranker_state = 'not_run_lexical_fallback'
-    elif rerank_degradation is not None:
+    if rerank_degradation is not None:
         reranker_state = 'degraded'
     elif rerank_served:
         reranker_state = 'served'
@@ -237,14 +239,14 @@ def _ranking_identity(
         reranker_state = 'unavailable'
     pipeline = (
         'lexical_fallback'
-        if query_embedding is None or memory_lexical_only
+        if query_embedding is None
         else 'hybrid_rerank'
         if rerank_served
         else 'hybrid_fusion'
     )
     identity = {
         'pipeline': pipeline,
-        'fusion': getattr(getattr(config, 'fusion', None), 'mode', None),
+        'fusion': 'rrf',
         'embedder': getattr(config, 'embedder_model', None),
         'reranker': getattr(config, 'reranker_model', None),
         'reranker_state': reranker_state,
@@ -263,29 +265,13 @@ def _ranking_identity(
 
 def _degradation_notices(
     *,
-    request: RetrievalRequest,
-    corpus_selection,
     sealed_excluded_count: int,
     embedder_degradation: str | None,
     corpus_index_degradation: str | None,
-    dense_truncation,
     rerank_degradation,
     memory_context: dict[str, Any],
 ) -> list[dict[str, Any]]:
     notices: list[dict[str, Any]] = []
-    if (
-        request.result_type != 'memory'
-        and getattr(corpus_selection, 'state', None) == 'unresolved'
-    ):
-        from daecore.workspace.scope import unresolved_notice
-
-        notices.append({
-            'code': 'corpus_workspace_unresolved',
-            'message': unresolved_notice(
-                corpus_selection.reason,
-                corpus_selection.display_name,
-            ),
-        })
     if sealed_excluded_count:
         notices.append({
             'code': 'sealed_corpus_excluded',
@@ -307,16 +293,9 @@ def _degradation_notices(
         notices.append({
             'code': corpus_index_degradation,
             'message': (
-                'No verified corpus index could be read; canonical memory '
-                'remained available when requested.'
+                'No verified retrieval index could be read; ranked results '
+                'from the affected channels are unavailable.'
             ),
-        })
-    if dense_truncation is not None:
-        notices.append({
-            'code': str(getattr(dense_truncation, 'code', _DENSE_POOL_TRUNCATED)),
-            'requested': int(getattr(dense_truncation, 'requested', 0)),
-            'served': int(getattr(dense_truncation, 'served', 0)),
-            'message': str(getattr(dense_truncation, 'message', _DENSE_POOL_TRUNCATED)),
         })
     if rerank_degradation is not None:
         notices.append({
@@ -342,7 +321,6 @@ def execute_search(
         raise ValueError('execute_search requires search mode')
     import daecore.server as server
     from daecore.retrieval.context_composer import (
-        DEFAULT_FOCUS,
         compose_context_bundle,
     )
     from daecore.time_utils import utc_now
@@ -355,14 +333,19 @@ def execute_search(
         corpus_selection = None
         resolved_scoping = None
     else:
-        resolved_scoping = server._resolve_scoping(
-            config,
-            request.corpus_selector,
-            cwd=request.cwd,
-        )
-        corpus_selection = resolved_scoping[0]
-    memory_only = request.result_type == 'memory'
-    query_embedding, embedder_degradation = _embed_query_or_degrade(
+        try:
+            resolved_scoping = server._resolve_workspace_ids(
+                config, request.workspaces, cwd=request.cwd,
+            )
+        except ValueError as exc:
+            return RetrievalExecution(
+                request=request,
+                response=RetrievalResponse.failure(request, mode='search', error=str(exc), code='invalid_request'),
+            )
+        corpus_selection = resolved_scoping
+    corpus_attempted = corpus_selection is not None and corpus_selection.state == 'pinned'
+    memory_only = request.result_type != 'corpus' and not corpus_attempted
+    query_pairs, embedder_degradation = _embed_query_or_degrade(
         query,
         degradation_code=(
             _MEMORY_EMBEDDER_DEGRADATION
@@ -370,26 +353,40 @@ def execute_search(
         ),
         staging_as_degradation=memory_only,
     )
+    query_embedding = query_pairs[0][1]
     corpus_index_degradation = None
     memory_index_degradation = None
+    from daecore.memory.backend_errors import MemoryQueryChanged
+    from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.storage.read_pool import ReadPoolUnavailable
+
     try:
         corpus_results, memory_hits, memory_rank_metadata = (
             server._search_recall_channels(
                 query,
-                query_embedding,
-                budget=request.limit,
-                dense_threshold=server._MCP_DEFAULT_THRESHOLD,
+                query_pairs,
                 cwd=request.cwd,
-                workspace_selector=request.corpus_selector,
+                workspace_selector=request.workspaces,
                 resolved_scoping=resolved_scoping,
                 result_type=request.result_type,
             )
         )
+    except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolUnavailable) as exc:
+        return RetrievalExecution(
+            request=request, query=query, operation_now=operation_now,
+            response=RetrievalResponse.failure(
+                request, mode='search',
+                code='retrieval_busy' if isinstance(exc, ReadPoolUnavailable) else 'retrieval_changed',
+                retryable=True, error=(
+                    'Retrieval restarted or is busy; retry the search.' if isinstance(exc, ReadPoolUnavailable)
+                    else 'Evidence changed repeatedly during this request; retry the search.'
+                ),
+            ), elapsed_ms=(time.perf_counter() - started) * 1000,
+        )
     except Exception as exc:  # noqa: BLE001 - derived state can degrade independently
-        # Canonical memory does not depend on the derived corpus index. Keep an
-        # unreadable or not-yet-built generation visible in the response while
-        # allowing combined and memory-only requests to use the bounded store
-        # fallback. Corpus-only requests return an honest empty degraded lane.
+        # Ranked corpus and memory share the derived index. Its failure cannot
+        # introduce unscored canonical records; only the pending-write sidecar
+        # remains available from the store.
         print(
             'daecore: derived retrieval index unavailable; '
             f'serving available channels ({exc.__class__.__name__}: {exc})',
@@ -398,9 +395,9 @@ def execute_search(
         corpus_results = []
         memory_hits = None
         memory_rank_metadata = {}
-        if request.result_type == 'memory':
+        if request.result_type != 'corpus':
             memory_index_degradation = _MEMORY_INDEX_DEGRADATION
-        else:
+        if corpus_attempted:
             corpus_index_degradation = _CORPUS_INDEX_DEGRADATION
     rerank_served = any(
         row.get('fused_rank') is not None for row in corpus_results
@@ -411,8 +408,6 @@ def execute_search(
     sealed_excluded_count = int(
         getattr(corpus_results, 'sealed_excluded_count', 0),
     )
-    expansion_metadata = getattr(corpus_results, 'expansion_metadata', None)
-    dense_truncation = getattr(corpus_results, 'dense_degradation', None)
     rerank_degradation = getattr(corpus_results, 'rerank_degradation', None)
     served_generation = getattr(corpus_results, 'served_generation', None)
     served_index_signature = getattr(
@@ -433,27 +428,54 @@ def execute_search(
         query_embedding=query_embedding,
         index_degradation=memory_index_degradation,
     )
-    bundle = compose_context_bundle(
-        query,
-        corpus_results,
-        memory_context,
-        max_results=request.limit,
-        focus=focus or DEFAULT_FOCUS,
-        now=operation_now,
+    memory_fault = getattr(corpus_results, 'memory_degradation', None)
+    if memory_fault:
+        memory_context['degraded'] = True
+        memory_context['degradation_reason'] = memory_fault
+
+    from daecore.retrieval.context_composer import context_items
+    from daecore.retrieval.prefix_selection import registered_calibration, select_prefix
+
+    prefix = select_prefix(
+        context_items(corpus_results, memory_context),
+        calibration=registered_calibration(),
+        binding=getattr(corpus_results, 'calibration_binding', None),
+        healthy=bool(rerank_served and rerank_degradation is None
+                     and embedder_degradation is None
+                     and corpus_index_degradation is None and memory_index_degradation is None),
     )
+    from daecore.retrieval.context_composer import CompositionBudgetExceeded
+
+    try:
+        bundle = compose_context_bundle(
+            query, prefix.items, selection=prefix.metadata(), memory_context=memory_context,
+            focus=focus or request.focus, now=operation_now,
+        )
+    except CompositionBudgetExceeded:
+        return RetrievalExecution(
+            request=request, query=query, operation_now=operation_now,
+            response=RetrievalResponse.failure(
+                request, mode='search', code='composition_failed',
+                error='The selected evidence exceeds the response budget; use a more specific query.',
+            ), elapsed_ms=(time.perf_counter() - started) * 1000,
+        )
     items = _public_items(bundle)
     notices = _degradation_notices(
-        request=request,
-        corpus_selection=corpus_selection,
         sealed_excluded_count=sealed_excluded_count,
         embedder_degradation=embedder_degradation,
         corpus_index_degradation=corpus_index_degradation,
-        dense_truncation=dense_truncation,
         rerank_degradation=rerank_degradation,
         memory_context=memory_context,
     )
-    corpus_attempted = request.result_type != 'memory'
-    memory_attempted = request.result_type != 'corpus'
+    if corpus_selection is not None and corpus_selection.state == 'unresolved':
+        from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE, unresolved_notice
+
+        notices.append({
+            'code': CORPUS_UNRESOLVED_CODE,
+            'reason': corpus_selection.reason,
+            'message': unresolved_notice(corpus_selection.reason, corpus_selection.display_name),
+        })
+    memory_attempted = bool(memory_context.get('attempted'))
     shared_degradations = [
         code
         for code, active in (
@@ -468,7 +490,6 @@ def execute_search(
         str(notice['code'])
         for notice in notices
         if notice['code'] in {
-            'corpus_workspace_unresolved',
             _CORPUS_EMBEDDER_DEGRADATION,
             _CORPUS_INDEX_DEGRADATION,
         }
@@ -502,7 +523,6 @@ def execute_search(
     }
     ranking = _ranking_identity(
         config,
-        result_type=request.result_type,
         items=items,
         query_embedding=query_embedding,
         rerank_served=rerank_served,
@@ -510,15 +530,15 @@ def execute_search(
         memory_context=memory_context,
         served_generation=served_generation,
         served_index_signature=served_index_signature,
-        index_degradation=(
-            memory_index_degradation or corpus_index_degradation
-        ),
     )
     response = RetrievalResponse.success_search(
         request,
         items=items,
         ranking=ranking,
         channels=channels,
+        selection=prefix.metadata(),
+        pending=[{'reference': item['memory_id'], 'excerpt': item['excerpt']}
+                 for item in bundle['pending']],
         notices=notices,
     )
     return RetrievalExecution(
@@ -527,13 +547,12 @@ def execute_search(
         query=query,
         operation_now=operation_now,
         bundle=bundle,
+        selected_items=prefix.items,
         corpus_results=corpus_results,
         memory_context=memory_context,
         corpus_selection=corpus_selection,
         embedder_degradation=embedder_degradation,
-        dense_truncation=dense_truncation,
         rerank_degradation=rerank_degradation,
-        expansion_metadata=expansion_metadata,
         sealed_excluded_count=sealed_excluded_count,
         elapsed_ms=(time.perf_counter() - started) * 1000,
     )

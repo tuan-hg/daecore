@@ -310,7 +310,6 @@ def _sources_to_manifest_data(sources) -> dict:
         d: dict = {
             'name': s.name,
             'recursive': bool(s.recursive),
-            'reconstitute': bool(s.reconstitute),
             'embedding_eligible': bool(s.embedding_eligible),
             'sealed': bool(s.sealed),
             'origin': s.origin,

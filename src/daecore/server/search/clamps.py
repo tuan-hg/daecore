@@ -1,7 +1,6 @@
 """MCP input clamps and request-context extraction.
 
-Constant sentinels (_MCP_MAX_RESULTS, _MCP_MAX_QUERY_CHARS,
-_MCP_DEFAULT_THRESHOLD) are defined here and re-exported from
+The query-size limit (_MCP_MAX_QUERY_CHARS) are defined here and re-exported from
 ``daecore.server.search`` and ``daecore.server.__init__`` for read access
 in test assertions. Consuming modules bind them at import time, so
 overriding one in a test means patching the consuming module's binding,
@@ -18,9 +17,7 @@ from daecore.server.attribution import (
 # MCP input clamps
 # ---------------------------------------------------------------------------
 
-_MCP_MAX_RESULTS = 100
 _MCP_MAX_QUERY_CHARS = 4000
-_MCP_DEFAULT_THRESHOLD = 0.20
 
 
 class QueryTooLongError(ValueError):
@@ -37,25 +34,6 @@ def _clamp_query(query) -> str:
             f"query exceeds the {_MCP_MAX_QUERY_CHARS}-character request limit"
         )
     return query
-
-
-def _clamp_threshold(threshold, default: float = _MCP_DEFAULT_THRESHOLD) -> float:
-    try:
-        t = float(threshold)
-    except (TypeError, ValueError):
-        return default
-    # Reject NaN / Inf (truthy comparisons let them through silently).
-    if t != t or t == float('inf') or t == float('-inf'):
-        return default
-    return max(0.0, min(1.0, t))
-
-
-def _clamp_max_results(max_results, default: int = 20) -> int:
-    try:
-        n = int(max_results)
-    except (TypeError, ValueError):
-        return default
-    return max(1, min(_MCP_MAX_RESULTS, n))
 
 
 # ---------------------------------------------------------------------------

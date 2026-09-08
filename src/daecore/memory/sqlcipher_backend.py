@@ -39,6 +39,7 @@ import hmac
 import json
 import threading
 from collections.abc import Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import wraps
@@ -61,6 +62,7 @@ from daecore.memory.reference_cleanup import (
     scrub_record_references,
 )
 from daecore.memory.schema import (
+    ACTIVITY_EVENT_TYPES,
     MemoryEdge,
     MemoryEvent,
     MemoryEventType,
@@ -105,6 +107,8 @@ _EVENT_INSERT_SQL = (
 
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
 _RECORD_REVISION_KEY = 'record_revision'
+_QUERY_REVISION_KEY = 'query_revision'
+_ACTIVITY_REVISION_KEY = 'activity_event_revision'
 _ERASURE_FLOOR_KEY = ERASURE_GENERATION_FLOOR_META_KEY
 DURABLE_REFERENCE_INDEX_REVISION = 2
 """Semantic revision of the reconstructible durable-reference projection."""
@@ -175,6 +179,9 @@ class SqlcipherBackend:
         self._mode = mode
         self._conn_lock = threading.RLock()
         self._conn: Any | None = None
+        from daecore.storage.read_pool import ReadPool
+
+        self._query_readers = ReadPool(self._open_query_reader)
     # ------------------------------------------------------------------
     # Connection lifecycle
     # ------------------------------------------------------------------
@@ -496,12 +503,30 @@ class SqlcipherBackend:
         return None
 
     def close(self) -> None:
+        from daecore.storage.read_pool import ReadPool
+
         with self._conn_lock:
-            if self._conn is not None:
-                try:
-                    self._conn.close()
-                finally:
-                    self._conn = None
+            retired = self._query_readers
+            # Like the lazy writer connection, later reads may reopen after
+            # close. Existing leases stay with the retired pool until release.
+            self._query_readers = ReadPool(self._open_query_reader)
+            try:
+                retired.close()
+            finally:
+                if self._conn is not None:
+                    try:
+                        self._conn.close()
+                    finally:
+                        self._conn = None
+
+    def _open_query_reader(self):
+        reader = type(self)(self.memory_dir, self._key, mode='recovery-ro')
+        try:
+            reader._connection()
+        except BaseException:
+            reader.close()
+            raise
+        return reader
 
     def read_identity_snapshot(self) -> dict[str, object]:
         """Read stable store identity and projection watermarks."""
@@ -528,6 +553,73 @@ class SqlcipherBackend:
         """
         self._connection()
         return type(self)(self.memory_dir, self._key, mode=self._mode)
+
+    @contextmanager
+    def query_snapshot(self, *, include_activity: bool = False):
+        """Read committed canonical records on an independent query connection.
+
+        The query revision tracks content, eligibility and historical identity.
+        Usage and attention updates do not restart reactive retrieval. Every
+        reader owns a pooled connection, independent of the writer's transaction.
+        """
+        from daecore.memory.backend_errors import MemoryQueryChanged, MemoryStoreReadError
+        from daecore.storage.encrypted import DB_ERRORS
+
+        changed = None
+        with self._query_readers.acquire() as reader:
+            connection = reader._connection()
+            revision = reader.activity_revision if include_activity else reader.query_revision
+
+            def observe_revision():
+                try:
+                    return revision()
+                except (MemoryStoreIntegrityError, *DB_ERRORS) as exc:
+                    raise MemoryStoreReadError('the canonical snapshot revision could not be read') from exc
+
+            connection.execute('BEGIN')
+            try:
+                before = observe_revision()
+                yield reader
+            except MemoryQueryChanged as exc:
+                changed = exc
+            finally:
+                connection.rollback()
+            after = observe_revision()
+        if changed is not None:
+            raise changed
+        if after != before:
+            raise MemoryQueryChanged('canonical memory changed during retrieval')
+
+    def attach_query_snapshot(self, connection: Any) -> None:
+        """Expose this validated snapshot to an index reader's native SQL.
+
+        The caller owns the read-only outer transaction and must detach
+        ``canonical_memory`` after rolling it back. The key stays here. Both
+        connections must observe the same eligibility revision before ranking;
+        their ordinary closing checks still detect a later canonical write.
+        """
+        from daecore.memory.backend_errors import MemoryQueryChanged
+        from daecore.storage.encrypted import _format_key_pragma
+
+        if (
+            self._mode != 'recovery-ro'
+            or not self._connection().in_transaction
+            or not connection.in_transaction
+            or connection.execute('PRAGMA query_only').fetchone()[0] != 1
+        ):
+            raise ValueError('canonical attachment requires two active read-only snapshots')
+        connection.execute(
+            'ATTACH DATABASE ? AS canonical_memory KEY ?',
+            (self.store_path.resolve().as_uri() + '?mode=ro', _format_key_pragma(self._key)),
+        )
+        row = connection.execute(
+            'SELECT value FROM canonical_memory.runtime_state WHERE key=?', (_QUERY_REVISION_KEY,),
+        ).fetchone()
+        value = str(row[0]) if row is not None else '0'
+        if not value.isdecimal():
+            raise MemoryStoreIntegrityError('the attached canonical query revision is invalid')
+        if int(value) != self.query_revision():
+            raise MemoryQueryChanged('canonical memory changed before query attachment')
 
     def backup_to(self, destination: Path | str) -> Path:
         """Create a consistent same-key encrypted snapshot."""
@@ -773,6 +865,45 @@ class SqlcipherBackend:
         decoded = [self._decode_or_hold(row) for row in rows]
         return [record for record in decoded if record is not None]
 
+    def historical_versions_at(self, head_id: str, at: datetime):
+        """Stream versions known at an instant through indexed reverse lineage.
+
+        SQLite walks identities and dates; only matching payloads are decoded.
+        UNION terminates even corrupt cycles. No arbitrary chain-depth cutoff
+        may turn an older, retained version into a false out-of-period result.
+        The caller owns the enclosing query snapshot. An unreadable matching
+        version yields None so the caller can disclose incomplete coverage.
+        """
+        conn = self._connection()
+
+        def known_at(created, superseded, invalid):
+            start = parse_time(created)
+            end = parse_time(superseded or invalid) if superseded or invalid else None
+            return start <= at and (end is None or at < end)
+
+        conn.create_function('daecore_history_known_at', 3, known_at, deterministic=True)
+        cursor = None
+        try:
+            cursor = conn.execute(
+                'WITH RECURSIVE history(id) AS ('
+                'SELECT ? UNION SELECT r.id FROM records r JOIN history h ON r.superseded_by=h.id) '
+                'SELECT r.id, r.payload FROM history h JOIN records r ON r.id=h.id '
+                'WHERE r.id NOT IN (SELECT record_id FROM record_holds) '
+                'AND daecore_history_known_at(r.created_at, r.superseded_at, r.invalid_at) '
+                'ORDER BY r.created_at, r.id', (head_id,),
+            )
+            while rows := cursor.fetchmany(64):
+                for row in rows:
+                    try:
+                        record = self._decode_or_hold(row)
+                    except MemoryStoreIntegrityError:
+                        record = None
+                    yield record
+        finally:
+            if cursor is not None:
+                cursor.close()
+            conn.create_function('daecore_history_known_at', 3, None)
+
     def record_exists(self, record_id: str) -> bool:
         """Identity-level presence check — held rows included.
 
@@ -869,6 +1000,16 @@ class SqlcipherBackend:
         payload = event.to_dict()
         rowid = conn.execute(_EVENT_INSERT_SQL, _event_row(event, payload=payload)).fetchone()[0]
         write_event_activity(conn, rowid, payload)
+        if event.event_type in ACTIVITY_EVENT_TYPES:
+            advanced = conn.execute(
+                'INSERT INTO runtime_state(key, value) VALUES (?, ?) '
+                'ON CONFLICT(key) DO UPDATE SET value=CAST(runtime_state.value AS INTEGER)+1 '
+                "WHERE value<>'' AND value NOT GLOB '*[^0-9]*' "
+                'AND CAST(value AS INTEGER)<9223372036854775807',
+                (_ACTIVITY_REVISION_KEY, '1'),
+            )
+            if advanced.rowcount != 1:
+                raise MemoryStoreIntegrityError('the canonical activity revision cannot advance')
         SqlcipherBackend._replace_reference_index_core(
             conn,
             owner_kind='event',
@@ -880,7 +1021,9 @@ class SqlcipherBackend:
         for event in events:
             self._insert_event_core(conn, event)
 
-    def _upsert_record_core(self, conn: Any, record: MemoryRecord) -> None:
+    def _upsert_record_core(
+        self, conn: Any, record: MemoryRecord, *, force_projection: bool = False,
+    ) -> None:
         from daecore.memory.validation import validate_record
 
         validate_record(record)
@@ -890,6 +1033,12 @@ class SqlcipherBackend:
         if held is not None:
             raise ValueError(f'record {record.id!r} is held and cannot be mutated')
         payload = record.to_dict()
+        previous = conn.execute('SELECT payload FROM records WHERE id=?', (record.id,)).fetchone()
+        try:
+            old_payload = json.loads(previous[0]) if previous is not None else None
+            query_changed = self._query_state(old_payload) != self._query_state(payload)
+        except (ValueError, TypeError, AttributeError):
+            query_changed = True
         _write_record(conn, record, payload)
         self._replace_reference_index_core(
             conn,
@@ -898,7 +1047,30 @@ class SqlcipherBackend:
             references=owned_record_references(payload),
         )
         self._invalidate_classifier_anchor_for_incomplete_records(conn, (record,))
-        self._advance_record_revision_core(conn)
+        self._advance_record_revision_core(conn, query_changed=query_changed)
+        # Callers may request a restamp, but cannot suppress an obligation for
+        # changed text or eligibility. A revision counter alone cannot repair
+        # an already stale projection when the next query begins.
+        if query_changed or force_projection:
+            self._enqueue_projection_core(conn, record.id, 'upsert')
+
+    @staticmethod
+    def _query_state(payload):
+        """Fields affecting current eligibility, exact text, identity or historical validity.
+
+        Lifecycle usage/attention and presentation-only annotations are a valid
+        part of an earlier read snapshot; they do not require reranking it.
+        """
+        if payload is None:
+            return None
+        return (
+            tuple(payload.get(field) for field in (
+                'id', 'incarnation_id', 'content', 'origin', 'origin_subtype',
+                'created_at', 'observed_at', 'valid_at', 'invalid_at',
+                'superseded_by', 'superseded_at', 'correction_revision_identity',
+            )),
+            (payload.get('metadata') or {}).get('_daecore_source_consent_key'),
+        )
 
     @staticmethod
     def _invalidate_classifier_anchor_for_incomplete_records(
@@ -922,14 +1094,39 @@ class SqlcipherBackend:
             )
 
     @staticmethod
-    def _advance_record_revision_core(conn: Any) -> None:
-        """Advance the O(1) token for a transaction that changed records."""
-        conn.execute(
+    def _advance_record_revision_core(conn: Any, *, query_changed: bool = True) -> None:
+        """Advance record and, when relevant, query revisions in one transaction."""
+        keys = (_RECORD_REVISION_KEY, _QUERY_REVISION_KEY) if query_changed else (_RECORD_REVISION_KEY,)
+        conn.executemany(
             'INSERT INTO runtime_state(key, value) VALUES (?, ?) '
-            'ON CONFLICT(key) DO UPDATE SET '
-            'value = CAST(runtime_state.value AS INTEGER) + 1',
-            (_RECORD_REVISION_KEY, '1'),
+            'ON CONFLICT(key) DO UPDATE SET value = CAST(runtime_state.value AS INTEGER) + 1',
+            [(key, '1') for key in keys],
         )
+
+    def query_revision(self) -> int:
+        """Read only the changes that can invalidate a relevance snapshot."""
+        row = self._connection().execute(
+            'SELECT value FROM runtime_state WHERE key=?', (_QUERY_REVISION_KEY,),
+        ).fetchone()
+        value = row[0] if row is not None else '0'
+        if not str(value).isdecimal():
+            raise MemoryStoreIntegrityError('the canonical query revision is invalid')
+        return int(value)
+
+    def activity_revision(self) -> tuple[int, int]:
+        """Eligibility and committed activity changes, without scanning event history.
+
+        An existing store starts at zero until its next activity write. Bodies
+        and cursors are process-owned, so no persisted cache needs that store's
+        historical event count. Record/erasure changes also advance query_revision.
+        """
+        row = self._connection().execute(
+            'SELECT value FROM runtime_state WHERE key=?', (_ACTIVITY_REVISION_KEY,),
+        ).fetchone()
+        value = str(row[0]) if row is not None else '0'
+        if not value.isascii() or not value.isdecimal():
+            raise MemoryStoreIntegrityError('the canonical activity revision is invalid')
+        return self.query_revision(), int(value)
 
     def record_revision(self) -> int:
         """Return the record-table revision without observing other tables."""
@@ -958,9 +1155,8 @@ class SqlcipherBackend:
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
-            self._upsert_record_core(conn, record)
+            self._upsert_record_core(conn, record, force_projection=True)
             self._insert_event_core(conn, event)
-            self._enqueue_projection_core(conn, record.id, 'upsert')
             if stamp_entry is not None:
                 self._append_stamp_core(conn, stamp_entry)
             conn.commit()
@@ -1016,12 +1212,10 @@ class SqlcipherBackend:
         try:
             conn.execute('BEGIN IMMEDIATE')
             for record in records:
-                self._upsert_record_core(conn, record)
+                self._upsert_record_core(conn, record, force_projection=True)
             self._insert_events_core(conn, events)
             if edges is not None:
                 self._write_edges_core(conn, edges)
-            for record in records:
-                self._enqueue_projection_core(conn, record.id, 'upsert')
             conn.commit()
         except BaseException:
             conn.rollback()
@@ -1033,13 +1227,14 @@ class SqlcipherBackend:
         record: MemoryRecord,
         event: MemoryEvent | None = None,
     ) -> None:
-        """Persist lifecycle-only state without queuing an index projection.
+        """Persist lifecycle state without projecting unchanged retrieval fields.
 
         Tier recovery either repairs materialized fields from unchanged event
         history or appends one ``TIER_MODE_CHANGED`` event. Tier and attention
         are absent from ``memory.index_projection``, so queuing an embedding
         and index write would produce byte-identical retrieval state. The
         caller holds the canonical writer lock while this transaction commits.
+        The shared record writer still queues any text or eligibility change.
         """
         if event is not None and event.record_id != record.id:
             raise ValueError('lifecycle event must name the changed record')
@@ -1065,19 +1260,16 @@ class SqlcipherBackend:
         """Atomically persist one correction transaction.
 
         Annotation changes canonical metadata only, so its caller disables
-        projection work. Every correction that changes retrieval-visible
-        record state keeps the default projection obligation.
+        extra projection work. Text and eligibility changes always queue their
+        projection, even when the caller disables an explicit restamp.
         """
 
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
             for record in records:
-                self._upsert_record_core(conn, record)
+                self._upsert_record_core(conn, record, force_projection=enqueue_projection)
             self._insert_events_core(conn, events)
-            if enqueue_projection:
-                for record in records:
-                    self._enqueue_projection_core(conn, record.id, 'upsert')
             conn.commit()
         except BaseException:
             conn.rollback()
@@ -1124,7 +1316,7 @@ class SqlcipherBackend:
         try:
             conn.execute('BEGIN IMMEDIATE')
             for record in records:
-                self._upsert_record_core(conn, record)
+                self._upsert_record_core(conn, record, force_projection=True)
             if events:
                 self._insert_events_core(conn, events)
             for record_id, state in states.items():
@@ -1156,8 +1348,6 @@ class SqlcipherBackend:
                         int(bool(state.transient_unavailable)),
                     ),
                 )
-            for record in records:
-                self._enqueue_projection_core(conn, record.id, 'upsert')
             conn.commit()
         except BaseException:
             conn.rollback()
@@ -1370,8 +1560,7 @@ class SqlcipherBackend:
                     )
                 if scrub_record_fields(record, erased):
                     record.updated_at = utc_now()
-                    self._upsert_record_core(conn, record)
-                    self._enqueue_projection_core(conn, survivor_id, 'upsert')
+                    self._upsert_record_core(conn, record, force_projection=True)
 
             for event_id in sorted(affected_events):
                 row = conn.execute(
@@ -1658,17 +1847,9 @@ class SqlcipherBackend:
                 self._upsert_record_core(conn, record)
             if events:
                 self._insert_events_core(conn, events)
-            # Deliberately NO projection obligation. Settlement mutates only
-            # lifecycle fields and `updated_at`, and the current projection
-            # carries neither — `record_to_chunk` projects `observed_at`, not
-            # `updated_at`, and no tier/attention state at all. The re-projected
-            # row would be byte-identical, so the obligation bought nothing and
-            # cost a full embed, an index write, and a searcher cache
-            # invalidation per credited record; worse, until the drainer
-            # cleared it the record counted as an unindexed write and was
-            # reserved ahead of ranked evidence in the next recall. If a
-            # projected field ever derives from lifecycle, enqueue only after
-            # proving that the projected bytes actually changed.
+            # Ordinary settlement changes only lifecycle fields and updated_at.
+            # The shared writer avoids that redundant projection while still
+            # enforcing an obligation if text or eligibility changes.
             conn.commit()
             return OUTCOME_COMMITTED
         except BaseException:
@@ -2116,16 +2297,6 @@ class SqlcipherBackend:
         ).fetchone()
         return boundary_count + (int(interior[0]) if interior is not None else 0)
 
-    @_requires_store_effect(Effect.MUTATE)
-    def _append_event_unlocked(self, event: MemoryEvent) -> None:
-        """Append a single event without acquiring the store-level lock.
-
-        Callers invoke this inside their own ``MemoryStore._locked`` context.
-        """
-        conn = self._connection()
-        self._insert_event_core(conn, event)
-        conn.commit()
-
     # ------------------------------------------------------------------
     # Public API — edges
     # ------------------------------------------------------------------
@@ -2427,7 +2598,6 @@ def _decode_transfer_member(kind: str, identity: Any, payload: Any, factory: Any
 def _write_record(conn, record, payload):
     rowid = conn.execute(_RECORD_INSERT_SQL, _record_row(record, payload=payload)).fetchone()[0]
     write_record_query(conn, rowid, record.id, payload)
-
 
 
 def _record_row(

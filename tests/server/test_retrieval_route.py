@@ -123,7 +123,9 @@ def test_route_runs_one_typed_request_inside_the_public_request_span(
         observed.append(registry.snapshot()['active_requests'])
         response = RetrievalResponse.success_search(
             parsed,
-            items=[],
+            items=[], pending=[],
+            selection={'policy': 'usefulness-prefix', 'status': 'calibration_unavailable',
+                       'depth': 0, 'calibration_id': None, 'utility': None},
             ranking={
                 'pipeline': 'hybrid_rerank',
                 'fusion': 'rrf',
@@ -178,7 +180,7 @@ def test_route_returns_a_versioned_usage_refusal(monkeypatch, registry) -> None:
     status, payload = _drive(app, {'schema_version': 999, 'mode': 'search'})
 
     assert status == 400
-    assert payload['schema_version'] == 1
+    assert payload['schema_version'] == 2
     assert payload['ok'] is False
     assert payload['code'] == 'invalid_request'
 

@@ -154,9 +154,11 @@ _PROBE_TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
     """Exercise lexical and dense SQLite lanes without serving or telemetry."""
     rows = connection.execute(
-        "SELECT c.rowid, c.content, v.embedding FROM chunks c "
-        "JOIN vec_chunks v ON v.rowid=c.rowid "
-        "WHERE c.memory_id IS NULL ORDER BY c.id LIMIT 64"
+        "SELECT a.atom_id, a.content, v.embedding FROM search_atoms a "
+        "JOIN vec_chunks v ON v.rowid=a.atom_id "
+        "WHERE EXISTS (SELECT 1 FROM chunk_search_atoms r "
+        "JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id "
+        "AND c.memory_id IS NULL) ORDER BY a.atom_id LIMIT 64"
     ).fetchall()
     if not rows:
         return 0, 0
@@ -250,7 +252,10 @@ def inspect_retrieval_generation_deep(
         config_hash_faults = int(
             _read_meta(connection, "config_hash") != expected_hash
         )
-        fts_faults = int(fts_count != chunk_count)
+        from daecore.storage.search_atoms import search_integrity_faults
+
+        atom_count = int(connection.execute('SELECT COUNT(*) FROM search_atoms').fetchone()[0])
+        fts_faults = int(fts_count != atom_count) + len(search_integrity_faults(connection))
         authority_hash = getattr(config, "authority_geometry_hash", None)
         authority_hash_faults = 0
         if authority_hash:

@@ -119,7 +119,7 @@ class RealMcpImportTests:
     def test_recall_tools_receive_request_context(self):
         probe = (
             "import daecore.server as srv\n"
-            "names = ('recall', 'recall_timeline', 'recall_history', "
+            "names = ('recall', 'recall_timeline', 'recent_context', "
             "'inspect_memory')\n"
             "tools = srv.mcp._tool_manager._tools\n"
             "for name in names:\n"
@@ -238,9 +238,7 @@ class RealMcpImportTests:
         config_path.write_text(
             "schema_version = 2\n"
             "[index]\n"
-            f"path = '{str(index_path).replace(os.sep, '/')}'\n"
-            "[fusion]\n"
-            "mode = 'rrf'\n",
+            f"path = '{str(index_path).replace(os.sep, '/')}'\n",
             encoding="utf-8",
         )
 
@@ -292,7 +290,7 @@ async def main():
                     "inspect_memory",
                     "merge_memories",
                     "recall",
-                    "recall_history",
+                    "recent_context",
                     "recall_timeline",
                     "remember",
                     "revert_correction",
@@ -309,9 +307,9 @@ async def main():
                 assert not getattr(health, "isError", False), health
                 # Exercise a real read tool without making this transport smoke
                 # depend on a network model download. Model-backed retrieval is
-                # covered by its own integration tests; recall_history has no
+                # covered by its own integration tests; recent_context has no
                 # query embedding and still crosses the full MCP tool boundary.
-                history = await session.call_tool("recall_history", {{}})
+                history = await session.call_tool("recent_context", {{}})
                 assert not getattr(history, "isError", False), history
                 remembered = await session.call_tool(
                     "remember",
@@ -364,9 +362,7 @@ anyio.run(main)
         config_path.write_text(
             "schema_version = 2\n"
             "[index]\n"
-            f"path = '{str(index_path).replace(os.sep, '/')}'\n"
-            "[fusion]\n"
-            "mode = 'rrf'\n",
+            f"path = '{str(index_path).replace(os.sep, '/')}'\n",
             encoding="utf-8",
         )
 

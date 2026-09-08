@@ -55,6 +55,7 @@ def test_invalid_native_chunk_is_not_reported_as_oversize(tmp_path) -> None:
             chunk,
             'sha256:file',
             str(item_path),
+            '2026-09-07T00:00:00Z',
             report,
             None,
         )

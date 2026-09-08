@@ -89,7 +89,7 @@ def test_process_change_requires_restart_only_while_daemon_is_running(
     write_authority(
         install_home,
         workspace_ids=('ws-a',),
-        top_level='[fusion]\nalpha = 0.7',
+        top_level='[mcp]\nrate_limit_per_min = 17',
     )
     current = load_config()
     monkeypatch.setattr(

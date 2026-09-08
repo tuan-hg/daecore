@@ -41,6 +41,8 @@ def _selected_handler(args) -> LazyHandler:
     ['remember', 'a note', '--tier', 'long'],
     ['memory', 'search', 'needle'],
     ['memory', 'map'],
+    ['search', 'needle', '--limit', '3'],
+    ['search', 'needle', '-n', '3'],
 ])
 def test_removed_creation_and_memory_surfaces_are_rejected(argv: list[str]) -> None:
     with pytest.raises(SystemExit):
@@ -104,9 +106,9 @@ def test_retired_forget_spellings_are_unparseable(argv: list[str]) -> None:
     ('argv', 'handler_name', 'expected'),
     [
         (
-            ['daecore', 'search', 'needle', '--limit', '3'],
+            ['daecore', 'search', 'needle'],
             'cmd_search',
-            {'cmd': 'search', 'query': 'needle', 'limit': 3},
+            {'cmd': 'search', 'query': 'needle'},
         ),
         (
             ['daecore', 'memory', 'tier', mem_ref('1'), 'long'],

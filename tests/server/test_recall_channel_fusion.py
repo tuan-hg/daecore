@@ -2,7 +2,7 @@
 
 Recall used to run two serial reranks over the same index — the corpus entry,
 then the memory channel's own `hybrid_search` inside
-`retrieve_memory_context` — which paid for the recall's dominant cost twice and
+`prepare_memory_context` — which paid for the recall's dominant cost twice and
 left the two channels' scores on incomparable scales. These tests pin the
 converted shape: one batched scoring pass over one globally ordered top-50
 window, with no channel reservation, plus the packet behavior that must
@@ -11,12 +11,15 @@ Composer, the historical snapshot, and the degraded-store path.
 """
 from __future__ import annotations
 
-import sqlite3
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from daecore.retrieval.selection import ChunkSelection
 from tests._helpers.evidence_ids import corp_ref, mem_ref
+from tests._helpers.search_membership import membership_connection, memory_store_stub
 from tests._server_test_helpers import _load_server_with_config, _stub_deps
 
 _stub_deps()
@@ -43,7 +46,6 @@ _RECONSTITUTING_TOML = (
     '[[workspace."ws-test".sources]]\n'
     'name = "errors"\n'
     'path = "docs/errors.md"\n'
-    'reconstitute = true\n'
 )
 
 
@@ -70,6 +72,7 @@ class _StubSearcher:
         self._memory = memory_rowids
         self._source_rowids = source_rowids or {}
         self._ranked = ranked
+        self.conn = membership_connection(self._corpus, self._memory, getattr(self, "_sealed", ()))
         self.fused_kwargs = None
         self.memory_kwargs = None
         self.sources_asked: list[str] = []
@@ -87,20 +90,26 @@ class _StubSearcher:
         self.memory_kwargs = kwargs
         return set(self._memory)
 
+    def read_snapshot(self, **_kwargs):
+        from contextlib import nullcontext
+
+        return nullcontext()
+
     def fused_channel_search(self, *_args, **kwargs):
+        from daecore.retrieval.channel_fusion import FusedSearchResults
+
         self.fused_kwargs = kwargs
-        return self._ranked
+        return FusedSearchResults(self._ranked)
 
 
 @pytest.fixture
-def channel_boundary(monkeypatch):
+def channel_boundary(monkeypatch, request):
     """Install a stub searcher and neutralize everything outside the channels."""
 
     def _install(*, sources, memory_rowids=frozenset({7}), ranked=None,
                  source_rowids=None, corpus_rowids=frozenset({1, 2}),
                  sealed_rowids=frozenset()):
         config = SimpleNamespace(
-            fusion=SimpleNamespace(mode='rrf', alpha=0.6),
             sources=sources,
         )
         monkeypatch.setattr(server, '_get_config', lambda: config)
@@ -113,13 +122,9 @@ def channel_boundary(monkeypatch):
             ),
         )
         monkeypatch.setattr(
-            server_search, '_resolve_scoping',
-            lambda *_a, **_kw: (
-                CorpusWorkspaceSelection.merged(), ('ws-local',), 0.25,
-            ),
+            server_search, '_resolve_workspace_ids',
+            lambda *_a, **_kw: CorpusWorkspaceSelection.pinned('ws-local'),
         )
-        monkeypatch.setattr(server_search, '_workspace_rowids_for', lambda *_a: None)
-        monkeypatch.setattr(server_search, '_query_variant_pairs', lambda *_a: None)
         monkeypatch.setattr(
             server_search, 'attach_evidence', lambda rows, *_a, **_kw: rows,
         )
@@ -131,48 +136,21 @@ def channel_boundary(monkeypatch):
             sealed_rowids=sealed_rowids,
         )
         monkeypatch.setattr(server, '_get_searcher', lambda: stub)
+        request.addfinalizer(stub.conn.close)
+        monkeypatch.setattr(server, "_get_memory_store", lambda: memory_store_stub(get=lambda _id: None))
         return stub
 
     return _install
 
 
-def _source(name, *, reconstitute=False):
-    return SimpleNamespace(name=name, reconstitute=reconstitute)
+def _source(name):
+    return SimpleNamespace(name=name)
 
 
 def _channels_by_name(stub):
     return {channel.name: channel for channel in stub.fused_kwargs['channels']}
 
 
-def test_lifecycle_and_reconstitution_padding_never_widen_the_rerank_window(
-    channel_boundary,
-):
-    """Over-fetch pads candidates for post-scoring attrition, not the pass.
-
-    The rerank window is a property of the combined recall (the hard 50-pair
-    ceiling inside ``fused_channel_search``), never of a channel — so there
-    must be NO channel field or call kwarg through which the 3x/4x padding
-    below could reach rerank sizing. Re-adding one is the regression this
-    test is named for.
-    """
-    stub = channel_boundary(sources=[_source('errors', reconstitute=True)])
-
-    server_search._search_recall_channels(
-        'anything', [0.1], budget=10, dense_threshold=0.20,
-    )
-
-    channels = _channels_by_name(stub)
-    assert channels['corpus'].top_k == 30
-    assert channels['memory'].top_k == 40
-    # Candidate admission must be at least as deep as every downstream pool.
-    assert stub.fused_kwargs['top_n'] >= 40
-    # The padded sizes above must have no path into the scored pass: no
-    # per-channel window field, no window kwarg on the fused call.
-    assert 'rerank_top_k' not in stub.fused_kwargs
-    assert all(
-        not hasattr(channel, 'rerank_top_k')
-        for channel in stub.fused_kwargs['channels']
-    )
 
 
 def test_memory_channel_stays_workspace_invariant_and_coordinate_exempt(
@@ -182,32 +160,17 @@ def test_memory_channel_stays_workspace_invariant_and_coordinate_exempt(
     stub = channel_boundary(sources=[_source('docs')])
 
     server_search._search_recall_channels(
-        'anything', [0.1], budget=10, dense_threshold=0.20,
+        'anything', [('anything', [0.1])],
     )
 
     memory = _channels_by_name(stub)['memory']
-    assert memory.local_workspace_ids is None
-    assert memory.foreign_floor is None
-    assert memory.dense_threshold is None
+    assert memory.selection == ChunkSelection.memory()
     # Coordinate re-ranking is retired: a channel carries no coordinate
     # posture field through which it could return.
     assert not hasattr(memory, 'oci_config')
     assert not hasattr(memory, 'oci_context')
 
 
-def test_corpus_channel_keeps_local_preference_and_the_foreign_floor(
-    channel_boundary,
-):
-    stub = channel_boundary(sources=[_source('docs')])
-
-    server_search._search_recall_channels(
-        'anything', [0.1], budget=10, dense_threshold=0.20,
-    )
-
-    corpus = _channels_by_name(stub)['corpus']
-    assert corpus.local_workspace_ids == ('ws-local',)
-    assert corpus.foreign_floor == 0.25
-    assert corpus.dense_threshold == 0.20
 
 
 def test_unprojected_memory_index_reports_absence_not_emptiness(channel_boundary):
@@ -219,7 +182,7 @@ def test_unprojected_memory_index_reports_absence_not_emptiness(channel_boundary
     )
 
     corpus, memory_hits, rank_metadata = server_search._search_recall_channels(
-        'anything', [0.1], budget=10, dense_threshold=0.20,
+        'anything', [('anything', [0.1])],
     )
 
     assert corpus == [{'chunk_id': corp_ref('boundary-c1')}]
@@ -235,11 +198,11 @@ def test_projected_rows_with_no_hits_report_an_empty_channel(
         ranked={'corpus': [{'chunk_id': corp_ref('boundary-c1')}], 'memory': []},
     )
     monkeypatch.setattr(
-        server, '_get_memory_store', lambda: SimpleNamespace(get=lambda _id: None),
+        server, '_get_memory_store', lambda: memory_store_stub(get=lambda _id: None),
     )
 
     _corpus, memory_hits, _rank_metadata = server_search._search_recall_channels(
-        'anything', [0.1], budget=10, dense_threshold=0.20,
+        'anything', [('anything', [0.1])],
     )
 
     assert memory_hits == [], 'the channel ran; it simply matched nothing'
@@ -266,7 +229,7 @@ def test_a_broken_memory_store_never_takes_the_corpus_channel_down(
     monkeypatch.setattr(server, '_get_memory_store', _broken)
 
     corpus, memory_hits, _rank_metadata = server_search._search_recall_channels(
-        'anything', [0.1], budget=10, dense_threshold=0.20,
+        'anything', [('anything', [0.1])],
     )
 
     assert corpus == [{'chunk_id': corp_ref('boundary-c1')}]
@@ -291,87 +254,86 @@ class _CountingReranker:
             yield float(len(passage))
 
 
-def _fused_searcher(*, corpus=6, memory=6, corpus_sources=('docs',)):
-    """A real searcher over a minimal in-memory index of both row classes."""
-    # The MCP tool guard runs a tool on a worker thread; the served searcher is
-    # a daemon singleton shared across them.
-    conn = sqlite3.connect(':memory:', check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        'CREATE TABLE chunks (id TEXT, content TEXT, memory_id TEXT, '
-        'source TEXT, source_path TEXT, title TEXT, corpus_state TEXT, '
-        'served_to TEXT, invalid_at TEXT, attention TEXT)'
-    )
+def _memory_text(index):
+    return f'memory note {index} ' + 'y' * (30 - index)
+
+
+def _memory_ref(index):
+    from daecore.memory.schema import memory_id
+
+    return memory_id(_memory_text(index))
+
+
+def _fused_searcher(path, store, *, corpus=6, memory=6, corpus_sources=('docs',)):
+    """Run the real native search against encrypted, current-schema projections."""
+    from daecore import storage
+    from daecore.memory.index_projection import record_to_chunk
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+    from tests._helpers.chunks import make_chunk, project_chunks
+    from tests._helpers.records import commit_test_records, make_record
+
+    conn = storage.open_db(path)
+    storage.init_schema(conn, embed_dim=3)
     for i in range(corpus):
         source = corpus_sources[i % len(corpus_sources)]
-        conn.execute(
-            'INSERT INTO chunks VALUES (?, ?, NULL, ?, ?, ?, ?, NULL, NULL, NULL)',
-            (corp_ref(str(i)), f'corpus passage {i} ' + 'x' * (40 - i), source,
-             f'{source}/{i}.md', f'C{i}', 'live'),
-        )
-    for i in range(memory):
-        conn.execute(
-            'INSERT INTO chunks VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)',
-            (f'm{i}', f'memory note {i} ' + 'y' * (30 - i), mem_ref(str(i)), 'memory',
-             f'memory://mem_{i}', 'established'),
+        chunk = project_chunks([make_chunk(
+            f'corpus passage {i} ' + 'x' * (40 - i), source=source,
+            source_path=f'{source}/{i}.md', title=f'C{i}', workspace_id='ws-test',
+        )], source_name=source)[0]
+        storage.insert_chunk(conn, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)
+    records = [make_record(
+        _memory_text(i),
+    ) for i in range(memory)]
+    if records:
+        with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
+            commit_test_records(store.backend, records)
+    else:
+        store.backend.has_records()
+    for record in records:
+        storage.upsert_memory_chunk(
+            conn, chunk=record_to_chunk(record), embedding=[0.9, 0.1, 0.0], now_epoch=1,
         )
     conn.commit()
-
     searcher = SemanticSearcher.__new__(SemanticSearcher)
+    searcher._reranker_lock = threading.RLock()
+    searcher._reranker_active = 0
     searcher.conn = conn
-    searcher._facet_rowids_cache = {}
-    searcher._rowids_cache = {}
+    searcher.resolved_db_path = str(path)
+    searcher._drift = None
     searcher._reranker = None
     searcher._reranker_init_attempted = True
-    rows = conn.execute('SELECT rowid, memory_id FROM chunks').fetchall()
-    order = [int(r['rowid']) for r in rows]
-
-    def _generate(_query_text, _query_embedding, *, channel_rowids, top_n, **_kw):
-        rankings = {}
-        for name, allowed in channel_rowids.items():
-            seq = [r for r in order if allowed is None or r in allowed][:top_n]
-            rankings[name] = [seq] if seq else []
-        return rankings, [list(order)], {rid: 0.9 for rid in order}
-
-    searcher._generate_candidates = _generate  # type: ignore[method-assign]
     return searcher
 
 
 @pytest.fixture
-def fused_recall(monkeypatch):
-    """Drive `recall` over the real fused pass with a counting cross-encoder."""
-
+def fused_recall(monkeypatch, tmp_path, request):
+    """Drive MCP recall through native SQL and canonical memory snapshots."""
     def _install(toml_text=_TWO_SOURCE_TOML, *, memory=6, corpus_sources=('docs',)):
+        from daecore.memory.store import MemoryStore
+
         srv, _path = _load_server_with_config(toml_text)
-        searcher = _fused_searcher(memory=memory, corpus_sources=corpus_sources)
+        monkeypatch.setattr(srv, '_extract_request_cwd', lambda *_: str(Path(_path).parent / 'workspace'))
+        store = MemoryStore(srv._get_config(), encryption_key=b'm' * 32)
+        searcher = _fused_searcher(
+            tmp_path / 'fused.db', store, memory=memory, corpus_sources=corpus_sources,
+        )
+        request.addfinalizer(searcher.close)
+        request.addfinalizer(store.close)
         reranker = _CountingReranker()
         searcher._reranker = reranker
-        searcher._init_reranker = lambda: None  # type: ignore[method-assign]
-        record = SimpleNamespace(
-            id=mem_ref('0'),
-            tier=SimpleNamespace(value='long'),
-            facet_confidence=None,
-        )
-        monkeypatch.setattr(srv, '_get_searcher', lambda: searcher)
-        monkeypatch.setattr(srv, '_embed', lambda _q: [0.1])
+        searcher._init_reranker = lambda: None
+        monkeypatch.setattr(srv, '_get_searcher', lambda **kwargs: searcher)
+        monkeypatch.setattr(srv, '_embed', lambda _q: [(_q, [1.0, 0.0, 0.0])])
+        monkeypatch.setattr(srv, '_get_model', lambda: SimpleNamespace(
+            embed=lambda texts: [[1.0, 0.0, 0.0] for _ in texts],
+        ))
+        monkeypatch.setattr(srv, '_get_memory_store', lambda **kwargs: store)
         monkeypatch.setattr(
-            srv, '_get_memory_store',
-            lambda: SimpleNamespace(get=lambda memory_id: (
-                record if memory_id == mem_ref('0') else None
-            )),
+            'daecore.observability.query_log.append_recall', lambda **_kwargs: None,
         )
-        monkeypatch.setattr(server_search, '_workspace_rowids_for', lambda *_a: None)
-        # Telemetry has its own coverage and writes outside the test tree.
-        monkeypatch.setattr(
-            'daecore.observability.query_log.append_recall',
-            lambda **_kwargs: None,
-        )
-        # Adaptive depth deliberately RE-RUNS the whole fused pass at the next
-        # ladder value, so pin it off: these assertions are about fusion, not
-        # about the expansion ladder (which has its own coverage).
-        monkeypatch.setenv('DAECORE_ADAPTIVE_TOPK', 'off')
         return srv, reranker
-
     return _install
 
 
@@ -379,7 +341,7 @@ def test_recall_runs_exactly_one_cross_encoder_pass(fused_recall, monkeypatch):
     srv, reranker = fused_recall()
     empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
     monkeypatch.setattr(
-        'daecore.retrieval.context_composer.retrieve_memory_context',
+        'daecore.retrieval.context_composer.prepare_memory_context',
         lambda *_a, **_kw: empty_memory,
     )
 
@@ -399,21 +361,12 @@ def test_recall_query_log_stamps_the_corpus_embedder_outage(fused_recall, monkey
     of the identical channel_status already stamps it, and one logged row
     contradicting itself sent an operator hunting a phantom asymmetry.
     """
-    from daecore.server.scoping import CorpusWorkspaceSelection
-
     srv, _reranker = fused_recall()
     empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
     monkeypatch.setattr(
-        'daecore.retrieval.context_composer.retrieve_memory_context',
+        'daecore.retrieval.context_composer.prepare_memory_context',
         lambda *_a, **_kw: empty_memory,
     )
-    # A resolved workspace: 'corpus_workspace_unresolved' deliberately
-    # outranks the embedder reason, and this test pins the embedder stamp.
-    monkeypatch.setattr(
-        srv, '_resolve_scoping',
-        lambda *_a, **_kw: (CorpusWorkspaceSelection.merged(), None, None),
-    )
-
     def _raise(_query):
         raise RuntimeError('embedder bundle missing')
     monkeypatch.setattr(srv, '_embed', _raise)
@@ -430,46 +383,23 @@ def test_recall_query_log_stamps_the_corpus_embedder_outage(fused_recall, monkey
     assert corpus['degradation_reason'] == 'corpus_embedder_unavailable'
 
 
-def test_a_stitched_recall_still_writes_a_valid_query_log_entry(
+def test_separate_passages_keep_valid_query_log_counts(
     fused_recall, monkeypatch,
 ):
-    """Stitching absorbs sibling fragments; the log must still balance.
-
-    A stitched unit is delivered as ONE atom, so its absorbed siblings have no
-    delivered row. They are logged as `computed_only` with a
-    `stitched_into_sibling` reason — otherwise a chunk retrieval genuinely
-    returned is recorded nowhere and the corpus channel undercounts. The count
-    fields are the thing to prove: `chunk_count` and
-    `channel_status.*.delivered_rows` are cross-checked against the logged
-    chunks, and a mismatch does not warn — it silently discards the ENTIRE
-    recall entry.
-    """
+    """A parent never absorbs another selected passage or its delivery row."""
     from daecore.observability import query_log
     from daecore.observability.semconv import validate_event_record
 
     srv, _reranker = fused_recall()
     empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
     monkeypatch.setattr(
-        'daecore.retrieval.context_composer.retrieve_memory_context',
+        'daecore.retrieval.context_composer.prepare_memory_context',
         lambda *_a, **_kw: empty_memory,
     )
-    # Give every corpus row the structure coordinates stitching keys on, with
-    # short bodies so the joined unit still fits the top ladder rung and the
-    # unit actually forms.
-    from daecore.retrieval import context_composer
-
-    real_compose = context_composer.compose_context_bundle
-
-    def _stitchable(query, corpus_results, memory_context, **kwargs):
-        for ordinal, result in enumerate(corpus_results):
-            result['parent_id'] = 'docs/guide.md#one-section'
-            result['passage_ordinal'] = ordinal
-            result['text'] = f'fragment {ordinal}'
-        return real_compose(query, corpus_results, memory_context, **kwargs)
-
-    monkeypatch.setattr(
-        'daecore.retrieval.context_composer.compose_context_bundle', _stitchable,
-    )
+    connection = srv._get_searcher().conn
+    parent = connection.execute('SELECT id FROM chunks WHERE memory_id IS NULL ORDER BY id LIMIT 1').fetchone()[0]
+    connection.execute('UPDATE chunks SET parent_id=? WHERE memory_id IS NULL', (parent,))
+    connection.commit()
     captured: dict = {}
     monkeypatch.setattr(
         'daecore.observability.query_log.append_recall',
@@ -479,13 +409,8 @@ def test_a_stitched_recall_still_writes_a_valid_query_log_entry(
     srv.recall('how does the deploy pipeline work?')
 
     rows = captured['results']
-    stitched = [
-        row for row in rows
-        if row.get('drop_reason') == 'stitched_into_sibling'
-    ]
-    assert stitched, 'the fixture did not actually stitch anything'
-    assert all(row['shown'] == 'computed_only' for row in stitched)
-    assert all(row['memory_id'] is None for row in stitched)
+    assert len([row for row in rows if row['shown'] == 'delivered']) == 5
+    assert not any(row.get('drop_reason') == 'stitched_into_sibling' for row in rows)
 
     # Build the entry exactly as the writer does and validate it. Zero issues
     # is the assertion: any count disagreement is a dropped entry, not a
@@ -510,7 +435,9 @@ def test_a_stitched_recall_still_writes_a_valid_query_log_entry(
     assert entry['chunk_count'] == sum(
         1 for row in rows if row.get('shown') != 'computed_only'
     )
-    assert entry['channel_status']['corpus']['computed_only_rows'] >= len(stitched)
+    assert entry['channel_status']['corpus']['computed_only_rows'] == sum(
+        row['shown'] == 'computed_only' for row in rows if row.get('memory_id') is None
+    )
 
 
 def test_recall_scores_both_channels_on_a_keyword_query(fused_recall, monkeypatch):
@@ -518,7 +445,7 @@ def test_recall_scores_both_channels_on_a_keyword_query(fused_recall, monkeypatc
     srv, reranker = fused_recall()
     empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
     monkeypatch.setattr(
-        'daecore.retrieval.context_composer.retrieve_memory_context',
+        'daecore.retrieval.context_composer.prepare_memory_context',
         lambda *_a, **_kw: empty_memory,
     )
 
@@ -541,47 +468,174 @@ def test_recall_hands_scored_hits_to_the_store_side_stages(fused_recall, monkeyp
         return {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
 
     monkeypatch.setattr(
-        'daecore.retrieval.context_composer.retrieve_memory_context', _capture,
+        'daecore.retrieval.context_composer.prepare_memory_context', _capture,
     )
 
     srv.recall('how does the deploy pipeline work?')
 
-    assert seen['prefetched'] is True
-    assert seen['prefetched_hits'] is not None
+    assert seen['hits'] is not None
     # A second ranking of the same query is exactly what fusion removes.
     assert 'searcher' not in seen
     assert 'query_embedding' not in seen
 
 
-def test_recall_reports_an_absent_memory_projection_as_absence(
-    fused_recall, monkeypatch,
+def _qualify_test_reranker(srv, reranker, monkeypatch):
+    from dataclasses import replace
+
+    from tests.retrieval.test_prefix_selection import _calibration
+
+    reranker.model_manifest_sha256 = 'a' * 64
+    reranker.serving_realization_sha256 = 'b' * 64
+    reranker.ranking_contract_sha256 = 'c' * 64
+    instance = srv._get_searcher()
+    instance._embedder_model = None
+    binding = instance.hybrid_search('passage', [1., 0., 0.]).calibration_binding
+    assert binding is not None
+    monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration',
+                        lambda: replace(_calibration(), binding=binding))
+    reranker.calls.clear()
+
+
+@pytest.mark.parametrize('scope', ['resolved', 'absent', 'outside', 'disabled'])
+def test_mcp_current_scope_returns_global_memory_and_discloses_only_the_fallback(
+    fused_recall, monkeypatch, tmp_path, scope,
 ):
-    """An unprojected index must still reach the labeled lexical fallback.
+    from daecore.server.search import service
+    from daecore.server.search.clamps import _extract_request_cwd
+    from daecore.workspace.registry import set_workspace_disabled
 
-    `[]` would claim the channel ran and matched nothing, which is what let a
-    fresh or isolated store look healthy while every record stayed invisible.
-    """
-    srv, _reranker = fused_recall(memory=0)
-    seen = {}
+    srv, reranker = fused_recall()
+    _qualify_test_reranker(srv, reranker, monkeypatch)
+    cwd = srv._extract_request_cwd(None)
+    if scope == 'absent':
+        cwd = None
+    elif scope == 'outside':
+        cwd = str(tmp_path)
+    elif scope == 'disabled':
+        set_workspace_disabled('ws-test', True)
+    monkeypatch.setattr(srv, '_extract_request_cwd', _extract_request_cwd)
+    executions = []
+    execute = service.execute_search
 
-    def _capture(_store, _query, **kwargs):
-        seen.update(kwargs)
-        return {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
+    def capture(*args, **kwargs):
+        result = execute(*args, **kwargs)
+        executions.append(result)
+        return result
 
-    monkeypatch.setattr(
-        'daecore.retrieval.context_composer.retrieve_memory_context', _capture,
-    )
+    monkeypatch.setattr(service, 'execute_search', capture)
+    ctx = SimpleNamespace(request_context=SimpleNamespace(meta={'cwd': cwd}))
+    body = srv.recall('passage memory', ctx=ctx)
+    response = executions[0].response
+    assert response.ok
+    assert response.selection['status'] == 'confident'
+    assert 'memory note' in body
+    assert len(reranker.calls) == 1
+    corpus_scored = any(text.startswith('corpus passage') for text in reranker.calls[0])
+    assert corpus_scored is (scope == 'resolved')
+    assert response.channels['memory']['attempted']
+    assert not response.channels['memory']['degraded']
+    assert response.channels['corpus']['attempted'] is (scope == 'resolved')
+    notices = [notice for notice in response.notices if notice['code'] == 'corpus_workspace_unresolved']
+    if scope == 'resolved':
+        assert 'corpus passage' in body
+        assert not notices
+        assert 'corpus_workspace_unresolved' not in body
+    else:
+        assert 'corpus passage' not in body
+        assert len(notices) == 1
+        assert body.count(notices[0]['message']) == 1
+        assert 'global memory channel remained enabled' in body
+        assert not response.channels['corpus']['degraded']
 
-    srv.recall('how does the deploy pipeline work?')
 
-    assert seen['prefetched'] is True
-    assert seen['prefetched_hits'] is None
+def test_mcp_unknown_named_workspace_does_not_fall_back_or_run_inference(fused_recall, monkeypatch):
+    srv, reranker = fused_recall()
+
+    def unexpected_embedding(_query):
+        pytest.fail('invalid named workspace reached embedding')
+
+    monkeypatch.setattr(srv, '_embed', unexpected_embedding)
+    body = srv.recall('passage memory', workspaces=['unknown'])
+    assert body.startswith('ERROR: invalid_request: unknown workspace')
+    assert not reranker.calls
+
+
+def test_unresolved_workspace_uses_the_existing_memory_only_model_staging_fallback(fused_recall, monkeypatch):
+    from daecore.inference.model.registry import ModelStagingInProgress
+
+    srv, reranker = fused_recall()
+    monkeypatch.setattr(srv, '_extract_request_cwd', lambda _ctx: None)
+
+    def staging(_query):
+        raise ModelStagingInProgress('embedder is staging')
+
+    monkeypatch.setattr(srv, '_embed', staging)
+    body = srv.recall('memory note')
+    assert 'memory note' in body
+    assert 'memory_embedder_unavailable' in body
+    assert 'corpus_workspace_unresolved' in body
+    assert not body.startswith('ERROR:')
+    assert 'corpus passage' not in body
+    assert len(reranker.calls) == 1
+
+
+@pytest.mark.parametrize('fault', ['absent', 'schema', 'encrypted'])
+def test_recent_context_keeps_canonical_memory_when_the_corpus_index_cannot_open(
+    fused_recall, monkeypatch, fault,
+):
+    import json
+
+    from daecore.storage import SchemaMismatchError
+    from daecore.storage.encrypted import EncryptedDbUnavailable
+
+    srv, reranker = fused_recall()
+    from daecore.server.tools.recall import _make_recent_context_tool
+
+    failures = {
+        'absent': FileNotFoundError('index absent'),
+        'schema': SchemaMismatchError('index layout requires refresh'),
+        'encrypted': EncryptedDbUnavailable('index cannot be decrypted'),
+    }
+
+    def unavailable(*, allow_build):
+        assert allow_build is False
+        raise failures[fault]
+
+    monkeypatch.setattr(srv, '_get_searcher', unavailable)
+    result = json.loads(_make_recent_context_tool()())
+    assert result['ok'] is True
+    assert {item['reference'] for item in result['items']} == {_memory_ref(i) for i in range(6)}
+    assert result['degradations'] == ['corpus_index_unavailable']
+    assert not reranker.calls
+
+
+@pytest.mark.parametrize('memory_available', [False, True])
+def test_corpus_confidence_does_not_depend_on_memory_coverage(fused_recall, monkeypatch, memory_available):
+    from daecore.retrieval.contracts import RetrievalRequest
+    from daecore.server.search.service import execute_search
+
+    srv, reranker = fused_recall(memory=0)
+    _qualify_test_reranker(srv, reranker, monkeypatch)
+    if not memory_available:
+        def unavailable(**_kwargs):
+            raise RuntimeError('memory store unavailable')
+        monkeypatch.setattr(srv, '_get_memory_store', unavailable)
+    result = execute_search(RetrievalRequest(
+        mode='search', query='passage', cwd=srv._extract_request_cwd(None),
+    )).response
+    assert result.selection['status'] == 'confident'
+    assert result.items
+    assert all(item['channel'] == 'corpus' and item['usefulness_probability'] is not None for item in result.items)
+    memory = result.channels['memory']
+    assert memory['attempted'] is not memory_available
+    assert memory['degraded'] is not memory_available
+    assert memory['reason'] == (None if memory_available else 'memory_store_unavailable')
 
 
 def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypatch):
     srv, reranker = fused_recall()
     memory_item = {
-        'memory_id': mem_ref('0'),
+        'memory_id': _memory_ref(0),
         'kind': 'owned_memory',
         'text': 'memory note 0',
         'score': 0.8,
@@ -590,7 +644,7 @@ def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypat
     }
     logged: dict = {}
     monkeypatch.setattr(
-        'daecore.retrieval.context_composer.retrieve_memory_context',
+        'daecore.retrieval.context_composer.prepare_memory_context',
         lambda *_a, **_kw: {
             'channel': 'generated_memory',
             'items': [memory_item],
@@ -608,11 +662,17 @@ def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypat
         lambda **kwargs: logged.update(kwargs),
     )
 
+    # A controlled score puts one memory between corpus ranks 1 and 2.
+    def score(query, passages):
+        reranker.calls.append(list(passages))
+        return [56.5 if passage == _memory_text(0) else float(len(passage)) for passage in passages]
+    monkeypatch.setattr(reranker, 'rerank', score)
+
     body = srv.recall('how does the deploy pipeline work?')
 
     assert len(reranker.calls) == 1
     # One flat packet, both channels inside it, no grouping to reorder them.
-    assert f'id="{mem_ref("0")}"' in body
+    assert f'id="{_memory_ref(0)}"' in body
     assert 'corpus passage' in body
     assert logged['channel_status']['corpus']['delivered_rows'] > 0
     assert logged['channel_status']['memory']['delivered_rows'] == 1
@@ -620,7 +680,7 @@ def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypat
     # row's logged rank is its position in the DELIVERED packet — not the
     # rank=1 its own channel handed in.
     delivered = [r for r in logged['results'] if r.get('shown') == 'delivered']
-    row = next(r for r in delivered if r.get('memory_id') == mem_ref('0'))
+    row = next(r for r in delivered if r.get('memory_id') == _memory_ref(0))
     assert row['ranking_pipeline'] == 'memory_hybrid'
     assert row['rank'] == delivered.index(row) + 1
     assert [r['rank'] for r in delivered] == list(range(1, len(delivered) + 1))
@@ -663,7 +723,7 @@ def test_recall_store_outage_is_not_reported_as_an_absent_projection(
     monkeypatch.setattr(srv, '_get_memory_store', _broken)
     composer_calls: list[dict] = []
     monkeypatch.setattr(
-        'daecore.retrieval.context_composer.retrieve_memory_context',
+        'daecore.retrieval.context_composer.prepare_memory_context',
         lambda *_a, **kw: composer_calls.append(kw) or {'items': []},
     )
     logged: dict = {}
@@ -686,38 +746,268 @@ def test_recall_as_of_resolves_history_over_the_fused_results(
 ):
     srv, reranker = fused_recall()
     monkeypatch.setattr(
-        'daecore.retrieval.context_composer.retrieve_memory_context',
+        'daecore.retrieval.context_composer.prepare_memory_context',
         lambda *_a, **_kw: {'items': [], 'filtered_total': 0, 'filtered_reasons': {}},
     )
+    from daecore.memory.as_of import resolve_selected_as_of
     applied = {}
 
-    def _apply_as_of(results, _as_of, _store, **_kwargs):
-        applied['corpus_rows'] = len(results)
-        return list(results), 1, 0, 0
+    def resolve(items, at, store, **kwargs):
+        applied['selected_count'] = len(items)
+        return resolve_selected_as_of(items, at, store, **kwargs)
 
-    monkeypatch.setattr('daecore.memory.as_of.apply_as_of', _apply_as_of)
-    monkeypatch.setattr(
-        'daecore.memory.as_of.resolve_history',
-        lambda *_a, **_kw: ([], 0, 2, 0),
-    )
-
-    body = srv.recall(
-        'how does the deploy pipeline work?',
-        as_of='2020-01-01',
-    )
-
+    monkeypatch.setattr('daecore.memory.as_of.resolve_selected_as_of', resolve)
+    body = srv.recall('how does the deploy pipeline work?', as_of='2020-01-01')
     assert len(reranker.calls) == 1
-    assert applied['corpus_rows'] > 0, 'the snapshot must see the fused results'
-    assert '_as_of 2020-01-01: substituted 1, dropped 2, expanded 0' in body
+    assert applied['selected_count'] == 5
+    assert '5 outside the period' in body
+    assert 'historical items earn no lifecycle credit' in body
 
 
 def test_recall_reconstituting_corpus_keeps_one_pass(fused_recall, monkeypatch):
     srv, reranker = fused_recall(_RECONSTITUTING_TOML)
     monkeypatch.setattr(
-        'daecore.retrieval.context_composer.retrieve_memory_context',
+        'daecore.retrieval.context_composer.prepare_memory_context',
         lambda *_a, **_kw: {'items': [], 'filtered_total': 0, 'filtered_reasons': {}},
     )
 
     srv.recall('how does the deploy pipeline work?')
 
     assert len(reranker.calls) == 1
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_context_capture_uses_one_serving_pass_and_cannot_pass_a_skipped_memory_channel(fused_recall, monkeypatch):
+    from daecore.eval.context import (
+        capture_context_bundles_for_cases,
+        evaluate_context_bundle_cases,
+    )
+    from daecore.time_utils import utc_now
+    from tests._helpers.records import commit_test_records
+
+    srv, reranker = fused_recall()
+    store = srv._get_memory_store()
+    before = store.get(_memory_ref(0)).to_dict()
+    forbidden = store.get(_memory_ref(1))
+    forbidden.invalid_at = utc_now()
+    commit_test_records(store.backend, [forbidden])
+
+    def scores(query, passages):
+        passages = list(passages)
+        reranker.calls.append(passages)
+        return [100.0 if text == forbidden.content else 60.0 if text == _memory_text(0)
+                else float(len(text)) for text in passages]
+
+    monkeypatch.setattr(reranker, 'rerank', scores)
+    cases = [{'id': 'capture', 'query': 'memory and corpus',
+              'expected_corpus_contains': ['corpus passage'],
+              'expected_memory_contains': [_memory_text(0)],
+              'forbidden_memory_contains': [forbidden.content]}]
+    capture = capture_context_bundles_for_cases(cases, cwd=srv._extract_request_cwd(None))
+    bundle = capture['bundles']['capture']
+    assert len(reranker.calls) == 1
+    assert any(text.startswith('memory note') for text in reranker.calls[0])
+    assert any(text.startswith('corpus passage') for text in reranker.calls[0])
+    assert forbidden.content not in reranker.calls[0]
+    assert store.get(forbidden.id).invalid_at is not None
+    assert bundle['selection']['status'] == 'calibration_unavailable'
+    assert evaluate_context_bundle_cases(cases, capture['bundles'])['passed']
+    assert store.get(_memory_ref(0)).to_dict() == before
+    bundle['capture_channels']['memory']['degraded'] = True
+    result = evaluate_context_bundle_cases(cases, capture['bundles'])
+    assert result['passed'] is False
+    assert result['cases'][0]['forbidden_memory_verified'] is False
+
+
+def test_timeline_public_tool_threads_dates_and_scope_without_inference(fused_recall, monkeypatch):
+    import json
+
+    from daecore.server.tools.recall import _make_timeline_recall_tool
+
+    srv, reranker = fused_recall()
+    index = srv._get_searcher().conn
+    index.execute("UPDATE chunks SET corpus_date='2026-09-02' WHERE memory_id IS NULL")
+    index.commit()
+    monkeypatch.setattr(srv, '_embed', lambda *_: pytest.fail('timeline must not embed'))
+    output = json.loads(_make_timeline_recall_tool().__wrapped__(
+        'corpus', from_date='2026-09-02', to_date='2026-09-02', ctx=None,
+    ))
+    assert output['ok'] is True
+    assert len(output['items']) == 6
+    assert {item['workspace_id'] for item in output['items']} == {'ws-test'}
+    assert all(item['timeline_at'].startswith('2026-09-02') for item in output['items'])
+    assert reranker.calls == []
+
+
+def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fused_recall, monkeypatch):
+    import inspect
+    import json
+
+    from daecore.server.tools.recall import _make_recent_context_tool
+
+    srv, reranker = fused_recall()
+    monkeypatch.setattr(srv, '_embed', lambda *_: pytest.fail('activity must not embed'))
+    monkeypatch.setattr('daecore.server.tools.recall._attach_delivery_receipt',
+                        lambda *args, **kwargs: pytest.fail('activity must not issue relevance credit'))
+    tool = _make_recent_context_tool()
+    assert set(inspect.signature(tool).parameters) == {'ctx'}
+    before = srv._get_memory_store().backend.record_revision()
+    first = json.loads(tool.__wrapped__(ctx=None))
+    assert first['ok'] is True
+    assert len(first['items']) == 10
+    assert {item['workspace_id'] for item in first['items'] if not item.get('memory_id')} == {'ws-test'}
+    assert json.loads(tool.__wrapped__(ctx=None)) == first
+    assert reranker.calls == []
+    assert srv._get_memory_store().backend.record_revision() == before
+
+
+def test_native_recall_repeats_execution_and_focus_changes_only_presentation(fused_recall, monkeypatch):
+    from daecore.retrieval.presentation import FOCUS_VALUES
+
+    srv, reranker = fused_recall()
+    embeddings = []
+    receipts = []
+    monkeypatch.setattr(srv, '_embed', lambda query: embeddings.append(query) or [(query, [1.0, 0.0, 0.0])])
+    monkeypatch.setattr('daecore.server.tools.recall._attach_delivery_receipt',
+                        lambda response, **kwargs: receipts.append(kwargs) or response)
+    for focus in (*FOCUS_VALUES, 'general'):
+        body = srv.recall('memory and corpus evidence', focus=focus)
+        assert 'Returned evidence (5, in retrieval order)' in body
+    assert len(reranker.calls) == len(FOCUS_VALUES) + 1
+    assert all(call == reranker.calls[0] for call in reranker.calls)
+    assert embeddings == ['memory and corpus evidence'] * (len(FOCUS_VALUES) + 1)
+    assert all(receipt['eligible'] is False for receipt in receipts), 'uncalibrated results cannot earn relevance credit'
+
+
+def test_native_query_accounting_includes_every_computed_candidate(fused_recall, monkeypatch):
+    srv, reranker = fused_recall()
+    logged = {}
+
+    def scores(query, passages):
+        passages = list(passages)
+        reranker.calls.append(passages)
+        return [60.0 if text == _memory_text(0) else float(len(text)) for text in passages]
+
+    monkeypatch.setattr(reranker, 'rerank', scores)
+    monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **kwargs: logged.update(kwargs))
+    body = srv.recall('memory and corpus evidence')
+    assert 'Returned evidence (5, in retrieval order)' in body
+    assert len(logged['results']) == len(reranker.calls[0]) == 12
+    assert len({row.get('memory_id') or row['chunk_id'] for row in logged['results']}) == 12
+    delivered = [row for row in logged['results'] if row['shown'] == 'delivered']
+    assert [row['rank'] for row in delivered] == [1, 2, 3, 4, 5]
+    assert logged['channel_status']['memory']['delivered_rows'] == 1
+    assert logged['channel_status']['memory']['computed_only_rows'] == 5
+    assert logged['channel_status']['corpus']['computed_only_rows'] == 2
+
+
+@pytest.mark.parametrize('failure_kind', ['integrity', 'read'])
+def test_historical_storage_failure_does_not_present_current_text_as_history(fused_recall, monkeypatch, failure_kind):
+    from daecore.memory.backend_errors import MemoryStoreIntegrityError, MemoryStoreReadError
+
+    srv, reranker = fused_recall()
+    original = srv._get_memory_store
+    reads = []
+
+    def scores(query, passages):
+        reranker.calls.append(list(passages))
+        return [60.0 if text == _memory_text(0) else float(len(text)) for text in passages]
+
+    # The canonical ranking and hydration reads work. Fail the separate
+    # historical read, whose permanent integrity fault must not say retry.
+    backend = original().backend
+    snapshot = backend.query_snapshot
+
+    def historical_failure():
+        reads.append(True)
+        if len(reads) > 1:
+            failure = MemoryStoreIntegrityError if failure_kind == 'integrity' else MemoryStoreReadError
+            raise failure('historical payload unavailable')
+        return snapshot()
+
+    monkeypatch.setattr(reranker, 'rerank', scores)
+    monkeypatch.setattr(backend, 'query_snapshot', historical_failure)
+    body = srv.recall('memory and corpus evidence', as_of='2020-01-01')
+    assert len(reads) == 2
+    assert 'Historical context unavailable (historical_unavailable); showing current evidence.' in body
+    assert 'This request earns no lifecycle credit.' in body
+    assert 'retry' not in body
+    assert _memory_text(0) in body
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('change', ['large_history', 'retired_head'])
+def test_historical_fallback_never_credits_or_reuses_retired_current_evidence(fused_recall, monkeypatch, change):
+    from daecore.memory.as_of import HistoricalContextTooLarge, resolve_selected_as_of
+    from daecore.time_utils import utc_now
+    from tests._helpers.records import commit_test_records
+
+    srv, reranker = fused_recall()
+    _qualify_test_reranker(srv, reranker, monkeypatch)
+    eligibility = []
+
+    def receipt_boundary(response, *, eligible, **_kwargs):
+        eligibility.append(eligible)
+        return response
+
+    monkeypatch.setattr('daecore.server.tools.recall._attach_delivery_receipt', receipt_boundary)
+    current = srv.recall('memory and corpus evidence')
+    assert eligibility == [True], 'the control must be calibrated and credit-eligible'
+    assert _memory_ref(0) in current
+
+    def historical(items, at, store_factory, **kwargs):
+        if change == 'large_history':
+            raise HistoricalContextTooLarge('large retained merge')
+        from concurrent.futures import ThreadPoolExecutor
+
+        from daecore.operations.contract import Initiator
+        from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+        from daecore.operations.runtime import operation_scope
+
+        store = srv._get_memory_store()
+
+        def retire():
+            with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
+                record = store.get(_memory_ref(0))
+                record.invalid_at = utc_now()
+                commit_test_records(store.backend, [record])
+
+        with ThreadPoolExecutor(max_workers=1) as writer:
+            writer.submit(retire).result(5)
+        return resolve_selected_as_of(items, at, store_factory, **kwargs)
+
+    monkeypatch.setattr('daecore.memory.as_of.resolve_selected_as_of', historical)
+    before = len(reranker.calls)
+    body = srv.recall('memory and corpus evidence', as_of='2020-01-01')
+    assert eligibility == [True, False]
+    assert 'showing current evidence' in body
+    assert 'This request earns no lifecycle credit.' in body
+    assert 'corpus passage' in body
+    if change == 'retired_head':
+        assert _memory_ref(0) not in body
+        assert len(reranker.calls) - before == 2
+    else:
+        assert _memory_ref(0) in body
+        assert len(reranker.calls) - before == 1
+
+
+def test_historical_programming_errors_are_not_disguised_as_store_outages(fused_recall, monkeypatch):
+    srv, _ = fused_recall()
+
+    def broken(*_args, **_kwargs):
+        raise TypeError('composer contract defect')
+
+    monkeypatch.setattr('daecore.memory.as_of.resolve_selected_as_of', broken)
+    with pytest.raises(TypeError, match='composer contract defect'):
+        srv.recall('memory and corpus evidence', as_of='2020-01-01')
+
+
+def test_composer_budget_refusal_is_a_typed_service_failure(fused_recall, monkeypatch):
+    from daecore.retrieval.contracts import RetrievalRequest
+    from daecore.server.search.service import execute_search
+
+    srv, _ = fused_recall()
+    monkeypatch.setattr('daecore.retrieval.context_composer.CONTEXT_BUDGET_CHARS', 10)
+    result = execute_search(RetrievalRequest.search('evidence', cwd=srv._extract_request_cwd(None))).response
+    assert not result.ok and result.code == 'composition_failed'
+    assert not result.items

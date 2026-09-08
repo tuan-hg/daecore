@@ -21,6 +21,14 @@ from daecore.storage.schema import (
     SCHEMA_VERSION,
     chunks_ddl,
 )
+from daecore.storage.search_atoms import (
+    bind_chunk_text,
+    init_search_schema,
+    init_vector_view,
+    insert_chunk_vectors,
+    replace_chunk_vector,
+    search_schema_faults,
+)
 
 
 def chunk_id(
@@ -203,6 +211,7 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         or existing_version != str(SCHEMA_VERSION)
         or column_names != set(CHUNK_COLUMNS)
         or parent_columns != set(CHUNK_COLUMNS)
+        or bool(search_schema_faults(conn))
     )
     if needs_rebuild:
         raise SchemaMismatchError(
@@ -237,19 +246,7 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
 
     cur.execute(_vec_chunks_ddl(embed_dim))
 
-    cur.execute(
-        "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5("
-        "content, section_path, content='chunks', content_rowid='rowid', "
-        "tokenize='unicode61')"
-    )
-    cur.execute(
-        # fts5vocab companion powering searcher._vocab's lexical-lane preflight.
-        # Derived virtual table over chunks_fts (no stored rows), so it needs no
-        # schema-version bump; an index built before this simply lacks it and the
-        # preflight fail-opens.
-        "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts_vocab "
-        "USING fts5vocab('chunks_fts', 'row')"
-    )
+    init_search_schema(conn)
 
     conn.commit()
     # `set_meta` resolves through the package attribute at call time; tests
@@ -270,14 +267,19 @@ def recreate_vec_chunks(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) ->
 
     The portable way to re-vector an index in place: vec0 has no reliable
     bulk-DELETE, so a full re-embed (or a dimension change) recreates the
-    table; callers then re-insert ``vec_chunks`` rows keyed by the existing
+    table; callers then insert vectors through the chunk-to-text mapping using
     ``chunks.rowid``. Does NOT commit — vec0 DDL is transactional, so the
     caller can wrap DROP + CREATE + re-insert + meta in one transaction for an
     all-or-nothing swap.
     """
     cur = conn.cursor()
+    cur.execute('DROP VIEW IF EXISTS chunk_vectors')
     cur.execute('DROP TABLE IF EXISTS vec_chunks')
     cur.execute(_vec_chunks_ddl(embed_dim))
+    init_vector_view(conn)
+    from daecore.storage.search_atoms import advance_search_revision
+
+    advance_search_revision(conn)
 
 
 def insert_chunk_vector(
@@ -318,12 +320,9 @@ def pack_float32(values) -> bytes:
 def insert_vector_batch(
     conn: sqlite3.Connection,
     rows,
-) -> None:
-    """Insert pre-packed vectors for already-staged chunk rowids."""
-    conn.executemany(
-        'INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?)',
-        ((int(rowid), sqlite3.Binary(payload)) for rowid, payload in rows),
-    )
+) -> int:
+    """Insert packed vectors and return the number of shared entries written."""
+    return insert_chunk_vectors(conn, rows)
 
 
 def _chunk_row_values(
@@ -341,6 +340,7 @@ def _chunk_row_values(
     caller stamps before staging and keeps the strict check.
     """
     from daecore.chunking.contract import GEOMETRY_VERSION
+    from daecore.time_utils import sortable_time
 
     row = dict(chunk)
     row["id"] = chunk_id_value
@@ -359,6 +359,7 @@ def _chunk_row_values(
     row["facet_posteriors"] = encode_posteriors(row.get("facet_posteriors"))
     row["created_at"] = int(row.get("created_at") or now_epoch)
     row["updated_at"] = now_epoch
+    row['observed_at'] = sortable_time(row.get('observed_at'))
     required = {
         "qrel_target_id",
         "source_uid",
@@ -453,6 +454,8 @@ def _upsert_chunk_row(
     ).fetchone()
     if row is None:
         raise RuntimeError("chunk upsert did not produce a primary row")
+    if table == 'chunks':
+        bind_chunk_text(conn, chunk_id=chunk_id_value, content=str(chunk['content']))
     return int(row[0])
 
 
@@ -491,48 +494,20 @@ def stage_chunk(
     *,
     chunk: dict,
     now_epoch: int,
-    full_rebuild: bool = True,
     deferred_facets: bool = False,
 ) -> int:
-    """Insert one chunk and its FTS row, without an embedding.
+    """Upsert a canonical chunk and bind its exact search text.
 
-    `chunk` keys: source, source_path, section_path, content, date, type, title,
-                  metadata (dict, optional).
-
-    **Full-rebuild only.** The function does
-    `INSERT … ON CONFLICT(id) DO UPDATE` for `chunks`, but an unconditional
-    `INSERT` for `chunks_fts`, so a second call with the same rowid raises a
-    UNIQUE constraint error.
-    This is fine because `build_index` always runs `reset_corpus` first.
-    Future incremental-update paths must handle FTS / vec replacement
-    explicitly (e.g., DELETE-then-INSERT, or ALTER to INSERT OR REPLACE).
-
-    full_rebuild: When True (default), the caller guarantees this rowid
-        has been deleted from chunks_fts before this call
-        (full-corpus rebuild semantics). When False, raises
-        NotImplementedError — incremental indexing must explicitly
-        DELETE the old FTS/vec rows before re-inserting. The guard
-        prevents silent duplicate-row FTS corruption.
+    Shared-text triggers keep FTS and vector ownership consistent when the
+    last reference changes or disappears. The caller owns the transaction.
     """
-    if not full_rebuild:
-        raise NotImplementedError(
-            "stage_chunk(full_rebuild=False) is not implemented; incremental "
-            "indexing must explicitly DELETE from chunks_fts and vec_chunks "
-            "before re-inserting at the same rowid."
-        )
     cid = resolve_chunk_id(chunk)
-    cur = conn.cursor()
     rowid = _upsert_chunk_row(
         conn,
         chunk=chunk,
         chunk_id_value=cid,
         now_epoch=now_epoch,
         deferred_facets=deferred_facets,
-    )
-
-    cur.execute(
-        'INSERT INTO chunks_fts(rowid, content, section_path) VALUES (?, ?, ?)',
-        (rowid, chunk['content'], chunk.get('section_path')),
     )
 
     return rowid
@@ -544,14 +519,12 @@ def insert_chunk(
     chunk: dict,
     embedding: bytes | list[float],
     now_epoch: int,
-    full_rebuild: bool = True,
 ) -> int:
     """Insert one chunk, its FTS row, and its packed embedding."""
     rowid = stage_chunk(
         conn,
         chunk=chunk,
         now_epoch=now_epoch,
-        full_rebuild=full_rebuild,
     )
     insert_vector_batch(conn, [(rowid, pack_float32(embedding))])
     return rowid
@@ -656,30 +629,13 @@ def upsert_memory_chunk(
 
     memory_id = str(chunk["memory_id"])
     cid = memory_chunk_id(memory_id)
-    cur = conn.cursor()
-    old = cur.execute(
-        "SELECT rowid, content, section_path FROM chunks WHERE id = ?",
-        (cid,),
-    ).fetchone()
-    if old is not None:
-        cur.execute(
-            "INSERT INTO chunks_fts(chunks_fts, rowid, content, section_path) "
-            "VALUES('delete', ?, ?, ?)",
-            (int(old[0]), old[1], old[2]),
-        )
-        cur.execute("DELETE FROM vec_chunks WHERE rowid = ?", (int(old[0]),))
-
     rowid = _upsert_chunk_row(
         conn,
         chunk=chunk,
         chunk_id_value=cid,
         now_epoch=now_epoch,
     )
-    cur.execute(
-        "INSERT INTO chunks_fts(rowid, content, section_path) VALUES (?, ?, ?)",
-        (rowid, chunk["content"], chunk.get("section_path")),
-    )
-    insert_vector_batch(conn, [(rowid, pack_float32(embedding))])
+    replace_chunk_vector(conn, rowid, pack_float32(embedding))
     return rowid
 
 
@@ -688,17 +644,4 @@ def delete_memory_chunk(conn: sqlite3.Connection, memory_id: str) -> bool:
     if a row existed. FTS delete is fed the OLD values per the
     external-content FTS5 contract."""
     cid = memory_chunk_id(memory_id)
-    cur = conn.cursor()
-    old = cur.execute(
-        'SELECT rowid, content, section_path FROM chunks WHERE id = ?', (cid,)
-    ).fetchone()
-    if old is None:
-        return False
-    cur.execute(
-        "INSERT INTO chunks_fts(chunks_fts, rowid, content, section_path) "
-        "VALUES('delete', ?, ?, ?)",
-        (old[0], old[1], old[2]),
-    )
-    cur.execute('DELETE FROM vec_chunks WHERE rowid = ?', (old[0],))
-    cur.execute('DELETE FROM chunks WHERE id = ?', (cid,))
-    return True
+    return conn.execute('DELETE FROM chunks WHERE id = ?', (cid,)).rowcount == 1

@@ -153,7 +153,6 @@ def test_candidate_assessment_rejects_completed_row_stage_with_missing_row(
             item_ids=corpus_membership(conn),
             completed_at="2026-07-18T12:01:00Z",
         )
-        conn.execute("DELETE FROM chunks_fts WHERE rowid IN (SELECT rowid FROM chunks)")
         conn.execute("DELETE FROM chunks")
         conn.commit()
     finally:

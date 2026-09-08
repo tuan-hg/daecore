@@ -15,11 +15,11 @@ def test_recall_discloses_scoped_sealed_chunks():
     with patch.object(
         server, '_search_recall_channels', return_value=(corpus, None, {}),
     ), patch.object(
-        server, '_embed', return_value=[0.0] * 8,
+        server, '_embed', side_effect=lambda query: [(query, [0.0] * 8)],
     ), patch(
-        'daecore.retrieval.context_composer.retrieve_memory_context',
+        'daecore.retrieval.context_composer.prepare_memory_context',
         return_value=empty_memory,
     ), patch('daecore.memory.store.MemoryStore', autospec=True):
-        markdown = server.recall('q')
+        markdown = server.recall('q', workspaces='all')
 
     assert '3 sealed source chunk(s) were excluded' in markdown

@@ -89,12 +89,11 @@ class LexicalOnlyLaneTests(unittest.TestCase):
 
     def test_hybrid_search_serves_bm25_without_an_embedding(self):
         with_dense = self.searcher.hybrid_search(
-            "rollback runbook", _unit_vec(1), top_k=5, top_n=20,
-            dense_threshold=0.20,
+            "rollback runbook", _unit_vec(1), top_k=5,
         )
         self.assertTrue(with_dense, "sanity: the corpus answers with an embedding")
         lexical_only = self.searcher.hybrid_search(
-            "rollback runbook", None, top_k=5, top_n=20, dense_threshold=0.20,
+            "rollback runbook", None, top_k=5,
         )
         self.assertTrue(
             lexical_only,
@@ -104,21 +103,19 @@ class LexicalOnlyLaneTests(unittest.TestCase):
     def test_fused_channel_search_serves_bm25_without_an_embedding(self):
         # The default facet recall federates memory, so this — not
         # hybrid_search — is the path an ordinary recall takes.
-        corpus_rowids = self.searcher._rowids_for_facets(None, corpus_state='live')
-        self.assertTrue(corpus_rowids, "sanity: the corpus has live rows")
+        from daecore.retrieval.selection import ChunkSelection
+
+        selection = ChunkSelection.corpus()
+        self.assertTrue(selection.exists(self.searcher.conn))
         ranked = self.searcher.fused_channel_search(
             "rollback runbook",
             None,
             channels=[
                 RerankChannel(
                     name='corpus',
-                    rowids=corpus_rowids,
-                    top_k=5,
-                    dense_threshold=0.20,
-                ),
+                    selection=selection,
+                        ),
             ],
-            budget=5,
-            top_n=20,
         )
         self.assertTrue(
             ranked.get('corpus'),
@@ -129,7 +126,7 @@ class LexicalOnlyLaneTests(unittest.TestCase):
         # A BM25-only row carries no cosine. Treating a missing score as zero
         # would let the dense floor silently empty every degraded recall.
         results = self.searcher.hybrid_search(
-            "rollback runbook", None, top_k=5, top_n=20, dense_threshold=0.99,
+            "rollback runbook", None, top_k=5,
         )
         self.assertTrue(results, "a missing cosine is not a failing cosine")
 

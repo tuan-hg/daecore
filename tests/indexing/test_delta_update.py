@@ -27,12 +27,7 @@ from unittest import mock
 import pytest
 
 from daecore import storage
-from daecore.config import (
-    Config,
-    FusionConfig,
-    LiveReindexConfig,
-    SourceConfig,
-)
+from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.retrieval import indexer
 from daecore.workspace.registry import (
     WorkspaceEntry,
@@ -55,7 +50,6 @@ def _make_config(repo: Path) -> Config:
         index_path=repo / "index.db",
         embedder_model=storage.DEFAULT_EMBED_MODEL,
         reranker_model=storage.DEFAULT_RERANKER_MODEL,
-        fusion=FusionConfig(),
         sources=(
             SourceConfig(
                 name="docs",
@@ -381,37 +375,6 @@ class PathRoundTripTests(unittest.TestCase):
             # path watchdog would report?
             normalized = indexer.normalize_source_path(f, repo)
             self.assertEqual(normalized, stored)
-
-
-class VocabInvalidationTests(unittest.TestCase):
-    """A delta that adds a new term must not be drowned by the searcher's
-    cached vocabulary. Without `invalidate_caches()`, `_query_definitely_misses`
-    keeps using the OLD vocabulary and short queries containing only the
-    just-added term short-circuit to empty results.
-    """
-
-    def test_invalidate_caches_clears_vocab_snapshot(self) -> None:
-        from daecore.retrieval.searcher import SemanticSearcher
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp).resolve()
-            (repo / "docs").mkdir()
-            f = repo / "docs" / "lessons.md"
-            f.write_text(f"## H2\n\n{LONG_BODY_A}\n")
-            cfg = _make_config(repo)
-            _seed(cfg)
-
-            searcher = SemanticSearcher(
-                str(cfg.index_path),
-                embedder_model=cfg.embedder_model,
-                reranker_model=cfg.reranker_model,
-            )
-            # Force the lazy vocab to materialize against the original
-            # corpus, then check that invalidate clears it.
-            _ = searcher._vocab
-            self.assertIsNotNone(searcher._vocab_cache)
-            searcher.invalidate_caches()
-            self.assertIsNone(searcher._vocab_cache)
-            searcher.close()
 
 
 class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):

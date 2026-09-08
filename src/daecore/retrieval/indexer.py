@@ -3259,11 +3259,6 @@ def delta_update_for_file(
                     admitted_only=not refresh_discovered_admission,
                 )
             for chunk_id_val in to_delete:
-                rowid = existing_ids[chunk_id_val]
-                # FTS5 + vec0 require explicit DELETE-by-rowid; CASCADE
-                # only covers FK relationships, not virtual-table sidecars.
-                cur.execute('DELETE FROM chunks_fts WHERE rowid = ?', (rowid,))
-                cur.execute('DELETE FROM vec_chunks WHERE rowid = ?', (rowid,))
                 cur.execute('DELETE FROM chunks WHERE id = ?', (chunk_id_val,))
 
             now_epoch = int(time.time())
@@ -3656,10 +3651,13 @@ def _read_existing_embeddings(
                 stream=sys.stderr,
             )
         return {}
+    from daecore.storage.search_atoms import chunk_vector_relation
+
     try:
+        relation = chunk_vector_relation(conn)
         rows = conn.execute(
-            "SELECT chunks.id, vec_chunks.embedding "
-            "FROM chunks JOIN vec_chunks ON chunks.rowid = vec_chunks.rowid"
+            "SELECT chunks.id, v.embedding "
+            f"FROM chunks JOIN {relation} v ON chunks.rowid = v.rowid"
         ).fetchall()
     except Exception:
         return {}
@@ -3730,55 +3728,6 @@ def _read_existing_facets(
             r['section_path'],
             workspace_id=r['workspace_id'],
         )] = stamp
-    return out
-
-
-def _read_existing_memory_embeddings(
-    conn,
-    embedder_model: str | None = None,
-    embed_dim: int | None = None,
-) -> dict[str, bytes]:
-    """Read ``{record_content: embedding}`` for the existing memory rows, so a
-    warm rebuild re-projects unchanged memories without re-embedding them.
-
-    Keyed by RAW content (not the row's memory reference): identical text always
-    embeds identically, and a content edit is a cache miss by construction —
-    no stale vector can survive an edit. Invalidated (empty) on an embedder
-    model/dim/geometry change, exactly like `_read_existing_embeddings`
-    (including the same invalidate-on-absent-`embedder_max_seq` policy for a
-    pre-fix index). Fail-soft: any read error returns an empty cache, so the
-    memory pass just re-embeds.
-    """
-    from daecore.config.schema import _effective_embedder_max_seq
-    eff_model = embedder_model or storage.EMBED_MODEL
-    eff_dim = embed_dim if embed_dim is not None else storage.EMBED_DIM
-    eff_max_seq = _effective_embedder_max_seq(eff_model)
-    try:
-        old_model = storage.get_meta(conn, 'embedder_model')
-        old_dim = storage.get_meta(conn, 'embedder_dim')
-        old_max_seq = storage.get_meta(conn, 'embedder_max_seq')
-    except Exception:
-        return {}
-    if (
-        old_model != eff_model
-        or old_dim != str(eff_dim)
-        or old_max_seq != str(eff_max_seq)
-    ):
-        return {}
-    try:
-        rows = conn.execute(
-            "SELECT chunks.content, vec_chunks.embedding "
-            "FROM chunks JOIN vec_chunks ON chunks.rowid = vec_chunks.rowid "
-            "WHERE chunks.source = 'memory'"
-        ).fetchall()
-    except Exception:
-        return {}
-    out: dict[str, bytes] = {}
-    for r in rows:
-        blob = r['embedding']
-        if blob is None:
-            continue
-        out[r['content']] = bytes(blob)
     return out
 
 
@@ -4157,11 +4106,7 @@ def _reembed_core(
     owns the snapshot/restore wrapper."""
     conn = storage.open_db(db_path)
     try:
-        rows = conn.execute(
-            'SELECT rowid AS rid, content FROM chunks ORDER BY rowid'
-        ).fetchall()
-        rowids = [r['rid'] for r in rows]
-        texts = [r['content'] for r in rows]
+        text_count = int(conn.execute('SELECT count(*) FROM search_atoms').fetchone()[0])
         source_rebuild_nonce = storage.get_meta(conn, 'rebuild_nonce')
 
         # Filtered so the printed list is what embedding actually runs on —
@@ -4173,30 +4118,43 @@ def _reembed_core(
         with _term_task('Loading embedder', stream=sys.stderr) as _t:
             model = make_embedder(providers=providers, model_id=effective_embedder)
             _t.stop(detail=effective_embedder)
-        vectors: list[bytes] = []
-        with Progress('Re-embedding index', len(texts)) as progress:
-            # parallel=None reuses the owned model route, matching the full-build
-            # vector stage without spawning fastembed workers.
-            for k, emb in enumerate(
-                model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None)
-            ):
-                vectors.append(storage.pack_float32(emb))
-                progress.update(k + 1)
-        del model
-        if len(vectors) != len(rowids):
-            raise RuntimeError(
-                f"re-embed produced {len(vectors)} vectors for "
-                f"{len(rowids)} chunks; aborting the swap"
-            )
-
         now_epoch = int(time.time())
         from uuid import uuid4 as _uuid4
         cur = conn.cursor()
         cur.execute('BEGIN')
         try:
             storage.recreate_vec_chunks(conn, effective_dim)
-            for rowid, vec in zip(rowids, vectors, strict=True):
-                storage.insert_chunk_vector(conn, rowid, vec)
+            embedded = 0
+            last_atom = 0
+            with Progress('Re-embedding index', text_count) as progress:
+                while True:
+                    rows = conn.execute(
+                        'SELECT a.atom_id, a.content, '
+                        '(SELECT c.rowid FROM chunk_search_atoms r '
+                        'JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id '
+                        'ORDER BY r.chunk_id LIMIT 1) AS chunk_rowid '
+                        'FROM search_atoms a WHERE a.atom_id>? ORDER BY a.atom_id LIMIT ?',
+                        (last_atom, EMBED_BATCH_SIZE),
+                    ).fetchall()
+                    if not rows:
+                        break
+                    if any(row['chunk_rowid'] is None for row in rows):
+                        raise RuntimeError('search text has no canonical occurrence; rebuild the index before re-embedding')
+                    outputs = list(model.embed(
+                        [row['content'] for row in rows], batch_size=len(rows), parallel=None,
+                    ))
+                    if len(outputs) != len(rows):
+                        raise RuntimeError('re-embed returned a different vector count; aborting the swap')
+                    storage.insert_vector_batch(conn, (
+                        (row['chunk_rowid'], storage.pack_float32(vector))
+                        for row, vector in zip(rows, outputs, strict=True)
+                    ))
+                    last_atom = int(rows[-1]['atom_id'])
+                    embedded += len(rows)
+                    progress.update(embedded)
+            del model
+            if embedded != text_count:
+                raise RuntimeError('re-embed did not cover every search text; aborting the swap')
             from daecore.config.schema import _effective_embedder_max_seq
             from daecore.inference.model.registry import embed_model_fingerprint
             storage.set_meta(conn, 'embedder_model', effective_embedder)
@@ -4259,7 +4217,7 @@ def _reembed_core(
         return {
             'chunk_count': n,
             'cached': 0,
-            'embedded': len(texts),
+            'embedded': embedded,
             'mode': 'reembed',
             '_source_rebuild_nonce': source_rebuild_nonce,
         }
@@ -5988,9 +5946,6 @@ def _build_workspace_rows_into(
                         "nothing. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
                     )
                 for r in old:
-                    # FTS5 + vec0 sidecars need explicit DELETE-by-rowid (no FK cascade).
-                    cur.execute('DELETE FROM chunks_fts WHERE rowid = ?', (r['rowid'],))
-                    cur.execute('DELETE FROM vec_chunks WHERE rowid = ?', (r['rowid'],))
                     cur.execute('DELETE FROM chunks WHERE id = ?', (r['id'],))
 
                 cur.execute(

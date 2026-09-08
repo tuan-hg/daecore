@@ -1,0 +1,373 @@
+"""Canonical memory eligibility precedes native candidate limits and scoring."""
+from datetime import timedelta
+
+import pytest
+
+from daecore import storage
+from daecore.memory.index_projection import record_to_chunk
+from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.retrieval.selection import ChunkSelection
+from daecore.time_utils import utc_now
+from tests._helpers.records import commit_test_records, make_record
+from tests.retrieval.test_unique_text_ranking import _put
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+@pytest.fixture
+def backend(tmp_path):
+    value = SqlcipherBackend(tmp_path / 'memory', b'm' * 32)
+    yield value
+    value.close()
+
+
+def _project(native_text_searcher, record, vector=(1.0, 0.0, 0.0)):
+    storage.upsert_memory_chunk(
+        native_text_searcher.conn, chunk=record_to_chunk(record), embedding=vector, now_epoch=1,
+    )
+    native_text_searcher.conn.commit()
+
+
+def test_retired_projection_rows_cannot_fill_the_memory_candidate_window(native_text_searcher, backend):
+    records = [make_record(f'anchor retired {number}') for number in range(60)]
+    for record in records:
+        _project(native_text_searcher, record)
+        record.invalid_at = utc_now() + timedelta(seconds=1)
+    wanted = make_record('anchor still current')
+    _project(native_text_searcher, wanted, vector=(0.5, 0.5, 0.0))
+    commit_test_records(backend, [*records, wanted])
+    results = native_text_searcher.hybrid_search(
+        'anchor', [1.0, 0.0, 0.0], selection=ChunkSelection.memory(), memory_backend=backend,
+    )
+    assert [row['memory_id'] for row in results] == [wanted.id]
+    assert set(results.memory_records) == {wanted.id}
+    assert results.memory_records[wanted.id].content == results[0]['text']
+
+
+def test_memory_projection_repairs_the_vector_shared_with_corpus(native_text_searcher, backend):
+    record = make_record('anchor repaired shared text')
+    commit_test_records(backend, [record])
+    _put(native_text_searcher, 'a.md', record.content)
+    _project(native_text_searcher, record, vector=(float('nan'), 0.0, 0.0))
+    _project(native_text_searcher, record, vector=(0.0, 1.0, 0.0))
+    expected = storage.pack_float32([0.0, 1.0, 0.0])
+    assert [bytes(row[0]) for row in native_text_searcher.conn.execute('SELECT embedding FROM chunk_vectors')] == [expected] * 2
+    results = native_text_searcher.hybrid_search('anchor', [0.0, 1.0, 0.0], memory_backend=backend)
+    assert len(results) == 1
+    assert results[0]['provenance_count'] == 2
+
+
+def test_unreadable_memory_without_a_corpus_copy_preserves_other_corpus_results(native_text_searcher, backend):
+    record = make_record('anchor unreadable memory only')
+    commit_test_records(backend, [record])
+    _project(native_text_searcher, record)
+    _put(native_text_searcher, 'healthy.md', 'anchor healthy corpus')
+    connection = backend._connection()
+    connection.execute("UPDATE records SET payload=json_set(payload, '$.schema_version', -1) WHERE id=?", (record.id,))
+    connection.commit()
+    result = native_text_searcher.hybrid_search('anchor', None, memory_backend=backend)
+    assert [row['text'] for row in result] == ['anchor healthy corpus']
+    assert result.memory_degradation == 'memory_record_unreadable'
+
+
+def test_query_snapshot_reopens_after_backend_resources_are_released(backend):
+    record = make_record('anchor remains after closing handles')
+    commit_test_records(backend, [record])
+    with backend.query_snapshot() as first:
+        assert first.get_record(record.id).content == record.content
+    backend.close()
+    with backend.query_snapshot() as second:
+        assert second is not first
+        assert second.get_record(record.id).content == record.content
+
+
+def test_memory_change_during_scoring_invalidates_the_whole_candidate_order(native_text_searcher, backend):
+    record = make_record('anchor deleted while scoring')
+    commit_test_records(backend, [record])
+    _project(native_text_searcher, record)
+    _put(native_text_searcher, 'a.md', 'anchor corpus survives')
+    calls = []
+
+    class Reranker:
+        def rerank(self, _query, passages):
+            calls.append(list(passages))
+            if len(calls) == 1:
+                record.invalid_at = utc_now() + timedelta(seconds=1)
+                commit_test_records(backend, [record])
+            return [1.0] * len(passages)
+
+    native_text_searcher._reranker = Reranker()
+    result = native_text_searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], memory_backend=backend)
+    assert len(calls) == 2
+    assert [row['text'] for row in result] == ['anchor corpus survives']
+
+
+def test_query_cannot_observe_or_roll_back_an_uncommitted_writer(native_text_searcher, backend):
+    record = make_record('anchor committed memory')
+    commit_test_records(backend, [record])
+    _project(native_text_searcher, record)
+    writer = backend._connection()
+    writer.execute('BEGIN IMMEDIATE')
+    try:
+        record.invalid_at = utc_now() + timedelta(seconds=1)
+        backend._upsert_record_core(writer, record)
+        result = native_text_searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], memory_backend=backend)
+        assert [row['memory_id'] for row in result] == [record.id]
+        assert writer.in_transaction
+    finally:
+        writer.rollback()
+
+
+def test_dormant_current_memory_remains_eligible_for_reactive_recall(native_text_searcher, backend):
+    record = make_record('anchor sleeping memory', dormant_at=utc_now() - timedelta(days=1))
+    commit_test_records(backend, [record])
+    _project(native_text_searcher, record)
+    result = native_text_searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], memory_backend=backend)
+    assert [row['memory_id'] for row in result] == [record.id]
+
+
+def test_malformed_memory_is_excluded_without_losing_healthy_corpus(native_text_searcher, backend):
+    from daecore.retrieval.channel_fusion import RerankChannel
+
+    record = make_record('anchor malformed memory')
+    commit_test_records(backend, [record])
+    _project(native_text_searcher, record)
+    _put(native_text_searcher, 'a.md', 'anchor healthy corpus')
+    writer = backend._connection()
+    writer.execute('UPDATE records SET payload=? WHERE id=?', ('{"content": false}', record.id))
+    writer.commit()
+    result = native_text_searcher.fused_channel_search(
+        'anchor', [1.0, 0.0, 0.0], memory_backend=backend,
+        channels=[RerankChannel('corpus', ChunkSelection.corpus()),
+                  RerankChannel('memory', ChunkSelection.memory())],
+    )
+    assert [row['text'] for row in result['corpus']] == ['anchor healthy corpus']
+    assert result['memory'] == []
+    assert result.memory_degradation == 'memory_record_unreadable'
+    assert writer.execute('SELECT payload FROM records WHERE id=?', (record.id,)).fetchone()[0] == '{"content": false}'
+
+
+def test_unreadable_memory_keeps_its_healthy_shared_corpus_occurrence(native_text_searcher, backend):
+    import json
+
+    record = make_record('anchor shared evidence')
+    commit_test_records(backend, [record])
+    _project(native_text_searcher, record)
+    _put(native_text_searcher, 'shared.md', record.content)
+    expected = native_text_searcher.hybrid_search('anchor', None, memory_backend=backend)[0]
+    payload = record.to_dict()
+    payload['schema_version'] = -1
+    writer = backend._connection()
+    writer.execute('UPDATE records SET payload=? WHERE id=?', (json.dumps(payload), record.id))
+    writer.commit()
+
+    result = native_text_searcher.hybrid_search('anchor', None, memory_backend=backend)
+    assert len(result) == 1
+    assert result[0]['memory_id'] is None
+    assert result[0]['source_path'] == 'shared.md'
+    assert result[0]['search_text_id'] == expected['search_text_id']
+    assert result[0]['score'] == expected['score']
+    assert result[0]['hybrid_rank'] == expected['hybrid_rank']
+    assert result.memory_degradation == 'memory_record_unreadable'
+    assert result.memory_records == {}
+
+
+@pytest.mark.parametrize('withdraw_during_rerank', [False, True])
+def test_repeated_queries_reuse_independent_validated_read_handles(
+    native_text_searcher, backend, monkeypatch, withdraw_during_rerank,
+):
+    record = make_record('anchor reusable reader')
+    commit_test_records(backend, [record])
+    _project(native_text_searcher, record)
+    if withdraw_during_rerank:
+        _put(native_text_searcher, 'a.md', 'anchor healthy corpus')
+
+        class Reranker:
+            def rerank(self, _query, passages):
+                if record.invalid_at is None:
+                    record.invalid_at = utc_now()
+                    commit_test_records(backend, [record])
+                return [1.] * len(passages)
+
+        native_text_searcher._reranker = Reranker()
+    index_opens, memory_opens = [], []
+    open_index = storage.open_db_readonly
+    open_memory = SqlcipherBackend._open_validated
+
+    def index_reader(*args, **kwargs):
+        connection = open_index(*args, **kwargs)
+        index_opens.append(connection)
+        return connection
+
+    def memory_reader(owner, *args, **kwargs):
+        connection = open_memory(owner, *args, **kwargs)
+        if owner._mode == 'recovery-ro':
+            memory_opens.append(connection)
+        return connection
+
+    monkeypatch.setattr(storage, 'open_db_readonly', index_reader)
+    monkeypatch.setattr(SqlcipherBackend, '_open_validated', memory_reader)
+    for _ in range(5):
+        rows = native_text_searcher.hybrid_search('anchor', None, memory_backend=backend)
+        assert [row['memory_id'] for row in rows] == ([None] if withdraw_during_rerank else [record.id])
+    assert len(index_opens) == len(memory_opens) == 1
+    assert index_opens[0] is not native_text_searcher.conn
+    assert memory_opens[0] is not backend._connection()
+    assert not index_opens[0].in_transaction and not memory_opens[0].in_transaction
+    assert [row[1] for row in index_opens[0].execute('PRAGMA database_list')] == ['main']
+
+
+def test_native_eligibility_decodes_only_the_bounded_result_set(native_text_searcher, backend, monkeypatch):
+    records = [make_record(f'anchor eligible memory {number}') for number in range(1100)]
+    commit_test_records(backend, records)
+    for record in records:
+        _project(native_text_searcher, record)
+    reads = []
+    original = SqlcipherBackend.get_record
+
+    def read(owner, record_id):
+        reads.append(record_id)
+        return original(owner, record_id)
+
+    monkeypatch.setattr(SqlcipherBackend, 'get_record', read)
+    result = native_text_searcher.hybrid_search(
+        'What is anchor?', [1.0, 0.0, 0.0], memory_backend=backend,
+        query_variants=[
+            ('What is anchor?', [1.0, 0.0, 0.0]),
+            ('How is anchor?', [1.0, 0.0, 0.0]),
+            ('Why is anchor?', [1.0, 0.0, 0.0]),
+        ],
+    )
+    assert len(result) == 50
+    assert reads == [row['memory_id'] for row in result]
+    assert result.memory_degradation is None
+
+
+def test_canonical_change_before_attachment_retries_before_reranking(native_text_searcher, backend, monkeypatch):
+    record = make_record('anchor withdrawn between canonical snapshots')
+    commit_test_records(backend, [record])
+    _project(native_text_searcher, record)
+    _put(native_text_searcher, 'a.md', 'anchor corpus survives')
+    attach = SqlcipherBackend.attach_query_snapshot
+    attachments, scores = [], []
+
+    def raced_attach(owner, connection):
+        attachments.append(connection)
+        if len(attachments) == 1:
+            record.invalid_at = utc_now()
+            commit_test_records(backend, [record])
+        return attach(owner, connection)
+
+    class Reranker:
+        def rerank(self, _query, passages):
+            scores.append(list(passages))
+            return [1.0] * len(passages)
+
+    monkeypatch.setattr(SqlcipherBackend, 'attach_query_snapshot', raced_attach)
+    native_text_searcher._reranker = Reranker()
+    result = native_text_searcher.hybrid_search('anchor', None, memory_backend=backend)
+    assert len(attachments) == 2
+    assert attachments[0] is attachments[1]
+    assert scores == [['anchor corpus survives']]
+    assert [row['text'] for row in result] == ['anchor corpus survives']
+
+
+@pytest.mark.parametrize('failure_at', ['open', 'attach', 'hydrate', 'close'])
+def test_canonical_reader_failure_preserves_native_corpus_recall(
+    native_text_searcher, backend, monkeypatch, failure_at,
+):
+    from types import SimpleNamespace
+
+    import daecore.server as server
+    import daecore.server.search as server_search
+    from daecore.server.scoping import CorpusWorkspaceSelection
+    from daecore.server.search.corpus import MEMORY_STORE_UNAVAILABLE
+    from daecore.storage.encrypted import _sqlcipher
+
+    record = make_record('anchor memory reader fails')
+    commit_test_records(backend, [record])
+    _project(native_text_searcher, record)
+    _put(native_text_searcher, 'a.md', 'anchor healthy corpus')
+    monkeypatch.setattr(server, '_get_config', lambda: SimpleNamespace())
+    monkeypatch.setattr(server, '_get_searcher', lambda: native_text_searcher)
+    monkeypatch.setattr(server, '_get_memory_store', lambda: SimpleNamespace(backend=backend))
+    monkeypatch.setattr(server_search, '_resolve_workspace_ids', lambda *_a, **_kw: CorpusWorkspaceSelection.pinned('a'))
+    monkeypatch.setattr(server_search, '_workspace_selection_for', lambda *_a: ChunkSelection.workspaces(('a',)))
+    monkeypatch.setattr(server_search, 'attach_evidence', lambda rows, *_a, **_kw: rows)
+    method_name = {
+        'open': '_open_query_reader', 'attach': 'attach_query_snapshot',
+        'hydrate': 'get_record', 'close': 'query_revision',
+    }[failure_at]
+    original = getattr(SqlcipherBackend, method_name)
+    connections = []
+    failures = []
+    revision_reads = []
+
+    def fail(owner, *args):
+        if failure_at == 'close':
+            revision_reads.append(owner)
+            if len(revision_reads) < 3:
+                return original(owner, *args)
+        failures.append(owner)
+        if failure_at == 'attach':
+            original(owner, *args)
+            connections.append(args[0])
+        raise _sqlcipher.OperationalError('canonical read interrupted')
+
+    if failure_at == 'open':
+        monkeypatch.setattr(backend._query_readers, '_factory', lambda: fail(backend))
+    else:
+        monkeypatch.setattr(SqlcipherBackend, method_name, fail)
+    corpus, memory_hits, metadata = server_search._search_recall_channels(
+        'anchor', [('anchor', [1.0, 0.0, 0.0])],
+    )
+    assert [row['text'] for row in corpus] == ['anchor healthy corpus']
+    assert memory_hits is MEMORY_STORE_UNAVAILABLE
+    assert len(failures) == 1
+    assert metadata == {}
+    assert native_text_searcher.conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 2
+    for connection in connections:
+        # Failure retires this query handle; the canonical attachment and key
+        # cannot survive in the reusable pool after a failed statement.
+        with pytest.raises(_sqlcipher.ProgrammingError, match='closed'):
+            connection.execute('PRAGMA database_list')
+
+
+def test_lifecycle_and_operational_commits_do_not_rerun_a_healthy_query(native_text_searcher, backend):
+    record = make_record('anchor memory remains current')
+    commit_test_records(backend, [record])
+    _project(native_text_searcher, record)
+    _put(native_text_searcher, 'a.md', 'anchor corpus remains current')
+    index_writer = native_text_searcher.conn
+    query_revision = backend.query_revision()
+    calls = []
+
+    class Reranker:
+        def rerank(self, query, passages):
+            calls.append(list(passages))
+            record.dormant_at = utc_now() - timedelta(days=1)
+            record.updated_at = utc_now()
+            commit_test_records(backend, [record])
+            storage.set_meta(index_writer, 'maintenance_progress', str(len(calls)))
+            index_writer.commit()
+            return [1.0] * len(passages)
+
+    native_text_searcher._reranker = Reranker()
+    result = native_text_searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], memory_backend=backend)
+    assert len(calls) == 1
+    assert len(result) == 2
+    assert backend.query_revision() == query_revision
+
+
+def test_hold_changes_invalidate_an_existing_canonical_query_snapshot(backend):
+    from daecore.memory.backend_errors import MemoryQueryChanged
+    from daecore.memory.record_holds import PayloadFailure, create_hold
+
+    record = make_record('held after query began')
+    commit_test_records(backend, [record])
+    with pytest.raises(MemoryQueryChanged), backend.query_snapshot() as reader:
+        assert reader.get_record(record.id) is not None
+        writer = backend._connection()
+        create_hold(writer, record_id=record.id, raw_payload='{}',
+                    failure=PayloadFailure('payload_schema_invalid', None), current_runtime_identity='test')
+        writer.commit()

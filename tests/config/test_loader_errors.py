@@ -106,20 +106,8 @@ class ConfigErrorBranchTests(ConfigLoaderTestBase):
             ),
             'bad_source_name': 'schema_version=1\n[[sources]]\nname="Bad-Name"\npath="x"\n',
             'source_missing_path': 'schema_version=1\n[[sources]]\nname="a"\n',
-            'bad_fusion_mode': (
-                'schema_version=1\n[fusion]\nmode="nonsense"\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
-            'fusion_alpha_below_zero': (
-                'schema_version=1\n[fusion]\nalpha=-0.1\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
-            'fusion_alpha_above_one': (
-                'schema_version=1\n[fusion]\nalpha=1.1\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
-            'fusion_rrf_k_zero': (
-                'schema_version=1\n[fusion]\nrrf_k=0\n'
+            'retired_fusion': (
+                'schema_version=1\n[fusion]\nmode="rrf"\n'
                 '[[sources]]\nname="a"\npath="x"\n'
             ),
             'negative_quiet_window': (

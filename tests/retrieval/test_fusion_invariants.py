@@ -186,124 +186,12 @@ class RrfUnitInvariantTests(unittest.TestCase):
 
 
 # ===========================================================================
-# TM2C2 — _tm2c2_fuse
-# ===========================================================================
-
-@pytest.mark.property
-class Tm2c2DeterminismTests(unittest.TestCase):
-    """Same dense/bm25 pair inputs → identical output list on two calls.
-
-    Guards the `set(dense_dict) | set(bm25_dict)` iteration — the
-    iteration order over a Python set is deterministic within a process
-    but could surface a latent ordering bug if the implementation ever
-    traverses candidates in set order rather than sorting.
-    """
-
-    @_PROFILE
-    @given(dense=_SCORED_PAIRS, bm25=_SCORED_PAIRS, alpha=_ALPHA)
-    def test_tm2c2_fuse_is_deterministic(
-        self,
-        dense: list[tuple[int, float]],
-        bm25: list[tuple[int, float]],
-        alpha: float,
-    ) -> None:
-        fn = searcher.SemanticSearcher._tm2c2_fuse
-        first = fn(dense, bm25, alpha=alpha)
-        second = fn(dense, bm25, alpha=alpha)
-        self.assertEqual(first, second)
-
-
-@pytest.mark.property
-class Tm2c2ClosureTests(unittest.TestCase):
-    """Output ids == dense-union-bm25 rowid set."""
-
-    @_PROFILE
-    @given(dense=_SCORED_PAIRS, bm25=_SCORED_PAIRS, alpha=_ALPHA)
-    def test_tm2c2_output_ids_equal_input_union(
-        self,
-        dense: list[tuple[int, float]],
-        bm25: list[tuple[int, float]],
-        alpha: float,
-    ) -> None:
-        fn = searcher.SemanticSearcher._tm2c2_fuse
-        expected = {rid for rid, _ in dense} | {rid for rid, _ in bm25}
-        result = fn(dense, bm25, alpha=alpha)
-        self.assertEqual(set(result), expected)
-
-    @_PROFILE
-    @given(dense=_SCORED_PAIRS, bm25=_SCORED_PAIRS, alpha=_ALPHA)
-    def test_tm2c2_output_no_duplicates(
-        self,
-        dense: list[tuple[int, float]],
-        bm25: list[tuple[int, float]],
-        alpha: float,
-    ) -> None:
-        fn = searcher.SemanticSearcher._tm2c2_fuse
-        result = fn(dense, bm25, alpha=alpha)
-        self.assertEqual(len(result), len(set(result)))
-
-
-class Tm2c2UnitInvariantTests(unittest.TestCase):
-    """Unit cases for tm2c2 lane-dominance and edge-cases."""
-
-    def test_empty_both_lanes_returns_empty(self) -> None:
-        self.assertEqual(searcher.SemanticSearcher._tm2c2_fuse([], []), [])
-
-    def test_alpha_1_dense_only_order(self) -> None:
-        """alpha=1.0 → result is purely ordered by dense score (desc).
-
-        Any bm25 candidates not in dense get d_n=0.0 and can tie at the
-        tail; the dense-present docs must appear in dense-score order at
-        the head.
-        """
-        dense = [(1, 0.9), (2, 0.5), (3, 0.1)]
-        # Pass no bm25 so only dense contributes; tie-breaking absent.
-        result = searcher.SemanticSearcher._tm2c2_fuse(dense, [], alpha=1.0)
-        self.assertEqual(result, [1, 2, 3])
-
-    def test_alpha_0_bm25_only_order(self) -> None:
-        """alpha=0.0 → result ordered by bm25 lane only.
-
-        FTS5 emits negative scores; more-negative = better match.
-        The implementation negates bm25 scores so larger-after-negation
-        = higher score.  bm25=[(3,-50.),(1,-1.)] → negated {3:50, 1:1}
-        → after normalization, 3 ranks above 1.
-        """
-        bm25 = [(3, -50.0), (1, -1.0)]
-        result = searcher.SemanticSearcher._tm2c2_fuse([], bm25, alpha=0.0)
-        # 3 must rank above 1
-        self.assertLess(result.index(3), result.index(1))
-
-    def test_bm25_negation_correct_direction(self) -> None:
-        """Dense is empty; verify the negation sign is applied correctly.
-
-        bm25=[(7,-50.),(8,-1.)] — raw FTS5 convention: more negative =
-        stronger match. After negation: {7:50, 8:1}. The candidate with
-        the larger negated value (7) must come first.
-        """
-        result = searcher.SemanticSearcher._tm2c2_fuse([], [(7, -50.0), (8, -1.0)])
-        self.assertEqual(result[0], 7, 'more-negative raw bm25 = better match')
-        self.assertLess(result.index(7), result.index(8))
-
-    def test_degenerate_single_value_dense_lane(self) -> None:
-        """Single-item dense lane normalizes to 1.0 (degenerate min-max branch).
-
-        The production comment documents the degenerate-range guard:
-        a unique value uses v_min-1/1.0 scaling so it normalizes to 1.0
-        rather than 0.0. Without the guard, a strong dense-only candidate
-        with no competition would score 0 in fusion.
-        """
-        result = searcher.SemanticSearcher._tm2c2_fuse([(42, 0.95)], [], alpha=1.0)
-        self.assertEqual(result, [42])
-
-
-# ===========================================================================
 # _to_result — contract / key shape
 # ===========================================================================
 
 class ToResultContractTests(unittest.TestCase):
     """_to_result must always emit the documented key set, with correct
-    aliases and rounding.  Tests are cheap (pure dict construction; no
+    aliases and full score precision. Tests are cheap (pure dict construction; no
     index, no DB).
     """
 
@@ -328,6 +216,7 @@ class ToResultContractTests(unittest.TestCase):
         s = self._searcher()
         result = s._to_result(self._row(), score=0.75)
         expected_keys = {
+            "search_text_id", "provenance", "provenance_count",
             'chunk_id', 'text', 'content', 'source', 'source_path',
             'section_path', 'date', 'type', 'title', 'score',
             # Facet columns — nullable, surfaced for facet routing.
@@ -344,13 +233,14 @@ class ToResultContractTests(unittest.TestCase):
             'memory_id', 'qrel_target_id', 'source_uid', 'revision_occurrence_id', 'content_revision_id',
             'content_blob_id', 'atom_identity', 'passage_content_hash',
             'correction_revision_identity', 'geometry_version', 'parent_id',
-            'parent_qrel_target_id', 'passage_ordinal', 'passage_count', 'parent_excerpt',
+            'parent_qrel_target_id', 'passage_ordinal', 'passage_count',
             # Memory provenance — nullable additions.
             'zone', 'valid_at', 'invalid_at',
             # Origin workspace for relevance-first scoped recall (nullable).
             'workspace_id',
             # Per-document temporal stamp — nullable, surfaced for timeline order.
             'corpus_date',
+            'served_from', 'served_to',
         }
         self.assertEqual(set(result.keys()), expected_keys)
 
@@ -386,10 +276,10 @@ class ToResultContractTests(unittest.TestCase):
         result = s._to_result(row, score=0.5)
         self.assertEqual(result['chunk_id'], 'chunk-xyz-789')
 
-    def test_score_rounded_to_4_places(self) -> None:
+    def test_score_retains_ranking_precision(self) -> None:
         s = self._searcher()
         result = s._to_result(self._row(), score=0.123456)
-        self.assertEqual(result['score'], 0.1235)
+        self.assertEqual(result['score'], 0.123456)
 
     def test_score_none_passes_through(self) -> None:
         s = self._searcher()

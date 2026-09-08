@@ -671,7 +671,6 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
             'max_results': INT,
             'agent_runtime': STR,
             'agent_session': STR,
-            'expansion': DICT,
             'channel_status': DICT,
             # The focus the packet resolved to, and whether the CALLER
             # stated it. They are separate fields on purpose: a defaulted

@@ -56,12 +56,12 @@ def recall_boundary(monkeypatch):
     monkeypatch.setattr(server, "_extract_agent_attribution", lambda _c: (None, None))
     monkeypatch.setattr(server, "_extract_request_cwd", lambda _c: None)
     monkeypatch.setattr(
-        server, "_resolve_scoping",
-        lambda *_a, **_kw: (CorpusWorkspaceSelection.merged(), None, None),
+        server, "_resolve_workspace_ids",
+        lambda *_a, **_kw: CorpusWorkspaceSelection.pinned('test'),
     )
     monkeypatch.setattr(server, "_get_config", lambda: SimpleNamespace())
-    monkeypatch.setattr(server, "_get_memory_store", lambda: object())
-    monkeypatch.setattr(server, "_get_searcher", lambda: object())
+    monkeypatch.setattr(server, "_get_memory_store", lambda: SimpleNamespace(backend=SimpleNamespace(has_records=lambda: True)))
+    monkeypatch.setattr(server, "_get_searcher", lambda: SimpleNamespace(backend=SimpleNamespace(has_records=lambda: True)))
     monkeypatch.setattr(server, "_configured_source_entries", lambda *_a, **_kw: [])
     monkeypatch.setattr(server, "_profile_recall", lambda *_a: None)
     monkeypatch.setattr(
@@ -69,7 +69,7 @@ def recall_boundary(monkeypatch):
         lambda *_a, **_kw: None,
     )
     monkeypatch.setattr(
-        "daecore.retrieval.context_composer.retrieve_memory_context",
+        "daecore.retrieval.context_composer.prepare_memory_context",
         lambda *_a, **_kw: _empty_memory(),
     )
 
@@ -107,7 +107,7 @@ def test_embedder_failure_still_returns_corpus_results(
         "BM25 results must still be delivered"
     )
     # The retrieval call ran with NO embedding — the lexical lane only.
-    assert seen["embeddings"] == [None]
+    assert seen["embeddings"] == [[('deployment rollback', None)]]
 
 
 def test_degradation_is_named_in_the_body(recall_boundary, monkeypatch):
@@ -141,7 +141,7 @@ def test_a_degraded_recall_is_not_cached(recall_boundary, monkeypatch):
     strongest form of this guarantee rather than a weaker branch of it.
     """
     tool, seen = recall_boundary
-    monkeypatch.setattr(server, "_embed", lambda _q: [0.1])
+    monkeypatch.setattr(server, "_embed", lambda _q: [(_q, [0.1])])
     tool("deployment rollback", ctx=None)
 
     _break_embedder(monkeypatch)
@@ -151,30 +151,36 @@ def test_a_degraded_recall_is_not_cached(recall_boundary, monkeypatch):
 
 def test_healthy_embedder_is_unchanged(recall_boundary, monkeypatch):
     tool, seen = recall_boundary
-    monkeypatch.setattr(server, "_embed", lambda _q: [0.1])
+    monkeypatch.setattr(server, "_embed", lambda _q: [(_q, [0.1])])
 
     body = tool("deployment rollback", ctx=None)
 
     assert "corpus_embedder_unavailable" not in body
-    assert seen["embeddings"] == [[0.1]]
+    assert seen["embeddings"] == [[('deployment rollback', [0.1])]]
     assert seen["channel_status"]["corpus"]["degraded"] is False
 
 
-def test_workspace_unresolved_still_outranks_the_lexical_reason(
-    recall_boundary, monkeypatch,
-):
-    """One reason per channel: no corpus at all is the more actionable fact."""
+def test_partial_query_batch_failure_is_an_embedder_fault_and_keeps_lexical_recall(recall_boundary, monkeypatch):
+    from daecore.server import lifecycle
+
     tool, seen = recall_boundary
-    _break_embedder(monkeypatch)
-    monkeypatch.setattr(
-        server, "_resolve_scoping",
-        lambda *_a, **_kw: (CorpusWorkspaceSelection.unresolved(), None, None),
-    )
+    query = 'Why did deployment fail? How should rollback work?'
+    calls = []
 
-    tool("deployment rollback", ctx=None)
+    class Model:
+        def embed(self, texts, *, input_role):
+            calls.append((list(texts), input_role))
+            yield [0.1]
+            raise RuntimeError('provider failed after the first query row')
 
-    corpus = seen["channel_status"]["corpus"]
-    assert corpus["degradation_reason"] == "corpus_workspace_unresolved"
+    monkeypatch.setattr(lifecycle, '_get_model', lambda: Model())
+    body = tool(query, ctx=None)
+    assert calls == [([query, 'Why did deployment fail', 'How should rollback work'], 'query')]
+    assert seen['embeddings'] == [[(query, None)]]
+    assert 'corpus_embedder_unavailable' in body
+    assert 'corpus_index_unavailable' not in body
+    assert 'Rollback runbook' in body or 'Roll the deployment back' in body
+    assert seen['channel_status']['corpus']['degradation_reason'] == 'corpus_embedder_unavailable'
 
 
 def test_model_staging_in_progress_reraises_instead_of_degrading(
@@ -203,7 +209,7 @@ def test_embedder_outage_also_marks_the_memory_channel_degraded(
 ):
     """The outage hit BOTH channels; memory was ranked by BM25 alone.
 
-    retrieve_memory_context saw only prefetched hits and cannot know the
+    prepare_memory_context saw only prefetched hits and cannot know the
     dense lane was missing, so a healthy-looking memory_hybrid status here
     would stop the caller from retrying after the embedder recovers.
     """

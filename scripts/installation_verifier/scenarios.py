@@ -637,7 +637,7 @@ def _bank_recall_cold(drive, *, exact: bool, payload: dict | None) -> dict:
         if exact and isinstance(first_call_ms, int | float) and not isinstance(first_call_ms, bool)
         else []
     )
-    first_call = (payload or {}).get("first_call") or "recall_history"
+    first_call = (payload or {}).get("first_call") or "recent_context"
     return drive.receipt.measure(
         name="recall_cold",
         unit="ms",
@@ -681,14 +681,14 @@ def record_cold_mcp_recall(
     drive: runner.Runner,
     *,
     bank_cold: bool,
-    first_call: str = "recall_history",
+    first_call: str = "recent_context",
     query: str = "",
 ) -> tuple[bool, dict | None]:
     """Prove a cold launcher's first recall once; optionally bank ``recall_cold``.
 
     The claim is cold only when nothing listens on the run port first, so the
     probe demand-starts the daemon itself. Quick drives it model-free as a
-    behavioral proof with the content-free history read; release drives a real
+    behavioral proof with the model-free recent-context read; release drives a real
     ``recall`` over the seeded query with the required models resident and
     banks the measurement the optimization admission rule compares with the
     warm recall of the same run.

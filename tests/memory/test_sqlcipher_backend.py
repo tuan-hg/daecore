@@ -194,8 +194,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         try:
             backend.read_records()  # ensure schema initialized
             events = [_make_event(_record_id(1), i) for i in range(4)]
-            for ev in events:
-                backend._append_event_unlocked(ev)
+            backend.commit_correction([], events, enqueue_projection=False)
             loaded = backend.list_events()
             self.assertEqual(len(loaded), len(events))
             for orig, got in zip(events, loaded, strict=False):
@@ -571,8 +570,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         backend = self._backend()
         try:
             events = [_make_event(_record_id(0), i) for i in range(5)]
-            for event in events:
-                backend._append_event_unlocked(event)
+            backend.commit_correction([], events, enqueue_projection=False)
 
             # Measure the ACTUAL newest-first payload sizes rather than
             # assuming every row is the same width: the walk is newest-first,

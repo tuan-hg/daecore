@@ -41,7 +41,7 @@ def _open_candidate(path: Path):
     return conn
 
 
-def _chunk(content: str) -> dict:
+def _chunk(content: str, *, path: str | None = None) -> dict:
     # The writer accepts only fully projected rows; stamp through the shared
     # projection helper (the same CorpusProjector the indexer uses).
     from tests._helpers.chunks import make_chunk, project_chunks
@@ -49,7 +49,7 @@ def _chunk(content: str) -> dict:
     chunk = make_chunk(
         content,
         source="docs",
-        source_path=f"{content}.md",
+        source_path=path or f"{content}.md",
         section_path=None,
         workspace_id="ws",
     )
@@ -68,6 +68,99 @@ class _Embedder:
             raise RuntimeError("injected embed failure")
         for text in batch:
             yield np.asarray([len(text), 2.0, 3.0], dtype=np.float32)
+
+
+def test_copied_occurrences_are_embedded_once_and_all_membership_is_sealed(tmp_path):
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    candidate = _open_candidate(tmp_path / 'candidate.db')
+    try:
+        for number in range(80):
+            chunk = project_chunks([make_chunk(
+                'same exact passage', source='docs', source_path=f'{number}.md',
+                workspace_id='ws',
+            )], source_name='docs')[0]
+            storage.stage_chunk(candidate, chunk=chunk, now_epoch=1)
+        candidate.commit()
+        embedder = _Embedder()
+        metrics = embed_missing_vectors(candidate, embedder, batch_size=7)
+        assert metrics.embedded == 1
+        assert embedder.calls == [('same exact passage',)]
+        assert candidate.execute('SELECT count(*) FROM vec_chunks').fetchone()[0] == 1
+        assert candidate.execute('SELECT count(*) FROM chunk_vectors').fetchone()[0] == 80
+        # A resumed stage verifies every canonical member through its shared vector.
+        assert embed_missing_vectors(candidate, embedder, batch_size=7).embedded == 0
+        assert len(embedder.calls) == 1
+    finally:
+        candidate.close()
+
+
+@pytest.mark.parametrize('renamed', [False, True])
+def test_retained_schema_20_vectors_rebuild_into_shared_text_ownership(tmp_path, renamed):
+    serving = storage.open_db(tmp_path / 'predecessor.db')
+    candidate = _open_candidate(tmp_path / 'candidate.db')
+    try:
+        serving.execute('CREATE TABLE chunks(id TEXT PRIMARY KEY, content TEXT, memory_id TEXT)')
+        serving.execute('CREATE VIRTUAL TABLE vec_chunks USING vec0(embedding float[3] distance_metric=cosine)')
+        storage.set_meta(serving, 'schema_version', '20')
+        chunk = _chunk('retained exact content')
+        packed = storage.pack_float32([1.0, 2.0, 3.0])
+        serving.execute(
+            'INSERT INTO chunks(rowid, id, content) VALUES(17, ?, ?)',
+            (storage.resolve_chunk_id(chunk), chunk['content']),
+        )
+        serving.execute('INSERT INTO vec_chunks(rowid, embedding) VALUES(17, ?)', (packed,))
+        storage.stage_chunk(candidate, chunk=_chunk(
+            chunk['content'], path='renamed.md' if renamed else None,
+        ), now_epoch=1)
+        if renamed:
+            # The predecessor has no persisted text lookup. Its whole-corpus
+            # content pass is justified only for a substantial missing batch.
+            for number in range(32):
+                storage.stage_chunk(candidate, chunk=_chunk(f'new {number}'), now_epoch=1)
+        serving.commit()
+        candidate.commit()
+        result = reuse_serving_vectors(candidate, serving)
+        assert result.reused == 1
+        assert result.reused_by_content == int(renamed)
+        assert result.reused_by_id == int(not renamed)
+        row = candidate.execute(
+            'SELECT a.atom_id, v.embedding FROM search_atoms a JOIN vec_chunks v ON v.rowid=a.atom_id',
+        ).fetchone()
+        assert row[0] != 17
+        assert bytes(row[1]) == packed
+    finally:
+        serving.close()
+        candidate.close()
+
+
+def test_warm_reuse_counts_shared_vectors_and_physical_bytes(tmp_path):
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    serving = storage.open_db(tmp_path / 'serving.db')
+    candidate = _open_candidate(tmp_path / 'candidate.db')
+    try:
+        storage.init_schema(serving, embed_dim=3)
+        for number in range(80):
+            chunk = project_chunks([make_chunk(
+                'one repeated passage', source='docs', source_path=f'{number}.md',
+                workspace_id='ws',
+            )], source_name='docs')[0]
+            storage.insert_chunk(serving, chunk=chunk, embedding=[1.0, 2.0, 3.0], now_epoch=1)
+            storage.stage_chunk(candidate, chunk=chunk, now_epoch=1)
+        serving.commit()
+        candidate.commit()
+
+        result = reuse_serving_vectors(candidate, serving, batch_size=7)
+        assert result.reused == result.reused_by_content == 1
+        assert result.reused_by_id == 0
+        assert result.bytes_copied == 12
+        assert candidate.execute('SELECT count(*) FROM vec_chunks').fetchone()[0] == 1
+        assert candidate.execute('SELECT count(*) FROM chunk_vectors').fetchone()[0] == 80
+        assert reuse_serving_vectors(candidate, serving).reused == 0
+    finally:
+        serving.close()
+        candidate.close()
 
 
 def test_reuse_serving_vectors_copies_packed_blobs_without_decoding(tmp_path: Path) -> None:
@@ -91,8 +184,8 @@ def test_reuse_serving_vectors_copies_packed_blobs_without_decoding(tmp_path: Pa
         assert copied.reused == 1
         assert copied.bytes_copied == len(storage.pack_float32([1.0, 2.0, 3.0]))
         row = candidate.execute(
-            "SELECT embedding FROM vec_chunks "
-            "JOIN chunks ON chunks.rowid = vec_chunks.rowid "
+            "SELECT embedding FROM chunk_vectors "
+            "JOIN chunks ON chunks.rowid = chunk_vectors.rowid "
             "WHERE chunks.content = 'same'"
         ).fetchone()
         assert bytes(row[0]) == storage.pack_float32([1.0, 2.0, 3.0])
@@ -102,11 +195,8 @@ def test_reuse_serving_vectors_copies_packed_blobs_without_decoding(tmp_path: Pa
 
 
 def test_reuse_serving_vectors_matches_byte_identical_content_after_id_change(
-    monkeypatch, tmp_path: Path,
+    tmp_path: Path,
 ) -> None:
-    # Below _CONTENT_REUSE_MIN_REMAINING unresolved chunks the content pass is
-    # skipped (embedding beats a full serving rescan); force it on to test it.
-    monkeypatch.setattr(vectors, "_CONTENT_REUSE_MIN_REMAINING", 0)
     serving = storage.open_db(tmp_path / "serving.db")
     candidate = _open_candidate(tmp_path / "candidate.db")
     try:
@@ -153,7 +243,11 @@ def test_reuse_serving_vectors_matches_byte_identical_content_after_id_change(
 def test_reuse_serving_vectors_byte_compares_digest_matches(
     monkeypatch, tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(vectors, "_CONTENT_REUSE_MIN_REMAINING", 0)
+    from daecore.storage import search_atoms
+
+    # A digest is an index key, never proof of the actual bytes. Forge the
+    # same key in two separate catalogs without changing either text.
+    monkeypatch.setattr(search_atoms, 'exact_text_sha256', lambda _text: 'c' * 64)
     serving = storage.open_db(tmp_path / "serving.db")
     candidate = _open_candidate(tmp_path / "candidate.db")
     try:
@@ -167,8 +261,6 @@ def test_reuse_serving_vectors_byte_compares_digest_matches(
         )
         serving.commit()
         candidate.commit()
-        monkeypatch.setattr(vectors, "_content_digest", lambda _text: b"collision")
-
         copied = reuse_serving_vectors(candidate, serving, batch_size=1)
 
         assert copied.reused == 0
@@ -179,17 +271,10 @@ def test_reuse_serving_vectors_byte_compares_digest_matches(
 
 
 def test_content_reuse_never_writes_through_serving_connection(
-    monkeypatch, tmp_path: Path,
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(vectors, "_CONTENT_REUSE_MIN_REMAINING", 0)
     serving = storage.open_db(tmp_path / "serving.db")
     candidate = _open_candidate(tmp_path / "candidate.db")
-
-    class _ReadOnlyServing:
-        def execute(self, statement, parameters=()):
-            verb = str(statement).lstrip().split(None, 1)[0].upper()
-            assert verb in {"SELECT", "WITH", "PRAGMA"}, statement
-            return serving.execute(statement, parameters)
 
     try:
         storage.init_schema(serving, embed_dim=3)
@@ -221,13 +306,70 @@ def test_content_reuse_never_writes_through_serving_connection(
         serving.commit()
         candidate.commit()
 
-        copied = reuse_serving_vectors(
-            candidate,
-            _ReadOnlyServing(),
-            batch_size=1,
-        )
+        reader = storage.open_db_readonly(tmp_path / 'serving.db', allow_wal=True)
+        try:
+            copied = reuse_serving_vectors(candidate, reader, batch_size=1)
+        finally:
+            reader.close()
 
         assert copied.reused_by_content == 1
+    finally:
+        serving.close()
+        candidate.close()
+
+
+def test_current_reuse_does_not_scan_the_serving_population(tmp_path):
+    serving = storage.open_db(tmp_path / 'serving.db')
+    candidate = _open_candidate(tmp_path / 'candidate.db')
+    try:
+        storage.init_schema(serving, embed_dim=3)
+        for number in range(2048):
+            storage.insert_chunk(serving, chunk=_chunk(f'text {number}'),
+                                 embedding=[1.0, 2.0, 3.0], now_epoch=1)
+        storage.stage_chunk(candidate, chunk=_chunk('text 1000', path='renamed.md'), now_epoch=1)
+        serving.commit()
+        candidate.commit()
+        steps = 0
+
+        def progress():
+            nonlocal steps
+            steps += 100
+            return 0
+
+        serving.set_progress_handler(progress, 100)
+        result = reuse_serving_vectors(candidate, serving, batch_size=1)
+        serving.set_progress_handler(None, 0)
+        assert result.reused == 1
+        # Count native work, not wall time: a count/hash scan across the
+        # serving population must not return to a one-text rename.
+        assert steps < 2000
+    finally:
+        serving.close()
+        candidate.close()
+
+
+def test_current_reuse_resumes_after_a_committed_batch(tmp_path):
+    serving = storage.open_db(tmp_path / 'serving.db')
+    candidate = _open_candidate(tmp_path / 'candidate.db')
+    try:
+        storage.init_schema(serving, embed_dim=3)
+        for text in ('one', 'two', 'three'):
+            storage.insert_chunk(serving, chunk=_chunk(text), embedding=[1.0, 2.0, 3.0], now_epoch=1)
+            storage.stage_chunk(candidate, chunk=_chunk(text, path=f'moved/{text}.md'), now_epoch=1)
+        serving.commit()
+        candidate.commit()
+
+        class Interrupt:
+            def after_batch(self, connection):
+                assert not connection.in_transaction
+                raise RuntimeError('interrupted after vector commit')
+
+        with pytest.raises(RuntimeError, match='interrupted after vector commit'):
+            reuse_serving_vectors(candidate, serving, batch_size=1, checkpoint_cadence=Interrupt())
+        assert candidate.execute('SELECT count(*) FROM vec_chunks').fetchone()[0] == 1
+        assert reuse_serving_vectors(candidate, serving, batch_size=1).reused == 2
+        assert candidate.execute('SELECT count(*) FROM vec_chunks').fetchone()[0] == 3
+        assert reuse_serving_vectors(candidate, serving, batch_size=1).reused == 0
     finally:
         serving.close()
         candidate.close()

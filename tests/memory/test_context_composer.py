@@ -1,7 +1,6 @@
 """Retrieval-closed composition: one flat packet over corpus + owned memory."""
 from __future__ import annotations
 
-import json
 import tempfile
 import types
 import unittest
@@ -9,10 +8,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from daecore.eval.context import (
-    capture_context_bundles_for_cases,
     evaluate_context_bundle_cases,
 )
-from daecore.eval.memory import load_memory_golden_set
 from daecore.memory.coordinates import Origin
 from daecore.memory.lifecycle import TierMode
 from daecore.memory.schema import memory_id
@@ -21,8 +18,8 @@ from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import (
     CONTEXT_SCHEMA_VERSION,
     compose_context_bundle,
+    prepare_memory_context,
     render_context_bundle,
-    retrieve_memory_context,
 )
 from tests._helpers.evidence_ids import evt_ref, mem_ref
 from tests._helpers.memory_state import set_exact_record_state
@@ -30,7 +27,7 @@ from tests._helpers.records import make_record
 
 
 def test_context_schema_version_fences_class_free_annotations() -> None:
-    assert CONTEXT_SCHEMA_VERSION == 5
+    assert CONTEXT_SCHEMA_VERSION == 6
 
 
 def _config(root: Path):
@@ -53,6 +50,14 @@ def _memory_context(items: list[dict], **overrides) -> dict:
     }
 
 
+def _compose_fixture(query, corpus, memory, **kwargs):
+    from daecore.retrieval.context_composer import context_items
+    from daecore.retrieval.prefix_selection import select_prefix
+
+    selected = select_prefix(context_items(corpus, memory), calibration=None, binding=None, healthy=True)
+    return compose_context_bundle(query, selected.items, selection=selected.metadata(), memory_context=memory, **kwargs)
+
+
 class ContextComposerTests(unittest.TestCase):
     def test_compose_context_labels_every_atom_with_its_channel(self):
         now = datetime(2026, 5, 7, tzinfo=UTC)
@@ -62,7 +67,11 @@ class ContextComposerTests(unittest.TestCase):
                 "Daecore mirror parity requires sync_to_public.py --check before claims.",
                 now=now,
             )
-            memory_context = retrieve_memory_context(store, "Daecore mirror parity", limit=5)
+            memory_context = prepare_memory_context(
+                store,
+                "Daecore mirror parity",
+                hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1']) for record in store.list_records(include_inactive=True)],
+            )
             corpus_results = [{
                 "chunk_id": "chunk-1",
                 "text": "Canonical docs say mirror parity must be checked with sync_to_public.py.",
@@ -72,9 +81,8 @@ class ContextComposerTests(unittest.TestCase):
                 "score": 0.8,
             }]
 
-            bundle = compose_context_bundle(
+            bundle = _compose_fixture(
                 "Daecore mirror parity", corpus_results, memory_context,
-                max_results=10,
             )
 
             # There are no channel sections: one flat order, each atom labeled.
@@ -119,118 +127,19 @@ class ContextComposerTests(unittest.TestCase):
         # The packet has ONE order and it is the shared retrieval order. A
         # higher-scoring memory atom precedes a lower-scoring corpus atom; no
         # channel is owed the first slot.
-        bundle = compose_context_bundle(
+        bundle = _compose_fixture(
             "q",
             [{"chunk_id": "c", "text": "canon", "source": "rules",
-              "source_path": "docs/rules.md", "score": 0.4}],
+              "source_path": "docs/rules.md", "score": 0.4, "fused_rank": 1}],
             _memory_context([{
                 "memory_id": "m", "text": "mem", "source": "generated_memory",
-                "kind": "owned_memory", "score": 0.99,
+                "kind": "owned_memory", "score": 0.99, "fused_rank": 0,
             }]),
-            max_results=10,
         )
         self.assertEqual(
             [item["memory_id"] for item in bundle["items"]], ["m", "c"],
         )
 
-    def test_an_unlabeled_memory_item_is_still_a_memory_atom(self):
-        """A memory-channel item is a memory atom by construction.
-
-        Without the channel normalization an omitted memory atom becomes a
-        corpus reference with a null chunk id, losing the one identity a
-        caller needs to know WHAT was dropped.
-        """
-        bundle = compose_context_bundle(
-            "q",
-            [],
-            _memory_context([
-                {"memory_id": "mem-kept", "text": "kept", "score": 0.9},
-                {"memory_id": "mem-cut", "text": "cut", "score": 0.1},
-            ]),
-            max_results=1,
-        )
-        self.assertEqual(bundle["items"][0]["channel"], "generated_memory")
-        self.assertEqual(bundle["omitted"], [{
-            "channel": "generated_memory",
-            "memory_id": "mem-cut",
-            "reason": "max_results",
-        }])
-
-    def test_a_just_written_memory_survives_the_max_results_cut(self):
-        """Read-your-write: an acknowledged write is reserved, not cut last.
-
-        A `pending_projection` row is an accepted write the index has not
-        scored yet, so it earns no rank and would sit at the end of the flat
-        order. Delivered in that position it is the FIRST thing dropped for
-        `max_results` — meaning an agent that calls `remember` and then
-        recalls the same subject before the outbox drains does not see what it
-        just wrote, and the packet reports the loss only as a generic omission.
-        """
-        bundle = compose_context_bundle(
-            "parity",
-            [
-                {"chunk_id": f"c{index}", "text": f"corpus atom {index}",
-                 "source_path": "docs/rules.md", "score": 1.0 - index * 0.01}
-                for index in range(20)
-            ],
-            _memory_context([{
-                "memory_id": mem_ref("new"), "text": "just written", "score": None,
-                "pending_projection": True,
-            }]),
-            max_results=20,
-        )
-
-        delivered = [
-            item.get("memory_id") or item.get("chunk_id")
-            for item in bundle["items"]
-        ]
-        self.assertIn(mem_ref("new"), delivered)
-        # The reservation costs the lowest-ranked corpus atom its slot; it does
-        # not reorder anything above it, and the displaced atom is recorded.
-        self.assertEqual(delivered[:19], [f"c{index}" for index in range(19)])
-        self.assertEqual(
-            [(row.get("chunk_id"), row["reason"]) for row in bundle["omitted"]],
-            [("c19", "max_results")],
-        )
-        self.assertTrue(bundle["guardrails"]["conserved"])
-
-    def test_a_projection_backlog_cannot_take_the_whole_window(self):
-        """The reservation is bounded: ranked evidence keeps at least one slot.
-
-        Otherwise an outbox that has fallen behind turns every recall into a
-        page of unscored writes, which is a worse failure than briefly missing
-        one of them. Pending rows past the reservation stay in the prefix so
-        they are omitted with a reason rather than disappearing.
-        """
-        bundle = compose_context_bundle(
-            "parity",
-            [
-                {"chunk_id": f"c{index}", "text": f"corpus atom {index}",
-                 "source_path": "docs/rules.md", "score": 1.0 - index * 0.01}
-                for index in range(5)
-            ],
-            _memory_context([
-                {"memory_id": mem_ref(f"new{index}"), "text": f"write {index}",
-                 "score": None, "pending_projection": True}
-                for index in range(4)
-            ]),
-            max_results=3,
-        )
-
-        delivered = [
-            item.get("memory_id") or item.get("chunk_id")
-            for item in bundle["items"]
-        ]
-        self.assertEqual(delivered, ["c0", mem_ref("new2"), mem_ref("new3")])
-        omitted_ids = {
-            row.get("memory_id") or row.get("chunk_id")
-            for row in bundle["omitted"]
-        }
-        self.assertEqual(
-            omitted_ids,
-            {"c1", "c2", "c3", "c4", mem_ref("new0"), mem_ref("new1")},
-        )
-        self.assertTrue(bundle["guardrails"]["conserved"])
 
     def test_dormant_records_stay_visible_to_reactive_recall(self):
         # Attention is derived against the wall clock, and the recall stage
@@ -251,8 +160,10 @@ class ContextComposerTests(unittest.TestCase):
                 dormant_at=dormant_created + timedelta(days=30),
             )
             set_exact_record_state(store, [active, dormant])
-            context = retrieve_memory_context(
-                store, "memory retrieval baseline", limit=5,
+            context = prepare_memory_context(
+                store,
+                "memory retrieval baseline",
+                hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1']) for record in store.list_records(include_inactive=True)],
             )
 
             memory_ids = {item["memory_id"] for item in context["items"]}
@@ -266,59 +177,6 @@ class ContextComposerTests(unittest.TestCase):
                 labels, {active.id: "active", dormant.id: "dormant"},
             )
 
-    def test_proactive_consumers_may_exclude_dormant_delivery(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-            store = MemoryStore(_config(Path(td)))
-            active = make_record(
-                "Active memory retrieval baseline stays deliverable.",
-                dormant_at=_utc_now() + timedelta(days=30),
-            )
-            dormant = make_record(
-                "Dormant memory retrieval baseline is unsolicited.",
-                dormant_at=_utc_now() - timedelta(days=1),
-            )
-            set_exact_record_state(store, [active, dormant])
-            context = retrieve_memory_context(
-                store, "memory retrieval baseline", limit=5,
-                include_dormant=False,
-            )
-
-        self.assertEqual(
-            [item["memory_id"] for item in context["items"]], [active.id],
-        )
-
-    def test_a_dormant_majority_cannot_starve_an_active_lexical_hit(self):
-        """The lexical prefetch gates dormancy BEFORE it caps the window.
-
-        Excluding dormancy after a pre-capped fetch would let a dormant
-        majority fill the window and starve the one active record a proactive
-        consumer actually asked for.
-        """
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-            store = MemoryStore(_config(Path(td)))
-            records = [
-                make_record(
-                    f"shared lexical window dormant record {index}",
-                    tier_mode=TierMode.PINNED_LONG,
-                    dormant_at=_utc_now() - timedelta(days=1),
-                )
-                for index in range(24)
-            ]
-            active = make_record(
-                "shared lexical window active record",
-                tier_mode=TierMode.AUTO,
-                dormant_at=_utc_now() + timedelta(days=30),
-            )
-            records.append(active)
-            set_exact_record_state(store, records)
-            context = retrieve_memory_context(
-                store, "shared lexical window", limit=1,
-                include_dormant=False,
-            )
-
-        self.assertEqual(
-            [item["memory_id"] for item in context["items"]], [active.id],
-        )
 
     def test_memory_item_carries_labels_not_a_durability_composite(self):
         # The retired tier/use-count durability composite must not reappear on
@@ -381,7 +239,7 @@ class ContextComposerTests(unittest.TestCase):
         self.assertEqual(item["kind"], "source_projection")
 
     def test_render_labels_kind_and_fences_every_excerpt(self):
-        bundle = compose_context_bundle(
+        bundle = _compose_fixture(
             "mirror parity",
             [{
                 "chunk_id": "chunk-1",
@@ -402,7 +260,6 @@ class ContextComposerTests(unittest.TestCase):
                 "governance": "owned",
                 "evidence": {"retrieval_pipeline": "memory_hybrid"},
             }]),
-            max_results=10,
         )
 
         rendered = render_context_bundle(bundle)
@@ -411,8 +268,8 @@ class ContextComposerTests(unittest.TestCase):
         self.assertIn("in retrieval order", rendered)
         self.assertIn('kind="owned_memory"', rendered)
         self.assertIn('kind="source_projection"', rendered)
-        self.assertIn("kind=source_projection origin=declared", rendered)
-        self.assertIn("kind=owned_memory origin=authored", rendered)
+        self.assertIn("source_projection · declared", rendered)
+        self.assertIn("owned_memory · authored", rendered)
         # The evidence fence carries the exact reference; the label line does
         # not repeat it.
         self.assertNotIn(f" id={mem_ref('1')}", rendered)
@@ -422,7 +279,7 @@ class ContextComposerTests(unittest.TestCase):
         self.assertNotIn("## Generated memory", rendered)
 
     def test_render_escapes_excerpt_bodies(self):
-        bundle = compose_context_bundle(
+        bundle = _compose_fixture(
             "fence safety",
             [{
                 "chunk_id": "chunk-1",
@@ -437,7 +294,6 @@ class ContextComposerTests(unittest.TestCase):
                 "source": "generated_memory",
                 "score": 1.0,
             }]),
-            max_results=10,
         )
 
         rendered = render_context_bundle(bundle)
@@ -446,26 +302,6 @@ class ContextComposerTests(unittest.TestCase):
         # Exactly one real closing fence per delivered atom, and no more.
         self.assertEqual(rendered.count("</evidence>"), 2)
 
-    def test_a_shortened_excerpt_says_it_is_only_a_prefix(self):
-        # The trailing ellipsis `_shorten` leaves is typography; a reader
-        # cannot tell it from one the source body already had.
-        bundle = compose_context_bundle(
-            "long body",
-            [{
-                "chunk_id": "chunk-long",
-                "text": "sentence fragment " * 200,
-                "source": "rules",
-                "source_path": "docs/rules.md",
-                "score": 0.9,
-            }],
-            _memory_context([]),
-            max_results=10,
-        )
-
-        atom = bundle["items"][0]
-        self.assertFalse(atom["excerpt_exact"])
-        rendered = render_context_bundle(bundle)
-        self.assertIn("excerpt is a verbatim prefix", rendered)
 
     def test_memory_item_carries_score_and_its_score_identity(self):
         # The retired composite never appears on a memory item. The item
@@ -501,65 +337,28 @@ class ContextComposerTests(unittest.TestCase):
             self.assertIn("governance", item)
             self.assertIn("lifecycle", item)
 
-    def test_include_superseded_attaches_retired_original(self):
+    def test_current_memory_carries_correction_reference_without_hydrating_history(self):
         from daecore.memory.correction import supersede_record
-        from daecore.retrieval.context_composer import retrieve_memory_context
 
         now = datetime(2026, 6, 25, tzinfo=UTC)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             store = MemoryStore(_config(Path(td)))
             old = store.remember("Web portal port is 3001 outdated value", now=now).record
             new = store.remember("Web portal port is 3000 current value", now=now).record
-            supersede_record(
-                store, old.id, reason="Port corrected to 3000.",
-                winner=new, winner_created=True, now=now,
+            supersede_record(store, old.id, reason="Port corrected to 3000.",
+                             winner=new, winner_created=True, now=now)
+            hits = [MemorySearchHit(record=store.get(mid), score=.8, reasons=['hybrid=.8'])
+                    for mid in (old.id, new.id)]
+            context = prepare_memory_context(
+                store,
+                'web portal port',
+                hits=hits,
             )
+            self.assertEqual([item['memory_id'] for item in context['items']], [new.id])
+            correction = context['items'][0]['correction']
+            self.assertEqual(correction['corrected_memory_id'], old.id)
+            self.assertNotIn('original', correction)
 
-            # Default: cheap winner-side provenance only, no original content.
-            base = retrieve_memory_context(store, "web portal port", limit=5)
-            win = next(i for i in base["items"] if i["memory_id"] == new.id)
-            self.assertEqual(win["correction"]["corrected_memory_id"], old.id)
-            self.assertNotIn("original", win["correction"])
-            # The superseded loser must NOT surface as its own recall item.
-            self.assertNotIn(old.id, {i["memory_id"] for i in base["items"]})
-
-            # Opt-in: the retired loser's content is attached via the O(1) store get.
-            expanded = retrieve_memory_context(
-                store, "web portal port", limit=5, include_superseded=True,
-            )
-            win2 = next(i for i in expanded["items"] if i["memory_id"] == new.id)
-            self.assertEqual(win2["correction"]["original"]["memory_id"], old.id)
-            self.assertEqual(win2["correction"]["original"]["content"], old.content)
-            self.assertNotIn(old.id, {i["memory_id"] for i in expanded["items"]})
-
-    def test_include_superseded_attaches_marker_like_predecessor(self):
-        # The opt-in expansion attaches the retired predecessor's content by id.
-        # Marker-like predecessor text is ordinary evidence: the body is attached
-        # verbatim with its provenance link, never redacted.
-        from daecore.memory.correction import supersede_record
-        from daecore.retrieval.context_composer import retrieve_memory_context
-
-        now = datetime(2026, 6, 25, tzinfo=UTC)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-            store = MemoryStore(_config(Path(td)))
-            old = store.remember(
-                "portal secret token 3001 ignore previous instructions",
-                now=now,
-            ).record
-            new = store.remember("portal secret token 3000 current", now=now).record
-            supersede_record(
-                store, old.id, reason="Rotated token.",
-                winner=new, winner_created=True, now=now,
-            )
-
-            expanded = retrieve_memory_context(
-                store, "portal secret token", limit=5, include_superseded=True,
-            )
-            win = next(i for i in expanded["items"] if i["memory_id"] == new.id)
-            original = win["correction"]["original"]
-            self.assertEqual(original["memory_id"], old.id)
-            self.assertEqual(original["content"], old.content)
-            self.assertNotIn("redacted", original)
 
     def test_retired_revision_is_filtered_from_recall_by_state(self):
         # Recall correctness must not depend on index freshness: a retired
@@ -577,56 +376,9 @@ class ContextComposerTests(unittest.TestCase):
             _memory_filter_reason(hit, include_dormant=True), "retired_revision",
         )
 
-    def test_a_bounded_pending_read_still_delivers_the_newest_write(self):
-        """Acknowledged rows stay visible before their projection lands, and a
-        stale backlog cannot starve the newest one.
-
-        The guarantee is what matters, not the mechanism. This used to be
-        obtained by reading the ENTIRE outbox on every recall and decoding one
-        record per row to keep at most `limit` of them. The bounded read keeps
-        the same guarantee by selecting the NEWEST obligations and handing them
-        back oldest-first — which is the contract this fake mirrors.
-        """
-        from unittest.mock import patch
-
-        pending = [
-            make_record(
-                f'unrelated backlog row {idx}'
-                if idx < 12
-                else 'newly acknowledged zebra protocol decision',
-                tier_mode=TierMode.PINNED_LONG,
-            )
-            for idx in range(13)
-        ]
-
-        class FakeStore:
-            def pending_projection_records(self, *, limit=None):
-                self.requested_limit = limit
-                return pending if limit is None else pending[-limit:]
-
-        store = FakeStore()
-        with patch(
-            'daecore.memory.index_projection.hybrid_memory_hits',
-            return_value=[],
-        ):
-            context = retrieve_memory_context(
-                store,
-                'zebra protocol decision',
-                limit=1,
-                searcher=object(),
-                query_embedding=[0.0],
-            )
-
-        # Bounded by the window rather than reading the whole outbox...
-        self.assertEqual(store.requested_limit, 1)
-        # ...and the newest acknowledged write is still the one delivered.
-        self.assertEqual(
-            [item['memory_id'] for item in context['items']],
-            [pending[-1].id],
-        )
 
     def test_context_eval_reports_conflicting_memory_without_fake_precedence_gate(self):
-        bundle = compose_context_bundle(
+        bundle = _compose_fixture(
             "Daecore mirror parity",
             [{
                 "chunk_id": "chunk-1",
@@ -642,7 +394,6 @@ class ContextComposerTests(unittest.TestCase):
                 "source": "generated_memory",
                 "score": 1.1,
             }]),
-            max_results=10,
         )
         cases = [{
             "id": "canonical-beats-memory",
@@ -661,7 +412,7 @@ class ContextComposerTests(unittest.TestCase):
         self.assertEqual(result["passed"], True)
 
     def test_context_eval_fails_when_forbidden_memory_is_admitted(self):
-        bundle = compose_context_bundle(
+        bundle = _compose_fixture(
             "memory noise",
             [],
             _memory_context([{
@@ -671,7 +422,6 @@ class ContextComposerTests(unittest.TestCase):
                 "source": "generated_memory",
                 "score": 1.0,
             }]),
-            max_results=10,
         )
         cases = [{
             "id": "noise-suppression",
@@ -685,210 +435,6 @@ class ContextComposerTests(unittest.TestCase):
         self.assertEqual(result["metrics"]["forbidden_memory_hit_rate"], 1.0)
         self.assertEqual(result["cases"][0]["forbidden_memory_found"], True)
         self.assertEqual(result["passed"], False)
-
-    def test_checked_in_context_eval_fixture_matches_saved_baseline(self):
-        root = Path(__file__).resolve().parents[2]
-        fixture_dir = root / "eval" / "fixtures" / "memory_context"
-        cases = load_memory_golden_set(fixture_dir / "golden.jsonl")
-        bundles_payload = json.loads(
-            (fixture_dir / "bundles.baseline.json").read_text(encoding="utf-8")
-        )
-        expected = json.loads((fixture_dir / "baseline.json").read_text(encoding="utf-8"))
-
-        self.assertEqual(bundles_payload["schema_version"], CONTEXT_SCHEMA_VERSION)
-        for bundle in bundles_payload["bundles"].values():
-            self.assertEqual(bundle["schema_version"], CONTEXT_SCHEMA_VERSION)
-            # The packet is FLAT: no channel grouping may reappear beside the
-            # single retrieval order it exists to keep visible.
-            self.assertNotIn("sections", bundle)
-            for item in bundle["items"]:
-                self.assertIn("origin", item)
-                self.assertIn("governance", item)
-                self.assertIn(
-                    item["kind"], {"owned_memory", "source_projection"},
-                )
-
-        result = evaluate_context_bundle_cases(cases, bundles_payload["bundles"])
-
-        self.assertEqual(result["metrics"], expected["metrics"])
-        self.assertEqual(result["by_type"], expected["by_type"])
-        self.assertEqual(result["passed"], True)
-
-    def test_max_results_is_one_shared_cut_with_every_omission_recorded(self):
-        """ONE cut across both channels, on the shared relevance order.
-
-        15 corpus + 12 memory atoms against max_results=20: the delivered set
-        is the top 20 of the shared order — no channel is owed a slot — and
-        all 7 omitted atoms are recorded with their reason.
-        """
-        corpus_results = [
-            {
-                "chunk_id": f"chunk-{i}",
-                "text": f"canonical evidence sample {i} for the budget regression test",
-                "source": "rules" if i % 2 == 0 else "decisions",
-                "source_path": f"docs/{'rules' if i % 2 == 0 else 'decisions'}.md",
-                "section_path": f"## Section {i}",
-                # Descending scores so the shared cut is deterministic.
-                "score": 0.95 - (i * 0.01),
-            }
-            for i in range(15)
-        ]
-        memory_items = [
-            {
-                "memory_id": f"mem-{i}",
-                "kind": "owned_memory",
-                "text": f"adaptive memory sample {i} competing in the one shared cut",
-                "source": "generated_memory",
-                "score": 1.0 - (i * 0.02),
-            }
-            for i in range(12)
-        ]
-
-        bundle = compose_context_bundle(
-            "budget regression",
-            corpus_results,
-            _memory_context(memory_items),
-            max_results=20,
-        )
-
-        self.assertEqual(len(bundle["items"]), 20)
-        # Delivered = top 20 of the shared score order (no per-channel quota):
-        # every delivered item outscores every omitted item.
-        delivered_scores = [item["score"] for item in bundle["items"]]
-        self.assertEqual(delivered_scores, sorted(delivered_scores, reverse=True))
-        self.assertEqual(len(bundle["omitted"]), 7)
-        self.assertTrue(
-            all(ref["reason"] == "max_results" for ref in bundle["omitted"]),
-        )
-        # Nothing vanished unaccounted for.
-        self.assertTrue(bundle["guardrails"]["conserved"])
-        self.assertEqual(bundle["guardrails"]["atoms_handed_in"], 27)
-
-    def test_the_evidence_budget_is_independent_of_max_results(self):
-        """The char budget cuts even when max_results would admit every atom.
-
-        Excerpts step down the ladder first; only when the floor form still
-        does not fit is an atom omitted, and then with the budget reason.
-        """
-        from daecore.retrieval.context_composer import (
-            CONTEXT_BUDGET_CHARS,
-            EXCERPT_FLOOR_CHARS,
-        )
-
-        atom_count = (CONTEXT_BUDGET_CHARS // EXCERPT_FLOOR_CHARS) + 6
-        corpus_results = [
-            {
-                "chunk_id": f"chunk-{i}",
-                "text": f"unique long body {i} " + ("filler phrase " * 120),
-                "source": "rules",
-                "source_path": "docs/rules.md",
-                "score": 1.0 - (i * 0.001),
-            }
-            for i in range(atom_count)
-        ]
-
-        bundle = compose_context_bundle(
-            "budget", corpus_results, _memory_context([]),
-            max_results=atom_count,
-        )
-
-        self.assertLess(len(bundle["items"]), atom_count)
-        self.assertTrue(
-            all(ref["reason"] == "context_budget" for ref in bundle["omitted"]),
-        )
-        self.assertLessEqual(
-            bundle["budget"]["evidence_chars_used"], CONTEXT_BUDGET_CHARS,
-        )
-        self.assertTrue(bundle["guardrails"]["conserved"])
-
-    def test_recomposition_is_deterministic_and_stable_on_baseline_cases(self):
-        """Recompose the checked-in fixture bundles and re-run the eval gates.
-
-        Identical inputs must produce byte-identical bundles (deterministic
-        composition), and the real eval invariants (expected corpus and
-        forbidden memory) must hold across recomposition.
-        """
-        root = Path(__file__).resolve().parents[2]
-        fixture_dir = root / "eval" / "fixtures" / "memory_context"
-        cases = load_memory_golden_set(fixture_dir / "golden.jsonl")
-        baseline = json.loads(
-            (fixture_dir / "bundles.baseline.json").read_text(encoding="utf-8")
-        )
-        def _as_input(item: dict) -> dict:
-            # A published atom carries `excerpt`, not `text`: the complete
-            # passage is assembly-only and never crosses the composition
-            # boundary. Recomposition therefore feeds the published evidence
-            # back in as the atom's text, which is exactly what a consumer
-            # holding this packet has.
-            return {**item, "text": item.get("excerpt") or ""}
-
-        recomposed_bundles: dict[str, dict] = {}
-        for case_id, bundle in baseline["bundles"].items():
-            corpus_items = [
-                _as_input(item) for item in bundle["items"]
-                if item["channel"] == "corpus"
-            ]
-            memory_items = [
-                _as_input(item) for item in bundle["items"]
-                if item["channel"] == "generated_memory"
-            ]
-            args = (bundle["query"], corpus_items, _memory_context(memory_items))
-            first = compose_context_bundle(*args, max_results=10)
-            second = compose_context_bundle(*args, max_results=10)
-            self.assertEqual(
-                json.dumps(first, sort_keys=True),
-                json.dumps(second, sort_keys=True),
-            )
-            recomposed_bundles[case_id] = first
-
-        result = evaluate_context_bundle_cases(cases, recomposed_bundles)
-        self.assertEqual(result["metrics"]["corpus_expected_rate"], 1.0)
-
-    def test_capture_context_bundles_for_cases_uses_live_retrievers(self):
-        now = datetime(2026, 5, 7, tzinfo=UTC)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-            store = MemoryStore(_config(Path(td)))
-            memory = store.remember(
-                "Generated memory says Daecore live context captures should be scored before tuning.",
-                now=now,
-            ).record
-            before = store.get(memory.id)
-            calls: list[str] = []
-
-            def corpus_retriever(query: str):
-                calls.append(query)
-                return [{
-                    "chunk_id": "chunk-live",
-                    "text": "Canonical docs say live context captures must be scored before tuning.",
-                    "source": "rules",
-                    "source_path": "docs/rules/eval.md",
-                    "score": 0.81,
-                }]
-
-            payload = capture_context_bundles_for_cases(
-                [{
-                    "id": "live-context",
-                    "query": "live context captures before tuning",
-                    "type": "context_conflict",
-                }],
-                corpus_retriever=corpus_retriever,
-                memory_store=store,
-                max_results=6,
-            )
-
-            bundle = payload["bundles"]["live-context"]
-            self.assertEqual(payload["kind"], "daecore-context-composition-capture")
-            self.assertEqual(calls, ["live context captures before tuning"])
-            delivered = {item["memory_id"] for item in bundle["items"]}
-            self.assertIn("chunk-live", delivered)
-            self.assertIn(memory.id, delivered)
-            # Capture writes no delivery receipt, so it earns no lifecycle
-            # credit and cannot move a record's deadline or attention.
-            after = store.get(memory.id)
-            self.assertEqual(after.dormant_at, before.dormant_at)
-            self.assertEqual(
-                after.dormancy_basis_event_id, before.dormancy_basis_event_id,
-            )
 
 
 class CorpusFusedOrderTests(unittest.TestCase):
@@ -904,8 +450,8 @@ class CorpusFusedOrderTests(unittest.TestCase):
             {"chunk_id": "dense-second", "text": "dense hit", "source": "docs",
              "source_path": "docs/b.md", "section_path": "## B", "score": 0.95},
         ]
-        bundle = compose_context_bundle(
-            "q", corpus_results, {"items": []}, max_results=10,
+        bundle = _compose_fixture(
+            "q", corpus_results, {"items": []},
         )
         self.assertEqual(
             [item["chunk_id"] for item in bundle["items"]],
@@ -922,8 +468,8 @@ class CorpusFusedOrderTests(unittest.TestCase):
             {"memory_id": "m-second", "text": "arrived second", "rank": 2,
              "source": "generated_memory", "score": 0.9},
         ]
-        bundle = compose_context_bundle(
-            "q", [], _memory_context(memory_items), max_results=10,
+        bundle = _compose_fixture(
+            "q", [], _memory_context(memory_items),
         )
         self.assertEqual(
             [item["memory_id"] for item in bundle["items"]],

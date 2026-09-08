@@ -162,4 +162,4 @@ class HealthToolTests(unittest.TestCase):
         self.assertEqual(resource['scale_status'], 'evidence_required')
         self.assertIn('not validated', resource['scale_notice'])
         self.assertEqual(resource['reranker_model'], server._get_config().reranker_model)
-        self.assertEqual(resource['fusion']['mode'], server._get_config().fusion.mode)
+        self.assertEqual(resource['fusion'], {'mode': 'rrf', 'rrf_k': 60})

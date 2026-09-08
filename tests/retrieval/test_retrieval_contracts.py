@@ -11,9 +11,17 @@ from daecore.retrieval.contracts import (
 )
 
 
-def _valid_search_payload(tmp_path) -> dict:
-    request = RetrievalRequest.search('query', limit=2, cwd=str(tmp_path))
+def _response(request, *, items, **kwargs):
     return RetrievalResponse.success_search(
+        request, items=items, pending=[],
+        selection={'policy': 'usefulness-prefix', 'status': 'calibration_unavailable',
+                   'depth': len(items), 'calibration_id': None, 'utility': None}, **kwargs,
+    )
+
+
+def _valid_search_payload(tmp_path) -> dict:
+    request = RetrievalRequest.search('query', cwd=str(tmp_path))
+    return _response(
         request,
         items=[{
             'reference': 'corp_' + 'c' * 64,
@@ -33,6 +41,10 @@ def _valid_search_payload(tmp_path) -> dict:
             'evidence': {},
             'fused_rank': 1,
             'hybrid_rank': 1,
+            'usefulness_probability': None, 'selection_confident': False,
+            'search_text_id': None, 'provenance': [], 'provenance_count': 1,
+            'original_length': 15, 'truncated': False,
+            'created_at': None, 'revised_at': None,
             'pending_projection': False,
         }],
         ranking={
@@ -66,14 +78,15 @@ def _valid_search_payload(tmp_path) -> dict:
 def test_search_request_round_trips_every_supported_selector(tmp_path) -> None:
     request = RetrievalRequest.search(
         'why is the daemon slow?',
-        limit=17,
-        workspace='daecore@abcdefgh',
+        workspaces=['daecore@abcdefgh'],
+        focus='decision',
         result_type='corpus',
         cwd=str(tmp_path),
     )
 
     assert RetrievalRequest.from_payload(request.to_payload()) == request
-    assert request.corpus_selector == 'daecore@abcdefgh'
+    assert request.workspaces == ('daecore@abcdefgh',)
+    assert request.focus == 'decision'
 
 
 def test_identity_shaped_text_remains_a_query(tmp_path) -> None:
@@ -87,9 +100,9 @@ def test_identity_shaped_text_remains_a_query(tmp_path) -> None:
 @pytest.mark.parametrize(
     'updates, message',
     [
-        ({'limit': 0}, 'between 1 and 50'),
-        ({'limit': 51}, 'between 1 and 50'),
-        ({'workspace': 'one', 'all_workspaces': True}, 'mutually exclusive'),
+        ({'limit': 0}, 'unknown request field'),
+        ({'limit': 51}, 'unknown request field'),
+        ({'workspace': 'one', 'all_workspaces': True}, 'unknown request field'),
         ({'cwd': '.'}, 'absolute path'),
         ({'mystery': True}, 'unknown request field'),
         ({'schema_version': 999}, 'unsupported retrieval request schema'),
@@ -111,7 +124,7 @@ def test_inspection_rejects_relevance_parameters(tmp_path) -> None:
     payload = RetrievalRequest.inspect('mem_' + 'b' * 64, cwd=str(tmp_path)).to_payload()
     payload['query'] = 'do not reinterpret this'
 
-    with pytest.raises(RetrievalContractError, match='inspect does not accept query'):
+    with pytest.raises(RetrievalContractError, match='search options do not belong to inspect'):
         RetrievalRequest.from_payload(payload)
 
 
@@ -125,7 +138,7 @@ def test_request_requires_the_complete_versioned_shape(tmp_path) -> None:
 
 def test_response_round_trip_is_closed_and_versioned(tmp_path) -> None:
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
-    response = RetrievalResponse.success_search(
+    response = _response(
         request,
         items=[{
             'reference': 'corp_' + 'c' * 64,
@@ -145,6 +158,10 @@ def test_response_round_trip_is_closed_and_versioned(tmp_path) -> None:
             'evidence': {},
             'fused_rank': 0,
             'hybrid_rank': 0,
+            'usefulness_probability': None, 'selection_confident': False,
+            'search_text_id': None, 'provenance': [], 'provenance_count': 1,
+            'original_length': 15, 'truncated': False,
+            'created_at': None, 'revised_at': None,
             'pending_projection': False,
         }],
         ranking={
@@ -175,15 +192,13 @@ def test_response_round_trip_is_closed_and_versioned(tmp_path) -> None:
         RetrievalResponse.from_payload(payload)
 
 
-def test_search_response_cannot_exceed_the_echoed_limit(tmp_path) -> None:
+def test_search_response_cannot_exceed_the_unqualified_prefix(tmp_path) -> None:
     payload = _valid_search_payload(tmp_path)
-    second = dict(payload['items'][0])
-    second.update(reference='corp_' + 'd' * 64, rank=2)
-    payload['items'].append(second)
-    payload['channels']['corpus']['delivered'] = 2
-    payload['request']['limit'] = 1
-
-    with pytest.raises(RetrievalContractError, match='exceeds the requested'):
+    first = payload['items'][0]
+    payload['items'] = [{**first, 'reference': 'corp_' + format(i, '064x'), 'rank': i + 1} for i in range(6)]
+    payload['channels']['corpus']['delivered'] = 6
+    payload['selection']['depth'] = 6
+    with pytest.raises(RetrievalContractError, match='permitted depth'):
         RetrievalResponse.from_payload(payload)
 
 
@@ -216,6 +231,7 @@ def test_search_response_references_are_unique(tmp_path) -> None:
     second = dict(payload['items'][0])
     second['rank'] = 2
     payload['items'].append(second)
+    payload['selection']['depth'] = len(payload['items'])
     payload['channels']['corpus']['delivered'] = 2
 
     with pytest.raises(RetrievalContractError, match='duplicate references'):
@@ -305,7 +321,7 @@ def test_search_response_refuses_non_finite_scores(tmp_path, score) -> None:
     request = RetrievalRequest.search(
         'query', result_type='corpus', cwd=str(tmp_path)
     )
-    response = RetrievalResponse.success_search(
+    response = _response(
         request,
         items=[{
             'reference': 'corp_' + 'c' * 64,
@@ -325,6 +341,10 @@ def test_search_response_refuses_non_finite_scores(tmp_path, score) -> None:
             'evidence': {},
             'fused_rank': 0,
             'hybrid_rank': 0,
+            'usefulness_probability': None, 'selection_confident': False,
+            'search_text_id': None, 'provenance': [], 'provenance_count': 1,
+            'original_length': 15, 'truncated': False,
+            'created_at': None, 'revised_at': None,
             'pending_projection': False,
         }],
         ranking={
@@ -357,7 +377,7 @@ def test_search_response_requires_reference_kind_and_channel_to_agree(tmp_path) 
     request = RetrievalRequest.search(
         'query', result_type='corpus', cwd=str(tmp_path)
     )
-    response = RetrievalResponse.success_search(
+    response = _response(
         request,
         items=[],
         ranking={
@@ -398,6 +418,10 @@ def test_search_response_requires_reference_kind_and_channel_to_agree(tmp_path) 
         'evidence': {},
         'fused_rank': None,
         'hybrid_rank': 1,
+        'usefulness_probability': None, 'selection_confident': False,
+        'search_text_id': None, 'provenance': [], 'provenance_count': 1,
+        'original_length': 16, 'truncated': False,
+        'created_at': None, 'revised_at': None,
         'pending_projection': False,
     }]
 
@@ -406,4 +430,45 @@ def test_search_response_requires_reference_kind_and_channel_to_agree(tmp_path) 
 
 
 def test_request_schema_constant_is_current() -> None:
-    assert RETRIEVAL_REQUEST_SCHEMA_VERSION == 1
+    assert RETRIEVAL_REQUEST_SCHEMA_VERSION == 2
+
+
+@pytest.mark.parametrize('field', ['mode', 'result_type', 'focus', 'workspaces'])
+def test_malformed_request_fields_raise_the_wire_contract_error(tmp_path, field):
+    payload = RetrievalRequest.search('query', cwd=str(tmp_path)).to_payload()
+    payload[field] = {'unexpected': []}
+    with pytest.raises(RetrievalContractError):
+        RetrievalRequest.from_payload(payload)
+
+
+@pytest.mark.parametrize('field', ['kind', 'channel'])
+def test_malformed_item_discriminators_do_not_escape_as_type_errors(tmp_path, field):
+    payload = _valid_search_payload(tmp_path)
+    payload['items'][0][field] = []
+    with pytest.raises(RetrievalContractError):
+        RetrievalResponse.from_payload(payload)
+
+
+@pytest.mark.parametrize('reference', [
+    {'id': 'not-a-reference'},
+    {'id': 'mem_' + 'a' * 64, 'memory_id': None},
+    {'id': 'corp_' + 'a' * 64, 'memory_id': 'mem_' + 'a' * 64},
+    {'id': 'corp_' + 'a' * 64, 'unexpected': True},
+    {'id': 'corp_' + 'a' * 64, 'source_path': []},
+])
+def test_provenance_cannot_mislabel_or_smuggle_reference_fields(tmp_path, reference):
+    payload = _valid_search_payload(tmp_path)
+    payload['items'][0]['provenance'] = [reference]
+    with pytest.raises(RetrievalContractError):
+        RetrievalResponse.from_payload(payload)
+
+
+def test_selection_status_and_pending_objects_have_closed_types(tmp_path):
+    payload = _valid_search_payload(tmp_path)
+    payload['selection']['status'] = []
+    with pytest.raises(RetrievalContractError):
+        RetrievalResponse.from_payload(payload)
+    payload = _valid_search_payload(tmp_path)
+    payload['pending'] = [None]
+    with pytest.raises(RetrievalContractError):
+        RetrievalResponse.from_payload(payload)

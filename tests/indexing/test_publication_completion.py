@@ -649,7 +649,11 @@ def test_a_corpus_only_build_does_not_create_an_empty_memory_store(tmp_path):
     _build(cfg)
 
     assert store_on_disk(cfg) is False
-    assert all(rule.name != "classifier" for rule in plan_current(cfg))
+    # Corpus facets also participate in classifier convergence. This build
+    # has no completed classifier transition; planning that work must not
+    # provision an empty memory authority to hold a second anchor.
+    assert [rule.name for rule in plan_current(cfg)] == ['classifier']
+    assert store_on_disk(cfg) is False
     evidence = _completion_evidence(cfg)
     assert evidence is not None
     assert evidence["memory"]["unavailable"]

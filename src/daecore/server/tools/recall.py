@@ -1,11 +1,11 @@
 """The public relevance-recall surface: `recall`, `recall_timeline`,
-`recall_history`.
+`recent_context`.
 
 One relevance front door. `recall` ranks eligible source projections and owned
 memory in ONE fused pass over one shared relevance order, composes the result
 through the retrieval-closed Composer, and returns one canonical packet.
 `focus` selects presentation only. `recall_timeline` answers topic chronology
-and `recall_history` answers recent continuity, because chronology and recency
+and `recent_context` answers recent continuity, because chronology and recency
 are different operations rather than presentation modes.
 
 Shared retrieval helpers are accessed via the parent module so
@@ -24,13 +24,7 @@ from daecore.server.search.degradation import (
     CORPUS_EMBEDDER_UNAVAILABLE as _CORPUS_EMBEDDER_DEGRADATION,
 )
 from daecore.server.search.degradation import (
-    DENSE_POOL_TRUNCATED as _DENSE_POOL_TRUNCATED,
-)
-from daecore.server.search.degradation import (
     RERANK_DEGRADED as _RERANK_DEGRADED,
-)
-from daecore.server.search.degradation import (
-    embed_query_or_degrade as _embed_query_or_degrade,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.workspace.registry import load_registry  # module-level so tests can patch it
@@ -82,42 +76,10 @@ def empty_result_metadata(
     return result
 
 
-def _dense_pool_degradation():
-    """The searcher's dense-pool truncation record for THIS process, or None.
-
-    A COMPLETENESS caveat, not a validity one, which is why it is reported
-    separately from ``degradation_reason`` instead of becoming its value:
-    the served rows are real and correctly ranked, only the pool the
-    structural filters ran over was cut short of the requested depth.
-
-    Never raises: a caveat that can take down a recall is worse than a missing
-    caveat, and a caller that stubs the searcher has no record to read.
-    """
-    import daecore.server as _s
-
-    try:
-        return getattr(_s._get_searcher(), 'dense_degradation', None)
-    except Exception:  # noqa: BLE001 — a caveat must never break a recall
-        return None
 
 
-def _dense_pool_status(record) -> dict:
-    """Channel-status entry for a truncated dense pool."""
-    return {
-        'code': str(getattr(record, 'code', _DENSE_POOL_TRUNCATED)),
-        'requested': int(getattr(record, 'requested', 0)),
-        'served': int(getattr(record, 'served', 0)),
-        'corpus': int(getattr(record, 'corpus', 0)),
-    }
 
 
-def _dense_pool_note(record) -> str:
-    """Body note for a truncated dense pool, in the degradation-note shape."""
-    return (
-        f'\n\n{getattr(record, "message", _DENSE_POOL_TRUNCATED)} The results '
-        'shown are ranked normally; this bounds completeness, not their '
-        'validity.'
-    )
 
 
 def _memory_query_log_row(
@@ -171,71 +133,12 @@ def _corpus_query_log_row(
     return row
 
 
-def _merged_channel_status(
-    results: list[dict],
-    *,
-    corpus_workspace_unresolved: bool,
-    retrieval_status: dict[str, object] | None = None,
-) -> dict:
-    """Channel delivery counts for timeline/history merged-result tools."""
-    retrieval_status = retrieval_status or {}
-    memory_rows = sum(
-        bool(item.get('memory_id')) or item.get('source') == 'generated_memory'
-        for item in results
-        if isinstance(item, dict)
-    )
-    corpus_rows = len(results) - memory_rows
-    corpus_degraded = (
-        corpus_workspace_unresolved
-        or retrieval_status.get('corpus_degraded') is True
-    )
-    corpus_degradation_reason = (
-        'corpus_workspace_unresolved'
-        if corpus_workspace_unresolved
-        else retrieval_status.get('corpus_degradation_reason')
-    )
-    memory_degraded = retrieval_status.get('memory_degraded') is True
-    memory_degradation_reason = retrieval_status.get(
-        'memory_degradation_reason',
-    )
-    dense_pool_truncated = retrieval_status.get('corpus_dense_pool_truncated')
-    return {
-        'corpus': {
-            'attempted': True,
-            'delivered_rows': corpus_rows,
-            'computed_only_rows': 0,
-            'degraded': corpus_degraded,
-            **(
-                {'degradation_reason': str(corpus_degradation_reason)}
-                if corpus_degradation_reason
-                else {}
-            ),
-            **(
-                {_DENSE_POOL_TRUNCATED: dense_pool_truncated}
-                if dense_pool_truncated
-                else {}
-            ),
-        },
-        'memory': {
-            'attempted': True,
-            'delivered_rows': memory_rows,
-            'computed_only_rows': 0,
-            'degraded': memory_degraded,
-            **(
-                {'degradation_reason': str(memory_degradation_reason)}
-                if memory_degradation_reason
-                else {}
-            ),
-        },
-    }
-
-
 @mcp.tool()
 @mcp_tool_guard('recall', breach_check=True, content_readiness=True)
 def recall(
     query: str,
     focus: str = 'general',
-    max_results: int = 10,
+    workspaces: str | list[str] = 'current',
     as_of: str | None = None,
     ctx: Context | None = None,
 ) -> str:
@@ -263,10 +166,12 @@ def recall(
     Args:
         query: a natural-language question. State the real information need in
             task vocabulary; dense retrieval works best on question shapes.
-        focus: presentation profile — one of `general` (default), `rationale`,
-            `requirements`, `behavior`, `steps`, `failures`.
-        max_results: cap on returned items (default 10, maximum 50). This is the item cap
-            only; the packet's evidence budget is a separate internal bound.
+        focus: presentation only — `general`, `decision`, `constraint`,
+            `mechanism`, `procedure`, or `trap`.
+        workspaces: `current`, `all`, or a nonempty list of exact public workspace names.
+            Corpus scope never filters installation-global memory. An unresolved
+            current workspace returns global memory with a notice; invalid named
+            workspaces fail explicitly.
         as_of: ISO-8601 timestamp for a bi-temporal read of owned-memory
             correction history. It does not reconstruct old source bytes; a
             source projection is eligible only when its current projection
@@ -280,7 +185,6 @@ def recall(
         FOCUS_VALUES,
         compose_context_bundle,
         render_context_bundle,
-        sealed_exclusion_note,
     )
 
     t0 = time.perf_counter()
@@ -302,12 +206,6 @@ def recall(
     # resolve to the default yet would read as declared intent, while a caller
     # who deliberately typed `"general"` would read as having declared none.
     focus_explicit = focus is not None and resolved_focus != DEFAULT_FOCUS
-    from daecore.retrieval.contracts import MAX_RETRIEVAL_LIMIT
-
-    max_results = min(
-        MAX_RETRIEVAL_LIMIT,
-        _s._clamp_max_results(max_results, default=10),
-    )
     config = _s._get_config()
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
     request_cwd = _s._extract_request_cwd(ctx)
@@ -323,90 +221,72 @@ def recall(
     from daecore.retrieval.contracts import RetrievalRequest
     from daecore.server.search.service import execute_search
 
-    execution = execute_search(
-        RetrievalRequest.search(
-            query,
-            limit=max_results,
-            cwd=request_cwd,
-        ),
-        focus=resolved_focus,
-    )
+    request = RetrievalRequest.search(query, workspaces=workspaces, focus=resolved_focus, cwd=request_cwd)
+    execution = execute_search(request, focus=resolved_focus)
+    if not execution.response.ok:
+        return f'ERROR: {execution.response.code}: {execution.response.error}'
     query = execution.query or query
+    operation_now = execution.operation_now or operation_now
+    bundle = execution.bundle
+    if bundle is None:
+        raise RuntimeError('recall execution produced no composed packet')
+    as_of_status = None
+    if as_of_dt is not None:
+        from daecore.memory.as_of import HistoricalContextTooLarge, resolve_selected_as_of
+        from daecore.memory.backend_errors import (
+            MemoryQueryChanged,
+            MemoryStoreIntegrityError,
+            MemoryStoreReadError,
+        )
+        from daecore.memory.store import StoreNotProvisionedError
+        from daecore.retrieval.context_composer import CompositionBudgetExceeded
+        from daecore.storage.encrypted import DB_ERRORS, EncryptedDbUnavailable
+        from daecore.storage.read_pool import ReadPoolUnavailable
+
+        try:
+            selected, outside = resolve_selected_as_of(
+                execution.selected_items, as_of_dt,
+                lambda: _s._get_memory_store(prepare=False), now=operation_now,
+            )
+            bundle = compose_context_bundle(
+                query, selected,
+                selection={**bundle['selection'], 'depth': len(selected), 'status': 'historical'},
+                memory_context={**(execution.memory_context or {}), 'pending': []},
+                focus=resolved_focus, now=operation_now,
+            )
+            bundle['historical_gaps'] = outside
+            as_of_status = {'requested': as_of, 'applied': True, 'substituted': len(selected),
+                            'out_of_period': sum(item['reason'] == 'out_of_period' for item in outside)}
+        except (MemoryQueryChanged, ReadPoolUnavailable, HistoricalContextTooLarge, CompositionBudgetExceeded,
+                MemoryStoreIntegrityError, MemoryStoreReadError, StoreNotProvisionedError,
+                EncryptedDbUnavailable, OSError, *DB_ERRORS) as exc:
+            if isinstance(exc, MemoryQueryChanged):
+                # The earlier current selection may now include erased or retired
+                # evidence. Re-read current state before serving a history fallback.
+                execution = execute_search(request, focus=resolved_focus)
+                if not execution.response.ok:
+                    return f'ERROR: {execution.response.code}: {execution.response.error}'
+                bundle = execution.bundle
+                if bundle is None:
+                    raise RuntimeError('current recall retry produced no composed packet') from exc
+                reason = 'historical_changed'
+            elif isinstance(exc, ReadPoolUnavailable):
+                reason = 'historical_busy'
+            elif isinstance(exc, HistoricalContextTooLarge | CompositionBudgetExceeded):
+                reason = 'historical_too_large'
+            else:
+                reason = 'historical_unavailable'
+            as_of_status = {'requested': as_of, 'applied': False, 'reason': reason}
+
     operation_now = execution.operation_now or operation_now
     corpus_selection = execution.corpus_selection
     corpus_results = execution.corpus_results or []
     memory_context = execution.memory_context or {}
     sealed_excluded_count = execution.sealed_excluded_count
-    expansion_metadata = execution.expansion_metadata
-    dense_truncation = execution.dense_truncation
     rerank_degraded = execution.rerank_degradation
     embedder_degradation = execution.embedder_degradation
     response_channels = execution.response.channels or {}
-
-    as_of_status = None
-    if as_of_dt is not None:
-        try:
-            from daecore.memory.as_of import apply_as_of, resolve_history
-            _as_of_store = _s._get_memory_store()
-            corpus_results, _sub_c, _drop_c, _exp_c = apply_as_of(
-                corpus_results,
-                as_of_dt,
-                _as_of_store,
-                now=operation_now,
-            )
-            _hist_items, _sub_m, _drop_m, _exp_m = resolve_history(
-                memory_context.get('items', []), query, as_of_dt, _as_of_store,
-                limit=max_results,
-                now=operation_now,
-            )
-            memory_context['items'] = _hist_items
-            as_of_status = {
-                'requested': as_of,
-                'applied': True,
-                'substituted': _sub_c + _sub_m,
-                'dropped': _drop_c + _drop_m,
-                'expanded': _exp_c + _exp_m,
-                # Source projections are current bytes: an `as_of` read never
-                # reconstructs withdrawn source text, so corpus coverage at that
-                # time is bounded by what the current projection supports.
-                'source_coverage_caveat': (
-                    'source projections are current-state only; withdrawn source '
-                    'bytes are never reconstructed'
-                ),
-            }
-        except Exception:  # noqa: BLE001 — a historical view needs the store
-            as_of_status = {
-                'requested': as_of,
-                'applied': False,
-                'reason': 'memory_store_unavailable',
-            }
-
-    bundle = execution.bundle or compose_context_bundle(
-        query,
-        corpus_results,
-        memory_context,
-        max_results=max_results,
-        focus=resolved_focus,
-        now=operation_now,
-    )
-    if as_of_dt is not None:
-        # Historical substitution changes the candidate material, so compose
-        # the packet once more from that transformed material. Current-state
-        # recall reuses the daemon executor's exact bundle without a second
-        # ranking or composition path.
-        bundle = compose_context_bundle(
-            query,
-            corpus_results,
-            memory_context,
-            max_results=max_results,
-            focus=resolved_focus,
-            now=operation_now,
-        )
     bundle['sealed_chunks_excluded'] = sealed_excluded_count
-    if corpus_selection.state == 'unresolved':
-        bundle['corpus_workspace_unresolved'] = True
-    if dense_truncation is not None:
-        bundle[_DENSE_POOL_TRUNCATED] = _dense_pool_status(dense_truncation)
     if rerank_degraded is not None:
         bundle[_RERANK_DEGRADED] = {
             'code': str(getattr(rerank_degraded, 'code', _RERANK_DEGRADED)),
@@ -418,32 +298,21 @@ def recall(
         bundle['as_of'] = as_of_status
 
     delivered = list(bundle['items'])
-    if delivered:
-        body = render_context_bundle(bundle)
-    else:
-        metadata = empty_result_metadata(
-            query=query,
-            corpus_size_in_zone=len(corpus_results),
-            warmup=False,
-        )
-        body = (
-            'No relevant evidence was returned for this query.'
-            '\n\nmetadata: ' + json.dumps(metadata, sort_keys=True)
-        )
-        if sealed_excluded_count:
-            # The rendered packet carries this in its caveats; an empty reply
-            # has no packet, and this is exactly where it changes the reading.
-            body += '\n\n' + sealed_exclusion_note(sealed_excluded_count)
-    if corpus_selection.state == 'unresolved':
-        from daecore.workspace.scope import unresolved_notice
+    body = render_context_bundle(bundle)
+    from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE
 
-        body += '\n\n' + unresolved_notice(
-            corpus_selection.reason, corpus_selection.display_name,
+    for notice in execution.response.notices:
+        if notice['code'] == CORPUS_UNRESOLVED_CODE:
+            body += '\n\n' + notice['message']
+    if not delivered:
+        metadata = empty_result_metadata(
+            query=query, corpus_size_in_zone=len(corpus_results), warmup=False,
         )
+        body += '\n\nmetadata: ' + json.dumps(metadata, sort_keys=True)
     if embedder_degradation is not None:
         body += (
-            '\n\ncorpus_embedder_unavailable: the query embedder could not '
-            'run, so both channels were ranked lexically (BM25). The results '
+            f'\n\n{embedder_degradation}: the query embedder could not '
+            'run, so available evidence was ranked lexically (BM25). The results '
             'shown are valid but semantic matches may be missing; retry after '
             'the embedder recovers.'
         )
@@ -452,26 +321,19 @@ def recall(
             "\n\nmemory_channel_degraded: "
             f"{memory_context.get('degradation_reason')}."
         )
-    if dense_truncation is not None:
-        body += _dense_pool_note(dense_truncation)
     if rerank_degraded is not None:
         body += (
             f'\n\n{getattr(rerank_degraded, "message", _RERANK_DEGRADED)} '
             'The results shown are valid hybrid-fusion rankings.'
         )
     if as_of_status is not None:
-        if as_of_status.get('applied'):
-            body += (
-                f"\n\n_as_of {as_of}: substituted {as_of_status['substituted']}, "
-                f"dropped {as_of_status['dropped']}, expanded "
-                f"{as_of_status['expanded']} (owned-memory versions current at "
-                "that time; source projections remain current-state)._"
-            )
+        if as_of_status['applied']:
+            body += (f"\n\nAs of {as_of}: {as_of_status['substituted']} selected slots resolved; "
+                     f"{as_of_status['out_of_period']} outside the period. "
+                     'Order is inherited from current relevance; historical items earn no lifecycle credit.')
         else:
-            body += (
-                f"\n\n_as_of {as_of}: could not be applied (memory store "
-                "unavailable); showing current state._"
-            )
+            body += (f"\n\nHistorical context unavailable ({as_of_status['reason']}); showing current evidence. "
+                     'This request earns no lifecycle credit.')
 
     elapsed_ms = (time.perf_counter() - t0) * 1000
     hits = len(delivered)
@@ -495,41 +357,30 @@ def recall(
         # same restamping is what keeps lifecycle credit honest.
         row['rank'] = rank
         log_results.append(row)
-        # A stitched unit is delivered as ONE atom, so its absorbed siblings
-        # have no row of their own. Without this they reach the log through
-        # neither `delivered` nor `omitted` and the corpus channel silently
-        # undercounts: a chunk retrieval genuinely returned would be recorded
-        # nowhere. `computed_only` is the honest disposition — the caller
-        # received the text, not a row — and `drop_reason` says which.
-        for fragment in item.get('fragments') or []:
-            fragment_id = str(fragment.get('chunk_id') or '')
-            if not fragment_id or fragment_id in delivered_ids:
+    accounted = set(delivered_ids)
+    for channel, candidates in (('corpus', corpus_results), ('memory', memory_context.get('items') or [])):
+        for item in candidates:
+            identity = str(item.get('memory_id') or item.get('chunk_id') or '')
+            if not identity or identity in accounted:
                 continue
-            log_results.append({
-                'chunk_id': fragment_id,
-                'memory_id': None,
-                'source': item.get('source') or 'corpus',
-                'source_path': item.get('source_path') or '',
-                'shown': 'computed_only',
-                'drop_reason': 'stitched_into_sibling',
-            })
-    for reference in bundle.get('omitted') or []:
-        identity = str(reference.get('memory_id') or reference.get('chunk_id') or '')
-        if not identity or identity in delivered_ids:
-            continue
-        log_results.append({
-            'chunk_id': identity,
-            'memory_id': identity if reference.get('channel') == 'generated_memory' else None,
-            'source': reference.get('channel') or 'corpus',
-            'shown': 'computed_only',
-            'drop_reason': str(reference.get('reason') or 'not_delivered'),
-        })
+            accounted.add(identity)
+            if channel == 'corpus':
+                row = _corpus_query_log_row(item, shown='computed_only', drop_reason='outside_returned_prefix')
+            else:
+                row = _memory_query_log_row(
+                    item, pipeline=memory_context.get('ranking_pipeline'),
+                    degradation_reason=memory_context.get('degradation_reason'),
+                    shown='computed_only', drop_reason='outside_returned_prefix',
+                )
+            row.pop('rank', None)
+            log_results.append(row)
     for drop in memory_context.get('dropped') or []:
         if not isinstance(drop, dict):
             continue
         identity = str(drop.get('memory_id') or '')
-        if not identity or identity in delivered_ids:
+        if not identity or identity in accounted:
             continue
+        accounted.add(identity)
         log_results.append(_memory_query_log_row(
             drop,
             pipeline=memory_context.get('ranking_pipeline'),
@@ -547,7 +398,7 @@ def recall(
         query=query,
         results=log_results,
         duration_ms=elapsed_ms,
-        max_results=max_results,
+        max_results=len(bundle['items']),
         agent_runtime=agent_runtime,
         agent_session=agent_session,
         recall_focus=resolved_focus,
@@ -556,10 +407,6 @@ def recall(
         inspection_hint_reasons=sorted(
             {str(hint['reason']) for hint in bundle.get('inspection_hints') or []}
         ),
-        # The adaptive top-k decision this call actually made; the per-trigger
-        # kill rules are adjudicated against it, so an unlogged expansion is an
-        # expansion nobody can evaluate.
-        expansion=expansion_metadata,
         channel_status={
             'corpus': {
                 'attempted': True,
@@ -573,11 +420,6 @@ def recall(
                 **(
                     {'degradation_reason': str(corpus_channel_state['reason'])}
                     if corpus_channel_state.get('reason')
-                    else {}
-                ),
-                **(
-                    {_DENSE_POOL_TRUNCATED: _dense_pool_status(dense_truncation)}
-                    if dense_truncation is not None
                     else {}
                 ),
             },
@@ -661,7 +503,8 @@ def recall(
         ctx=ctx,
         requester=agent_runtime,
         retrieval_identity=memory_context.get('ranking_pipeline'),
-        eligible=bool(delivered) and as_of_dt is None,
+        eligible=(bool(delivered) and as_of_dt is None
+                  and bundle['selection']['status'] == 'confident'),
     )
 
 
@@ -759,371 +602,166 @@ def _record_receipt_disposition(
 
 
 def _make_timeline_recall_tool():
-    """Build the `recall_timeline` tool: a unified date-ordered stream.
-
-    Distinct from `recall` — it routes through `_search_timeline_merged`
-    (date windowing + ordering over both surfaces) rather than relevance
-    composition, and its signature carries `since`/`until`/`order`. Merges
-    corpus `corpus_date` hits with memory records ordered on their
-    bi-temporal axis (`valid_at`, falling back to `observed_at`/`created_at`).
-    """
-    tool_name = 'recall_timeline'
-    label = 'Timeline'
-
-    @mcp_tool_guard(tool_name, breach_check=True, content_readiness=True)
+    """Build chronological keyword pagination independently of relevance recall."""
+    @mcp_tool_guard('recall_timeline', breach_check=True, content_readiness=True)
     def _tool(
         query: str,
-        since: str | None = None,
-        until: str | None = None,
-        max_results: int = 20,
-        order: str = 'desc',
-        as_of: str | None = None,
+        from_date: str | None = None,
+        to_date: str | None = None,
+        direction: str = 'oldest_first',
+        cursor: str | None = None,
+        workspaces: str | list[str] = 'current',
         ctx: Context | None = None,
     ) -> str:
-        import daecore.server as _s
-        from daecore.observability import query_log
+        import dataclasses
 
-        t0 = time.perf_counter()
-        from daecore.time_utils import utc_now
+        import daecore.server as server
+        from daecore.memory.native_import import consent_state
+        from daecore.server.scoping import _load_registry_or_none
+        from daecore.server.search.timeline import TimelineError, timeline_page
 
-        operation_now = utc_now()
+        started = time.perf_counter()
         try:
-            query = _s._clamp_query(query)
-        except ValueError as e:
-            return f"ERROR: {e}"
-        max_results = _s._clamp_max_results(max_results)
-        order = 'asc' if str(order).lower() == 'asc' else 'desc'
-        agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
-        request_cwd = _s._extract_request_cwd(ctx)
+            cwd = server._extract_request_cwd(ctx)
+            config = server._get_config()
+            selection = server._resolve_workspace_ids(config, workspaces, cwd=cwd)
 
-        as_of_dt = None
-        if as_of is not None:
-            from daecore.memory.as_of import parse_as_of
-            try:
-                as_of_dt = parse_as_of(as_of)
-            except ValueError as e:
-                return f"ERROR: {e}"
+            def policy_snapshot():
+                registry = _load_registry_or_none()
+                if registry is None:
+                    raise TimelineError('timeline_unavailable', 'the workspace registry could not be read')
+                if server._resolve_workspace_ids(config, workspaces, cwd=cwd) != selection:
+                    raise TimelineError('cursor_stale', 'workspace access changed; restart without a cursor')
+                return {'registry': dataclasses.asdict(registry), 'consent': consent_state()}
 
-        # Do not add a result cache here. This stream reads the mutable memory
-        # store, whose writes never bump the index-DB mtime any index-keyed
-        # invalidation would watch: a `remember()` landing between two
-        # identical queries would be served a stale hit that omits the new
-        # record, defeating the pending-projection read-your-write guarantee.
-        # A cache would also skip receipt issuance, and receipts are the only
-        # automatic lifecycle-credit path.
-        t = time.perf_counter()
-        q, corpus_degradation_reason = _embed_query_or_degrade(query)
-        _s._profile_recall('query_embed', (time.perf_counter() - t) * 1000)
-        t = time.perf_counter()
-        corpus_selection, _local_ws, timeline_foreign_floor = _s._resolve_scoping(
-            _s._get_config(), None, cwd=request_cwd,
-        )
-        retrieval_status: dict[str, object] = {}
-        if corpus_degradation_reason is not None:
-            retrieval_status['corpus_degraded'] = True
-            retrieval_status['corpus_degradation_reason'] = corpus_degradation_reason
-        results = _s._search_timeline_merged(
-            query, q,
-            since=since,
-            until=until,
-            order=order,
-            max_results=max_results,
-            # Timeline orders by date, not dense affinity; a permissive
-            # floor keeps older-but-relevant dated hits in the window.
-            dense_threshold=_s._MCP_DEFAULT_THRESHOLD,
-            # Containment resolves from THIS request's own cwd, independent
-            # of every other concurrent session's requests.
-            request_cwd=request_cwd,
-            telemetry_status=retrieval_status,
-        )
-        _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
-        dense_truncation = _dense_pool_degradation()
-        if dense_truncation is not None:
-            retrieval_status['corpus_dense_pool_truncated'] = _dense_pool_status(
-                dense_truncation,
+            store = server._get_memory_store(prepare=False)
+            page = timeline_page(
+                query, searcher=server._get_searcher(allow_build=False), memory_backend=store.backend if store else None,
+                selection=selection, policy_snapshot=policy_snapshot, from_date=from_date,
+                to_date=to_date, direction=direction, cursor=cursor,
             )
-        as_of_note = ''
-        if as_of_dt is not None:
-            from daecore.memory.as_of import apply_as_of
-            results, _sub, _drop, _exp = apply_as_of(
-                results,
-                as_of_dt,
-                _s._get_memory_store(),
-                now=operation_now,
-            )
-            as_of_note = (
-                f"\n\n_as_of {as_of}: substituted {_sub}, dropped {_drop}, "
-                f"expanded {_exp} (versions current at that time)._"
-            )
-        t = time.perf_counter()
-        from daecore.server.formatting import (
-            format_simple_results as _format_simple_results,
-        )
-        parts = _format_simple_results(label, results)
-        if parts:
-            body = '\n'.join(parts)
-        else:
-            metadata = empty_result_metadata(
-                query=query,
-                corpus_size_in_zone=len(results),
-                warmup=False,
-            )
-            body = (
-                f'No dated {label.lower()} entries found for this query.'
-                '\n\nmetadata: ' + json.dumps(metadata, sort_keys=True)
-            )
-        if as_of_note:
-            body = body + as_of_note
-        if corpus_selection.state == 'unresolved':
-            from daecore.workspace.scope import unresolved_notice
-
-            body += '\n\n' + unresolved_notice(
-                corpus_selection.reason, corpus_selection.display_name,
-            )
-        if corpus_degradation_reason is not None:
-            body += (
-                "\n\ncorpus_channel_degraded: "
-                f"{corpus_degradation_reason}. The source channel ranked "
-                "lexically (BM25) only; semantically-phrased matches that "
-                "share no vocabulary with the query may be missing."
-            )
-            if timeline_foreign_floor is not None:
-                body += (
-                    " Cross-workspace rows were admitted WITHOUT their "
-                    "dense-relevance floor (no dense scores existed to "
-                    "measure them against)."
-                )
-        if dense_truncation is not None:
-            body += _dense_pool_note(dense_truncation)
-        _s._profile_recall('format', (time.perf_counter() - t) * 1000)
-        hits = len(results)
-
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-        summary = _s._format_retrieval_summary(
-            sources_searched=1, found=hits, retrieved=hits,
-        )
-        metrics = _s._format_retrieval_metrics(
-            sources_searched=1, found=hits, retrieved=hits,
-        )
-        _s._profile_recall('total', elapsed_ms)
-        query_log.append_recall(
-            tool=tool_name,
-            query=query,
-            results=results or [],
-            duration_ms=elapsed_ms,
-            max_results=max_results,
-            agent_runtime=agent_runtime,
-            agent_session=agent_session,
-            expansion=retrieval_status.get('expansion'),
-            channel_status=_merged_channel_status(
-                list(results or []),
-                corpus_workspace_unresolved=(
-                    corpus_selection.state == 'unresolved'
-                ),
-                retrieval_status=retrieval_status,
-            ),
-        )
+        except TimelineError as exc:
+            return json.dumps({'ok': False, 'code': exc.code, 'error': str(exc)})
+        except ValueError as exc:
+            return json.dumps({'ok': False, 'code': 'invalid_request', 'error': str(exc)})
+        except Exception:
+            # Do not mislabel unavailable/corrupt storage as an empty timeline
+            # or as a transient cursor race. Doctor owns storage diagnostics.
+            return json.dumps({'ok': False, 'code': 'timeline_unavailable',
+                               'error': 'timeline storage could not be read; run daecore doctor'})
         try:
             from daecore.observability.event_log import append_mcp_event
-            append_mcp_event(
-                "read_audit",
-                "info",
-                tool=tool_name,
-                records_read=hits,
-                scores=[
-                    r.get("score") for r in (results or [])[:5]
-                    if r.get("score") is not None
-                ],
-                scope={"memory_membership": "installation_global"},
-                requester=agent_runtime or "unknown",
-                client_id=telemetry_client_id(agent_runtime, agent_session),
-                duration_ms=round(elapsed_ms, 1),
-            )
-        except Exception:  # noqa: BLE001 — audit must never break recall
-            pass
-        response = _s._wrap_with_banner(
-            tool_name, body, hits, elapsed_ms, metrics=metrics, summary=summary,
-            inspect_hint=True,
-        )
-        # A timeline hit is a real delivery of an exact revision, so it earns
-        # credit on the same terms recall does. The ordering axis is date
-        # rather than relevance, which changes WHICH revisions reach the top
-        # five — not whether reaching them counts as being delivered.
-        return _attach_delivery_receipt(
-            response,
-            tool=tool_name,
-            bundle={
-                'query': query,
-                'focus': None,
-                'items': list(results or []),
-            },
-            ctx=ctx,
-            requester=agent_runtime,
-            retrieval_identity='generated_memory_timeline',
-            eligible=bool(results) and as_of_dt is None,
-        )
 
-    _tool.__name__ = tool_name
+            append_mcp_event('read_audit', 'info', tool='recall_timeline',
+                             records_read=len(page['items']),
+                             duration_ms=round((time.perf_counter() - started) * 1000, 1))
+        except Exception:  # telemetry cannot break a successful read
+            pass
+        # Chronological delivery has no relevance probability or memory credit.
+        return json.dumps({'ok': True, **page}, ensure_ascii=False)
+
+    _tool.__name__ = 'recall_timeline'
     _tool.__doc__ = (
-        "A unified, date-ordered stream for a query: source hits dated by each "
-        "document's resolved `corpus_date`, merged with owned-memory records "
-        "dated on their bi-temporal axis (`valid_at`, then `observed_at`, then "
-        "`created_at`).\n\n"
-        "Chronology is a different operation from relevance recall, which is "
-        "why it is a separate tool rather than a `recall` focus. Returns only "
-        "date-bearing items, optionally windowed to [since, until], sorted by "
-        "date. Memory items carry a `generated_memory` provenance marker and "
-        "`memory_id`; superseded memory records are included at their "
-        "`valid_at` because a timeline is historical.\n\n"
-        "Source content is request-workspace strict by default. Owned memory "
-        "is installation-global and has no workspace membership selector.\n\n"
-        "Args:\n"
-        "    query: a natural-language question.\n"
-        "    since: optional inclusive lower bound, ISO date (YYYY-MM-DD).\n"
-        "    until: optional inclusive upper bound, ISO date (YYYY-MM-DD).\n"
-        "    max_results: cap on returned items (default 20, maximum 100).\n"
-        "    order: 'desc' (newest first, default) or 'asc' (oldest first).\n"
-        "    as_of: ISO-8601 timestamp — reconstruct the stream as believed at "
-        "that time (each owned-memory thread shown at the version current "
-        "then; source projections remain current-state).\n\n"
-        "Honest degradation: source items without a stamped `corpus_date` are "
-        "absent, so the stream can be memory-only until a complete refresh.\n"
+        'Browse dated source passages and retained memory revisions matching any '
+        'whole-word keyword in the query. Matching ignores case and accents and uses text, '
+        'not model similarity. Metadata dates filter and order the matches. '
+        'from_date and to_date are inclusive YYYY-MM-DD bounds. Each page has up '
+        'to 20 entries, oldest_first by default or newest_first. Pass the returned '
+        'cursor with the same arguments for the next page, even if damaged records '
+        'leave the page short or empty. Data or access changes '
+        'invalidate the cursor; restart without it. workspaces is current, all, '
+        'or a list of exact enabled public workspace names. It controls source '
+        'membership; memory remains installation-global. Each entry declares its '
+        'timeline_at, time_basis and time_precision. Historical revisions show '
+        'their validity bounds. For relevance-ranked historical context, use '
+        'recall with as_of instead.'
     )
     return _tool
 
 
-def _make_history_recall_tool():
-    """Build the `recall_history` tool: a fixed recency browse.
+def _make_recent_context_tool():
+    """Build a queryless view of current source and memory activity."""
+    @mcp_tool_guard('recent_context', breach_check=True)
+    def _tool(ctx: Context | None = None) -> str:
+        import dataclasses
 
-    Returns the most-recently-modified items across source documents and
-    owned/imported memory, newest first. No query or embedding. Non-mutating:
-    it records no delivery, query, or lifecycle credit.
-    """
-    tool_name = 'recall_history'
+        import daecore.server as server
+        from daecore.memory.native_import import consent_state
+        from daecore.server.scoping import CorpusWorkspaceSelection, _load_registry_or_none
+        from daecore.server.search.recent_context import ActivityChanged, recent_context_snapshot
+        from daecore.storage import EmbedderMismatchError, SchemaMismatchError
+        from daecore.storage.encrypted import DB_ERRORS, EncryptedDbUnavailable
+        from daecore.storage.read_pool import ReadPoolUnavailable
 
-    @mcp_tool_guard(tool_name, breach_check=True)
-    def _tool(
-        ctx: Context | None = None,
-    ) -> str:
-        import daecore.server as _s
-        from daecore.observability import query_log
-        from daecore.server.formatting import format_history_results
+        started = time.perf_counter()
+        try:
+            cwd = server._extract_request_cwd(ctx)
+            scope = server._resolve_request_workspace(cwd)
+            selection = (CorpusWorkspaceSelection.pinned(scope.workspace_id) if scope.resolved
+                         else CorpusWorkspaceSelection.unresolved(scope.reason, scope.display_name))
 
-        t0 = time.perf_counter()
-        agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
-        request_cwd = _s._extract_request_cwd(ctx)
+            def policy_snapshot():
+                if server._resolve_request_workspace(cwd) != scope:
+                    raise ActivityChanged('workspace access changed; retry the request')
+                registry = _load_registry_or_none()
+                return {'registry': dataclasses.asdict(registry) if registry is not None else None,
+                        'consent': consent_state()}
 
-        # Do not add a result cache here either: this reads the mutable
-        # canonical memory store directly, so no index-keyed invalidation can
-        # see its writes.
-        t = time.perf_counter()
-        retrieval_status: dict[str, object] = {}
-        results = _s._search_history_merged(
-            _s._HISTORY_MAX_RESULTS,
-            request_cwd=request_cwd,
-            telemetry_status=retrieval_status,
-        )
-        _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
-        t = time.perf_counter()
-
-        parts = format_history_results(results)
-        if parts:
-            body = '\n'.join(parts)
-        else:
-            metadata = empty_result_metadata(
-                query='',
-                corpus_size_in_zone=0,
-                warmup=False,
+            store = server._get_memory_store(prepare=False)
+            searcher = None
+            if selection.workspace_ids:
+                try:
+                    searcher = server._get_searcher(allow_build=False)
+                except (OSError, EncryptedDbUnavailable, SchemaMismatchError, EmbedderMismatchError, *DB_ERRORS):
+                    # Current activity can still read canonical memory when
+                    # the independently derived corpus index cannot be opened.
+                    pass
+            page = recent_context_snapshot(
+                searcher=searcher,
+                memory_backend=store.backend if store else None,
+                selection=selection, policy_snapshot=policy_snapshot,
             )
-            body = (
-                'No recent activity found (memory store empty or sources '
-                'undated).\n\nmetadata: '
-                + json.dumps(metadata, sort_keys=True)
-            )
-
-        corpus_selection, _local_ws, _foreign_floor = _s._resolve_scoping(
-            _s._get_config(), None, cwd=request_cwd,
-        )
-        if corpus_selection.state == 'unresolved':
-            from daecore.workspace.scope import unresolved_notice
-
-            body += '\n\n' + unresolved_notice(
-                corpus_selection.reason, corpus_selection.display_name,
-            )
-
-        _s._profile_recall('format', (time.perf_counter() - t) * 1000)
-        hits = len(results)
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-        summary = _s._format_retrieval_summary(
-            sources_searched=1, found=hits, retrieved=hits,
-        )
-        metrics = _s._format_retrieval_metrics(
-            sources_searched=1, found=hits, retrieved=hits,
-        )
-        _s._profile_recall('total', elapsed_ms)
-        query_log.append_recall(
-            tool=tool_name,
-            query='',
-            results=results or [],
-            duration_ms=elapsed_ms,
-            max_results=_s._HISTORY_MAX_RESULTS,
-            agent_runtime=agent_runtime,
-            agent_session=agent_session,
-            expansion=None,
-            channel_status=_merged_channel_status(
-                list(results or []),
-                corpus_workspace_unresolved=(
-                    corpus_selection.state == 'unresolved'
-                ),
-                retrieval_status=retrieval_status,
-            ),
-        )
+        except ActivityChanged as exc:
+            return json.dumps({'ok': False, 'code': 'activity_changed', 'error': str(exc)})
+        except ReadPoolUnavailable as exc:
+            return json.dumps({'ok': False, 'code': 'retrieval_busy', 'error': str(exc)})
+        except Exception:
+            return json.dumps({'ok': False, 'code': 'activity_unavailable',
+                               'error': 'recent activity could not be read; run daecore doctor'})
         try:
             from daecore.observability.event_log import append_mcp_event
-            append_mcp_event(
-                "read_audit",
-                "info",
-                tool=tool_name,
-                records_read=hits,
-                scores=[],
-                scope={"memory_membership": "installation_global"},
-                requester=agent_runtime or "unknown",
-                client_id=telemetry_client_id(agent_runtime, agent_session),
-                duration_ms=round(elapsed_ms, 1),
-            )
-        except Exception:  # noqa: BLE001 — audit must never break recall
-            pass
-        return _s._wrap_with_banner(
-            tool_name, body, hits, elapsed_ms, metrics=metrics, summary=summary,
-            inspect_hint=True,
-        )
 
-    _tool.__name__ = tool_name
+            append_mcp_event('read_audit', 'info', tool='recent_context',
+                             records_read=len(page['items']),
+                             duration_ms=round((time.perf_counter() - started) * 1000, 1))
+        except Exception:  # telemetry cannot break a successful read
+            pass
+        return json.dumps({'ok': True, **page}, ensure_ascii=False)
+
+    _tool.__name__ = 'recent_context'
     _tool.__doc__ = (
-        "Fixed recency browse: 'what was just worked on?'\n\n"
-        "Returns the most-recently-WRITTEN items across source documents and "
-        "owned/imported memory, newest first (up to 25 items). No query or "
-        "embedding — recency is a different operation from relevance, which is "
-        "why it is a separate tool rather than a `recall` focus.\n\n"
-        "Ordering signal:\n"
-        "  - Memory records: ordered by the revision's write time; a recall "
-        "credit does not move a memory here. Chunks of one imported file "
-        "collapse onto the newest with a section count.\n"
-        "  - Source docs: ordered by corpus_date (frontmatter/git-commit date).\n\n"
-        "Non-mutating: records no delivery, query, or lifecycle credit.\n\n"
-        "Honest degradation: source items appear only when `corpus_date` is "
-        "stamped; otherwise the result can be memory-only."
+        'Show up to 10 recent changes to current source documents and owned or '
+        'imported memory, newest first. No query or model inference. Sources '
+        'come only from the request workspace; memory is installation-global. '
+        'Each source change appears once, even when it changes many passages. '
+        'Unchanged rebuilds and recall activity do not move older content here. '
+        'Entries declare their actual change time, activity kind, bounded '
+        'excerpt and exact inspection reference. Deleted, retired, held or '
+        'disabled material is excluded. An unresolved workspace returns global '
+        'memory with an explicit corpus_workspace_unresolved notice. This read '
+        'earns no lifecycle credit. Use recall_timeline to explore older dated '
+        'material by keyword, or recall for relevance-ranked evidence.'
     )
     return _tool
 
 
 def _register_recall_tools() -> None:
-    """Register the fixed recall surface: timeline + history.
+    """Register the fixed recall surface: timeline + recent context.
 
     `recall` registers itself through its own decorator above.
     """
     mcp.tool(name='recall_timeline')(_make_timeline_recall_tool())
-    mcp.tool(name='recall_history')(_make_history_recall_tool())
+    mcp.tool(name='recent_context')(_make_recent_context_tool())
 
 
 # Register the fixed recall tools immediately on import. The parent module

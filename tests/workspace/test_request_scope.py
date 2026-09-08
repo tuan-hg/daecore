@@ -19,7 +19,6 @@ from types import SimpleNamespace
 import pytest
 
 import daecore.server as server
-from daecore.retrieval.searcher import SemanticSearcher
 from daecore.workspace.registry import (
     WorkspaceEntry,
     register_workspace,
@@ -48,10 +47,9 @@ def _entry(wsid: str, root: Path, name: str) -> WorkspaceEntry:
     )
 
 
-def _fake_global_config(default="active"):
+def _fake_global_config():
     return SimpleNamespace(
         is_global=True,
-        cross_workspace=SimpleNamespace(default=default),
         embedder_model="m",
     )
 
@@ -221,172 +219,41 @@ class TestResolveRequestScope:
 
 class TestCorpusSelectionFromRequest:
     def test_concurrent_requests_from_different_roots_stay_separate(self, tmp_path):
-        # The core concurrency proof. Three workspaces, one daemon: each
-        # request's own directory decides its scope, in any interleaving.
-        for name in ("a", "b", "c"):
-            register_workspace(_entry(f"ws-{name}", tmp_path / name, f"repo-{name}"))
-        cfg = _fake_global_config("active")
-
+        for name in ('a', 'b', 'c'):
+            register_workspace(_entry(f'ws-{name}', tmp_path / name, f'repo-{name}'))
+        config = _fake_global_config()
         def resolve(name):
-            return server._resolve_workspace_ids(
-                cfg, None, cwd=str(tmp_path / name),
-            ).workspace_ids
-
+            return server._resolve_workspace_ids(config, cwd=str(tmp_path / name)).workspace_ids
+        names = ['a', 'b', 'c'] * 12
         with ThreadPoolExecutor(max_workers=8) as pool:
-            names = ["a", "b", "c"] * 12
-            results = list(pool.map(resolve, names))
-        assert results == [(f"ws-{n}",) for n in names]
+            assert list(pool.map(resolve, names)) == [(f'ws-{name}',) for name in names]
 
-    def test_a_request_with_no_evidence_is_unresolved_with_a_reason(self, tmp_path):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        out = server._resolve_workspace_ids(_fake_global_config(), None, cwd=None)
-        assert (out.state, out.reason) == ("unresolved", "no_request_root")
-
-    def test_an_arbitrary_unmatched_directory_stays_unresolved(self, tmp_path):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        spoofed = tmp_path / "not-a-workspace"
-        spoofed.mkdir()
-        out = server._resolve_workspace_ids(
-            _fake_global_config(), None, cwd=str(spoofed),
-        )
-        assert (out.state, out.reason) == ("unresolved", "outside_registered_roots")
-
-    def test_a_disabled_request_workspace_is_unresolved(self, tmp_path):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        set_workspace_disabled("ws-a", True)
-        out = server._resolve_workspace_ids(
-            _fake_global_config(), None, cwd=str(tmp_path / "a"),
-        )
-        assert (out.state, out.reason) == ("unresolved", "workspace_disabled")
-        assert out.display_name == "repo-a"
-
-    def test_explicit_all_fails_closed_when_the_registry_is_unreadable(
-        self, monkeypatch,
-    ):
-        from daecore.server import scoping
-
-        monkeypatch.setattr(scoping, "_load_registry_or_none", lambda: None)
-        out = server._resolve_workspace_ids(_fake_global_config(), "all")
-        assert (out.state, out.reason) == ("unresolved", "registry_unreadable")
-
-    def test_named_selector_reports_an_unreadable_registry(self, monkeypatch):
-        from daecore.server import scoping
-
-        monkeypatch.setattr(scoping, "_load_registry_or_none", lambda: None)
-        with pytest.raises(ValueError, match="registry could not be read"):
-            server._resolve_workspace_ids(_fake_global_config(), "alpha")
-
-    def test_active_names_this_requests_own_workspace(self, tmp_path):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        register_workspace(_entry("ws-b", tmp_path / "b", "repo-b"))
-        out = server._resolve_workspace_ids(
-            _fake_global_config(), "active", cwd=str(tmp_path / "b"),
-        )
-        assert out.workspace_ids == ("ws-b",)
-
-    def test_current_is_the_same_word(self, tmp_path):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        out = server._resolve_workspace_ids(
-            _fake_global_config(), "current", cwd=str(tmp_path / "a"),
-        )
-        assert out.workspace_ids == ("ws-a",)
-
-    def test_active_fails_loud_when_the_request_resolves_to_nothing(self, tmp_path):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        outside = tmp_path / "elsewhere"
+    def test_absent_or_unmatched_request_directory_excludes_corpus(self, tmp_path):
+        register_workspace(_entry('ws-a', tmp_path / 'a', 'repo-a'))
+        outside = tmp_path / 'outside'
         outside.mkdir()
-        with pytest.raises(ValueError, match="own workspace"):
-            server._resolve_workspace_ids(
-                _fake_global_config(), "active", cwd=str(outside),
-            )
+        for cwd, reason in ((None, 'no_request_root'), (str(outside), 'outside_registered_roots')):
+            selection = server._resolve_workspace_ids(_fake_global_config(), cwd=cwd)
+            assert selection.state == 'unresolved'
+            assert selection.workspace_ids == ()
+            assert selection.reason == reason
 
-    def test_the_global_posture_boosts_the_requests_workspace(self, tmp_path):
-        for name in ("a", "b"):
-            register_workspace(_entry(f"ws-{name}", tmp_path / name, f"repo-{name}"))
-        cfg = _fake_global_config("global")
-        sel_a, local_a, floor_a = server._resolve_scoping(
-            cfg, None, cwd=str(tmp_path / "a"),
-        )
-        sel_b, local_b, _ = server._resolve_scoping(cfg, None, cwd=str(tmp_path / "b"))
-        assert (local_a, local_b) == (("ws-a",), ("ws-b",))
-        assert sel_a.state == sel_b.state == "merged"
-        assert floor_a is not None
+    def test_disabled_current_workspace_excludes_corpus_and_names_the_cause(self, tmp_path):
+        register_workspace(_entry('ws-a', tmp_path / 'a', 'repo-a'))
+        set_workspace_disabled('ws-a', True)
+        selection = server._resolve_workspace_ids(_fake_global_config(), cwd=str(tmp_path / 'a'))
+        assert selection.state == 'unresolved'
+        assert selection.workspace_ids == ()
+        assert selection.reason == 'workspace_disabled'
+        assert selection.display_name == 'repo-a'
 
-    def test_the_global_posture_without_evidence_is_pure_relevance(self, tmp_path):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        selection, local, floor = server._resolve_scoping(
-            _fake_global_config("global"), None, cwd=None,
-        )
-        assert (selection.state, local, floor) == ("merged", None, None)
+    @pytest.mark.parametrize('selector', ['all', ['alpha']])
+    def test_unreadable_registry_never_widens_membership(self, monkeypatch, selector):
+        from daecore.server import scoping
+        monkeypatch.setattr(scoping, '_load_registry_or_none', lambda: None)
+        with pytest.raises(ValueError, match='registry could not be read'):
+            server._resolve_workspace_ids(_fake_global_config(), selector)
 
-
-# ---------------------------------------------------------------------------
-# End to end: request directory -> selection -> row ordering
-# ---------------------------------------------------------------------------
-
-class _ScopeStubSearcher(SemanticSearcher):
-    """A searcher whose row fetch is stubbed to synthetic workspace-tagged rows,
-    so `_scope_reorder` runs without a real index."""
-
-    def __init__(self, rows_by_rowid):
-        self._rows = rows_by_rowid
-        self.conn = None
-        self._foreign_dense_floor = 0.5
-
-    def _fetch_rows(self, rowids):
-        return [self._rows[int(r)] for r in rowids if int(r) in self._rows]
-
-    def _fetch_scope_rows(self, rowids):
-        return {int(r): self._rows[int(r)] for r in rowids if int(r) in self._rows}
-
-    def _to_result(self, row, score=None):
-        return {
-            'chunk_id': row['rowid'],
-            'workspace_id': row.get('workspace_id'),
-            'score': round(float(score), 4) if score is not None else None,
-        }
-
-
-class TestRequestDirectoryReachesRowOrder:
-    def _searcher(self):
-        rows = {1: {'rowid': 1, 'workspace_id': 'ws-a'},
-                2: {'rowid': 2, 'workspace_id': 'ws-b'}}
-        return _ScopeStubSearcher(rows)
-
-    def test_each_request_lifts_its_own_workspaces_row(self, tmp_path, monkeypatch):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        register_workspace(_entry("ws-b", tmp_path / "b", "repo-b"))
-        # A boost exceeding the one-rank gap (1/n = 0.5 for n=2) lifts the local
-        # row from behind to ahead; floor=0 admits the foreign row so only the
-        # boost decides the order.
-        monkeypatch.setenv("DAECORE_RECALL_LOCAL_BOOST", "0.6")
-        monkeypatch.setenv("DAECORE_RECALL_FOREIGN_FLOOR", "0")
-        cfg = _fake_global_config("global")
-
-        _, local_a, floor_a = server._resolve_scoping(
-            cfg, None, cwd=str(tmp_path / "a"),
-        )
-        assert local_a == ("ws-a",)
-        out_a = self._searcher()._scope_reorder(
-            [2, 1], {1: 0.9, 2: 0.9},
-            local_workspace_ids=local_a, foreign_floor=floor_a,
-        )
-        assert out_a == [1, 2]
-
-        _, local_b, floor_b = server._resolve_scoping(
-            cfg, None, cwd=str(tmp_path / "b"),
-        )
-        assert local_b == ("ws-b",)
-        out_b = self._searcher()._scope_reorder(
-            [1, 2], {1: 0.9, 2: 0.9},
-            local_workspace_ids=local_b, foreign_floor=floor_b,
-        )
-        assert out_b == [2, 1]
-
-
-# ---------------------------------------------------------------------------
-# Tool-boundary extraction of the stamped directory
-# ---------------------------------------------------------------------------
 
 class TestExtractRequestCwd:
     def test_none_ctx(self):

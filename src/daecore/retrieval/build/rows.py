@@ -102,12 +102,6 @@ def stage_chunk_batch(
             ).fetchone()
             if exists is not None:
                 reused += 1
-                # Chunk identity excludes derived metadata. Refresh the row and
-                # FTS payload while retaining its already-compatible vector.
-                conn.execute(
-                    "DELETE FROM chunks_fts WHERE rowid = ?",
-                    (int(exists[0]),),
-                )
             storage.stage_chunk(
                 conn, chunk=chunk, now_epoch=now_epoch, deferred_facets=True,
             )
@@ -173,8 +167,6 @@ def finalize_row_staging(
                 break
             for row in stale:
                 rowid = int(row[0])
-                conn.execute("DELETE FROM chunks_fts WHERE rowid = ?", (rowid,))
-                conn.execute("DELETE FROM vec_chunks WHERE rowid = ?", (rowid,))
                 conn.execute("DELETE FROM chunks WHERE rowid = ?", (rowid,))
             removed += len(stale)
 

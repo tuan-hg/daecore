@@ -76,7 +76,7 @@ def test_policy_owns_only_durable_cross_capability_rules() -> None:
 def test_policy_does_not_duplicate_the_current_tool_menu() -> None:
     rendered = _policy_text()
     for tool_name in (
-        "recall_history",
+        "recent_context",
         "recall_timeline",
         "inspect_memory",
         "annotate_memory",

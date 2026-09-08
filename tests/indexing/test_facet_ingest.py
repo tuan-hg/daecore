@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from daecore import storage
-from daecore.config import Config, FusionConfig, SourceConfig
+from daecore.config import Config, SourceConfig
 from daecore.inference.classifier import FacetStamps
 from daecore.retrieval import indexer
 
@@ -23,7 +23,6 @@ def _config(root: Path, *, source: SourceConfig | None = None) -> Config:
         index_path=root / "index.db",
         embedder_model="BAAI/bge-base-en-v1.5",
         reranker_model="jinaai/jina-reranker-v1-turbo-en",
-        fusion=FusionConfig(),
         sources=(source or SourceConfig(name="docs", path_glob="docs/**/*.md"),),
     )
 

@@ -151,6 +151,42 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
     assert indexer._index_is_stale(cfg) is False
 
 
+def test_duplicate_passages_count_model_work_once_and_preserve_every_source(tmp_path, monkeypatch, capsys):
+    repo = tmp_path / 'repo'
+    content = '# Deployment\n\nValidate the package before publication and retain the previous release for recovery.\n'
+    for number in range(6):
+        _make_workspace(repo, doc_name=f'copy-{number}.md', body=content)
+    register_workspace(_entry('ws-copies', repo, 'repo'))
+    _sync_stanzas()
+    cfg = load_config(repo_root=repo)
+    embedded = []
+
+    class CountingEmbedder(_FakeEmbedder):
+        def embed(self, texts, batch_size=None, parallel=None):
+            texts = list(texts)
+            embedded.extend(texts)
+            return super().embed(texts, batch_size=batch_size, parallel=parallel)
+
+    monkeypatch.setattr(indexer, 'make_embedder', lambda *_a, **_kw: CountingEmbedder())
+    first = indexer.build_global_index(cfg, load_registry())
+    assert len(embedded) == 1
+    assert first['metrics']['vectors_embedded'] == 1
+    assert first['metrics']['vectors_reused_candidate'] == 0
+    assert '1 to embed' in capsys.readouterr().err
+    conn = storage.open_db(cfg.index_path)
+    try:
+        assert conn.execute('SELECT count(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0] == 6
+        assert conn.execute('SELECT count(*) FROM chunk_vectors').fetchone()[0] == 6
+    finally:
+        conn.close()
+    # A full source rebuild can reuse the single vector for all six occurrences.
+    second = indexer.build_global_index(cfg, load_registry())
+    assert len(embedded) == 1
+    assert second['metrics']['vectors_embedded'] == 0
+    assert second['metrics']['vectors_reused_candidate'] + second['metrics']['vectors_reused_serving'] == 1
+    assert '0 to embed' in capsys.readouterr().err
+
+
 def test_global_build_projects_memory_with_zero_corpus_workspaces(tmp_path):
     """The global build core supports the memory-only installation state."""
     from daecore.memory.store import MemoryStore

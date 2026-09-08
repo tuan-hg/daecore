@@ -5,7 +5,7 @@ configuration authority (`~/.daecore/daecore.toml`) and registers the recall
 tool surface over the shared global index. The diagnostic `health` tool is
 always present.
 
-Pipeline: BM25 + dense -> RRF/TM2C2 fusion, with optional cross-encoder rerank.
+Pipeline: BM25 + dense -> RRF fusion, with optional cross-encoder rerank.
 """
 # ruff: noqa: E402,F401
 from __future__ import annotations
@@ -36,9 +36,7 @@ from daecore.retrieval.indexer import (
     make_embedder,
     query_path_providers,
 )
-from daecore.retrieval.reconstitution import (
-    reconstitute_errors_entries as _reconstitute_errors_entries,
-)
+from daecore.retrieval.searcher import RRF_K_DEFAULT
 
 # ---------------------------------------------------------------------------
 # Lifecycle layer — singleton access, warmup, and background-rebuild helpers.
@@ -67,12 +65,6 @@ from daecore.server.banner import (
     _render_daecore_token,
     _wrap_with_banner,
 )
-from daecore.server.formatting import (
-    score_str as _score_str,
-)
-from daecore.server.formatting import (
-    wrap_excerpt as _wrap_excerpt,
-)
 from daecore.server.lifecycle import (
     _background_rebuild_and_swap,
     _embed,
@@ -94,32 +86,16 @@ from daecore.server.lifecycle import (
     index_build_in_progress,
 )
 from daecore.server.search import (
-    _HISTORY_MAX_RESULTS,
-    _MCP_DEFAULT_THRESHOLD,
     _MCP_MAX_QUERY_CHARS,
-    _MCP_MAX_RESULTS,
     _PROCESS_SESSION_ID,
     _UNKNOWN_RUNTIME,
     QueryTooLongError,
-    _clamp_max_results,
     _clamp_query,
-    _clamp_threshold,
     _extract_agent_attribution,
     _extract_request_cwd,
-    _memory_timeline_date,
-    _memory_timeline_items,
-    _order_timeline_hits,
-    _query_variant_pairs,
-    _recent_corpus_items,
-    _recent_memory_items,
-    _resolve_scoping,
     _resolve_workspace_ids,
-    _search_corpus,
-    _search_corpus_timeline,
-    _search_history_merged,
     _search_recall_channels,
-    _search_timeline_merged,
-    _workspace_rowids_for,
+    _workspace_selection_for,
 )
 from daecore.server.tool_runtime import ReadinessWaitMiddleware
 
@@ -426,7 +402,6 @@ def resource_sources() -> str:
                 'path_glob': getattr(source, 'path_glob', None),
                 'recursive': bool(getattr(source, 'recursive', False)),
                 'exclude_globs': list(getattr(source, 'exclude_globs', None) or []),
-                'reconstitute': bool(getattr(source, 'reconstitute', False)),
             }
             for entry in entries
             for source in (entry.source,)
@@ -458,9 +433,8 @@ def resource_index_stats() -> str:
             'index_config_hash': None,
             'reranker_model': config.reranker_model,
             'fusion': {
-                'mode': config.fusion.mode,
-                'alpha': config.fusion.alpha,
-                'rrf_k': config.fusion.rrf_k,
+                'mode': 'rrf',
+                'rrf_k': RRF_K_DEFAULT,
             },
             'schema': None,
             'indexed_at': None,
@@ -485,9 +459,8 @@ def resource_index_stats() -> str:
         'index_config_hash': profile.index_config_hash,
         'reranker_model': config.reranker_model,
         'fusion': {
-            'mode': config.fusion.mode,
-            'alpha': config.fusion.alpha,
-            'rrf_k': config.fusion.rrf_k,
+            'mode': 'rrf',
+            'rrf_k': RRF_K_DEFAULT,
         },
         'schema': profile.schema_version,
         'indexed_at': profile.indexed_at,

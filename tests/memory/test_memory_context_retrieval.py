@@ -1,356 +1,103 @@
-"""Store-side memory retrieval: the stage that runs BEFORE composition.
-
-`retrieve_memory_context` applies lifecycle revalidation against the live
-record, unions the pending-projection outbox, and accounts every drop. It is
-not part of the retrieval-closed Composer, and it never re-sorts the order the
-retrieval stack handed it.
-"""
-from __future__ import annotations
-
-import tempfile
-import types
-import unittest
+"""The memory presentation stage carries ranked input without retrieving again."""
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+
+import pytest
 
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
-from daecore.retrieval.context_composer import retrieve_memory_context
+from daecore.retrieval.context_composer import prepare_memory_context
+
+_NOW = datetime(2026, 9, 8, tzinfo=UTC)
 
 
-def _config(root: Path):
-    return types.SimpleNamespace(repo_root=root)
+@pytest.fixture
+def store(tmp_path, canonical_store_authority):
+    store = MemoryStore(tmp_path, encryption_key=b'M' * 32)
+    try:
+        yield store
+    finally:
+        store.close()
 
 
-def _utc_now() -> datetime:
-    """Attention is a stored deadline compared against the wall clock, so a
-    test that wants a specific state anchors on the real clock."""
-    from daecore.memory.schema import utc_now
-    return utc_now()
+def _hits(records):
+    return [MemorySearchHit(record=record, score=score, reasons=[f'hybrid={score}'])
+            for record, score in records]
 
 
-class RankPreservationTests(unittest.TestCase):
-    """Rank-preservation regression: the memory channel carries the hybrid
-    stack's final order, labels its score identity, records per-item drop
-    dispositions, and earns no lifecycle credit for what it delivers."""
-
-    def _hybrid_hits(self, store, ids_scores):
-        return [
-            MemorySearchHit(record=store.get(mid), score=score,
-                            reasons=[f'hybrid={score:.4f}'])
-            for mid, score in ids_scores
-        ]
-
-    def test_hybrid_order_is_carried_not_resorted(self):
-        # Three records returned by the hybrid stack in an order that
-        # CONTRADICTS both raw score order and any lifecycle composite — the
-        # delivered order must match the hybrid order exactly.
-        from unittest.mock import patch
-        now = datetime(2026, 7, 21, tzinfo=UTC)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-            store = MemoryStore(_config(Path(td)))
-            ids = []
-            for i in range(3):
-                rec = store.remember(f"ranking fact number {i}", now=now).record
-                ids.append(rec.id)
-            hybrid_order = [(ids[1], 0.42), (ids[2], 0.91), (ids[0], 0.10)]
-            with patch(
-                'daecore.memory.index_projection.hybrid_memory_hits',
-                return_value=self._hybrid_hits(store, hybrid_order),
-            ):
-                context = retrieve_memory_context(
-                    store, 'ranking fact', limit=5,
-                    searcher=object(), query_embedding=[0.0],
-                )
-        delivered = [item['memory_id'] for item in context['items']]
-        self.assertEqual(delivered, [ids[1], ids[2], ids[0]])
-        self.assertEqual([item['rank'] for item in context['items']], [1, 2, 3])
-        self.assertEqual(context['ranking_pipeline'], 'memory_hybrid')
-        self.assertEqual(context['score_kind'], 'hybrid_fused')
-        self.assertFalse(context['degraded'])
-        self.assertIsNone(context['degradation_reason'])
-        for item in context['items']:
-            self.assertNotIn('composite_score', item)
-            self.assertEqual(item['score_kind'], 'hybrid_fused')
-
-    def test_hybrid_call_threads_only_the_window(self):
-        # Reactive search is lossless across attention states, so there is no
-        # membership posture left to thread: the hybrid call carries the
-        # window and nothing else, and lifecycle gating stays with the caller
-        # (the index row may lag the record by one outbox hop).
-        from unittest.mock import patch
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-            store = MemoryStore(_config(Path(td)))
-            captured = {}
-
-            def fake_hits(searcher, s, query, emb, **kwargs):
-                captured.update(kwargs)
-                return []
-
-            with patch(
-                'daecore.memory.index_projection.hybrid_memory_hits',
-                side_effect=fake_hits,
-            ):
-                retrieve_memory_context(
-                    store, 'q', limit=3,
-                    searcher=object(), query_embedding=[0.0],
-                    include_dormant=False,
-                )
-        self.assertEqual(sorted(captured), ['limit'])
-        self.assertEqual(captured['limit'], 3)
-
-    def test_lexical_fallback_is_labeled_degraded(self):
-        now = datetime(2026, 7, 21, tzinfo=UTC)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-            store = MemoryStore(_config(Path(td)))
-            store.remember("fallback fact about widgets", now=now)
-            context = retrieve_memory_context(store, 'fallback widgets', limit=5)
-        self.assertEqual(context['ranking_pipeline'], 'memory_lexical_fallback')
-        self.assertEqual(context['score_kind'], 'lexical_overlap')
-        self.assertTrue(context['degraded'])
-        self.assertEqual(context['degradation_reason'], 'searcher_unavailable')
-        for item in context['items']:
-            self.assertEqual(item['score_kind'], 'lexical_overlap')
-
-    def test_dropped_items_carry_reason_for_log_reconstruction(self):
-        # Disposition substrate: every hit the store-side stage rejects
-        # appears in `dropped` with its disposition, so a query-log read
-        # reconstructs the exclusion without re-running retrieval. The
-        # hybrid stack has no lifecycle state, so post-hydration records the
-        # exclusions. Gate on the seeded clock; wall time dormants every row.
-        from unittest.mock import patch
-        now = datetime(2026, 7, 21, tzinfo=UTC)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-            store = MemoryStore(_config(Path(td)))
-            ids = []
-            for i in range(3):
-                ids.append(store.remember(f"widget fact number {i}", now=now).record.id)
-            # Dormancy is derived from the record's own events at read time,
-            # so the sleeping record is one CREATED long enough ago for its
-            # deadline to have passed, not a fresh record with a back-dated
-            # deadline stamped on it.
-            sleeping = store.remember(
-                "dormant widget fact stays out", now=now - timedelta(days=40),
-            ).record
-            hybrid = [(sleeping.id, 0.95), *((mid, 0.9) for mid in ids)]
-            with patch(
-                'daecore.memory.index_projection.hybrid_memory_hits',
-                return_value=self._hybrid_hits(store, hybrid),
-            ):
-                context = retrieve_memory_context(
-                    store, 'widget fact', limit=2,
-                    searcher=object(), query_embedding=[0.0],
-                    include_dormant=False, now=now,
-                )
-        self.assertEqual(len(context['items']), 2)
-        reasons = {d['memory_id']: d['drop_reason'] for d in context['dropped']}
-        self.assertEqual(reasons.get(sleeping.id), 'dormant')
-        self.assertEqual(context['filtered_reasons'], {'dormant': 1})
-        self.assertIn('over_limit', reasons.values())
-
-    def test_retrieval_is_read_only_and_earns_no_lifecycle_credit(self):
-        # Retrieval carries no write intent: delivering context must not
-        # renew the delivered records. Only the trusted post-flush delivery
-        # acknowledgement may commit lifecycle credit.
-        now = datetime(2026, 7, 21, tzinfo=UTC)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-            store = MemoryStore(_config(Path(td)))
-            ids = []
-            for i in range(3):
-                rec = store.remember(f"gadget fact number {i}", now=now).record
-                ids.append(rec.id)
-            before = {
-                mid: (
-                    store.get(mid).dormant_at,
-                    store.get(mid).dormancy_basis_event_id,
-                    store.get(mid).auto_long_until,
-                )
-                for mid in ids
-            }
-            context = retrieve_memory_context(store, 'gadget fact', limit=2)
-            self.assertTrue(context['items'])
-            for mid in ids:
-                record = store.get(mid)
-                after = (
-                    record.dormant_at,
-                    record.dormancy_basis_event_id,
-                    record.auto_long_until,
-                )
-                self.assertEqual(after, before[mid], mid)
-
-    def test_pending_projection_rows_survive_a_full_hybrid_window(self):
-        # A projection backlog must never starve an acknowledged write: when
-        # hybrid hits alone fill the window, the primary TAIL is trimmed and
-        # the pending row keeps a delivered slot (append position, labeled).
-        from unittest.mock import patch
-        now = datetime(2026, 7, 21, tzinfo=UTC)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-            store = MemoryStore(_config(Path(td)))
-            ids = []
-            for i in range(3):
-                rec = store.remember(f"anchor fact number {i}", now=now).record
-                ids.append(rec.id)
-            pending_rec = store.remember("anchor fact just acknowledged", now=now).record
-            store.pending_projection_records = (
-                lambda *, limit=None: [store.get(pending_rec.id)]
-            )
-            hybrid_order = [(ids[0], 0.9), (ids[1], 0.8), (ids[2], 0.7)]
-            with patch(
-                'daecore.memory.index_projection.hybrid_memory_hits',
-                return_value=self._hybrid_hits(store, hybrid_order),
-            ):
-                context = retrieve_memory_context(
-                    store, 'anchor fact', limit=3,
-                    searcher=object(), query_embedding=[0.0],
-                )
-        delivered = [item['memory_id'] for item in context['items']]
-        self.assertEqual(delivered, [ids[0], ids[1], pending_rec.id])
-        self.assertEqual([item['rank'] for item in context['items']], [1, 2, 3])
-        self.assertTrue(context['items'][-1].get('pending_projection'))
-        reasons = {d['memory_id']: d['drop_reason'] for d in context['dropped']}
-        self.assertEqual(reasons.get(ids[2]), 'over_limit')
-        self.assertNotIn(pending_rec.id, reasons)
-
-    def test_a_pending_backlog_cannot_evict_the_ranked_channel(self):
-        # The reservation protects acknowledged writes; it does not outrank
-        # scored evidence. While comparable indexed results exist, a backlog
-        # may take at most `limit - 1` slots, so one slot always carries the
-        # relevance order. The earlier behavior here gave the whole window to
-        # pending rows, turning a recall into unscored writes whenever the
-        # outbox reached the window size.
-        from unittest.mock import patch
-        now = datetime(2026, 7, 21, tzinfo=UTC)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-            store = MemoryStore(_config(Path(td)))
-            hit_rec = store.remember("beacon fact indexed", now=now).record
-            pending_ids = []
-            for i in range(3):
-                rec = store.remember(f"beacon fact acknowledged {i}", now=now).record
-                pending_ids.append(rec.id)
-            store.pending_projection_records = (
-                lambda *, limit=None: [store.get(mid) for mid in pending_ids]
-            )
-            with patch(
-                'daecore.memory.index_projection.hybrid_memory_hits',
-                return_value=self._hybrid_hits(store, [(hit_rec.id, 0.9)]),
-            ):
-                context = retrieve_memory_context(
-                    store, 'beacon fact', limit=2,
-                    searcher=object(), query_embedding=[0.0],
-                )
-        delivered = [item['memory_id'] for item in context['items']]
-        # Ranked hit keeps its slot; the NEWEST acknowledged write takes the
-        # other (the outbox reads oldest-first).
-        self.assertEqual(delivered, [hit_rec.id, pending_ids[2]])
-        reasons = {d['memory_id']: d['drop_reason'] for d in context['dropped']}
-        self.assertEqual(reasons.get(pending_ids[0]), 'over_limit')
-        self.assertEqual(reasons.get(pending_ids[1]), 'over_limit')
-        self.assertNotIn(hit_rec.id, reasons)
-
-    def test_pending_alone_may_use_the_whole_window(self):
-        # With no comparable indexed evidence there is no order to protect,
-        # so the reservation is free to fill the window — newest first.
-        from unittest.mock import patch
-        now = datetime(2026, 7, 21, tzinfo=UTC)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-            store = MemoryStore(_config(Path(td)))
-            pending_ids = []
-            for i in range(3):
-                rec = store.remember(f"beacon fact acknowledged {i}", now=now).record
-                pending_ids.append(rec.id)
-            store.pending_projection_records = (
-                lambda *, limit=None: [store.get(mid) for mid in pending_ids]
-            )
-            with patch(
-                'daecore.memory.index_projection.hybrid_memory_hits',
-                return_value=[],
-            ):
-                context = retrieve_memory_context(
-                    store, 'beacon fact', limit=2,
-                    searcher=object(), query_embedding=[0.0],
-                )
-        delivered = [item['memory_id'] for item in context['items']]
-        self.assertEqual(delivered, [pending_ids[1], pending_ids[2]])
-        reasons = {d['memory_id']: d['drop_reason'] for d in context['dropped']}
-        self.assertEqual(reasons.get(pending_ids[0]), 'over_limit')
+def test_ranked_order_and_all_candidates_survive_presentation(store):
+    records = [store.remember(f'ranking fact {i}', now=_NOW).record for i in range(7)]
+    incoming = [(records[i], score) for i, score in ((6, .1), (2, .9), (0, .4), (1, .8), (5, .2), (3, .7), (4, .3))]
+    context = prepare_memory_context(store, 'ranking fact', hits=_hits(incoming), now=_NOW)
+    assert [item['memory_id'] for item in context['items']] == [record.id for record, _ in incoming]
+    assert [item['score'] for item in context['items']] == [score for _, score in incoming]
+    assert [item['rank'] for item in context['items']] == list(range(1, 8))
+    assert context['ranking_pipeline'] == 'memory_hybrid'
+    assert context['degraded'] is False
+    assert context['dropped'] == []
 
 
-class PrefetchedChannelAvailabilityTests(unittest.TestCase):
-    """A prefetched memory channel must distinguish EMPTY from ABSENT.
+def test_retired_input_has_an_explicit_drop_but_dormant_input_remains(store):
+    from daecore.memory.correction import supersede_record
 
-    The fused caller supplies hits it already scored. An empty list means the
-    channel ran and nothing was relevant; None means the index carries no
-    projected memory rows, so the lexical scorer over the store is the only
-    way any record surfaces. Collapsing both to "empty" reported a fresh or
-    isolated store as a healthy hybrid result with zero degradation while its
-    records stayed invisible.
-    """
-
-    def _store_with_one_record(self, td, now):
-        store = MemoryStore(_config(Path(td)))
-        store.remember(
-            "Refresh rebuilds a new index generation beside the served one.",
-            now=now,
-        )
-        return store
-
-    def test_absent_projection_falls_back_to_the_lexical_scorer(self):
-        now = datetime(2026, 7, 27, tzinfo=UTC)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-            store = self._store_with_one_record(td, now)
-
-            context = retrieve_memory_context(
-                store, "index generation refresh", limit=5,
-                prefetched_hits=None, prefetched=True,
-            )
-
-            self.assertEqual(context["ranking_pipeline"], "memory_lexical_fallback")
-            self.assertEqual(context["degradation_reason"], "no_memory_index_rows")
-            self.assertTrue(context["items"], "store records must still surface")
-
-    def test_empty_prefetch_is_a_real_zero_result_not_a_fallback(self):
-        now = datetime(2026, 7, 27, tzinfo=UTC)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-            store = self._store_with_one_record(td, now)
-
-            context = retrieve_memory_context(
-                store, "utterly unrelated vocabulary", limit=5,
-                prefetched_hits=[], prefetched=True,
-            )
-
-            self.assertEqual(context["ranking_pipeline"], "memory_hybrid")
-            self.assertIsNone(context["degradation_reason"])
-
-    def test_prefetched_hits_are_carried_without_a_second_retrieval(self):
-        now = datetime(2026, 7, 27, tzinfo=UTC)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-            store = self._store_with_one_record(td, now)
-            record = store.list_records()[0]
-
-            context = retrieve_memory_context(
-                store, "anything at all", limit=5,
-                prefetched_hits=[MemorySearchHit(
-                    record=record, score=0.77, reasons=["hybrid=0.7700"],
-                )],
-                prefetched=True,
-            )
-
-            self.assertEqual(context["ranking_pipeline"], "memory_hybrid")
-            self.assertIsNone(context["degradation_reason"])
-            self.assertEqual(
-                [item["memory_id"] for item in context["items"]], [record.id],
-            )
+    old = store.remember('old widget fact', now=_NOW - timedelta(days=2)).record
+    current = store.remember('current widget fact', now=_NOW).record
+    supersede_record(store, old.id, reason='corrected', winner=current, winner_created=True, now=_NOW)
+    dormant = store.remember('dormant widget fact', now=_NOW - timedelta(days=40)).record
+    context = prepare_memory_context(
+        store, 'widget fact', hits=_hits([(store.get(old.id), .9), (current, .5), (dormant, .3)]), now=_NOW,
+    )
+    assert [item['memory_id'] for item in context['items']] == [current.id, dormant.id]
+    assert context['items'][1]['lifecycle']['attention'] == 'dormant'
+    assert context['dropped'] == [{'memory_id': old.id, 'drop_reason': 'retired_revision'}]
+    assert context['filtered_reasons'] == {'retired_revision': 1}
 
 
-if __name__ == "__main__":
-    unittest.main()
+@pytest.mark.parametrize('hits', [None, []], ids=['unavailable', 'empty'])
+def test_missing_or_empty_ranking_never_scans_the_store(store, monkeypatch, hits):
+    # Only the latest pending write may surface. Existing memory cannot become
+    # a new ranked result when no index supplied it.
+    for i in range(12):
+        newest = store.remember(f'anchor pending {i}', now=_NOW).record
+
+    def refuse_scan(*args, **kwargs):
+        raise AssertionError('presentation must not enumerate canonical records')
+
+    monkeypatch.setattr(store, 'list_records', refuse_scan)
+    context = prepare_memory_context(store, 'anchor', hits=hits, now=_NOW)
+    assert context['items'] == []
+    assert [item['memory_id'] for item in context['pending']] == [newest.id]
+    assert 'rank' not in context['pending'][0]
+    assert context['pending'][0]['pending_projection']
+    assert context['degraded'] is (hits is None)
+    assert context['degradation_reason'] == ('no_memory_index_rows' if hits is None else None)
 
 
-import pytest  # noqa: E402
+@pytest.mark.parametrize('ranked_count', [0, 3])
+def test_pending_write_cannot_evict_or_duplicate_ranked_input(store, ranked_count):
+    records = [store.remember(f'anchor ranked {i}', now=_NOW).record for i in range(ranked_count)]
+    for i in range(3):
+        pending = store.remember(f'anchor acknowledged {i}', now=_NOW).record
+    context = prepare_memory_context(store, 'anchor', hits=_hits([(record, .8) for record in records]), now=_NOW)
+    assert [item['memory_id'] for item in context['items']] == [record.id for record in records]
+    assert [item['memory_id'] for item in context['pending']] == [pending.id]
+    context = prepare_memory_context(store, 'anchor', hits=_hits([(pending, .8)]), now=_NOW)
+    assert [item['memory_id'] for item in context['items']] == [pending.id]
+    assert context['pending'] == []
 
 
-@pytest.fixture(autouse=True)
-def _ambient_operation_authority(canonical_store_authority):
-    """Run every test in this module under the registered production
-    capability for the surfaces it drives; direct backend and protocol
-    writes are guarded and refuse without an admitted operation."""
+def test_presentation_is_read_only_and_earns_no_credit(store):
+    record = store.remember('a read must not renew memory', now=_NOW).record
+    before = store.read_identity_snapshot()
+    context = prepare_memory_context(store, 'read memory', hits=_hits([(record, .8)]), now=_NOW)
+    assert [item['memory_id'] for item in context['items']] == [record.id]
+    assert context['items'][0]['lifecycle']['credited_deliveries'] == 0
+    assert store.read_identity_snapshot() == before
+
+
+@pytest.mark.parametrize('retired', [
+    {'limit': 3}, {'include_dormant': False}, {'include_superseded': True},
+    {'workspace_filter': frozenset({'a'})}, {'searcher': object()},
+])
+def test_presentation_cannot_select_a_second_retrieval_route(store, retired):
+    with pytest.raises(TypeError):
+        prepare_memory_context(store, 'query', hits=[], **retired)

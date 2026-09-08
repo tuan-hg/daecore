@@ -1,0 +1,353 @@
+"""Native encrypted lexical/dense execution across shared-text eligibility."""
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+from daecore import storage
+from daecore.retrieval.selection import ChunkSelection
+from tests._helpers.chunks import make_chunk, project_chunks
+
+
+def _put(native_text_searcher, path, text, *, workspace='a', state='live', vector=(1.0, 0.0, 0.0)):
+    chunk = project_chunks([make_chunk(
+        text, source='docs', source_path=path, section_path=path, workspace_id=workspace,
+    )], source_name='docs')[0]
+    chunk['corpus_state'] = state
+    chunk['corpus_state_reason'] = 'superseded' if state == 'sealed' else None
+    rowid = storage.insert_chunk(native_text_searcher.conn, chunk=chunk, embedding=vector, now_epoch=1)
+    native_text_searcher.conn.commit()
+    return rowid
+
+
+def _search(native_text_searcher, selection=None):
+    return native_text_searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], selection=selection)
+
+
+def test_copies_do_not_change_candidates_scores_or_order(native_text_searcher):
+    _put(native_text_searcher, 'a.md', 'anchor first')
+    _put(native_text_searcher, 'b.md', 'anchor second', vector=(0.8, 0.2, 0.0))
+    before = [(row['search_text_id'], row['score'], row['hybrid_rank']) for row in _search(native_text_searcher)]
+    for number in range(75):
+        _put(native_text_searcher, f'copy-{number}.md', 'anchor first')
+    after = _search(native_text_searcher)
+    assert [(row['search_text_id'], row['score'], row['hybrid_rank']) for row in after] == before
+    first = next(row for row in after if row['text'] == 'anchor first')
+    assert first['provenance_count'] == 76
+    assert len(first['provenance']) == 8
+
+
+def test_eligibility_intersects_on_one_occurrence_not_on_shared_text(native_text_searcher):
+    _put(native_text_searcher, 'old.md', 'anchor shared', workspace='a', state='sealed')
+    _put(native_text_searcher, 'current.md', 'anchor shared', workspace='b')
+    selection = ChunkSelection.corpus() & ChunkSelection.workspaces(('a',))
+    assert _search(native_text_searcher, selection) == []
+
+
+def test_candidate_lanes_do_not_read_wide_canonical_rows(native_text_searcher):
+    searcher = native_text_searcher
+    _put(searcher, 'eligible.md', 'anchor current')
+    _put(searcher, 'excluded.md', 'anchor sealed', state='sealed')
+    selection = ChunkSelection.corpus() & ChunkSelection.workspaces(('a',))
+
+    def authorize(action, table, _column, _database, _trigger):
+        return sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_READ and table == 'chunks' else sqlite3.SQLITE_OK
+
+    with searcher.read_snapshot():
+        searcher.conn.set_authorizer(authorize)
+        try:
+            dense = searcher._dense_retrieve([1., 0., 0.], 50, selection=selection)
+            lexical = searcher._bm25_retrieve_scored('anchor', 50, selection=selection)
+        finally:
+            searcher.conn.set_authorizer(None)
+    assert len(dense) == len(lexical) == 1
+    assert dense[0][0] == lexical[0][0]
+
+
+def test_candidate_identity_reads_use_covering_pages(native_text_searcher):
+    from daecore.retrieval.dense import _load_block
+
+    searcher = native_text_searcher
+    _put(searcher, 'a.md', 'anchor ' + 'evidence ' * 1000)
+    statements = []
+    with searcher.read_snapshot():
+        searcher.conn.set_trace_callback(statements.append)
+        try:
+            lexical = searcher._bm25_retrieve_scored('anchor', 50)
+            dense = _load_block(searcher.conn, 0)
+        finally:
+            searcher.conn.set_trace_callback(None)
+        assert len(lexical) == len(dense.ids) == 1
+        assert lexical[0][0] == dense.ids[0]
+        identity_reads = [s for s in statements if 'INDEXED BY search_atom_hash_lookup' in s]
+        assert len(identity_reads) == 2
+        for statement in identity_reads:
+            plan = [row[3] for row in searcher.conn.execute('EXPLAIN QUERY PLAN ' + statement)]
+            assert any('COVERING INDEX search_atom_hash_lookup' in step for step in plan), plan
+
+
+def test_stale_candidate_eligibility_is_an_error_not_an_empty_success(native_text_searcher):
+    searcher = native_text_searcher
+    _put(searcher, 'a.md', 'anchor sealed', state='sealed')
+    searcher.conn.execute("UPDATE chunk_search_atoms SET corpus_state='live'")
+    searcher.conn.commit()
+    _put(searcher, 'b.md', 'anchor valid')
+    with pytest.raises(RuntimeError, match='no eligible canonical occurrence'):
+        _search(searcher, ChunkSelection.corpus())
+
+
+def test_occurrence_projection_and_canonical_row_share_the_reader_snapshot(native_text_searcher):
+    from daecore.retrieval.searcher import RetrievalStateChanged
+
+    searcher = native_text_searcher
+    rowid = _put(searcher, 'a.md', 'anchor current')
+    writer = searcher.conn
+    with pytest.raises(RetrievalStateChanged):
+        with searcher.read_snapshot(workspace_ids=['a']):
+            assert searcher.conn.execute('SELECT workspace_id FROM search_occurrences').fetchone()[0] == 'a'
+            writer.execute('UPDATE chunks SET workspace_id=? WHERE rowid=?', ('b', rowid))
+            writer.commit()
+            assert searcher.conn.execute('SELECT workspace_id FROM search_occurrences').fetchone()[0] == 'a'
+            assert searcher.conn.execute('SELECT workspace_id FROM chunks').fetchone()[0] == 'a'
+    with searcher.read_snapshot():
+        assert searcher.conn.execute('SELECT workspace_id FROM search_occurrences').fetchone()[0] == 'b'
+        assert searcher.conn.execute('SELECT workspace_id FROM chunks').fetchone()[0] == 'b'
+
+
+def test_out_of_scope_neighbors_cannot_consume_the_candidate_limit(native_text_searcher):
+    for number in range(80):
+        _put(native_text_searcher, f'b-{number}.md', f'anchor other {number}', workspace='b')
+    _put(native_text_searcher, 'a.md', 'anchor eligible', vector=(0.5, 0.5, 0.0))
+    selection = ChunkSelection.corpus() & ChunkSelection.workspaces(('a',))
+    result = _search(native_text_searcher, selection)
+    assert [row['text'] for row in result] == ['anchor eligible']
+    assert all(ref['workspace_id'] == 'a' for ref in result[0]['provenance'])
+
+
+def test_provenance_never_exposes_an_ineligible_copy(native_text_searcher):
+    _put(native_text_searcher, 'private.md', 'anchor shared', workspace='b')
+    _put(native_text_searcher, 'visible.md', 'anchor shared')
+    selection = ChunkSelection.corpus() & ChunkSelection.workspaces(('a',))
+    result = _search(native_text_searcher, selection)[0]
+    assert result['provenance_count'] == 1
+    assert [ref['source_path'] for ref in result['provenance']] == ['visible.md']
+
+
+def test_metadata_changes_do_not_reorder_text_or_modify_its_score(native_text_searcher):
+    searcher = native_text_searcher
+    first = _put(searcher, 'a.md', 'anchor first', vector=(0.8, 0.2, 0.0))
+    _put(searcher, 'b.md', 'anchor second')
+    before = [(row['search_text_id'], row['score']) for row in _search(searcher)]
+    searcher.conn.execute(
+        'UPDATE chunks SET corpus_date=?, facet_posteriors=?, title=? WHERE rowid=?',
+        ('2026-09-07', '{"decision":0.99}', 'most recent and urgent', first),
+    )
+    searcher.conn.commit()
+    after = _search(searcher)
+    assert [(row['search_text_id'], row['score']) for row in after] == before
+    assert searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], top_k=1) == after[:1]
+
+
+@pytest.mark.parametrize('field,value', [('source', 'different-source'), ('content_types', '["decision"]')])
+def test_changes_to_live_eligibility_fields_invalidate_an_open_query(native_text_searcher, field, value):
+    from daecore.retrieval.searcher import RetrievalStateChanged
+
+    searcher = native_text_searcher
+    rowid = _put(searcher, 'a.md', 'anchor selected before metadata change')
+    writer = searcher.conn
+    with pytest.raises(RetrievalStateChanged), searcher.read_snapshot(workspace_ids=('a',), include_memory=False):
+        writer.execute(f'UPDATE chunks SET {field}=? WHERE rowid=?', (value, rowid))
+        writer.commit()
+
+
+def test_reranker_gets_one_unique_top_50_and_keeps_full_precision(native_text_searcher):
+    for number in range(70):
+        _put(native_text_searcher, f'{number}.md', f'anchor passage {number}')
+    calls = []
+
+    class Reranker:
+        def rerank(self, query, passages):
+            calls.append((query, list(passages)))
+            return [1.0 + position * 1e-8 for position in range(len(passages))]
+
+    native_text_searcher._reranker = Reranker()
+    result = _search(native_text_searcher)
+    assert len(calls) == 1
+    assert calls[0][0] == 'anchor'
+    assert len(calls[0][1]) == len(set(calls[0][1])) == 50
+    assert [row['text'] for row in result] == list(reversed(calls[0][1]))
+    assert [row['fused_rank'] for row in result] == list(range(50))
+    assert result[0]['rerank_score'] > result[-1]['rerank_score']
+
+
+def test_fused_query_preserves_original_and_both_decomposed_forms(native_text_searcher):
+    from daecore.retrieval.channel_fusion import RerankChannel
+
+    searcher = native_text_searcher
+    _put(searcher, 'a.md', 'original evidence', vector=(1., 0., 0.))
+    _put(searcher, 'b.md', 'second evidence', vector=(0., 1., 0.))
+    _put(searcher, 'c.md', 'third evidence', vector=(0., 0., 1.))
+    calls = []
+
+    class Reranker:
+        def rerank(self, query, passages):
+            calls.append((query, passages))
+            return [1.] * len(passages)
+
+    searcher._reranker = Reranker()
+    statements = []
+    with searcher.read_snapshot():
+        searcher.conn.set_trace_callback(statements.append)
+        try:
+            result = searcher.fused_channel_search(
+                'original', [1., 0., 0.], channels=[RerankChannel('corpus', ChunkSelection.corpus())],
+                query_variants=[('second', [0., 1., 0.]), ('third', [0., 0., 1.])],
+            )
+        finally:
+            searcher.conn.set_trace_callback(None)
+    assert len(calls) == 1 and calls[0][0] == 'original'
+    assert {row['text'] for row in result['corpus']} == {'original evidence', 'second evidence', 'third evidence'}
+    assert all(row['dense_score'] == pytest.approx(1.) for row in result['corpus'])
+    lexical_queries = [sql for sql in statements if sql.startswith('SELECT chunks_fts.rowid')]
+    assert len(lexical_queries) == 3
+    assert all(any(f'"{word}"' in sql for sql in lexical_queries) for word in ('original', 'second', 'third'))
+
+
+def test_deletion_during_reranking_retries_without_returning_deleted_text(native_text_searcher):
+    victim = _put(native_text_searcher, 'delete.md', 'anchor deleted')
+    _put(native_text_searcher, 'keep.md', 'anchor retained')
+    calls = []
+
+    class Reranker:
+        def rerank(self, _query, passages):
+            calls.append(list(passages))
+            if len(calls) == 1:
+                writer = storage.open_db(native_text_searcher.resolved_db_path)
+                try:
+                    writer.execute('DELETE FROM chunks WHERE rowid=?', (victim,))
+                    writer.commit()
+                finally:
+                    writer.close()
+            return [1.0] * len(passages)
+
+    native_text_searcher._reranker = Reranker()
+    result = _search(native_text_searcher)
+    assert len(calls) == 2
+    assert [row['text'] for row in result] == ['anchor retained']
+
+
+def test_concurrent_recalls_have_independent_read_transactions(native_text_searcher):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    _put(native_text_searcher, 'a.md', 'anchor first')
+    rendezvous = Barrier(2)
+
+    class Reranker:
+        def rerank(self, _query, passages):
+            rendezvous.wait(timeout=5)
+            return [1.0] * len(passages)
+
+    native_text_searcher._reranker = Reranker()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(_search, native_text_searcher) for _ in range(2)]
+        results = [future.result(timeout=10) for future in futures]
+    assert results[0] == results[1]
+    assert results[0][0]['fused_rank'] == 0
+
+
+def test_lexical_recall_sees_new_terms_without_a_stale_vocabulary_gate(native_text_searcher):
+    assert native_text_searcher.hybrid_search('newterm unknownword', None) == []
+    _put(native_text_searcher, 'new.md', 'newterm evidence')
+    assert [row['text'] for row in native_text_searcher.hybrid_search('newterm unknownword', None)] == ['newterm evidence']
+
+
+@pytest.mark.parametrize('scores', [[1.0], [1.0, float('nan')], [1.0, float('inf')]])
+def test_incomplete_or_nonfinite_reranking_discards_every_pair_score(native_text_searcher, scores):
+    _put(native_text_searcher, 'a.md', 'anchor first')
+    _put(native_text_searcher, 'b.md', 'anchor second')
+    original = [row['search_text_id'] for row in _search(native_text_searcher)]
+
+    class Reranker:
+        def rerank(self, _query, _passages):
+            return scores
+
+    native_text_searcher._reranker = Reranker()
+    result = _search(native_text_searcher)
+    assert [row['search_text_id'] for row in result] == original
+    assert all('rerank_score' not in row and 'fused_rank' not in row for row in result)
+    assert native_text_searcher.rerank_degradation.code == 'rerank-failed'
+
+
+def test_close_inside_snapshot_closes_only_the_base_handle(native_text_searcher):
+    from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.storage.encrypted import DB_ERRORS
+
+    searcher = native_text_searcher
+    _put(searcher, 'a.md', 'anchor')
+    base = searcher.conn
+    with pytest.raises(RetrievalStateChanged), searcher.read_snapshot():
+        query = searcher.conn
+        assert query is not base
+        searcher.close()
+        assert query.execute('SELECT count(*) FROM chunks').fetchone()[0] == 1
+        with pytest.raises(DB_ERRORS, match='closed'):
+            base.execute('SELECT 1')
+    assert searcher.conn is None
+    with pytest.raises(RetrievalStateChanged):
+        searcher.hybrid_search('anchor', [1., 0., 0.])
+
+
+@pytest.mark.parametrize('workspace,changed', [('a', True), ('b', False)])
+def test_query_revision_tracks_only_eligible_workspaces(native_text_searcher, workspace, changed):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from daecore.retrieval.searcher import RetrievalStateChanged
+
+    instance = native_text_searcher
+    _put(instance, 'a.md', 'anchor original', workspace='a')
+    writer = SimpleNamespace(conn=instance.conn)
+    expectation = pytest.raises(RetrievalStateChanged) if changed else nullcontext()
+    with expectation, instance.read_snapshot(workspace_ids=('a',)):
+        _put(writer, 'new.md', 'anchor concurrent text', workspace=workspace)
+        assert instance.conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 1
+
+
+def test_shared_vector_repair_invalidates_every_workspace_that_uses_it(native_text_searcher):
+    from daecore.retrieval.searcher import RetrievalStateChanged
+
+    instance = native_text_searcher
+    _put(instance, 'a.md', 'anchor shared', workspace='a')
+    rowid = _put(instance, 'b.md', 'anchor shared', workspace='b')
+    writer = instance.conn
+    with pytest.raises(RetrievalStateChanged), instance.read_snapshot(workspace_ids=('a',)):
+        from daecore.storage.search_atoms import replace_chunk_vector
+
+        replace_chunk_vector(writer, rowid, storage.pack_float32([0., 1., 0.]))
+        writer.commit()
+
+
+def test_shared_text_provenance_keeps_a_file_citation_after_many_memory_copies(native_text_searcher):
+    from daecore.memory.index_projection import record_to_chunk
+    from tests._helpers.evidence_ids import mem_ref
+    from tests._helpers.records import make_record
+
+    searcher = native_text_searcher
+    text = 'anchor shared by many references'
+    for i in range(12):
+        record = make_record(text, id=mem_ref(f'copy-{i}'))
+        storage.upsert_memory_chunk(searcher.conn, chunk=record_to_chunk(record),
+                                    embedding=[1.0, 0.0, 0.0], now_epoch=1)
+    _put(searcher, 'citation.md', text)
+    rows = _search(searcher)
+    assert len(rows) == 1
+    assert rows[0]['memory_id'] is not None
+    assert rows[0]['provenance_count'] == 13
+    assert len(rows[0]['provenance']) == 8
+    assert any(ref['memory_id'] is None and ref['source_path'] == 'citation.md' for ref in rows[0]['provenance'])
+    corpus_only = searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], selection=ChunkSelection.corpus())
+    assert len(corpus_only) == 1
+    assert corpus_only[0]['memory_id'] is None
+    assert corpus_only[0]['source_path'] == 'citation.md'

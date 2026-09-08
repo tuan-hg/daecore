@@ -76,9 +76,7 @@ def test_empty_result_metadata_ready_when_not_building():
 
 
 def test_retrieval_summary_surfaces_index_building():
-    # Every retrieval response (recall, recall_timeline, recall_history) flows
-    # through the summary, so the building notice reaches all of them, not
-    # just `health`.
+    # The relevance response summary includes the ongoing build notice.
     from daecore.server.banner import _format_retrieval_summary
 
     with mock.patch("daecore.server.lifecycle.index_build_in_progress", return_value=True):

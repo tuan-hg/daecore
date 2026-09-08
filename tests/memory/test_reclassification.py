@@ -301,8 +301,8 @@ def _read_chunk(args, chunk_id: str):
     conn = storage.open_db(_config(args).index_path)
     try:
         return conn.execute(
-            "SELECT chunks.*, vec_chunks.embedding AS vec_embedding "
-            "FROM chunks JOIN vec_chunks ON chunks.rowid = vec_chunks.rowid "
+            "SELECT chunks.*, chunk_vectors.embedding AS vec_embedding "
+            "FROM chunks JOIN chunk_vectors ON chunks.rowid = chunk_vectors.rowid "
             "WHERE chunks.id = ?",
             (chunk_id,),
         ).fetchone()

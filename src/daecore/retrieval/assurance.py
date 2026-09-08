@@ -40,7 +40,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "job:package-convergence",
             "job:projection-outbox",
             "mcp:recall",
-            "mcp:recall_history",
+            "mcp:recent_context",
             "mcp:recall_timeline",
         ),
         persisted_authority_refs=("authority:store:projection_outbox",),

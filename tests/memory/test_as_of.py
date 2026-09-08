@@ -1,328 +1,173 @@
-"""Bi-temporal ``as_of`` recall — chain walk, interval pick, substitution,
-N->1 convergence, and fail-closed parsing.
-
-Fixture: one supersession thread v1 -> v2 -> v3 with a per-T answer key, plus
-focused cases for merge convergence and replacement-free retirement.
-"""
-from __future__ import annotations
-
-import logging
-from datetime import UTC, datetime
+"""Historical substitution keeps selected slots and reads retained canonical versions."""
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.as_of import apply_as_of, parse_as_of, version_at, walk_chain
-from daecore.memory.lifecycle import Attention, TierMode
-from daecore.memory.schema import MemoryRecord
-from tests._helpers.evidence_ids import mem_ref
+from daecore.memory.as_of import HistoricalContextTooLarge, parse_as_of, resolve_selected_as_of
+from daecore.memory.backend_errors import MemoryQueryChanged
+from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.retrieval.context_composer import compose_context_bundle, render_context_bundle
+from daecore.storage.search_atoms import exact_text_sha256
+from tests._helpers.evidence_ids import corp_ref
+from tests._helpers.records import commit_test_records, make_record
 
-T0 = datetime(2026, 1, 1, tzinfo=UTC)   # v1 born
-T1 = datetime(2026, 3, 1, tzinfo=UTC)   # v1 -> v2
-T2 = datetime(2026, 6, 1, tzinfo=UTC)   # v2 -> v3 (active head)
-NOW = datetime(2026, 9, 1, tzinfo=UTC)
-
-
-def _rec(rid, content, *, created_at, superseded_by=None, superseded_at=None,
-         invalid_at=None, dormant_at=None, content_types=None):
-    """One long-pinned owned revision. ``dormant_at`` in the past = dormant."""
-    return MemoryRecord(
-        id=rid, content=content, tier_mode=TierMode.PINNED_LONG,
-        created_at=created_at, superseded_by=superseded_by,
-        superseded_at=superseded_at, invalid_at=invalid_at,
-        dormant_at=dormant_at,
-        content_types=content_types or ['observation'],
-    )
-
-
-class _FakeStore:
-    """Minimal store surface as_of uses: get(id) + reverse superseded_by +
-    list_records (the search_memory candidate scan resolve_history runs)."""
-
-    def __init__(self, records):
-        self._by_id = {r.id: r for r in records}
-
-    def get(self, rid):
-        return self._by_id.get(rid)
-
-    def predecessors_of(self, rid):
-        return [r for r in self._by_id.values() if r.superseded_by == rid]
-
-    def list_records(self, *, include_inactive=False):
-        recs = list(self._by_id.values())
-        if include_inactive:
-            return recs
-        return [
-            r for r in recs
-            if r.is_current and r.attention_state(NOW) is not Attention.DORMANT
-        ]
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+T0 = datetime(2026, 1, 1, tzinfo=UTC)
+T1 = datetime(2026, 3, 1, tzinfo=UTC)
+T2 = datetime(2026, 6, 1, tzinfo=UTC)
 
 
 @pytest.fixture
-def thread():
-    v1 = _rec(mem_ref('v1'), 'alpha release', created_at=T0, superseded_by=mem_ref('v2'), superseded_at=T1)
-    v2 = _rec(mem_ref('v2'), 'beta release', created_at=T1, superseded_by=mem_ref('v3'), superseded_at=T2)
-    v3 = _rec(mem_ref('v3'), 'stable release', created_at=T2)
-    return _FakeStore([v1, v2, v3])
+def backend(tmp_path):
+    backend = SqlcipherBackend(tmp_path / 'memory', b'h' * 32)
+    yield backend
+    backend.close()
 
 
-def test_walk_chain_newest_to_oldest(thread):
-    assert [r.id for r in walk_chain(thread, thread.get(mem_ref('v3')))] == [mem_ref('v3'), mem_ref('v2'), mem_ref('v1')]
+def _selected(record):
+    return {'memory_id': record.id, 'kind': 'owned_memory', 'origin': 'authored',
+            'channel': 'generated_memory', 'text': record.content,
+            'search_text_id': exact_text_sha256(record.content),
+            'provenance': [{'id': record.id, 'memory_id': record.id}], 'provenance_count': 1,
+            'score': .9, 'rerank_score': .9, 'usefulness_probability': .9, 'selection_confident': True}
 
 
-@pytest.mark.parametrize('at,expected', [
-    (datetime(2025, 6, 1, tzinfo=UTC), None),   # before the thread existed -> drop
-    (T0, mem_ref('v1')),                                  # birth boundary is inclusive
-    (datetime(2026, 2, 1, tzinfo=UTC), mem_ref('v1')),
-    (T1, mem_ref('v2')),                                  # supersession instant -> new version
-    (datetime(2026, 4, 1, tzinfo=UTC), mem_ref('v2')),
-    (T2, mem_ref('v3')),
-    (NOW, mem_ref('v3')),
-])
-def test_version_at_per_t(thread, at, expected):
-    got = version_at(walk_chain(thread, thread.get(mem_ref('v3'))), at)
-    assert (got.id if got else None) == expected
+def _resolve(items, at, backend):
+    return resolve_selected_as_of(tuple(items), at, lambda: SimpleNamespace(backend=backend))
 
 
-def test_apply_as_of_keeps_head_at_now(thread):
-    items = [{'memory_id': mem_ref('v3'), 'text': 'stable release', 'content': 'stable release',
-              'attention': 'active', 'score': 0.9}]
-    out, sub, drop, _ = apply_as_of(items, NOW, thread)
-    assert (sub, drop) == (0, 0)
-    assert out[0]['memory_id'] == mem_ref('v3') and out[0]['text'] == 'stable release'
+@pytest.fixture
+def thread(backend):
+    head = make_record('stable release', created_at=T2)
+    middle = make_record('beta release', created_at=T1, superseded_by=head.id, superseded_at=T2)
+    first = make_record('alpha release', created_at=T0, superseded_by=middle.id, superseded_at=T1)
+    commit_test_records(backend, [first, middle, head])
+    return first, middle, head
 
 
-def test_apply_as_of_keeps_a_dormant_record():
-    """Dormancy is "outside the working set", never "excluded from reads".
-
-    The retired model had a third attention state that recall could filter
-    out; the successor has no such filter, and a time-travel read that
-    silently dropped dormant history would be answering a different question
-    than the one asked.
-    """
-    dormant = _rec(
-        mem_ref('dormant'),
-        'a dormant durable observation',
-        created_at=T0,
-        dormant_at=T1,
-    )
-    assert dormant.attention_state(NOW) is Attention.DORMANT
-    store = _FakeStore([dormant])
-    items = [{
-        'memory_id': dormant.id,
-        'text': dormant.content,
-        'attention': 'dormant',
-        'score': 0.9,
-    }]
-
-    out, _sub, dropped, _exp = apply_as_of(items, NOW, store)
-
-    assert [item['memory_id'] for item in out] == [dormant.id]
-    assert dropped == 0
+@pytest.mark.parametrize('at,index', [(T0 - timedelta(seconds=1), None), (T0, 0),
+                                     (T1 - timedelta(microseconds=1), 0), (T1, 1),
+                                     (T2 - timedelta(microseconds=1), 1), (T2, 2)])
+def test_history_uses_inclusive_creation_and_exclusive_supersession(backend, thread, at, index):
+    selected = _selected(thread[-1])
+    items, outside = _resolve([selected], at, backend)
+    if index is None:
+        assert items == ()
+        assert outside == [{'reference': thread[-1].id, 'ranked_text_id': selected['search_text_id'], 'reason': 'out_of_period'}]
+        return
+    assert outside == []
+    assert [item['memory_id'] for item in items] == [thread[index].id]
+    assert items[0]['rank'] == 1 and items[0]['rank_inherited']
+    assert items[0]['ranked_text_id'] == selected['search_text_id']
+    assert items[0]['search_text_id'] == exact_text_sha256(thread[index].content)
+    assert items[0]['usefulness_probability'] is None and items[0]['selection_confident'] is False
+    assert 'score' not in items[0] and 'rerank_score' not in items[0]
+    assert selected['score'] == .9
 
 
-def test_apply_as_of_substitutes_predecessor(thread):
-    items = [{
-        'memory_id': mem_ref('v3'),
-        'text': 'stable release',
-        'content': 'stable release',
-        'attention': 'active',
-        'origin': 'imported',
-        'governance': 'mirrored',
-        'score': 0.9,
-    }]
-    at = datetime(2026, 4, 1, tzinfo=UTC)
-    out, sub, drop, _ = apply_as_of(items, at, thread, now=at)
-    assert (sub, drop) == (1, 0)
-    assert out[0]['memory_id'] == mem_ref('v2')
-    assert out[0]['text'] == 'beta release' and out[0]['content'] == 'beta release'
-    assert out[0]['score'] == 0.9                 # inherits the head's slot/score
-    assert out[0]['attention'] == 'active'
-    assert out[0]['origin'] == 'authored'
-    assert out[0]['governance'] == 'owned'
-    assert 'authority' not in out[0]
-    assert out[0]['current'] is False
+def test_long_chain_does_not_cut_off_old_history_or_decode_every_payload(backend, monkeypatch):
+    count = 301
+    from daecore.memory.schema import memory_id
+
+    records = [make_record(f'revision {i}', created_at=T0 + timedelta(seconds=i),
+                           superseded_by=memory_id(f'revision {i+1}') if i < count-1 else None,
+                           superseded_at=T0 + timedelta(seconds=i+1) if i < count-1 else None)
+               for i in range(count)]
+    commit_test_records(backend, records)
+    decoded = []
+    original = SqlcipherBackend._decode_or_hold
+
+    def decode(owner, row):
+        decoded.append(row['id'])
+        return original(owner, row)
+
+    monkeypatch.setattr(SqlcipherBackend, '_decode_or_hold', decode)
+    items, outside = _resolve([_selected(records[-1])], T0, backend)
+    assert outside == []
+    assert items[0]['memory_id'] == records[0].id
+    assert decoded == [records[-1].id, records[0].id]
 
 
-def test_apply_as_of_drops_before_thread(thread):
-    items = [{'memory_id': mem_ref('v3'), 'text': 'stable release', 'score': 0.9}]
-    out, sub, drop, _ = apply_as_of(items, datetime(2025, 1, 1, tzinfo=UTC), thread)
-    assert (sub, drop) == (0, 1) and out == []
+def test_merge_versions_share_one_inherited_slot_and_never_publish_hidden_full_bodies(backend):
+    head = make_record('merged current conclusion', created_at=T2)
+    left = make_record('first branch ' * 900, created_at=T0, superseded_by=head.id, superseded_at=T2)
+    right = make_record('second branch ' * 900, created_at=T0, superseded_by=head.id, superseded_at=T2)
+    commit_test_records(backend, [head, left, right])
+    items, outside = _resolve([_selected(head)], T1, backend)
+    assert outside == [] and len(items) == 1
+    assert {v['memory_id'] for v in items[0]['historical_versions']} == {left.id, right.id}
+    bundle = compose_context_bundle('query', items, selection={'status': 'historical', 'depth': 1})
+    assert bundle['budget']['evidence_chars_used'] <= 12000
+    assert 'text' not in bundle['items'][0] and 'content' not in bundle['items'][0]
+    for version in bundle['items'][0]['historical_versions']:
+        assert 'text' not in version and 'content' not in version
+        assert version['excerpt_shortened']
 
 
-def test_apply_as_of_passthrough_corpus(thread):
-    items = [{'text': 'a doc', 'source_path': 'x.md', 'score': 0.8}]   # no memory_id
-    out, sub, drop, _ = apply_as_of(items, datetime(2026, 4, 1, tzinfo=UTC), thread)
-    assert (sub, drop) == (0, 0) and out == items
+def test_large_merge_refuses_instead_of_silently_omitting_historical_versions(backend):
+    head = make_record('current merged result', created_at=T2)
+    priors = [make_record(f'branch {i}', created_at=T0, superseded_by=head.id, superseded_at=T2) for i in range(257)]
+    commit_test_records(backend, [head, *priors])
+    with pytest.raises(HistoricalContextTooLarge, match='recall_timeline'):
+        _resolve([_selected(head)], T1, backend)
+    # Interrupted iteration closes its cursor/function and returns reader capacity.
+    with backend.query_snapshot() as reader:
+        assert reader.get_record(head.id).content == head.content
 
 
-def test_apply_as_of_drops_unloadable_memory_row(thread):
-    # Fail-closed: a memory row whose id can't be loaded can't be time-bounded,
-    # so it must NOT surface as the belief at T (this is the pending/current
-    # overlay row that would otherwise contaminate a historical read).
-    items = [{'memory_id': 'ghost', 'text': '?', 'score': 0.5}]
-    out, sub, drop, _ = apply_as_of(items, datetime(2026, 4, 1, tzinfo=UTC), thread)
-    assert (sub, drop) == (0, 1) and out == []
+def test_current_head_retirement_refuses_stale_selected_evidence(backend, thread):
+    head = thread[-1]
+    selected = _selected(head)
+    head.invalid_at = T2 + timedelta(days=1)
+    commit_test_records(backend, [head])
+    with pytest.raises(MemoryQueryChanged):
+        _resolve([selected], T1, backend)
 
 
-def test_apply_as_of_resolves_from_mid_chain_member(thread):
-    # The timeline returns superseded members directly; as_of must still climb
-    # to the head and resolve the version current at T.
-    items = [{'memory_id': mem_ref('v2'), 'text': 'beta release', 'score': 0.5}]
-    out, sub, drop, _ = apply_as_of(items, NOW, thread)   # now -> head v3
-    assert (sub, drop) == (1, 0)
-    assert out[0]['memory_id'] == mem_ref('v3') and out[0]['text'] == 'stable release'
+@pytest.mark.parametrize('corrupt_head', [False, True])
+def test_corrupt_history_keeps_other_selected_evidence_and_reports_the_gap(backend, thread, corrupt_head):
+    corrupt = thread[-1] if corrupt_head else thread[0]
+    writer = backend._connection()
+    writer.execute('UPDATE records SET payload=? WHERE id=?', ('{"content": false}', corrupt.id))
+    writer.commit()
+    corpus = {'memory_id': corp_ref('healthy-history'), 'channel': 'corpus', 'text': 'healthy source',
+              'search_text_id': exact_text_sha256('healthy source'), 'served_from': T0.isoformat()}
+    items, gaps = _resolve([_selected(thread[-1]), corpus], T0, backend)
+    assert [item['text'] for item in items] == ['healthy source']
+    assert items[0]['rank'] == 2
+    assert gaps == [{'reference': thread[-1].id, 'ranked_text_id': _selected(thread[-1])['search_text_id'],
+                     'reason': 'memory_record_unreadable'}]
+    assert writer.execute('SELECT count(*) FROM record_holds').fetchone()[0] == 0
 
 
-def test_apply_as_of_dedups_same_thread(thread):
-    # Two members of one thread collapse to a single at-T row in the first slot.
-    items = [
-        {'memory_id': mem_ref('v3'), 'text': 'stable release', 'score': 0.9},
-        {'memory_id': mem_ref('v2'), 'text': 'beta release', 'score': 0.4},
-    ]
-    out, sub, drop, _ = apply_as_of(items, datetime(2026, 4, 1, tzinfo=UTC), thread)
-    assert len(out) == 1
-    assert out[0]['memory_id'] == mem_ref('v2')         # at-T version, in the head's slot
-    assert (sub, drop) == (1, 1)               # head substituted; the dup dropped
+def test_corpus_only_history_never_opens_memory_and_respects_serving_interval():
+    item = {'memory_id': corp_ref('source'), 'chunk_id': corp_ref('source'),
+            'channel': 'corpus', 'kind': 'source_projection', 'text': 'exact source',
+            'served_from': T0.isoformat(), 'served_to': T2.isoformat()}
+    def factory():
+        pytest.fail('corpus-only history must not open a canonical store')
+    items, outside = resolve_selected_as_of((item,), T1, factory)
+    assert len(items) == 1 and outside == []
+    items, outside = resolve_selected_as_of((item,), T2, factory)
+    assert items == () and outside[0]['reason'] == 'out_of_period'
 
 
-def test_apply_as_of_expands_merge_into_co_valid_set():
-    # A winner that merged two memories which COEXISTED before the merge: at a T
-    # before the merge both were active and believed, so as_of expands the
-    # winner's slot into both (cardinality-preserving), each inheriting its rank.
-    jan, feb, mar = (datetime(2026, m, 1, tzinfo=UTC) for m in (1, 2, 3))
-    m1 = _rec(mem_ref('m1'), 'cache for reads', created_at=jan, superseded_by=mem_ref('w'), superseded_at=mar)
-    m2 = _rec(mem_ref('m2'), 'cache for writes', created_at=feb, superseded_by=mem_ref('w'), superseded_at=mar)
-    w = _rec(mem_ref('w'), 'cache for reads and writes', created_at=mar)
-    store = _FakeStore([m1, m2, w])
-    item = {'memory_id': mem_ref('w'), 'text': 'cache for reads and writes', 'score': 0.9}
-    out, sub, drop, exp = apply_as_of([item], feb, store)   # feb: m1 & m2 both active
-    assert (sub, drop, exp) == (1, 0, 1)            # one slot substituted + one expansion
-    assert {r['memory_id'] for r in out} == {mem_ref('m1'), mem_ref('m2')}
-    assert all(r['score'] == 0.9 for r in out)      # both inherit the winner's rank
+def test_out_of_period_sidecar_does_not_renumber_surviving_slots(backend, thread):
+    outside = {'memory_id': corp_ref('later'), 'chunk_id': corp_ref('later'),
+               'channel': 'corpus', 'kind': 'source_projection', 'text': 'not yet written',
+               'served_from': T2.isoformat()}
+    items, omitted = _resolve([outside, _selected(thread[-1])], T1, backend)
+    assert len(omitted) == 1 and items[0]['rank'] == 2
+    bundle = compose_context_bundle('query', items, selection={'status': 'historical', 'depth': 1})
+    assert '\n2. owned_memory' in render_context_bundle(bundle)
 
 
-def test_convergence_flattens_and_co_valid_pick_is_deterministic(caplog):
-    # Content-addressed collapse: v1 and v1b both superseded into v3 with
-    # OVERLAPPING validity (both born T0). walk_chain flattens the convergence;
-    # at a T in the overlap both are co-valid -> deterministic pick + warning
-    # (never a crash, never a wrong drop). The two TIE on created_at, so
-    # versions_at's sort key `(created_at, id)` with `reverse=True` falls to
-    # the secondary `.id` key and the greater reference wins. Identities are
-    # digests, so the expected winner is computed from the same rule rather
-    # than assumed from the fixture labels -- which still pins the tie-break:
-    # a flipped sort would return the lesser reference, and a dropped
-    # secondary key would make the pick depend on walk_chain's traversal
-    # order instead of being deterministic.
-    v1 = _rec(mem_ref('v1'), 'alpha release', created_at=T0, superseded_by=mem_ref('v3'), superseded_at=T1)
-    v1b = _rec(mem_ref('v1b'), 'alpha hotfix', created_at=T0, superseded_by=mem_ref('v3'), superseded_at=T2)
-    v3 = _rec(mem_ref('v3'), 'stable release', created_at=T2)
-    store = _FakeStore([v1, v1b, v3])
-    assert {r.id for r in walk_chain(store, v3)} == {mem_ref('v3'), mem_ref('v1'), mem_ref('v1b')}
-    with caplog.at_level(logging.WARNING, logger='daecore.memory.as_of'):
-        got = version_at(walk_chain(store, v3), datetime(2026, 2, 1, tzinfo=UTC))
-    greater, lesser = sorted((v1.id, v1b.id), reverse=True)
-    assert got.id == greater
-    assert got.id != lesser
-    # The pick must not depend on the order walk_chain happened to yield.
-    with caplog.at_level(logging.WARNING, logger='daecore.memory.as_of'):
-        reordered = version_at(
-            list(reversed(list(walk_chain(store, v3)))),
-            datetime(2026, 2, 1, tzinfo=UTC),
-        )
-    assert reordered.id == greater
-    assert any('co-valid' in r.message for r in caplog.records)
+@pytest.mark.parametrize('value', [None, '', 'garbage', '2026-02-30'])
+def test_invalid_historical_timestamps_are_rejected(value):
+    with pytest.raises(ValueError):
+        parse_as_of(value)
 
 
-def test_non_nested_convergence_returns_the_branch_valid_at_t():
-    # Reviewer's case: pb valid [Jan,Mar), pa valid [May,Jun), both -> n. At Feb
-    # only pb was valid; must NOT drop (the old global-latest pick dropped it).
-    jan, mar, may, jun = (datetime(2026, m, 1, tzinfo=UTC) for m in (1, 3, 5, 6))
-    pb = _rec(mem_ref('pb'), 'B', created_at=jan, superseded_by=mem_ref('n'), superseded_at=mar)
-    pa = _rec(mem_ref('pa'), 'A', created_at=may, superseded_by=mem_ref('n'), superseded_at=jun)
-    n = _rec(mem_ref('n'), 'N', created_at=jun)
-    store = _FakeStore([pb, pa, n])
-    got = version_at(walk_chain(store, n), datetime(2026, 2, 1, tzinfo=UTC))
-    assert got is not None and got.id == mem_ref('pb')
-
-
-def test_retire_without_replacement_drops_after_invalid_at():
-    # A head retired with no successor (superseded_at None, invalid_at set) is
-    # current until invalid_at, then dropped.
-    retired = _rec(mem_ref('r'), 'gone', created_at=T0, invalid_at=T2)
-    store = _FakeStore([retired])
-    chain = walk_chain(store, retired)
-    assert version_at(chain, T1).id == mem_ref('r')           # before invalid_at
-    assert version_at(chain, NOW) is None            # at/after invalid_at -> drop
-
-
-def test_parse_as_of_accepts_iso():
-    assert parse_as_of('2026-03-01') == datetime(2026, 3, 1, tzinfo=UTC)
-    assert parse_as_of('2026-03-01T12:00:00Z') == datetime(2026, 3, 1, 12, tzinfo=UTC)
-    assert parse_as_of('2026-03-01T12:00:00').tzinfo is not None   # naive -> UTC
-
-
-@pytest.mark.parametrize('bad', ['', '   ', 'yesterday', 'not-a-date', '2026-13-99'])
-def test_parse_as_of_fail_closed(bad):
-    with pytest.raises(ValueError, match='as_of'):
-        parse_as_of(bad)
-
-
-def test_resolve_history_recovers_superseded_predecessor_behind_active_noise():
-    # Adversarial: a SUPERSEDED predecessor with WEAK query overlap, buried behind
-    # 60 ACTIVE records with STRONG overlap that outrank it. The SUPERSEDED-state
-    # filter runs AFTER scoring, so a fetch pre-capped by `limit` (or any fixed
-    # widened window < 60) never sees the predecessor — it ranks ~61st while the
-    # active records (never admitted) fill the window. resolve_history must scan
-    # the FULL ranked set and bound the ADMITTED set, not the raw fetch.
-    # Relevance-only — no facet gate.
-    from daecore.memory.as_of import resolve_history
-
-    q = 'widget alpha beta gamma delta'
-    pdec = _rec(mem_ref('pdec'), 'widget note', created_at=T0, content_types=['decision'],
-                superseded_by=mem_ref('head_dec'), superseded_at=T2)            # weak overlap, SUPERSEDED
-    head_dec = _rec(mem_ref('head_dec'), 'unrelated current text', created_at=T2,
-                    content_types=['decision'])
-    noise = [
-        _rec(mem_ref(f'n{i}'), 'widget alpha beta gamma delta extra', created_at=T0,
-             content_types=['observation'])  # strong, current
-        for i in range(60)
-    ]
-    store = _FakeStore([pdec, head_dec, *noise])
-
-    # At T1 the predecessor is current ([T0, T2)); its head is not yet born.
-    out, _sub, _drop, _exp = resolve_history(
-        [], q, datetime(2026, 4, 1, tzinfo=UTC), store, limit=10,
-    )
-    recovered = next(r for r in out if r.get('memory_id') == mem_ref('pdec'))
-    assert recovered['origin'] == 'authored'
-    assert recovered['governance'] == 'owned'
-    assert recovered['content_types'] == ['decision']
-    assert 'authority' not in recovered
-
-
-def test_resolve_history_recovers_a_dormant_predecessor():
-    """A phrase that lives only in a retired, dormant version is still history.
-
-    The retired attention filter is gone, so admission here is relevance and
-    closed-revision only: a dormant predecessor is exactly the version a
-    time-travel read exists to recover.
-    """
-    from daecore.memory.as_of import resolve_history
-
-    predecessor = _rec(
-        mem_ref('dormant-predecessor'),
-        'retired-only historical phrase',
-        created_at=T0,
-        dormant_at=T1,
-        superseded_by=mem_ref('head'),
-        superseded_at=T2,
-    )
-    head = _rec(mem_ref('head'), 'current unrelated phrase', created_at=T2)
-    store = _FakeStore([predecessor, head])
-    at = datetime(2026, 4, 1, tzinfo=UTC)
-
-    recovered, *_ = resolve_history(
-        [], 'retired-only historical phrase', at, store,
-    )
-
-    assert [item['memory_id'] for item in recovered] == [predecessor.id]
+def test_date_and_offset_parse_to_the_same_instant():
+    assert parse_as_of('2026-03-01') == parse_as_of('2026-03-01T02:00:00+02:00')

@@ -30,7 +30,6 @@ def test_serialize_rebuild_round_trips_every_source_field(tmp_path):
             path="docs/x",
             glob="*.md",
             recursive=True,
-            reconstitute=True,
             parser_options={"k": "v", "n": 2},
             exclude_globs=("a/b.md", "c/[x].md"),
             purpose="answers the X intent",
@@ -159,7 +158,6 @@ def test_publication_pins_declared_sources_without_a_discovery_receipt(tmp_path)
             name="declared",
             path="docs",
             glob="*.md",
-            reconstitute=True,
         )
         indexer._persist_workspace_source_metadata(
             conn,
@@ -173,7 +171,6 @@ def test_publication_pins_declared_sources_without_a_discovery_receipt(tmp_path)
 
         manifest = json.loads(storage.get_meta(conn, manifest_key))
         assert manifest["config"]["sources"][0]["name"] == "declared"
-        assert manifest["config"]["sources"][0]["reconstitute"] is True
         assert manifest["admission_report"] is None
         assert storage.get_meta(conn, inventory_key) is None
     finally:
@@ -192,7 +189,6 @@ def test_configured_sources_use_the_published_manifest_without_reading_authority
                 name="published",
                 path="docs",
                 glob="*.md",
-                reconstitute=True,
             ),
         ),
     )
@@ -219,7 +215,6 @@ def test_configured_sources_use_the_published_manifest_without_reading_authority
     assert [(entry.workspace_id, entry.source.name) for entry in entries] == [
         ("ws-applied", "published"),
     ]
-    assert entries[0].source.reconstitute is True
 
 
 def test_existing_generation_never_falls_through_to_live_authority_sources(

@@ -339,9 +339,16 @@ def capture_installation_identity(config: Any) -> InstallationIdentity:
         else IndexIdentitySnapshot(-1, None, None, None, None, 0, None)
     )
     config_path = getattr(config, "config_path", None)
-    config_sha256 = (
-        None if config_path is None else _sha256_file(Path(config_path))
-    )
+    config_sha256 = None
+    if config_path is not None:
+        try:
+            config_sha256 = _sha256_file(Path(config_path))
+        except MaintenanceIdentityError as exc:
+            if not isinstance(exc.__cause__, FileNotFoundError):
+                raise
+            # A fenced configuration publication can stop with this name
+            # absent. Record that absence; it must NOT match the frozen hash.
+            # Only the owning sealed journal may then authorize recovery.
     config_signature = getattr(config, "registry_signature", None)
     if not config_signature:
         signature = getattr(config, "index_signature", None)

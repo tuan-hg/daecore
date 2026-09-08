@@ -182,33 +182,3 @@ class McpInputClampTests(unittest.TestCase):
             self.server._clamp_query('x' * (self.server._MCP_MAX_QUERY_CHARS + 1))
     def test_clamp_query_passes_short_through(self):
         self.assertEqual(self.server._clamp_query('hello'), 'hello')
-
-    def test_clamp_threshold_returns_default_on_garbage(self):
-        d = self.server._MCP_DEFAULT_THRESHOLD
-        self.assertEqual(self.server._clamp_threshold('not-a-number'), d)
-        self.assertEqual(self.server._clamp_threshold(None), d)
-
-    def test_clamp_threshold_rejects_nan_and_inf(self):
-        # NaN / Inf would silently disable the threshold filter.
-        d = self.server._MCP_DEFAULT_THRESHOLD
-        self.assertEqual(self.server._clamp_threshold(float('nan')), d)
-        self.assertEqual(self.server._clamp_threshold(float('inf')), d)
-        self.assertEqual(self.server._clamp_threshold(float('-inf')), d)
-
-    def test_clamp_threshold_clips_to_unit_interval(self):
-        self.assertEqual(self.server._clamp_threshold(-0.5), 0.0)
-        self.assertEqual(self.server._clamp_threshold(1.5), 1.0)
-        self.assertEqual(self.server._clamp_threshold(0.42), 0.42)
-
-    def test_clamp_max_results_caps_upper_bound(self):
-        self.assertEqual(self.server._clamp_max_results(99999), self.server._MCP_MAX_RESULTS)
-
-    def test_clamp_max_results_floors_zero_and_negative(self):
-        self.assertEqual(self.server._clamp_max_results(0), 1)
-        self.assertEqual(self.server._clamp_max_results(-5), 1)
-
-    def test_clamp_max_results_default_on_garbage(self):
-        # Unparseable input falls back to default 20, NOT to 1 (which
-        # would silently shrink result sets in the noisy case).
-        self.assertEqual(self.server._clamp_max_results('not-an-int'), 20)
-        self.assertEqual(self.server._clamp_max_results(None), 20)

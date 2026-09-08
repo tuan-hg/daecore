@@ -232,11 +232,11 @@ def test_an_interrupt_inside_the_transaction_leaves_no_partial_state(
         # transaction, a later commit could persist the partial record batch.
         assert store.backend._connection().in_transaction is False
         with store._locked():
-            store.backend._append_event_unlocked(MemoryEvent(
+            store.backend.commit_correction([], [MemoryEvent(
                 ids[0], MemoryEventType.REINFORCED,
                 created_at=RESTAMP_AT + timedelta(seconds=1),
                 reason='live-handle rollback probe',
-            ))
+            )], enqueue_projection=False)
 
     after = _durable_state(tmp_path)
     assert after['records'] == before['records']

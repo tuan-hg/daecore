@@ -236,6 +236,47 @@ def test_record_event_commit_refuses_an_underived_record_atomically(tmp_path) ->
     assert conn.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()[0] == 0
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('writer', ['lifecycle', 'annotation', 'delivery'])
+def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path, writer) -> None:
+    backend = _backend(tmp_path)
+    record = _record()
+    backend.commit_remember(record, _event(record))
+    original = backend.pending_projection()[0]
+    backend.complete_projection(original.seq)
+    revision = backend.query_revision()
+
+    def commit(receipt_id):
+        if writer == 'lifecycle':
+            backend.commit_lifecycle_state(record)
+        elif writer == 'annotation':
+            backend.commit_correction([record], [], enqueue_projection=False)
+        else:
+            backend.commit_delivery_settlement(
+                receipt_id=receipt_id, committed_at='2026-07-15T00:00:00Z',
+                occurrence={}, links=[], records=[record], events=[],
+            )
+
+    # A retrieval-neutral update incurs no embedding or index write.
+    record.updated_at = datetime(2026, 7, 16, tzinfo=UTC)
+    commit('neutral')
+    assert backend.pending_projection() == []
+    assert backend.query_revision() == revision
+
+    # These same admitted APIs must not leave a retired record searchable.
+    record.invalid_at = record.updated_at
+    commit('withdrawn')
+    pending = backend.pending_projection()
+    assert [(item.record_id, item.op) for item in pending] == [(record.id, 'upsert')]
+    assert pending[0].seq > original.seq
+    assert backend.query_revision() == revision + 1
+    assert not backend.get_record(record.id).is_current
+
+    # A later neutral write preserves the worker's acknowledgement token.
+    commit('unchanged')
+    assert backend.pending_projection() == pending
+
+
 def test_acknowledged_remember_survives_abrupt_process_exit(tmp_path) -> None:
     memory_dir = tmp_path / 'memory'
 
@@ -396,6 +437,50 @@ def test_expected_generation_busy_does_not_age_the_obligation(tmp_path) -> None:
     assert len(pending) == 1
     assert pending[0].attempts == 0
     assert pending[0].last_error is None
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('lane', ['chunks_fts', 'vec_chunks'])
+def test_missing_native_index_lane_keeps_the_record_and_retries_after_rebuild(tmp_path, lane):
+    from daecore import storage
+    from daecore.memory.index_projection import project_record
+    from daecore.memory.projection_outbox import OutboxDrainer
+
+    backend = _backend(tmp_path)
+    record = _record()
+    backend.commit_remember(record, _event(record))
+    conn = storage.open_db(tmp_path / 'broken.db')
+    try:
+        storage.init_schema(conn, embed_dim=3)
+        conn.execute(f'DROP TABLE {lane}')
+        conn.commit()
+
+        def project(item):
+            try:
+                project_record(conn, item, [1., 0., 0.])
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+        drainer = OutboxDrainer(backend, project=project, remove=lambda _id: None, start=False)
+        assert drainer.drain_once() == 0
+        obligation, = backend.pending_projection()
+        assert obligation.attempts == 0
+        assert lane in obligation.last_error
+        assert backend.get_record(record.id).content == record.content
+        # Publication supplies a complete replacement; the worker's next start
+        # must finish the original durable obligation without another remember.
+        conn.close()
+        conn = storage.open_db(tmp_path / 'rebuilt.db')
+        storage.init_schema(conn, embed_dim=3)
+        conn.commit()
+        restarted = OutboxDrainer(backend, project=project, remove=lambda _id: None, start=False)
+        assert restarted.drain_once() == 1
+        assert not backend.pending_projection()
+        assert conn.execute('SELECT content FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0] == record.content
+    finally:
+        conn.close()
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

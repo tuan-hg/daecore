@@ -91,10 +91,9 @@ def test_global_ignore_edit_touches_every_workspace() -> None:
 
 def test_explicit_defaults_are_a_semantic_noop() -> None:
     edited = BASE + '''
-[fusion]
-mode = "rrf"
-alpha = 0.6
-rrf_k = 60
+[mcp]
+rate_limit_per_min = 60
+tool_timeout_sec = 30
 '''
     change = classify_change(
         _doc(BASE), _doc(edited), _registry('ws-alpha', 'ws-beta')
@@ -115,8 +114,6 @@ def test_index_geometry_edit_stages_refresh_not_rebuild() -> None:
     ('mcp', 'rate_limit_per_min = 10'),
     ('live_reindex', 'quiet_window_ms = 500'),
     ('posture', 'trusted_principals = ["CodexSandboxUsers"]'),
-    ('fusion', 'mode = "tm2c2"'),
-    ('recall.cross_workspace', 'default = "all"'),
     ('memory', 'near_dup_dedup = false'),
     ('maintenance', 'artifact_prune_enabled = false'),
 ])
@@ -147,6 +144,6 @@ def test_new_stanza_counts_as_changed_workspace() -> None:
 def test_every_global_authority_table_has_a_response_class() -> None:
     assert GLOBAL_TABLE_NAMES == {
         'index', 'setup',
-        'daemon', 'update', 'mcp', 'live_reindex', 'fusion',
-        'recall', 'memory', 'maintenance', 'posture',
+        'daemon', 'update', 'mcp', 'live_reindex',
+        'memory', 'maintenance', 'posture',
     }

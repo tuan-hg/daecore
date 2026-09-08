@@ -11,7 +11,7 @@ import pytest
 from daecore import storage
 from daecore.admission.cascade import AdmissionReport, FileVerdict
 from daecore.auto_init.walker import CandidateFingerprint, DiscoveryInventory
-from daecore.config.schema import Config, FusionConfig, SourceConfig
+from daecore.config.schema import Config, SourceConfig
 from daecore.filesystem_walk import physical_path
 from daecore.parsers.auto import parse_auto_outcome
 from daecore.retrieval import indexer
@@ -25,7 +25,6 @@ def _config(tmp_path: Path, *, report=None, origin="declared") -> Config:
         index_path=tmp_path / "index.db",
         embedder_model="test-embedder",
         reranker_model="test-reranker",
-        fusion=FusionConfig(),
         sources=(
             SourceConfig(
                 name="docs",

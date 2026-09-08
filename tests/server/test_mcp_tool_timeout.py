@@ -18,6 +18,18 @@ def _events(tmp_path):
     return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
 
 
+def _wait_for_worker_entry(monkeypatch, entered):
+    from concurrent.futures import ThreadPoolExecutor
+
+    class EnteredExecutor(ThreadPoolExecutor):
+        def submit(self, fn, /, *args, **kwargs):
+            future = super().submit(fn, *args, **kwargs)
+            assert entered.wait(timeout=2), 'worker never entered its native mutation unit'
+            return future
+
+    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', EnteredExecutor)
+
+
 def test_guard_returns_success_before_deadline(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.5')
@@ -33,27 +45,29 @@ def test_guard_raises_mcp_error_and_logs_when_tool_exceeds_deadline(monkeypatch,
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.05')
     tool_runtime._reset_tool_runtime_for_tests()
+    entered, release, completed = threading.Event(), threading.Event(), threading.Event()
+    _wait_for_worker_entry(monkeypatch, entered)
 
     def _slow(ctx=None):
-        time.sleep(0.2)
+        entered.set()
+        release.wait(timeout=2)
+        completed.set()
         return 'too late'
 
     wrapped = tool_runtime.mcp_tool_guard('recall')(_slow)
-    started = time.perf_counter()
-
-    with pytest.raises(tool_runtime.McpError) as exc_info:
-        wrapped()
-
-    elapsed = time.perf_counter() - started
-    assert elapsed < 0.18
-    err = exc_info.value.error
-    assert err.code == tool_runtime.MCP_TOOL_TIMEOUT_ERROR_CODE
-    assert err.data['tool'] == 'recall'
-
-    events = _events(tmp_path)
-    assert any(ev['kind'] == 'mcp_tool_timed_out' for ev in events)
-
-    time.sleep(0.25)
+    try:
+        with pytest.raises(tool_runtime.McpError) as exc_info:
+            wrapped()
+        # The response must precede the running body's completion. This
+        # detects a blocking executor shutdown without a machine-speed bound.
+        assert not completed.is_set()
+        err = exc_info.value.error
+        assert err.code == tool_runtime.MCP_TOOL_TIMEOUT_ERROR_CODE
+        assert err.data['tool'] == 'recall'
+        assert any(ev['kind'] == 'mcp_tool_timed_out' for ev in _events(tmp_path))
+    finally:
+        release.set()
+        assert completed.wait(timeout=2)
     tool_runtime._reset_tool_runtime_for_tests()
 
 
@@ -73,19 +87,26 @@ def test_timed_out_worker_remains_in_maintenance_quiescence_until_it_finishes(
     tool_runtime._reset_tool_runtime_for_tests()
     reset_quiescence_controller_for_tests()
     release = threading.Event()
+    entered = threading.Event()
+
+    # Exercise a timeout of RUNNING work. OS scheduling before admission is a
+    # distinct cancellation case; a 10ms deadline alone cannot establish that
+    # the worker has acquired its real quiescence unit on a loaded machine.
+    _wait_for_worker_entry(monkeypatch, entered)
 
     def _blocked(ctx=None):
+        entered.set()
         release.wait(timeout=5.0)
         return 'late'
 
     wrapped = tool_runtime.mcp_tool_guard('recall')(_blocked)
-    with pytest.raises(tool_runtime.McpError):
-        wrapped()
-
-    controller = get_quiescence_controller()
-    assert dict(controller.snapshot().active_units) == {'mcp-tool-execution': 1}
-
-    release.set()
+    try:
+        with pytest.raises(tool_runtime.McpError):
+            wrapped()
+        controller = get_quiescence_controller()
+        assert dict(controller.snapshot().active_units) == {'mcp-tool-execution': 1}
+    finally:
+        release.set()
     deadline = time.monotonic() + 1.0
     while controller.snapshot().active_units and time.monotonic() < deadline:
         time.sleep(0.01)

@@ -48,7 +48,6 @@ STANZA_ALLOWED_TABLES = frozenset({'sources', 'ignore', 'discovery'})
 _NUMBER = (int, float)
 _GLOBAL_TABLE_SCHEMA: dict[str, dict[str, object]] = {
     'index': {'path': str},
-    'fusion': {'mode': str, 'alpha': _NUMBER, 'rrf_k': int},
     'live_reindex': {
         'quiet_window_ms': int,
         'max_wait_ms': int,
@@ -67,7 +66,6 @@ _GLOBAL_TABLE_SCHEMA: dict[str, dict[str, object]] = {
         'auto_reconcile': bool,
     },
     'mcp': {'rate_limit_per_min': int, 'tool_timeout_sec': _NUMBER},
-    'recall': {'cross_workspace': {'default': str}},
     'memory': {'near_dup_dedup': bool, 'near_dup_threshold': _NUMBER},
     'maintenance': {
         'artifact_prune_enabled': bool,
@@ -464,7 +462,6 @@ def _source_policy_payload(source: SourceConfig) -> dict:
         'glob': source.glob,
         'recursive': source.recursive,
         'parser': source.parser,
-        'reconstitute': source.reconstitute,
         'parser_options': source.parser_options,
         'exclude_globs': list(source.exclude_globs),
         'purpose': source.purpose,
@@ -616,12 +613,10 @@ def semantic_group_identities(doc: AuthorityDocument, registry=None) -> dict[str
         raise _fail(doc.path, str(exc)) from exc
 
     process_stable = {
-        'fusion': asdict(cfg.fusion),
         'live_reindex': asdict(cfg.live_reindex),
         'daemon': asdict(cfg.daemon),
         'posture': asdict(cfg.posture),
         'mcp': asdict(cfg.mcp),
-        'cross_workspace': asdict(cfg.cross_workspace),
         'memory': asdict(cfg.memory),
         'maintenance': asdict(cfg.maintenance),
     }

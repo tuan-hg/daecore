@@ -113,9 +113,9 @@ class IndexSignatureTests(unittest.TestCase):
         other = 'schema_version=1\n[[sources]]\nname="a"\npath="y"\n'
         self.assertNotEqual(self._load(base).index_signature(), self._load(other).index_signature())
 
-    def test_fusion_change_does_not_affect_signature(self) -> None:
-        base = 'schema_version=1\n[fusion]\nmode="rrf"\n[[sources]]\nname="a"\npath="x"\n'
-        other = 'schema_version=1\n[fusion]\nmode="tm2c2"\n[[sources]]\nname="a"\npath="x"\n'
+    def test_request_timeout_does_not_affect_index_signature(self) -> None:
+        base = 'schema_version=1\n[mcp]\ntool_timeout_sec=30\n[[sources]]\nname="a"\npath="x"\n'
+        other = 'schema_version=1\n[mcp]\ntool_timeout_sec=60\n[[sources]]\nname="a"\npath="x"\n'
         self.assertEqual(self._load(base).index_signature(), self._load(other).index_signature())
 
 

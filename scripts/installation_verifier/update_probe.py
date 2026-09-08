@@ -51,8 +51,17 @@ def snapshot(*, probe_models=False):
                     "chunking_contract_version",
                 ):
                     embedding[name] = storage.get_meta(conn, name)
+                # This script runs inside both the retained predecessor and
+                # the candidate. Refuse unknown layouts rather than count
+                # vectors using an identity owned by another schema.
+                relation = {'20': 'vec_chunks', '21': 'chunk_vectors'}.get(
+                    embedding['schema_version'],
+                )
+                if relation is None:
+                    raise RuntimeError('unsupported index schema in update verification')
                 for row in conn.execute(
-                    "SELECT chunks.*, vec_chunks.embedding AS _embedding FROM chunks LEFT JOIN vec_chunks ON vec_chunks.rowid=chunks.rowid"
+                    f"SELECT chunks.*, v.embedding AS _embedding FROM chunks "
+                    f"LEFT JOIN {relation} v ON v.rowid=chunks.rowid"
                 ):
                     row = dict(row)
                     if row["memory_id"] is not None:

@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -761,3 +762,23 @@ def pytest_collection_modifyitems(config, items):
             f"{len(empty_files)} test file(s) collected ZERO tests -- likely a "
             f"class-name typo or missing pattern: {empty_files}"
         )
+
+
+@pytest.fixture
+def native_text_searcher(tmp_path):
+    from daecore import storage
+    from daecore.retrieval.searcher import SemanticSearcher
+
+    path = tmp_path / 'index.db'
+    conn = storage.open_db(path)
+    storage.init_schema(conn, embed_dim=3)
+    instance = SemanticSearcher.__new__(SemanticSearcher)
+    instance._reranker_lock = threading.RLock()
+    instance._reranker_active = 0
+    instance.conn = conn
+    instance.resolved_db_path = str(path)
+    instance._drift = None
+    instance._reranker = None
+    instance._init_reranker = lambda: None
+    yield instance
+    instance.close()

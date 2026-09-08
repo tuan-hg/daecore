@@ -1,151 +1,47 @@
-"""Tests for daecore.retrieval — query_variant_pairs and matches_substring_for.
-
-Covers all three branches of query_variant_pairs:
-  - empty-variants path (blank/whitespace query_text)
-  - single-variant path (normal short query)
-  - multi-variant path (patched query_variants returning 3 items)
-
-And the full behaviour of matches_substring_for.
-"""
+"""Query forms share one role-aware model batch; text matching stays deterministic."""
 import unittest
-from unittest.mock import patch
+
+import pytest
 
 from daecore.retrieval import matches_substring_for, query_variant_pairs
 
 
 class _RecordingEmbedder:
-    """Fake embedder that records every text passed to .embed()."""
-
     def __init__(self):
-        self.calls: list[str] = []
+        self.calls = []
 
     def embed(self, texts, *, input_role):
-        assert input_role == "query"
         batch = list(texts)
-        self.calls.extend(batch)
-        return [[0.1] * 768 for _ in batch]
+        self.calls.append((batch, input_role))
+        return [[float(i)] for i in range(len(batch))]
 
 
-class QueryVariantPairsTests(unittest.TestCase):
-    """query_variant_pairs — all three code paths."""
+@pytest.mark.parametrize('query', ['', '   '])
+def test_empty_query_does_not_load_or_call_the_model(query):
+    model = _RecordingEmbedder()
+    assert query_variant_pairs(model, query) == []
+    assert model.calls == []
 
-    def setUp(self):
-        self.embedder = _RecordingEmbedder()
-        self.original_embedding = [0.9] * 768
 
-    # ------------------------------------------------------------------
-    # Branch 1: query_variants returns [] (empty / whitespace query_text)
-    # Lines 22-23 of retrieval.py: returns [(query_text, query_embedding)]
-    # ------------------------------------------------------------------
-    def test_empty_query_returns_original_pair_without_embed_call(self):
-        result = query_variant_pairs(self.embedder, "", self.original_embedding)
+@pytest.mark.parametrize('query,expected', [
+    ('How do retries work?', ['How do retries work?']),
+    ('What was fixed? How should retries work?',
+     ['What was fixed? How should retries work?', 'What was fixed', 'How should retries work']),
+])
+def test_every_form_is_encoded_once_in_one_batch_with_raw_text(query, expected):
+    model = _RecordingEmbedder()
+    assert query_variant_pairs(model, query) == [(text, [float(i)]) for i, text in enumerate(expected)]
+    assert model.calls == [(expected, 'query')]
 
-        self.assertEqual(result, [("", self.original_embedding)])
-        self.assertEqual(
-            self.embedder.calls,
-            [],
-            "embed() must NOT be called when query_variants returns []",
-        )
 
-    def test_whitespace_query_returns_original_pair_without_embed_call(self):
-        result = query_variant_pairs(self.embedder, "   ", self.original_embedding)
+@pytest.mark.parametrize('returned', [1, 4])
+def test_missing_or_extra_model_rows_cannot_shift_query_vectors(returned):
+    class Model:
+        def embed(self, texts, *, input_role):
+            return [[0.] for _ in range(returned)]
 
-        self.assertEqual(result, [("   ", self.original_embedding)])
-        self.assertEqual(self.embedder.calls, [])
-
-    # ------------------------------------------------------------------
-    # Branch 2: query_variants returns exactly 1 variant
-    # Lines 24-25 of retrieval.py: returns [(variants[0], query_embedding)]
-    # ------------------------------------------------------------------
-    def test_single_variant_reuses_caller_embedding_without_embed_call(self):
-        # A plain short query with no split boundary produces a single variant.
-        with patch("daecore.retrieval.facade.query_variants", return_value=["retries"]):
-            result = query_variant_pairs(
-                self.embedder, "retries", self.original_embedding
-            )
-
-        self.assertEqual(len(result), 1)
-        variant_text, variant_emb = result[0]
-        self.assertEqual(variant_text, "retries")
-        self.assertIs(
-            variant_emb,
-            self.original_embedding,
-            "Single-variant must reuse the caller-provided embedding unchanged",
-        )
-        self.assertEqual(
-            self.embedder.calls,
-            [],
-            "embed() must NOT be called for a single-variant query",
-        )
-
-    # ------------------------------------------------------------------
-    # Branch 3: query_variants returns multiple variants
-    # Lines 26-32 of retrieval.py: first pair reuses caller embedding;
-    # follow-up variants are embedded with the query role.
-    # ------------------------------------------------------------------
-    def test_multi_variant_first_pair_reuses_caller_embedding(self):
-        with patch(
-            "daecore.retrieval.facade.query_variants",
-            return_value=["q1", "q2", "q3"],
-        ):
-            result = query_variant_pairs(
-                self.embedder, "q1? q2? q3?", self.original_embedding
-            )
-
-        first_text, first_emb = result[0]
-        self.assertEqual(first_text, "q1")
-        self.assertIs(
-            first_emb,
-            self.original_embedding,
-            "First pair must reuse the caller-provided embedding",
-        )
-
-    def test_multi_variant_followups_embedded_with_query_role(self):
-        with patch(
-            "daecore.retrieval.facade.query_variants",
-            return_value=["q1", "q2", "q3"],
-        ):
-            query_variant_pairs(
-                self.embedder, "q1? q2? q3?", self.original_embedding
-            )
-
-        # embed() receives exactly the follow-up variants with the query role.
-        expected_embedded_texts = [
-            "q2",
-            "q3",
-        ]
-        self.assertEqual(
-            self.embedder.calls,
-            expected_embedded_texts,
-            "Follow-up variants must be embedded with the query role",
-        )
-
-    def test_multi_variant_result_length_and_followup_texts(self):
-        with patch(
-            "daecore.retrieval.facade.query_variants",
-            return_value=["q1", "q2", "q3"],
-        ):
-            result = query_variant_pairs(
-                self.embedder, "q1? q2? q3?", self.original_embedding
-            )
-
-        self.assertEqual(len(result), 3)
-        self.assertEqual(result[1][0], "q2")
-        self.assertEqual(result[2][0], "q3")
-        # Follow-up embeddings come from the embedder (list of 768 floats).
-        self.assertEqual(result[1][1], [0.1] * 768)
-        self.assertEqual(result[2][1], [0.1] * 768)
-
-    def test_multi_variant_prefix_not_applied_to_first_variant(self):
-        """The first variant is never passed to embed() — prefix is irrelevant for it."""
-        with patch(
-            "daecore.retrieval.facade.query_variants",
-            return_value=["q1", "q2"],
-        ):
-            query_variant_pairs(self.embedder, "q1? q2?", self.original_embedding)
-
-        # Only "q2" should appear in embed calls, never "q1".
-        self.assertNotIn("q1", self.embedder.calls)
+    with pytest.raises(ValueError):
+        query_variant_pairs(Model(), 'What was fixed? How should retries work?')
 
 
 class MatchesSubstringForTests(unittest.TestCase):

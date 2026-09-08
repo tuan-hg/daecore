@@ -358,6 +358,30 @@ def test_mcp_failure_preserves_a_started_but_incomplete_first_call() -> None:
     assert failed['first_call'] == 'recall'
 
 
+@pytest.mark.parametrize(('body', 'expected'), [
+    ('{"ok": true, "items": []}', True),
+    ('{"ok": false, "code": "activity_unavailable"}', False),
+    ('{"items": []}', False),
+    ('null', False),
+    ('unreadable', False),
+    ('', False),
+])
+def test_recent_context_probe_checks_the_tool_result_not_just_mcp_delivery(body, expected):
+    from types import SimpleNamespace
+
+    result = SimpleNamespace(isError=False, content=[SimpleNamespace(type='text', text=body)])
+    assert mcp_probe._ok(result, tool='recent_context') is expected
+    result.isError = True
+    assert not mcp_probe._ok(result, tool='recent_context')
+
+
+def test_recall_probe_rejects_a_tool_error_delivered_as_text():
+    from types import SimpleNamespace
+
+    result = SimpleNamespace(isError=False, content=[SimpleNamespace(type='text', text='ERROR: retrieval_changed')])
+    assert not mcp_probe._ok(result, tool='recall')
+
+
 def test_update_profile_requires_an_explicit_baseline(verify_installation) -> None:
     with pytest.raises(SystemExit) as caught:
         verify_installation.main(["--profile", "update"])
@@ -815,6 +839,7 @@ def test_the_probe_deadline_follows_the_first_call_it_measures(
         runner.PROBE_TIMEOUT_SEC
     )
     assert history_cap == runner.PROBE_TIMEOUT_SEC + 60.0
+    assert history_command[history_command.index('--first-call') + 1] == 'recent_context'
     assert runner.COLD_RECALL_PROBE_TIMEOUT_SEC >= 900.0
 
 

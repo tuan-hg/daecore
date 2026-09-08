@@ -871,43 +871,73 @@ def test_unlimited_tool_deadline_uses_a_finite_transport_safe_readiness_budget(
 
 
 def test_readiness_wait_and_tool_body_share_one_deadline(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.10')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '1')
     tool_runtime._reset_tool_runtime_for_tests()
     waits: list[float] = []
+    budgets: list[float] = []
+    clock = [10.0]
+    release = threading.Event()
+
+    class BudgetExecutor(ThreadPoolExecutor):
+        def submit(self, fn, /, *args, **kwargs):
+            future = super().submit(fn, *args, **kwargs)
+            result = future.result
+
+            def observe_budget(timeout=None):
+                if timeout is not None:
+                    budgets.append(timeout)
+                return result(timeout=timeout)
+
+            monkeypatch.setattr(future, 'result', observe_budget)
+            return future
 
     def _wait(timeout_sec: float) -> None:
         waits.append(timeout_sec)
-        time.sleep(0.07)
+        clock[0] += 0.07
 
     monkeypatch.setattr(tool_runtime, '_wait_content_path_ready', _wait)
-    started = time.perf_counter()
-    with pytest.raises(tool_runtime.McpError) as exc_info:
-        tool_runtime.run_mcp_tool(
-            'health',
-            None,
-            lambda: time.sleep(0.07) or 'late',
-            content_readiness=True,
-        )
-    elapsed = time.perf_counter() - started
+    monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
+    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', BudgetExecutor)
+    try:
+        with pytest.raises(tool_runtime.McpError) as exc_info:
+            tool_runtime.run_mcp_tool('health', None, lambda: release.wait(timeout=2), content_readiness=True)
+    finally:
+        release.set()
 
     assert waits == [0.10]
     assert exc_info.value.error.code == tool_runtime.MCP_TOOL_TIMEOUT_ERROR_CODE
-    assert elapsed < 0.13, 'warm wait must not receive a second execution budget'
-    time.sleep(0.08)
+    assert budgets == pytest.approx([0.03]), 'the worker receives only the remaining deadline'
     tool_runtime._reset_tool_runtime_for_tests()
 
 
 def test_late_finish_duration_starts_when_the_tool_body_starts(
     monkeypatch, tmp_path,
 ):
+    from contextlib import contextmanager
+
+    from daecore.operations import runtime as operations_runtime
+
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.08')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '1')
     tool_runtime._reset_tool_runtime_for_tests()
     release = threading.Event()
     observed: dict[str, float] = {}
+    clock = [10.0]
+    operation_scope = operations_runtime.operation_scope
+
+    @contextmanager
+    def delayed_admission(*args, **kwargs):
+        with operation_scope(*args, **kwargs):
+            clock[0] += 1.0
+            yield
+
+    monkeypatch.setattr(operations_runtime, 'operation_scope', delayed_admission)
+    monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
 
     def _wait(_timeout_sec: float) -> None:
         time.sleep(0.03)
@@ -917,10 +947,10 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
         release.wait(timeout=2.0)
         return 'done'
 
-    def _capture_release(future, _tool, _client, started, **_kwargs):
-        observed['reported_start'] = started
+    def _capture_release(future, _tool, _client, started_at, **_kwargs):
         release.set()
         future.result(timeout=2.0)
+        observed['reported_start'] = started_at[0]
         hard_exit_cancel = _kwargs.get('hard_exit_cancel')
         if hard_exit_cancel is not None:
             hard_exit_cancel.set()
@@ -934,7 +964,7 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
             'health', None, _body, content_readiness=True,
         )
 
-    assert observed['reported_start'] >= observed['body_started'] - 0.01
+    assert observed['reported_start'] == observed['body_started'] == 11.0
     tool_runtime._reset_tool_runtime_for_tests()
 
 

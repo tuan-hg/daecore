@@ -66,8 +66,8 @@ def test_memory_projection_reuses_packed_serving_vectors_in_bounded_batches(tmp_
     assert embedder.calls == [["missed"]]
     rows = candidate.execute(
         "SELECT chunks.memory_id, chunks.id, chunks.parent_id, "
-        "vec_chunks.embedding FROM chunks "
-        "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+        "chunk_vectors.embedding FROM chunks "
+        "JOIN chunk_vectors ON chunk_vectors.rowid = chunks.rowid "
         "WHERE chunks.memory_id IS NOT NULL ORDER BY chunks.memory_id"
     ).fetchall()
     assert all(str(row[1]) == str(row[2]) for row in rows)

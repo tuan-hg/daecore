@@ -189,44 +189,27 @@ class McpRememberTests(unittest.TestCase):
             finally:
                 self._reset_store(server)
 
-    def test_remember_describes_the_shape_recall_delivers_whole(self):
-        """The tool description carries the owned excerpt step as a number, so
-        the shape it asks for and the packet it produces cannot drift apart."""
-        from daecore.retrieval.context_composer import MEMORY_EXCERPT_LADDER_CHARS
-
+    def test_remember_describes_whole_passages_without_a_per_record_recall_cap(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         doc = server.remember.__doc__
-        self.assertIn(f'{MEMORY_EXCERPT_LADDER_CHARS[0]:,} characters', doc)
+        self.assertIn('Recall preserves selected passages', doc)
         self.assertIn('One decision or finding per call', doc)
-        self.assertIn('in the same turn', doc)
+        self.assertNotIn('1,200', doc)
 
-    def test_remember_output_flags_a_body_longer_than_recall_delivers_whole(self):
+    def test_remember_does_not_claim_a_fixed_per_record_excerpt_limit(self):
         from daecore.memory.remember import RememberDisposition, RememberWriteResult
-        from daecore.retrieval.context_composer import MEMORY_EXCERPT_LADDER_CHARS
         from tests._helpers.records import make_record
 
         _load_server_with_config(_BASIC_TOML)
         from daecore.server.tools.memory import _format_remember_success_body
 
-        whole = MEMORY_EXCERPT_LADDER_CHARS[0]
-        long_body = _format_remember_success_body(
-            RememberWriteResult(
-                record=make_record('a bundle of decisions ' * 80),
-                disposition=RememberDisposition.CREATED,
-            ),
-            durable_outbox=True,
+        body = _format_remember_success_body(
+            RememberWriteResult(record=make_record('a coherent decision ' * 80),
+                                disposition=RememberDisposition.CREATED), durable_outbox=True,
         )
-        self.assertIn(f'recall shows the first {whole:,}', long_body)
-        self.assertIn('split distinct insights into separate entries', long_body)
-
-        short_body = _format_remember_success_body(
-            RememberWriteResult(
-                record=make_record('one decision and its reason'),
-                disposition=RememberDisposition.CREATED,
-            ),
-            durable_outbox=True,
-        )
-        self.assertNotIn('length:', short_body)
+        self.assertIn('Stored', body)
+        self.assertNotIn('recall shows the first', body)
+        self.assertNotIn('length:', body)
 
     def test_near_duplicate_output_points_at_supersede(self):
         """The existing text was kept, so the caller must learn its wording was
@@ -381,8 +364,8 @@ class DormantRecallVisibilityTests(unittest.TestCase):
         from unittest.mock import patch
         with patch.object(server, '_search_recall_channels',
                           return_value=([], None, {})), \
-             patch.object(server, '_embed', return_value=[0.0] * 8):
-            return server.recall(query)
+             patch.object(server, '_embed', side_effect=lambda query: [(query, [0.0] * 8)]):
+            return server.recall(query, workspaces='all')
 
     def _close(self, server, store):
         drainer = server._state._outbox_drainer

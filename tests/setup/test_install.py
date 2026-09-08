@@ -1441,7 +1441,7 @@ class InstallPlanApprovalTests:
             authority.parent.mkdir(parents=True, exist_ok=True)
             authority.write_text(
                 packaged_authority_template_bytes().decode('utf-8')
-                + '\n[fusion]\nalpha = 0.7\n',
+                + '\n[mcp]\nrate_limit_per_min = 17\n',
                 encoding='utf-8',
             )
             return True, 0

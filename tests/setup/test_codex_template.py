@@ -57,7 +57,7 @@ def test_codex_template_wires_exactly_the_current_public_tools():
 
     assert len(set(wired)) == len(wired), f'duplicate tool blocks: {wired}'
     assert set(wired) == {
-        'recall', 'recall_timeline', 'recall_history', 'inspect_memory', 'remember',
+        'recall', 'recall_timeline', 'recent_context', 'inspect_memory', 'remember',
     }
     assert set(wired) <= set(PUBLIC_MCP_TOOL_NAMES)
 
@@ -105,7 +105,7 @@ def test_codex_template_renders_a_parseable_mcp_registration(monkeypatch, tmp_pa
     assert parsed['env']['DAECORE_DAEMON_PORT'] == '7424'
     assert parsed['env']['DAECORE_MCP_RATE_LIMIT_PER_MIN'] == '180'
     assert set(parsed['tools']) == {
-        'recall', 'recall_timeline', 'recall_history', 'inspect_memory', 'remember',
+        'recall', 'recall_timeline', 'recent_context', 'inspect_memory', 'remember',
     }
 
 

@@ -1,83 +1,62 @@
 """
-Daecore searcher — hybrid retrieval over SQLite (sqlite-vec + FTS5).
+Evidence search over encrypted exact-text entries.
 
 Two search modes:
-  * `search(query_embedding, ...)`  — dense cosine via sqlite-vec, threshold filter,
+  * `search(query_embedding, ...)` — exact dense cosine with a threshold filter,
     for callers that explicitly request the dense-only lane.
-  * `hybrid_search(query_text, query_embedding, ...)` — FTS5 BM25 + sqlite-vec
-    dense + RRF fusion + optional cross-encoder rerank.
+  * `hybrid_search(query_text, query_embedding, ...)` — FTS5 BM25 and one
+    bounded dense block pass for all forms, RRF fusion, then optional reranking.
 
 Result shape:
     {text, source, date, type, title, source_path, section_path, score}
 
 `text` is the public result-field name for `chunks.content`.
 """
+import hashlib
 import json
 import math
 import sqlite3
 import sys
 import threading
 import time
-from dataclasses import dataclass, replace
+from contextlib import ExitStack, contextmanager, nullcontext
+from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import Any
-
-import sqlite_vec
 
 from daecore import envconf, storage
 from daecore.memory.coordinates import governance
 from daecore.observability import profile_io as _profile_io
-from daecore.retrieval.adaptive_topk import AdaptiveTopKPolicy
 from daecore.retrieval.channel_fusion import (
     RERANK_MAX,
     FusedSearchResults,
-    shared_order,
 )
+from daecore.retrieval.selection import ChunkSelection
 from daecore.storage import decode_content_types, decode_posteriors
 from daecore.storage.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
 
 
 class SearchResults(list):
-    """A list subclass that carries adaptive-expansion metadata.
+    """Ranked exact texts with their qualification and memory-read status."""
 
-    Returned by `SemanticSearcher.search` / `hybrid_search` so callers
-    can inspect whether `AdaptiveTopKPolicy` re-ran the underlying
-    retrieval with a larger `top_k`. `expansion_metadata` is `None` when
-    the policy did NOT fire (the common case); a dict when it did, with
-    the shape documented in `_build_expansion_metadata`.
+    __slots__ = ("calibration_binding", "memory_degradation", "rerank_degradation", "memory_records")
 
-    Subclassing `list` preserves the existing `list[dict]` contract for
-    indexing, iteration, `len`, and JSON-serialization once unwrapped —
-    only attribute access exposes the new metadata, so existing callers
-    that don't know about expansion stay correct without changes.
-    """
-
-    __slots__ = ("expansion_metadata",)
-
-    def __init__(self, *args: Any, expansion_metadata: dict[str, Any] | None = None) -> None:
+    def __init__(self, *args: Any) -> None:
         super().__init__(*args)
-        self.expansion_metadata: dict[str, Any] | None = expansion_metadata
+        self.calibration_binding = None
+        self.memory_degradation = None
+        self.rerank_degradation = None
+        self.memory_records = {}
 
 
-def _build_expansion_metadata(
-    *,
-    triggers: list[str],
-    original_top_k: int,
-    expanded_top_k: int,
-) -> dict[str, Any]:
-    return {
-        "triggered": True,
-        "triggers": list(triggers),
-        "original_max_results": int(original_top_k),
-        "expanded_max_results": int(expanded_top_k),
-    }
+class RetrievalStateChanged(RuntimeError):
+    """Canonical projection changed repeatedly while retrieval was in flight."""
 
 
-# Module-level singleton policy. AdaptiveTopKPolicy is a frozen dataclass
-# with no per-call state; sharing one instance keeps construction off the
-# hot path while remaining trivially overridable in tests via
-# `monkeypatch.setattr(searcher_mod, "_ADAPTIVE_TOPK_POLICY", custom)`.
-_ADAPTIVE_TOPK_POLICY = AdaptiveTopKPolicy()
+@dataclass(eq=False)
+class _DenseCacheOwner:
+    retired: bool = False
 
 
 def _reranking_unserved() -> bool:
@@ -121,87 +100,9 @@ _RERANK_MODES = frozenset({'replace', 'off'})
 # Release reranker identity comes from storage.RERANKER_MODEL. Imported lazily
 # inside the searcher to keep module imports cheap.
 
-# Vocabulary preflight: for short queries (≤ this many tokens), if ANY
-# token is absent from the corpus FTS vocabulary, the BM25 lane is
-# skipped for that variant — an out-of-vocab term proves the lexical
-# lane cannot match, but says nothing about semantic neighbors, so the
-# dense lane always runs. Long queries are exempt because off-topic
-# noise words are common and shouldn't gate the lexical lane.
-_VOCAB_PREFLIGHT_MAX_TOKENS = 5
+_QUERY_VARIANT_MAX = 3
+_QUERY_PAGE_CACHE_KIB = 32 * 1024
 
-# The global cross-workspace posture admits foreign corpus rows only above an
-# embedder-calibrated cosine floor. This is an eligibility rule, not a reason
-# to skip the reranker. Local and installation-global memory rows are exempt.
-_DEFAULT_FOREIGN_DENSE_FLOOR = 0.30
-_FOREIGN_DENSE_FLOORS_BY_PREFIX = {
-    'Alibaba-NLP/gte-modernbert': 0.64,
-}
-
-
-def _foreign_dense_floor_for(model_id: str) -> float:
-    """Return the foreign-row cosine floor for the configured embedder."""
-    for prefix, value in _FOREIGN_DENSE_FLOORS_BY_PREFIX.items():
-        if model_id.startswith(prefix):
-            return value
-    return _DEFAULT_FOREIGN_DENSE_FLOOR
-
-
-# Original query + at most one conservative multi-hop subquery. Each variant
-# runs its own dense pass per lane (corpus + memory), so this cap and
-# DAECORE_DENSE_EXACT_MAX_ROWS jointly bound worst-case dense time:
-# 2 variants x 2 lanes = 4 exact scans, ~13us/row x 50k rows ≈ 0.65s each,
-# ≈ 2.6s worst case — inside the 5s p95 operation budget.
-_QUERY_VARIANT_MAX = 2
-
-# sqlite-vec refuses a KNN query whose `k` exceeds this ("k value in knn query
-# too large, provided 4097 and the limit is 4096"), so the MATCH operator
-# CANNOT answer a pool request wider than the cap — clamping `k` is the only
-# way to keep that query legal. On a corpus larger than the cap the clamp is
-# also a recall cut: every full-corpus pool consumer post-filters (source,
-# facet, workspace, channel membership) AFTER the dense lane, and a row the
-# filter would admit can sit arbitrarily deep in raw cosine order. Past the cap
-# the exact scan below serves the pool instead; the clamp survives only as the
-# fallback when that scan is unavailable, and then it degrades LOUDLY.
-_SQLITE_VEC_KNN_LIMIT = 4096
-
-# Depth of the SHARED fused rank basis (`hybrid_rank`, the cross-channel
-# fallback ORDER key). 4x the KNN cap: strictly deeper than the pre-exact-scan
-# world ever ranked, while keeping the shared fusion's cost bounded as the
-# corpus grows — the exact scan may rank the whole corpus for candidate
-# ACCESS, but a fallback comparison key needs nowhere near that depth, and a
-# candidate past it in both lanes still orders by its corpus-wide dense
-# cosine (`_shared_rank` tier 2), never by channel identity. Without this
-# bound every `recall` RRF-fused corpus-length rank lists per variant on the
-# hottest serving path, growing linearly with every refresh.
-_SHARED_RANK_BASIS_DEPTH = 4 * _SQLITE_VEC_KNN_LIMIT
-
-# Exact fp32 cosine over every stored vector — the tier-0 dense posture, with
-# no depth ceiling. `vec_distance_cosine` reproduces the vec0 KNN distances
-# exactly (identical values, identical top-k membership), so widening a pool
-# past the KNN cap changes only how deep the ranking goes, not what it means.
-# Two shape details are load-bearing:
-#   * the alias is NOT `distance` — `vec_chunks` is a vec0 table with a hidden
-#     `distance` column, and a bare `distance` in WHERE binds to that hidden
-#     column (silently matching nothing) rather than to the computed value.
-#   * NULLS LAST — sqlite-vec emits NULL cosine distance for a zero vector and
-#     SQLite sorts NULL first, so without this a zero vector would take rank 1
-#     and consume a slot under `LIMIT`.
-_DENSE_EXACT_SCAN_SQL = (
-    'SELECT rowid, vec_distance_cosine(embedding, ?) AS dense_distance '
-    'FROM vec_chunks ORDER BY dense_distance NULLS LAST LIMIT ?'
-)
-
-# Typed code for a dense pool that could not be served at the requested depth.
-DENSE_POOL_TRUNCATED = 'dense_pool_truncated'
-
-# Rowids per chunk-hydration statement. Under the lowest SQLITE_MAX_VARIABLE_NUMBER
-# any supported build compiles with, so the batch size never has to track it.
-_FETCH_ROWS_BATCH = 900
-
-# One bounded retry can recover a sibling-crowded head without turning one
-# query into repeated corpus-deep retrieval. Result budgets remain caps, not a
-# promise to scan until every requested parent slot is filled.
-_PARENT_DEDUPE_RETRY_FACTOR = 8
 
 _WH_WORDS = ("what", "why", "how", "where", "when", "who", "which")
 
@@ -216,31 +117,6 @@ def resolve_rerank_mode() -> str:
         )
     return mode
 
-@dataclass(frozen=True)
-class DenseDegradation:
-    """A dense pool that was served shallower than the caller asked for.
-
-    Carries the numbers a reader needs to judge the loss — how deep the pool
-    was requested, how deep it was actually served, how large the corpus is —
-    plus why the exact scan could not cover it. Exposed on the searcher as
-    `dense_degradation` (same shape as `drift_report`) so a caller reads the
-    ceiling instead of inferring it from a short result list.
-    """
-
-    code: str
-    reason: str
-    requested: int
-    served: int
-    corpus: int
-
-    @property
-    def message(self) -> str:
-        return (
-            f'{self.code}: a {self.requested}-vector dense pool was requested '
-            f'over {self.corpus} vectors but only the {self.served} nearest '
-            f'were served ({self.reason}). Rows a structural filter would '
-            f'admit past that depth cannot surface.'
-        )
 
 
 @dataclass(frozen=True)
@@ -267,40 +143,13 @@ class RerankDegradation:
 
 
 def _is_finite_distance(value) -> bool:
-    """Whether a raw cosine distance can become a similarity at all.
-
-    NULL means absent (sqlite-vec scores a zero vector that way). A non-finite
-    float is the dangerous case: `_dense_pairs` clamps the derived similarity
-    into [-1, 1], and a clamped NaN emerges as 1.0 — an exact match — so it has
-    to be dropped BEFORE the clamp rather than filtered after it.
-    """
+    """Reject absent or non-finite native model scores before ordering."""
     if value is None:
         return False
     try:
         return math.isfinite(float(value))
     except (TypeError, ValueError):
         return False
-
-
-def _dense_pairs(rows, distance_key: str = 'distance'):
-    """Rows -> [(rowid, cosine_similarity), ...] for any dense query form.
-
-    Non-finite distances are dropped HERE, before the clamp, for every form
-    at once: the clamp turns a non-finite distance into ±1.0, and on the
-    exact-scan form — whose SQL carries no finite upper bound the way the
-    KNN form does — a ``-inf`` from a degenerate stored vector would
-    otherwise clamp to 1.0 and take rank 1 on every corpus-deep query.
-    NULL (sqlite-vec's zero-vector answer, and how SQLite surfaces NaN) is
-    caught by the same predicate.
-    Cosine distance is mathematically in [0, 2], but float32 arithmetic can
-    round an exact or near-exact match just below zero. Preserve that best hit
-    and clamp only the reported similarity to its valid range.
-    """
-    return [
-        (int(r['rowid']), max(-1.0, min(1.0, 1.0 - float(r[distance_key]))))
-        for r in rows
-        if _is_finite_distance(r[distance_key])
-    ]
 
 
 def _degrade_note(searcher, detail: str) -> None:
@@ -362,40 +211,90 @@ class SemanticSearcher:
     _fusion_only_noted = False
     _rerank_degradation: RerankDegradation | None = None
 
-    # Class-level default so a searcher built without __init__ (test doubles
-    # via __new__) still applies the foreign-row eligibility floor safely.
-    _foreign_dense_floor = _DEFAULT_FOREIGN_DENSE_FLOOR
-
-    # Same reason: a __new__-built searcher must answer "was the dense pool
-    # truncated?" with "no" rather than raising, and must announce by default.
-    _dense_truncation_noted = False
     _announce_drift = True
 
     @property
-    def _dense_degradation(self) -> DenseDegradation | None:
-        """THREAD-LOCAL per-query state on the process-wide singleton.
+    def conn(self):
+        local = self.__dict__.get('_query_connections')
+        active = getattr(local, 'connection', None) if local is not None else None
+        return active if active is not None else self.__dict__.get('_base_connection')
 
-        Up to `tool_runtime`'s worker-pool width of MCP tool calls run
-        retrieval concurrently on this one searcher, each resetting the
-        record at its entry point and reading it after retrieval returns.
-        A plain attribute let one query's reset land between another's
-        `_record_dense_truncation` and its read — erasing (or donating) a
-        truncation record across queries. Thread-local storage gives each
-        worker exactly the record its own query produced; the write and
-        the read share a thread by construction (one tool call, one worker).
+    @conn.setter
+    def conn(self, connection):
+        self._base_connection = connection
+        self._dense_cache_owner = _DenseCacheOwner()
+        self._dense_cache = None
+        from daecore.storage.read_pool import ReadPool
+
+        if connection is not None and self.__dict__.get('_query_readers') is None:
+            self._query_readers = ReadPool(self._open_query_reader)
+        if '_query_connections' not in self.__dict__:
+            self._query_connections = threading.local()
+
+    def _open_query_reader(self):
+        connection = storage.open_db_readonly(self.resolved_db_path, allow_wal=True)
+        try:
+            # The default 2 MiB cache repeatedly decrypts the same metadata
+            # pages during eligibility joins. Eight readers reserve 256 MiB
+            # here, within the shared search-cache and active-buffer envelope.
+            connection.execute(f'PRAGMA cache_size=-{_QUERY_PAGE_CACHE_KIB}')
+            return connection
+        except BaseException:
+            connection.close()
+            raise
+
+    @contextmanager
+    def read_snapshot(self, *, workspace_ids=None, include_memory=True, include_vectors=True):
+        """Use one SQLite snapshot per query without serializing native inference.
+
+        A query owns its read connection. Concurrent requests cannot commit or
+        roll back each other's transactions on the shared searcher, and an
+        outbox writer cannot change candidate text halfway through reranking.
         """
-        tls = self.__dict__.get('_dense_degradation_tls')
-        return getattr(tls, 'record', None) if tls is not None else None
+        if getattr(self._query_connections, 'connection', None) is not None:
+            yield
+            return
+        from daecore.memory.backend_errors import MemoryQueryChanged
+        from daecore.storage.search_atoms import search_revision
 
-    @_dense_degradation.setter
-    def _dense_degradation(self, record: DenseDegradation | None) -> None:
-        tls = self.__dict__.get('_dense_degradation_tls')
-        if tls is None:
-            # Lazy for __new__-built test searchers; the production
-            # instance creates it in __init__, before any worker exists.
-            tls = threading.local()
-            self.__dict__['_dense_degradation_tls'] = tls
-        tls.record = record
+        readers = self.__dict__.get('_query_readers')
+        if self.__dict__.get('_closed', False):
+            raise RetrievalStateChanged('the searcher closed or is reloading')
+        if readers is None:
+            raise FileNotFoundError('the search index has not been built')
+        changed = None
+        with readers.acquire() as connection:
+            try:
+                connection.execute('BEGIN')
+                self._query_connections.connection = connection
+                self._query_connections.dense_owner = self._dense_cache_owner
+                try:
+                    revision_scope = dict(workspace_ids=workspace_ids, include_memory=include_memory,
+                                          include_vectors=include_vectors)
+                    before = search_revision(connection, **revision_scope)
+                    yield before
+                except (MemoryQueryChanged, RetrievalStateChanged) as exc:
+                    # A canonical-store or policy change invalidates the
+                    # result, not this handle after successful cleanup.
+                    changed = exc
+                finally:
+                    connection.rollback()
+                    # An attachment shares the outer transaction and cannot
+                    # be detached while SQLite still holds its read snapshot.
+                    if any(row[1] == 'canonical_memory' for row in connection.execute('PRAGMA database_list')):
+                        connection.execute('DETACH DATABASE canonical_memory')
+                after = search_revision(connection, **revision_scope)
+            finally:
+                self._query_connections.connection = None
+                self._query_connections.dense_owner = None
+        # The transaction ended cleanly. A newer committed revision invalidates
+        # this result, not the healthy reader we can reuse for the retry.
+        if changed is not None:
+            raise changed
+        if before != after or readers is not self.__dict__.get('_query_readers'):
+            raise RetrievalStateChanged('the search index changed during retrieval')
+
+
 
     def __init__(
         self,
@@ -417,6 +316,8 @@ class SemanticSearcher:
         self._reranker_model = reranker_model
         self.conn: sqlite3.Connection | None = None
         self._reranker = None
+        self._reranker_lock = threading.RLock()
+        self._reranker_active = 0
         # True only after one successful inference, not merely session
         # construction. DirectML can defer substantial graph/provider work to
         # the first run, so object residency alone is not a truthful warmth
@@ -438,14 +339,6 @@ class SemanticSearcher:
         self._drift: storage.DriftReport | None = None
         self._parent_geometry_available = False
         self._announce_drift = announce_drift
-        self._dense_degradation: DenseDegradation | None = None
-        self._dense_truncation_noted = False
-        self._rowids_cache: dict[str, set[int]] = {}
-        self._facet_rowids_cache: dict[tuple, set[int]] = {}
-        self._workspace_rowids_cache: dict[tuple, set[int]] = {}
-        self._foreign_dense_floor = _foreign_dense_floor_for(
-            self._effective_embedder_model(),
-        )
         self._load()
 
     def _effective_embedder_model(self) -> str:
@@ -471,24 +364,13 @@ class SemanticSearcher:
         breaker holds failures; cleared by the next successful rerank."""
         return self._rerank_degradation
 
-    @property
-    def dense_degradation(self) -> DenseDegradation | None:
-        """The LAST query's dense-pool shortfall (None if it was complete).
-
-        Reset at the top of every public retrieval entry point and re-recorded
-        by the lane that truncates, so a post-retrieval read describes the pool
-        that query actually ran over — a transient scan failure never outlives
-        its own query, and the structural corpus-size ceiling re-records on
-        every corpus-deep pool. Thread-local on the shared daemon searcher:
-        a concurrent query's reset or record never crosses threads.
-        """
-        return self._dense_degradation
 
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
 
     def _load(self):
+        self._closed = False
         self._drift = None
         self._parent_geometry_available = False
         # Resolve a logical index path to its installed generation before the
@@ -546,108 +428,29 @@ class SemanticSearcher:
         self.close()
         # A rebuild changes the corpus size the ceiling is judged against, so
         # the prior verdict says nothing about the new generation.
-        self._dense_degradation = None
-        self._dense_truncation_noted = False
-        self._vocab_cache = None
-        self._rowids_cache: dict[str, set[int]] = {}
-        self._known_zones_cache = None
         self._load()
 
-    def invalidate_caches(self):
-        """Drop per-searcher caches without releasing the SQLite handle.
-
-        Used by the live-reindex path: the index file changed in place
-        (delta insert/delete) but the connection is still valid because
-        SQLite handles concurrent writers. Only derived state computed
-        against the old chunk set needs to be flushed.
-
-        Today this is `_vocab_cache` (drives the vocab-preflight
-        short-circuit in `hybrid_search`). Without invalidation, a
-        newly-added document with a fresh term would be committed to
-        SQLite but unretrievable for short queries — `_vocab` still
-        reports the OLD vocabulary so `_query_definitely_misses`
-        returns True and short-circuits. Future per-instance caches
-        belong here too.
-        """
-        self._vocab_cache = None
-        self._rowids_cache: dict[str, set[int]] = {}
-        self._facet_rowids_cache: dict[tuple, set[int]] = {}
-        self._workspace_rowids_cache: dict[tuple, set[int]] = {}
-        self._known_zones_cache = None
-        self._chunks_has_mc = None
-
     def close(self):
-        """Release the SQLite handle. Required on Windows before unlinking."""
-        if self.conn is not None:
-            try:
-                self.conn.close()
-            except Exception:
-                pass
-            self.conn = None
-        self._parent_geometry_available = False
-        self._vocab_cache = None
-        self._rowids_cache: dict[str, set[int]] = {}
-        self._facet_rowids_cache: dict[tuple, set[int]] = {}
-        self._workspace_rowids_cache: dict[tuple, set[int]] = {}
-        self._known_zones_cache = None
-        self._chunks_has_mc = None
-
-    @property
-    def _vocab(self) -> set[str]:
-        """Corpus FTS vocabulary, lazily materialized from `chunks_fts_vocab`.
-
-        Cost: one SELECT * over the FTS5 vocab virtual table on first
-        access (~5-20ms for a few thousand chunks). Cached per searcher
-        instance; invalidated on `reload()` / `close()`.
-
-        Returns an empty set when the connection is closed or the
-        `chunks_fts_vocab` virtual table can't be opened (older
-        schemas, FTS5 disabled). Empty set means preflight always
-        passes — fail-open on the latency optimization, never block a
-        real query.
-        """
-        cached = getattr(self, '_vocab_cache', None)
-        if cached is not None:
-            return cached
-        if self.conn is None:
-            self._vocab_cache = set()
-            return self._vocab_cache
+        """Retire readers; active snapshots keep ownership until their calls end."""
+        self._closed = True
+        owner = self._dense_cache_owner
+        owner.retired = True
+        if self._dense_cache is not None:
+            self._dense_cache.discard(owner)
+            self._dense_cache = None
+        connection = self.__dict__.get('_base_connection')
+        self._base_connection = None
+        readers = self.__dict__.get('_query_readers')
+        self._query_readers = None
         try:
-            rows = self.conn.execute(
-                "SELECT term FROM chunks_fts_vocab"
-            ).fetchall()
-            self._vocab_cache = {r[0].lower() for r in rows if r and r[0]}
-        except DB_ERRORS:
-            # FTS5 vocab table can be unavailable (e.g. mid-rebuild,
-            # schema variant). Fail open — let the full pipeline run.
-            self._vocab_cache = set()
-        return self._vocab_cache
-
-    def _query_definitely_misses(self, query_text: str) -> bool:
-        """Vocabulary preflight: can the LEXICAL lane definitely not match?
-
-        Returns True only when ALL of:
-          - query has ≤ `_VOCAB_PREFLIGHT_MAX_TOKENS` tokens
-          - corpus vocab is non-empty (fail-open if it is unknown)
-          - at least one query token is absent from the corpus vocab
-
-        True skips only the BM25 lane for this variant; the dense lane
-        always runs. False is the safe default: both lanes run.
-        """
-        vocab = self._vocab
-        if not vocab:
-            return False
-        # Cheap tokenization that mirrors FTS5's unicode61 split-on-non-word
-        # behavior closely enough for vocab comparison. A more careful split
-        # would only matter if a query token edge-case slipped through both
-        # vocab AND BM25; the cost would be the few false-misses this catches.
-        import re as _re
-        tokens = [t for t in _re.split(r'\W+', query_text.lower()) if t]
-        if not tokens:
-            return False
-        if len(tokens) > _VOCAB_PREFLIGHT_MAX_TOKENS:
-            return False
-        return any(t not in vocab for t in tokens)
+            if readers is not None:
+                readers.close()
+        finally:
+            try:
+                if connection is not None:
+                    connection.close()
+            finally:
+                self._parent_geometry_available = False
 
     def __enter__(self):
         return self
@@ -700,6 +503,14 @@ class SemanticSearcher:
     # ------------------------------------------------------------------
 
     def _init_reranker(self):
+        with self._reranker_lock:
+            # Retired sessions remain resident until their last in-flight call
+            # returns. Loading a replacement sooner can double device memory.
+            if self._reranker is None and self._reranker_active:
+                return
+            self._init_reranker_locked()
+
+    def _init_reranker_locked(self):
         # Retry pacing and suspect latching live in the shared breaker; this
         # method only distinguishes the DESIGNED fusion-only posture (the
         # active profile registers no rerank realization) from a degraded one.
@@ -709,7 +520,7 @@ class SemanticSearcher:
         if self._reranker_init_attempted:
             if self._reranker is not None:
                 return
-            if self._reranker_failed_at is None:
+            if self._reranker_unserved:
                 return
             if not circuit.should_attempt(ModelRole.RERANKING):
                 return
@@ -737,6 +548,7 @@ class SemanticSearcher:
             snapshot = circuit.snapshot(ModelRole.RERANKING)
             self._reranker = None
             self._reranker_warmed = False
+            self._reranker_failed_at = _time.monotonic()
             self._rerank_degradation = RerankDegradation(
                 code='rerank-suspended',
                 reason=snapshot.last_failure_reason or snapshot.state,
@@ -786,591 +598,234 @@ class SemanticSearcher:
                 code='rerank-failed', reason=reason,
             )
 
-    def _warm_reranker(self) -> bool:
-        """Initialize and execute one representative reranker batch.
-
-        Session construction is not enough on accelerator providers that defer
-        graph compilation or kernel setup until the first inference. A
-        The synthetic batch matches the active runtime batch shape without
-        touching corpus or memory content. Warmup is best-effort: a failed
-        probe stays visibly cold and the ordinary recall path can retry.
-        """
-        self._init_reranker()
-        if self._reranker is None:
-            self._reranker_warmed = False
-            return False
+    @contextmanager
+    def _reranker_session(self):
+        """Retain one session for a call without locking native inference."""
+        with self._reranker_lock:
+            self._init_reranker()
+            session = self._reranker
+            degradation = self._rerank_degradation if session is None else None
+            if session is not None:
+                self._reranker_active += 1
         try:
-            batch_size = int(getattr(self._reranker, 'batch_size', 16))
-            warmup_inputs = getattr(self._reranker, 'warmup_inputs', None)
-            if callable(warmup_inputs):
-                query, passages = warmup_inputs(batch_size=batch_size)
-            else:
-                query = 'warmup retrieval query'
-                passages = [
-                    'Warmup context passage for local retrieval inference.'
-                    for _ in range(batch_size)
-                ]
-            scores = list(self._reranker.rerank(
-                query,
-                passages,
-                batch_size=batch_size,
-            ))
-        except Exception as exc:  # noqa: BLE001 — warmup remains fail-soft
-            import sys as _sys
-            import time as _time
+            yield session, degradation
+        finally:
+            if session is not None:
+                with self._reranker_lock:
+                    self._reranker_active -= 1
 
-            from daecore.inference.profile import ModelRole, circuit
-
-            # A session whose representative probe failed must not stay
-            # installed: `_rerank` invokes any non-None session, so the next
-            # recall would pay the deferred first-inference work inline — the
-            # exact cold cost warmup exists to absorb. Tear down into the
-            # failed/backoff state (`_init_reranker` owns the retry), which
-            # also reads as "serve fusion-only" to the warm-admission gate.
-            reason = f'warmup probe failed: {type(exc).__name__}: {exc}'
-            circuit.note_failure(ModelRole.RERANKING, reason)
-            self._reranker = None
-            self._reranker_warmed = False
-            self._reranker_failed_at = _time.monotonic()
-            self._rerank_degradation = RerankDegradation(
-                code='rerank-failed', reason=reason,
-            )
-            print(
-                f'daecore: reranker warmup probe failed '
-                f'({type(exc).__name__}: {exc}); serving fusion-only until '
-                f'the reranker retry succeeds',
-                file=_sys.stderr,
-            )
-            return False
-        if len(scores) == len(passages):
-            from daecore.inference.profile import ModelRole, circuit
-
-            circuit.note_success(ModelRole.RERANKING)
-            self._reranker_warmed = True
-            self._rerank_degradation = None
-            return True
-        # A wrong-shape probe result is a failed probe: same teardown, same
-        # backoff, so the warm-admission gate cannot wedge on a session that
-        # will never report warm.
-        import time as _time
-
+    def _reranker_failed(self, session, reason: str) -> RerankDegradation:
+        """Count a failed session once, even when several active calls fail."""
         from daecore.inference.profile import ModelRole, circuit
 
-        reason = 'warmup probe returned the wrong score count'
-        circuit.note_failure(ModelRole.RERANKING, reason)
-        self._reranker = None
-        self._reranker_warmed = False
-        self._reranker_failed_at = _time.monotonic()
-        self._rerank_degradation = RerankDegradation(
-            code='rerank-failed', reason=reason,
-        )
-        return False
+        degradation = RerankDegradation(code='rerank-failed', reason=reason)
+        with self._reranker_lock:
+            if self._reranker is session:
+                circuit.note_failure(ModelRole.RERANKING, reason)
+                self._reranker = None
+                self._reranker_warmed = False
+                self._reranker_failed_at = time.monotonic()
+                self._rerank_degradation = degradation
+                print(
+                    f'daecore: reranker failed ({reason}); returning fusion-order candidates',
+                    file=sys.stderr,
+                )
+        return degradation
+
+    def _reranker_succeeded(self, session) -> None:
+        from daecore.inference.profile import ModelRole, circuit
+
+        with self._reranker_lock:
+            # A late success cannot resurrect a session retired by another call.
+            if self._reranker is session:
+                circuit.note_success(ModelRole.RERANKING)
+                self._reranker_warmed = True
+                self._rerank_degradation = None
+
+    def _warm_reranker(self) -> bool:
+        """Load and warm once; the lock covers only this cold transition."""
+        with self._reranker_lock:
+            self._init_reranker()
+            session = self._reranker
+            if session is None:
+                return False
+            if self._reranker_warmed:
+                return True
+            try:
+                batch_size = int(getattr(session, 'batch_size', 16))
+                warmup_inputs = getattr(session, 'warmup_inputs', None)
+                if callable(warmup_inputs):
+                    query, passages = warmup_inputs(batch_size=batch_size)
+                else:
+                    query = 'warmup retrieval query'
+                    passages = ['Warmup context passage for local retrieval inference.'] * batch_size
+                scores = list(session.rerank(query, passages, batch_size=batch_size))
+                if len(scores) != len(passages) or any(not _is_finite_distance(score) for score in scores):
+                    raise ValueError('warmup probe returned invalid scores')
+            except Exception as exc:  # noqa: BLE001 - model faults preserve fusion retrieval
+                self._reranker_failed(session, f'warmup probe failed: {type(exc).__name__}: {exc}')
+                return False
+            self._reranker_succeeded(session)
+            return True
 
     # ------------------------------------------------------------------
     # Retrieval primitives — return ordered lists of chunk rowids
     # ------------------------------------------------------------------
 
-    def _dense_retrieve(self, query_embedding, top_n):
-        """Returns [(rowid, similarity), ...] sorted by descending similarity.
+    def _dense_retrieve(self, query_embedding, top_n, *, selection=None):
+        return self._dense_retrieve_many([query_embedding], top_n, selection=selection)[0]
 
-        A pool up to sqlite-vec's KNN cap is served by the MATCH operator.
-        Anything wider is served by an exact full scan, because the callers
-        that ask for a full-corpus pool (`search` under a source filter,
-        `hybrid_search` under any structural filter, `fused_channel_search`
-        for every channel) post-filter the pool and would otherwise lose every
-        matching row ranked past the cap without saying so.
-        """
-        if self.conn is None or top_n <= 0:
-            return []
-        if query_embedding is None:
-            return []  # no query vector (embedder unavailable) -> lexical lane only
-        if self._drift is not None and not self._drift.dense_usable:
-            return []  # dense suppressed by a drift verdict (wrong-shape/mismatched vectors)
-        top_n = int(top_n)
-        blob = sqlite_vec.serialize_float32(list(query_embedding))
-        if top_n > _SQLITE_VEC_KNN_LIMIT:
-            rows = self._dense_exact_scan(blob, top_n)
-            if rows is not None:
-                return _dense_pairs(rows, 'dense_distance')
-            # The scan was refused and already recorded the shortfall; the
-            # clamped KNN is the only lane left that sqlite-vec will run.
-            top_n = _SQLITE_VEC_KNN_LIMIT
-        rows = self.conn.execute(
-            'SELECT rowid, distance FROM vec_chunks '
-            'WHERE embedding MATCH ? AND k = ? AND distance < 3.4028235e38 '
-            'ORDER BY distance',
-            (blob, top_n),
-        ).fetchall()
-        # The finite float32 upper bound excludes NULL/NaN without imposing a
-        # zero lower bound that could discard a near-identical hit rounded
-        # just negative; `_dense_pairs` documents the residual Python checks.
-        return _dense_pairs(rows)
+    def _dense_retrieve_many(self, query_embeddings, top_n, *, selection=None):
+        """One eligible block read serves all query forms, including inspection."""
+        if self.conn is None or top_n <= 0 or self._drift is not None and not self._drift.dense_usable:
+            return [[] for _ in query_embeddings]
+        from daecore.retrieval.dense import BLOCK_CACHE, retrieve
 
-    def _dense_retrieve_within(self, query_embedding, rowids, top_n=None):
-        """Returns [(rowid, similarity), ...] ranked WITHIN `rowids` only.
+        selected = selection if selection is not None else ChunkSelection()
+        self._dense_cache = BLOCK_CACHE
+        with self.read_snapshot():
+            return retrieve(self.conn, self._query_connections.dense_owner, query_embeddings, int(top_n), selected)
 
-        `_dense_retrieve` ranks the whole corpus, so a caller holding a small
-        row set could not get its nearest member by asking for a depth equal to
-        the set size: the window is global, and on a corpus-dominated index
-        every slot can be filled by rows outside the set before the set's own
-        best one is reached. Constraining the KNN query with `rowid IN (...)`
-        makes the ranking itself scoped, so the answer no longer depends on how
-        deep the set's rows happen to sit globally.
-
-        `top_n` is the depth WITHIN the set (None = the whole set). Because the
-        constraint is applied before `k`, each batch's `k` selects among that
-        batch's members only, so merging the batches and re-sorting yields the
-        exact in-set order.
-
-        A scoped query is NOT a truncation of the global pool, so it never
-        records a `dense_degradation`: nothing was requested at a depth the
-        lane could not serve. The batch size keeps one statement's parameters
-        (vector + k + rowids) under the lowest SQLITE_MAX_VARIABLE_NUMBER, and
-        being far below sqlite-vec's KNN cap it also keeps `k` legal.
-
-        A batch of exactly ONE rowid takes the direct distance form instead.
-        SQLite rewrites a single-value `IN` to `rowid = ?`, and sqlite-vec
-        answers an equality-constrained KNN query with NO ROWS AT ALL — which
-        would make a workspace holding one memory row report "no match" for
-        every query. Duplicates are collapsed first so that rewrite cannot be
-        reached by a repeated rowid either. The direct form is a vec0 point
-        lookup, so the branch costs nothing.
-        """
-        if self.conn is None or query_embedding is None:
-            return []
-        if self._drift is not None and not self._drift.dense_usable:
-            return []  # dense suppressed by a drift verdict
-        ids = list(dict.fromkeys(int(r) for r in rowids))
-        if not ids:
-            return []
-        if top_n is not None:
-            top_n = int(top_n)
-            if top_n <= 0:
-                return []
-        blob = sqlite_vec.serialize_float32(list(query_embedding))
-        pairs: list[tuple[int, float]] = []
-        for start in range(0, len(ids), _FETCH_ROWS_BATCH):
-            batch = ids[start:start + _FETCH_ROWS_BATCH]
-            if len(batch) == 1:
-                # The finite upper bound carries the same weight it does on the
-                # KNN form: a NULL/NaN distance must not become a similarity.
-                # `_dense_pairs` clamps, and a clamped NaN reads as 1.0 — a
-                # perfect match, on the lane a one-memory-row workspace always
-                # takes.
-                sql = (
-                    'SELECT rowid, vec_distance_cosine(embedding, ?) AS '
-                    'dense_distance FROM vec_chunks WHERE rowid = ? '
-                    'AND vec_distance_cosine(embedding, ?) < 3.4028235e38'
-                )
-                params = (blob, batch[0], blob)
-                distance_key = 'dense_distance'
-            else:
-                depth = len(batch) if top_n is None else min(top_n, len(batch))
-                placeholders = ','.join('?' * len(batch))
-                sql = (
-                    'SELECT rowid, distance FROM vec_chunks '
-                    'WHERE embedding MATCH ? AND k = ? '
-                    f'AND distance < 3.4028235e38 AND rowid IN ({placeholders}) '
-                    'ORDER BY distance'
-                )
-                params = (blob, min(depth, _SQLITE_VEC_KNN_LIMIT), *batch)
-                distance_key = 'distance'
-            try:
-                rows = self.conn.execute(sql, params).fetchall()
-            except DB_OPERATIONAL_ERRORS as e:
-                if not _is_schema_shape_fault(e):
-                    raise
-                # A partial set reads as a genuine in-set ranking, so abandon
-                # the whole query the way `_fetch_rows` does.
-                _degrade_note(self, str(e))
-                return []
-            # `_dense_pairs` drops non-finite distances centrally, before
-            # the similarity clamp that would carry them through as ±1.0.
-            pairs.extend(_dense_pairs(rows, distance_key))
-        # Rowid breaks ties so the answer does not depend on how the caller's
-        # container happened to segment into batches.
-        pairs.sort(key=lambda pair: (-pair[1], pair[0]))
-        return pairs if top_n is None else pairs[:top_n]
-
-    def _dense_exact_scan(self, blob, top_n: int):
-        """Exact fp32 cosine over every vector, or None when it is refused.
-
-        Cost is linear in the corpus and unavoidable — an exact scan has no
-        head to stop early at — so it is bounded by
-        `DAECORE_DENSE_EXACT_MAX_ROWS`. Past that bound, and if the extension
-        cannot run the scan at all, the dense lane genuinely cannot serve the
-        requested depth; that residual ceiling is recorded as a typed
-        degradation and announced, never absorbed by a silent clamp.
-        """
-        corpus = self.chunk_count
-        try:
-            ceiling = envconf.get('DAECORE_DENSE_EXACT_MAX_ROWS')
-        except (TypeError, ValueError):
-            # A NON-NUMERIC override raises inside envconf's int coercion —
-            # before the isinstance guard below could ever see it — and an
-            # uncaught raise here takes every corpus-deep recall down.
-            ceiling = None
-        if not isinstance(ceiling, int) or ceiling < 0:
-            # Invalid config fails CLOSED to the registered default: the
-            # ceiling exists to keep an unbounded linear scan off the serving
-            # path, and a typo'd override must not remove the bound it meant
-            # to adjust. `0` stays the documented, explicit no-bound value.
-            ceiling = int(envconf.REGISTRY['DAECORE_DENSE_EXACT_MAX_ROWS'].default)
-        if ceiling and corpus > ceiling:
-            self._record_dense_truncation(
-                requested=top_n, corpus=corpus,
-                reason=(
-                    f'exact scan declined: {corpus} vectors exceeds '
-                    f'DAECORE_DENSE_EXACT_MAX_ROWS={ceiling}'
-                ),
-            )
-            return None
-        try:
-            return self.conn.execute(_DENSE_EXACT_SCAN_SQL, (blob, top_n)).fetchall()
-        except DB_ERRORS as exc:
-            self._record_dense_truncation(
-                requested=top_n, corpus=corpus,
-                reason=f'exact scan failed ({type(exc).__name__}: {exc})',
-            )
-            return None
-
-    def _record_dense_truncation(self, *, requested: int, corpus: int,
-                                 reason: str) -> DenseDegradation:
-        """Publish the shortfall on the searcher and announce it once.
-
-        Once per searcher on stderr (a per-query line would drown the log on a
-        corpus that is permanently past the bound) but the record itself is
-        refreshed every time, so a reader always sees the latest numbers. The
-        announcement honors `announce_drift` for the same reason the drift
-        verdict does: a caller that renders `dense_degradation` itself would
-        otherwise report the same ceiling twice.
-        """
-        corpus = int(corpus)
-        # A corpus smaller than the cap is served whole even by the fallback,
-        # so report the depth actually reachable rather than the raw cap.
-        served = min(_SQLITE_VEC_KNN_LIMIT, corpus) if corpus else _SQLITE_VEC_KNN_LIMIT
-        record = DenseDegradation(
-            code=DENSE_POOL_TRUNCATED,
-            reason=reason,
-            requested=int(requested),
-            served=served,
-            corpus=corpus,
-        )
-        self._dense_degradation = record
-        if not self._dense_truncation_noted:
-            self._dense_truncation_noted = True
-            if self._announce_drift:
-                print(
-                    f'daecore: dense recall degraded — {record.message}',
-                    file=sys.stderr,
-                )
-        return record
-
-    def _bm25_retrieve_scored(self, query_text, top_n):
-        """Returns [(rowid, bm25_score), ...] in BM25 order (best first).
-
-        FTS5 emits NEGATIVE scores; lower (more negative) = more relevant.
-        Returns the raw FTS5 score; consumers (TM2C2) normalize as needed.
-        """
+    def _bm25_retrieve_scored(self, query_text, top_n, *, selection=None):
+        """BM25 ranks unique text before its candidate limit, within eligibility."""
         if self.conn is None or top_n <= 0 or not query_text.strip():
             return []
         if self._drift is not None and not self._drift.bm25_usable:
-            return []  # BM25 suppressed by a drift verdict (missing FTS / unreadable layout)
-        try:
-            rows = self.conn.execute(
-                'SELECT rowid, bm25(chunks_fts) AS score FROM chunks_fts '
-                'WHERE chunks_fts MATCH ? ORDER BY score LIMIT ?',
-                (_fts_query(query_text), int(top_n)),
-            ).fetchall()
-        except DB_OPERATIONAL_ERRORS:
             return []
-        return [(int(r['rowid']), float(r['score'])) for r in rows]
+        selected = selection if selection is not None else ChunkSelection()
+        rows = self.conn.execute(
+            'SELECT chunks_fts.rowid, bm25(chunks_fts) AS score FROM chunks_fts '
+            'JOIN search_atoms a INDEXED BY search_atom_hash_lookup ON a.atom_id=chunks_fts.rowid '
+            'WHERE chunks_fts MATCH ? '
+            f'AND {selected.atom_predicate("chunks_fts.rowid")} '
+            'ORDER BY score, a.text_sha256 LIMIT ?',
+            (_fts_query(query_text), *selected.parameters, int(top_n)),
+        ).fetchall()
+        return [(int(row['rowid']), float(row['score'])) for row in rows]
 
-    # ------------------------------------------------------------------
-    # Fusion + reranking
-    # ------------------------------------------------------------------
+    @staticmethod
+    def _rrf_scores(rankings, k=RRF_K_DEFAULT):
+        scores = {}
+        for ranking in rankings:
+            for rank, atom_id in enumerate(dict.fromkeys(ranking), start=1):
+                scores[atom_id] = scores.get(atom_id, 0.0) + 1.0 / (k + rank)
+        return dict(sorted(scores.items(), key=lambda pair: -pair[1]))
 
     @staticmethod
     def _rrf_fuse(rankings, k=RRF_K_DEFAULT):
-        """Reciprocal Rank Fusion. `rankings` is a list of ranked-id lists."""
-        scores: dict[int, float] = {}
-        for ranking in rankings:
-            for rank, idx in enumerate(ranking):
-                scores[idx] = scores.get(idx, 0.0) + 1.0 / (k + rank + 1)
-        return sorted(scores.keys(), key=lambda i: scores[i], reverse=True)
-
-    @staticmethod
-    def _tm2c2_fuse(dense_pairs, bm25_pairs, alpha=0.6):
-        """Theoretical Min-Max Convex Combination of two scored lanes.
-
-        `dense_pairs`: [(rowid, cosine_sim), ...]  larger = better, range [-1, 1]
-        `bm25_pairs`:  [(rowid, fts5_bm25), ...]   FTS5 emits NEGATIVE scores,
-                                                   smaller (more negative) = better
-        Returns rowids sorted by `alpha * dense_norm + (1-alpha) * bm25_norm`.
-
-        Per-lane min-max normalizes scores to [0, 1]; missing rowids get 0
-        in that lane (the candidate didn't surface in that retriever's top_n).
-        """
-        if not dense_pairs and not bm25_pairs:
-            return []
-
-        dense_dict = {rid: float(sim) for rid, sim in dense_pairs}
-        # Negate BM25 so larger = better, matching dense semantics for normalization.
-        bm25_dict = {rid: -float(score) for rid, score in bm25_pairs}
-
-        def _norm_range(values):
-            if not values:
-                return 0.0, 1.0
-            v_min, v_max = min(values), max(values)
-            range_size = v_max - v_min
-            if range_size <= 0:
-                # Single value or all-equal lane: degenerate min-max.
-                # Without this branch `(v - v_min) / 1e-9` rounds to 0 for
-                # the unique candidate, zeroing a strong dense match in
-                # fusion. Treat as lane-best so it normalizes to 1.0.
-                return v_min - 1.0, 1.0
-            return v_min, range_size
-
-        d_min, d_range = _norm_range(list(dense_dict.values()))
-        b_min, b_range = _norm_range(list(bm25_dict.values()))
-
-        candidates = set(dense_dict) | set(bm25_dict)
-        fused: dict[int, float] = {}
-        for rid in candidates:
-            d_n = (dense_dict[rid] - d_min) / d_range if rid in dense_dict else 0.0
-            b_n = (bm25_dict[rid] - b_min) / b_range if rid in bm25_dict else 0.0
-            fused[rid] = alpha * d_n + (1 - alpha) * b_n
-
-        return sorted(fused.keys(), key=lambda r: fused[r], reverse=True)
-
-    @staticmethod
-    def _rerank_window(top_k):
-        """K-relative working-window size, floored at 50 (the evaluated
-        operating point). This sizes result hydration; cross-encoder scoring
-        has one fixed 50-pair depth. `top_k` None falls back to the floor."""
-        return max(2 * top_k, 50) if top_k else 50
-
-    def _rerank_cap(self, top_k=None):
-        """Return the one production cross-encoder score depth.
-
-        Every healthy relevance request scores the same bounded head,
-        independent of punctuation, guessed query shape, caller limit, or an
-        environment override. The evaluated 50-pair window is both the floor
-        and ceiling; only disabling or losing the reranker bypasses it.
-        """
-        del top_k
-        return RERANK_MAX
+        """ID-only projection used by the evaluation reader."""
+        return list(SemanticSearcher._rrf_scores(rankings, k))
 
     @staticmethod
     def _rerank_requested() -> bool:
-        """Whether the one operator-controlled rerank mode is enabled."""
         return resolve_rerank_mode() == 'replace'
 
-    def _score_passages(self, query_text, rowids):
-        """Cross-encode `rowids` against the query in ONE batched pass.
-
-        Returns ``(scores_by_rowid, chunk_id_by_rowid)``, or ``(None, {})``
-        when the reranker is unavailable or the call failed — the caller then
-        keeps fused order rather than dropping candidates. This is the single
-        expensive operation in a recall, so it is deliberately the only place
-        that touches the model: callers compose whatever window they want and
-        pay for exactly one invocation.
-        """
-        if not rowids:
-            return {}, {}
-        rows = self._fetch_rows(list(rowids))
-        passages = [r['content'] for r in rows]
-        # An empty `passages` means `_fetch_rows` filtered everything out
-        # (stale candidate rowids that no longer exist). Report no scores
-        # rather than letting `zip(rowids, [])` truncate and silently drop.
-        if not passages:
-            return None, {}
-        kept_rowids = [int(r['rowid']) for r in rows]
-        # Chunk ids let a fused caller carry the cross-encoder order onto built
-        # results. A partial/synthetic row without the column simply has no
-        # entry — it degrades to "unscored" downstream rather than raising.
-        chunk_ids = {
-            int(r['rowid']): self._row_get(r, 'id')
-            for r in rows
-            if self._row_get(r, 'id') is not None
+    def _score_passages(self, query_text, atom_ids, *, reranker):
+        """One complete score vector, or this call's explicit degradation."""
+        if not atom_ids:
+            return {}, None
+        placeholders = ','.join('?' for _ in atom_ids)
+        by_id = {
+            int(row[0]): str(row[1])
+            for row in self.conn.execute(
+                f'SELECT atom_id, content FROM search_atoms WHERE atom_id IN ({placeholders})',
+                tuple(atom_ids),
+            )
         }
+        if len(by_id) != len(atom_ids):
+            raise RuntimeError('ranked search text is missing from its query snapshot')
+        passages = [by_id[atom_id] for atom_id in atom_ids]
         from daecore.inference.sequence_budget import RerankQueryOverflow
 
         try:
-            scores = list(self._reranker.rerank(query_text, passages))
+            scores = list(reranker.rerank(query_text, passages))
         except RerankQueryOverflow as exc:
             if exc.action != 'bypass':
                 raise
-            import sys as _sys
-
             _profile_recall('search_rerank_query_overflow')
+            degradation = RerankDegradation(
+                code='rerank-query-overflow',
+                reason=f'query has {exc.actual_tokens} content tokens; limit {exc.limit}',
+            )
             print(
                 f'daecore: reranker bypassed because the query has '
                 f'{exc.actual_tokens} content tokens (limit {exc.limit}); '
-                f'returning fusion-order candidates',
-                file=_sys.stderr,
+                'returning fusion-order candidates', file=sys.stderr,
             )
-            return None, {}
-        except Exception as e:
-            import sys as _sys
-            import time as _time
+            return None, degradation
+        except Exception as exc:  # noqa: BLE001 - model failure keeps fusion order
+            return None, self._reranker_failed(reranker, f'{type(exc).__name__}: {exc}')
+        if len(scores) != len(passages) or any(not _is_finite_distance(score) for score in scores):
+            return None, self._reranker_failed(reranker, 'rerank returned an invalid score vector')
+        self._reranker_succeeded(reranker)
+        return dict(zip(atom_ids, scores, strict=True)), None
 
-            from daecore.inference.profile import ModelRole, circuit
+    def _fetch_rows(self, atom_ids, *, selection=None):
+        """Hydrate a bounded provenance page per selected text, in ranked order.
 
-            # A mid-serving accelerator failure retires the session — its
-            # device state is unknown after an OOM/driver reset — and counts
-            # against the ONE shared breaker; the response carries the
-            # degradation record instead of only a stderr line. Remaining
-            # retrieval stages continue on fused order; no profile change and
-            # no rebuild happens here.
-            reason = f'{type(e).__name__}: {e}'
-            snapshot = circuit.note_failure(ModelRole.RERANKING, reason)
-            self._reranker = None
-            self._reranker_warmed = False
-            self._reranker_failed_at = _time.monotonic()
-            self._rerank_degradation = RerankDegradation(
-                code='rerank-failed', reason=reason,
-            )
-            print(
-                f"daecore: reranker failed mid-rerank ({reason}); "
-                f"returning fusion-order candidates (breaker {snapshot.state})",
-                file=_sys.stderr,
-            )
-            return None, {}
-        # Defensive: if reranker returned the wrong count, fall back to avoid
-        # silently dropping candidates by zip-truncation.
-        if len(scores) != len(passages):
-            import time as _time
-
-            from daecore.inference.profile import ModelRole, circuit
-
-            reason = (
-                f'rerank returned {len(scores)} score(s) for '
-                f'{len(passages)} passage(s)'
-            )
-            circuit.note_failure(ModelRole.RERANKING, reason)
-            self._reranker = None
-            self._reranker_warmed = False
-            self._reranker_failed_at = _time.monotonic()
-            self._rerank_degradation = RerankDegradation(
-                code='rerank-failed', reason=reason,
-            )
-            return None, {}
-        from daecore.inference.profile import ModelRole, circuit
-
-        circuit.note_success(ModelRole.RERANKING)
-        self._reranker_warmed = True
-        self._rerank_degradation = None
-        return dict(zip(kept_rowids, scores, strict=True)), chunk_ids
-
-    @staticmethod
-    def _order_by_scores(head, tail, scores_by_rowid):
-        """Reorder a scored head by score, then append unscored rows.
-
-        Head candidates the row fetch filtered out trail the scored order, then
-        the untouched tail follows in fused order — so @k beyond the score
-        depth keeps fusion recall and nothing is silently truncated to the cap.
+        All occurrences remain in the encrypted catalog. The packet names the
+        complete count and exact text identity when its provenance page is short.
+        Eligibility applies to every exposed reference, not just a representative.
         """
-        scored = sorted(
-            ((rid, scores_by_rowid[rid]) for rid in head if rid in scores_by_rowid),
-            key=lambda x: x[1], reverse=True,
-        )
-        ranked = [rid for rid, _ in scored]
-        ranked.extend(rid for rid in head if rid not in scores_by_rowid)
-        ranked.extend(tail)
-        return ranked
-
-    def _rerank(self, query_text, candidate_rowids, top_k=None):
-        # Rerank mode is a query-time serving concern; it never requires an
-        # index rebuild. Keep the guard here as well as at composed-call sites
-        # because evaluation invokes this primitive directly.
-        if not self._rerank_requested():
-            return candidate_rowids
-        self._init_reranker()
-        if self._reranker is None or not candidate_rowids:
-            return candidate_rowids
-        cap = self._rerank_cap(top_k)
-        head, tail = self._partition_parent_head(
-            candidate_rowids,
-            limit=cap or len(candidate_rowids),
-        )
-        scores_by_rowid, _chunk_ids = self._score_passages(query_text, head)
-        if not scores_by_rowid:
-            return candidate_rowids
-        return self._order_by_scores(head, tail, scores_by_rowid)
-
-    def _fetch_rows(self, rowids):
-        """Fetch chunk rows in the requested order. Preserves rowid order.
-
-        Issued in batches because the IN-list spends one SQL parameter per
-        rowid and the paths that widen the dense pool to the whole corpus can
-        hand in a corpus-sized list — past a build's SQLITE_MAX_VARIABLE_NUMBER
-        a single statement raises instead of returning rows.
-
-        A schema-shape degrade abandons the whole hydration rather than
-        returning the batches that happened to land first: a partial row set is
-        indistinguishable from a genuinely short ranking, which is the silent
-        loss this path exists to avoid. `_degrade_note` still announces it.
-        """
-        if not rowids or self.conn is None:
+        if not atom_ids or self.conn is None:
             return []
-        ids = [int(r) for r in rowids]
-        by_rowid: dict[int, Any] = {}
-        for start in range(0, len(ids), _FETCH_ROWS_BATCH):
-            batch = ids[start:start + _FETCH_ROWS_BATCH]
-            placeholders = ','.join('?' * len(batch))
-            try:
-                rows = self.conn.execute(
-                    f'SELECT rowid, * FROM chunks WHERE rowid IN ({placeholders})',
-                    tuple(batch),
-                ).fetchall()
-            except DB_OPERATIONAL_ERRORS as e:
-                if not _is_schema_shape_fault(e):
-                    raise
-                _degrade_note(self, str(e))
-                return []
-            by_rowid.update({int(r['rowid']): r for r in rows})
-        return [by_rowid[r] for r in ids if r in by_rowid]
+        selected = selection if selection is not None else ChunkSelection()
+        result = []
+        for atom_id in atom_ids:
+            references = self.conn.execute(
+                'SELECT c.id, c.memory_id FROM search_occurrences c '
+                f'WHERE c.atom_id=? AND ({selected.sql}) '
+                "ORDER BY CASE WHEN c.memory_id GLOB 'mem_*' THEN 0 "
+                'WHEN c.memory_id IS NOT NULL THEN 1 ELSE 2 END, c.id LIMIT 8',
+                (int(atom_id), *selected.parameters),
+            ).fetchall()
+            if not references:
+                raise RuntimeError('ranked search text has no eligible canonical occurrence')
+            if references[0]['memory_id'] is not None and not any(row['memory_id'] is None for row in references):
+                corpus_reference = self.conn.execute(
+                    'SELECT c.id, c.memory_id FROM search_occurrences c '
+                    f'WHERE c.atom_id=? AND c.memory_id IS NULL AND ({selected.sql}) '
+                    'ORDER BY c.id LIMIT 1', (int(atom_id), *selected.parameters),
+                ).fetchone()
+                if corpus_reference is not None:
+                    # Presentation of one shared text retains both authorities.
+                    # This changes references only, never candidates or rank.
+                    references = [*references[:7], corpus_reference]
+            # Select the bounded reference page before reading wide payloads.
+            # A common passage may have millions of occurrences; only this
+            # page needs its full canonical provenance and facet data decoded.
+            ids = [row['id'] for row in references]
+            placeholders = ','.join('?' for _ in ids)
+            by_id = {row['id']: row for row in self.conn.execute(
+                'SELECT c.rowid AS chunk_rowid, c.*, a.text_sha256 FROM chunks c '
+                'JOIN search_atoms a ON a.atom_id=? '
+                f'WHERE c.id IN ({placeholders}) AND ({selected.sql})',
+                (int(atom_id), *ids, *selected.parameters),
+            )}
+            if len(by_id) != len(ids):
+                raise RuntimeError('ranked search text has no eligible canonical occurrence')
+            rows = [by_id[chunk_id] for chunk_id in ids]
+            from daecore.storage.search_atoms import exact_text_sha256
 
-    def _fetch_scope_rows(self, rowids):
-        """``{rowid: row}`` over the workspace-class columns ONLY.
-
-        `_scope_reorder` classifies its whole candidate list but reads just the
-        two columns `_row_is_local` inspects, while full hydration carries
-        `content` for every row — so deciding the reorder over a corpus-wide
-        dense order would otherwise read the entire corpus text to answer a
-        two-column question. Ranking is unaffected: the rows that survive the
-        reorder are hydrated in full afterwards, from the bounded window.
-
-        Batching and the schema-shape degrade match `_fetch_rows` exactly. The
-        degrade is also outcome-identical for the column that can realistically
-        be absent: naming `workspace_id` can fault where `SELECT rowid, *`
-        would have returned rows without it, but such a row classifies as
-        `null`, and `null` and the empty mapping's classification are the same
-        admitted, floor-exempt, unboosted disposition. A layout missing
-        `memory_id` is not a live case — `_rowids_for_memory` selects on that
-        column, so memory retrieval is already down.
-        """
-        if not rowids or self.conn is None:
-            return {}
-        ids = [int(r) for r in rowids]
-        by_rowid: dict[int, Any] = {}
-        for start in range(0, len(ids), _FETCH_ROWS_BATCH):
-            batch = ids[start:start + _FETCH_ROWS_BATCH]
-            placeholders = ','.join('?' * len(batch))
-            try:
-                rows = self.conn.execute(
-                    'SELECT rowid, memory_id, workspace_id FROM chunks '
-                    f'WHERE rowid IN ({placeholders})',
-                    tuple(batch),
-                ).fetchall()
-            except DB_OPERATIONAL_ERRORS as e:
-                if not _is_schema_shape_fault(e):
-                    raise
-                _degrade_note(self, str(e))
-                return {}
-            by_rowid.update({int(r['rowid']): r for r in rows})
-        return by_rowid
+            if any(exact_text_sha256(row['content']) != row['text_sha256'] for row in rows):
+                raise RuntimeError('ranked search text differs from its canonical occurrence')
+            count = int(self.conn.execute(
+                'SELECT count(*) FROM search_occurrences c '
+                f'WHERE c.atom_id=? AND ({selected.sql})', (int(atom_id), *selected.parameters),
+            ).fetchone()[0])
+            representative = dict(rows[0])
+            representative['rowid'] = int(atom_id)
+            representative['provenance_count'] = count
+            representative['provenance'] = [
+                {key: row[key] for key in (
+                    'id', 'memory_id', 'workspace_id', 'source', 'source_path', 'section_path',
+                    'qrel_target_id', 'atom_identity', 'content_revision_id',
+                    'revision_occurrence_id', 'correction_revision_identity',
+                )}
+                for row in rows
+            ]
+            result.append(representative)
+        return result
 
     @staticmethod
     def _row_get(row, key):
@@ -1404,6 +859,9 @@ class SemanticSearcher:
             row_governance = None
         return {
             'chunk_id': row['id'],
+            'search_text_id': self._row_get(row, 'text_sha256'),
+            'provenance': self._row_get(row, 'provenance') or [],
+            'provenance_count': self._row_get(row, 'provenance_count') or 1,
             'text': row['content'],
             'content': row['content'],
             # Descriptive columns degrade to None under a partial schema
@@ -1432,7 +890,8 @@ class SemanticSearcher:
             "parent_qrel_target_id": self._row_get(row, "parent_qrel_target_id"),
             "passage_ordinal": self._row_get(row, "passage_ordinal"),
             "passage_count": self._row_get(row, "passage_count"),
-            "parent_excerpt": None,
+            "served_from": self._row_get(row, "served_from"),
+            "served_to": self._row_get(row, "served_to"),
             "correction_revision_identity": self._row_get(row, "correction_revision_identity"),
             "workspace_id": self._row_get(row, "workspace_id"),
             "origin": origin,
@@ -1444,1414 +903,211 @@ class SemanticSearcher:
             "valid_at": self._row_get(row, "valid_at"),
             "invalid_at": self._row_get(row, "invalid_at"),
             "corpus_date": self._row_get(row, "corpus_date"),
-            "score": round(float(score), 4) if score is not None else None,
+            "score": float(score) if score is not None else None,
         }
 
-    def _attach_parent_context(self, results):
-        """Attach a bounded, occurrence-safe excerpt from retained parents."""
-
-        conn = getattr(self, "conn", None)
-        if conn is None or not results:
-            return results
-        parent_ids = sorted(
-            {
-                str(result.get("parent_id"))
-                for result in results
-                if result.get("parent_id") and result.get("parent_id") != result.get("chunk_id")
-            }
+    def _rank_texts(self, query_text, query_embedding, *, selection, query_variants=None,
+                   memory_backend=None, rerank=True):
+        from daecore.memory.backend_errors import (
+            MemoryQueryChanged,
+            MemoryStoreIntegrityError,
+            MemoryStoreReadError,
         )
-        if not parent_ids:
-            return results
-        by_id = {}
-        for start in range(0, len(parent_ids), _FETCH_ROWS_BATCH):
-            batch = parent_ids[start : start + _FETCH_ROWS_BATCH]
-            placeholders = ",".join("?" * len(batch))
+        from daecore.memory.native_import import consent_state
+        from daecore.memory.policy import memory_context_filter_reason
+        from daecore.storage.encrypted import EncryptedDbUnavailable
+
+        # An enclosing query owns its retry, including disclosure and hydration.
+        attempts = 1 if getattr(self._query_connections, 'connection', None) is not None else 2
+        for attempt in range(attempts):
             try:
-                rows = conn.execute(
-                    f"SELECT id, content FROM chunk_parents WHERE id IN ({placeholders})",
-                    tuple(batch),
-                ).fetchall()
-            except DB_OPERATIONAL_ERRORS as exc:
-                if not _is_schema_shape_fault(exc):
+                memory_snapshot = (
+                    memory_backend.query_snapshot() if memory_backend is not None
+                    else nullcontext(None)
+                )
+                with self.read_snapshot(), ExitStack() as snapshots:
+                    try:
+                        memory_reader = snapshots.enter_context(memory_snapshot)
+                        if memory_reader is not None:
+                            memory_reader.attach_query_snapshot(self.conn)
+                    except (MemoryStoreIntegrityError, EncryptedDbUnavailable, *DB_ERRORS) as exc:
+                        raise MemoryStoreReadError('the canonical memory snapshot could not be opened') from exc
+                    selected = selection
+                    consent = consent_state() if memory_reader is not None else None
+                    memory_fault = False
+                    if memory_reader is not None:
+                        from daecore.memory.policy import canonical_selection_sql
+
+                        eligible, parameters = canonical_selection_sql(
+                            consent, current=True, database='canonical_memory',
+                        )
+                        selected &= ChunkSelection(
+                            'c.memory_id IS NULL OR EXISTS ('
+                            'SELECT 1 FROM canonical_memory.record_queries r '
+                            'WHERE r.id=c.memory_id AND (' + eligible + ') '
+                            'AND r.content_sha256=(SELECT a.text_sha256 '
+                            'FROM chunk_search_atoms reference JOIN search_atoms a '
+                            'INDEXED BY search_atom_hash_lookup ON a.atom_id=reference.atom_id '
+                            'WHERE reference.chunk_id=c.id))', parameters,
+                        )
+                    result = self._rank_snapshot(
+                        query_text, query_embedding, selection=selected, query_variants=query_variants,
+                        rerank=rerank,
+                    )
+                    if memory_reader is not None:
+                        readable = []
+                        for row in result:
+                            memory_id = row.get('memory_id')
+                            if memory_id is not None:
+                                try:
+                                    record = memory_reader.get_record(memory_id)
+                                except MemoryStoreIntegrityError:
+                                    record = None
+                                except DB_ERRORS as exc:
+                                    raise MemoryStoreReadError('a canonical memory could not be read') from exc
+                                if (
+                                    record is None or record.content != row['text']
+                                    or memory_context_filter_reason(record, consent=consent) is not None
+                                ):
+                                    memory_fault = True
+                                    # A bad memory payload cannot erase a
+                                    # valid file occurrence of this SAME
+                                    # ranked text. Keep its score and rank;
+                                    # no new text enters the candidate set.
+                                    corpus_selection = selected & ChunkSelection.corpus()
+                                    atom = self.conn.execute(
+                                        'SELECT atom_id FROM search_atoms WHERE text_sha256=? AND '
+                                        + corpus_selection.atom_predicate('search_atoms.atom_id'),
+                                        (row['search_text_id'], *corpus_selection.parameters),
+                                    ).fetchone()
+                                    corpus_rows = self._fetch_rows(
+                                        [atom[0]], selection=corpus_selection,
+                                    ) if atom is not None else []
+                                    if corpus_rows:
+                                        readable.append({
+                                            **row, **self._to_result(corpus_rows[0], score=row['score']),
+                                        })
+                                    continue
+                                result.memory_records[memory_id] = record
+                            readable.append(row)
+                        result[:] = readable
+                    if memory_fault:
+                        result.memory_degradation = 'memory_record_unreadable'
+                    if memory_reader is not None and consent_state() != consent:
+                        raise RetrievalStateChanged('memory source consent changed during retrieval')
+                return result
+            except (RetrievalStateChanged, MemoryQueryChanged):
+                if attempt + 1 == attempts:
                     raise
-                _degrade_note(self, str(exc))
-                return results
-            by_id.update({str(row["id"]): row["content"] for row in rows})
-        for result in results:
-            parent = by_id.get(str(result.get("parent_id") or ""))
-            passage = str(result.get("text") or result.get("content") or "")
-            result["parent_excerpt"] = self._bounded_parent_excerpt(parent, passage)
+
+    def _rank_snapshot(self, query_text, query_embedding, *, selection, query_variants=None, rerank=True):
+        """One fixed top-50 fusion order and one complete reranker pass."""
+        if not selection.exists(self.conn):
+            return SearchResults()
+        variants = _normalize_query_variant_pairs(query_text, query_embedding, query_variants)
+        rankings = []
+        dense_scores = {}
+        started = time.perf_counter()
+        dense_forms = self._dense_retrieve_many([embedding for _, embedding in variants], RERANK_MAX, selection=selection)
+        _profile_recall('search_dense', (time.perf_counter() - started) * 1000)
+        for (text, _), dense in zip(variants, dense_forms, strict=True):
+            started = time.perf_counter()
+            lexical = self._bm25_retrieve_scored(text, RERANK_MAX, selection=selection)
+            _profile_recall('search_bm25', (time.perf_counter() - started) * 1000)
+            rankings.extend(([atom_id for atom_id, _ in lexical], [atom_id for atom_id, _ in dense]))
+            for atom_id, score in dense:
+                dense_scores[atom_id] = max(score, dense_scores.get(atom_id, score))
+        fusion_scores = self._rrf_scores(rankings)
+        fusion = list(fusion_scores)[:RERANK_MAX]
+        fusion_ranks = {atom_id: rank for rank, atom_id in enumerate(fusion)}
+        scores = None
+        reranker = None
+        degradation = None
+        if rerank and fusion and self._rerank_requested():
+            with self._reranker_session() as (reranker, degradation):
+                if reranker is not None:
+                    started = time.perf_counter()
+                    scores, degradation = self._score_passages(query_text, fusion, reranker=reranker)
+                    _profile_recall('search_rerank', (time.perf_counter() - started) * 1000)
+        ranked = sorted(fusion, key=lambda atom_id: -scores[atom_id]) if scores else fusion
+        results = SearchResults()
+        results.rerank_degradation = degradation
+        if scores:
+            from daecore.inference.model.registry import embed_model_fingerprint
+            from daecore.retrieval.prefix_selection import CalibrationBinding
+
+            model_sha = getattr(reranker, 'model_manifest_sha256', None)
+            runtime_sha = getattr(reranker, 'serving_realization_sha256', None)
+            contract_sha = getattr(reranker, 'ranking_contract_sha256', None)
+            if model_sha and runtime_sha and contract_sha:
+                policy = {
+                    'reranker_contract': contract_sha,
+                    'embedder': embed_model_fingerprint(self._effective_embedder_model()),
+                    'text_identity': 'exact-utf8', 'lexical': 'unique-content-only',
+                    'eligibility': 'current-canonical-before-limit',
+                    'first_stage_depth': RERANK_MAX, 'rrf_k': RRF_K_DEFAULT,
+                    'query_forms': _QUERY_VARIANT_MAX,
+                }
+                results.calibration_binding = CalibrationBinding(
+                    model_sha, runtime_sha,
+                    hashlib.sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
+                )
+        for rank, row in enumerate(self._fetch_rows(ranked, selection=selection)):
+            atom_id = int(row['rowid'])
+            result = self._to_result(row, score=scores[atom_id] if scores else fusion_scores[atom_id])
+            result['score_kind'] = 'rerank' if scores else 'rrf'
+            result['dense_score'] = dense_scores.get(atom_id)
+            result['hybrid_rank'] = fusion_ranks[atom_id]
+            if scores:
+                result['fused_rank'] = rank
+                result['rerank_score'] = float(scores[atom_id])
+            results.append(result)
         return results
 
-    @staticmethod
-    def _rendered_passage_anchors(passage: str) -> list[str]:
-        """Return literal source fragments from a structurally rendered child."""
-
-        lines = passage.splitlines()
-        table_marker = next(
-            (
-                index
-                for index, line in enumerate(lines)
-                if line.strip().startswith("<!-- table segment ")
-            ),
-            None,
+    def hybrid_search(self, query_text, query_embedding, *, selection=None, top_k=50,
+                      query_variants=None, memory_backend=None, rerank=True):
+        """Rank eligible texts; only evaluation disables reranking for its ablation."""
+        selected = selection if selection is not None else ChunkSelection()
+        result = self._rank_texts(
+            query_text, query_embedding, selection=selected, query_variants=query_variants,
+            memory_backend=memory_backend, rerank=rerank,
         )
-        fence_marker = next(
-            (
-                index
-                for index, line in enumerate(lines)
-                if line.strip().startswith("<!-- fence segment ")
-            ),
-            None,
-        )
-        if table_marker is not None:
-            lines = lines[table_marker + 1 :]
-        elif fence_marker is not None:
-            payload = lines[fence_marker + 2 : -1]
-            lines = payload or lines[fence_marker + 1 :]
-        elif lines:
-            first = lines[0].strip().casefold()
-            tail = first.rsplit(" ", 1)[-1]
-            if (
-                first.startswith(("table ", "fence "))
-                and " segment " in first
-                and "/" in tail
-            ):
-                lines = lines[1:]
+        del result[top_k:]
+        return result
 
-        candidates: list[str] = []
-        for line in lines:
-            stripped = line.strip()
-            if not stripped or (
-                stripped.startswith("<!--") and stripped.endswith("-->")
-            ):
-                continue
-            candidates.append(stripped)
-            if stripped.startswith("|") and stripped.endswith("|"):
-                candidates.extend(
-                    cell.strip().replace("\\|", "|")
-                    for cell in stripped[1:-1].split("|")
-                    if cell.strip()
-                )
-        return sorted(set(candidates), key=len, reverse=True)[:32]
-
-    @staticmethod
-    def _bounded_parent_excerpt(parent, passage: str, *, limit: int = 500) -> str | None:
-        """Center on one unambiguous child; never guess between repeats."""
-
-        if not isinstance(parent, str) or not parent or not passage:
-            return None
-        offset = parent.find(passage)
-        if offset >= 0 and parent.find(passage, offset + 1) >= 0:
-            return passage[:limit]
-        match_length = len(passage)
-        if offset < 0:
-            for anchor in SemanticSearcher._rendered_passage_anchors(passage):
-                anchor_offset = parent.find(anchor)
-                if (
-                    anchor_offset >= 0
-                    and parent.find(anchor, anchor_offset + 1) < 0
-                ):
-                    offset = anchor_offset
-                    match_length = len(anchor)
-                    break
-            else:
-                return passage[:limit]
-        if match_length >= limit and match_length == len(passage):
-            return passage[:limit]
-        context = max(0, limit - match_length)
-        start = max(0, offset - context // 2)
-        start = min(start, max(0, len(parent) - limit))
-        return parent[start : start + limit]
-
-    def _dedupe_ranked_rowids(self, rowids, *, limit: int):
-        """Select bounded ranked rowids with at most one child per parent."""
-
-        if limit < 1 or not rowids:
-            return []
-        # getattr, not direct access: search-path helpers must stay usable on
-        # partially constructed searchers (fixtures build them via __new__),
-        # and an unset flag means "assume geometry" — the parent lookup below
-        # already tolerates a schema without geometry columns.
-        if not getattr(self, '_parent_geometry_available', True):
-            return list(rowids[:limit])
-        conn = getattr(self, "conn", None)
-        if conn is None or not callable(getattr(conn, "execute", None)):
-            return list(rowids[:limit])
-        selected = []
-        seen: set[str] = set()
-        batch_size = min(_FETCH_ROWS_BATCH, max(limit * 5, 50))
-        for start in range(0, len(rowids), batch_size):
-            batch = [int(rowid) for rowid in rowids[start : start + batch_size]]
-            placeholders = ",".join("?" * len(batch))
-            try:
-                rows = conn.execute(
-                    f"SELECT rowid, parent_id FROM chunks WHERE rowid IN ({placeholders})",
-                    tuple(batch),
-                ).fetchall()
-            except DB_OPERATIONAL_ERRORS as exc:
-                if not _is_schema_shape_fault(exc):
-                    raise
-                _degrade_note(self, str(exc))
-                return list(rowids[:limit])
-            parents = {int(row["rowid"]): str(row["parent_id"] or row["rowid"]) for row in rows}
-            for rowid in batch:
-                parent_id = parents.get(rowid, str(rowid))
-                if parent_id in seen:
-                    continue
-                seen.add(parent_id)
-                selected.append(rowid)
-                if len(selected) >= limit:
-                    return selected
-        return selected
-
-    def _partition_parent_head(self, rowids, *, limit: int):
-        """Return one bounded representative per parent plus every other row.
-
-        The parent-distinct head is the only part sent to the cross-encoder.
-        The untouched remainder is still delivered to ``_build_results`` so a
-        later sibling can survive a channel-specific dense threshold when the
-        first representative cannot.
-        """
-
-        head = self._dedupe_ranked_rowids(rowids, limit=limit)
-        head_ids = set(head)
-        return head, [rowid for rowid in rowids if rowid not in head_ids]
-
-    @staticmethod
-    def _merge_channel_candidates(
-        shared_order,
-        channel_orders,
-        dense_score_by_rowid,
-    ):
-        """Merge channel candidates without using channel iteration order.
-
-        The bounded shared fusion basis remains authoritative. Candidates
-        deeper than that basis are ordered by the only comparable signal still
-        available across channels: dense cosine. BM25-only ties use their best
-        within-channel rank and rowid for deterministic output.
-        """
-
-        candidates = {
-            int(rowid)
-            for order in channel_orders.values()
-            for rowid in order
-        }
-        head = []
-        seen = set()
-        for rowid in shared_order:
-            rowid = int(rowid)
-            if rowid in candidates and rowid not in seen:
-                head.append(rowid)
-                seen.add(rowid)
-
-        best_channel_rank: dict[int, int] = {}
-        for order in channel_orders.values():
-            for rank, rowid in enumerate(order):
-                rowid = int(rowid)
-                best_channel_rank[rowid] = min(
-                    rank,
-                    best_channel_rank.get(rowid, rank),
-                )
-        tail = sorted(
-            candidates - seen,
-            key=lambda rowid: (
-                rowid not in dense_score_by_rowid,
-                -float(dense_score_by_rowid.get(rowid, 0.0)),
-                best_channel_rank.get(rowid, len(candidates)),
-                rowid,
-            ),
-        )
-        return [*head, *tail]
-
-    @staticmethod
-    def _filter_pairs_by_allowed(pairs, allowed_rowids):
-        if allowed_rowids is None:
-            return pairs
-        return [(rowid, score) for rowid, score in pairs if rowid in allowed_rowids]
-
-    @staticmethod
-    def _filter_rowids(rowids, allowed_rowids):
-        if allowed_rowids is None:
-            return rowids
-        return [rowid for rowid in rowids if rowid in allowed_rowids]
-
-    def _resolved_foreign_floor(self, foreign_floor):
-        """Resolve the foreign-admission dense floor.
-
-        ``None`` -> no foreign floor (scoping inactive). A sentinel ``< 0``
-        (the flag default ``-1.0``) -> the embedder-calibrated foreign floor.
-        Any value in ``[0, 1]`` is
-        used verbatim. This is the floor a FOREIGN-workspace row must clear to
-        be admitted under the global posture; local rows are exempt.
-        """
-        if foreign_floor is None:
-            return None
-        if foreign_floor < 0:
-            return self._foreign_dense_floor
-        return float(foreign_floor)
-
-    def _row_is_local(self, row, local_workspace_ids):
-        """Classify a corpus row against the request-local workspace tuple.
-
-        Returns ('global_memory' | 'local' | 'null' | 'foreign'):
-          * 'global_memory' — store-owned memory; workspace provenance is
-                              ignored for both membership and ranking.
-          * 'local'   — workspace_id is in the active set; floor-exempt + boosted.
-          * 'null'    — corpus workspace_id is NULL (installation-global / single-repo):
-                        admitted, floor-exempt, but not boosted.
-          * 'foreign' — any other workspace_id; must clear the foreign floor.
-
-        Memory rows return ``global_memory`` before workspace provenance is inspected.
-        """
-        if self._row_get(row, 'memory_id') is not None:
-            return 'global_memory'
-        wsid = self._row_get(row, 'workspace_id')
-        if wsid is None:
-            return 'null'
-        if local_workspace_ids and wsid in local_workspace_ids:
-            return 'local'
-        return 'foreign'
-
-    def _scope_reorder(self, rowids, dense_score_by_rowid, *,
-                       local_workspace_ids, foreign_floor):
-        """Apply the global-posture local-boost + foreign-floor in fused-score
-        space, returning a re-ordered rowid list.
-
-        Mechanism (operator decision: additive boost AFTER fusion, BEFORE the
-        top-k slice). Fusion (RRF) emits rank-space order with no comparable
-        scores, so the boost operates on a monotonic rank-pseudo-score derived
-        from incoming position: a list of length N scores its rows
-        ``(N - index) / N`` in ``(0, 1]`` (rank 0 -> 1.0, last -> 1/N). The
-        configured local boost (``DAECORE_RECALL_LOCAL_BOOST``, normalized rank
-        units) is ADDED to local corpus rows; foreign corpus rows below the
-        resolved foreign floor are DROPPED; NULL-workspace corpus rows are
-        admitted, floor-exempt, unboosted. Store-owned memory is always admitted
-        at its incoming score and never receives a workspace boost. Rows are
-        then stably re-sorted by the boosted pseudo-score (ties keep incoming
-        order).
-
-        Provable no-op: with ``local_workspace_ids`` empty/None AND no foreign
-        floor (foreign_floor None), every row scores its incoming pseudo-score
-        with zero boost and clears (no floor), so the stable sort reproduces the
-        incoming order EXACTLY — applied identically across the main and rerank
-        orderings that funnel through here.
-        """
-        resolved_floor = self._resolved_foreign_floor(foreign_floor)
-        if not local_workspace_ids and resolved_floor is None:
-            return rowids
-        n = len(rowids)
-        if n == 0:
-            return rowids
-        # With NO dense measurements at all — an embedder outage or a
-        # drift-suppressed dense lane — the floor is UNEVALUABLE, not unmet.
-        # Applying it would drop 100% of foreign rows regardless of BM25
-        # strength, silently collapsing a global-posture recall to local +
-        # NULL-workspace rows: the hard isolation the caller explicitly
-        # opted out of. Foreign rows are admitted unboosted at their incoming
-        # order instead; the caller's corpus_channel_degraded note carries
-        # the quality caveat.
-        floor_evaluable = bool(dense_score_by_rowid)
-        rows_by_id = self._fetch_scope_rows(rowids)
-        boost = float(envconf.get('DAECORE_RECALL_LOCAL_BOOST'))
-        scored: list[tuple[float, int, int]] = []  # (-score, incoming_index, rowid)
-        for index, rid in enumerate(rowids):
-            rid = int(rid)
-            pseudo = (n - index) / n
-            row = rows_by_id.get(rid)
-            klass = (
-                self._row_is_local(row, local_workspace_ids)
-                if row is not None else 'null'
-            )
-            if klass == 'foreign' and resolved_floor is not None and floor_evaluable:
-                score = dense_score_by_rowid.get(rid)
-                # Foreign rows MUST clear the dense floor to be admitted. A
-                # foreign BM25-only hit (no dense score) cannot clear it and is
-                # dropped — the floor is a dense-relevance gate, and an
-                # unmeasured foreign row gets no benefit of the doubt while
-                # the lane that measures is running.
-                if score is None or score < resolved_floor:
-                    continue
-            if klass == 'local':
-                pseudo += boost
-            # global memory, null corpus, and admitted foreign corpus keep the
-            # plain incoming pseudo-score.
-            scored.append((-pseudo, index, rid))
-        scored.sort()
-        return [rid for _neg, _idx, rid in scored]
-
-    def _build_results(self, rowids, dense_score_by_rowid, *, top_k,
-                       dense_threshold,
-                       local_workspace_ids=None, foreign_floor=None):
-        """Filter by `dense_threshold` first, then slice to top_k.
-
-        Earlier versions sliced `rowids[:top_k]` before filtering, so a caller
-        asking for top_k=N with a threshold could receive far fewer results
-        even when more above-threshold candidates existed downstream. The
-        threshold drops weak candidates; the slice trims the survivors to N.
-
-        ``local_workspace_ids`` (+ ``foreign_floor``) apply the global-posture
-        corpus-only soft scoping: `_scope_reorder` boosts requesting-workspace
-        corpus rows and drops below-floor foreign corpus rows in fused-score
-        space. Store-owned memory is workspace-invariant. With both inactive
-        (None / empty) the reorder is a provable no-op.
-
-        The incoming order is the retrieval pipeline's own relevance order and
-        is emitted unchanged: the dense threshold and parent dedupe are
-        membership mechanics, never a rescore. Rows hydrate in bounded windows
-        so a corpus-wide candidate list never pays full hydration when the
-        visible window fills from its head.
-        """
-        # Workspace-scoping boundary: scoping reads only the corpus `workspace_id` axis within
-        # one operator's ~/.daecore. It NEVER reads project_id / store.enc (the
-        # multi-CLIENT encryption axis), which is governed in the store layer.
-        rowids = self._scope_reorder(
-            rowids, dense_score_by_rowid,
-            local_workspace_ids=local_workspace_ids,
-            foreign_floor=foreign_floor,
-        )
-
-        # Local CORPUS rows are dense-threshold-exempt under the global posture.
-        # Store-owned memory remains subject to the ordinary relevance cut and
-        # never receives a workspace-derived admission or ranking advantage.
-        def _cut(row, score):
-            if dense_threshold is None or score is None or score >= dense_threshold:
-                return False
-            if local_workspace_ids and self._row_is_local(row, local_workspace_ids) == 'local':
-                return False
-            return True
-
-        results = []
-        seen_parents: set[str] = set()
-        window = self._rerank_window(top_k)
-        for start in range(0, len(rowids), window):
-            for row in self._fetch_rows(rowids[start:start + window]):
-                score = dense_score_by_rowid.get(int(row['rowid']))
-                if _cut(row, score):
-                    continue
-                parent_id = str(self._row_get(row, "parent_id") or row["id"])
-                if parent_id in seen_parents:
-                    continue
-                seen_parents.add(parent_id)
-                results.append(self._to_result(row, score=score))
-                if len(results) >= top_k:
-                    return self._attach_parent_context(results)
-        return self._attach_parent_context(results)
-
-    # ------------------------------------------------------------------
-    # Public search
-    # ------------------------------------------------------------------
-
-    def search(self, query_embedding, source_filter=None,
-               threshold=0.35, max_results=20,
-               query_text: str = "", expand_if_weak: bool = False,
-               _already_expanded: bool = False):
-        """Dense cosine search with similarity threshold filter.
-
-        With `source_filter`, the dense pool widens to the entire
-        corpus before filtering. sqlite-vec doesn't support a `WHERE`
-        clause on the MATCH side, so a small over-fetch followed by
-        post-filter would let cross-source dominators crowd out good
-        in-source matches. Going wide is acceptable because sqlite-vec
-        is brute-force and emitting all rows ranked is one pass.
-
-        Returns a `SearchResults` (a `list[dict]` subclass) so the
-        adaptive top-k expansion can attach `expansion_metadata` to
-        the call's outcome without changing the per-item dict shape.
-
-        `query_text` is optional for callers that have only the
-        embedding; without it the `insufficient_zone_coverage` trigger
-        can't fire (no tokens to match against the known-zone set),
-        which is the conservative default. `_already_expanded` is a
-        private one-shot cap; recursive re-runs set it True to prevent
-        recursion beyond a single Fibonacci hop.
-        """
-        # Per-query truncation semantics: the post-retrieval read must
-        # describe THIS query's pool. A structural ceiling re-records on
-        # every corpus-deep query, so nothing durable is lost; a transient
-        # scan failure must not outlive the query it failed.
-        self._dense_degradation = None
-        if self.chunk_count == 0:
-            return SearchResults()
-
-        # Pre-compute the allowed rowid set so the post-filter is a
-        # cheap membership check instead of a per-row source compare.
-        allowed_rowids = (
-            self._rowids_for_source(source_filter) if source_filter else None
-        )
-        if allowed_rowids is not None and not allowed_rowids:
-            return SearchResults()
-
-        # Pool sizing:
-        #   - No source filter: oversample 5x or 50, whichever larger.
-        #   - With source filter: pool = full corpus to avoid missing
-        #     in-source matches that other sources displaced from a
-        #     too-small window.
-        if allowed_rowids is None:
-            pool_size = min(self.chunk_count, max(max_results * 5, 50))
-        else:
-            pool_size = self.chunk_count
-        retry_ceiling = min(
-            self.chunk_count,
-            max(pool_size * 2, max_results * _PARENT_DEDUPE_RETRY_FACTOR),
-        )
-        kept_rowids = []
-        scores_by_rowid = {}
-        while True:
-            pool = self._dense_retrieve(query_embedding, top_n=pool_size)
-            if not pool:
-                break
-            candidate_rowids = []
-            candidate_scores = {}
-            for rowid, sim in pool:
-                if sim < threshold:
-                    continue
-                if allowed_rowids is not None and rowid not in allowed_rowids:
-                    continue
-                candidate_rowids.append(rowid)
-                candidate_scores[rowid] = sim
-
-            distinct_rowids = self._dedupe_ranked_rowids(
-                candidate_rowids,
-                limit=max_results,
-            )
-            if len(distinct_rowids) >= len(kept_rowids):
-                kept_rowids = distinct_rowids
-                scores_by_rowid = {
-                    rowid: candidate_scores[rowid] for rowid in distinct_rowids
-                }
-            # Passage siblings can occupy most of a narrow dense head. Widen
-            # once when the head ends above threshold and still cannot fill the
-            # requested number of distinct canonical parents.
-            if (
-                allowed_rowids is not None
-                or len(distinct_rowids) >= max_results
-                or pool_size >= retry_ceiling
-                or pool[-1][1] < threshold
-            ):
-                break
-            pool_size = retry_ceiling
-
-        if not kept_rowids:
-            return self._maybe_adaptive_expand(
-                SearchResults(),
-                kind="search",
-                query_text=query_text,
-                query_embedding=query_embedding,
-                source_filter=source_filter,
-                original_top_k=max_results,
-                already_expanded=_already_expanded,
-                expand_if_weak=expand_if_weak,
-                threshold=threshold,
-            )
-
-        rows = self._fetch_rows(kept_rowids)
-        results = [self._to_result(r, score=scores_by_rowid[int(r["rowid"])]) for r in rows]
-        results.sort(key=lambda r: r["score"], reverse=True)
-        self._attach_parent_context(results)
-        return self._maybe_adaptive_expand(
-            SearchResults(results),
-            kind="search",
-            query_text=query_text,
-            query_embedding=query_embedding,
-            source_filter=source_filter,
-            original_top_k=max_results,
-            already_expanded=_already_expanded,
-            expand_if_weak=expand_if_weak,
-            threshold=threshold,
-        )
-
-    def _generate_candidates(self, query_text, query_embedding, *,
-                             channel_rowids, retrieval_top_n, top_n,
-                             rrf_k, fusion, alpha, query_variants):
-        """Run the lexical + dense lanes over every query variant and fuse.
-
-        ``channel_rowids`` maps a channel name to its allowed rowid set (or
-        None for unrestricted). Returns ``(rankings_by_channel,
-        shared_rankings, dense_score_by_rowid)``. ``shared_rankings`` retains each variant's
-        pre-admission BM25+dense order so a fused caller can compare BM25-only
-        rows across channels without pretending their missing cosine is zero.
-
-        Split out of `hybrid_search` so a fused multi-channel pass runs the
-        expensive lanes ONCE. Membership sets are filtered separately to keep
-        each channel's downstream policies intact, then their admitted rows are
-        reunited in the shared hybrid order. Those filters do not reserve
-        cross-encoder capacity: only the combined rank decides which rows enter
-        the bounded model head.
-        """
-        variants = _normalize_query_variant_pairs(
-            query_text,
-            query_embedding,
-            query_variants,
-        )
-
-        rankings: dict[str, list[list[int]]] = {name: [] for name in channel_rowids}
-        shared_rankings: list[list[int]] = []
-        dense_score_by_rowid: dict[int, float] = {}
-        # Per-lane time accumulators across variants. Sum, not max,
-        # because the lanes run sequentially per variant.
-        dense_dt = 0.0
-        bm25_dt = 0.0
-        fusion_dt = 0.0
-        for variant_text, variant_embedding in variants:
-            # Vocabulary preflight. An out-of-vocab token proves only
-            # that the LEXICAL lane cannot match — BM25 is skipped, the dense
-            # lane still runs (semantic neighbors need no term overlap). With
-            # decomposed queries this applies per-variant; a sibling subquery
-            # may still carry the answer-bearing terms in vocab.
-            lexical_misses = self._query_definitely_misses(variant_text)
-
-            t = time.perf_counter()
-            dense_pairs = self._dense_retrieve(variant_embedding, top_n=retrieval_top_n)
-            dense_dt += (time.perf_counter() - t) * 1000
-            if lexical_misses:
-                bm25_pairs = []
-            else:
-                t = time.perf_counter()
-                bm25_pairs = self._bm25_retrieve_scored(variant_text, top_n=retrieval_top_n)
-                bm25_dt += (time.perf_counter() - t) * 1000
-            for rid, sim in dense_pairs:
-                dense_score_by_rowid[rid] = max(
-                    sim,
-                    dense_score_by_rowid.get(rid, sim),
-                )
-
-            # Retain the pre-admission fusion order as the shared rank basis.
-            # Per-channel filtering below is still load-bearing for candidate
-            # access, but its compressed ranks cannot honestly interleave two
-            # channels: removing different rows changes the rank positions.
-            # The basis is BOUNDED (prefix of each lane): it is a fallback
-            # comparison key, not an access path, so fusing corpus-length
-            # lanes bought no ordering anyone reads while its cost grew with
-            # every refresh. A row past the bound in both lanes keeps its
-            # candidacy through the corpus-deep per-channel lanes below and
-            # orders by its dense cosine instead of a hybrid rank.
-            shared_dense = dense_pairs[:_SHARED_RANK_BASIS_DEPTH]
-            shared_bm25 = bm25_pairs[:_SHARED_RANK_BASIS_DEPTH]
-            if fusion == 'tm2c2':
-                shared_variant_fused = self._tm2c2_fuse(
-                    shared_dense, shared_bm25, alpha=alpha,
-                )
-            else:
-                shared_variant_fused = self._rrf_fuse(
-                    [
-                        [r for r, _ in shared_bm25],
-                        [r for r, _ in shared_dense],
-                    ],
-                    k=rrf_k,
-                )
-            if shared_variant_fused:
-                shared_rankings.append(shared_variant_fused)
-
-            # Filter the shared lane results by structural membership. These
-            # lists retain downstream channel policy; the fused caller reunites
-            # them before it chooses the model head.
-            t = time.perf_counter()
-            for name, allowed_rowids in channel_rowids.items():
-                channel_dense = self._filter_pairs_by_allowed(dense_pairs, allowed_rowids)
-                channel_bm25 = self._filter_pairs_by_allowed(bm25_pairs, allowed_rowids)
-                # Keep passage siblings until channel-specific thresholds have
-                # run. Collapsing here lets an earlier weak sibling erase a
-                # later eligible one. The cross-encoder head and final results
-                # enforce parent diversity at their own, correctly ordered
-                # boundaries.
-                channel_dense = channel_dense[:top_n]
-                channel_bm25 = channel_bm25[:top_n]
-                if fusion == 'tm2c2':
-                    variant_fused = self._tm2c2_fuse(
-                        channel_dense, channel_bm25, alpha=alpha,
-                    )
-                else:
-                    dense_hits = [r for r, _ in channel_dense]
-                    bm25_hits = [r for r, _ in channel_bm25]
-                    variant_fused = self._rrf_fuse([bm25_hits, dense_hits], k=rrf_k)
-                if variant_fused:
-                    rankings[name].append(variant_fused)
-            fusion_dt += (time.perf_counter() - t) * 1000
-
-        _profile_recall('search_dense', dense_dt)
-        _profile_recall('search_bm25', bm25_dt)
-        _profile_recall('search_fusion', fusion_dt)
-        return rankings, shared_rankings, dense_score_by_rowid
-
-    def _maybe_expand_fused(self, ranked, *, query_text, budget, rerun):
-        """Evaluate adaptive depth ONCE for a fused multi-channel pass.
-
-        The single-channel path evaluates `AdaptiveTopKPolicy` per call, so
-        before fusion a federated recall evaluated it twice — once per channel,
-        each seeing only its own results. A fused pass has one candidate
-        population and one budget, so the policy is evaluated once over the
-        union in fused-relevance order and `rerun` re-runs the whole fused
-        search at the next ladder value. One-shot, like the single-channel path.
-        """
-        if not isinstance(ranked, FusedSearchResults):
-            ranked = FusedSearchResults(ranked)
-        policy = _ADAPTIVE_TOPK_POLICY
-        if not policy.enabled():
-            return ranked
-        union = shared_order(ranked)
-        decision = policy.next_top_k(
-            current_top_k=int(budget),
-            results=union,
-            query=query_text or "",
-            expand_if_weak=False,
-            known_zones=self._known_zones(),
-        )
-        if not decision.expanded:
-            return ranked
-        metadata = _build_expansion_metadata(
-            triggers=decision.triggers,
-            original_top_k=budget,
-            expanded_top_k=decision.top_k,
-        )
-        if decision.top_k <= int(budget):
-            ranked.expansion_metadata = metadata
-            return ranked
-        expanded = rerun(decision.top_k)
-        if not isinstance(expanded, FusedSearchResults):
-            expanded = FusedSearchResults(expanded)
-        expanded.expansion_metadata = metadata
-        return expanded
-
-    def fused_channel_search(self, query_text, query_embedding, *,
-                             channels, budget, top_n=20,
-                             rrf_k=RRF_K_DEFAULT, fusion='rrf', alpha=0.6,
-                             query_variants=None, _already_expanded=False):
-        """Rank several channels of one index through ONE cross-encoder pass.
-
-        `channels` is a sequence of `channel_fusion.RerankChannel`. The dense
-        and lexical lanes run ONCE — they scan the whole index and would be
-        identical work per channel — and form one fused candidate order across
-        every eligible corpus and generated-memory row. The cross-encoder
-        scores at most `RERANK_MAX` candidates from the head of that
-        combined order. Channel membership filters eligibility without changing
-        the shared rank or reserving reranker capacity; each channel is then
-        rebuilt with its own post-ranking policy (dense floor, workspace
-        priors) intact.
-
-        Returns `{channel_name: [result, ...]}`. Every result scored in the
-        pass carries `fused_rank`, its position in the single cross-encoder
-        order, which is what lets a caller cut the channels against one budget
-        on comparable relevance. The caller owns that final cut.
-
-        This replaces one `hybrid_search` invocation per channel, which ran the
-        lanes AND the cross-encoder once per channel and left the channels'
-        scores on incomparable scales.
-        """
-        # Per-query truncation semantics — see `search()`: a transient scan
-        # failure must not outlive the query it failed, and the structural
-        # ceiling re-records on every corpus-deep query anyway.
-        self._dense_degradation = None
-        empty = FusedSearchResults({c.name: [] for c in channels})
-        if self.chunk_count == 0 or not any(c.rowids for c in channels):
-            return empty
-
-        def _scale_depth(depth: int, next_k: int) -> int:
-            """Widen a channel while preserving its existing over-fetch ratio."""
-            if budget <= 0:
-                return max(int(depth), int(next_k))
-            return max(
-                int(depth),
-                int(next_k),
-                math.ceil(int(depth) * int(next_k) / int(budget)),
-            )
-
-        def _rerun(next_k: int):
-            expanded_channels = [
-                replace(
-                    channel,
-                    top_k=_scale_depth(channel.top_k, next_k),
-                )
-                for channel in channels
-            ]
-            return self.fused_channel_search(
-                query_text,
-                query_embedding,
-                channels=expanded_channels,
-                budget=next_k,
-                top_n=max(
-                    int(top_n),
-                    *(channel.top_k for channel in expanded_channels),
-                ),
-                rrf_k=rrf_k,
-                fusion=fusion,
-                alpha=alpha,
-                query_variants=query_variants,
-                _already_expanded=True,
-            )
-
-        # Every row in the combined top-50 must survive its channel's
-        # admission cut. A global rank <= 50 implies a within-channel rank
-        # <= 50, so this floor is sufficient without allocating a channel
-        # quota.
-        top_n = max(int(top_n), RERANK_MAX)
-        retrieval_top_n = max(top_n, self.chunk_count)
-        (
-            rankings,
-            shared_variant_rankings,
-            dense_score_by_rowid,
-        ) = self._generate_candidates(
-            query_text, query_embedding,
-            channel_rowids={c.name: c.rowids for c in channels},
-            retrieval_top_n=retrieval_top_n,
-            top_n=top_n,
-            rrf_k=rrf_k,
-            fusion=fusion,
-            alpha=alpha,
-            query_variants=query_variants,
-        )
-        if not any(rankings.values()):
-            if _already_expanded:
-                return empty
-            return self._maybe_expand_fused(
-                empty,
-                query_text=query_text,
-                budget=budget,
-                rerun=_rerun,
-            )
-
-        # Retain each channel's candidate list for downstream filtering and
-        # over-fetch, but establish candidate access from one shared hybrid
-        # order. Per-channel compressed ranks cannot be interleaved honestly.
-        fused_by_channel: dict[str, list[int]] = {}
+    def fused_channel_search(self, query_text, query_embedding, *, channels,
+                             query_variants=None, memory_backend=None):
+        """Retrieve once from the eligible union; channel labels never allocate slots."""
+        selected = ChunkSelection.none()
         for channel in channels:
-            variant_rankings = rankings[channel.name]
-            if not variant_rankings:
-                fused_by_channel[channel.name] = []
-                continue
-            channel_fused = (
-                variant_rankings[0]
-                if len(variant_rankings) == 1
-                else self._rrf_fuse(variant_rankings, k=rrf_k)
-            )
-            fused_by_channel[channel.name] = channel_fused
-
-        # Establish the global hybrid order before channel filtering. This is
-        # both the cross-encoder admission order and the honest fallback when
-        # a row is outside the scored head, including BM25-only hits with no
-        # cosine.
-        shared_hybrid_order = (
-            shared_variant_rankings[0]
-            if len(shared_variant_rankings) == 1
-            else self._rrf_fuse(shared_variant_rankings, k=rrf_k)
+            selected |= channel.selection
+        results = self._rank_texts(
+            query_text, query_embedding, selection=selected, query_variants=query_variants,
+            memory_backend=memory_backend,
         )
-        candidate_rowids = {
-            rid for channel_fused in fused_by_channel.values() for rid in channel_fused
-        }
-        # One filtered pass over the corpus-sized shared order serves both
-        # the admission order and the per-rowid hybrid ranks: dict insertion
-        # order IS the filtered shared order.
-        hybrid_rank_by_rowid = {
-            rid: rank
-            for rank, rid in enumerate(shared_hybrid_order)
-            if rid in candidate_rowids
-        }
-        combined_fused = self._merge_channel_candidates(
-            shared_hybrid_order,
-            fused_by_channel,
-            dense_score_by_rowid,
-        )
-        hybrid_rank_by_chunk = {
-            str(row['id']): hybrid_rank_by_rowid[int(row['rowid'])]
-            for row in self._fetch_rows(list(hybrid_rank_by_rowid))
-        }
+        out = FusedSearchResults({channel.name: [] for channel in channels})
+        out.calibration_binding = results.calibration_binding
+        out.memory_degradation = results.memory_degradation
+        out.rerank_degradation = results.rerank_degradation
+        out.memory_records = results.memory_records
+        for result in results:
+            name = 'memory' if result.get('memory_id') else 'corpus'
+            out[name].append(result)
+        return out
 
-        rerank_enabled = self._rerank_requested()
-        if rerank_enabled:
-            self._init_reranker()
-            rerank_enabled = self._reranker is not None
-        cap = self._rerank_cap(budget) if rerank_enabled else 0
-        # Defense in depth: the one production cap is already 50, but keep
-        # the expensive model boundary unable to grow if that owner changes.
-        cap = min(cap, RERANK_MAX)
-        if not rerank_enabled:
-            scored_window: list[int] = []
-            unscored_tail = combined_fused
-        else:
-            scored_window, unscored_tail = self._partition_parent_head(
-                combined_fused,
-                limit=cap,
-            )
-
-        # THE single cross-encoder pass.
-        scores_by_rowid: dict[int, float] | None = {}
-        chunk_ids: dict[int, str] = {}
-        if rerank_enabled and scored_window:
-            t = time.perf_counter()
-            scores_by_rowid, chunk_ids = self._score_passages(
-                query_text, scored_window,
-            )
-            _profile_recall('search_rerank', (time.perf_counter() - t) * 1000)
-            _profile_recall(
-                f'search_fused_window total={len(scored_window)},'
-                + ','.join(
-                    f'{channel.name}={sum(rid in channel.rowids for rid in scored_window)}'
-                    for channel in channels
-                ),
-            )
-
-        # One comparable order across every channel: the cross-encoder scored
-        # all of them in the same pass, so a plain score sort IS the fused rank.
-        fused_rank_by_chunk: dict[str, int] = {}
-        if scores_by_rowid:
-            for rank, (rid, _score) in enumerate(sorted(
-                scores_by_rowid.items(), key=lambda kv: kv[1], reverse=True,
-            )):
-                chunk_id = chunk_ids.get(rid)
-                if chunk_id is not None:
-                    fused_rank_by_chunk[chunk_id] = rank
-
-        combined_ordered = (
-            self._order_by_scores(
-                scored_window,
-                unscored_tail,
-                scores_by_rowid,
-            )
-            if scores_by_rowid else [*scored_window, *unscored_tail]
-        )
-        out = FusedSearchResults()
-        t = time.perf_counter()
-        for channel in channels:
-            ordered = self._filter_rowids(combined_ordered, channel.rowids)
-            results = self._build_results(
-                ordered,
-                dense_score_by_rowid,
-                top_k=channel.top_k,
-                dense_threshold=channel.dense_threshold,
-                local_workspace_ids=channel.local_workspace_ids,
-                foreign_floor=channel.foreign_floor,
-            )
-            for result in results:
-                hybrid_rank = hybrid_rank_by_chunk.get(result.get('chunk_id'))
-                if hybrid_rank is not None:
-                    result['hybrid_rank'] = hybrid_rank
-                rank = fused_rank_by_chunk.get(result.get('chunk_id'))
-                if rank is not None:
-                    result['fused_rank'] = rank
-            out[channel.name] = results
-        _profile_recall('search_build', (time.perf_counter() - t) * 1000)
-        if _already_expanded:
-            return out
-        return self._maybe_expand_fused(
-            out,
-            query_text=query_text,
-            budget=budget,
-            rerun=_rerun,
-        )
-
-    def hybrid_search(self, query_text, query_embedding,
-                      source_filter=None, top_k=5, top_n=20,
-                      rrf_k=RRF_K_DEFAULT, dense_threshold=None,
-                      fusion='rrf', alpha=0.6,
-                      query_variants=None,
-                      expand_if_weak: bool = False,
-                      _already_expanded: bool = False,
-                      facet_rowids: set[int] | None = None,
-                      workspace_rowids: set[int] | None = None,
-                      local_workspace_ids: tuple[str, ...] | None = None,
-                      foreign_floor: float | None = None):
-        """BM25 + dense + fusion + the configured cross-encoder reranker.
-
-        `fusion`: 'rrf' (rank-based, k=rrf_k) or 'tm2c2' (min-max normalized
-        score-based convex combination, weight `alpha` on dense).
-
-        ``query_variants`` lets callers pass ``[(query_text, embedding), ...]``
-        for conservative multi-hop decomposition. The original query should be
-        first; this method reranks the deduped union against ``query_text``.
-
-        Returns a `SearchResults` (a `list[dict]` subclass) so adaptive
-        top-k can attach `expansion_metadata` when the
-        `AdaptiveTopKPolicy` fires. One-shot cap: recursive re-runs pass
-        `_already_expanded=True` to prevent unbounded ladder climbing
-        within a single call.
-
-        Workspace scoping has two distinct, non-overlapping mechanisms:
-          * ``workspace_rowids`` — HARD membership filter (explicit isolation:
-            ``workspaces='active'`` / ``workspaces='<ws>'``). Intersected into the allowed-rowid
-            set exactly like `facet_rowids` / `source_filter`; a foreign row
-            CANNOT appear. Fail-closed.
-          * ``local_workspace_ids`` (+ ``foreign_floor``) — SOFT ranking prior
-            (the ``global`` default posture). NO membership filter: foreign rows
-            are admitted if they clear the foreign dense-floor, local rows are
-            floor-exempt + score-boosted. Threaded into `_build_results`.
-        A caller passes one OR the other, never both: the resolver picks hard
-        isolation vs soft boost from the posture.
-        """
-        # Per-query truncation semantics — see `search()`.
-        self._dense_degradation = None
-        if self.chunk_count == 0:
-            return SearchResults()
-
-        # Source-filter widening: sqlite-vec MATCH and FTS5 don't accept
-        # WHERE-clause source predicates, so a small top_n followed by
-        # post-filter can miss in-source candidates that cross-source
-        # dominators displaced. When source_filter is set, retrieve from
-        # the full corpus, post-filter, then trim back to top_n. Mirrors
-        # the same fix in `search()`.
-        allowed_rowids = self._rowids_for_source(source_filter) if source_filter else None
-        if facet_rowids is not None:
-            allowed_rowids = facet_rowids if allowed_rowids is None else (allowed_rowids & facet_rowids)
-        if workspace_rowids is not None:
-            allowed_rowids = workspace_rowids if allowed_rowids is None else (allowed_rowids & workspace_rowids)
-        # An empty allowed_rowids (not None, but empty set) means no chunks can
-        # match — return early rather than retrieving the full corpus for nothing.
-        if allowed_rowids is not None and len(allowed_rowids) == 0:
-            return SearchResults()
-        candidate_top_n = min(self.chunk_count, max(top_n, RERANK_MAX))
-        distinct_target = min(
-            self.chunk_count,
-            max(top_k, RERANK_MAX) if self._rerank_requested() else top_k,
-        )
-        candidate_ceiling = min(
-            self.chunk_count,
-            max(
-                candidate_top_n * 2,
-                distinct_target * _PARENT_DEDUPE_RETRY_FACTOR,
-            ),
-        )
-        if allowed_rowids is not None:
-            # Filtering already makes retrieval corpus-deep. Ask for the
-            # bounded sibling head once instead of repeating the full scan.
-            candidate_top_n = candidate_ceiling
-        retrieval_top_n = (
-            candidate_top_n
-            if allowed_rowids is None
-            else self.chunk_count
-        )
-        fused = []
-        variant_rankings = []
-        dense_score_by_rowid = {}
-        while True:
-            (
-                candidate_rankings,
-                _candidate_shared_rankings,
-                candidate_dense_scores,
-            ) = self._generate_candidates(
-                query_text, query_embedding,
-                channel_rowids={'default': allowed_rowids},
-                retrieval_top_n=retrieval_top_n,
-                top_n=candidate_top_n,
-                rrf_k=rrf_k,
-                fusion=fusion,
-                alpha=alpha,
-                query_variants=query_variants,
-            )
-            candidate_variants = candidate_rankings['default']
-            candidate_fused = (
-                candidate_variants[0]
-                if len(candidate_variants) == 1
-                else self._rrf_fuse(candidate_variants, k=rrf_k)
-            )
-            if fused and not candidate_fused:
-                break
-            variant_rankings = candidate_variants
-            fused = candidate_fused
-            dense_score_by_rowid = candidate_dense_scores
-            if (
-                not fused
-                or len(
-                    self._dedupe_ranked_rowids(
-                        fused,
-                        limit=distinct_target,
-                    )
-                ) >= distinct_target
-                or candidate_top_n >= candidate_ceiling
-            ):
-                break
-            candidate_top_n = candidate_ceiling
-            if allowed_rowids is None:
-                retrieval_top_n = candidate_top_n
-
-        if not variant_rankings:
-            return self._maybe_adaptive_expand(
-                SearchResults(),
-                kind="hybrid",
-                query_text=query_text,
-                query_embedding=query_embedding,
-                source_filter=source_filter,
-                original_top_k=top_k,
-                already_expanded=_already_expanded,
-                expand_if_weak=expand_if_weak,
-                facet_rowids=facet_rowids,
-                workspace_rowids=workspace_rowids,
-                local_workspace_ids=local_workspace_ids,
-                foreign_floor=foreign_floor,
-                hybrid_kwargs={
-                    'top_n': top_n,
-                    'rrf_k': rrf_k,
-                    'dense_threshold': dense_threshold,
-                    'fusion': fusion,
-                    'alpha': alpha,
-                    'query_variants': query_variants,
-                },
-            )
-
-        if not fused:
-            return self._maybe_adaptive_expand(
-                SearchResults(),
-                kind="hybrid",
-                query_text=query_text,
-                query_embedding=query_embedding,
-                source_filter=source_filter,
-                original_top_k=top_k,
-                already_expanded=_already_expanded,
-                expand_if_weak=expand_if_weak,
-                facet_rowids=facet_rowids,
-                workspace_rowids=workspace_rowids,
-                local_workspace_ids=local_workspace_ids,
-                foreign_floor=foreign_floor,
-                hybrid_kwargs={
-                    'top_n': top_n,
-                    'rrf_k': rrf_k,
-                    'dense_threshold': dense_threshold,
-                    'fusion': fusion,
-                    'alpha': alpha,
-                    'query_variants': query_variants,
-                },
-            )
-
-        reranked = self._apply_rerank_path(
-            query_text=query_text,
-            fused=fused,
-            dense_score_by_rowid=dense_score_by_rowid,
-            top_k=top_k,
-            dense_threshold=dense_threshold,
-            local_workspace_ids=local_workspace_ids,
-            foreign_floor=foreign_floor,
-        )
-        if reranked is not None:
-            return self._maybe_adaptive_expand(
-                SearchResults(reranked),
-                kind="hybrid",
-                query_text=query_text,
-                query_embedding=query_embedding,
-                source_filter=source_filter,
-                original_top_k=top_k,
-                already_expanded=_already_expanded,
-                expand_if_weak=expand_if_weak,
-                facet_rowids=facet_rowids,
-                workspace_rowids=workspace_rowids,
-                local_workspace_ids=local_workspace_ids,
-                foreign_floor=foreign_floor,
-                hybrid_kwargs={
-                    'top_n': top_n,
-                    'rrf_k': rrf_k,
-                    'dense_threshold': dense_threshold,
-                    'fusion': fusion,
-                    'alpha': alpha,
-                    'query_variants': query_variants,
-                },
-            )
-
-        t = time.perf_counter()
-        built = self._build_results(
-            fused,
-            dense_score_by_rowid,
-            top_k=top_k,
-            dense_threshold=dense_threshold,
-            local_workspace_ids=local_workspace_ids,
-            foreign_floor=foreign_floor,
-        )
-        _profile_recall('search_build', (time.perf_counter() - t) * 1000)
-        return self._maybe_adaptive_expand(
-            SearchResults(built),
-            kind="hybrid",
-            query_text=query_text,
-            query_embedding=query_embedding,
-            source_filter=source_filter,
-            original_top_k=top_k,
-            already_expanded=_already_expanded,
-            expand_if_weak=expand_if_weak,
-            facet_rowids=facet_rowids,
-            workspace_rowids=workspace_rowids,
-            local_workspace_ids=local_workspace_ids,
-            foreign_floor=foreign_floor,
-            hybrid_kwargs={
-                'top_n': top_n,
-                'rrf_k': rrf_k,
-                'dense_threshold': dense_threshold,
-                'fusion': fusion,
-                'alpha': alpha,
-                'query_variants': query_variants,
-            },
-        )
-
-    def _apply_rerank_path(
-        self,
-        *,
-        query_text,
-        fused,
-        dense_score_by_rowid,
-        top_k,
-        dense_threshold,
-        local_workspace_ids=None,
-        foreign_floor=None,
-    ):
-        """Return reranked results unless DAECORE_RERANK_MODE is disabled."""
-        # Rerank is default-on (mode 'replace'); set DAECORE_RERANK_MODE=off
-        # to fall back to the cheap fused order.
-        # Mode 'replace' runs the cross-encoder over a bounded head clamped
-        # to the hard RERANK_MAX production ceiling (see _rerank_cap); the
-        # tail keeps fused order.
-        # The validated alternate mode is `off`, which keeps fused order.
-        if resolve_rerank_mode() != 'replace':
-            return None
-        t = time.perf_counter()
-        reranked = self._rerank(query_text, fused, top_k=top_k)
-        _profile_recall('search_rerank', (time.perf_counter() - t) * 1000)
-        t = time.perf_counter()
-        built = self._build_results(
-            reranked,
-            dense_score_by_rowid,
-            top_k=top_k,
-            dense_threshold=dense_threshold,
-            local_workspace_ids=local_workspace_ids,
-            foreign_floor=foreign_floor,
-        )
-        _profile_recall('search_build', (time.perf_counter() - t) * 1000)
-        return built
-
-    def _rowids_for_source(self, source):
-        cached = self._rowids_cache.get(source)
-        if cached is not None:
-            return cached
-        rows = _fetchall_or_degrade(self,
-            'SELECT rowid FROM chunks WHERE source = ?', (source,),
-        )
-        result = {int(r['rowid']) for r in rows}
-        self._rowids_cache[source] = result
-        return result
-
-    def _rowids_for_workspace(self, workspace_ids) -> set[int]:
-        """Rowids for chunks scoped to the given workspaces.
-
-        Memory rows are exempt because workspace selection is a corpus axis.
-        In contrast, a corpus row
-            with ``workspace_id IS NULL`` cannot prove membership in a strict
-            pin and is excluded.
-
-        Cached per sorted workspace_id tuple; invalidated alongside
-        `_rowids_cache` in invalidate_caches() and close().
-        """
-        key = tuple(sorted(workspace_ids))
-        cached = self._workspace_rowids_cache.get(key)
-        if cached is not None:
-            return cached
-        if self.conn is None:
-            self._workspace_rowids_cache[key] = set()
-            return set()
-        if key:
-            placeholders = ','.join('?' for _ in key)
-            sql = (
-                f'SELECT rowid FROM chunks WHERE workspace_id IN ({placeholders})'
-                ' OR memory_id IS NOT NULL'
-            )
-            params = list(key)
-        else:
-            sql = "SELECT rowid FROM chunks WHERE memory_id IS NOT NULL"
-            params = []
-        rows = _fetchall_or_degrade(self, sql, params)
-        result = {int(r['rowid']) for r in rows}
-        self._workspace_rowids_cache[key] = result
-        return result
-
-    def _rowids_for_facets(
-        self,
-        content_types,
-        *,
-        corpus_state=None,
-    ) -> set[int]:
-        """Return current corpus rowids, optionally narrowed by facet/state."""
-
-        cache_key = ('corpus', tuple(content_types or ()), corpus_state)
-        cached = self._facet_rowids_cache.get(cache_key)
-        if cached is not None:
-            return cached
-        if self.conn is None:
-            self._facet_rowids_cache[cache_key] = set()
-            return set()
-        conditions: list[str] = [
-            'memory_id IS NULL',
-            'served_to IS NULL',
-            'invalid_at IS NULL',
-        ]
-        params: list = []
-        if content_types:
-            placeholders = ','.join('?' for _ in content_types)
-            conditions.append(
-                'EXISTS (SELECT 1 FROM json_each(chunks.content_types) AS ct '
-                f'WHERE ct.value IN ({placeholders}))'
-            )
-            params.extend(content_types)
-        if corpus_state is not None:
-            conditions.append('corpus_state = ?')
-            params.append(corpus_state)
-        sql = 'SELECT rowid FROM chunks WHERE ' + ' AND '.join(conditions)
-        rows = _fetchall_or_degrade(self, sql, params)
-        result = {int(r['rowid']) for r in rows}
-        self._facet_rowids_cache[cache_key] = result
-        return result
-
-    def _rowids_for_memory(self) -> set[int]:
-        """Prefilter every current projected memory row.
-
-        Reactive search is lossless across attention states — dormancy never
-        narrows index membership, so the only gates here are structural
-        (projected, current, still served). The canonical record is
-        revalidated after hydration because projection state may lag the
-        store; neither check substitutes for the other.
-        """
-
-        cache_key = ('memory',)
-        cached = self._facet_rowids_cache.get(cache_key)
-        if cached is not None:
-            return cached
-        if self.conn is None:
-            return set()
-        rows = _fetchall_or_degrade(
-            self,
-            "SELECT rowid FROM chunks WHERE memory_id IS NOT NULL "
-            "AND invalid_at IS NULL AND served_to IS NULL",
-        )
-        result = {int(row['rowid']) for row in rows}
-        self._facet_rowids_cache[cache_key] = result
-        return result
-
-    # ------------------------------------------------------------------
-    # Adaptive top-k (Fibonacci ladder)
-    # ------------------------------------------------------------------
-
-    def _known_zones(self) -> frozenset[str]:
-        """Dynamically discover the set of zone tokens in the live index.
-
-        Returns the distinct `source` values from the `chunks` table.
-        These are the zone-equivalent tokens for canonical-corpus
-        retrieval (normally one token per resolved authority source). The
-        adaptive policy uses this set to evaluate the
-        `insufficient_zone_coverage` trigger against the user's query.
-
-        Falls back to an empty set on any SQLite error so the trigger
-        becomes inert rather than failing the search.
-        """
-        cached = getattr(self, "_known_zones_cache", None)
-        if cached is not None:
-            return cached
-        if self.conn is None:
-            self._known_zones_cache = frozenset()
-            return self._known_zones_cache
-        try:
-            rows = self.conn.execute(
-                'SELECT DISTINCT source FROM chunks WHERE source IS NOT NULL'
-            ).fetchall()
-            self._known_zones_cache = frozenset(
-                str(r['source']).lower() for r in rows if r and r['source']
-            )
-        except DB_ERRORS + (AttributeError, TypeError):
-            # AttributeError / TypeError: callers (or unit tests) may
-            # plug a non-DB-API object into `self.conn`. The zone
-            # vocabulary trigger is the only adaptive feature that
-            # depends on this query; failing inert keeps existing
-            # retrieval paths working unchanged.
-            self._known_zones_cache = frozenset()
-        return self._known_zones_cache
-
-    def _maybe_adaptive_expand(
-        self,
-        results: 'SearchResults',
-        *,
-        kind: str,
-        query_text: str,
-        query_embedding,
-        source_filter,
-        original_top_k: int,
-        already_expanded: bool,
-        expand_if_weak: bool,
-        threshold: float | None = None,
-        hybrid_kwargs: dict | None = None,
-        facet_rowids: set[int] | None = None,
-        workspace_rowids: set[int] | None = None,
-        local_workspace_ids: tuple[str, ...] | None = None,
-        foreign_floor: float | None = None,
-    ) -> 'SearchResults':
-        """Evaluate `AdaptiveTopKPolicy` and re-run with an expanded top_k.
-
-        Single-hop only: if the policy fires, the underlying search is
-        re-invoked exactly once with the next Fibonacci-ladder value;
-        the recursive call sets `_already_expanded=True` so a second
-        hop is impossible.
-
-        Results from the expanded call replace the original; the
-        returned `SearchResults` carries `expansion_metadata` describing
-        which triggers fired and the original / expanded `top_k`
-        values. When the policy does not fire (or env opt-out is set,
-        or this call is already the expanded one) the results pass
-        through with `expansion_metadata=None`.
-        """
-        if already_expanded:
-            return results
-        policy = _ADAPTIVE_TOPK_POLICY
-        if not policy.enabled():
-            return results
-        known = self._known_zones()
-        decision = policy.next_top_k(
-            current_top_k=int(original_top_k),
-            results=list(results),
-            query=query_text or "",
-            expand_if_weak=expand_if_weak,
-            known_zones=known,
-        )
-        if not decision.expanded:
-            return results
-        if decision.top_k <= int(original_top_k):
-            # Ladder cap reached — emitting the metadata without re-running
-            # keeps callers honest about the policy state.
-            results.expansion_metadata = _build_expansion_metadata(
-                triggers=decision.triggers,
-                original_top_k=original_top_k,
-                expanded_top_k=decision.top_k,
-            )
-            return results
-        metadata = _build_expansion_metadata(
-            triggers=decision.triggers,
-            original_top_k=original_top_k,
-            expanded_top_k=decision.top_k,
-        )
-        if kind == "search":
-            expanded = self.search(
-                query_embedding,
-                source_filter=source_filter,
-                threshold=threshold if threshold is not None else 0.35,
-                max_results=decision.top_k,
-                query_text=query_text,
-                expand_if_weak=False,  # one-shot: don't re-trigger explicit override
-                _already_expanded=True,
-            )
-        else:
-            kwargs = dict(hybrid_kwargs or {})
-            # An explicit candidate-row restriction must survive expansion
-            # exactly like the source filter does, or the wider re-run can
-            # return rows outside the facet router's admitted set.
-            expanded = self.hybrid_search(
-                query_text,
-                query_embedding,
-                source_filter=source_filter,
-                top_k=decision.top_k,
-                expand_if_weak=False,
-                _already_expanded=True,
-                facet_rowids=facet_rowids,
-                workspace_rowids=workspace_rowids,
-                local_workspace_ids=local_workspace_ids,
-                foreign_floor=foreign_floor,
-                **kwargs,
-            )
-        if not isinstance(expanded, SearchResults):
-            expanded = SearchResults(expanded)
-        expanded.expansion_metadata = metadata
-        return expanded
+    def search(self, query_embedding, source_filter=None, max_results=50, threshold=None):
+        """Dense-only inspection; reactive recall uses the complete ranking pipeline."""
+        selected = ChunkSelection.source(source_filter) if source_filter else ChunkSelection()
+        with self.read_snapshot():
+            dense = self._dense_retrieve(query_embedding, max_results, selection=selected)
+            scores = {atom_id: score for atom_id, score in dense if threshold is None or score >= threshold}
+            return SearchResults([
+                self._to_result(row, score=scores[int(row['rowid'])])
+                for row in self._fetch_rows(list(scores), selection=selected)
+            ])
 
 
-_FTS_MAX_TERMS = 32  # cap to keep the FTS5 query bounded (DoS guard).
-
+_FTS_MAX_TERMS = 32  # Bound native FTS expression work.
 
 def _clean_query_fragment(text: str) -> str:
     cleaned = ' '.join(text.strip().split())
@@ -2927,12 +1183,9 @@ def _normalize_query_variant_pairs(
     query_embedding,
     variants,
 ):
-    if variants is None:
-        variants = [(query_text, query_embedding)]
-
     out = []
     seen: set[str] = set()
-    for text, embedding in variants:
+    for text, embedding in chain(((query_text, query_embedding),), variants or ()):
         cleaned = ' '.join((text or '').strip().split())
         if not cleaned:
             continue
@@ -2941,9 +1194,11 @@ def _normalize_query_variant_pairs(
             continue
         out.append((cleaned, embedding))
         seen.add(key)
+        if len(out) == _QUERY_VARIANT_MAX:
+            break
     if not out:
         out.append((query_text, query_embedding))
-    return out[:_QUERY_VARIANT_MAX]
+    return out
 
 
 def _fts_query(text: str) -> str:

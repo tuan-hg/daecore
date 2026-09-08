@@ -1,6 +1,7 @@
 """Shared-budget, dormancy, and sealed-row recall channel contracts."""
 from __future__ import annotations
 
+from daecore.retrieval.selection import ChunkSelection
 from daecore.server import search as server_search
 from tests.server.test_recall_channel_fusion import (
     _source,
@@ -16,37 +17,23 @@ def test_delivery_budget_creates_no_per_channel_reservation(channel_boundary):
     stub = channel_boundary(sources=[_source('docs')])
 
     server_search._search_recall_channels(
-        'anything', [0.1], budget=10, dense_threshold=0.20,
+        'anything', [('anything', [0.1])],
     )
 
     channels = {channel.name: channel for channel in stub.fused_kwargs['channels']}
-    assert channels['corpus'].top_k == 10
-    assert channels['memory'].top_k == 40
-    assert stub.fused_kwargs['budget'] == 10
+    assert set(channels) == {'corpus', 'memory'}
+    assert all(not hasattr(channel, 'top_k') for channel in channels.values())
+    assert 'budget' not in stub.fused_kwargs
 
 
 def test_the_index_membership_gate_is_structural_only(channel_boundary):
-    """Dormancy never narrows index membership.
-
-    The gate admits every current projected row; attention is applied after
-    hydration, against the STORE copy. Threading a posture into the index
-    prefilter would decide eligibility from a projection that can lag the
-    record by one outbox hop — and would make a dormant record unsearchable
-    rather than merely outside the active working set.
-    """
+    """Attention never removes a current memory from reactive recall."""
     stub = channel_boundary(sources=[_source('docs')])
 
     server_search._search_recall_channels(
-        'anything', [0.1], budget=10, dense_threshold=0.20,
+        'anything', [('anything', [0.1])],
     )
-    assert stub.memory_kwargs == {}
-
-    server_search._search_recall_channels(
-        'anything', [0.1], budget=10, dense_threshold=0.20,
-        include_dormant=False,
-    )
-    assert stub.memory_kwargs == {}
-
+    assert next(c for c in stub.fused_kwargs['channels'] if c.name == 'memory').selection == ChunkSelection.memory()
 
 def test_scoped_sealed_chunks_are_counted_as_candidate_exclusions(
     channel_boundary, monkeypatch,
@@ -59,12 +46,12 @@ def test_scoped_sealed_chunks_are_counted_as_candidate_exclusions(
     )
     monkeypatch.setattr(
         server_search,
-        '_workspace_rowids_for',
-        lambda *_args: {1, 8},
+        '_workspace_selection_for',
+        lambda *_args: ChunkSelection('c.rowid IN (1,8)'),
     )
 
     corpus, _memory_hits, _metadata = server_search._search_recall_channels(
-        'anything', [0.1], budget=10, dense_threshold=0.20,
+        'anything', [('anything', [0.1])],
     )
 
     assert corpus == [{'chunk_id': 'c1'}]

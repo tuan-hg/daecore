@@ -1,272 +1,231 @@
-"""Timeline recall: date-windowed corpus hits merged with bi-temporal memory.
-
-Collaborators that tests patch through the ``daecore.server.search`` namespace
-(``_search_corpus``, ``_memory_timeline_items``) are resolved through the
-package at call time so those patches keep intercepting.
-"""
+"""Keyword chronology over dated source and canonical memory snapshots."""
 from __future__ import annotations
 
-from daecore.server.search.clamps import _MCP_MAX_RESULTS
+import base64
+import hashlib
+import hmac
+import json
+import re
+import secrets
+from contextlib import ExitStack
+from datetime import UTC, date, datetime, time
+
+from daecore.retrieval.selection import ChunkSelection
+from daecore.time_utils import sortable_time as _stamp
+
+PAGE_SIZE = 20
+_CURSOR_KEY = secrets.token_bytes(32)
+_CURSOR_EPOCH = secrets.token_hex(16)
 
 
-def _order_timeline_hits(
-    results: list[dict],
-    *,
-    since: str | None,
-    until: str | None,
-    order: str,
-    max_results: int,
-) -> list[dict]:
-    """Keep dated hits, window by [since, until] inclusive, sort, cap.
-
-    Pure post-processing over corpus results: a hit with no resolved
-    `corpus_date` cannot be placed on a timeline and is dropped (until a
-    refresh stamps dates, this can legitimately empty against a live index).
-    `since`/`until` are ISO date strings compared lexically — valid because
-    YYYY-MM-DD sorts chronologically. `order='asc'` is oldest-first; anything
-    else (default `'desc'`) is newest-first.
-    """
-    dated = [r for r in results if r.get('corpus_date')]
-    if since is not None:
-        dated = [r for r in dated if r['corpus_date'] >= since]
-    if until is not None:
-        dated = [r for r in dated if r['corpus_date'] <= until]
-    dated.sort(key=lambda r: r['corpus_date'], reverse=(order != 'asc'))
-    return dated[:max_results]
+class TimelineError(ValueError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
 
 
-def _search_corpus_timeline(
-    query_text: str,
-    query_embedding,
-    *,
-    since: str | None = None,
-    until: str | None = None,
-    order: str = 'desc',
-    max_results: int,
-    dense_threshold: float,
-    cwd: str | None = None,
-) -> list[dict]:
-    """Corpus hits for `query_text`, ordered by per-document `corpus_date`.
-
-    Runs the standard corpus search, then keeps only date-bearing hits,
-    windows by `since`/`until` (inclusive ISO dates), and sorts by
-    `corpus_date` (`order`). Over-fetches the inner search (date filtering
-    discards hits, so a tight top_k would starve the window) then caps to
-    `max_results`. Corpus-side only: memory records' bi-temporal chain is a
-    separate follow-up and is not merged here.
-    """
-    import daecore.server.search as _pkg
-    # Over-fetch so post-filtering by date still has enough candidates to fill
-    # max_results; the inner cap is bounded by the MCP max-results clamp.
-    inner_k = min(max(max_results * 5, 50), _MCP_MAX_RESULTS)
-    results = _pkg._search_corpus(
-        query_text,
-        query_embedding,
-        top_k=inner_k,
-        top_n=max(inner_k, 20),
-        dense_threshold=dense_threshold,
-        cwd=cwd,
-    )
-    return _order_timeline_hits(
-        results,
-        since=since,
-        until=until,
-        order=order,
-        max_results=max_results,
-    )
+def _digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def _memory_timeline_date(record) -> str | None:
-    """Resolve a record's timeline date as a `YYYY-MM-DD` string, or None.
-
-    The bi-temporal axis is `valid_at` (when the fact became true), falling
-    back to `observed_at` then `created_at`. Returned as a date string — not a
-    datetime — because `_order_timeline_hits` compares it lexically against the
-    corpus `corpus_date` strings, and a datetime there would raise on compare.
-    `created_at` is always set, so a well-formed record is essentially always
-    dated.
-    """
-    dt = record.valid_at or record.observed_at or record.created_at
-    if dt is None:
+def _date_bound(value: str | None, *, upper=False) -> str | None:
+    if value is None:
         return None
-    return dt.date().isoformat()
+    if not isinstance(value, str) or re.fullmatch(r'\d{4}-\d{2}-\d{2}', value) is None:
+        raise TimelineError('invalid_request', 'date bounds must use YYYY-MM-DD')
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as exc:
+        raise TimelineError('invalid_request', 'date bounds must be valid calendar dates') from exc
+    return _stamp(datetime.combine(parsed, time.max if upper else time.min, UTC).isoformat())
 
 
-def _memory_timeline_items(
-    query_text: str,
-    *,
-    since: str | None,
-    until: str | None,
-    max_results: int,
-    include_dormant: bool = True,
-    request_cwd: str | None = None,
-) -> list[dict]:
-    """Memory records matching `query_text`, shaped as timeline hits.
+def _terms(text: str) -> frozenset[str]:
+    # Both lanes use the same native word tokenizer as lexical recall.
+    # Timeline retains single-character words and has no relevance-term cap.
+    return frozenset(re.findall(r'[^\W_]+', text.lower()))
 
-    Reads all retained revisions directly from the store because normal recall
-    excludes closed revisions. A light token-overlap filter (the same `_tokens` the lexical
-    memory scorer uses) keeps "matches topic" consistent without re-running
-    relevance ranking.
 
-    Store-owned memory is installation-global. Workspace attribution remains
-    provenance and does not change timeline membership.
+def _keyword_query(terms) -> str:
+    return ' OR '.join('"' + term + '"' for term in sorted(terms)) or '""'
 
-    Each item is stamped with a `corpus_date` string so the one shared
-    `_order_timeline_hits` windows and sorts corpus and memory items together,
-    and carries a `generated_memory` provenance marker + `memory_id` so the
-    merged stream stays distinguishable. Pending projection records need no
-    overlay here: their canonical store timestamps are already available.
-    """
-    import daecore.server as _s
-    from daecore.memory.coordinates import Attention, governance
-    from daecore.memory.search import _tokens
-    from daecore.time_utils import utc_now
 
-    # A timeline is historical, so retired revisions belong in it; only an
-    # explicit proactive exclusion narrows by dormancy.
+def _decode_cursor(cursor: str | None) -> dict | None:
+    if cursor is None:
+        return None
+    try:
+        if not isinstance(cursor, str) or len(cursor) > 2048:
+            raise ValueError('invalid cursor size')
+        raw = base64.b64decode(cursor + '=' * (-len(cursor) % 4), altchars=b'-_', validate=True)
+        signature, body = raw[:32], raw[32:]
+        if not hmac.compare_digest(signature, hmac.digest(_CURSOR_KEY, body, 'sha256')):
+            raise ValueError('invalid cursor signature')
+        payload = json.loads(body)
+        if not isinstance(payload, dict) or set(payload) != {'epoch', 'request', 'state', 'after'}:
+            raise ValueError('invalid cursor fields')
+        if payload['epoch'] != _CURSOR_EPOCH:
+            raise TimelineError('cursor_stale', 'the serving process changed; restart without a cursor')
+        after = payload['after']
+        if (not isinstance(after, list) or len(after) != 2
+                or not all(isinstance(value, str) for value in after)
+                or _stamp(after[0]) != after[0]):
+            raise ValueError('invalid cursor position')
+        return payload
+    except TimelineError:
+        raise
+    except (ValueError, TypeError, KeyError) as exc:
+        raise TimelineError('invalid_cursor', 'invalid continuation; restart without a cursor') from exc
 
-    at = utc_now()
-    store = _s._get_memory_store()
 
-    records = store.list_records(include_inactive=True)
-    from daecore.memory.coordinates import Origin
-    from daecore.memory.native_import import consent_state
+def _encode_cursor(request, state, after) -> str:
+    body = json.dumps({'epoch': _CURSOR_EPOCH, 'request': request, 'state': state,
+                       'after': after}, sort_keys=True, separators=(',', ':')).encode()
+    return base64.urlsafe_b64encode(hmac.digest(_CURSOR_KEY, body, 'sha256') + body).decode().rstrip('=')
+
+
+def _window_sql(timestamp, identity, lower, upper, after, direction):
+    clauses, params = [f'{timestamp} IS NOT NULL'], []
+    for bound, comparison in ((lower, '>='), (upper, '<=')):
+        if bound is not None:
+            clauses.append(f'{timestamp} {comparison} ?')
+            params.append(bound)
+    if after:
+        comparison = '>' if direction == 'oldest_first' else '<'
+        clauses.append(f'({timestamp}, {identity}) {comparison} (?, ?)')
+        params.extend(after)
+    return ' AND '.join(clauses), params
+
+
+def _corpus_page(conn, selection, terms, lower, upper, after, direction):
+    order = 'ASC' if direction == 'oldest_first' else 'DESC'
+    timestamp = 'c.timeline_at'
+    window, params = _window_sql(timestamp, 'c.id', lower, upper, after, direction)
+    allowed = ChunkSelection.corpus() & ChunkSelection.workspaces(selection.workspace_ids)
+    # Complete keyword/date eligibility is evaluated on compact metadata.
+    # Only the selected page reads passage bodies and file provenance.
+    rows = conn.execute(
+        f'WITH page AS MATERIALIZED (SELECT c.id, {timestamp} AS timeline_at '
+        'FROM chunks_fts CROSS JOIN search_occurrences c ON c.atom_id=chunks_fts.rowid '
+        f'WHERE chunks_fts MATCH ? AND ({allowed.sql}) AND ({window}) '
+        f'ORDER BY timeline_at {order}, c.id {order} LIMIT ?) '
+        'SELECT c.id, c.content, c.source_path, c.section_path, c.workspace_id, page.timeline_at '
+        'FROM page JOIN chunks c ON c.id=page.id '
+        f'ORDER BY page.timeline_at {order}, page.id {order}',
+        (_keyword_query(terms), *allowed.parameters, *params, PAGE_SIZE + 1),
+    ).fetchall()
+    return [{'reference': row['id'], 'text': row['content'], 'kind': 'source_projection',
+             'source_path': row['source_path'], 'section_path': row['section_path'],
+             'workspace_id': row['workspace_id'], 'timeline_at': row['timeline_at'],
+             'time_basis': 'corpus_date', 'time_precision': 'day'} for row in rows]
+
+
+def _memory_page(reader, consent, terms, lower, upper, after, direction):
+    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+    from daecore.memory.policy import canonical_selection_sql
     from daecore.sync.consent import imported_record_is_eligible
 
-    consent = (
-        consent_state()
-        if any(record.origin is Origin.IMPORTED for record in records)
-        else {}
-    )
-    q_terms = _tokens(query_text)
-    items: list[dict] = []
-    for record in records:
-        if not imported_record_is_eligible(record, consent):
+    conn = reader._connection()
+    order = 'ASC' if direction == 'oldest_first' else 'DESC'
+    timestamp = 'r.timeline_at'
+    window, params = _window_sql(timestamp, 'r.id', lower, upper, after, direction)
+    eligibility, eligible_params = canonical_selection_sql(consent)
+    if conn.execute(
+        f'SELECT 1 FROM record_queries r WHERE ({eligibility}) AND ({window}) LIMIT 1',
+        (*eligible_params, *params),
+    ).fetchone() is None:
+        return [], False
+    # A page reads at most 21 payloads, including damaged records. Omitted
+    # records still occupy a private cursor position, so a corrupt run cannot
+    # trigger unbounded decoding or repeated population scans in one request.
+    rows = conn.execute(
+        f'SELECT r.id, {timestamp} AS timeline_at FROM records_fts '
+        'CROSS JOIN record_queries r ON r.rowid=records_fts.rowid '
+        f'WHERE records_fts MATCH ? AND ({window}) AND ({eligibility}) '
+        f'ORDER BY timeline_at {order}, r.id {order} LIMIT ?',
+        (_keyword_query(terms), *params, *eligible_params, PAGE_SIZE + 1),
+    ).fetchall()
+    items, unreadable = [], False
+    for row in rows:
+        try:
+            record = reader.get_record(row['id'])
+        except MemoryStoreIntegrityError:
+            unreadable = True
+            record = None
+        if record is None or not imported_record_is_eligible(record, consent):
+            items.append({'reference': row['id'], 'timeline_at': row['timeline_at'], '_omitted': True})
             continue
-        if (
-            not include_dormant
-            and record.attention_state(at) is Attention.DORMANT
-        ):
-            continue
-        corpus_date = _memory_timeline_date(record)
-        if corpus_date is None:
-            continue
-        # Cheap pre-window before the (cheaper still) token filter: a record
-        # outside [since, until] never reaches the merged list, so skip it here
-        # too — `_order_timeline_hits` re-applies the same bound on the union.
-        if since is not None and corpus_date < since:
-            continue
-        if until is not None and corpus_date > until:
-            continue
-        r_terms = _tokens(
-            ' '.join([record.content, ' '.join(record.tags)])
-        )
-        if q_terms and not (q_terms & r_terms):
-            continue
-        items.append({
-            'channel': 'generated_memory',
-            'source': 'generated_memory',
-            'source_path': 'generated_memory',
-            'lane': 'generated_memory',
-            'memory_id': record.id,
-            # Settlement identity: a timeline hit is a real delivery of an
-            # exact revision, so it carries the same kind/revision pair a
-            # composed atom does. Without them a delivery receipt could not
-            # tell an owned revision from a source projection.
-            'kind': 'owned_memory' if record.is_owned else 'source_projection',
-            'revision_identity': record.correction_revision_identity,
-            'title': str(record.id),
-            'text': record.content,
-            'corpus_date': corpus_date,
-            'origin': record.origin.value,
-            'origin_subtype': record.origin_subtype,
-            'governance': governance(record.origin).value,
-            'attention': (
-                attention.value
-                if (attention := record.attention_state(at))
-                else None
-            ),
-            'tier': (
-                tier.value if (tier := record.effective_tier(at)) else None
-            ),
-            'evidence': {
-                'retrieval_pipeline': 'generated_memory_timeline',
-                'memory_id': record.id,
-                'corpus_date': corpus_date,
-            },
-        })
-        # Bound the scan contribution; the merge re-sorts and caps anyway, but
-        # an unbounded home should not balloon the pre-merge list.
-        if len(items) >= max_results * 5:
-            break
-    return items
+        items.append({'reference': record.id, 'memory_id': record.id,
+                      'text': record.content, 'kind': 'owned_memory' if record.is_owned else 'source_projection',
+                      'timeline_at': row['timeline_at'], 'time_precision': 'instant',
+                      'time_basis': ('valid_at' if record.valid_at else
+                                     'observed_at' if record.observed_at else 'created_at'),
+                      'valid_at': record.valid_at.isoformat() if record.valid_at else None,
+                      'invalid_at': record.invalid_at.isoformat() if record.invalid_at else None,
+                      'superseded_by': record.superseded_by})
+    return items, unreadable
 
 
-def _search_timeline_merged(
-    query_text: str,
-    query_embedding,
-    *,
-    since: str | None = None,
-    until: str | None = None,
-    order: str = 'desc',
-    max_results: int,
-    dense_threshold: float,
-    include_dormant: bool = True,
-    request_cwd: str | None = None,
-    telemetry_status: dict[str, object] | None = None,
-) -> list[dict]:
-    """Unified timeline: corpus `corpus_date` hits + memory bi-temporal records.
+def timeline_page(query, *, searcher, memory_backend, selection, policy_snapshot,
+                  from_date=None, to_date=None, direction='oldest_first', cursor=None):
+    """Read both database lanes without model calls and merge their dated pages.
 
-    Over-fetches BOTH surfaces, concatenates, then runs `_order_timeline_hits`
-    ONCE over the union so corpus and memory items compete on equal footing at
-    the date-window boundary (capping the corpus side first via
-    `_search_corpus_timeline` would let it crowd out in-window memory records).
-    The two surfaces are disjoint — memory records live only in the store, never
-    as corpus chunks (the memory JSONL home is not a configured corpus source) —
-    so no dedup is needed. Honest degradation: the memory contribution is
-    best-effort (a missing/unbuildable store yields corpus-only), and corpus
-    dates stay empty until a refresh stamps them, so the tool remains useful
-    against memory and fills in corpus dates post-refresh.
+    Recheck registry/consent plus both revisions before returning. Each database
+    owns an independent read transaction; no request shares mutable handles.
     """
-    import daecore.server.search as _pkg
-    inner_k = min(max(max_results * 5, 50), _MCP_MAX_RESULTS)
-    corpus = _pkg._search_corpus(
-        query_text,
-        query_embedding,
-        top_k=inner_k,
-        top_n=max(inner_k, 20),
-        dense_threshold=dense_threshold,
-        cwd=request_cwd,
-    )
-    if telemetry_status is not None:
-        # Carry the fused pass's expansion record here. `_order_timeline_hits`
-        # post-processes into a PLAIN list, so the attribute the searcher
-        # attaches does not survive to the caller — reading it off the returned
-        # value reported `None` on every timeline call regardless of what the
-        # retrieval actually did.
-        telemetry_status['expansion'] = getattr(
-            corpus, 'expansion_metadata', None,
-        )
+    from daecore import storage
+    from daecore.memory.backend_errors import MemoryQueryChanged
+    from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.storage.read_pool import ReadPoolUnavailable
+
+    if direction not in ('oldest_first', 'newest_first'):
+        raise TimelineError('invalid_request', 'direction must be oldest_first or newest_first')
+    if not isinstance(query, str) or not query.strip() or len(query) > 2000:
+        raise TimelineError('invalid_request', 'query must contain 1 to 2000 characters')
+    terms = _terms(query)
+    if not terms:
+        raise TimelineError('invalid_request', 'query must contain a keyword')
+    lower, upper = _date_bound(from_date), _date_bound(to_date, upper=True)
+    if lower and upper and lower > upper:
+        raise TimelineError('invalid_request', 'from_date must not be after to_date')
+    request = _digest([query, lower, upper, direction, selection.workspace_ids])
+    page = _decode_cursor(cursor)
+    if page and page['request'] != request:
+        raise TimelineError('invalid_cursor', 'the cursor belongs to a different query, date range, direction or workspace')
     try:
-        memory_items = _pkg._memory_timeline_items(
-            query_text, since=since, until=until, max_results=max_results,
-            include_dormant=include_dormant,
-            request_cwd=request_cwd,
-        )
-    except Exception:  # noqa: BLE001 — memory is best-effort; degrade to corpus-only
-        memory_items = []
-        if telemetry_status is not None:
-            telemetry_status['memory_degraded'] = True
-            telemetry_status['memory_degradation_reason'] = (
-                'memory_store_unavailable'
-            )
-    else:
-        if telemetry_status is not None:
-            telemetry_status['memory_degraded'] = False
-    return _order_timeline_hits(
-        corpus + memory_items,
-        since=since,
-        until=until,
-        order=order,
-        max_results=max_results,
-    )
+        policy = policy_snapshot()
+        degradations = [] if searcher is not None else ['corpus_index_unavailable']
+        present = memory_backend is not None and memory_backend.store_path.exists()
+        with ExitStack() as stack:
+            index_state = None
+            if searcher is not None:
+                index_revision = stack.enter_context(searcher.read_snapshot(
+                    workspace_ids=selection.workspace_ids, include_memory=False, include_vectors=False,
+                ))
+                index_state = [searcher.resolved_db_path, storage.get_meta(searcher.conn, 'rebuild_nonce'),
+                               index_revision]
+            reader = stack.enter_context(memory_backend.query_snapshot()) if present else None
+            state = _digest([index_state, reader.query_revision() if reader else None, policy])
+            if page and page['state'] != state:
+                raise TimelineError('cursor_stale', 'timeline data or access changed; restart without a cursor')
+            after = page['after'] if page else None
+            corpus = (_corpus_page(searcher.conn, selection, terms, lower, upper, after, direction)
+                      if searcher is not None else [])
+            memory, unreadable = (_memory_page(reader, policy['consent'], terms, lower, upper, after, direction)
+                                  if reader else ([], False))
+            if unreadable:
+                degradations.append('memory_record_unreadable')
+            ordered = sorted(corpus + memory, key=lambda item: (item['timeline_at'], item['reference']),
+                             reverse=direction == 'newest_first')
+            if policy_snapshot() != policy or (memory_backend is not None and memory_backend.store_path.exists()) != present:
+                raise TimelineError('cursor_stale', 'timeline data or access changed; restart without a cursor')
+        positions = ordered[:PAGE_SIZE]
+        items = [item for item in positions if not item.get('_omitted')]
+        continuation = (_encode_cursor(request, state, (positions[-1]['timeline_at'], positions[-1]['reference']))
+                        if len(ordered) > PAGE_SIZE else None)
+        return {'items': items, 'cursor': continuation, 'direction': direction,
+                'matching': 'any_keyword', 'from_date': from_date, 'to_date': to_date,
+                'degradations': degradations}
+    except (MemoryQueryChanged, RetrievalStateChanged) as exc:
+        raise TimelineError('cursor_stale', 'timeline data changed during the read; restart without a cursor') from exc
+    except ReadPoolUnavailable as exc:
+        raise TimelineError('retrieval_busy', str(exc)) from exc

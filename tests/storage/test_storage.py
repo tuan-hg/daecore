@@ -1,21 +1,9 @@
 """storage.py — chunk_id stability, schema, meta helpers."""
 import sqlite3
-import sys
-import types
 import unittest
 
-
-def _stub_sqlite_vec():
-    """Stub sqlite_vec so `from daecore import storage` works without the C ext."""
-    if 'sqlite_vec' not in sys.modules:
-        mod = types.ModuleType('sqlite_vec')
-        mod.load = lambda _conn: None
-        mod.serialize_float32 = lambda values: values
-        sys.modules['sqlite_vec'] = mod
-
-
-_stub_sqlite_vec()
-from daecore import storage  # noqa: E402
+from daecore import storage
+from daecore.storage.search_atoms import init_search_schema
 
 
 def _current_chunks_ddl() -> str:
@@ -90,10 +78,7 @@ class VerifySchemaTests(unittest.TestCase):
     Both paths refuse schema drift, but readers must remain strictly
     non-mutating while reporting the recovery action.
 
-    These tests build a minimal schema by hand so they don't require
-    the real `sqlite_vec` C extension to be installed (the stub above
-    only neutralizes the Python-side `load()` call, not the `vec0` SQL
-    module that `init_schema`'s `CREATE VIRTUAL TABLE` depends on).
+    Fixtures isolate read-only validation from vector execution.
     """
 
     def _build_minimal_schema(self, version: str = None, *, with_fts: bool = True):
@@ -110,12 +95,9 @@ class VerifySchemaTests(unittest.TestCase):
             CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB);
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
-        if with_fts:
-            # FTS5 ships with stock SQLite on the supported Python builds
-            # shipped default — no extension needed.
-            self.conn.executescript(
-                'CREATE VIRTUAL TABLE chunks_fts USING fts5(content, section_path);'
-            )
+        init_search_schema(self.conn)
+        if not with_fts:
+            self.conn.execute('DROP TABLE chunks_fts')
         storage.set_meta(self.conn, 'schema_version', version)
         self.conn.commit()
 
@@ -218,8 +200,8 @@ class EmbedderMismatchTests(unittest.TestCase):
             {_current_chunks_ddl()};
             CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB);
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE VIRTUAL TABLE chunks_fts USING fts5(content, section_path);
         ''')
+        init_search_schema(self.conn)
         storage.set_meta(self.conn, 'schema_version', str(storage.SCHEMA_VERSION))
         storage.set_meta(self.conn, 'embedder_dim', '768')
         storage.set_meta(self.conn, 'embedder_model', 'daecore/bge-base-lora')
@@ -253,8 +235,8 @@ class EmbedderMismatchTests(unittest.TestCase):
             {_current_chunks_ddl()};
             CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB);
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE VIRTUAL TABLE chunks_fts USING fts5(content, section_path);
         ''')
+        init_search_schema(c2)
         storage.set_meta(c2, 'schema_version', str(storage.SCHEMA_VERSION))
         storage.set_meta(c2, 'embedder_dim', '768')
         c2.commit()
@@ -334,38 +316,20 @@ class InsertChunkFullRebuildFlagTests(unittest.TestCase):
         from tests._helpers.chunks import projected_chunk
         return projected_chunk(content)
 
-    def test_full_rebuild_true_default_works(self):
-        """Existing call shape (no full_rebuild kwarg) still works — default True."""
-        rowid = storage.insert_chunk(
-            self.conn,
-            chunk=self._projected_chunk(),
-            embedding=self._embedding(),
-            now_epoch=1000,
+    def test_repeated_insert_preserves_one_search_entry(self):
+        chunk = self._projected_chunk()
+        first = storage.insert_chunk(
+            self.conn, chunk=chunk, embedding=self._embedding(), now_epoch=1000,
         )
-        self.assertGreater(rowid, 0)
-
-    def test_full_rebuild_false_raises_not_implemented(self):
-        """Explicit opt-out into incremental mode must raise NotImplementedError."""
-        with self.assertRaises(NotImplementedError) as cm:
-            storage.insert_chunk(
-                self.conn,
-                chunk=self._projected_chunk('incremental content'),
-                embedding=self._embedding(),
-                now_epoch=1000,
-                full_rebuild=False,
-            )
-        self.assertIn('DELETE from chunks_fts', str(cm.exception))
-
-    def test_full_rebuild_true_explicit_works(self):
-        """Explicit full_rebuild=True is equivalent to the default."""
-        rowid = storage.insert_chunk(
-            self.conn,
-            chunk=self._projected_chunk('explicit true content'),
-            embedding=self._embedding(),
-            now_epoch=2000,
-            full_rebuild=True,
+        second = storage.insert_chunk(
+            self.conn, chunk=chunk, embedding=self._embedding(), now_epoch=2000,
         )
-        self.assertGreater(rowid, 0)
+        self.assertEqual(first, second)
+        for table in ('chunks', 'search_atoms', 'vec_chunks'):
+            self.assertEqual(self.conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 1)
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'test'",
+        ).fetchone()[0], 1)
 
     def test_unprojected_chunk_is_refused(self):
         """The current writer refuses a chunk missing its projection identity."""

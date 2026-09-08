@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from daecore import storage
 from daecore.memory.index_projection import record_to_chunk
+from daecore.storage.search_atoms import chunk_vector_relation
 
 
 @dataclass(frozen=True)
@@ -26,9 +27,10 @@ def _serving_embeddings(serving, records) -> dict[str, tuple[str, bytes]]:
     ids = [record.id for record in records]
     placeholders = ",".join("?" for _ in ids)
     try:
+        relation = chunk_vector_relation(serving)
         rows = serving.execute(
-            "SELECT chunks.memory_id, chunks.content, vec_chunks.embedding "
-            "FROM chunks JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+            "SELECT chunks.memory_id, chunks.content, v.embedding "
+            f"FROM chunks JOIN {relation} v ON v.rowid = chunks.rowid "
             "WHERE chunks.memory_id IN (" + placeholders + ")",
             ids,
         ).fetchall()
@@ -47,7 +49,7 @@ def _projectable(records):
 
 def _next_projected_memory_window(conn, *, batch_size: int):
     return conn.execute(
-        "SELECT rowid, content, section_path FROM chunks "
+        "SELECT rowid FROM chunks "
         "WHERE memory_id IS NOT NULL ORDER BY rowid LIMIT ?",
         (batch_size,),
     ).fetchall()
@@ -61,12 +63,6 @@ def _delete_projected_memory_rows(conn, *, batch_size: int) -> None:
         if not rows:
             return
         for row in rows:
-            conn.execute(
-                "INSERT INTO chunks_fts(chunks_fts, rowid, content, section_path) "
-                "VALUES('delete', ?, ?, ?)",
-                (row[0], row[1], row[2]),
-            )
-            conn.execute("DELETE FROM vec_chunks WHERE rowid = ?", (row[0],))
             conn.execute("DELETE FROM chunks WHERE rowid = ?", (row[0],))
 
 

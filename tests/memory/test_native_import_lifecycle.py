@@ -547,15 +547,15 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
         MemoryActionRefusal,
         prepare_memory_action,
     )
-    from daecore.memory.as_of import apply_as_of
+    from daecore.memory.as_of import resolve_selected_as_of
     from daecore.memory.correction import CorrectionError, annotate_record
     from daecore.memory.evidence_inspection import (
         StaleEvidenceReference,
         inspect_memory,
     )
     from daecore.memory.search import MemorySearchHit, search_memory
-    from daecore.retrieval.context_composer import retrieve_memory_context
-    from daecore.server.search.timeline import _memory_timeline_items
+    from daecore.retrieval.context_composer import prepare_memory_context
+    from daecore.server.search.timeline import _memory_page, _terms
     from daecore.sync.consent import filter_consent_eligible_records
     from daecore.time_utils import utc_now
 
@@ -577,22 +577,19 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
 
         assert search_memory(store, 'revoked native evidence', limit=None) == []
         prefetched = [MemorySearchHit(record=record, score=1.0, reasons=['hybrid=1'])]
-        context = retrieve_memory_context(
+        context = prepare_memory_context(
             store,
             'revoked native evidence',
-            prefetched=True,
-            prefetched_hits=prefetched,
+            hits=prefetched,
         )
         assert context['items'] == []
         assert context['filtered_reasons'] == {'source_consent_revoked': 1}
         assert filter_consent_eligible_records([record]) == []
-        historical, _substituted, dropped, _expanded = apply_as_of(
-            [{'memory_id': record.id, 'text': record.content}],
-            utc_now(),
-            store,
-        )
-        assert historical == []
-        assert dropped == 1
+        from daecore.memory.backend_errors import MemoryQueryChanged
+        with pytest.raises(MemoryQueryChanged):
+            resolve_selected_as_of(({
+                'memory_id': record.id, 'text': record.content, 'channel': 'generated_memory',
+            },), utc_now(), lambda: store)
         prepared = prepare_memory_action(
             MemoryActionIntent.ANNOTATE,
             store=store,
@@ -610,12 +607,10 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
         with pytest.raises(StaleEvidenceReference, match='disconnected native source'):
             inspect_memory(record.id, store=store)
         monkeypatch.setattr('daecore.server._get_memory_store', lambda: store)
-        assert _memory_timeline_items(
-            'revoked',
-            since=None,
-            until=None,
-            max_results=5,
-        ) == []
+        from daecore.memory.native_import import consent_state
+        with store.backend.query_snapshot() as reader:
+            assert _memory_page(reader, consent_state(), _terms('revoked'),
+                                None, None, None, 'oldest_first') == ([], False)
     finally:
         store.close()
 

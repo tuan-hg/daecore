@@ -1,10 +1,9 @@
 """Memory-aware lexical retrieval — the labeled fallback lane.
 
-The lexical scorer serves recall only when the hybrid index carries no memory
-rows (fresh install, isolated store) or a served row cannot hydrate. Its score
-is query/content term overlap alone: lifecycle state and classifier
-confidence are labels on the record, never score terms, so even the degraded
-lane ranks by relevance.
+Single-record overlap checks serve the unranked pending-write sidecar. The
+standalone lexical search is retained by memory evaluation; ordinary recall
+uses the fused index and never scans the canonical store for a replacement
+ranking. Lifecycle state and classifier confidence are not score terms.
 """
 from __future__ import annotations
 

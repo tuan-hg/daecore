@@ -958,6 +958,7 @@ def _construct_registered(
         raise RuntimeError("registered reranker has no ranking contract identity")
     result.ranking_contract_sha256 = str(ranking_contract["sha256"])
     result.serving_realization_sha256 = str(serving_realization["sha256"])
+    result.model_manifest_sha256 = spec.managed_bundle().manifest_sha256
     return result
 
 

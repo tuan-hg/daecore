@@ -632,10 +632,12 @@ def run_mcp_tool(
 
     execution_started_at: list[float] = []
 
-    def _run_guarded() -> _T:
-        # Set from the worker itself. ThreadPoolExecutor construction and OS
-        # scheduling are queue time, not tool execution time.
+    def _run_body() -> _T:
+        # Admission, lazy imports and worker scheduling precede execution.
         execution_started_at.append(time.perf_counter())
+        return fn()
+
+    def _run_guarded() -> _T:
         from daecore.operations.contract import Initiator
         from daecore.operations.errors import OperationRefusedError
         from daecore.operations.registry import MCP_ENTRYPOINT_OPERATION_TYPES
@@ -648,7 +650,7 @@ def run_mcp_tool(
         try:
             with operation_scope(operation_type, initiator=Initiator.MCP):
                 if tool_name == 'health':
-                    return fn()
+                    return _run_body()
 
                 from daecore.daemon.maintenance.quiescence import (
                     background_mutation_unit,
@@ -670,7 +672,7 @@ def run_mcp_tool(
                     config = _server._get_config()
                     ensure_active_config_filesystems(config)
                     _dispatch_autonomous_forget_sweep()
-                    return fn()
+                    return _run_body()
         except OperationRefusedError as exc:
             raise _operation_refusal_error(exc) from exc
 
@@ -753,16 +755,11 @@ def run_mcp_tool(
             client_id,
             hard_exit_after_sec,
         )
-        execution_started = (
-            execution_started_at[0]
-            if execution_started_at
-            else time.perf_counter()
-        )
         _release_slot_when_done(
             future,
             tool_name,
             client_id,
-            execution_started,
+            execution_started_at,
             hard_exit_cancel=hard_exit_cancel,
         )
         raise _timeout_error(tool_name, client_id, timeout_sec, elapsed_ms) from exc
@@ -909,7 +906,7 @@ def _release_slot_when_done(
     future: Future,
     tool_name: str,
     client_id: str,
-    started: float,
+    execution_started_at: list[float],
     *,
     hard_exit_cancel: threading.Event | None = None,
 ) -> None:
@@ -921,7 +918,11 @@ def _release_slot_when_done(
         finally:
             if hard_exit_cancel is not None:
                 hard_exit_cancel.set()
-            elapsed_ms = (time.perf_counter() - started) * 1000
+            # The deadline can expire while admission is still running. Read
+            # the worker's timestamp only after completion; capturing a value
+            # at timeout would invent a start for a body that had not run yet.
+            elapsed_ms = ((time.perf_counter() - execution_started_at[0]) * 1000
+                          if execution_started_at else 0.0)
             _release_worker_slot()
             _emit_late_finish_event(tool_name, client_id, elapsed_ms)
 

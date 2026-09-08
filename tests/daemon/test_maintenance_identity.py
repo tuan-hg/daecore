@@ -105,6 +105,25 @@ def test_capture_uses_workspace_signature_when_registry_signature_is_absent(
     assert captured.config_index_signature == "d" * 16
 
 
+def test_missing_configuration_has_a_distinct_identity_but_unreadable_still_refuses():
+    from daecore.config import load_config
+    from daecore.paths import home
+    from tests._authority_fixtures import write_authority
+
+    home().mkdir(parents=True, exist_ok=True)
+    write_authority(home())
+    config = load_config()
+    before = capture_installation_identity(config)
+    assert before.config_sha256 is not None
+    config.config_path.unlink()
+    absent = capture_installation_identity(config)
+    assert absent.config_sha256 is None
+    assert absent.config_sha256 != before.config_sha256
+    config.config_path.mkdir()
+    with pytest.raises(identity_module.MaintenanceIdentityError, match='could not read'):
+        capture_installation_identity(config)
+
+
 def test_encrypted_store_snapshot_is_read_only_and_complete(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path)
     try:

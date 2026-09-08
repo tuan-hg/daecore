@@ -47,15 +47,7 @@ class _TestEmptySearcher:
     """No-I/O empty index for tests that are not about index lifecycle."""
 
     chunk_count = 0
-
-    def _rowids_for_facets(self, *_args, **_kwargs):
-        return set()
-
-    def _rowids_for_source(self, *_args, **_kwargs):
-        return set()
-
-    def _rowids_for_memory(self, *_args, **_kwargs):
-        return set()
+    conn = None
 
     def fused_channel_search(self, *_args, channels=(), **_kwargs):
         return {channel.name: [] for channel in channels}
@@ -65,9 +57,6 @@ class _TestEmptySearcher:
 
     def search(self, *_args, **_kwargs):
         return []
-
-    def invalidate_caches(self):
-        return None
 
     def close(self):
         return None
@@ -312,7 +301,6 @@ _BASIC_TOML = (
     '[[workspace."ws-test".sources]]\n'
     'name = "errors"\n'
     'path = "docs/errors.md"\n'
-    'reconstitute = true\n'
 )
 
 

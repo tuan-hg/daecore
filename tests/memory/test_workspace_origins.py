@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.as_of import apply_as_of, resolve_history
+from daecore.memory.as_of import resolve_selected_as_of
 from daecore.memory.correction import SAC_CORRECTION_PROVENANCE_KEY
 from daecore.memory.schema import (
     MemoryRecord,
@@ -20,8 +20,9 @@ from daecore.memory.schema import (
     memory_id,
     origin_workspaces,
 )
+from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
-from daecore.retrieval.context_composer import retrieve_memory_context
+from daecore.retrieval.context_composer import prepare_memory_context
 from tests._helpers.evidence_ids import corr_ref
 from tests._helpers.memory_state import set_exact_record_state
 
@@ -105,7 +106,7 @@ def test_origin_workspaces_duck_types_over_lightweight_rows():
     assert origin_workspaces(row) == frozenset({'ws-a'})
 
 
-def test_retrieve_memory_context_is_global_across_attributions(tmp_path):
+def test_prepare_memory_context_is_global_across_attributions(tmp_path):
     store = _store(tmp_path, [
         _record(
             'zebra shared fact',
@@ -113,8 +114,10 @@ def test_retrieve_memory_context_is_global_across_attributions(tmp_path):
         ),
         _record('zebra alpha-only fact', workspace_id='ws-a'),
     ])
-    context = retrieve_memory_context(
-        store, 'zebra fact',
+    context = prepare_memory_context(
+        store,
+        'zebra fact',
+        hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1']) for record in store.list_records(include_inactive=True)],
     )
     ids = {item['memory_id'] for item in context['items']}
     assert ids == {
@@ -128,8 +131,10 @@ def test_workspace_filter_argument_is_retired(tmp_path):
         _record('zebra unowned fact'),
     ])
     with pytest.raises(TypeError):
-        retrieve_memory_context(
-            store, 'zebra fact',
+        prepare_memory_context(
+            store,
+            'zebra fact',
+            hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1']) for record in store.list_records(include_inactive=True)],
             workspace_filter=frozenset({'ws-a', None}),
         )
 
@@ -152,7 +157,7 @@ def _convergent_chain(tmp_path):
     The head carries the same denormalized correction provenance a real
     supersede writes (`correction.py` stamps SAC_CORRECTION_PROVENANCE_KEY on
     the winner), because that key is what makes `correction_summary` — and so
-    the `include_superseded` hydration path — fire at all.
+    current correction labels — carry the predecessor reference.
     """
     head = _record(
         _HEAD_CONTENT,
@@ -178,43 +183,15 @@ def _convergent_chain(tmp_path):
 
 def test_as_of_chain_walk_substitutes_global_predecessor(tmp_path):
     store = _convergent_chain(tmp_path)
-    head_item = {'memory_id': _HEAD_ID, 'text': _HEAD_CONTENT}
-
-    items, substituted, _drop, _exp = apply_as_of(
-        [head_item], _T_BEFORE, store,
-    )
-    assert [i['memory_id'] for i in items] == [_PREDECESSOR_ID]
-    assert substituted == 1
-
-
-def test_resolve_history_uses_global_chain_walk(tmp_path):
-    store = _convergent_chain(tmp_path)
-    items, _sub, _drop, _exp = resolve_history(
-        [{'memory_id': _HEAD_ID, 'text': _HEAD_CONTENT}],
-        'kappa', _T_BEFORE, store,
-    )
-    assert any(i.get('memory_id') == _PREDECESSOR_ID for i in items)
-
-
-def _hydrated_original(store):
-    context = retrieve_memory_context(
-        store, 'kappa converged',
-        include_superseded=True,
-    )
-    head = next(
-        item for item in context['items'] if item['memory_id'] == _HEAD_ID
-    )
-    # Non-vacuity: the hydration path must actually have fired. Without the
-    # correction provenance on the head this key is absent and every assertion
-    # below would pass against a code path that never ran.
-    assert head.get('correction') is not None
-    return head['correction']['original']
-
-
-def test_superseded_hydration_serves_global_predecessor_body(tmp_path):
-    original = _hydrated_original(_convergent_chain(tmp_path))
-    assert original['content'] == 'kappa ws-a-only retired predecessor'
-    assert 'redacted' not in original
+    try:
+        items, outside = resolve_selected_as_of(({
+            'memory_id': _HEAD_ID, 'text': _HEAD_CONTENT, 'channel': 'generated_memory',
+        },), _T_BEFORE, lambda: store)
+        assert [item['memory_id'] for item in items] == [_PREDECESSOR_ID]
+        assert outside == []
+        assert items[0]['rank_inherited']
+    finally:
+        store.close()
 
 
 @pytest.fixture(autouse=True)

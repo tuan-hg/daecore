@@ -289,6 +289,9 @@ class OnnxConstructionBoundaryTests(unittest.TestCase):
             def get_providers():
                 return ['DmlExecutionProvider', 'CPUExecutionProvider']
 
+            def device_memory(self, *, fresh=False):
+                return None
+
         def create(path, **kwargs):
             captured['path'] = path
             captured.update(kwargs)

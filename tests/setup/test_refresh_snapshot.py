@@ -36,7 +36,7 @@ def test_source_less_resolution_uses_the_approved_authority_document(
         (
             'schema_version = 2\n'
             f'[index]\npath = "{approved_index}"\n'
-            '[fusion]\nalpha = 0.37\n'
+            '[mcp]\nrate_limit_per_min = 17\n'
             '[workspace."ws-approved"]\n'
         ).encode(),
         source=tmp_path / 'approved-authority.toml',
@@ -61,10 +61,10 @@ def test_source_less_resolution_uses_the_approved_authority_document(
     )
 
     assert seen['base'].index_path == Path(approved_index)
-    assert seen['base'].fusion.alpha == 0.37
+    assert seen['base'].mcp.rate_limit_per_min == 17
     assert seen['base'].reranker_model == storage.DEFAULT_RERANKER_MODEL
     assert resolved.index_path == Path(approved_index)
-    assert resolved.fusion.alpha == 0.37
+    assert resolved.mcp.rate_limit_per_min == 17
     assert resolved.reranker_model == storage.DEFAULT_RERANKER_MODEL
 
 

@@ -9,6 +9,9 @@ from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 def _response(request: RetrievalRequest) -> RetrievalResponse:
     return RetrievalResponse.success_search(
         request,
+        pending=[],
+        selection={'policy': 'usefulness-prefix', 'status': 'calibration_unavailable',
+                   'depth': 1, 'calibration_id': None, 'utility': None},
         items=[{
             'reference': 'corp_' + 'a' * 64,
             'kind': 'corpus',
@@ -28,6 +31,10 @@ def _response(request: RetrievalRequest) -> RetrievalResponse:
             'fused_rank': 0,
             'hybrid_rank': 0,
             'pending_projection': False,
+            'usefulness_probability': None, 'selection_confident': False,
+            'search_text_id': None, 'provenance': [], 'provenance_count': 1,
+            'original_length': 8, 'truncated': False,
+            'created_at': None, 'revised_at': None,
         }],
         ranking={
             'pipeline': 'hybrid_rerank',

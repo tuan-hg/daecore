@@ -213,6 +213,15 @@ def verify_schema(
             'would silently degrade to dense-only. Run `daecore refresh --all` to rebuild.'
         )
 
+    from daecore.storage.search_atoms import search_schema_faults
+
+    search_faults = search_schema_faults(conn)
+    if search_faults:
+        raise SchemaMismatchError(
+            f'Index shared-text layout is incomplete ({", ".join(search_faults)}). '
+            'Run `daecore refresh --all` to rebuild.'
+        )
+
     stored_dim_str = get_meta(conn, 'embedder_dim')
     if stored_dim_str is not None:
         try:
@@ -380,6 +389,15 @@ def check_version_drift(
             f"(missing={missing_parent_columns}, "
             f"unexpected={unexpected_parent_columns}); refusing the incomplete "
             "layout. Run `daecore refresh --all` to rebuild.",
+        )
+    from daecore.storage.search_atoms import search_schema_faults
+
+    search_faults = search_schema_faults(conn)
+    if search_faults:
+        return DriftReport(
+            'schema-search-ownership', 'fail', False, False, True,
+            f'Index shared-text layout is incomplete ({", ".join(search_faults)}). '
+            'Run `daecore refresh --all` to rebuild.',
         )
     geometry_faults = _geometry_contract_faults(conn)
     if geometry_faults:

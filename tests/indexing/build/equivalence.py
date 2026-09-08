@@ -7,6 +7,7 @@ import numpy as np
 
 from daecore import storage
 from daecore.storage.schema import CHUNK_COLUMNS
+from daecore.storage.search_atoms import chunk_vector_relation
 
 # Columns that legitimately differ between two independent builds of the same
 # content: occurrence identities fold the build's own served_from boundary into
@@ -33,11 +34,12 @@ def _rows(conn, query: str):
 
 
 def _vectors(conn) -> dict[str, bytes]:
+    relation = chunk_vector_relation(conn)
     return {
         str(row[0]): bytes(row[1])
         for row in conn.execute(
-            "SELECT chunks.id, vec_chunks.embedding FROM chunks "
-            "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+            "SELECT chunks.id, v.embedding FROM chunks "
+            f"JOIN {relation} v ON v.rowid = chunks.rowid "
             "ORDER BY chunks.id"
         )
     }

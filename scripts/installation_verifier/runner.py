@@ -39,7 +39,7 @@ from installation_verifier.receipt import (
 
 _MCP_PROBE = Path(__file__).with_name("mcp_probe.py")
 _ARTIFACT_ROLES = frozenset({'baseline', 'candidate'})
-# The launcher probe's internal deadlines: the content-free history read, and
+# The launcher probe's internal deadlines: the model-free recent-context read, and
 # the release lane's real recall on a cold launcher with no model cache.
 PROBE_TIMEOUT_SEC = 180.0
 COLD_RECALL_PROBE_TIMEOUT_SEC = 900.0
@@ -280,7 +280,7 @@ class Runner:
     def probe_mcp(
         self,
         *,
-        first_call: str = "recall_history",
+        first_call: str = "recent_context",
         query: str = "",
     ) -> tuple[Outcome, dict[str, object] | None]:
         """Exercise the installed launcher with one non-retried first call.
@@ -290,7 +290,7 @@ class Runner:
         returned payload contains booleans and counts only; response content
         remains in the local child process and never enters the receipt.
         ``first_call`` names the one tool the probe calls first: the
-        content-free history read, or a real ``recall`` over ``query``.
+        model-free recent-context read, or a real ``recall`` over ``query``.
         """
         probe = self.box.root / "mcp-probe.py"
         probe.write_bytes(_MCP_PROBE.read_bytes())
@@ -313,7 +313,7 @@ class Runner:
         # A model-bearing first call on a cold, cache-free launcher absorbs
         # the daemon spawn and the embedder's residency before the recall
         # itself, so it gets the same allowance as the daemon-backed CLI
-        # reads that follow it; the content-free history read stays short.
+        # reads that follow it; the model-free recent-context read stays short.
         # The child's own deadline is the measured one; the subprocess cap
         # only catches a child that never prints its result.
         deadline = (

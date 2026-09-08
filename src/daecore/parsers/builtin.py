@@ -6,9 +6,7 @@ NOT selectable parsers — `auto` is the only parser key an authority source
 names; it detects the shape per file and calls the matching extractor here:
 
   parse_dated_entries     `- TYPE (date): body` bullets, configurable label set.
-  parse_dated_incidents   `## YYYY-MM-DD - Title` + `- **Label:**` bullets. Auto-
-                          reconstitutes sibling bullets at retrieval time when
-                          `reconstitute = true` on the source.
+  parse_dated_incidents   `## YYYY-MM-DD - Title` + `- **Label:**` bullets.
   parse_sections          Generic `## H2` chunker. Plain-markdown default / safe
                           superset for low-confidence detections.
   parse_titled_sections   H1/frontmatter doc-title + H2 section chunker. ADR-style

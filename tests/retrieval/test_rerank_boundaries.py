@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import io
+import sqlite3
+import threading
 import unittest
 from unittest import mock
 
@@ -13,6 +15,8 @@ class RegisteredRerankerBoundaryTests(unittest.TestCase):
     @staticmethod
     def _searcher_with_overflow(action: str):
         instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
+        instance._reranker_lock = threading.RLock()
+        instance._reranker_active = 0
 
         class _Bounded:
             def rerank(self, query, passages, batch_size=16):
@@ -23,13 +27,15 @@ class RegisteredRerankerBoundaryTests(unittest.TestCase):
                 )
 
         instance._reranker = _Bounded()
-        instance._fetch_rows = lambda rowids: [
-            {'rowid': 7, 'content': 'passage body', 'id': 'chunk-7'}
-        ]
+        instance.conn = sqlite3.connect(':memory:')
+        instance.conn.execute('CREATE TABLE search_atoms(atom_id INTEGER PRIMARY KEY, content TEXT, text_sha256 TEXT)')
+        instance.conn.execute('INSERT INTO search_atoms VALUES(7, ?, ?)', ('passage body', 'a' * 64))
         return instance
 
     def test_registered_warmup_inputs_reach_the_searcher_probe(self):
         instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
+        instance._reranker_lock = threading.RLock()
+        instance._reranker_active = 0
         calls = []
 
         class _Registered:
@@ -58,14 +64,15 @@ class RegisteredRerankerBoundaryTests(unittest.TestCase):
 
     def test_query_overflow_bypasses_only_the_reranker(self):
         instance = self._searcher_with_overflow('bypass')
+        self.addCleanup(instance.close)
         with mock.patch.object(searcher, '_profile_recall') as profile, \
                 mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
-            scores, chunk_ids = instance._score_passages(
-                'private query body', [7],
+            scores, degradation = instance._score_passages(
+                'private query body', [7], reranker=instance._reranker,
             )
 
         self.assertIsNone(scores)
-        self.assertEqual(chunk_ids, {})
+        self.assertEqual(degradation.code, 'rerank-query-overflow')
         profile.assert_called_once_with('search_rerank_query_overflow')
         message = stderr.getvalue()
         self.assertIn('129 content tokens', message)
@@ -74,5 +81,6 @@ class RegisteredRerankerBoundaryTests(unittest.TestCase):
 
     def test_query_overflow_refusal_is_not_converted_to_bypass(self):
         instance = self._searcher_with_overflow('refuse')
+        self.addCleanup(instance.close)
         with self.assertRaises(RerankQueryOverflow):
-            instance._score_passages('private query body', [7])
+            instance._score_passages('private query body', [7], reranker=instance._reranker)

@@ -55,6 +55,41 @@ def _sqlite_index(path: Path, *, rows: int) -> None:
         conn.close()
 
 
+@pytest.mark.parametrize('index_exists', [False, True])
+def test_queryless_searcher_never_schedules_build_or_checks_model_drift(monkeypatch, tmp_path, index_exists):
+    index_path = tmp_path / 'index.db'
+    if index_exists:
+        _sqlite_index(index_path, rows=1)
+    cfg = _config(index_path)
+    searcher = object()
+    monkeypatch.setenv('DAECORE_AUTO_REFRESH_ON_STALE', '1')
+    monkeypatch.setattr(lifecycle, '_get_config', lambda: cfg)
+    monkeypatch.setattr(lifecycle, '_index_is_stale', lambda *_: pytest.fail('queryless read checked build debt'))
+    monkeypatch.setattr(lifecycle, '_kick_off_first_build_locked', lambda *_: pytest.fail('queryless read started a build'))
+    monkeypatch.setattr(lifecycle, '_start_background_rebuild', lambda *_: pytest.fail('queryless read started a rebuild'))
+    monkeypatch.setattr(lifecycle, 'SemanticSearcher', lambda *args, **kwargs: searcher)
+    assert lifecycle._get_searcher(allow_build=False) is (searcher if index_exists else None)
+    assert index_path.exists() is index_exists
+    assert lifecycle._state._stale_check_done is False
+
+
+def test_queryless_memory_open_does_not_provision_keys_or_start_projection(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from daecore.memory.store import resolve_memory_store_location
+
+    home = tmp_path / 'new-home'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    cfg = SimpleNamespace(repo_root=tmp_path, memory=SimpleNamespace(near_dup_dedup=False))
+    monkeypatch.setattr(lifecycle, '_get_config', lambda: cfg)
+    location = resolve_memory_store_location(cfg)
+    assert lifecycle._get_memory_store(prepare=False) is None
+    assert not (location.store_dir / 'store.enc').exists()
+    assert lifecycle._state._memory_store is None
+    assert lifecycle._state._outbox_drainer is None
+    assert not home.exists()
+
+
 def test_get_searcher_serves_stale_index_without_rebuild_by_default(monkeypatch, tmp_path):
     index_path = tmp_path / "index.db"
     _sqlite_index(index_path, rows=1)

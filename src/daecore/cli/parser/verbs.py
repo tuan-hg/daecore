@@ -11,11 +11,6 @@ def _tcp_port(value: str) -> int:
     return port
 
 
-def _search_limit(value: str) -> int:
-    limit = int(value)
-    if not 1 <= limit <= 50:
-        raise argparse.ArgumentTypeError('limit must be between 1 and 50')
-    return limit
 
 
 def _wire_workspace_verbs(sub):
@@ -371,15 +366,11 @@ def _wire_daemon_verbs(sub):
         metavar='REF',
         help='Inspect one exact mem_, imp_, or corp_ result reference',
     )
-    search_p.add_argument(
-        '-n', '--limit',
-        type=_search_limit,
-        default=None,
-        help='Return 1–50 results (default: 10)',
-    )
+    from daecore.retrieval.presentation import FOCUS_VALUES
+    search_p.add_argument('--focus', choices=FOCUS_VALUES, default=None, help='Highlight a role without changing result order')
     search_scope = search_p.add_mutually_exclusive_group()
     search_scope.add_argument(
-        '-w', '--workspace',
+        '-w', '--workspace', action='append',
         help='Search corpus from one workspace (name or NAME@SUFFIX)',
     )
     search_scope.add_argument(

@@ -17,11 +17,6 @@ SOURCE_CONFIG_SCHEMA_VERSION = 1
 # configuration authority can explicitly relocate that logical base.
 DEFAULT_EMBED_MODEL = "Alibaba-NLP/gte-modernbert-base"
 DEFAULT_RERANKER_MODEL = "daecore/gte-reranker-modernbert"
-DEFAULT_FUSION_MODE = "rrf"
-DEFAULT_FUSION_ALPHA = 0.6
-DEFAULT_RRF_K = 60
-
-VALID_FUSION_MODES = {"rrf", "tm2c2"}
 
 
 class ConfigError(ValueError):
@@ -33,6 +28,14 @@ class RetiredConfigKeyError(ConfigError):
 
 
 RETIRED_GLOBAL_CONFIG_MESSAGES = {
+    "fusion": (
+        "[fusion] is retired: the release owns ranking; remove the table "
+        "or run daecore update to convert the existing configuration"
+    ),
+    "recall": (
+        "[recall] is retired: each request supplies its workspace scope; "
+        "remove the table or run daecore update to convert the existing configuration"
+    ),
     "embedder": (
         "[embedder] is retired: Daecore ships one release-fixed embedder; "
         "remove the table"
@@ -94,7 +97,6 @@ class SourceConfig:
     glob: str | None = None              # within `path` directory
     recursive: bool = False
     parser: str = "auto"
-    reconstitute: bool = False
     parser_options: dict = field(default_factory=dict)
     # POSIX-style globs (relative to repo root) whose matches are
     # filtered OUT before parsing. Use to carve a "catch-all" source
@@ -144,13 +146,6 @@ class SourceConfig:
             )
         if any(not str(pattern).strip() for pattern in self.sealed_globs):
             raise ValueError("sealed_globs entries must not be empty")
-
-
-@dataclass(frozen=True)
-class FusionConfig:
-    mode: str = DEFAULT_FUSION_MODE
-    alpha: float = DEFAULT_FUSION_ALPHA
-    rrf_k: int = DEFAULT_RRF_K
 
 
 @dataclass(frozen=True)
@@ -221,44 +216,8 @@ class McpConfig:
     tool_timeout_sec: float = 30.0
 
 
-VALID_CROSS_WORKSPACE_DEFAULTS = ("all", "active", "global")
 
 
-@dataclass(frozen=True)
-class CrossWorkspaceConfig:
-    """`[recall.cross_workspace]` — default recall scope across absorbed workspaces.
-
-    Only meaningful in global (multi-workspace) mode. ``default``:
-      ``global``  explicit relevance-first posture: a bare recall spans EVERY
-                  workspace, but the workspace THIS REQUEST resolved to is a
-                  RANKING PRIOR, not a hard filter. Local rows are
-                  dense-floor-exempt and score-boosted; foreign rows must first
-                  clear an embedder-calibrated foreign dense-floor to be
-                  admitted, then compete on the boosted blended score.
-                  Irrelevant foreign disappears; relevant foreign surfaces;
-                  local is never suppressed. Falls back gracefully to pure
-                  relevance when the request resolves to no workspace.
-      ``active``  (default) hard isolation: a bare recall narrows the CORPUS to
-                  the workspace the request resolved to. If the request
-                  resolves to none, the corpus channel is empty; it never
-                  widens.
-      ``all``     a bare recall spans EVERY registered workspace with NO boost —
-                  pure relevance, the intentionally-merged posture (your own
-                  repos, all at once, no local prior).
-
-    A per-call ``workspaces=`` argument on a recall tool always overrides this
-    default; ``workspaces='active'`` (equivalently ``'current'``) names the
-    request's OWN workspace and ``workspaces='<name>'`` names another — both
-    stay explicit HARD-ISOLATION overrides, fail-closed if unresolvable —
-    while ``workspaces='all'`` stays pure relevance. The local-boost magnitude and foreign dense-floor are
-    flagged params (``DAECORE_RECALL_LOCAL_BOOST`` / ``DAECORE_RECALL_FOREIGN_FLOOR``)
-    with conservative defaults, tuned by eval. They apply only to an explicitly
-    merged corpus posture. Store-owned authored/generated, imported, and derived
-    memory is installation-global and workspace-invariant. Query-time only —
-    deliberately NOT part of ``index_signature``
-    (changing it must never trigger an index rebuild).
-    """
-    default: str = "active"
 
 
 @dataclass(frozen=True)
@@ -388,7 +347,6 @@ class Config:
     index_path: Path
     embedder_model: str
     reranker_model: str
-    fusion: FusionConfig
     sources: tuple[SourceConfig, ...]
     # `[discovery]` table -- two-lane hybrid admission kill switch. Defaulted
     # so existing callers that construct `Config(...)` without it (tests,
@@ -398,7 +356,6 @@ class Config:
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
     posture: PostureConfig = field(default_factory=PostureConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
-    cross_workspace: CrossWorkspaceConfig = field(default_factory=CrossWorkspaceConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     maintenance: MaintenanceConfig = field(default_factory=MaintenanceConfig)
     # Generated memory is installation-global, so the store lives under the
@@ -477,8 +434,7 @@ class Config:
         source shapes still have distinct content identities inside the
         shared index.
 
-        Excluded: fusion (query-time), index_path (location, not contents),
-        and cross_workspace (query-time recall scope). A registered reranker's
+        Excluded: index_path (location, not contents). A registered reranker's
         passage-geometry contract is included because it shares persisted
         passage bytes with dense retrieval; its model and score semantics stay
         query-time-only. Unregistered rerankers remain query-time-only.
@@ -545,7 +501,6 @@ class Config:
                     'glob': s.glob,
                     'recursive': s.recursive,
                     'parser': s.parser,
-                    'reconstitute': s.reconstitute,
                     'parser_options': s.parser_options,
                     'exclude_globs': list(s.exclude_globs),
                     'embedding_eligible': s.embedding_eligible,

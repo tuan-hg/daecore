@@ -40,8 +40,8 @@ approval_mode = "{{codex_approval_mode}}"
 [mcp_servers.daecore.tools.recall_timeline]
 approval_mode = "{{codex_approval_mode}}"
 
-# _daecore_owned: codex.mcp_servers.daecore.tools.recall_history@1
-[mcp_servers.daecore.tools.recall_history]
+# _daecore_owned: codex.mcp_servers.daecore.tools.recent_context@1
+[mcp_servers.daecore.tools.recent_context]
 approval_mode = "{{codex_approval_mode}}"
 
 # _daecore_owned: codex.mcp_servers.daecore.tools.inspect_memory@1

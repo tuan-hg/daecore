@@ -145,16 +145,21 @@ def _get_config() -> Config:
         return _state._config
 
 
-def _get_memory_store():
-    """Lazy canonical store and encrypted projection-outbox drainer."""
+def _get_memory_store(*, prepare: bool = True):
+    """Open canonical memory; queryless reads neither provision nor prepare projection."""
     from daecore.security.lock_state import assert_unlocked
 
     assert_unlocked()
     with _state._singleton_lock:
         if _state._memory_store is None:
-            from daecore.memory.store import MemoryStore
+            from daecore.memory.store import MemoryStore, StoreNotProvisionedError
             cfg = _get_config()
-            ms = MemoryStore(cfg)
+            try:
+                ms = MemoryStore(cfg, create=prepare)
+            except StoreNotProvisionedError:
+                if not prepare:
+                    return None
+                raise
             # Write-time near-duplicate gate. DEFAULT-ON: arm the engine's
             # probe unless the operator disabled `[memory] near_dup_dedup`.
             # When disabled the engine never consults the probe (zero behavior
@@ -169,6 +174,9 @@ def _get_memory_store():
                         probe=_make_near_dup_probe(),
                     )
             _state._memory_store = ms
+        if prepare and _state._outbox_drainer is None:
+            ms = _state._memory_store
+            cfg = _get_config()
             # The projector owns a separate SQLCipher connection so the live
             # write transaction is never shared with the polling worker.
             from daecore.memory.projection_outbox import (
@@ -237,31 +245,34 @@ def _make_near_dup_probe():
             with _state._singleton_lock:
                 searcher = _state._searcher
                 model = _state._model
-            if searcher is None or model is None or searcher.chunk_count == 0:
+            if searcher is None or model is None:
                 return None
             # Dormancy removes a record from the active working set, not from
             # identity, and the membership gate is structural only — every
             # current projected row is here, so relearning the same insight
             # cannot create a twin beside the sleeping original.
-            rowids = searcher._rowids_for_memory()
-            if not rowids:
-                return None
-            embedding = list(model.embed([content], input_role='passage'))[0]
-            # Rank WITHIN the memory rows. A global ranking cut to the memory
-            # count answers a different question: on a corpus-dominated index
-            # the nearest memory row can sit past that depth and the probe
-            # would report no match while a near-duplicate existed.
-            dense = searcher._dense_retrieve_within(embedding, rowids, top_n=1)
-            if not dense:
-                return None
-            best_rowid, best_cosine = int(dense[0][0]), float(dense[0][1])
-            rows = searcher._fetch_rows([best_rowid])
-            if not rows:
-                return None
-            memory_id = searcher._row_get(rows[0], 'memory_id')
-            if not memory_id:
-                return None
-            return (memory_id, best_cosine)
+            from daecore.retrieval.selection import ChunkSelection
+
+            selection = ChunkSelection.memory()
+            with searcher.read_snapshot(workspace_ids=()):
+                if not selection.exists(searcher.conn):
+                    return None
+                embedding = list(model.embed([content], input_role='passage'))[0]
+                # Rank WITHIN the memory rows. A global ranking cut to the memory
+                # count answers a different question: on a corpus-dominated index
+                # the nearest memory row can sit past that depth and the probe
+                # would report no match while a near-duplicate existed.
+                dense = searcher._dense_retrieve(embedding, top_n=1, selection=selection)
+                if not dense:
+                    return None
+                best_rowid, best_cosine = int(dense[0][0]), float(dense[0][1])
+                rows = searcher._fetch_rows([best_rowid], selection=selection)
+                if not rows:
+                    return None
+                memory_id = searcher._row_get(rows[0], 'memory_id')
+                if not memory_id:
+                    return None
+                return (memory_id, best_cosine)
         except Exception:  # noqa: BLE001 -- probe must never block or break a write
             return None
     return _probe
@@ -314,18 +325,12 @@ def _project_record_into_index(record) -> None:
                 conn.close()
             except Exception:
                 pass
-    # Snapshot under the singleton lock so a concurrent background swap can't
-    # hand over a half-replaced reference; invalidate outside the lock.
-    with _state._singleton_lock:
-        searcher = _state._searcher
-    if searcher is not None:
-        searcher.invalidate_caches()
 
 
 def _remove_record_from_index(memory_id: str) -> None:
     """Drop a record's index row — the active reaper for SAC supersession (and the
     cycle-back winner on revert). Mirror of ``_project_record_into_index``: a short
-    write connection + searcher cache invalidation, no embedder (removal is
+    write connection, no embedder (removal is
     content-free). Raising is fine — the store is the source of truth and the next
     full reindex reconciles."""
     from daecore.memory import index_projection
@@ -347,11 +352,6 @@ def _remove_record_from_index(memory_id: str) -> None:
                 conn.close()
             except Exception:
                 pass
-    # Same locked snapshot as _project_record_into_index — see note there.
-    with _state._singleton_lock:
-        searcher = _state._searcher
-    if searcher is not None:
-        searcher.invalidate_caches()
 
 
 def _sync_record_index(record) -> None:
@@ -504,8 +504,8 @@ class ResidentDeltaEmbedderHandle:
         return _resident_delta_embedder().embed(texts, **kwargs)
 
 
-def _get_searcher() -> SemanticSearcher:
-    """Singleton searcher; auto-build on first access if missing.
+def _get_searcher(*, allow_build: bool = True) -> SemanticSearcher | None:
+    """Singleton searcher; queryless reads never schedule index/model work.
 
     Stale check runs once per process (on first access). Subsequent calls
     skip the check; the operator can use ``daecore refresh`` when needed.
@@ -547,7 +547,9 @@ def _get_searcher() -> SemanticSearcher:
     # or the explicit AUTO_REFRESH opt-in.
     # Acquire the rebuild lock OUTSIDE the singleton lock to match the ordering
     # used by ``_background_rebuild_and_swap`` and CLI refresh.
-    needs_build = (
+    if not allow_build and not gens.index_exists(config.index_path):
+        return None
+    needs_build = allow_build and (
         not gens.index_exists(config.index_path)
         or (not _state._stale_check_done and _index_is_stale(config))
     )
@@ -669,7 +671,9 @@ def _is_index_drift_error(exc: Exception) -> bool:
 
 
 def _embed(text: str):
-    return list(_get_model().embed([text], input_role='query'))[0]
+    from daecore.retrieval import query_variant_pairs
+
+    return query_variant_pairs(_get_model(), text)
 
 
 # ---------------------------------------------------------------------------

@@ -11,7 +11,7 @@ _KNOWN_KEYS: Mapping[str, str] = {
     'codex.mcp_servers.daecore.env': '1',
     'codex.mcp_servers.daecore.tools.recall': '1',
     'codex.mcp_servers.daecore.tools.recall_timeline': '1',
-    'codex.mcp_servers.daecore.tools.recall_history': '1',
+    'codex.mcp_servers.daecore.tools.recent_context': '1',
     'codex.mcp_servers.daecore.tools.inspect_memory': '1',
     'codex.mcp_servers.daecore.tools.remember': '1',
     'cursor.mcp.daecore': '1',

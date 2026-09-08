@@ -174,7 +174,7 @@ def health(ctx: Context | None = None) -> str:
         f"  index_config_hash: {config_hash}\n"
         f"  reranker:      {config.reranker_model}\n"
         f"  schema_version: {schema_version}\n"
-        f"  fusion:        {config.fusion.mode} (alpha={config.fusion.alpha})\n"
+        "  fusion:        reciprocal rank fusion\n"
         f"  indexed_at:    {human}\n"
         f"  last_index_duration: {_format_duration_ms(last_index_duration_ms)}\n"
         f"{scale_line}"

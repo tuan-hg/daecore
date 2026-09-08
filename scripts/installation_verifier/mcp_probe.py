@@ -82,11 +82,24 @@ def _parse_route(value: str) -> tuple[str, str]:
     return method, path
 
 
-def _ok(result) -> bool:
-    return not bool(
+def _ok(result, *, tool: str) -> bool:
+    if (
         getattr(result, "isError", False)
         or getattr(result, "is_error", False)
-    )
+    ):
+        return False
+    body = '\n'.join(
+        block.text for block in result.content if getattr(block, 'type', None) == 'text'
+    ).strip()
+    if not body or body.startswith('ERROR:'):
+        return False
+    if tool == 'recent_context':
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            return False
+        return isinstance(payload, dict) and payload.get('ok') is True
+    return True
 
 
 def _initial_result(first_call: str) -> dict[str, object]:
@@ -131,7 +144,7 @@ async def _probe(
                 names = {tool.name for tool in listed.tools}
                 result["tool_count"] = len(names)
                 result["required_tools_present"] = {
-                    "health", "recall", "recall_history"
+                    "health", "recall", "recent_context"
                 }.issubset(names)
 
                 # This is deliberately the first tools/call and is invoked once.
@@ -139,7 +152,7 @@ async def _probe(
                 # broken cold-start boundary look healthy. Release asks for a
                 # real `recall` over the seeded query so the cold number compares
                 # with the warm recall the same run measures; quick, which
-                # installs model-free, keeps the content-free history read.
+                # installs model-free, keeps the model-free recent-context read.
                 result["first_call"] = args.first_call
                 arguments = {"query": args.query} if args.first_call == "recall" else {}
                 result["first_call_started"] = 1
@@ -150,10 +163,10 @@ async def _probe(
                 # are excluded and the number is the host's wait for an answer.
                 result["first_call_ms"] = round((time.perf_counter() - started) * 1000.0, 3)
                 result["first_call_completed"] = 1
-                result["first_call_ok"] = _ok(first)
+                result["first_call_ok"] = _ok(first, tool=args.first_call)
 
                 health = await session.call_tool("health", {})
-                result["health_ok"] = _ok(health)
+                result["health_ok"] = _ok(health, tool='health')
 
                 # The session's lease keeps the daemon resident; sweep the
                 # routes now rather than after the pump closes and the
@@ -174,12 +187,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cwd", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument(
-        "--first-call", choices=("recall_history", "recall"), default="recall_history",
-        help="The one first tools/call: the content-free history read, or a real recall.",
+        "--first-call", choices=("recent_context", "recall"), default="recent_context",
+        help="The one first tools/call: the model-free recent-context read, or a real recall.",
     )
     parser.add_argument(
         "--query", default="",
-        help="Query for a `recall` first call; ignored for recall_history.",
+        help="Query for a `recall` first call; ignored for recent_context.",
     )
     parser.add_argument(
         "--daemon-port", type=int, default=None,

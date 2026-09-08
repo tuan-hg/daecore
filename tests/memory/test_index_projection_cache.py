@@ -6,8 +6,6 @@ import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
 
 import numpy as np
 
@@ -15,6 +13,7 @@ from daecore import storage
 from daecore.memory import TierMode, index_projection
 from daecore.memory.coordinates import Attention
 from daecore.memory.schema import MemoryRecord, memory_id
+from daecore.retrieval.selection import ChunkSelection
 from daecore.time_utils import utc_now as _utc_now
 from tests._helpers.evidence_ids import mem_ref
 
@@ -87,8 +86,8 @@ class ProjectAllRecordsCacheTests(unittest.TestCase):
         )
         self.conn.commit()
         row = self.conn.execute(
-            "SELECT vec_chunks.embedding FROM chunks "
-            "JOIN vec_chunks ON chunks.rowid = vec_chunks.rowid "
+            "SELECT chunk_vectors.embedding FROM chunks "
+            "JOIN chunk_vectors ON chunks.rowid = chunk_vectors.rowid "
             "WHERE chunks.id = ?", (storage.memory_chunk_id(r1.id),),
         ).fetchone()
         got = np.frombuffer(row["embedding"], dtype=np.float32).tolist()
@@ -113,54 +112,13 @@ class ProjectAllRecordsCacheTests(unittest.TestCase):
         self.conn.commit()
 
         row = self.conn.execute(
-            "SELECT vec_chunks.embedding FROM chunks "
-            "JOIN vec_chunks ON chunks.rowid = vec_chunks.rowid "
+            "SELECT chunk_vectors.embedding FROM chunks "
+            "JOIN chunk_vectors ON chunks.rowid = chunk_vectors.rowid "
             "WHERE chunks.id = ?",
             (storage.memory_chunk_id(record.id),),
         ).fetchone()
         self.assertEqual(bytes(row["embedding"]), storage.pack_float32(vector))
 
-    def test_stranded_recovery_takes_no_posture_arguments(self) -> None:
-        """Recovery is structural, so it has no posture to thread through.
-
-        The lexical fallback used to be handed the caller's candidate/dormant
-        switches. There are none now: index membership is projected/current/
-        served, and dormancy bounds unsolicited delivery rather than
-        searchability. The recovery scan therefore asks for everything and
-        lets the caller decide what to deliver.
-        """
-
-        class _LaggingSearcher:
-            def __init__(self):
-                self.membership_calls = 0
-
-            def _rowids_for_memory(self):
-                self.membership_calls += 1
-                return {1}
-
-            def hybrid_search(self, *_args, **_kwargs):
-                return [{"memory_id": mem_ref("missing"), "score": 0.9}]
-
-        searcher = _LaggingSearcher()
-        store = SimpleNamespace(get=lambda _record_id: None)
-        with patch(
-            "daecore.memory.search.search_memory",
-            return_value=[],
-        ) as fallback:
-            hits = index_projection.hybrid_memory_hits(
-                searcher,
-                store,
-                "dormant recovery",
-                None,
-                limit=2,
-            )
-
-        self.assertEqual(hits, [])
-        self.assertEqual(searcher.membership_calls, 1)
-        # A bounded over-fetch, and no posture argument at all: `search_memory`
-        # is lossless across attention by default, so the recovery scan can
-        # only narrow by relevance.
-        fallback.assert_called_once_with(store, "dormant recovery", limit=8)
 
     def test_every_current_projected_row_is_index_eligible(self) -> None:
         """Membership is structural: dormancy never narrows the prefilter.
@@ -200,10 +158,8 @@ class ProjectAllRecordsCacheTests(unittest.TestCase):
         self.conn.commit()
         searcher = SemanticSearcher.__new__(SemanticSearcher)
         searcher.conn = self.conn
-        searcher._facet_rowids_cache = {}
 
-        self.assertEqual(len(searcher._rowids_for_memory()), 2)
-
+        self.assertEqual(ChunkSelection.memory().count(searcher.conn), 2)
 
 
 if __name__ == "__main__":  # pragma: no cover

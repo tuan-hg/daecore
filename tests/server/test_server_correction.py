@@ -60,17 +60,33 @@ class _CorrectionToolCase(unittest.TestCase):
         self._fresh_store().list_events()
 
     def _recall(self, **kwargs):
-        """Drive `recall` over the real store with no projected index rows.
-
-        `memory_hits is None` is the fresh-install shape: the composer
-        falls back to the lexical scorer over the store, so these reads
-        exercise the live records rather than a stubbed context.
-        """
+        """Read canonical history through the native lexical index without models."""
         from unittest.mock import patch
-        with patch.object(self.server, '_search_recall_channels',
-                          return_value=([], None, {})), \
-             patch.object(self.server, '_embed', return_value=[0.0] * 8):
-            return self.server.recall(**kwargs)
+
+        from daecore import storage
+        from daecore.memory.index_projection import record_to_chunk
+        from daecore.retrieval.searcher import SemanticSearcher
+        from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
+
+        vector = [1.0] + [0.0] * 767
+        path = Path(self._td.name) / 'index.db'
+        conn = storage.open_db(path)
+        try:
+            storage.init_schema(conn, embed_dim=len(vector))
+            stamp_geometry_meta(conn, character_geometry())
+            conn.execute('DELETE FROM chunks')
+            for record in self._fresh_store().list_records():
+                if record.is_current:
+                    storage.upsert_memory_chunk(conn, chunk=record_to_chunk(record), embedding=vector, now_epoch=1)
+            conn.commit()
+        finally:
+            conn.close()
+        with SemanticSearcher(path, announce_drift=False) as searcher:
+            searcher._reranker_init_attempted = True
+            searcher._reranker_unserved = True
+            with patch.object(self.server, '_get_searcher', return_value=searcher), \
+                 patch.object(self.server, '_embed', side_effect=RuntimeError('embedding unavailable')):
+                return self.server.recall(workspaces='all', **kwargs)
 
     def _fresh_store(self):
         """A store reading the tool's on-disk writes from a clean instance."""
@@ -957,11 +973,9 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         )
         self.assertEqual(after.auto_long_until, rec.auto_long_until)
 
-    def test_as_of_surfaces_predecessor_only_term(self):
-        # The query term ('lexical') lives ONLY in the superseded predecessor; the
-        # winner ('semantic') doesn't contain it, so current-state search misses.
-        # The as_of historical augmentation must find the retired record and
-        # resolve it to the belief at T.
+    def test_as_of_substitutes_history_for_a_selected_current_head(self):
+        # Rank the current head first, then substitute the selected slot's
+        # prior version. Old-only keyword exploration belongs to timeline.
         from datetime import datetime
         store = self._fresh_store()
         old = store.remember('The primary index is lexical.',
@@ -970,15 +984,15 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
             target_memory_id=old.id, correction_reason='switched the index strategy',
             new_content='The primary index is semantic.',
         )
-        result = self._recall(query='lexical', as_of='2026-02-01')
+        result = self._recall(query='semantic', as_of='2026-02-01')
         self.assertIn('lexical', result)  # at-T belief surfaces
         # A resurrected owned revision keeps its governance identity: a
         # `source_projection` label here would claim an owned memory is
         # mirrored content the external source governs. The exact reference
         # sits on the evidence fence, the coordinates on the label line.
-        self.assertIn('kind=owned_memory origin=authored', result)
+        self.assertIn('owned_memory · authored', result)
         self.assertIn(f'<evidence id="{old.id}" kind="owned_memory">', result)
-        self.assertIn('_as_of 2026-02-01', result)
+        self.assertIn('As of 2026-02-01', result)
 
     def test_as_of_surfaces_dormant_record_without_reviving_it(self):
         from datetime import datetime, timedelta
@@ -998,11 +1012,9 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         self.assertIs(after.attention_state(), Attention.DORMANT)
         self.assertEqual(after.dormant_at, rec.dormant_at)
 
-    def test_as_of_surfaces_predecessor_despite_unrelated_active_hit(self):
-        # The gate bug: an unrelated current hit must not suppress a predecessor-only
-        # term. One query term matches a current memory; the other lives ONLY
-        # in a retired predecessor. Both must resolve at T — the historical
-        # augmentation runs on EVERY as_of read, not only when the set is empty.
+    def test_as_of_does_not_expand_into_an_unselected_historical_thread(self):
+        # A keyword found only in an unselected predecessor must not add a
+        # historical slot after current relevance selection has completed.
         from datetime import datetime
         store = self._fresh_store()
         store.remember('The deploy pipeline uses canaryword.',
@@ -1015,7 +1027,8 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         )
         result = self._recall(
             query='canaryword predword', as_of='2026-02-01')
-        self.assertIn('predword', result)  # predecessor-only term not suppressed
+        self.assertNotIn(f'<evidence id="{old.id}"', result)
+        self.assertNotIn('The cache layer uses predword.', result)
 
 
 if __name__ == '__main__':

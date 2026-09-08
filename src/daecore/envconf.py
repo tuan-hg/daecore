@@ -219,42 +219,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'Rerank mode: replace (default; cross-encoder reorder) | off (disable)',
         OwnerCategory.SEARCH,
     ),
-    'DAECORE_DENSE_EXACT_MAX_ROWS': EnvVar(
-        'DAECORE_DENSE_EXACT_MAX_ROWS', int, 50_000,
-        'Largest corpus the dense lane will scan exactly when a caller asks '
-        'for a pool wider than sqlite-vec\'s 4096 KNN cap (0 = no bound; '
-        'negative or invalid values read as this default, never as no-bound). '
-        'The scan is linear in corpus size (~13us/row) and one query can run '
-        'up to 4 scans (2 query variants x 2 lanes), so the default bounds '
-        'worst-case dense time to ~2.6s; past it the lane truncates to the '
-        'cap and reports a dense_pool_truncated degradation instead of '
-        'stalling every recall',
-        OwnerCategory.SEARCH,
-    ),
-    'DAECORE_RECALL_LOCAL_BOOST': EnvVar(
-        'DAECORE_RECALL_LOCAL_BOOST', float, 0.5,
-        'Additive rank-pseudo-score boost applied to requesting-workspace (local) '
-        'rows under the "global" cross-workspace posture, in normalized rank '
-        'space (each row scores (len-index)/len in (0,1]); 0.5 lifts a local '
-        'row by half the full rank span. Conservative entry value; eval-tuned. '
-        '0 disables the boost (pure relevance).',
-        OwnerCategory.SEARCH,
-    ),
-    'DAECORE_RECALL_FOREIGN_FLOOR': EnvVar(
-        'DAECORE_RECALL_FOREIGN_FLOOR', float, -1.0,
-        'Dense-cosine floor a FOREIGN-workspace row must clear to be admitted '
-        'under the "global" posture; local rows are floor-exempt. -1.0 (default) '
-        'means "use the embedder-calibrated foreign-row floor". '
-        'Any value in [0,1] overrides with an explicit floor. Eval-tuned.',
-        OwnerCategory.SEARCH,
-    ),
-    'DAECORE_ADAPTIVE_TOPK': EnvVar(
-        'DAECORE_ADAPTIVE_TOPK', str, 'off',
-        'Adaptive retrieval expansion rerun: off (default) | on. Off because the '
-        'rerun repeats the whole pipeline without changing the delivered set; '
-        'the retrieval cutover removes the mechanism.',
-        OwnerCategory.SEARCH,
-    ),
     'DAECORE_ORT_INTRA_OP_THREADS': EnvVar(
         'DAECORE_ORT_INTRA_OP_THREADS', int, 0,
         'Intra-op thread cap for resident ONNX sessions; 0 = auto (min(4, cpu_count))',

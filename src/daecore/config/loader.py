@@ -20,14 +20,10 @@ sections are optional unless marked required):
 
     # Model identities are release-fixed and are not configuration inputs.
 
-    [fusion]
-    mode = "rrf"                                # "rrf" | "tm2c2"
-    alpha = 0.6                                 # only when mode = "tm2c2"
 
     [[sources]]                                 # one or more
     name = "decisions"                          # required ingestion/provenance identifier
     path = "docs/decisions/*.md"                # required (or `path_glob`)
-    reconstitute = false                        # optional; group an entry's bullets at recall
     [sources.parser_options]                    # passed verbatim to the shape extractor
     labels = ["TRAP", "PATTERN"]
 
@@ -38,25 +34,17 @@ sections are optional unless marked required):
 from __future__ import annotations
 
 import json
-import math
 import os
 from pathlib import Path
 
 from daecore.config.schema import (
     DEFAULT_EMBED_MODEL,
-    DEFAULT_FUSION_ALPHA,
-    DEFAULT_FUSION_MODE,
     DEFAULT_RERANKER_MODEL,
-    DEFAULT_RRF_K,
     SOURCE_CONFIG_SCHEMA_VERSION,
-    VALID_CROSS_WORKSPACE_DEFAULTS,
-    VALID_FUSION_MODES,
     Config,
     ConfigError,
-    CrossWorkspaceConfig,
     DaemonConfig,
     DiscoveryConfig,
-    FusionConfig,
     LiveReindexConfig,
     MaintenanceConfig,
     McpConfig,
@@ -86,7 +74,7 @@ def _require(d: dict, key: str, where: str):
 _SOURCE_NAME_RE = __import__("re").compile(r'^[a-z][a-z0-9_]{0,31}$')
 _SOURCE_ALLOWED_KEYS = frozenset({
     'name', 'path', 'path_glob', 'glob', 'recursive', 'parser',
-    'reconstitute', 'parser_options', 'exclude_globs', 'purpose', 'examples',
+    'parser_options', 'exclude_globs', 'purpose', 'examples',
     'embedding_eligible', 'sealed', 'sealed_globs', 'origin',
     'origin_subtype',
 })
@@ -198,7 +186,6 @@ def _parse_source(
         glob=d.get("glob"),
         recursive=_bool("recursive", False),
         parser=parser,
-        reconstitute=_bool("reconstitute", False),
         parser_options=dict(raw_parser_options),
         exclude_globs=tuple(raw_excludes),
         purpose=raw_purpose,
@@ -239,38 +226,8 @@ def _parse_sources(
     return sources
 
 
-def _parse_fusion(d: dict) -> FusionConfig:
-    if not d:
-        return FusionConfig()
-    mode = d.get("mode", DEFAULT_FUSION_MODE)
-    if mode not in VALID_FUSION_MODES:
-        raise ConfigError(
-            f"fusion.mode must be one of {sorted(VALID_FUSION_MODES)} (got {mode!r})"
-        )
-    alpha = float(d.get("alpha", DEFAULT_FUSION_ALPHA))
-    rrf_k = int(d.get("rrf_k", DEFAULT_RRF_K))
-    if not math.isfinite(alpha) or not 0.0 <= alpha <= 1.0:
-        raise ConfigError(f"fusion.alpha must be between 0 and 1 (got {alpha!r})")
-    if rrf_k < 1:
-        raise ConfigError(f"fusion.rrf_k must be >= 1 (got {rrf_k})")
-    return FusionConfig(mode=mode, alpha=alpha, rrf_k=rrf_k)
 
 
-def _parse_cross_workspace(d: dict) -> CrossWorkspaceConfig:
-    """Parse `[recall.cross_workspace]` — the default cross-workspace recall posture.
-
-    Single key `default` in {"all", "active", "global"} (default "active").
-    Validated at load time so a typo fails fast rather than silently flipping the
-    recall default.
-    """
-    default = CrossWorkspaceConfig()
-    raw = d.get("default", default.default)
-    if raw not in VALID_CROSS_WORKSPACE_DEFAULTS:
-        raise ConfigError(
-            "recall.cross_workspace.default must be one of "
-            f"{VALID_CROSS_WORKSPACE_DEFAULTS} (got {raw!r})"
-        )
-    return CrossWorkspaceConfig(default=raw)
 
 
 def _parse_posture(d: dict) -> PostureConfig:
@@ -672,7 +629,6 @@ def _build_config(
         authority_geometry_hash=authority_geometry_hash,
     )
 
-    fusion = _parse_fusion(data.get("fusion") or {})
 
     raw_sources = data.get("sources") or []
     if not raw_sources and authority_doc is None:
@@ -778,9 +734,6 @@ def _build_config(
             "[scope] is retired: workspace selection filters corpus only, and "
             "store-owned memory is installation-global. Remove the [scope] table."
         )
-    cross_workspace_cfg = _parse_cross_workspace(
-        (data.get("recall") or {}).get("cross_workspace") or {}
-    )
     memory_cfg = _parse_memory(data.get("memory") or {})
     maintenance_cfg = _parse_maintenance(data.get("maintenance") or {})
     discovery_cfg = _parse_discovery(data.get("discovery") or {})
@@ -792,14 +745,12 @@ def _build_config(
         index_path=index_path,
         embedder_model=embedder_model,
         reranker_model=reranker_model,
-        fusion=fusion,
         sources=sources,
         discovery=discovery_cfg,
         live_reindex=live_reindex,
         daemon=daemon_cfg,
         posture=posture_cfg,
         mcp=mcp_cfg,
-        cross_workspace=cross_workspace_cfg,
         memory=memory_cfg,
         maintenance=maintenance_cfg,
         memory_root=memory_root,

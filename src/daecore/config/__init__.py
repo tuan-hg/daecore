@@ -6,16 +6,10 @@ from daecore.config.loader import (
 )
 from daecore.config.schema import (
     DEFAULT_EMBED_MODEL,
-    DEFAULT_FUSION_ALPHA,
-    DEFAULT_FUSION_MODE,
     DEFAULT_RERANKER_MODEL,
-    DEFAULT_RRF_K,
-    VALID_FUSION_MODES,
     Config,
     ConfigError,
-    CrossWorkspaceConfig,
     DaemonConfig,
-    FusionConfig,
     LiveReindexConfig,
     McpConfig,
     PostureConfig,
@@ -25,16 +19,10 @@ from daecore.config.schema import (
 __all__ = [
     # schema
     "DEFAULT_EMBED_MODEL",
-    "DEFAULT_FUSION_ALPHA",
-    "DEFAULT_FUSION_MODE",
     "DEFAULT_RERANKER_MODEL",
-    "DEFAULT_RRF_K",
-    "VALID_FUSION_MODES",
     "Config",
     "ConfigError",
-    "CrossWorkspaceConfig",
     "DaemonConfig",
-    "FusionConfig",
     "LiveReindexConfig",
     "McpConfig",
     "PostureConfig",

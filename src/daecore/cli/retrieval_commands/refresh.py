@@ -326,7 +326,7 @@ def _inspect_refresh_state(config) -> RefreshPreflightState:
                     ).fetchone()[0])
                     values["candidate_vectors"] = int(conn.execute(
                         "SELECT COUNT(*) FROM chunks "
-                        "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+                        "JOIN chunk_vectors ON chunk_vectors.rowid = chunks.rowid "
                         "WHERE chunks.memory_id IS NULL"
                     ).fetchone()[0])
                     values["candidate_top_sources"] = tuple(

@@ -13,8 +13,9 @@ from types import SimpleNamespace
 import pytest
 
 import daecore.server as server
-from daecore.retrieval.channel_fusion import FusedSearchResults
+from daecore.retrieval.selection import ChunkSelection
 from daecore.server import search as server_search
+from tests._helpers.search_membership import membership_connection, memory_store_stub
 
 
 class _StubSearcher:
@@ -22,6 +23,7 @@ class _StubSearcher:
         self._corpus = corpus_rowids
         self._memory = memory_rowids
         self._ranked = ranked
+        self.conn = membership_connection(self._corpus, self._memory, getattr(self, "_sealed", ()))
         self.fused_kwargs = None
 
     def _rowids_for_facets(self, _facets, corpus_state=None):  # noqa: ARG002
@@ -30,26 +32,32 @@ class _StubSearcher:
     def _rowids_for_memory(self, **_kwargs):
         return set(self._memory)
 
+    def read_snapshot(self, **_kwargs):
+        from contextlib import nullcontext
+
+        return nullcontext()
+
     def fused_channel_search(self, *_args, **kwargs):
+        from daecore.retrieval.channel_fusion import FusedSearchResults
+
         self.fused_kwargs = kwargs
-        return self._ranked
+        return FusedSearchResults(self._ranked)
 
 
 @pytest.fixture
-def fused_boundary(monkeypatch):
-    monkeypatch.setattr(server_search, '_workspace_rowids_for', lambda *_a: None)
-    monkeypatch.setattr(server_search, '_query_variant_pairs', lambda *_a: None)
+def fused_boundary(monkeypatch, request):
+    from daecore.server.scoping import CorpusWorkspaceSelection
+
+    monkeypatch.setattr(server_search, '_resolve_workspace_ids', lambda *_a, **_kw: CorpusWorkspaceSelection.pinned('test'))
+    monkeypatch.setattr(server_search, '_workspace_selection_for', lambda *_a: ChunkSelection())
     monkeypatch.setattr(
         server_search, 'attach_evidence', lambda rows, *_a, **_kw: rows,
     )
 
-    def _install(*, memory_rowids, ranked, reconstitute=False):
-        # Reconstitution headroom is derived from the CONFIGURED sources, not
-        # passed in per call — a caller cannot ask for entry reassembly a
-        # source did not declare.
-        sources = [SimpleNamespace(name='docs', reconstitute=reconstitute)]
+    def _install(*, memory_rowids, ranked):
+        sources = [SimpleNamespace(name='docs')]
         config = SimpleNamespace(
-            fusion=SimpleNamespace(mode='rrf', alpha=0.6), sources=sources,
+            sources=sources,
         )
         monkeypatch.setattr(server, '_get_config', lambda: config)
         monkeypatch.setattr(
@@ -67,6 +75,8 @@ def fused_boundary(monkeypatch):
             '_get_searcher',
             lambda: stub,
         )
+        request.addfinalizer(stub.conn.close)
+        monkeypatch.setattr(server, "_get_memory_store", lambda: memory_store_stub(get=lambda _id: None))
         return stub
     return _install
 
@@ -75,7 +85,7 @@ def test_no_projected_memory_rows_reports_absence(fused_boundary):
     fused_boundary(memory_rowids=set(), ranked={'corpus': [{'chunk_id': 'c1'}], 'memory': []})
 
     corpus, memory_hits, fused_rank = server_search._search_recall_channels(
-        'anything', [0.1], budget=5, dense_threshold=None,
+        'anything', [('anything', [0.1])],
     )
 
     assert corpus == [{'chunk_id': 'c1'}]
@@ -83,33 +93,14 @@ def test_no_projected_memory_rows_reports_absence(fused_boundary):
     assert fused_rank == {}
 
 
-def test_fused_expansion_metadata_survives_channel_hydration(fused_boundary):
-    ranked = FusedSearchResults(
-        {'corpus': [{'chunk_id': 'c1'}], 'memory': []},
-        expansion_metadata={
-            'triggered': True,
-            'triggers': ['low_confidence'],
-            'original_max_results': 5,
-            'expanded_max_results': 8,
-        },
-    )
-    fused_boundary(memory_rowids=set(), ranked=ranked)
-
-    corpus, _memory_hits, _fused_rank = server_search._search_recall_channels(
-        'anything', [0.1],
-        budget=5,
-        dense_threshold=None,
-    )
-
-    assert corpus.expansion_metadata == ranked.expansion_metadata
 
 
 def test_projected_rows_with_no_hits_report_an_empty_channel(fused_boundary, monkeypatch):
     fused_boundary(memory_rowids={7}, ranked={'corpus': [{'chunk_id': 'c1'}], 'memory': []})
-    monkeypatch.setattr(server, '_get_memory_store', lambda: SimpleNamespace(get=lambda _id: None))
+    monkeypatch.setattr(server, '_get_memory_store', lambda: memory_store_stub(get=lambda _id: None))
 
     _corpus, memory_hits, fused_rank = server_search._search_recall_channels(
-        'anything', [0.1], budget=5, dense_threshold=None,
+        'anything', [('anything', [0.1])],
     )
 
     assert memory_hits == [], 'the channel ran; it simply matched nothing'
@@ -134,8 +125,8 @@ def test_a_broken_memory_store_never_takes_corpus_recall_down(fused_boundary, mo
     monkeypatch.setattr(server, '_get_memory_store', _broken)
 
     corpus, memory_hits, fused_rank = server_search._search_recall_channels(
-        'anything', [0.1], budget=5,
-        dense_threshold=None,
+        'anything', [('anything', [0.1])],
+
     )
 
     assert corpus == [{'chunk_id': 'c1'}], 'corpus survives a broken store'
@@ -153,7 +144,7 @@ def test_no_memory_rows_never_opens_the_store_at_all(fused_boundary, monkeypatch
     """Nothing to hydrate needs no store — opening one made a broken store
     fail a recall that had nothing to ask of it."""
     fused_boundary(
-        memory_rowids={7},
+        memory_rowids=set(),
         ranked={'corpus': [{'chunk_id': 'c1'}], 'memory': []},
     )
     opened = []
@@ -165,35 +156,12 @@ def test_no_memory_rows_never_opens_the_store_at_all(fused_boundary, monkeypatch
     monkeypatch.setattr(server, '_get_memory_store', _record)
 
     _corpus, memory_hits, _fused_rank = server_search._search_recall_channels(
-        'anything', [0.1], budget=5,
-        dense_threshold=None,
+        'anything', [('anything', [0.1])],
+
     )
 
     assert opened == [], 'an empty channel must not touch the store'
-    assert memory_hits == []
-
-
-def test_fused_channels_keep_candidate_headroom_outside_the_shared_budget(
-    fused_boundary,
-):
-    """Candidate padding remains downstream of the one shared model budget."""
-    stub = fused_boundary(
-        memory_rowids={7},
-        ranked={'corpus': [], 'memory': []},
-        reconstitute=True,
-    )
-
-    server_search._search_recall_channels(
-        'anything', [0.1],
-        budget=50,
-        dense_threshold=None,
-    )
-
-    channels = {channel.name: channel for channel in stub.fused_kwargs['channels']}
-    assert channels['corpus'].top_k == 150
-    assert channels['memory'].top_k == 200
-    assert stub.fused_kwargs['budget'] == 50
-    assert stub.fused_kwargs['top_n'] >= 200
+    assert memory_hits is None
 
 
 def test_workspace_scoping_narrows_the_corpus_channel_only(
@@ -210,91 +178,41 @@ def test_workspace_scoping_narrows_the_corpus_channel_only(
         ranked={'corpus': [], 'memory': []},
     )
     monkeypatch.setattr(
-        server_search, '_workspace_rowids_for', lambda *_args: {2, 3, 4},
+        server_search, '_workspace_selection_for', lambda *_args: ChunkSelection('c.rowid IN (2,3,4)'),
     )
 
     server_search._search_recall_channels(
-        'anything', [0.1], budget=5, dense_threshold=None,
+        'anything', [('anything', [0.1])],
     )
 
     channels = {channel.name: channel for channel in stub.fused_kwargs['channels']}
-    assert channels['corpus'].rowids == {2}
-    assert channels['memory'].rowids == {7, 8}
-    assert channels['memory'].local_workspace_ids is None
-    assert channels['memory'].foreign_floor is None
+    for name, expected in (('corpus', {2}), ('memory', {7, 8})):
+        selection = channels[name].selection
+        actual = {row[0] for row in stub.conn.execute(
+            f'SELECT c.rowid FROM chunks c WHERE {selection.sql}', selection.parameters,
+        )}
+        assert actual == expected
 
 
-def test_hydration_miss_recovers_live_store_only_records(
-    fused_boundary, monkeypatch,
-):
-    """A stale projected id must not suppress the live-store recovery union."""
-    from daecore.memory.search import MemorySearchHit
+def test_hydration_cannot_add_unranked_recovery_identities(monkeypatch):
+    from daecore.server.search.corpus import _memory_hits_from_rows
 
-    fused_boundary(
-        memory_rowids={7},
-        ranked={
-            'corpus': [{'chunk_id': 'c1'}],
-            'memory': [{'memory_id': 'm-stale', 'score': 0.8, 'fused_rank': 1}],
-        },
+    monkeypatch.setattr('daecore.memory.search.search_memory',
+                        lambda *_a, **_kw: pytest.fail('hydration cannot search'))
+    with pytest.raises(KeyError, match='m-stale'):
+        _memory_hits_from_rows([{'memory_id': 'm-stale', 'score': 0.8}], records={})
+
+
+def test_memory_hydration_carries_the_query_snapshot_record_and_rank(monkeypatch):
+    from daecore.server.search.corpus import _memory_hits_from_rows
+
+    snapshot_record = SimpleNamespace(id='m-live', content='ranked exact text')
+    monkeypatch.setattr(server, '_get_memory_store',
+                        lambda: pytest.fail('hydration cannot reopen the live store'))
+    hits, ranks = _memory_hits_from_rows(
+        [{'memory_id': 'm-live', 'score': .8, 'hybrid_rank': 2}],
+        records={'m-live': snapshot_record},
     )
-    store = SimpleNamespace(get=lambda _memory_id: None)
-    live = SimpleNamespace(
-        id='m-live',
-        tier=SimpleNamespace(value='long'),
-        facet_confidence=None,
-    )
-    monkeypatch.setattr(server, '_get_memory_store', lambda: store)
-    monkeypatch.setattr(
-        'daecore.memory.search.search_memory',
-        lambda *_args, **_kwargs: [
-            MemorySearchHit(record=live, score=0.7, reasons=['lexical recovery']),
-        ],
-    )
-
-    _corpus, memory_hits, _ranks = server_search._search_recall_channels(
-        'anything', [0.1],
-        budget=5,
-        dense_threshold=None,
-    )
-
-    assert [hit.record.id for hit in memory_hits] == ['m-live']
-
-
-def test_memory_hydration_carries_shared_rank_metadata(
-    fused_boundary, monkeypatch,
-):
-    """The final post-store cut still needs the fused pass's rank basis."""
-    fused_boundary(
-        memory_rowids={7},
-        ranked={
-            'corpus': [],
-            'memory': [
-                {
-                    'memory_id': 'm-live',
-                    'score': 0.8,
-                    'hybrid_rank': 2,
-                },
-            ],
-        },
-    )
-    live = SimpleNamespace(
-        id='m-live',
-        tier=SimpleNamespace(value='long'),
-        facet_confidence=None,
-    )
-    monkeypatch.setattr(
-        server,
-        '_get_memory_store',
-        lambda: SimpleNamespace(get=lambda _memory_id: live),
-    )
-
-    _corpus, memory_hits, rank_metadata = (
-        server_search._search_recall_channels(
-            'anything', [0.1],
-            budget=5,
-            dense_threshold=None,
-        )
-    )
-
-    assert [hit.record.id for hit in memory_hits] == ['m-live']
-    assert rank_metadata == {'m-live': {'hybrid_rank': 2}}
+    assert hits[0].record is snapshot_record
+    assert hits[0].score == .8
+    assert ranks == {'m-live': {'hybrid_rank': 2}}

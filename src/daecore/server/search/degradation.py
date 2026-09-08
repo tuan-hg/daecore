@@ -5,7 +5,6 @@ CORPUS_EMBEDDER_UNAVAILABLE = 'corpus_embedder_unavailable'
 CORPUS_INDEX_UNAVAILABLE = 'corpus_index_unavailable'
 MEMORY_EMBEDDER_UNAVAILABLE = 'memory_embedder_unavailable'
 MEMORY_INDEX_UNAVAILABLE = 'memory_index_unavailable'
-DENSE_POOL_TRUNCATED = 'dense_pool_truncated'
 RERANK_DEGRADED = 'rerank_degraded'
 
 
@@ -15,7 +14,7 @@ def embed_query_or_degrade(
     degradation_code: str = CORPUS_EMBEDDER_UNAVAILABLE,
     staging_as_degradation: bool = False,
 ):
-    """Embed once, or return one typed lexical-fallback reason."""
+    """Encode all forms once, or retain the original lexical query and its fault."""
     import daecore.server as server
     from daecore.inference.model.registry import ModelStagingInProgress
 
@@ -26,7 +25,7 @@ def embed_query_or_degrade(
             raise
     except Exception:  # noqa: BLE001 - lexical retrieval remains available
         pass
-    return None, degradation_code
+    return [(query, None)], degradation_code
 
 
 def optional_observation(subject, name: str):
@@ -40,7 +39,6 @@ def optional_observation(subject, name: str):
 __all__ = [
     'CORPUS_EMBEDDER_UNAVAILABLE',
     'CORPUS_INDEX_UNAVAILABLE',
-    'DENSE_POOL_TRUNCATED',
     'MEMORY_EMBEDDER_UNAVAILABLE',
     'MEMORY_INDEX_UNAVAILABLE',
     'RERANK_DEGRADED',

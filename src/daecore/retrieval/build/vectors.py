@@ -13,6 +13,7 @@ from daecore.retrieval.build.state import (
     vector_membership,
     verify_stage_membership,
 )
+from daecore.storage.search_atoms import chunk_vector_relation
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,8 @@ class BuildCancelled(KeyboardInterrupt):
     """A cooperative build cancellation observed at a durable boundary."""
 
 
+# Schema-20 predecessor reuse only, until that rollback target is retired.
+# Current indexes already contain the exact-text lookup and never run this scan.
 # Below this many unresolved chunks, embedding them directly beats building
 # the content-digest reuse index, which reads and hashes every serving chunk.
 # The digest pass exists for bulk geometry migrations and renames, where the
@@ -57,15 +60,16 @@ def reuse_serving_vectors(
     batch_size: int = 512,
     checkpoint_cadence=None,
 ) -> VectorStageMetrics:
-    """Copy vectors for exact IDs or byte-identical text without decoding.
+    """Reuse the registered embedder's vectors for byte-identical corpus text.
 
-    The caller has already proved the full embedding semantic fingerprint is
-    identical.  IDs are the fast path.  A content-digest index handles safe
-    reuse across chunk-geometry migrations; every digest match is protected by
-    a full text comparison so a collision cannot copy the wrong vector.
+    The caller proves the embedding fingerprint first. Current indexes use
+    their existing text lookup, including a rename of just one passage. The
+    supported schema-20 predecessor needs its chunk-ID/content scan during
+    conversion. Both paths compare full text and preserve packed vector bytes.
     """
     if batch_size < 1:
         raise ValueError("vector-copy batch size must be positive")
+    serving_vectors = chunk_vector_relation(serving)
     copied = 0
     bytes_copied = 0
     reused_by_id = 0
@@ -77,16 +81,50 @@ def reuse_serving_vectors(
             return 0
         candidate.execute("BEGIN")
         try:
-            storage.insert_vector_batch(candidate, inserts)
+            written = storage.insert_vector_batch(candidate, inserts)
             candidate.commit()
         except BaseException:
             candidate.rollback()
             raise
         if checkpoint_cadence is not None:
             checkpoint_cadence.after_batch(candidate)
-        copied += len(inserts)
-        bytes_copied += sum(len(packed) for _, packed in inserts)
-        return len(inserts)
+        copied += written
+        # vec0 enforces one dimension/type for the entire table. Duplicate
+        # occurrences share an entry and must not inflate copied-byte metrics.
+        bytes_copied += written * len(inserts[0][1])
+        return written
+
+    if serving_vectors == 'chunk_vectors':
+        last_atom = 0
+        while True:
+            pending = candidate.execute(
+                'SELECT a.atom_id, a.text_sha256, a.content, c.rowid FROM search_atoms a '
+                'JOIN chunks c ON c.id=('
+                'SELECT r.chunk_id FROM chunk_search_atoms r JOIN chunks occurrence ON occurrence.id=r.chunk_id '
+                'WHERE r.atom_id=a.atom_id AND occurrence.memory_id IS NULL ORDER BY r.chunk_id LIMIT 1) '
+                'LEFT JOIN vec_chunks v ON v.rowid=a.atom_id '
+                'WHERE a.atom_id>? AND v.rowid IS NULL ORDER BY a.atom_id LIMIT ?',
+                (last_atom, batch_size),
+            ).fetchall()
+            if not pending:
+                break
+            last_atom = int(pending[-1][0])
+            placeholders = ','.join('?' for _ in pending)
+            found = serving.execute(
+                'SELECT a.text_sha256, a.content, v.embedding FROM search_atoms a '
+                'JOIN vec_chunks v ON v.rowid=a.atom_id '
+                f'WHERE a.text_sha256 IN ({placeholders}) AND EXISTS ('
+                'SELECT 1 FROM chunk_search_atoms r JOIN chunks c ON c.id=r.chunk_id '
+                'WHERE r.atom_id=a.atom_id AND c.memory_id IS NULL)',
+                [row[1] for row in pending],
+            ).fetchall()
+            by_text = {row[0]: (row[1], bytes(row[2])) for row in found}
+            _commit([
+                (int(chunk_rowid), by_text[digest][1])
+                for _atom_id, digest, content, chunk_rowid in pending
+                if digest in by_text and by_text[digest][0] == content
+            ])
+        return VectorStageMetrics(reused=copied, bytes_copied=bytes_copied, reused_by_content=copied)
 
     # Fast path for ordinary warm rebuilds.  Content is compared even when the
     # stable identifier matches: an identifier is an index, not proof of bytes.
@@ -94,8 +132,9 @@ def reuse_serving_vectors(
     while True:
         pending = candidate.execute(
             "SELECT chunks.rowid, chunks.id, chunks.content FROM chunks "
-            "LEFT JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
-            "WHERE chunks.rowid > ? AND vec_chunks.rowid IS NULL "
+            "JOIN chunk_search_atoms r ON r.chunk_id=chunks.id "
+            "LEFT JOIN vec_chunks v ON v.rowid=r.atom_id "
+            "WHERE chunks.rowid > ? AND v.rowid IS NULL "
             "AND chunks.memory_id IS NULL "
             "ORDER BY chunks.rowid LIMIT ?",
             (last_rowid, batch_size),
@@ -106,8 +145,8 @@ def reuse_serving_vectors(
         ids = [str(row[1]) for row in pending]
         placeholders = ",".join("?" for _ in ids)
         serving_rows = serving.execute(
-            "SELECT chunks.id, chunks.content, vec_chunks.embedding FROM chunks "
-            "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+            "SELECT chunks.id, chunks.content, chunk_vectors.embedding FROM chunks "
+            f"JOIN {serving_vectors} AS chunk_vectors ON chunk_vectors.rowid = chunks.rowid "
             f"WHERE chunks.memory_id IS NULL AND chunks.id IN ({placeholders})",
             ids,
         ).fetchall()
@@ -125,8 +164,9 @@ def reuse_serving_vectors(
     remaining = int(
         candidate.execute(
             "SELECT COUNT(*) FROM chunks "
-            "LEFT JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
-            "WHERE chunks.memory_id IS NULL AND vec_chunks.rowid IS NULL"
+            "JOIN chunk_search_atoms r ON r.chunk_id=chunks.id "
+            "LEFT JOIN vec_chunks v ON v.rowid=r.atom_id "
+            "WHERE chunks.memory_id IS NULL AND v.rowid IS NULL"
         ).fetchone()[0]
     )
     # The content-digest pass below reads and SHA-256-hashes the ENTIRE
@@ -139,7 +179,7 @@ def reuse_serving_vectors(
     serving_count = int(
         serving.execute(
             "SELECT COUNT(*) FROM chunks "
-            "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+            f"JOIN {serving_vectors} AS chunk_vectors ON chunk_vectors.rowid = chunks.rowid "
             "WHERE chunks.memory_id IS NULL"
         ).fetchone()[0]
     )
@@ -171,7 +211,7 @@ def reuse_serving_vectors(
         while True:
             rows = serving.execute(
                 "SELECT chunks.rowid, chunks.content FROM chunks "
-                "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+                f"JOIN {serving_vectors} AS chunk_vectors ON chunk_vectors.rowid = chunks.rowid "
                 "WHERE chunks.rowid > ? AND chunks.memory_id IS NULL "
                 "ORDER BY chunks.rowid LIMIT ?",
                 (last_serving_rowid, batch_size),
@@ -193,9 +233,10 @@ def reuse_serving_vectors(
         while True:
             pending = candidate.execute(
                 "SELECT chunks.rowid, chunks.content FROM chunks "
-                "LEFT JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+                "JOIN chunk_search_atoms r ON r.chunk_id=chunks.id "
+                "LEFT JOIN vec_chunks v ON v.rowid=r.atom_id "
                 "WHERE chunks.rowid > ? AND chunks.memory_id IS NULL "
-                "AND vec_chunks.rowid IS NULL "
+                "AND v.rowid IS NULL "
                 "ORDER BY chunks.rowid LIMIT ?",
                 (last_candidate_rowid, batch_size),
             ).fetchall()
@@ -222,8 +263,9 @@ def reuse_serving_vectors(
                 continue
             rowid_placeholders = ",".join("?" for _ in serving_rowids)
             serving_rows = serving.execute(
-                "SELECT chunks.rowid, chunks.content, vec_chunks.embedding "
-                "FROM chunks JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
+                "SELECT chunks.rowid, chunks.content, chunk_vectors.embedding "
+                f"FROM chunks JOIN {serving_vectors} AS chunk_vectors "
+                "ON chunk_vectors.rowid = chunks.rowid "
                 f"WHERE chunks.rowid IN ({rowid_placeholders})",
                 serving_rowids,
             ).fetchall()
@@ -288,10 +330,12 @@ def _prepare_missing_vector_order(candidate) -> int:
     candidate.execute(
         f"INSERT INTO {_MISSING_VECTOR_ORDER_TABLE} "
         "(chunk_rowid, chunk_id, content_length) "
-        "SELECT chunks.rowid, chunks.id, length(chunks.content) "
-        "FROM chunks LEFT JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
-        "WHERE vec_chunks.rowid IS NULL AND chunks.memory_id IS NULL "
-        "ORDER BY length(chunks.content) DESC, chunks.rowid"
+        "SELECT chunks.rowid, chunks.id, length(a.content) "
+        "FROM search_atoms a LEFT JOIN vec_chunks v ON v.rowid=a.atom_id "
+        "JOIN chunks ON chunks.id=(SELECT r.chunk_id FROM chunk_search_atoms r "
+        "JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id "
+        "AND c.memory_id IS NULL ORDER BY r.chunk_id LIMIT 1) "
+        "WHERE v.rowid IS NULL ORDER BY length(a.content) DESC, a.text_sha256"
     )
     candidate.commit()
     return int(
@@ -428,9 +472,10 @@ def embed_missing_vectors(
     )
     vector_count = int(
         candidate.execute(
-            "SELECT COUNT(*) FROM chunks "
-            "JOIN vec_chunks ON vec_chunks.rowid = chunks.rowid "
-            "WHERE chunks.memory_id IS NULL"
+            "SELECT COUNT(*) FROM chunks c "
+            "JOIN chunk_search_atoms r ON r.chunk_id=c.id "
+            "JOIN vec_chunks v ON v.rowid=r.atom_id "
+            "WHERE c.memory_id IS NULL"
         ).fetchone()[0]
     )
     if vector_count != chunk_count:

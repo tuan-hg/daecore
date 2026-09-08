@@ -215,32 +215,32 @@ surface is fixed and hand-built — workspace `[[sources]]` blocks in
 `~/.daecore/daecore.toml` control what gets indexed, not what tools exist.
 The agent sees:
 
-- `recall(query, focus='general', max_results=20, as_of?)` — the one
+- `recall(query, focus='general', workspaces='current', as_of=None)` — the one
   relevance operation. Source documents and generated memory are ranked
   together in a single pass and returned as one flat packet ordered by
-  relevance alone. `max_results` is a single budget shared across both
-  channels, not a cap each: the cut runs on the shared order, so neither
-  channel is owed a slot it did not earn. Results carry explicit provenance,
+  relevance alone. Daecore selects one prefix shared across both channels;
+  neither channel reserves a slot. Results carry explicit provenance,
   governance, and lifecycle labels rather than a cross-channel authority
   score; every owned memory also shows its creation date and how often and
   when it was last credited; the packet invents no automatic winner. `focus` selects
   presentation only — headings and cue emphasis — and never changes the
   query, the candidates, the scores, the order, or the excerpts, so the same
-  query returns the same evidence under every focus. Use `rationale` for
-  decisions and ADRs, `requirements` for rules and invariants, `behavior` for
-  how a system works, `steps` for runbooks and sequenced operations,
-  `failures` for past pitfalls and resolved errors, or the default `general`.
+  query returns the same evidence under every focus. Choose `decision`,
+  `constraint`, `mechanism`, `procedure`, `trap`, or the default `general`.
   Corpus selection is workspace-aware; the generated-memory channel is
   installation-global under every corpus workspace selection, and a record's
-  `workspace_id` is provenance, not membership.
-- `recall_timeline(query, since?, until?, ...)` — a topic's date-ordered
-  evolution: corpus hits merged with generated-memory's bi-temporal chain,
-  sorted by date rather than relevance.
-- `recall_history()` — zero-query recency browse answering "what
-  was just worked on": the most-recently-written items across corpus and
-  written + imported memory (derived excluded), newest first. A recall
-  credit does not move a memory here, and the chunks of one imported file
-  collapse onto their newest chunk with a section count.
+  `workspace_id` is provenance, not membership. If the default workspace
+  cannot be resolved, memory remains available and the tool output explains
+  why corpus was omitted. Invalid named workspaces fail explicitly.
+- `recall_timeline(query, from_date?, to_date?, direction?, cursor?, workspaces?)`
+  matches whole-word keywords, ignoring case and accents, and filters by inclusive metadata dates. It returns
+  up to 20 chronological entries per page, with a continuation cursor. Data or
+  access changes invalidate the cursor. It makes no model calls.
+- `recent_context()` shows up to 10 current source and memory changes, newest
+  first. Sources use the time Daecore observed their change; memory uses its
+  canonical event time. A file appears once even if it contains many passages.
+  Unchanged rebuilds and recall credit do not make old content appear new.
+  Entries include bounded excerpts and exact inspection references.
 
 Returned evidence references are typed by owner (`mem_`, `imp_`, `corp_`,
 and the event/correction/edge namespaces). Human CLI output abbreviates the
@@ -283,11 +283,9 @@ through their dedicated source writers.
 - Index rebuild is an operator action through `daecore refresh`; it is not an
   MCP tool.
 
-**K-contract.** Every tool's `max_results` is per-call:
-it caps that single tool invocation, not the agent's per-question budget.
-An agent calling three `recall_*` tools for one question receives up to
-3 × `max_results` chunks total. The default recall `max_results=20`
-matches the eval framework's hit@K target.
+**Result depth.** Recall selects up to 20 results from one relevance order.
+Without a matching qualified calibration, it returns up to five and says why.
+Shortened passages are marked; use their inspection references for full text.
 
 ### Shared daemon for parallel subagent fanout (optional)
 

@@ -1,4 +1,4 @@
-"""The search command and snippet rendering."""
+"""The search command and faithful evidence rendering."""
 from __future__ import annotations
 
 import sys
@@ -6,34 +6,6 @@ from pathlib import Path
 
 from daecore import term
 from daecore.cli import data, exit_codes
-
-# Snippet window + sentence-boundary truncation. 500 chars gives the
-# user enough context to judge relevance without dumping a wall of text
-# per hit. Cutting at a sentence boundary near the limit keeps the tail
-# readable instead of slicing mid-word.
-_SNIPPET_WINDOW = 500
-
-
-_SNIPPET_BOUNDARY_LOOKBACK = 120  # search this far back from cap for a boundary
-
-
-def _truncate_at_sentence_boundary(text: str, max_chars: int = _SNIPPET_WINDOW) -> str:
-    text = (text or '').strip()
-    if len(text) <= max_chars:
-        return text
-    head = text[:max_chars]
-    # Prefer a paragraph break, then sentence-ending punctuation, then a space.
-    cut_window = head[max(0, max_chars - _SNIPPET_BOUNDARY_LOOKBACK):]
-    offset = max_chars - len(cut_window)
-    for boundary in ('\n\n', '. ', '! ', '? ', '\n'):
-        idx = cut_window.rfind(boundary)
-        if idx >= 0:
-            return (head[:offset + idx + len(boundary)]).rstrip() + ' …'
-    # Fallback: last whitespace before the cap.
-    idx = head.rfind(' ')
-    if idx > 0:
-        return head[:idx].rstrip() + ' …'
-    return head + '…'
 
 
 def _usage(message: str, *, machine_mode: bool, mode: str) -> int:
@@ -66,13 +38,13 @@ def _request_from_args(args):
         forbidden = [
             name
             for name, value in (
-                ('--limit', getattr(args, 'limit', None)),
+                ('--focus', getattr(args, 'focus', None)),
                 ('--workspace', getattr(args, 'workspace', None)),
                 ('--all', getattr(args, 'all_workspaces', False)),
                 ('--type', getattr(args, 'result_type', None)),
                 ('--verbose', getattr(args, 'verbose', False)),
             )
-            if value not in {None, False}
+            if value is not None and value is not False
         ]
         if forbidden:
             raise ValueError(
@@ -88,11 +60,9 @@ def _request_from_args(args):
         raise ValueError('--include-bodies and --cursor require --inspect')
     return RetrievalRequest.search(
         query,
-        limit=(
-            10 if getattr(args, 'limit', None) is None else int(args.limit)
-        ),
-        workspace=getattr(args, 'workspace', None),
-        all_workspaces=bool(getattr(args, 'all_workspaces', False)),
+        workspaces=('all' if getattr(args, 'all_workspaces', False)
+                    else getattr(args, 'workspace', None) or 'current'),
+        focus=getattr(args, 'focus', None) or 'general',
         result_type=getattr(args, 'result_type', None),
         cwd=cwd,
     )
@@ -102,12 +72,20 @@ def _render_search(response, *, verbose: bool) -> None:
     from daecore.evidence_identity import abbreviate_many
 
     items = list(response.items)
+    status = (response.selection or {}).get('status')
+    if status == 'low_confidence_best_available':
+        term.step('warn', 'low confidence: showing the best available matches', stream=sys.stdout)
+    elif items and status != 'confident':
+        term.step('warn', 'confidence unavailable: showing up to five matches', stream=sys.stdout)
     if not items:
         term.step('info', 'no relevant evidence found', stream=sys.stdout)
     else:
         labels = abbreviate_many([str(item['reference']) for item in items])
         for item, label in zip(items, labels, strict=True):
             kind = str(item.get('kind') or 'evidence').replace('_', ' ')
+            probability = item.get('usefulness_probability')
+            if probability is not None:
+                kind += f' · usefulness probability {probability:.2f}'
             term.step(
                 'info',
                 f"{int(item['rank'])}. {label}",
@@ -126,9 +104,18 @@ def _render_search(response, *, verbose: bool) -> None:
             if cue:
                 term.block(f'    {cue}', stream=sys.stdout)
             term.block(
-                '    ' + _truncate_at_sentence_boundary(item.get('excerpt') or ''),
+                '    ' + (item.get('excerpt') or ''),
                 stream=sys.stdout,
             )
+            if item.get('truncated'):
+                term.block(
+                    f"    Shortened at a word boundary from {item['original_length']} characters. "
+                    f"Read the full passage with daecore search --inspect {item['reference']}",
+                    stream=sys.stdout,
+                )
+    for pending in response.pending:
+        term.step('info', 'pending projection · unranked memory', stream=sys.stdout)
+        term.block(f"    {pending['reference']}\n    {pending['excerpt']}", stream=sys.stdout)
     for notice in response.notices:
         term.step(
             'warn',
@@ -142,10 +129,7 @@ def _render_search(response, *, verbose: bool) -> None:
         term.panel(
             'served request',
             [
-                ('limit', str(request.get('limit'))),
-                ('workspace', str(request.get('workspace') or (
-                    'all' if request.get('all_workspaces') else 'request workspace'
-                ))),
+                ('workspace', str(request.get('workspaces'))),
                 ('type', str(request.get('result_type') or 'memory + corpus')),
                 ('pipeline', str(ranking.get('pipeline') or 'unknown')),
                 ('reranker', str(ranking.get('reranker_state') or 'unknown')),

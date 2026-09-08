@@ -190,8 +190,6 @@ def _render_workspace_stanza(
             lines.append(f'glob = {_toml_value(source.glob)}')
         if source.recursive:
             lines.append('recursive = true')
-        if source.reconstitute:
-            lines.append('reconstitute = true')
         if source.parser_options:
             lines.append(f'parser_options = {_toml_value(source.parser_options)}')
         if source.exclude_globs:

@@ -1,7 +1,7 @@
 """Append-only sealed query log for local retrieval observability.
 
 The MCP server appends one line per recall call (``recall``,
-``recall_timeline``, ``recall_history``). CLI reports and evaluation consume
+``recall_timeline``, ``recent_context``). CLI reports and evaluation consume
 the same schema.
 
 Default path: ``~/.daecore/queries.jsonl`` (auto-created on first write).
@@ -31,7 +31,7 @@ Schema (of each sealed record):
       "id":             "q-<ISO>-<micro>",   // sortable string
       "ts":             "2026-04-30T14:32:18.443Z",
       "result_schema_version": 2,
-      "tool":           "recall" | "recall_timeline" | "recall_history",
+      "tool":           "recall" | "recall_timeline" | "recent_context",
       "query":          "<raw query text>",
       "recall_focus":   "general" | "rationale" | ... ,   // resolved focus
       "focus_explicit": <bool>,                           // caller stated it
@@ -150,38 +150,9 @@ def append_recall(
     focus_explicit: bool | None = None,
     strict_role_inventory: dict[str, Any] | None = None,
     inspection_hint_reasons: list[str] | None = None,
-    expansion: dict[str, Any] | None = None,
     channel_status: dict[str, Any] | None = None,
 ) -> str | None:
-    """Append one entry. Returns the entry id, or None if disabled / failed.
-
-    ``expansion`` carries the adaptive top-k decision for this recall
-    (triggers fired, original/expanded K) when an expansion ran — the
-    instrumentation the per-trigger kill rules are adjudicated against.
-
-    ``results`` is a list of searcher result dicts (see
-    ``searcher._to_result``). ``max_results`` is the K parameter the
-    caller requested — separate from ``chunk_count`` (results returned),
-    needed to distinguish "agent asked for 5 hits" from "agent asked for
-    20 but only 5 matched."
-
-    ``agent_runtime`` and ``agent_session`` carry per-call producer
-    attribution captured server-side from MCP ``client_info.name`` and
-    the session id. Both are optional on the writer for back-compat;
-    once attribution ships across the call surface they should always
-    be populated.
-
-    ``recall_focus`` is the focus the packet resolved to and
-    ``focus_explicit`` whether the caller actually stated one — the two
-    must stay separate, because a defaulted focus is not a declared
-    intent. ``strict_role_inventory`` and ``inspection_hint_reasons``
-    record what the delivered packet actually surfaced, so presentation
-    behavior can be adjudicated without replaying the query.
-
-    Best-effort: every telemetry failure is contained — query logging must
-    never break the recall response. Errors are reported to stderr without
-    including query content.
-    """
+    """Append one entry. Return its id, or None if disabled or failed."""
     if not is_enabled():
         return None
     try:
@@ -201,8 +172,6 @@ def append_recall(
             inspection_hint_reasons=inspection_hint_reasons,
             channel_status=channel_status,
         )
-        if expansion:
-            entry['expansion'] = expansion
         issues = validate_event_record('queries', entry, file=path.name)
         if issues:
             print(

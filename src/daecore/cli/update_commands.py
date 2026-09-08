@@ -386,6 +386,7 @@ class _ReconcileAction:
 _SAFE_RECONCILE_COMMANDS = frozenset({
     ('refresh', '--all'),
     ('memory', 'reclassify'),
+    ('update',),
 })
 
 # The bridge answer is a plan over already-persisted fingerprints: config
@@ -783,10 +784,10 @@ def _index_embedding_identity() -> _ServedEmbeddingIdentity | None:
     unreadable identity so the caller requires candidate-owned convergence.
     This never treats incomplete stamps as a compatible no-op.
     """
-    from daecore.config import load_config
+    from daecore.config.update import prepare_configuration
 
     try:
-        config = load_config()
+        config = prepare_configuration().config
     except Exception as exc:  # noqa: BLE001 - the caller names the fault
         raise _ConfigUnavailableError(
             f'{type(exc).__name__}: {exc}'

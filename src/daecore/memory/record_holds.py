@@ -135,6 +135,9 @@ def create_hold(
             metadata=metadata,
         ),
     )
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+
+    SqlcipherBackend._advance_record_revision_core(conn)
     return True
 
 
@@ -217,6 +220,9 @@ def release_hold(
         ),
     )
     conn.execute("DELETE FROM record_holds WHERE record_id = ?", (record_id,))
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+
+    SqlcipherBackend._advance_record_revision_core(conn)
 
 
 __all__ = [

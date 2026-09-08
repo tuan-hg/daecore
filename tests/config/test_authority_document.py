@@ -216,8 +216,8 @@ def test_unknown_top_level_key_is_rejected() -> None:
     ('body', 'field'),
     [
         ('[index]\npath = 7\n', 'index.path'),
-        ('[fusion]\nalpha = "0.6"\n', 'fusion.alpha'),
-        ('[fusion]\nrrf_k = true\n', 'fusion.rrf_k'),
+        ('[memory]\nnear_dup_threshold = "0.6"\n', 'memory.near_dup_threshold'),
+        ('[mcp]\nrate_limit_per_min = true\n', 'mcp.rate_limit_per_min'),
         ('[live_reindex]\nquiet_window_ms = "500"\n', 'live_reindex.quiet_window_ms'),
         ('[daemon]\nkeep_running = "yes"\n', 'daemon.keep_running'),
         ('[posture]\ntrusted_principals = "Everyone"\n', 'posture.trusted_principals'),
@@ -282,19 +282,19 @@ def test_parser_options_must_be_finite_and_identity_serializable(
 
 def test_semantically_invalid_supported_table_is_rejected() -> None:
     doc = parse_authority_document(
-        b'schema_version = 2\n[fusion]\nmode = "not-a-mode"\n',
+        b'schema_version = 2\n[memory]\nnear_dup_threshold = 2\n',
         source=Path('daecore.toml'),
     )
-    with pytest.raises(AuthorityConfigError, match="fusion.mode"):
+    with pytest.raises(AuthorityConfigError, match="memory.near_dup_threshold"):
         validate_authority_document(doc, _registry())
 
 
 @pytest.mark.parametrize(
     ('body', 'field'),
     [
-        ('[fusion]\nalpha = -0.1\n', 'fusion.alpha'),
-        ('[fusion]\nalpha = 1.1\n', 'fusion.alpha'),
-        ('[fusion]\nrrf_k = 0\n', 'fusion.rrf_k'),
+        ('[memory]\nnear_dup_threshold = -0.1\n', 'memory.near_dup_threshold'),
+        ('[memory]\nnear_dup_threshold = 1.1\n', 'memory.near_dup_threshold'),
+        ('[mcp]\nrate_limit_per_min = 0\n', 'mcp.rate_limit_per_min'),
         ('[live_reindex]\nquiet_window_ms = -1\n', 'live_reindex.quiet_window_ms'),
         ('[live_reindex]\nmax_wait_ms = -1\n', 'live_reindex.max_wait_ms'),
         ('[daemon]\nidle_timeout_sec = 60\n', 'daemon.idle_timeout_sec'),
@@ -308,7 +308,7 @@ def test_global_numeric_ranges_are_validated(body: str, field: str) -> None:
         validate_authority_document(doc, _registry())
 
 
-@pytest.mark.parametrize('table', ('embedder', 'reranker', 'induce'))
+@pytest.mark.parametrize('table', ('embedder', 'reranker', 'induce', 'fusion', 'recall'))
 def test_removed_tables_get_precise_authority_errors(table: str) -> None:
     with pytest.raises(AuthorityConfigError, match=rf'\[{table}\] is retired'):
         parse_authority_document(
@@ -336,7 +336,7 @@ def test_global_ignore_rejects_noncanonical_pattern_entries(pattern: str) -> Non
 
 
 def test_non_finite_numeric_value_is_rejected() -> None:
-    payload = b'schema_version = 2\n[fusion]\nalpha = nan\n'
+    payload = b'schema_version = 2\n[memory]\nnear_dup_threshold = nan\n'
     with pytest.raises(AuthorityConfigError, match='finite'):
         parse_authority_document(payload, source=None)
 

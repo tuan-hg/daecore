@@ -100,7 +100,7 @@ def test_constitution_is_content_free_and_host_neutral() -> None:
         "orientation capsule",
         "handoff",
         "recall(",
-        "recall_history",
+        "recent_context",
         "recall_timeline",
         "inspect_memory",
         "remember(",
