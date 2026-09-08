@@ -541,12 +541,12 @@ class PrepareEmbedderWiringTests(unittest.TestCase):
 
         class FakeTE:
             def __init__(self, mid, **kw):
-                captured["model"] = mid
+                captured["model"] = mid.model_id
                 captured["kwargs"] = kw
                 self.embed = lambda _texts: iter(([0.0] * 768,))
 
         with mock.patch.object(mr, "register_embed_model", return_value=staged), \
-             mock.patch("fastembed.TextEmbedding", FakeTE):
+             mock.patch("daecore.inference.embedding.ManagedTextEmbedding", FakeTE):
             prepare.prepare_embedder(model_id)
         return captured
 

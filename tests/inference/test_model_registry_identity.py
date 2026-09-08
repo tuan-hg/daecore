@@ -35,7 +35,6 @@ class SpecConsistencyTests(unittest.TestCase):
 
     def test_default_is_prefix_free(self):
         self.assertEqual(mr.EMBED_MODEL_SPECS[GTE].query_prefix, "")
-        self.assertEqual(storage.EMBED_QUERY_PREFIX, "")
 
     def test_gte_ships_int8_artifact(self):
         self.assertEqual(

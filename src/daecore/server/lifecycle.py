@@ -246,7 +246,7 @@ def _make_near_dup_probe():
             rowids = searcher._rowids_for_memory()
             if not rowids:
                 return None
-            embedding = list(model.embed([storage.EMBED_QUERY_PREFIX + content]))[0]
+            embedding = list(model.embed([content], input_role='passage'))[0]
             # Rank WITHIN the memory rows. A global ranking cut to the memory
             # count answers a different question: on a corpus-dominated index
             # the nearest memory row can sit past that depth and the probe
@@ -669,7 +669,7 @@ def _is_index_drift_error(exc: Exception) -> bool:
 
 
 def _embed(text: str):
-    return list(_get_model().embed([storage.EMBED_QUERY_PREFIX + text]))[0]
+    return list(_get_model().embed([text], input_role='query'))[0]
 
 
 # ---------------------------------------------------------------------------

@@ -95,7 +95,6 @@ from daecore.storage.model_policy import (  # noqa: F401
     DEFAULT_RERANKER_MODEL,
     EMBED_DIM,
     EMBED_MODEL,
-    EMBED_QUERY_PREFIX,
     RERANKER_MODEL,
     _check_model_allowed,
     infer_embed_dim,

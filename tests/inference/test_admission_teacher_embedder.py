@@ -72,6 +72,23 @@ def test_teacher_forces_one_sample_per_forward_pass():
     assert inner.calls == [(["1 2", "3 4", "5 6"], 1)]
 
 
+def test_prefix_free_admission_scans_the_full_sample_once():
+    original = ' '.join(str(value) for value in range(10_000))
+    calls = []
+
+    class CountingTokenizer(_Tokenizer):
+        def encode(self, text, *, add_special_tokens=True):
+            calls.append(text)
+            return super().encode(text, add_special_tokens=add_special_tokens)
+
+    teacher = AdmissionTeacherEmbedder(_Inner(), tokenizer=CountingTokenizer(), max_tokens=12, separator_text='')
+    prepared = teacher._prepare(original)
+    assert calls.count(original) == 1
+    assert len(_Tokenizer().encode(prepared).ids) == 12
+    assert prepared.split()[:5] == ['0', '1', '2', '3', '4']
+    assert prepared.split()[-3:] == ['9997', '9998', '9999']
+
+
 class _ExpandingTokenizer(_Tokenizer):
     def encode(self, text: str, *, add_special_tokens: bool = True):
         ids = list(range(len(text.split())))

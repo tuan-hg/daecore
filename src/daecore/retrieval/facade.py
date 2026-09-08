@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from daecore import storage
 from daecore.retrieval.searcher import query_variants
 
 
@@ -24,10 +23,7 @@ def query_variant_pairs(
     if len(variants) == 1:
         return [(variants[0], query_embedding)]
     embedded = list(
-        model.embed([
-            storage.EMBED_QUERY_PREFIX + variant
-            for variant in variants[1:]
-        ])
+        model.embed(variants[1:], input_role='query')
     )
     return [(variants[0], query_embedding), *zip(variants[1:], embedded, strict=True)]
 

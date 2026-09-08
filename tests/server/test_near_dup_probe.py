@@ -59,6 +59,7 @@ class _FakeSearcher:
 
 class _FakeModel:
     def embed(self, texts, **kw):
+        assert kw.get('input_role') == 'passage'
         return [[0.1, 0.2, 0.3] for _ in texts]
 
 

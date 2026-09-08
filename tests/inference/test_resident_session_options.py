@@ -67,12 +67,12 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
 
         class _FakeTextEmbedding:
             def __new__(cls, model_id, **kwargs):
-                captured['model_id'] = model_id
+                captured['model_id'] = model_id.model_id
                 captured.update(kwargs)
                 return sentinel
 
         with (
-            mock.patch('fastembed.TextEmbedding', _FakeTextEmbedding),
+            mock.patch('daecore.inference.embedding.ManagedTextEmbedding', _FakeTextEmbedding),
             mock.patch(
                 'daecore.inference.model.registry.register_embed_model',
                 return_value='managed-bundle',

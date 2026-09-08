@@ -721,10 +721,10 @@ class _DmlBatchCapEmbedder:
         hi = self._seq_len or est
         return max(8, min(hi, est))
 
-    def embed(self, texts, batch_size: int = 64, parallel=None):
+    def embed(self, texts, batch_size: int = 64, parallel=None, *, input_role='passage'):
         if self._cap_for_seq is None:
             yield from self._inner.embed(
-                texts, batch_size=min(batch_size, self._cap), parallel=parallel,
+                texts, batch_size=min(batch_size, self._cap), parallel=parallel, input_role=input_role,
             )
             return
         if not isinstance(texts, list | tuple):
@@ -745,7 +745,7 @@ class _DmlBatchCapEmbedder:
                 group = order[pos:pos + take]
                 embs = self._inner.embed(
                     [window[i] for i in group],
-                    batch_size=len(group), parallel=parallel,
+                    batch_size=len(group), parallel=parallel, input_role=input_role,
                 )
                 for off, emb in enumerate(embs):
                     out[group[off]] = emb
@@ -981,11 +981,12 @@ class _CpuBatchCapEmbedder:
         self._inner = inner
         self._cap = cap
 
-    def embed(self, texts, batch_size: int = EMBED_BATCH_SIZE, parallel=None):
+    def embed(self, texts, batch_size: int = EMBED_BATCH_SIZE, parallel=None, *, input_role='passage'):
         yield from self._inner.embed(
             texts,
             batch_size=min(batch_size, self._cap),
             parallel=parallel,
+            input_role=input_role,
         )
 
     def __getattr__(self, name):
@@ -1087,7 +1088,7 @@ class _CudaOomBackoffEmbedder:
     def __init__(self, inner):
         self._inner = inner
 
-    def embed(self, texts, batch_size: int = EMBED_BATCH_SIZE, parallel=None):
+    def embed(self, texts, batch_size: int = EMBED_BATCH_SIZE, parallel=None, *, input_role='passage'):
         if not isinstance(texts, list | tuple):
             texts = list(texts)
         size = max(1, int(batch_size))
@@ -1099,7 +1100,7 @@ class _CudaOomBackoffEmbedder:
                 # partial yields would re-embed the group and emit duplicate
                 # vectors positionally.
                 out = list(self._inner.embed(
-                    group, batch_size=len(group), parallel=parallel,
+                    group, batch_size=len(group), parallel=parallel, input_role=input_role,
                 ))
             except Exception as exc:  # noqa: BLE001 — matcher below re-raises foreign errors
                 if not _is_cuda_alloc_failure(exc):
@@ -1267,11 +1268,14 @@ def make_admission_embedder(*, model_id: str):
     ):
         raise RuntimeError("admission tokenizer did not accept the 512-token limit")
     from daecore.inference.admission_teacher import AdmissionTeacherEmbedder
+    from daecore.inference.model.registry import get_embed_spec
 
+    spec = get_embed_spec(model_id)
     return AdmissionTeacherEmbedder(
         result,
         tokenizer=analysis_tokenizer,
         max_tokens=ADMISSION_SAMPLE_MAX_TOKENS,
+        input_prefix=spec.document_prefix if spec is not None else '',
     )
 
 

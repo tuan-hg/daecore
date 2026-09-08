@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from daecore.inference.model.assets import ArtifactFile, ManagedBundle
+from daecore.inference.model.registry import EmbedModelSpec
 from daecore.inference.profile.contracts import (
     CPU_PROVIDER,
     CUDA_PROVIDER,
@@ -165,6 +166,24 @@ CANDIDATE_RERANKER = CandidateModel(
     graph="model.onnx",
     provider=CUDA_PROVIDER,
     realization=RERANK_ETTIN_FP16_CUDA,
+)
+
+CANDIDATE_DENSE_EMBED_SPEC = EmbedModelSpec(
+    model_id=CANDIDATE_DENSE_RETRIEVER.model_id,
+    dim=768,
+    hf_repo=CANDIDATE_DENSE_RETRIEVER.bundle.hf_repo,
+    onnx_file=CANDIDATE_DENSE_RETRIEVER.graph,
+    revision=CANDIDATE_DENSE_RETRIEVER.bundle.revision,
+    content_tokenizer_sha256='fd0ed01e5ece1180b4ab14645493e7df6b18906717ace3075fafa53b35928b76',
+    artifacts=CANDIDATE_DENSE_RETRIEVER.bundle.artifacts,
+    pooling='DISABLED',
+    normalize=False,
+    max_seq_len=1024,
+    query_max_seq_len=128,
+    query_prefix='task: search result | query: ',
+    document_prefix='title: none | text: ',
+    license='gemma',
+    unsupported_providers=('DmlExecutionProvider',),
 )
 
 CANDIDATES: tuple[CandidateModel, ...] = (CANDIDATE_DENSE_RETRIEVER, CANDIDATE_RERANKER)

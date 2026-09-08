@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-_PROTOCOL_SCHEMA = 1
+_PROTOCOL_SCHEMA = 2
 _START_TIMEOUT_SEC = 20.0
 _RELEASE_TIMEOUT_SEC = 2.0
 _DML_PROVIDER = "DmlExecutionProvider"
@@ -81,23 +81,30 @@ def _session_metadata(session: Any) -> dict[str, Any]:
 def quantize_embedder_padding(inner: Any) -> bool:
     """Configure supported fastembed tokenizers for bounded DirectML shapes."""
     for path in ('model.tokenizer', 'tokenizer', 'model.model.tokenizer'):
-        obj = inner
+        owner = inner
         try:
-            for attr in path.split('.'):
-                obj = getattr(obj, attr)
+            attributes = path.split('.')
+            for attr in attributes[:-1]:
+                owner = getattr(owner, attr)
+            tokenizer = getattr(owner, attributes[-1])
         except AttributeError:
             continue
         try:
-            params = dict(obj.padding or {})
-            if not params or params.get('length') is not None:
+            tokenizers = [tokenizer]
+            query_tokenizer = getattr(owner, '_query_tokenizer', None)
+            if query_tokenizer is not None:
+                tokenizers.append(query_tokenizer)
+            padding = [dict(tokenizer.padding or {}) for tokenizer in tokenizers]
+            if any(not params or params.get('length') is not None for params in padding):
                 return False
-            obj.enable_padding(
-                direction=str(params.get('direction') or 'right'),
-                pad_id=int(params.get('pad_id') or 0),
-                pad_type_id=int(params.get('pad_type_id') or 0),
-                pad_token=str(params.get('pad_token') or '[PAD]'),
-                pad_to_multiple_of=64,
-            )
+            for tokenizer, params in zip(tokenizers, padding, strict=True):
+                tokenizer.enable_padding(
+                    direction=str(params.get('direction') or 'right'),
+                    pad_id=int(params.get('pad_id') or 0),
+                    pad_type_id=int(params.get('pad_type_id') or 0),
+                    pad_token=str(params.get('pad_token') or '[PAD]'),
+                    pad_to_multiple_of=64,
+                )
             return True
         except Exception:  # noqa: BLE001 - fixed batch cap remains the safe fallback
             return False
@@ -325,16 +332,15 @@ def _handle_worker_request(
         specific = Path(str(message["specific_model_path"]))
         if not specific.is_absolute() or not specific.is_dir():
             raise ValueError("DirectML embedder model path must be an existing directory")
-        from fastembed import TextEmbedding
-
-        from daecore.inference.model.registry import open_registered_embed_model
+        from daecore.inference.embedding import ManagedTextEmbedding
+        from daecore.inference.model.registry import get_embed_spec, open_registered_embed_model
         from daecore.paths import paths_equal
 
         resolved = Path(open_registered_embed_model(model_id))
         if not paths_equal(resolved, specific):
             raise RuntimeError("DirectML worker resolved a different embedder bundle")
-        embedders[embedder_id] = TextEmbedding(
-            model_id,
+        embedders[embedder_id] = ManagedTextEmbedding(
+            get_embed_spec(model_id),
             providers=providers,
             threads=threads,
             specific_model_path=specific,
@@ -349,6 +355,7 @@ def _handle_worker_request(
             "embedder_id",
             "texts",
             "batch_size",
+            "input_role",
         }
         if set(message) != required:
             raise ValueError("DirectML embed request has unexpected fields")
@@ -365,7 +372,7 @@ def _handle_worker_request(
             or batch_size < 1
         ):
             raise ValueError("DirectML embed batch size must be positive")
-        return list(embedder.embed(texts, batch_size=batch_size, parallel=None))
+        return list(embedder.embed(texts, batch_size=batch_size, parallel=None, input_role=message['input_role']))
 
     if operation == "configure_embedder_padding":
         required = {"schema", "request_id", "operation", "embedder_id"}
@@ -815,27 +822,32 @@ class DirectMLEmbedder:
         if self._padding_configured:
             self._configure_padding_remote()
 
-    def embed(self, texts, batch_size: int = 64, parallel=None):
+    def embed(self, texts, batch_size: int = 64, parallel=None, *, input_role='passage'):
         if parallel is not None:
             raise ValueError("DirectML worker embedding does not use nested workers")
+        if input_role not in ('passage', 'query'):
+            raise ValueError('embedding input_role must be passage or query')
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+            raise ValueError('embedding batch size must be positive')
         documents = list(texts)
         with self._state_lock:
             try:
-                result, _generation = self._embed_remote(documents, batch_size)
+                result, _generation = self._embed_remote(documents, batch_size, input_role)
             except DirectMLWorkerCrashed:
                 self._create_remote()
-                result, _generation = self._embed_remote(documents, batch_size)
+                result, _generation = self._embed_remote(documents, batch_size, input_role)
         if not isinstance(result, list):
             raise DirectMLWorkerError("DirectML worker returned invalid embedding output")
         yield from result
 
-    def _embed_remote(self, documents, batch_size: int) -> tuple[Any, int]:
+    def _embed_remote(self, documents, batch_size: int, input_role: str) -> tuple[Any, int]:
         return _CLIENT.request(
             "embed",
             {
                 "embedder_id": self._embedder_id,
                 "texts": documents,
                 "batch_size": int(batch_size),
+                "input_role": input_role,
             },
             timeout_sec=None,
             start=False,
@@ -929,11 +941,16 @@ def create_embedder(
             threads=threads,
             specific_model_path=specific_model_path,
         )
-    from fastembed import TextEmbedding
+    from daecore.inference.embedding import ManagedTextEmbedding
+    from daecore.inference.model.registry import get_embed_spec
 
-    return TextEmbedding(
-        model_id,
-        providers=providers,
+    spec = get_embed_spec(model_id)
+    if spec is None:
+        raise ValueError(f'unregistered Daecore embedder: {model_id!r}')
+    return ManagedTextEmbedding(
+        spec,
+        providers=[(provider, {'use_tf32': '0'}) if provider == 'CUDAExecutionProvider' else provider
+                   for provider in providers],
         threads=threads,
         specific_model_path=specific_model_path,
     )

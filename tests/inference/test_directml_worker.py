@@ -76,7 +76,7 @@ def test_worker_rejects_cpu_session_before_registering_it(tmp_path, monkeypatch)
     sessions = {}
     with pytest.raises(RuntimeError, match='DmlExecutionProvider did not load'):
         worker._handle_worker_request(
-            {'schema': 1, 'request_id': 1, 'operation': 'create_session', 'session_id': 's',
+            {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'create_session', 'session_id': 's',
              'model_path': str(model.resolve()), 'providers': ['DmlExecutionProvider', 'CPUExecutionProvider'],
              'options': {}},
             sessions=sessions, embedders={},
@@ -86,25 +86,25 @@ def test_worker_rejects_cpu_session_before_registering_it(tmp_path, monkeypatch)
 
 
 def _crash_after_ready(connection) -> None:
-    connection.send({"schema": 1, "kind": "ready"})
+    connection.send({"schema": worker._PROTOCOL_SCHEMA, "kind": "ready"})
     connection.recv()
     os._exit(37)
 
 
 def _hang_after_ready(connection) -> None:
-    connection.send({"schema": 1, "kind": "ready"})
+    connection.send({"schema": worker._PROTOCOL_SCHEMA, "kind": "ready"})
     connection.recv()
     time.sleep(60.0)
 
 
 def _echo_after_ready(connection) -> None:
-    connection.send({"schema": 1, "kind": "ready"})
+    connection.send({"schema": worker._PROTOCOL_SCHEMA, "kind": "ready"})
     while True:
         message = connection.recv()
         if message.get("operation") == "shutdown":
             return
         connection.send({
-            "schema": 1,
+            "schema": worker._PROTOCOL_SCHEMA,
             "request_id": message["request_id"],
             "ok": True,
             "result": message["operation"],
@@ -122,13 +122,13 @@ def _memory_after_ready(connection) -> None:
         )
 
     memory.device_memory = probe
-    connection.send({'schema': 1, 'kind': 'ready'})
+    connection.send({'schema': worker._PROTOCOL_SCHEMA, 'kind': 'ready'})
     while True:
         message = connection.recv()
         if message.get('operation') == 'shutdown':
             return
         result = worker._handle_worker_request(message, sessions={'s': object()}, embedders={})
-        connection.send({'schema': 1, 'request_id': message['request_id'], 'ok': True, 'result': result})
+        connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'], 'ok': True, 'result': result})
 
 
 def test_memory_budget_is_read_in_the_serving_worker_and_stale_proxies_cannot_reuse_it(monkeypatch):
@@ -229,7 +229,7 @@ def test_worker_arms_read_only_models_before_publication(monkeypatch) -> None:
 
         @staticmethod
         def recv():
-            return {"schema": 1, "request_id": 0, "operation": "shutdown"}
+            return {"schema": worker._PROTOCOL_SCHEMA, "request_id": 0, "operation": "shutdown"}
 
         def close(self):
             calls.append(("close", None))
@@ -243,7 +243,7 @@ def test_worker_arms_read_only_models_before_publication(monkeypatch) -> None:
 
     assert calls[:2] == [
         ("read-only", None),
-        ("send", {"schema": 1, "kind": "ready"}),
+        ("send", {"schema": worker._PROTOCOL_SCHEMA, "kind": "ready"}),
     ]
     assert calls[-1] == ("close", None)
 
@@ -410,7 +410,7 @@ def test_protocol_rejects_unknown_fields_before_native_execution() -> None:
     with pytest.raises(ValueError, match="unexpected fields"):
         worker._handle_worker_request(
             {
-                "schema": 1,
+                "schema": worker._PROTOCOL_SCHEMA,
                 "request_id": 1,
                 "operation": "run_session",
                 "session_id": "session",

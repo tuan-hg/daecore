@@ -10,7 +10,6 @@ And the full behaviour of matches_substring_for.
 import unittest
 from unittest.mock import patch
 
-from daecore import storage
 from daecore.retrieval import matches_substring_for, query_variant_pairs
 
 
@@ -20,7 +19,8 @@ class _RecordingEmbedder:
     def __init__(self):
         self.calls: list[str] = []
 
-    def embed(self, texts):
+    def embed(self, texts, *, input_role):
+        assert input_role == "query"
         batch = list(texts)
         self.calls.extend(batch)
         return [[0.1] * 768 for _ in batch]
@@ -81,7 +81,7 @@ class QueryVariantPairsTests(unittest.TestCase):
     # ------------------------------------------------------------------
     # Branch 3: query_variants returns multiple variants
     # Lines 26-32 of retrieval.py: first pair reuses caller embedding;
-    # follow-up variants are embedded with EMBED_QUERY_PREFIX prepended.
+    # follow-up variants are embedded with the query role.
     # ------------------------------------------------------------------
     def test_multi_variant_first_pair_reuses_caller_embedding(self):
         with patch(
@@ -100,7 +100,7 @@ class QueryVariantPairsTests(unittest.TestCase):
             "First pair must reuse the caller-provided embedding",
         )
 
-    def test_multi_variant_followups_embedded_with_prefix(self):
+    def test_multi_variant_followups_embedded_with_query_role(self):
         with patch(
             "daecore.retrieval.facade.query_variants",
             return_value=["q1", "q2", "q3"],
@@ -109,15 +109,15 @@ class QueryVariantPairsTests(unittest.TestCase):
                 self.embedder, "q1? q2? q3?", self.original_embedding
             )
 
-        # embed() receives exactly the follow-up variants with the prefix prepended.
+        # embed() receives exactly the follow-up variants with the query role.
         expected_embedded_texts = [
-            storage.EMBED_QUERY_PREFIX + "q2",
-            storage.EMBED_QUERY_PREFIX + "q3",
+            "q2",
+            "q3",
         ]
         self.assertEqual(
             self.embedder.calls,
             expected_embedded_texts,
-            "Follow-up variants must be embedded with EMBED_QUERY_PREFIX prepended",
+            "Follow-up variants must be embedded with the query role",
         )
 
     def test_multi_variant_result_length_and_followup_texts(self):
@@ -144,9 +144,8 @@ class QueryVariantPairsTests(unittest.TestCase):
         ):
             query_variant_pairs(self.embedder, "q1? q2?", self.original_embedding)
 
-        # Only "q2" (with prefix) should appear in embed calls, never "q1".
+        # Only "q2" should appear in embed calls, never "q1".
         self.assertNotIn("q1", self.embedder.calls)
-        self.assertNotIn(storage.EMBED_QUERY_PREFIX + "q1", self.embedder.calls)
 
 
 class MatchesSubstringForTests(unittest.TestCase):

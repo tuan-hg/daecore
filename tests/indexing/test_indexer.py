@@ -201,6 +201,19 @@ class ReembedOnlyTests(unittest.TestCase):
         )
         geometry_patch.start()
         self.addCleanup(geometry_patch.stop)
+        # These tests control geometry and model outputs. Give the identity
+        # reader deterministic local bytes so re-embedding never downloads a
+        # real model before reaching the behavior under test.
+        bundle = tempfile.TemporaryDirectory()
+        self.addCleanup(bundle.cleanup)
+        bundle_path = Path(bundle.name)
+        (bundle_path / 'model.onnx').write_bytes(b'controlled re-embedding model')
+        bundle_patch = patch(
+            'daecore.retrieval.build.identity.stage_embedder_bundle',
+            return_value=bundle_path,
+        )
+        bundle_patch.start()
+        self.addCleanup(bundle_patch.stop)
 
     def _build_minimal_config(self, repo_root: Path, db_path: Path,
                               model: str = 'Alibaba-NLP/gte-modernbert-base'):
@@ -663,15 +676,18 @@ class DmlBatchCapTests(unittest.TestCase):
         recorded = {}
 
         class _Spy:
-            def embed(self, texts, batch_size=None, parallel=None):
+            def embed(self, texts, batch_size=None, parallel=None, *, input_role='passage'):
                 recorded['batch_size'] = batch_size
+                recorded['input_role'] = input_role
                 return iter(())
 
         capped = indexer._DmlBatchCapEmbedder(_Spy(), cap=16)
-        list(capped.embed(['a'], batch_size=64))
+        list(capped.embed(['a'], batch_size=64, input_role='query'))
         self.assertEqual(recorded['batch_size'], 16)  # 64 clamped down to cap
+        self.assertEqual(recorded['input_role'], 'query')
         list(capped.embed(['a'], batch_size=8))
         self.assertEqual(recorded['batch_size'], 8)   # below cap: passed through
+        self.assertEqual(recorded['input_role'], 'passage')
 
     def test_wrapper_delegates_unknown_attributes(self):
         capped = indexer._DmlBatchCapEmbedder(_RecordingEmbedder(dim=7), cap=16)
@@ -1094,9 +1110,11 @@ class _OomThenRecoverEmbedder:
     def __init__(self, ceiling: int):
         self.ceiling = ceiling
         self.calls: list[int] = []
+        self.input_roles = []
 
-    def embed(self, texts, batch_size: int = 64, parallel=None):
+    def embed(self, texts, batch_size: int = 64, parallel=None, *, input_role='passage'):
         self.calls.append(len(texts))
+        self.input_roles.append(input_role)
         if len(texts) > self.ceiling:
             raise RuntimeError(
                 '[ONNXRuntimeError] : 6 : RUNTIME_EXCEPTION : Non-zero status '
@@ -1115,8 +1133,9 @@ class CudaOomBackoffTests(unittest.TestCase):
         inner = _OomThenRecoverEmbedder(ceiling=16)
         wrapped = ix._CudaOomBackoffEmbedder(inner)
         texts = [f't{i}' for i in range(40)]
-        out = list(wrapped.embed(texts, batch_size=64))
+        out = list(wrapped.embed(texts, batch_size=64, input_role='query'))
         self.assertEqual(out, texts)
+        self.assertEqual(inner.input_roles, ['query'] * len(inner.calls))
         # The configured size halves 64->32->16: the 40-text group fails,
         # the 32-slice fails, then every group runs at or under the ceiling
         # and the shrunken size persists for the rest of the pass.
@@ -1127,7 +1146,7 @@ class CudaOomBackoffTests(unittest.TestCase):
         from daecore.retrieval import indexer as ix
 
         class _Broken:
-            def embed(self, texts, batch_size: int = 64, parallel=None):
+            def embed(self, texts, batch_size: int = 64, parallel=None, *, input_role='passage'):
                 raise ValueError('tokenizer exploded')
                 yield  # pragma: no cover - makes this a generator function
 

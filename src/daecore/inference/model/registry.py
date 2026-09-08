@@ -64,6 +64,8 @@ class EmbedModelSpec:
     # embeddings. A larger budget requires an explicit compatible spec.
     max_seq_len: int = 512
     query_prefix: str = ""
+    document_prefix: str = ""
+    query_max_seq_len: int | None = None
     license: str = ""
     # Execution providers this exact ONNX realization must never be served
     # on. The registered graph is the serving contract, and a provider that
@@ -73,6 +75,14 @@ class EmbedModelSpec:
     # cannot know this (they see hardware, not the graph), so the spec that
     # pins the graph also pins its provider exclusions.
     unsupported_providers: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.query_prefix, str) or not isinstance(self.document_prefix, str):
+            raise ValueError('embedding prefixes must be strings')
+        if (self.query_max_seq_len is not None and
+                (isinstance(self.query_max_seq_len, bool) or not isinstance(self.query_max_seq_len, int)
+                 or not 1 <= self.query_max_seq_len <= self.max_seq_len)):
+            raise ValueError('query token budget must fit the model sequence limit')
 
 
 # The installed identity pinned for tokenizer_config.json below is the digest
@@ -240,6 +250,12 @@ def embed_model_fingerprint(model_id: str) -> str:
             "query_prefix": spec.query_prefix,
             "revision": spec.revision,
         }
+        # Preserve the unchanged incumbent's identity. New role semantics are
+        # part of the fingerprint as soon as a model declares them.
+        if spec.document_prefix:
+            payload["registered_spec"]["document_prefix"] = spec.document_prefix
+        if spec.query_max_seq_len is not None:
+            payload["registered_spec"]["query_max_seq_len"] = spec.query_max_seq_len
     encoded = json.dumps(
         payload,
         ensure_ascii=False,

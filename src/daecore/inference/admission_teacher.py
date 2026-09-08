@@ -15,26 +15,22 @@ class AdmissionTeacherEmbedder:
         tokenizer,
         max_tokens: int,
         separator_text: str = "\n[...]\n",
+        input_prefix: str = "",
     ) -> None:
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 4:
             raise ValueError("admission teacher token budget must be at least four")
+        if not isinstance(input_prefix, str):
+            raise ValueError('admission input prefix must be a string')
         self._inner = inner
         self._tokenizer = tokenizer
         self._max_tokens = max_tokens
         self._separator_text = separator_text
+        self._input_prefix = input_prefix
 
     @staticmethod
     def _ids(encoding) -> list[int]:
         values = getattr(encoding, "ids", encoding)
         return [int(value) for value in values]
-
-    def _special_token_count(self) -> int:
-        counter = getattr(self._tokenizer, "num_special_tokens_to_add", None)
-        if callable(counter):
-            return int(counter(False))
-        with_special = self._ids(self._tokenizer.encode("", add_special_tokens=True))
-        without_special = self._ids(self._tokenizer.encode("", add_special_tokens=False))
-        return max(0, len(with_special) - len(without_special))
 
     @property
     def effective_batch_size(self) -> int:
@@ -69,10 +65,18 @@ class AdmissionTeacherEmbedder:
         content_ids = self._ids(
             self._tokenizer.encode(text, add_special_tokens=False)
         )
-        content_budget = self._max_tokens - self._special_token_count()
+        prefix_cost = len(self._ids(self._tokenizer.encode(self._input_prefix, add_special_tokens=True)))
+        content_budget = self._max_tokens - prefix_cost
         if content_budget < 1:
             raise RuntimeError("admission teacher has no content-token budget")
-        if len(content_ids) <= content_budget:
+        # Without a prefix, the content tokens already tell us the full size.
+        # Re-tokenizing a large admission sample only to count it doubles the
+        # text scan. Prefixed models need the exact combined boundary count.
+        input_size = (
+            len(self._ids(self._tokenizer.encode(self._input_prefix + text, add_special_tokens=True)))
+            if self._input_prefix else len(content_ids) + prefix_cost
+        )
+        if input_size <= self._max_tokens:
             return text
 
         separator_ids = self._ids(
@@ -99,7 +103,7 @@ class AdmissionTeacherEmbedder:
                 self._tokenizer.decode(selected, skip_special_tokens=True)
             )
             prepared_tokens = len(self._ids(self._tokenizer.encode(
-                prepared,
+                self._input_prefix + prepared,
                 add_special_tokens=True,
             )))
             if prepared_tokens <= self._max_tokens:

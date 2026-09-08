@@ -260,7 +260,8 @@ class SearchCorpusQueryVariantTests(unittest.TestCase):
                 return [{'text': 'hit', 'score': 0.9}]
 
         class _FakeModel:
-            def embed(self, texts):
+            def embed(self, texts, *, input_role):
+                assert input_role == "query"
                 calls['embedded_texts'] = list(texts)
                 for idx, _ in enumerate(calls['embedded_texts'], start=1):
                     yield f'variant-emb-{idx}'
@@ -385,7 +386,8 @@ class SearchCorpusQueryVariantTests(unittest.TestCase):
                 }]
 
         class _FakeModel:
-            def embed(self, texts):
+            def embed(self, texts, *, input_role):
+                assert input_role == "query"
                 calls['embedded_texts'] = list(texts)
                 for idx, _ in enumerate(calls['embedded_texts'], start=1):
                     yield f'variant-emb-{idx}'

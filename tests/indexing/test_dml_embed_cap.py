@@ -7,6 +7,8 @@ seq, so batch-16 at seq-1024 overflows 8GB VRAM and DirectML spills nodes back
 to CPU (~3-8x slower, measured slower than pure CPU). The measured-safe/fast cap
 at seq-1024 on 8GB is ~8. These tests pin the seq-aware scaling.
 """
+import pytest
+
 import daecore.retrieval.indexer as ix
 
 
@@ -95,6 +97,7 @@ def test_cpu_embedder_is_capped_before_the_first_forward_pass():
 
     assert list(wrapped.embed(texts, batch_size=64)) == texts
     assert inner.calls == [(texts, 4)]
+    assert inner.input_roles == ['passage']
 
 
 def test_cpu_cap_is_sequence_aware_and_does_not_touch_accelerators():
@@ -128,9 +131,11 @@ class _RecordingInner:
 
     def __init__(self):
         self.calls = []
+        self.input_roles = []
 
-    def embed(self, texts, batch_size=64, parallel=None):
+    def embed(self, texts, batch_size=64, parallel=None, *, input_role='passage'):
         self.calls.append((list(texts), batch_size))
+        self.input_roles.append(input_role)
         return iter(list(texts))
 
 
@@ -151,10 +156,12 @@ def _mixed_texts(n=24):
     ]
 
 
-def test_adaptive_scatters_results_back_to_input_order():
+@pytest.mark.parametrize('input_role', ['query', 'passage'])
+def test_adaptive_scatters_results_back_to_input_order(input_role):
     inner = _RecordingInner()
-    out = list(_adaptive(inner).embed(_mixed_texts(), batch_size=64))
+    out = list(_adaptive(inner).embed(_mixed_texts(), batch_size=64, input_role=input_role))
     assert out == _mixed_texts()
+    assert inner.input_roles == [input_role] * len(inner.calls)
 
 
 def test_adaptive_sizes_each_group_for_its_own_longest_text():

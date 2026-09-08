@@ -71,7 +71,7 @@ def test_admission_gets_bulk_threads_and_pinned_batch_geometry() -> None:
 
     class _FakeTextEmbedding:
         def __init__(self, model_id, **kwargs):
-            captured["model_id"] = model_id
+            captured["model_id"] = model_id.model_id
             captured.update(kwargs)
             self.model = SimpleNamespace(tokenizer=_Tokenizer())
 
@@ -79,7 +79,7 @@ def test_admission_gets_bulk_threads_and_pinned_batch_geometry() -> None:
             return iter(())
 
     with (
-        mock.patch("fastembed.TextEmbedding", _FakeTextEmbedding),
+        mock.patch("daecore.inference.embedding.ManagedTextEmbedding", _FakeTextEmbedding),
         mock.patch(
             "daecore.inference.model.registry.register_embed_model",
             return_value=None,

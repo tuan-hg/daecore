@@ -41,7 +41,6 @@ def infer_embed_dim(model: str) -> int:
 
 
 EMBED_DIM = infer_embed_dim(EMBED_MODEL)
-EMBED_QUERY_PREFIX = ''  # gte-modernbert-base (default) and bge v1.5 are prefix-free
 
 # Cross-encoder reranker.
 #
