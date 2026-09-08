@@ -139,7 +139,7 @@ def test_offline_branch_enters_fence_with_journal_kind_and_marks_cutover(
         return {"chunk_count": 7}
 
     monkeypatch.setattr("daecore.retrieval.indexer.build_global_index", _fake_build, raising=False)
-    monkeypatch.setattr("daecore.workspace.registry.load_registry", lambda: object(), raising=False)
+    monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
     rc = retrieval._cmd_refresh_offline(
         SimpleNamespace(), _config(tmp_path), _offline_decision(),
@@ -257,7 +257,7 @@ def test_offline_branch_threads_cold_mode_into_the_build(
     )
     monkeypatch.setattr(
         "daecore.workspace.registry.load_registry",
-        lambda: object(),
+        _registry_stub,
         raising=False,
     )
 
@@ -399,7 +399,7 @@ def test_offline_branch_failure_before_cutover_reopens_frozen_then_refuses(
         raise RuntimeError("embedder unavailable")
 
     monkeypatch.setattr("daecore.retrieval.indexer.build_global_index", _boom, raising=False)
-    monkeypatch.setattr("daecore.workspace.registry.load_registry", lambda: object(), raising=False)
+    monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
     rc = retrieval._cmd_refresh_offline(
         SimpleNamespace(), _config(tmp_path), _offline_decision(),
@@ -564,7 +564,7 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
     monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: False)
     monkeypatch.setattr(fence_module, "capture_installation_identity", lambda _c: _identity())
     monkeypatch.setattr(fence_module, "verify_reopen_state", lambda *a, **k: _verification())
-    monkeypatch.setattr("daecore.workspace.registry.load_registry", lambda: object(), raising=False)
+    monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
     observed = {}
 
@@ -631,7 +631,7 @@ def test_offline_fence_admits_the_profile_transition_authority(
     monkeypatch.setattr(fence_module, "_daemon_service_was_running", lambda: False)
     monkeypatch.setattr(fence_module, "capture_installation_identity", lambda _c: _identity())
     monkeypatch.setattr(fence_module, "verify_reopen_state", lambda *a, **k: _verification())
-    monkeypatch.setattr("daecore.workspace.registry.load_registry", lambda: object(), raising=False)
+    monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
     observed = {}
 
@@ -833,7 +833,7 @@ def test_offline_branch_success_clears_the_daemon_residency_skip(
         return {"chunk_count": 6}
 
     monkeypatch.setattr("daecore.retrieval.indexer.build_global_index", _fake_build, raising=False)
-    monkeypatch.setattr("daecore.workspace.registry.load_registry", lambda: object(), raising=False)
+    monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
     rc = retrieval._cmd_refresh_offline(
         SimpleNamespace(), _config(tmp_path), _offline_decision(),
@@ -856,7 +856,7 @@ def test_offline_branch_failure_leaves_the_daemon_residency_skip(
         raise RuntimeError("embedder unavailable")
 
     monkeypatch.setattr("daecore.retrieval.indexer.build_global_index", _boom, raising=False)
-    monkeypatch.setattr("daecore.workspace.registry.load_registry", lambda: object(), raising=False)
+    monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
     rc = retrieval._cmd_refresh_offline(
         SimpleNamespace(), _config(tmp_path), _offline_decision(),

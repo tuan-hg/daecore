@@ -17,7 +17,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-import numpy as np
+from tests._helpers.model_stubs import model_free_release_stack
+
 import pytest
 
 from daecore.cli import exit_codes
@@ -28,12 +29,6 @@ from daecore.workspace.registry import load_registry
 
 pytestmark = pytest.mark.usefixtures('absorb_authority')
 
-_DIM = 768
-
-
-class _FakeEmbedder:
-    def embed(self, texts, batch_size=None, parallel=None):
-        return [np.ones(_DIM, dtype=np.float32) for _ in texts]
 
 
 @pytest.fixture(autouse=True)
@@ -52,10 +47,7 @@ def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
 
 def _absorb(root: Path, **kw) -> int:
     args = SimpleNamespace(path=str(root), yes=True, **kw)
-    with mock.patch.dict(os.environ), mock.patch.object(
-        indexer, "make_embedder", return_value=_FakeEmbedder()
-    ):
-        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
+    with model_free_release_stack():
         return cmd_absorb(args)
 
 
