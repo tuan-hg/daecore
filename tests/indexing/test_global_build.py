@@ -55,17 +55,8 @@ class _FakeEmbedder:
 
 
 @pytest.fixture(autouse=True)
-def _model_io(tmp_path, monkeypatch):
-    bundle = tmp_path / 'embedder-bundle'
-    bundle.mkdir()
-    (bundle / 'model.onnx').write_bytes(b'controlled global-build model')
+def _model_io():
     with model_free_release_stack():
-        # Global and scoped builders must see the same staged bytes. A
-        # missing bundle deliberately forces a full rebuild in production.
-        for name in ('stage_embedder_bundle', 'resolve_staged_embedder_bundle'):
-            monkeypatch.setattr(
-                f'daecore.retrieval.build.identity.{name}', lambda _model: bundle,
-            )
         yield
 
 
@@ -1082,8 +1073,8 @@ def test_build_global_zero_chunks_allowed_with_override(tmp_path):
     at = datetime.now(UTC)
     history = MemoryStore(cfg)
     try:
-        history.settle_delivery(
-            receipt_id='receipt-full-source-withdrawal',
+        history.record_return(
+            response_id='receipt-full-source-withdrawal',
             occurrence={
                 'schema_version': 1,
                 'occurrence_id': 'occ-full-source-withdrawal',

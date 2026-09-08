@@ -146,7 +146,7 @@ def test_route_runs_one_typed_request_inside_the_public_request_span(
                 },
             },
         )
-        return types.SimpleNamespace(response=response)
+        return service.RetrievalExecution(request=parsed, response=response)
 
     monkeypatch.setattr(service, 'execute_retrieval', execute)
     app = _build_app(monkeypatch)

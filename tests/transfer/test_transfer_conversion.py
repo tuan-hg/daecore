@@ -841,7 +841,7 @@ def test_a_withheld_native_does_not_validate_events_that_cannot_travel(homes) ->
     (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
     homes.append_source_lifecycle_event(
         native_id,
-        event_type=MemoryEventType.DELIVERED.value,
+        event_type=MemoryEventType.RETURNED.value,
     )
     target = memory_id(DECIMAL_NOTE)
     assert homes.seal_source_erasure(target, 'e' * 64) >= 1
@@ -1095,7 +1095,7 @@ def test_every_event_type_has_an_explicit_conversion_ruling() -> None:
     )
 
     owned_only = {
-        MemoryEventType.DELIVERED.value,
+        MemoryEventType.RETURNED.value,
         MemoryEventType.REAFFIRMED.value,
         MemoryEventType.REINFORCED.value,
         MemoryEventType.TIER_MODE_CHANGED.value,

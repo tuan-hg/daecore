@@ -324,9 +324,9 @@ def _events_payload(
 def _delivered_queries_payload(store, memory_id: str) -> dict[str, Any]:
     """Bounded newest delivered queries plus their exact retained count.
 
-    Only actually delivered results are linked, so an occurrence here is
-    positive evidence the packet reached the requesting host. ``lifecycle_credit``
-    marks the receipt-backed top-five links that earned a qualifying event;
+    An occurrence proves the daemon completed its response write, not that
+    the host received or used it. ``lifecycle_credit`` marks the top-five
+    links that earned a qualifying return event;
     a lower-ranked link is retained evidence without credit.
     """
     empty = {'total': 0, 'returned': 0, 'truncated': False, 'rows': []}

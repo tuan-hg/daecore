@@ -357,11 +357,11 @@ class MemoryEventType(str, Enum):
     """Current lifecycle and audit events for one memory revision."""
 
     CREATED = 'created'
-    # Receipt-backed actual delivery of this exact revision at its final
+    # Completed response write of this exact revision at its final
     # visible rank; the sole automatic lifecycle-credit producer. Metadata
-    # carries rank, receipt_id, occurrence_id, and score identity. Written
-    # only at the trusted acknowledgement boundary, never at composition.
-    DELIVERED = 'delivered'
+    # carries rank, response_id, occurrence_id, and score identity. Written
+    # only after transport success, never at composition.
+    RETURNED = 'returned'
     # Exact-duplicate reaffirmation through `remember` — the same content-
     # addressed insight was written again, which resets the dormancy timer.
     REAFFIRMED = 'reaffirmed'

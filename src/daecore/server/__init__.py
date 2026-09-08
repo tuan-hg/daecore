@@ -151,7 +151,6 @@ _watcher_started_lock = _state._watcher_started_lock
 # reassignment / rebinding in watcher.py.
 
 
-
 # ---------------------------------------------------------------------------
 # Generic MCP tools
 # ---------------------------------------------------------------------------
@@ -256,33 +255,11 @@ _CACHE_HINTS = {
     'resources/list': CacheHint(ttl_ms=300_000, scope='private'),
 }
 
-def _delivery_receipt_extensions():
-    """The delivery-receipt acknowledgement method, when it can be built.
-
-    Registered as an extension method rather than a tool so it never enters
-    `tools/list`: the host is precisely the party a receipt token is kept
-    from. A build failure degrades to no acknowledgement path — recall still
-    serves, deliveries simply earn no lifecycle credit — because a receipt
-    mechanism must never be able to prevent the server from starting.
-    """
-    try:
-        from daecore.server.delivery import receipt_extension
-
-        return [receipt_extension()]
-    except Exception as exc:  # noqa: BLE001 — never block server construction
-        print(
-            f'daecore: delivery-receipt acknowledgement unavailable ({exc}); '
-            'recall serves normally and deliveries earn no lifecycle credit',
-            file=sys.stderr,
-        )
-        return []
-
 
 mcp = MCPServer(
     'daecore',
     instructions=_INSTRUCTIONS,
     cache_hints=_CACHE_HINTS,
-    extensions=_delivery_receipt_extensions(),
     middleware=[ReadinessWaitMiddleware()],
 )
 

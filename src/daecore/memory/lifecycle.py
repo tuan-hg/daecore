@@ -20,8 +20,9 @@ Exact rules (``owned-lifecycle``):
 - short becomes dormant 30 days after the latest qualifying event; long after
   180 days. ``dormant_at`` is the exact instant dormancy takes (or took)
   effect; attention is ``active`` while ``now < dormant_at``.
-- current qualifying events: revision creation; receipt-backed delivery of the
-  exact revision at final rank 1-5; or exact-duplicate reaffirmation through
+- current qualifying events: revision creation; a completed response returning
+  the exact revision at final rank 1-5, at least 24 hours after its last credit;
+  or exact-duplicate reaffirmation through
   ``remember``. Each resets the dormancy anchor, including on a dormant
   revision, which thereby becomes active again. An annotation is additive
   context only and never changes lifecycle state.
@@ -60,30 +61,19 @@ AUTO_LONG_RENEWAL = timedelta(days=365)
 # period promote an auto revision. The period is the dormancy clock itself:
 # every qualifying event restarts it, so no separate window constant exists.
 AUTO_PROMOTION_DISTINCT_DATES = 3
-# Only receipt-backed delivery at final visible rank 1..5 earns lifecycle
+# Only written returns at final visible rank 1..5 earn lifecycle
 # credit; lower ranks remain query-history evidence without credit.
 LIFECYCLE_CREDIT_RANK_MAX = 5
-# The `DELIVERED` event metadata key carrying that rank. Named once because
+# The `RETURNED` event metadata key carrying that rank. Named once because
 # the writer lives in the engine and the reader lives in this derivation: a
 # silent disagreement between them does not fail, it just makes every delivery
 # non-qualifying, so credit quietly stops existing.
-DELIVERY_RANK_METADATA_KEY = 'rank'
-# Settlement outcomes, named once for the same reason. The STORE produces
-# these (the backend commits or detects a replay) and both the engine and the
-# server acknowledgement path branch on them. They previously existed twice:
-# as constants in `server/delivery.py` that nothing imported, and as bare
-# literals at the sites that actually decide credit — so renaming either side
-# would have silently stopped crediting rather than failing.
+RETURN_RANK_METADATA_KEY = 'rank'
+# The backend produces these outcomes; the engine and transport recorder
+# use the same vocabulary for atomic commit and duplicate detection.
 OUTCOME_COMMITTED = 'committed'
 OUTCOME_DUPLICATE = 'duplicate'
-# A receipt is acknowledged by the relay on the same turn it is issued, so a
-# short life is generous. The skew allowance covers the clock difference
-# between minting and adjudicating within one process, not across machines.
-# Named here because the daemon's acknowledgement path and the memory
-# assurance provider (which decides whether an issued receipt is old enough
-# to have been settled) must agree on the same lifetime.
-RECEIPT_TTL_SECONDS = 120.0
-RECEIPT_CLOCK_SKEW_SECONDS = 5.0
+RETURN_CREDIT_MIN_GAP = timedelta(hours=24)
 
 
 class MemoryTier(str, Enum):
@@ -162,19 +152,14 @@ def is_qualifying_event(event: MemoryEvent) -> bool:
         MemoryEventType.REAFFIRMED,
     }:
         return True
-    if kind is MemoryEventType.DELIVERED:
-        return _is_credit_delivery(event)
+    if kind is MemoryEventType.RETURNED:
+        return _is_credited_return(event)
     return False
 
 
-def _is_credit_delivery(event: MemoryEvent) -> bool:
-    """A receipt-backed delivery of this exact revision at final rank 1-5.
-
-    The delivery writer only records ``DELIVERED`` events at the trusted
-    acknowledgement boundary, but the derivation re-checks the receipt and
-    rank so a hand-written event without proof can never mint credit.
-    """
-    rank = event.metadata.get(DELIVERY_RANK_METADATA_KEY)
+def _is_credited_return(event: MemoryEvent) -> bool:
+    """An exact revision returned in a written response at final rank 1-5."""
+    rank = event.metadata.get(RETURN_RANK_METADATA_KEY)
     # `type(...) is int`, not `isinstance`: bool subclasses int, so an
     # `isinstance` check accepts `rank: true` and `True <= 5` is satisfied —
     # a hand-written event with no real rank would mint credit through the
@@ -182,8 +167,12 @@ def _is_credit_delivery(event: MemoryEvent) -> bool:
     # so this survives a round trip through the ledger.
     if type(rank) is not int or not 1 <= rank <= LIFECYCLE_CREDIT_RANK_MAX:
         return False
-    receipt_id = event.metadata.get('receipt_id')
-    return isinstance(receipt_id, str) and bool(receipt_id.strip())
+    response_id = event.metadata.get('response_id')
+    return isinstance(response_id, str) and bool(response_id.strip())
+
+
+def return_credit_due(last_credited_at: datetime | None, at: datetime) -> bool:
+    return last_credited_at is None or at - last_credited_at >= RETURN_CREDIT_MIN_GAP
 
 
 def _dormancy_instant(
@@ -298,6 +287,8 @@ def derive_lifecycle(
 
         if not is_qualifying_event(event):
             continue
+        if event.event_type is MemoryEventType.RETURNED and not return_credit_due(last_credited_at, at):
+            continue
 
         # Qualifying: new anchor; a dormant revision becomes active again.
         # Dormancy is also the reset for promotion evidence: a revision that
@@ -312,8 +303,8 @@ def derive_lifecycle(
         anchor_id = event.event_id
         anchor_type = event.event_type.value
         if (
-            event.event_type is MemoryEventType.DELIVERED
-            and _is_credit_delivery(event)
+            event.event_type is MemoryEventType.RETURNED
+            and _is_credited_return(event)
         ):
             credited += 1
             last_credited_at = at
@@ -395,7 +386,7 @@ __all__ = [
     'AUTO_LONG_RENEWAL',
     'AUTO_PROMOTION_DISTINCT_DATES',
     'Attention',
-    'DELIVERY_RANK_METADATA_KEY',
+    'RETURN_RANK_METADATA_KEY',
     'LIFECYCLE_CREDIT_RANK_MAX',
     'LIFECYCLE_POLICY_ID',
     'LONG_DORMANCY',

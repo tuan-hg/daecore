@@ -67,7 +67,7 @@ def _record_labels(
     return {
         # Settlement identity travels with the substitution. Without it a
         # resurrected owned revision renders as `source_projection` — a false
-        # governance claim about the record — and a delivery receipt could not
+        # governance claim about the record — and a historical response cannot
         # tell an owned revision from a mirrored one.
         "kind": "owned_memory" if record.is_owned else "source_projection",
         "revision_identity": record.correction_revision_identity,

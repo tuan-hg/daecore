@@ -59,7 +59,7 @@ _recall_warm_start_started: bool = False
 _singleton_lock: threading.RLock = threading.RLock()
 
 # Canonical generated-memory store + encrypted projection drainer. The store is
-# the acknowledgement boundary; the drainer only publishes a derived index.
+# the canonical write boundary; the drainer only publishes a derived index.
 _memory_store = None
 _outbox_drainer = None
 

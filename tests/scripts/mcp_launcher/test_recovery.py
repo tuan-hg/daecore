@@ -327,15 +327,22 @@ def test_recover_untrusted_daemon_requires_daecore_health(monkeypatch, tmp_path)
     assert launcher._recover_untrusted_daemon("127.0.0.1", 7424) is False
 
 
+def _write_recovery_pidfile(path):
+    from daecore.daemon.pidfile import running_record, write_pidfile
+
+    write_pidfile(path, running_record(
+        pid=4321, host="127.0.0.1", port=7424, started_at=1.0,
+        tool_timeout_sec=30.0, version="0.1.0", runtime_fingerprint="older-runtime",
+        python_executable=sys.executable, config=None, attach_token="test-attachment",
+    ))
+
+
 def test_recover_untrusted_daemon_terminates_pidfile_daemon(monkeypatch, tmp_path):
     launcher = load_launcher(monkeypatch, tmp_path)
     home = tmp_path / "home"
     home.mkdir(parents=True)
     pidfile = home / "daemon.pid"
-    pidfile.write_text(
-        '{"pid": 4321, "host": "127.0.0.1", "port": 7424}',
-        encoding="utf-8",
-    )
+    _write_recovery_pidfile(pidfile)
     calls = []
 
     monkeypatch.setenv("DAECORE_HOME", str(home))
@@ -384,10 +391,7 @@ def _recoverable_daemon(monkeypatch, tmp_path, launcher) -> Path:
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
     pidfile = home / "daemon.pid"
-    pidfile.write_text(
-        '{"pid": 4321, "host": "127.0.0.1", "port": 7424}',
-        encoding="utf-8",
-    )
+    _write_recovery_pidfile(pidfile)
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.setattr(
         launcher,
@@ -525,10 +529,7 @@ def test_recover_untrusted_daemon_never_signals_a_pid_health_does_not_own(
     home = tmp_path / "home"
     home.mkdir(parents=True)
     pidfile = home / "daemon.pid"
-    pidfile.write_text(
-        '{"pid": 4321, "host": "127.0.0.1", "port": 7424}',
-        encoding="utf-8",
-    )
+    _write_recovery_pidfile(pidfile)
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.setattr(
         launcher,

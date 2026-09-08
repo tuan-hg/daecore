@@ -24,9 +24,9 @@ from daecore.storage.query_projection import (
     RECORD_QUERIES_DDL, RECORDS_FTS_DDL,
 )
 
-# Version 12 adds indexed chronology. Canonical record/event payloads and
-# incarnation identities are unchanged; the updater owns conversion from 11.
-ENCRYPTED_SCHEMA_VERSION = 12
+# Version 13 records completed response writes. Only current formats are
+# accepted; one-time data preparation is external to the runtime.
+ENCRYPTED_SCHEMA_VERSION = 13
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -323,19 +323,18 @@ CREATE TABLE {existence}{table} (
 
 COACTIVATION_EDGES_DDL = coactivation_edges_ddl()
 
-# Trusted-delivery settlement ledger: one row per committed receipt. The
-# uniqueness constraint is what makes duplicate acknowledgement a successful
+# Response-write ledger: one row per committed completion. The
+# uniqueness constraint makes duplicate completion a successful
 # no-op, and the row survives later query-occurrence erasure so a replayed
-# acknowledgement can never recreate deleted evidence.
-DELIVERY_RECEIPTS_DDL = """
-CREATE TABLE IF NOT EXISTS delivery_receipts (
-    receipt_id   TEXT PRIMARY KEY,
+# completion can never recreate deleted evidence.
+RESPONSE_WRITES_DDL = """
+CREATE TABLE IF NOT EXISTS response_writes (
+    response_id  TEXT PRIMARY KEY,
     committed_at TEXT NOT NULL
 )
 """
 
-# Encrypted delivered-query evidence: one occurrence per acknowledged
-# delivery, written only at the trusted post-flush acknowledgement boundary.
+# Encrypted query evidence: one occurrence per completed response write.
 QUERY_OCCURRENCES_DDL = """
 CREATE TABLE IF NOT EXISTS query_occurrences (
     occurrence_id       TEXT PRIMARY KEY,
@@ -344,7 +343,7 @@ CREATE TABLE IF NOT EXISTS query_occurrences (
     created_at          TEXT NOT NULL,
     requester           TEXT,
     retrieval_identity  TEXT,
-    receipt_id          TEXT NOT NULL UNIQUE,
+    response_id         TEXT NOT NULL UNIQUE,
     schema_version      INTEGER NOT NULL,
     payload             TEXT NOT NULL
 )
@@ -352,7 +351,7 @@ CREATE TABLE IF NOT EXISTS query_occurrences (
 
 # One row per actually delivered result of an occurrence: exact public
 # memory identity, kind, final visible rank, and score identity.
-# ``lifecycle_credit`` marks the rows that earned a qualifying DELIVERED
+# ``lifecycle_credit`` marks the rows that earned a qualifying RETURNED
 # lifecycle event (exact owned current revisions at ranks 1-5).
 def query_result_links_ddl(
     table: str = "query_result_links", *, if_not_exists: bool = True
@@ -477,7 +476,7 @@ CURRENT_DDL = (
     STAMP_LEDGER_DDL,
     RECORD_HOLDS_DDL,
     COACTIVATION_EDGES_DDL,
-    DELIVERY_RECEIPTS_DDL,
+    RESPONSE_WRITES_DDL,
     QUERY_OCCURRENCES_DDL,
     QUERY_RESULT_LINKS_DDL,
     MIRROR_RECONCILE_STATE_DDL,
@@ -519,7 +518,7 @@ EXPECTED_ENCRYPTED_TABLES = frozenset(
         "stamp_ledger",
         "record_holds",
         "coactivation_edges",
-        "delivery_receipts",
+        "response_writes",
         "query_occurrences",
         "query_result_links",
         "mirror_reconcile_state",
@@ -769,10 +768,6 @@ def init_encrypted_schema(conn: Any) -> None:
         "INSERT INTO daecore_meta(key, value) VALUES (?, ?)",
         ("memory_schema_version", str(MEMORY_SCHEMA_VERSION)),
     )
-    for key, value in (
-        ("delivery_receipt_epoch", "1"),
-    ):
-        cur.execute("INSERT INTO runtime_state(key, value) VALUES (?, ?)", (key, value))
     conn.commit()
     validate_encrypted_schema(conn)
 
@@ -782,7 +777,7 @@ __all__ = [
     "CONVERSATIONS_DDL",
     "COACTIVATION_EDGES_DDL",
     "CURRENT_DDL",
-    "DELIVERY_RECEIPTS_DDL",
+    "RESPONSE_WRITES_DDL",
     "DURABLE_REFERENCE_INDEX_DDL",
     "ENCRYPTED_SCHEMA_VERSION",
     "EVENTS_DDL",

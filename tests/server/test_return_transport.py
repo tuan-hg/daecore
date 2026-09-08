@@ -1,0 +1,308 @@
+"""The real SDK writes creditable responses without an acknowledgement method."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+_STDIO = r"""
+import asyncio, json, threading
+import anyio
+from mcp.server.mcpserver import MCPServer, Context
+from daecore.relay import _stamp_daemon_meta, _RelayState
+from daecore.server import return_credit
+from daecore.server.response_write import serve_stdio, RESPONSE_WRITE_SCOPE_KEY
+
+server = MCPServer('return-probe')
+credit_started, release_credit = threading.Event(), threading.Event()
+tool_started = asyncio.Event()
+credits = []
+def credit(value):
+    credit_started.set()
+    assert release_credit.wait(8), 'test never released canonical credit'
+    credits.append(value)
+return_credit.record_written = credit
+
+@server.tool()
+async def recall(ctx: Context, pause: bool = False) -> str:
+    if pause:
+        tool_started.set()
+        await asyncio.Event().wait()
+    write = ctx.request_context.request.scope[RESPONSE_WRITE_SCOPE_KEY]
+    write.prepare(ctx.request_context.request_id, 'evidence', 'one return')
+    return 'evidence'
+
+@server.tool()
+def health() -> str:
+    return 'healthy'
+
+async def main():
+    incoming, read = anyio.create_memory_object_stream(16)
+    outgoing, written = anyio.create_memory_object_stream(16)
+    class Input:
+        def __aiter__(self): return self
+        async def __anext__(self):
+            try: return await read.receive()
+            except anyio.EndOfStream: raise StopAsyncIteration
+    class Output:
+        async def write(self, line):
+            self.frame = json.loads(line)
+            return len(line)
+        async def flush(self):
+            await outgoing.send(self.frame)
+    task = asyncio.create_task(serve_stdio(server, stdin=Input(), stdout=Output()))
+    state = _RelayState()
+    async def send(frame):
+        if PROTOCOL == '2026-07-28':
+            _stamp_daemon_meta(frame, state)
+        await incoming.send(json.dumps(frame)+'\n')
+    async def result(request_id):
+        while True:
+            frame = await asyncio.wait_for(written.receive(), 5)
+            if frame.get('id') == request_id:
+                assert 'error' not in frame, frame
+                return frame
+    try:
+        if PROTOCOL != '2026-07-28':
+            await send({'jsonrpc':'2.0','id':0,'method':'initialize','params':{
+                'protocolVersion':PROTOCOL,'capabilities':{},'clientInfo':{'name':'probe','version':'1'}}})
+            await result(0)
+            await send({'jsonrpc':'2.0','method':'notifications/initialized'})
+        await send({'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'recall','arguments':{'pause':True}}})
+        await asyncio.wait_for(tool_started.wait(), 5)
+        await send({'jsonrpc':'2.0','method':'notifications/cancelled','params':{'requestId':1}})
+        await send({'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':'health','arguments':{}}})
+        assert (await result(2))['result']['content'][0]['text'] == 'healthy'
+        assert credits == [] and not credit_started.is_set()
+        await send({'jsonrpc':'2.0','id':3,'method':'tools/call','params':{'name':'recall','arguments':{}}})
+        answer = await result(3)
+        assert answer['result']['content'] == [{'type':'text','text':'evidence'}], answer
+        assert await anyio.to_thread.run_sync(credit_started.wait, 5)
+        await send({'jsonrpc':'2.0','id':4,'method':'tools/call','params':{'name':'health','arguments':{}}})
+        assert (await result(4))['result']['content'][0]['text'] == 'healthy'
+        assert credits == [], 'health must arrive while canonical credit is still blocked'
+    finally:
+        release_credit.set()
+        await incoming.aclose()
+        await asyncio.wait_for(task, 10)
+    assert credits == ['one return'], credits
+
+anyio.run(main)
+print('stdio-return-ok')
+"""
+
+
+def _run(script, tmp_path):
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "DAECORE_HOME": str(tmp_path / "home")}
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr[-6000:])
+    return result.stdout
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("protocol", ["2025-06-18", "2026-07-28"])
+def test_real_stdio_cancellation_and_credit_do_not_block_later_responses(tmp_path, protocol):
+    assert "stdio-return-ok" in _run("PROTOCOL = " + repr(protocol) + "\n" + _STDIO, tmp_path)
+
+
+_HTTP = r"""
+import asyncio, json, os, sys
+from pathlib import Path
+from types import SimpleNamespace
+from mcp.server.mcpserver import Context
+from daecore.daemon.attachments import AttachmentRegistry, install_registry
+from daecore.memory.store import MemoryStore
+from daecore.security import key_material
+from daecore.server import transport, return_credit
+from daecore.relay import _RelayState, _stamp_daemon_meta, _daemon_headers, _parse_response_body
+from tests.server._auth_support import ticket_header_bytes
+from daecore.server.search import service
+from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
+import daecore.server as server
+
+home = Path(sys.argv[1])
+os.environ['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
+key_material.provisioning_order = tuple
+store = MemoryStore(SimpleNamespace(repo_root=home, memory_root=home/'memory'))
+record = store.remember('a response through the authenticated daemon').record
+server._get_memory_store = lambda: store
+server._get_config = lambda: SimpleNamespace(index_path=home/'index.db')
+registry = install_registry(AttachmentRegistry())
+registry.install_attach_token('test-token')
+body = 'the exact visible evidence'
+bundle = {'query':'which gate?', 'items':[{'memory_id':record.id, 'kind':'owned_memory',
+    'revision_identity':record.correction_revision_identity, 'incarnation_id':record.incarnation_id}]}
+bundle['items'][0].update(channel='generated_memory', excerpt=body, excerpt_exact=True,
+    original_length=len(body), selection_confident=True, usefulness_probability=0.9)
+bundle['selection'] = {'policy':'usefulness-prefix', 'status':'confident', 'depth':1,
+    'calibration_id':'a'*64, 'utility':0.65}
+def controlled_execution(request):
+    response = RetrievalResponse.success_search(request, items=service._public_items(bundle), pending=[],
+        selection=bundle['selection'], ranking={
+            'pipeline':'hybrid_rerank', 'fusion':'rrf', 'embedder':'embedder', 'reranker':'reranker',
+            'reranker_state':'served', 'generation':1, 'index_signature':'b'*16,
+            'memory_pipeline':'hybrid_rerank', 'identity':'c'*64}, channels={
+            'corpus':{'attempted':True,'delivered':0,'degraded':False,'reason':None},
+            'memory':{'attempted':True,'delivered':1,'degraded':False,'reason':None}})
+    return service.RetrievalExecution(request=request, response=response, bundle=bundle)
+service.execute_retrieval = controlled_execution
+server.mcp.remove_tool('recall')
+@server.mcp.tool(name='recall')
+def controlled_recall(ctx: Context) -> str:
+    return return_credit.prepare_return(body, bundle=bundle, request=ctx.request_context.request,
+        request_id=ctx.request_context.request_id, requester='probe', retrieval_identity='test-ranking', eligible=True)
+transport._register_admin_routes_once()
+app = server.mcp.streamable_http_app()
+
+async def drive(*, fail=False):
+    frame = {'jsonrpc':'2.0','id':7,'method':'tools/call','params':{'name':'recall','arguments':{}}}
+    _stamp_daemon_meta(frame, _RelayState())
+    payload = frame if ROUTE == '/mcp' else RetrievalRequest.search('which gate?', cwd=str(home)).to_payload()
+    raw = json.dumps(payload).encode()
+    sent, messages = False, []
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {'type':'http.request','body':raw,'more_body':False}
+        await asyncio.Event().wait()
+    async def send(message):
+        if fail and message['type']=='http.response.body' and message.get('body'):
+            raise BrokenPipeError('client pipe failed')
+        if message['type']=='http.response.body':
+            assert store.backend._connection().execute('SELECT count(*) FROM response_writes').fetchone()[0] == 0
+        messages.append(message)
+    scope={'type':'http','http_version':'1.1','method':'POST','path':ROUTE,'raw_path':ROUTE.encode(),
+        'query_string':b'','scheme':'http','server':('127.0.0.1',7424),'client':('127.0.0.1',1234),'root_path':'',
+        'headers':[ticket_header_bytes(registry,'test-token'), *[(k.lower().encode(),v.encode())
+            for k,v in {**_daemon_headers(frame),'Host':'127.0.0.1:7424','Content-Length':str(len(raw))}.items()]]}
+    try:
+        await app(scope,receive,send)
+    except Exception:
+        if not fail: raise
+    if not fail:
+        start=next(message for message in messages if message['type']=='http.response.start')
+        assert start['status']==200, messages
+        wire=b''.join(message.get('body',b'') for message in messages if message['type']=='http.response.body')
+        content_type=dict(start['headers']).get(b'content-type',b'').decode()
+        if ROUTE == '/mcp':
+            answer=next(row for row in _parse_response_body(wire.decode(),content_type) if row.get('id')==7)
+            assert answer['result']['content']==[{'type':'text','text':body}], answer
+        else:
+            answer=RetrievalResponse.from_payload(json.loads(wire))
+            assert answer.ok and answer.items[0]['excerpt']==body
+
+async def main():
+    requests, results=asyncio.Queue(),asyncio.Queue()
+    task=asyncio.create_task(app({'type':'lifespan'},requests.get,results.put))
+    await requests.put({'type':'lifespan.startup'})
+    assert (await results.get())['type']=='lifespan.startup.complete'
+    try:
+        await drive(fail=True)
+        assert store.backend._connection().execute('SELECT count(*) FROM response_writes').fetchone()[0] == 0
+        await drive()
+    finally:
+        await requests.put({'type':'lifespan.shutdown'})
+        await task
+asyncio.run(main())
+conn=store.backend._connection()
+assert conn.execute('SELECT count(*) FROM response_writes').fetchone()[0]==1
+assert conn.execute('SELECT count(*) FROM query_occurrences').fetchone()[0]==1
+assert conn.execute('SELECT count(*) FROM query_result_links WHERE lifecycle_credit=1').fetchone()[0]==1
+assert conn.execute("SELECT count(*) FROM events WHERE event_type='returned'").fetchone()[0]==1
+assert store.get(record.id).dormancy_basis_event_type=='returned'
+store.close()
+print('http-return-ok')
+"""
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("route", ["/mcp", "/retrieval"])
+def test_authenticated_http_response_writes_canonical_credit_after_send(tmp_path, route):
+    assert "http-return-ok" in _run("ROUTE = " + repr(route) + "\n" + _HTTP, tmp_path)
+
+
+def test_real_stdio_descriptors_keep_accidental_prints_out_of_the_response(tmp_path):
+    import json
+    import threading
+
+    script = r"""
+import anyio, os, sys
+from pathlib import Path
+from mcp.server.mcpserver import MCPServer, Context
+from daecore.server import return_credit
+from daecore.server.response_write import serve_stdio, RESPONSE_WRITE_SCOPE_KEY
+server = MCPServer('pipe-probe')
+def credit(value):
+    Path(sys.argv[1], 'completed').write_text(value)
+return_credit.record_written = credit
+@server.tool()
+def recall(ctx: Context) -> str:
+    print('accidental Python output')
+    os.write(1, b'accidental native output\n')
+    write = ctx.request_context.request.scope[RESPONSE_WRITE_SCOPE_KEY]
+    write.prepare(ctx.request_context.request_id, 'evidence', 'written')
+    return 'evidence'
+anyio.run(serve_stdio, server)
+"""
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "DAECORE_HOME": str(tmp_path / "home")}
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, str(tmp_path)],
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    lines = []
+    ready = threading.Event()
+
+    def read_reply():
+        lines.append(process.stdout.readline())
+        ready.set()
+
+    reader = threading.Thread(target=read_reply, daemon=True)
+    reader.start()
+    try:
+        frame = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "recall",
+                "arguments": {},
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": {"name": "probe", "version": "1"},
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+            },
+        }
+        process.stdin.write(json.dumps(frame) + "\n")
+        process.stdin.flush()
+        assert ready.wait(15), "stdio produced no response"
+        assert json.loads(lines[0])["result"]["content"] == [{"type": "text", "text": "evidence"}]
+        process.stdin.close()
+        assert process.wait(timeout=15) == 0
+        assert (tmp_path / "completed").read_text() == "written"
+        assert process.stdout.read() == ""
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=5)
+        reader.join(timeout=2)
+        process.stdout.close()
+        process.stderr.close()

@@ -677,7 +677,7 @@ def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypat
     assert logged['channel_status']['corpus']['delivered_rows'] > 0
     assert logged['channel_status']['memory']['delivered_rows'] == 1
     # The Composer cuts ONE shared budget on the fused order, so the memory
-    # row's logged rank is its position in the DELIVERED packet — not the
+    # row's logged rank is its position in the returned packet — not the
     # rank=1 its own channel handed in.
     delivered = [r for r in logged['results'] if r.get('shown') == 'delivered']
     row = next(r for r in delivered if r.get('memory_id') == _memory_ref(0))
@@ -847,7 +847,7 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
 
     srv, reranker = fused_recall()
     monkeypatch.setattr(srv, '_embed', lambda *_: pytest.fail('activity must not embed'))
-    monkeypatch.setattr('daecore.server.tools.recall._attach_delivery_receipt',
+    monkeypatch.setattr('daecore.server.return_credit.prepare_return',
                         lambda *args, **kwargs: pytest.fail('activity must not issue relevance credit'))
     tool = _make_recent_context_tool()
     assert set(inspect.signature(tool).parameters) == {'ctx'}
@@ -868,7 +868,7 @@ def test_native_recall_repeats_execution_and_focus_changes_only_presentation(fus
     embeddings = []
     receipts = []
     monkeypatch.setattr(srv, '_embed', lambda query: embeddings.append(query) or [(query, [1.0, 0.0, 0.0])])
-    monkeypatch.setattr('daecore.server.tools.recall._attach_delivery_receipt',
+    monkeypatch.setattr('daecore.server.return_credit.prepare_return',
                         lambda response, **kwargs: receipts.append(kwargs) or response)
     for focus in (*FOCUS_VALUES, 'general'):
         body = srv.recall('memory and corpus evidence', focus=focus)
@@ -950,7 +950,7 @@ def test_historical_fallback_never_credits_or_reuses_retired_current_evidence(fu
         eligibility.append(eligible)
         return response
 
-    monkeypatch.setattr('daecore.server.tools.recall._attach_delivery_receipt', receipt_boundary)
+    monkeypatch.setattr('daecore.server.return_credit.prepare_return', receipt_boundary)
     current = srv.recall('memory and corpus evidence')
     assert eligibility == [True], 'the control must be calibrated and credit-eligible'
     assert _memory_ref(0) in current

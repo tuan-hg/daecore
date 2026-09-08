@@ -35,8 +35,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:memory tier",
             "cli:remember",
             "cli:reports memory",
-            "job:delivery-receipt-ack",
-            "job:delivery-receipt-drain",
+            "job:recall-return",
             "job:due-forget-sweep",
             "job:memory-store-initialize",
             "job:native-memory-sync",
@@ -49,7 +48,7 @@ def assurance_declarations() -> FeatureDeclarations:
         persisted_authority_refs=(
             "authority:store:coactivation_edges",
             "authority:store:conversations",
-            "authority:store:delivery_receipts",
+            "authority:store:response_writes",
             "authority:store:durable_reference_index",
             "authority:store:events",
             "authority:store:memory_source_bindings",

@@ -85,22 +85,6 @@ def derive_index_key(master_key: bytes) -> bytes:
     )
 
 
-def derive_delivery_receipt_key(master_key: bytes) -> bytes:
-    """Derive the installation-local delivery-receipt sealing key.
-
-    A delivery receipt is a self-contained sealed token carrying the query
-    text, delivered identities, and ranks, so the acknowledgement boundary
-    settles without server-side pending state a restart would lose. That
-    payload is content-bearing and gets its own domain — never a store key,
-    never the telemetry key.
-    """
-    return _derive_key32(
-        master_key,
-        salt=b'daecore-installation-delivery-receipts-v1',
-        info=b'daecore-delivery-receipt-token-key-v1',
-    )
-
-
 def derive_erasure_ledger_key(master_key: bytes) -> bytes:
     """Derive the key encrypting the erasure ledger.
 

@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -95,6 +95,7 @@ class BackgroundBootWiring(unittest.TestCase):
         mcp = SimpleNamespace(run=Mock())
         module = SimpleNamespace(mcp=mcp)
         with (
+            patch('daecore.server.response_write.serve_stdio', new_callable=AsyncMock) as serve,
             patch.object(transport, '_server_mod', return_value=module),
             patch.object(transport, '_common_boot') as boot,
             patch(
@@ -106,7 +107,7 @@ class BackgroundBootWiring(unittest.TestCase):
             transport.run_stdio()
 
         boot.assert_called_once_with(start_lifecycle_services=False)
-        mcp.run.assert_called_once_with(transport='stdio')
+        serve.assert_awaited_once_with(mcp)
 
     def test_http_passes_bind_address_to_mcp_v2_run(self):
         """MCP v2 moved host/port off ``settings`` and onto ``run``."""

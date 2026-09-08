@@ -1,0 +1,165 @@
+"""Only the exact successful MCP response can trigger canonical return credit."""
+
+import asyncio
+import json
+
+import anyio
+import pytest
+
+from daecore.server.response_write import ResponseWrite, _StdioRequests, _WrittenStdout
+
+
+def _frame(body="evidence", request_id=7, **extra):
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "result": {
+            "content": [{"type": "text", "text": body}],
+            **extra,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "wire, status, expected",
+    [
+        (_frame(), 200, True),
+        (_frame(request_id="7"), 200, False),
+        (_frame(body="another response"), 200, False),
+        (_frame(isError=True), 200, False),
+        ({"jsonrpc": "2.0", "id": 7, "error": {"code": -1}}, 200, False),
+        (_frame(), 503, False),
+    ],
+)
+def test_exact_success_consumes_credit_once(monkeypatch, wire, status, expected):
+    from daecore.server import return_credit
+
+    credits = []
+    monkeypatch.setattr(return_credit, "record_written", credits.append)
+    write = ResponseWrite()
+    write.prepare(7, "evidence", "bound evidence")
+    write.append(json.dumps(wire).encode())
+    assert credits == []
+    asyncio.run(write.finish(status=status))
+    asyncio.run(write.finish(status=status))
+    assert credits == (["bound evidence"] if expected else [])
+
+
+def test_split_sse_frame_and_notifications_preserve_the_exact_response(monkeypatch):
+    from daecore.server import return_credit
+
+    credits = []
+    monkeypatch.setattr(return_credit, "record_written", credits.append)
+    write = ResponseWrite()
+    write.prepare(7, "evidence", "bound evidence")
+    wire = (
+        'event: message\ndata: {"jsonrpc":"2.0","method":"notifications/progress"}\n\n'
+        "data: " + json.dumps(_frame()) + "\n\n"
+    ).encode()
+    for index in range(0, len(wire), 7):
+        write.append(wire[index : index + 7])
+    asyncio.run(write.finish(content_type="text/event-stream"))
+    assert credits == ["bound evidence"]
+
+
+def test_cancelled_request_rejects_a_late_worker(monkeypatch):
+    from daecore.server import return_credit
+
+    credits = []
+    monkeypatch.setattr(return_credit, "record_written", credits.append)
+    write = ResponseWrite()
+    write.close()
+    write.prepare(7, "evidence", "late")
+    write.append(json.dumps(_frame()).encode())
+    asyncio.run(write.finish())
+    assert credits == []
+
+
+@pytest.mark.parametrize("failure", ["write", "flush", None])
+def test_stdio_handoff_and_failed_flush_never_credit(monkeypatch, failure):
+    from daecore.server import return_credit
+
+    credits = []
+    monkeypatch.setattr(return_credit, "record_written", credits.append)
+    requests = _StdioRequests(None)
+    write = requests.pending[(int, 7)] = ResponseWrite()
+    write.prepare(7, "evidence", "written")
+
+    class Stream:
+        async def write(self, value):
+            if failure == "write":
+                raise BrokenPipeError()
+            return len(value)
+
+        async def flush(self):
+            assert credits == []
+            if failure == "flush":
+                raise BrokenPipeError()
+
+    async def run():
+        async with anyio.create_task_group() as completions:
+            output = _WrittenStdout(Stream(), requests, completions)
+
+            async def send():
+                await output.write(json.dumps(_frame()) + "\n")
+                assert credits == []
+                await output.flush()
+
+            if failure:
+                with pytest.raises(BrokenPipeError):
+                    await send()
+            else:
+                await send()
+
+    asyncio.run(run())
+    assert credits == ([] if failure else ["written"])
+
+
+def test_cancellation_after_success_cannot_skip_the_completed_response(monkeypatch):
+    from daecore.server import return_credit
+
+    credits = []
+    monkeypatch.setattr(return_credit, "record_written", credits.append)
+    write = ResponseWrite()
+    write.prepare(7, "evidence", "written")
+    write.append(json.dumps(_frame()).encode())
+
+    async def run():
+        with anyio.CancelScope() as scope:
+            scope.cancel()
+            await write.finish()
+
+    anyio.run(run)
+    assert credits == ["written"]
+
+
+@pytest.mark.parametrize("body, cap", [("evidence", 16), ("🙂" * 30, 160)])
+def test_oversized_stdout_releases_pending_credit_without_retaining_the_frame(
+    monkeypatch, body, cap
+):
+    from daecore.server import response_write, return_credit
+
+    credits = []
+    monkeypatch.setattr(return_credit, "record_written", credits.append)
+    monkeypatch.setattr(response_write, "_MAX_WIRE_BYTES", cap)
+    requests = _StdioRequests(None)
+    write = requests.pending[(int, 7)] = ResponseWrite()
+    write.prepare(7, "evidence", "written")
+
+    class Stream:
+        async def write(self, line):
+            return len(line)
+
+        async def flush(self):
+            pass
+
+    async def run():
+        async with anyio.create_task_group() as completions:
+            output = _WrittenStdout(Stream(), requests, completions)
+            await output.write(json.dumps(_frame(body), ensure_ascii=False) + "\n")
+            assert output.line is None and requests.pending == {}
+            await output.flush()
+            await write.finish()
+
+    anyio.run(run)
+    assert credits == []

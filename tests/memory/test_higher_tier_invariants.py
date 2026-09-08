@@ -237,7 +237,7 @@ class LifecycleDerivationRobustnessTests(unittest.TestCase):
         if not delivery_metadata:
             return [created]
         return [created, MemoryEvent(
-            record_id=record_id, event_type=MemoryEventType.DELIVERED,
+            record_id=record_id, event_type=MemoryEventType.RETURNED,
             created_at=datetime(2026, 1, 2, tzinfo=UTC),
             metadata=delivery_metadata,
         )]
@@ -248,7 +248,7 @@ class LifecycleDerivationRobustnessTests(unittest.TestCase):
         dormancy reset through the very re-check meant to prevent it. JSON
         `true` decodes to `True`, so this survives a ledger round trip."""
         from daecore.memory.lifecycle import (
-            DELIVERY_RANK_METADATA_KEY,
+            RETURN_RANK_METADATA_KEY,
             derive_lifecycle,
         )
         created_at = datetime(2026, 1, 1, tzinfo=UTC)
@@ -260,23 +260,23 @@ class LifecycleDerivationRobustnessTests(unittest.TestCase):
         forged = derive_lifecycle(
             created_at=created_at,
             events=self._events(**{
-                DELIVERY_RANK_METADATA_KEY: True, 'receipt_id': 'r',
+                RETURN_RANK_METADATA_KEY: True, 'response_id': 'r',
             }),
             now=now,
         )
         genuine = derive_lifecycle(
             created_at=created_at,
             events=self._events(**{
-                DELIVERY_RANK_METADATA_KEY: 1, 'receipt_id': 'r',
+                RETURN_RANK_METADATA_KEY: 1, 'response_id': 'r',
             }),
             now=now,
         )
         self.assertEqual(forged.dormant_at, baseline.dormant_at)
         self.assertNotEqual(genuine.dormant_at, baseline.dormant_at)
 
-    def test_a_boolean_receipt_identity_cannot_mint_delivery_credit(self) -> None:
+    def test_a_boolean_response_identity_cannot_mint_delivery_credit(self) -> None:
         from daecore.memory.lifecycle import (
-            DELIVERY_RANK_METADATA_KEY,
+            RETURN_RANK_METADATA_KEY,
             derive_lifecycle,
         )
         created_at = datetime(2026, 1, 1, tzinfo=UTC)
@@ -288,7 +288,7 @@ class LifecycleDerivationRobustnessTests(unittest.TestCase):
         forged = derive_lifecycle(
             created_at=created_at,
             events=self._events(**{
-                DELIVERY_RANK_METADATA_KEY: 1, 'receipt_id': True,
+                RETURN_RANK_METADATA_KEY: 1, 'response_id': True,
             }),
             now=now,
         )

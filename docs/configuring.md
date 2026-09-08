@@ -186,7 +186,7 @@ profile (`daecore install --accelerator` / `daecore update --accelerator
 auto|cpu|dml|cuda`), which selects among release-registered profiles only.
 Automatic synchronization is controlled
 installation-wide with `daecore sync --auto` or `daecore sync --off`.
-Owned-memory lifecycle is derived from creation, acknowledged delivery, and
+Owned-memory lifecycle is derived from creation, qualifying response returns, and
 exact reaffirmation against a dormancy deadline, so there is no decay sweep
 to arm or disarm. Qualifying evidence reactivates a dormant memory by moving
 its derived deadline; reactivation is part of the same lifecycle derivation,

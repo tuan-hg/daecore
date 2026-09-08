@@ -117,11 +117,9 @@ BACKGROUND_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
         "mcp-tool-execution", "live-reindex-watcher", "native-memory-sync",
         "projection-outbox", "cli-activation-drift-capture",
         "release-notice", "artifact-prune", "memory-store-initialize",
-        # Delivery settlement arrives over the daemon's own transport, not
-        # as a tool: the relay acknowledges a receipt the host never saw.
-        # It writes the canonical store, so it is an admitted operation in
-        # its own right rather than borrowing a tool's scope.
-        "delivery-receipt-ack", "delivery-receipt-drain",
+        # Completed response writes record canonical history under their own
+        # admitted operation, after the read-only tool scope has ended.
+        "recall-return",
     )
 }
 
@@ -693,7 +691,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             "inspect_memory",
             # The relevance and continuity reads observe the store and index;
             # they mutate nothing. Delivery evidence is committed only at the
-            # separate private acknowledgement boundary, never by the read.
+            # completed response-write boundary, never by the read.
             "recall",
             "recent_context",
             "recall_timeline",
@@ -713,9 +711,8 @@ def _build_registry() -> dict[str, OperationDescriptor]:
                 # key or persist an atomic result ledger. The relay therefore
                 # never replays an ambiguous tools/call, even when the
                 # underlying mutation has content-derived identity. The
-                # relevance reads stay here despite observing nothing: each
-                # issues a bounded delivery-receipt capability, so a blind
-                # replay would allocate a second one.
+                # recall can record a written response, so an automatic replay
+                # would create a second query occurrence.
                 else Idempotency.NON_REPLAYABLE
             ),
         )
@@ -726,8 +723,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         "native-memory-sync",
         "package-convergence",
         "memory-store-initialize",
-        "delivery-receipt-ack",
-        "delivery-receipt-drain",
+        "recall-return",
     }
     for name, operation_type in BACKGROUND_ENTRYPOINT_OPERATION_TYPES.items():
         initiator = (
@@ -800,14 +796,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             operation_type,
             initiator=initiator,
             claims=claims,
-            # The receipt drain is a step *of* maintenance, not work maintenance
-            # displaces: the quiesce handler calls it after admission closes so
-            # that no token minted under the pre-maintenance store can be
-            # credited against the post-maintenance one. Refusing it on the
-            # fence would leave the epoch un-advanced, which is the state it
-            # exists to prevent. `/admin/maintenance/quiesce` is safe for the
-            # same reason.
-            safe=name == "delivery-receipt-drain",
+
         )
 
     for path, operation_type in HTTP_ENTRYPOINT_OPERATION_TYPES.items():

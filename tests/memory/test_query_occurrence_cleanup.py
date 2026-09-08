@@ -19,10 +19,10 @@ def _remember(store: MemoryStore, content: str):
     return store.remember(content).record
 
 
-def _settle(store: MemoryStore, occurrence_id: str, records) -> None:
+def _record_return(store: MemoryStore, occurrence_id: str, records) -> None:
     at = records[0].created_at + timedelta(seconds=1)
-    store.settle_delivery(
-        receipt_id=f'receipt-{occurrence_id}',
+    store.record_return(
+        response_id=f'response-{occurrence_id}',
         occurrence={
             'schema_version': 1,
             'occurrence_id': occurrence_id,
@@ -33,6 +33,7 @@ def _settle(store: MemoryStore, occurrence_id: str, records) -> None:
             {
                 'memory_id': record.id,
                 'revision_identity': record.correction_revision_identity,
+                'incarnation_id': record.incarnation_id,
                 'kind': (
                     'source_projection'
                     if record.id.startswith('imp_')
@@ -57,7 +58,7 @@ def test_occurrence_survives_until_its_final_result_link_is_deleted(tmp_path) ->
     store = MemoryStore(tmp_path)
     first = _remember(store, 'first delivered memory')
     second = _remember(store, 'second delivered memory')
-    _settle(store, 'occ-shared', [first, second])
+    _record_return(store, 'occ-shared', [first, second])
 
     _erase(store, [first])
     occurrence = store.delivered_query('occ-shared')
@@ -76,8 +77,8 @@ def test_historical_corpus_link_preserves_its_delivered_occurrence(tmp_path) -> 
     record = _remember(store, 'owned result delivered beside corpus evidence')
     at = record.created_at + timedelta(seconds=1)
     corpus_id = 'corp_' + 'a' * 64
-    store.settle_delivery(
-        receipt_id='receipt-occ-corpus-history',
+    store.record_return(
+        response_id='response-occ-corpus-history',
         occurrence={
             'schema_version': 1,
             'occurrence_id': 'occ-corpus-history',
@@ -88,6 +89,7 @@ def test_historical_corpus_link_preserves_its_delivered_occurrence(tmp_path) -> 
             {
                 'memory_id': record.id,
                 'revision_identity': record.correction_revision_identity,
+                'incarnation_id': record.incarnation_id,
                 'kind': 'owned_memory',
                 'final_rank': 1,
                 'score_kind': 'hybrid_fused',
@@ -121,8 +123,8 @@ def test_source_withdrawal_link_and_occurrence_roll_back_together(tmp_path) -> N
     store = MemoryStore(tmp_path)
     corpus_id = 'corp_' + 'b' * 64
     at = _remember(store, 'clock source for corpus occurrence').created_at
-    store.settle_delivery(
-        receipt_id='receipt-source-rollback',
+    store.record_return(
+        response_id='response-source-rollback',
         occurrence={
             'schema_version': 1,
             'occurrence_id': 'occ-source-rollback',
@@ -162,7 +164,7 @@ def test_source_withdrawal_link_and_occurrence_roll_back_together(tmp_path) -> N
 def test_link_and_final_occurrence_deletion_roll_back_together(tmp_path) -> None:
     store = MemoryStore(tmp_path)
     record = _remember(store, 'rollback keeps query evidence closed')
-    _settle(store, 'occ-rollback', [record])
+    _record_return(store, 'occ-rollback', [record])
     conn = store.backend._connection()
     conn.execute(
         "CREATE TRIGGER refuse_occurrence_delete "
@@ -188,7 +190,7 @@ def test_link_and_final_occurrence_deletion_roll_back_together(tmp_path) -> None
 def test_reading_an_existing_orphan_never_performs_cleanup(tmp_path) -> None:
     store = MemoryStore(tmp_path)
     record = _remember(store, 'read-only query history remains read-only')
-    _settle(store, 'occ-read-only', [record])
+    _record_return(store, 'occ-read-only', [record])
     conn = store.backend._connection()
     conn.execute(
         'DELETE FROM query_result_links WHERE occurrence_id = ?',
@@ -207,7 +209,12 @@ def test_reading_an_existing_orphan_never_performs_cleanup(tmp_path) -> None:
 
 
 @pytest.mark.parametrize('mutation', ['mirror_removal', 'erasure'])
-def test_bulk_record_removals_share_the_same_occurrence_rule(tmp_path, mutation) -> None:
+def test_bulk_record_removals_share_the_same_occurrence_rule(tmp_path, mutation, monkeypatch) -> None:
+    from daecore.memory import native_import
+
+    monkeypatch.setattr(native_import, 'consent_state', lambda: {
+        'imported:codex': {'enabled': True, 'lifecycle': 'current'},
+    })
     store = MemoryStore(tmp_path)
     survivor = _remember(store, f'{mutation} survivor record')
     if mutation == 'mirror_removal':
@@ -221,7 +228,8 @@ def test_bulk_record_removals_share_the_same_occurrence_rule(tmp_path, mutation)
         )
     else:
         removed = _remember(store, f'{mutation} removed record')
-    _settle(store, f'occ-{mutation}', [removed, survivor])
+    _record_return(store, f'occ-{mutation}', [removed, survivor])
+    assert len(store.delivered_query(f'occ-{mutation}')['links']) == 2
 
     if mutation == 'mirror_removal':
         store.backend.commit_native_mirror_removal(
@@ -242,7 +250,7 @@ def test_erasing_other_records_preserves_links_to_held_records_that_still_exist(
     store = MemoryStore(tmp_path)
     held = _remember(store, 'held record with delivered evidence')
     other = _remember(store, 'independently erased record')
-    _settle(store, 'occ-held', [held])
+    _record_return(store, 'occ-held', [held])
     conn = store.backend._connection()
     raw_payload = conn.execute(
         'SELECT payload FROM records WHERE id = ?', (held.id,),

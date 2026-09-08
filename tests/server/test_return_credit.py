@@ -1,0 +1,288 @@
+"""Written responses preserve current ownership, erasure, and atomic history."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.memory.store import MemoryStore
+from daecore.server.return_credit import record_against_current_corpus, returned_links
+from daecore.time_utils import format_time
+from tests._helpers.evidence_ids import corp_ref
+
+NOW = datetime(2026, 9, 8, tzinfo=UTC)
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    value = MemoryStore(SimpleNamespace(repo_root=tmp_path, memory_root=tmp_path / "memory"))
+    yield value
+    value.close()
+
+
+def _links(record, rank=1):
+    return list(
+        returned_links(
+            {
+                "items": [
+                    *[
+                        {"memory_id": corp_ref(str(i)), "kind": "source_projection"}
+                        for i in range(rank - 1)
+                    ],
+                    {
+                        "memory_id": record.id,
+                        "kind": "owned_memory",
+                        "incarnation_id": record.incarnation_id,
+                        "revision_identity": record.correction_revision_identity,
+                    },
+                ]
+            }
+        )
+    )
+
+
+def _occurrence(name="one", at=NOW):
+    return {
+        "schema_version": 1,
+        "occurrence_id": "occ_" + name,
+        "query": "what controls this gate?",
+        "created_at": format_time(at),
+    }
+
+
+def test_written_top_five_return_moves_lifecycle_once_and_records_atomic_history(store):
+    record = store.remember("one response is one event", now=NOW - timedelta(days=1)).record
+    args = dict(response_id="resp_one", occurrence=_occurrence(), links=_links(record), now=NOW)
+    first = store.record_return(**args)
+    before = store.backend.read_identity_snapshot()
+    second = store.record_return(**args)
+    assert first["credited"] == [record.id]
+    assert second["outcome"] == "duplicate" and second["credited"] == []
+    assert store.backend.read_identity_snapshot() == before
+    after = store.get(record.id)
+    assert after.dormancy_basis_event_type == "returned"
+    assert after.dormancy_basis_event_at == NOW
+    assert store.delivered_query_count_for(record.id) == 1
+    conn = store.backend._connection()
+    assert conn.execute("SELECT count(*) FROM response_writes").fetchone()[0] == 1
+    assert (
+        conn.execute("SELECT count(*) FROM events WHERE event_type='returned'").fetchone()[0] == 1
+    )
+
+
+@pytest.mark.parametrize(
+    "elapsed, credited", [(timedelta(hours=23, minutes=59), False), (timedelta(hours=24), True)]
+)
+def test_recurrence_uses_elapsed_24_hours_not_a_calendar_boundary(store, elapsed, credited):
+    at = NOW.replace(hour=23, minute=59)
+    record = store.remember("not three promotions around midnight", now=NOW).record
+    store.record_return(
+        response_id="resp_first", occurrence=_occurrence("first", at), links=_links(record), now=at
+    )
+    result = store.record_return(
+        response_id="resp_next",
+        occurrence=_occurrence("next", at + elapsed),
+        links=_links(record),
+        now=at + elapsed,
+    )
+    assert bool(result["credited"]) is credited
+    assert store.delivered_query_count_for(record.id) == 2
+    assert store.get(record.id).dormancy_basis_event_at == (at + elapsed if credited else at)
+
+
+@pytest.mark.parametrize(
+    "rank, revision, expected",
+    [
+        (1, "current", True),
+        (5, "current", True),
+        (6, "current", False),
+        (1, None, False),
+        (1, "old", False),
+    ],
+)
+def test_only_exact_top_five_revisions_earn_credit(store, rank, revision, expected):
+    record = store.remember(
+        "revision and rank are independently enforced", now=NOW - timedelta(days=1)
+    ).record
+    links = _links(record, rank)
+    if revision != "current":
+        links[-1]["revision_identity"] = revision
+    result = store.record_return(
+        response_id="resp_check", occurrence=_occurrence(), links=links, now=NOW
+    )
+    assert bool(result["credited"]) is expected
+    assert result["links"][-1]["lifecycle_credit"] is expected
+    assert store.delivered_query_count_for(record.id) == 1
+
+
+def test_boolean_rank_refuses_before_any_canonical_write(store):
+    record = store.remember("true is not rank one", now=NOW).record
+    before = store.backend.read_identity_snapshot()
+    links = _links(record)
+    links[0]["final_rank"] = True
+    with pytest.raises(ValueError, match="integer ranks"):
+        store.record_return(response_id="resp_bad", occurrence=_occurrence(), links=links, now=NOW)
+    assert store.backend.read_identity_snapshot() == before
+
+
+def test_erased_incarnation_cannot_recreate_a_query_link(store):
+    from daecore.operations.runtime import operation_scope
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+
+    record = store.remember("erasure before the response is recorded", now=NOW).record
+    links = _links(record)
+    with operation_scope(
+        INTERNAL_OPERATION_TYPES["canonical-store-mutation"], initiator=Initiator.INTERNAL
+    ):
+        store.backend.commit_erasure({record.id: record.incarnation_id})
+    result = store.record_return(
+        response_id="resp_erased", occurrence=_occurrence(), links=links, now=NOW
+    )
+    assert result["credited"] == []
+    assert store.get(record.id) is None
+    assert store.delivered_query_count_for(record.id) == 0
+
+
+def test_source_withdrawal_keeps_surviving_memory_at_its_original_rank(store, tmp_path):
+    from daecore import storage
+
+    record = store.remember(
+        "surviving memory beside a removed source", now=NOW - timedelta(days=1)
+    ).record
+    path = tmp_path / "index.db"
+    conn = storage.open_db(path)
+    storage.init_schema(conn, embed_dim=3)
+    conn.close()
+    result = record_against_current_corpus(
+        store=store,
+        index_path=path,
+        response_id="resp_source",
+        occurrence=_occurrence(),
+        links=_links(record, 2),
+        now=NOW,
+    )
+    assert result["credited"] == [record.id]
+    assert [link["memory_id"] for link in result["links"]] == [record.id]
+    assert result["links"][0]["final_rank"] == 2
+
+
+def test_recreated_text_cannot_inherit_a_response_for_the_erased_incarnation(store):
+    from daecore.operations.runtime import operation_scope
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+
+    original = store.remember("identical content, different incarnation", now=NOW).record
+    links = _links(original)
+    with operation_scope(
+        INTERNAL_OPERATION_TYPES["canonical-store-mutation"], initiator=Initiator.INTERNAL
+    ):
+        store.backend.commit_erasure({original.id: original.incarnation_id})
+    recreated = store.remember(original.content, now=NOW + timedelta(minutes=1)).record
+    assert recreated.id == original.id and recreated.incarnation_id != original.incarnation_id
+    result = store.record_return(
+        response_id="resp_original",
+        occurrence=_occurrence(),
+        links=links,
+        now=NOW + timedelta(minutes=2),
+    )
+    assert result["credited"] == [] and result["links"] == []
+    assert store.get(recreated.id).dormancy_basis_event_type == "created"
+
+
+def test_canonical_credit_refuses_a_busy_thread_lock_without_waiting_for_its_owner(store):
+    import threading
+    from daecore.memory.backend_errors import MemoryStoreLockTimeout
+
+    record = store.remember("busy credit must not stall response output", now=NOW).record
+    held, release = threading.Event(), threading.Event()
+
+    def owner():
+        with store._thread_lock:
+            held.set()
+            release.wait(5)
+
+    thread = threading.Thread(target=owner)
+    thread.start()
+    assert held.wait(2)
+    try:
+        with pytest.raises(MemoryStoreLockTimeout, match="in-process"):
+            store.record_return(
+                response_id="resp_busy", occurrence=_occurrence(), links=_links(record), now=NOW
+            )
+    finally:
+        release.set()
+        thread.join(2)
+    assert store.delivered_query_count_for(record.id) == 0
+
+
+def test_failure_rolls_back_history_and_lifecycle_together(store, monkeypatch):
+    record = store.remember(
+        "all canonical response state commits together", now=NOW - timedelta(days=1)
+    ).record
+    before = store.backend.read_identity_snapshot()
+
+    def fail(*_args):
+        raise OSError("event write failed")
+
+    monkeypatch.setattr(store.backend, "_insert_events_core", fail)
+    with pytest.raises(OSError):
+        store.record_return(
+            response_id="resp_fail", occurrence=_occurrence(), links=_links(record), now=NOW
+        )
+    assert store.backend.read_identity_snapshot() == before
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.usefixtures("canonical_store_authority")
+def test_imported_return_uses_consent_without_requiring_a_corpus_index(
+    store, tmp_path, monkeypatch, enabled
+):
+    from daecore.memory import native_import
+    from daecore.memory.coordinates import Origin
+    from tests._helpers.records import make_record, make_created_event
+
+    record = make_record("imported evidence is not a corpus occurrence", origin=Origin.IMPORTED)
+    store.backend.commit_record_events([record], [make_created_event(record.id)])
+    monkeypatch.setattr(
+        native_import,
+        "consent_state",
+        lambda: {
+            "imported:codex": {"enabled": enabled, "lifecycle": "current"},
+        },
+    )
+    links = _links(record)
+    links[0]["kind"] = "source_projection"
+    result = record_against_current_corpus(
+        store=store,
+        index_path=tmp_path / "absent.db",
+        response_id="resp_imported",
+        occurrence=_occurrence(),
+        links=links,
+        now=NOW,
+    )
+    assert result["credited"] == []
+    assert [row["memory_id"] for row in result["links"]] == ([record.id] if enabled else [])
+    assert store.delivered_query_count_for(record.id) == int(enabled)
+
+
+def test_concurrent_returns_share_one_credit_interval(store):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    record = store.remember("two completed responses cannot double credit", now=NOW).record
+    barrier = Barrier(2)
+
+    def record_response(name):
+        barrier.wait(timeout=5)
+        return store.record_return(
+            response_id="resp_" + name, occurrence=_occurrence(name), links=_links(record), now=NOW
+        )
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(record_response, ["one", "two"]))
+    assert sum(len(result["credited"]) for result in results) == 1
+    assert store.delivered_query_count_for(record.id) == 2

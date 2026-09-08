@@ -26,7 +26,7 @@ from daecore.memory.coordinates import (
     primary_content_type as _primary_content_type,
 )
 from daecore.memory.lifecycle import (
-    DELIVERY_RANK_METADATA_KEY,
+    RETURN_RANK_METADATA_KEY,
     LIFECYCLE_CREDIT_RANK_MAX,
     OUTCOME_COMMITTED,
     TierMode,
@@ -904,19 +904,19 @@ class Engine:
             self._b.commit_lifecycle_state(record, event)
             return record
 
-    def settle_delivery(
+    def record_return(
         self,
         *,
-        receipt_id: str,
+        response_id: str,
         occurrence: dict[str, Any],
         links: list[dict[str, Any]],
         withdrawn_source_ids: set[str] | None = None,
         now=None,
     ) -> dict[str, Any]:
-        """Commit one acknowledged delivery as a single store transaction.
+        """Commit one completed response write as a single store transaction.
 
-        The whole settlement — receipt id, encrypted occurrence, result
-        links, qualifying ``DELIVERED`` events, and the rematerialized
+        The response id, encrypted occurrence, result
+        links, qualifying ``RETURNED`` events, and the rematerialized
         records — lands together or not at all. Committing the evidence in
         one transaction and the lifecycle credit in another would let a
         crash leave a record credited for a delivery the store cannot
@@ -930,20 +930,21 @@ class Engine:
         Credit is lost, never redirected.
 
         Returns ``{'outcome': 'committed'|'duplicate', 'credited': [...],
-        'links': [...]}``; ``duplicate`` means this receipt already settled
+        'links': [...]}``; ``duplicate`` means this response was already recorded
         and the earlier commit stands untouched.
         """
         at = now or utc_now()
         delivered_at = parse_time(occurrence['created_at'])
         withdrawn_ids = set(withdrawn_source_ids or ())
         seen_withdrawn_ids: set[str] = set()
-        with self._store._locked():
-            # Point lookups, not a whole-store decode. A settlement resolves at
-            # most LIFECYCLE_CREDIT_RANK_MAX ids, and `get_record` applies the
-            # identical hold filter and decoder as `read_records`, so this is
-            # observably the same read for one id — without deserializing every
-            # record in the store while holding the installation-wide lock.
-            settled_links: list[dict[str, Any]] = []
+        from daecore.evidence_identity import EvidenceKind, parse_canonical
+        from daecore.sync.consent import imported_record_is_eligible
+
+        with self._store._locked(timeout_seconds=0.25):
+            consent = None
+            # Revalidate every selected memory incarnation with point reads.
+            # Erasure or consent changes must not recreate withdrawn links.
+            retained_links: list[dict[str, Any]] = []
             events: list[MemoryEvent] = []
             updated: list[MemoryRecord] = []
             credited_ids: list[str] = []
@@ -953,7 +954,7 @@ class Engine:
                 # The issuer numbers links contiguously in delivered order.
                 # Requiring that exact shape prevents ``True`` (an ``int``
                 # subclass) or a duplicated/out-of-order rank from making the
-                # settlement ledger claim credit the lifecycle derivation
+                # response ledger claim credit the lifecycle derivation
                 # correctly refuses.
                 if type(raw_rank) is not int or raw_rank != expected_rank:
                     raise ValueError(
@@ -964,22 +965,32 @@ class Engine:
                     if str(link.get('kind')) != 'source_projection':
                         raise ValueError(
                             'only withdrawn source projections may be omitted '
-                            'from delivery settlement'
+                            'from response history'
                         )
                     seen_withdrawn_ids.add(memory_id)
                     continue
                 revision_identity = str(
                     link.get('revision_identity') or ''
                 ).strip()
+                evidence_kind = parse_canonical(memory_id).kind
+                record = None
+                if evidence_kind in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
+                    record = self._b.get_record(memory_id)
+                    if record is None or record.incarnation_id != link.get('incarnation_id'):
+                        continue
+                    if evidence_kind is EvidenceKind.IMPORTED:
+                        if consent is None:
+                            from daecore.memory.native_import import consent_state
+
+                            consent = consent_state()
+                        if not imported_record_is_eligible(record, consent):
+                            continue
                 could_earn = (
                     str(link.get('kind')) == 'owned_memory'
                     and final_rank <= LIFECYCLE_CREDIT_RANK_MAX
                     and bool(revision_identity)
                 )
-                # Only a top-five owned link can earn credit. Corpus links and
-                # lower ranks remain settlement evidence without paying a
-                # point lookup under the global store lock.
-                record = self._b.get_record(memory_id) if could_earn else None
+                # Only top-five owned links need lifecycle event history.
                 earns = (
                     could_earn
                     and record is not None
@@ -989,27 +1000,33 @@ class Engine:
                     # caller saw is not the text this record now holds.
                     and revision_identity == record.correction_revision_identity
                 )
-                settled_links.append({**link, 'lifecycle_credit': bool(earns)})
+                history = None
+                if earns:
+                    from daecore.memory.lifecycle import derive_lifecycle, return_credit_due
+
+                    history = self._own_events(record.id)
+                    current = derive_lifecycle(created_at=record.created_at, events=history, now=at)
+                    earns = return_credit_due(current.last_credited_at, at)
+                retained_links.append({**link, 'lifecycle_credit': bool(earns)})
                 if not earns:
                     continue
                 assert record is not None
                 event = MemoryEvent(
                     record_id=record.id,
-                    event_type=MemoryEventType.DELIVERED,
+                    event_type=MemoryEventType.RETURNED,
                     created_at=delivered_at,
-                    reason='receipt-backed delivery',
+                    reason='recall response written',
                     metadata={
-                        'receipt_id': receipt_id,
+                        'response_id': response_id,
+                        'incarnation_id': record.incarnation_id,
                         'occurrence_id': str(occurrence['occurrence_id']),
                         # `final_rank` is the link TABLE's column; the event
                         # metadata key the credit derivation reads is `rank`.
-                        DELIVERY_RANK_METADATA_KEY: final_rank,
+                        RETURN_RANK_METADATA_KEY: final_rank,
                         'score_kind': link.get('score_kind'),
                     },
                 )
-                self._materialize_lifecycle(
-                    record, pending_events=[event], now=at,
-                )
+                materialize_lifecycle(record, events=[*history, event], now=at)
                 record.updated_at = at
                 events.append(event)
                 updated.append(record)
@@ -1017,20 +1034,20 @@ class Engine:
             unknown_withdrawn_ids = withdrawn_ids - seen_withdrawn_ids
             if unknown_withdrawn_ids:
                 raise ValueError(
-                    'withdrawn source identities must name links in this receipt'
+                    'withdrawn source identities must name links in this response'
                 )
-            outcome = self._b.commit_delivery_settlement(
-                receipt_id=receipt_id,
+            outcome = self._b.commit_return(
+                response_id=response_id,
                 committed_at=format_time(at),
                 occurrence=occurrence,
-                links=settled_links,
+                links=retained_links,
                 records=updated,
                 events=events,
             )
         return {
             'outcome': outcome,
             'credited': credited_ids if outcome == OUTCOME_COMMITTED else [],
-            'links': settled_links,
+            'links': retained_links,
         }
 
     def apply_facet_restamps(

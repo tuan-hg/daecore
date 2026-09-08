@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 from daecore.memory.lifecycle import (
     AUTO_LONG_RENEWAL,
-    DELIVERY_RANK_METADATA_KEY,
+    RETURN_RANK_METADATA_KEY,
     LONG_DORMANCY,
     SHORT_DORMANCY,
     Attention,
@@ -40,9 +40,9 @@ def _created() -> MemoryEvent:
 def _credit(at: datetime, rank: int = 1) -> MemoryEvent:
     return MemoryEvent(
         record_id=RECORD_ID,
-        event_type=MemoryEventType.DELIVERED,
+        event_type=MemoryEventType.RETURNED,
         created_at=at,
-        metadata={DELIVERY_RANK_METADATA_KEY: rank, 'receipt_id': f'r-{at.isoformat()}'},
+        metadata={RETURN_RANK_METADATA_KEY: rank, 'response_id': f'r-{at.isoformat()}'},
     )
 
 
@@ -72,11 +72,11 @@ def test_three_credited_days_in_one_active_period_promote_even_past_thirty_days(
     assert state.last_credited_at == _day(45)
 
 
-def test_two_credits_on_one_day_count_as_one_day() -> None:
+def test_returns_inside_24_hours_do_not_add_credit_or_restart_the_clock() -> None:
     events = [_created(), _credit(_day(1, 9)), _credit(_day(1, 18)), _credit(_day(2))]
     state = _derive(events, now=_day(3))
     assert state.effective_tier is MemoryTier.SHORT
-    assert state.credited_deliveries == 3
+    assert state.credited_deliveries == 2
     assert state.active_period_credited_days == 2
 
 

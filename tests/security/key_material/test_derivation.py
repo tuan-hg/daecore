@@ -25,7 +25,6 @@ DOMAINS = (
     'derive_memory_key',
     'derive_meta_key',
     'derive_index_key',
-    'derive_delivery_receipt_key',
     'derive_erasure_ledger_key',
     'derive_erasure_fingerprint_key',
     'derive_telemetry_key',

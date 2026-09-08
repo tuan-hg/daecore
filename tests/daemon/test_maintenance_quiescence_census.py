@@ -96,20 +96,6 @@ def test_maintenance_quiescence_route_remains_registered():
     assert source.index("maintenance = await maintenance_cache.get()") < source.index(
         "controller.is_accepting_requests()"
     )
-    # The one path admitted past both gates is the receipt acknowledgement
-    # inside a planned drain's settlement window. It is weighed only inside
-    # the refusal branch, after both gate states are known and before either
-    # refusal is answered, so the serving path never evaluates it. Anchored
-    # on the call site inside the gate, not the helper's definition.
-    refusal_branch = source.index(
-        "if maintenance is not None or not controller.is_accepting_requests():"
-    )
-    exemption = source.index("and await _receipt_ack_admitted_during_drain(request)")
-    assert refusal_branch < exemption
-    assert exemption < source.index(
-        "return JSONResponse(maintenance, status_code=503)"
-    )
-    assert "def _receipt_ack_window_open" in source
 
 
 def test_boot_mutations_finish_before_http_bind_can_accept_maintenance():

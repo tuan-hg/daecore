@@ -358,7 +358,7 @@ class MemoryStore:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     @contextmanager
-    def _locked(self):
+    def _locked(self, *, timeout_seconds: float | None = None):
         """Serialize this canonical mutation against writers and replacers.
 
         Two authorities, always in this order. The installation-wide access
@@ -369,8 +369,13 @@ class MemoryStore:
         serializes mutations against each other. Reversing the order between
         two callers would deadlock them.
         """
+        deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
+
+        def remaining():
+            return None if deadline is None else max(0.0, deadline - time.monotonic())
+
         if self._access_home is None:
-            with self._locked_store():
+            with self._locked_store(timeout_seconds=remaining()):
                 yield
             return
         from daecore.memory.access_lock import store_access
@@ -378,15 +383,20 @@ class MemoryStore:
         with store_access(
             self._access_home,
             operation='memory write',
-            timeout_seconds=self.lock_timeout_seconds,
+            timeout_seconds=self.lock_timeout_seconds if deadline is None else remaining(),
         ):
-            with self._locked_store():
+            with self._locked_store(timeout_seconds=remaining()):
                 yield
 
     @contextmanager
-    def _locked_store(self):
+    def _locked_store(self, *, timeout_seconds: float | None = None):
         self._backend._ensure_dir()
-        with self._thread_lock:
+        deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
+        if not self._thread_lock.acquire(timeout=-1 if timeout_seconds is None else timeout_seconds):
+            raise MemoryStoreLockTimeout('timed out waiting for the in-process memory writer')
+        try:
+            if deadline is None:
+                deadline = time.monotonic() + self.lock_timeout_seconds
             if self._lock_depth == 0:
                 handle = self.lock_path.open('a+b')
                 try:
@@ -395,15 +405,11 @@ class MemoryStore:
                         handle.flush()
                         os.fsync(handle.fileno())
                     handle.seek(0)
-                    deadline = time.monotonic() + self.lock_timeout_seconds
                     while not self._acquire_file_lock_nonblocking(handle):
-                        if time.monotonic() >= deadline:
-                            raise MemoryStoreLockTimeout(
-                                'timed out waiting for memory store lock '
-                                f'{self.lock_path} after '
-                                f'{self.lock_timeout_seconds:.3f}s'
-                            )
-                        time.sleep(self.lock_retry_interval_seconds)
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise MemoryStoreLockTimeout(f'timed out waiting for memory store lock {self.lock_path}')
+                        time.sleep(min(self.lock_retry_interval_seconds, remaining))
                 except Exception:
                     handle.close()
                     raise
@@ -420,6 +426,8 @@ class MemoryStore:
                         self._release_file_lock(handle)
                     finally:
                         handle.close()
+        finally:
+            self._thread_lock.release()
 
     def list_events(self) -> list[MemoryEvent]:
         return self._backend.list_events()
@@ -583,34 +591,23 @@ class MemoryStore:
         return self.backend.query_occurrence(occurrence_id)
 
     @_canonical_store_mutation
-    def settle_delivery(
+    def record_return(
         self,
         *,
-        receipt_id: str,
+        response_id: str,
         occurrence: dict[str, Any],
         links: list[dict[str, Any]],
         withdrawn_source_ids: set[str] | None = None,
         now=None,
     ) -> dict[str, Any]:
-        """Commit one acknowledged delivery (evidence + credit) atomically."""
-        return self._engine.settle_delivery(
-            receipt_id=receipt_id,
+        """Commit one completed response write (evidence + credit) atomically."""
+        return self._engine.record_return(
+            response_id=response_id,
             occurrence=occurrence,
             links=links,
             withdrawn_source_ids=withdrawn_source_ids,
             now=now,
         )
-
-    @_canonical_store_mutation
-    def advance_delivery_receipt_epoch(self) -> int:
-        """Advance the durable receipt epoch under the store mutation lock.
-
-        Serialized against an in-flight settlement so the advance never
-        opens a transaction inside one still committing on the shared
-        connection.
-        """
-        with self._locked():
-            return int(self._backend.advance_delivery_receipt_epoch())
 
     @_canonical_store_mutation
     def apply_facet_restamps(

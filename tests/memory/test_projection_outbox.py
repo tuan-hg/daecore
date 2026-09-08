@@ -246,14 +246,14 @@ def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path, writer
     backend.complete_projection(original.seq)
     revision = backend.query_revision()
 
-    def commit(receipt_id):
+    def commit(response_id):
         if writer == 'lifecycle':
             backend.commit_lifecycle_state(record)
         elif writer == 'annotation':
             backend.commit_correction([record], [], enqueue_projection=False)
         else:
-            backend.commit_delivery_settlement(
-                receipt_id=receipt_id, committed_at='2026-07-15T00:00:00Z',
+            backend.commit_return(
+                response_id=response_id, committed_at='2026-07-15T00:00:00Z',
                 occurrence={}, links=[], records=[record], events=[],
             )
 

@@ -199,19 +199,6 @@ class RelayTelemetryRecorderTests:
         telemetry.closed(reason='stdio_closed', level='info')
         assert _kinds(telemetry_home).count('mcp_connection_closed') == 1
 
-    def test_receipt_acknowledgement_attempts_are_recorded_content_free(self, telemetry_home):
-        telemetry = mcp_launcher._RelayTelemetry('http://127.0.0.1:1/mcp')
-        telemetry('receipt_ack', outcome='committed', attempt=1)
-        telemetry('receipt_ack', outcome='protocol_failure', attempt=1)
-        telemetry('receipt_ack', outcome='abandoned', attempt='4')
-        rows = _event_rows(telemetry_home)
-        assert [(row['kind'], row['level'], row['outcome'], row['attempt']) for row in rows] == [
-            ('delivery_receipt_ack', 'info', 'committed', 1),
-            ('delivery_receipt_ack', 'warn', 'protocol_failure', 1),
-            ('delivery_receipt_ack', 'warn', 'abandoned', 4),
-        ]
-        assert all('token' not in row and 'digest' not in row for row in rows)
-
 
 class NeverSentClassificationTests:
     """Pre-dispatch 503 refusals are provable non-execution."""

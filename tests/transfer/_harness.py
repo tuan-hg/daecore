@@ -889,8 +889,8 @@ class TransferHomes:
             store = MemoryStore(load_config())
             try:
                 with canonical_mutation():
-                    outcome = store.backend.commit_delivery_settlement(
-                        receipt_id='receipt-corpus-only',
+                    outcome = store.backend.commit_return(
+                        response_id='receipt-corpus-only',
                         committed_at=now,
                         occurrence={
                             'occurrence_id': 'occ-corpus-only',

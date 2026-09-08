@@ -27,10 +27,6 @@ _REASON_ACTIONS = {
     "configuration_authority_unreadable": "Run `daecore setup --check`.",
     "continuity_evidence_invalid": "Reconnect the MCP client.",
     "continuity_evidence_unavailable": "Run `daecore restart`, then reconnect the MCP client.",
-    "delivery_settlement_stalled": (
-        "Reconnect each MCP host so it starts a current relay, then run "
-        "`daecore doctor` after the next recall."
-    ),
     "deep_scan_busy": "Retry `daecore doctor --deep` after the active scan finishes.",
     "event_schema_drift": "Run `daecore doctor --deep` for the exact affected logs.",
     "event_schema_integrity_failed": (

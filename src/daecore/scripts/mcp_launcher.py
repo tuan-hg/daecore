@@ -754,16 +754,9 @@ def _health_claims_compatible_runtime(payload: dict | None) -> bool:
     )
 
 
-# The replacement request is answered only after the daemon has drained its
-# accepted calls and run the bounded delivery-receipt settlement policy, both
-# inside the daemon's one 30 s force-close budget, ending with the epoch
-# advance that stops the successor crediting this daemon's tokens. Every
-# caller treats a timeout as permission to terminate the daemon, so this wait
-# must outlast that whole budget; a shorter wait would kill a daemon still
-# finishing accepted calls before the advance, which is the outcome the
-# policy exists to prevent. `tests/server/test_delivery_credit.py` pins it
-# against the daemon's budget. The credential challenge that precedes the
-# request answers at once or not at all, so it keeps its own short wait.
+# Replacement waits for accepted calls within the daemon's 30 s force-close
+# budget. The launcher must allow that whole interval before termination.
+# The credential challenge keeps a separate short wait.
 _REPLACE_REQUEST_TIMEOUT_SEC = 35.0
 _REPLACE_CHALLENGE_TIMEOUT_SEC = 5.0
 
@@ -1812,31 +1805,7 @@ class _RelayTelemetry:
             self._record_outage(fields.get('reason') or 'daemon unreachable')
         elif event == 'recovered':
             self._record_recovered()
-        elif event == 'receipt_ack':
-            self._record_receipt_ack(fields)
 
-    @staticmethod
-    def _record_receipt_ack(fields: dict) -> None:
-        """One delivery-receipt acknowledgement attempt as the relay saw it.
-
-        The daemon records its own adjudication separately; this row is the
-        only place a protocol or transport failure — an acknowledgement the
-        daemon never adjudicated — becomes visible.
-        """
-        outcome = str(fields.get('outcome') or 'unknown')
-        try:
-            attempt = int(fields.get('attempt') or 0)
-        except (TypeError, ValueError):
-            attempt = 0
-        level = 'info' if outcome in {'committed', 'duplicate'} else 'warn'
-        try:
-            from daecore.observability.event_log import append_mcp_event
-
-            append_mcp_event(
-                'delivery_receipt_ack', level, outcome=outcome, attempt=attempt,
-            )
-        except Exception:  # noqa: BLE001
-            pass
 
     def closed(self, *, reason: str, level: str, error: str | None = None) -> None:
         """Record the pump's end: continuity fact first, then the close row.

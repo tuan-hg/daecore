@@ -397,8 +397,8 @@ class DeltaUpdateTests(unittest.TestCase):
         at = datetime.now(UTC)
         history = MemoryStore(cfg)
         try:
-            history.settle_delivery(
-                receipt_id='receipt-delta-corpus-only',
+            history.record_return(
+                response_id='receipt-delta-corpus-only',
                 occurrence={
                     'schema_version': 1,
                     'occurrence_id': 'occ-delta-corpus-only',
@@ -414,8 +414,8 @@ class DeltaUpdateTests(unittest.TestCase):
                 }],
                 now=at,
             )
-            history.settle_delivery(
-                receipt_id='receipt-delta-corpus-shared',
+            history.record_return(
+                response_id='receipt-delta-corpus-shared',
                 occurrence={
                     'schema_version': 1,
                     'occurrence_id': 'occ-delta-corpus-shared',

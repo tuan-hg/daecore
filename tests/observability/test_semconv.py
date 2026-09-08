@@ -56,46 +56,23 @@ def test_registry_covers_current_event_surfaces() -> None:
     } <= known_event_names('daemon_events')
     assert 'native_memory_sync' in known_event_names('reindex_events')
     assert 'watcher_sweep' in known_event_names('reindex_events')
-    assert {
-        'delivery_receipt',
-        'delivery_receipt_settlement',
-        'delivery_receipt_ack',
-        'delivery_receipt_forfeit',
-    } <= known_event_names('mcp_events')
+    assert 'recall_return' in known_event_names('mcp_events')
     assert is_known_event('queries', 'query_recorded')
     # The adoption ledger is a keyed materialized summary, not an event log.
     assert 'adoption_ledger' not in LOG_SCHEMAS
 
 
-def test_delivery_receipt_outcome_events_validate_and_land(tmp_path, monkeypatch) -> None:
-    """The settlement, attempt, and forfeit rows are registered; an
-    unregistered row would be dropped silently by the writer."""
+def test_return_outcome_is_registered_and_persisted(tmp_path, monkeypatch):
     from daecore.observability import event_log
     from daecore.observability.semconv import validate_event_record
 
     monkeypatch.setattr(event_log, '_daecore_home', lambda: tmp_path)
-    assert event_log.append_mcp_event(
-        'delivery_receipt_settlement', 'info', outcome='committed', credited=1,
-    )
-    assert event_log.append_mcp_event(
-        'delivery_receipt_ack', 'warn', outcome='protocol_failure', attempt=1,
-    )
-    assert event_log.append_mcp_event(
-        'delivery_receipt_forfeit', 'warn', drain='maintenance',
-        outstanding_before=2, forfeited=1, waited_ms=5001.2, epoch=3,
-    )
-    rows = [
-        json.loads(line)
-        for line in (tmp_path / 'mcp_events.jsonl').read_text(encoding='utf-8').splitlines()
-        if line.strip()
-    ]
-    assert [row['kind'] for row in rows] == [
-        'delivery_receipt_settlement', 'delivery_receipt_ack', 'delivery_receipt_forfeit',
-    ]
-    assert validate_event_record('mcp_events', {
-        'timestamp': '2026-09-03T00:00:00+00:00', 'kind': 'delivery_receipt_forfeit',
-        'level': 'info', 'drain': 'replace', 'outstanding_before': 0,
-    }) != []
+    assert event_log.append_mcp_event('recall_return', 'info', outcome='committed', credited=1)
+    row = json.loads((tmp_path / 'mcp_events.jsonl').read_text(encoding='utf-8'))
+    assert (row['kind'], row['outcome'], row['credited']) == ('recall_return', 'committed', 1)
+    assert validate_event_record('mcp_events', row) == []
+    del row['credited']
+    assert validate_event_record('mcp_events', row)
 
 
 def test_reindex_replay_attribution_fields_are_registered() -> None:

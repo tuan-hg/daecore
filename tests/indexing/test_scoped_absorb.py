@@ -13,11 +13,13 @@ import os
 # ---------------------------------------------------------------------------
 import sys as _sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
 import numpy as np
 import pytest
+from tests._helpers.model_stubs import model_free_release_stack
 
 _SRC = str(Path(__file__).resolve().parents[2] / "src")
 if _SRC not in _sys.path:
@@ -115,31 +117,25 @@ def _load_config(root: Path, index_path: Path) -> object:
     )
 
 
-def _patch_embedder(seed: int = 0):
-    """Context manager: replace make_embedder in indexer with _FakeEmbedder."""
-    return mock.patch(
+@contextmanager
+def _patch_embedder(seed: int = 0, *, geometry=None):
+    """Keep valid staged identity and deterministic inference for each build."""
+    with model_free_release_stack(geometry=geometry), mock.patch(
         "daecore.retrieval.indexer.make_embedder",
         return_value=_FakeEmbedder(dim=_DIM, seed=seed),
-    )
-
-
-def _patch_classifier():
-    """Context manager: disable classifier (no real model)."""
-    return mock.patch(
-        "daecore.retrieval.indexer._load_ingest_classifier",
-        return_value=None,
-    )
+    ):
+        yield
 
 
 def _seed_index(index_path: Path, root_a: Path, ws_a: str,
-                root_b: Path, ws_b: str) -> None:
+                root_b: Path, ws_b: str, *, geometry=None) -> None:
     """Build a two-workspace index by calling build_global_index."""
     entry_a = _make_entry(ws_a, root_a)
     entry_b = _make_entry(ws_b, root_b)
     registry = Registry(workspaces=(entry_a, entry_b))
     _persist_registry_and_stanzas(registry)
     cfg = _load_config(root_a, index_path)
-    with _patch_embedder(seed=1), _patch_classifier():
+    with _patch_embedder(seed=1, geometry=geometry):
         with mock.patch.dict(os.environ):
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
             build_global_index(cfg, registry)
@@ -176,7 +172,7 @@ class TestFallbacksToFullRebuild:
         called = [False]
         with mock.patch("daecore.retrieval.indexer.build_global_index",
                         side_effect=self._sentinel_rebuild(called)):
-            with _patch_embedder(), _patch_classifier():
+            with _patch_embedder():
                 build_workspace_index(cfg, registry, "ws-a")
 
         assert called[0], "should have fallen back to build_global_index"
@@ -195,7 +191,7 @@ class TestFallbacksToFullRebuild:
         called = [False]
         with mock.patch("daecore.retrieval.indexer.build_global_index",
                         side_effect=self._sentinel_rebuild(called)):
-            with _patch_embedder(), _patch_classifier():
+            with _patch_embedder():
                 build_workspace_index(cfg, registry, "ws-a")
 
         assert called[0], "single-workspace should fall back to build_global_index"
@@ -235,7 +231,7 @@ class TestFallbacksToFullRebuild:
             "daecore.retrieval.indexer.build_global_index",
             return_value={"status": "rebuilt"},
         ) as rebuild:
-            with _patch_embedder(), _patch_classifier():
+            with _patch_embedder():
                 build_workspace_index(
                     cfg_mismatched,
                     registry,
@@ -291,7 +287,7 @@ class TestManifestWritten:
         _persist_registry_and_stanzas(registry, {"ws-sourceless": ""})
         cfg_anchor = _load_config(root_anchor, index_path)
 
-        with _patch_embedder(seed=1), _patch_classifier(), mock.patch(
+        with _patch_embedder(seed=1), mock.patch(
             'daecore.retrieval.indexer._validated_discovery_inventory',
             wraps=_indexer._validated_discovery_inventory,
         ) as global_validate:
@@ -353,7 +349,7 @@ class TestManifestWritten:
             'daecore.retrieval.indexer._validated_discovery_inventory',
             wraps=_indexer._validated_discovery_inventory,
         ) as scoped_validate:
-            with _patch_embedder(seed=2), _patch_classifier():
+            with _patch_embedder(seed=2):
                 with mock.patch.dict(os.environ):
                     os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                     build_workspace_index(cfg_anchor, registry, "ws-sourceless")
@@ -469,7 +465,7 @@ class TestScopedAbsorbPreservesMemoryRows:
         registry = Registry(workspaces=(entry_a, entry_b))
         cfg = _load_config(root_a, index_path)
 
-        with _patch_embedder(seed=7), _patch_classifier():
+        with _patch_embedder(seed=7):
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 result = build_workspace_index(cfg, registry, "ws-a")
@@ -583,7 +579,7 @@ class TestEmptyResultGuard:
         cfg = _load_config(root_a, index_path)
 
         monkeypatch.delenv("DAECORE_ALLOW_EMPTY_REBUILD", raising=False)
-        with _patch_embedder(seed=3), _patch_classifier():
+        with _patch_embedder(seed=3):
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
@@ -610,7 +606,7 @@ class TestEmptyResultGuard:
         registry = Registry(workspaces=(entry_a, entry_b))
         cfg = _load_config(root_a, index_path)
 
-        with _patch_embedder(seed=3), _patch_classifier():
+        with _patch_embedder(seed=3):
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
@@ -651,7 +647,7 @@ class TestEmptyResultGuard:
         _persist_registry_and_stanzas(registry)
         _repoint_to_zero_match(root_new)
         cfg = _load_config(root_a, index_path)
-        with _patch_embedder(seed=1), _patch_classifier():
+        with _patch_embedder(seed=1):
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 build_global_index(cfg, registry)
@@ -662,7 +658,7 @@ class TestEmptyResultGuard:
 
         # Scoped absorb of the never-populated ws-new: old is empty → no raise.
         cfg_new = _load_config(root_a, index_path)
-        with _patch_embedder(seed=4), _patch_classifier():
+        with _patch_embedder(seed=4):
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
@@ -705,7 +701,7 @@ class TestScopedAbsorbLateFailureAtomic:
         registry = Registry(workspaces=(entry_a, entry_b))
         _persist_registry_and_stanzas(registry)
         cfg = _load_config(root_a, index_path)
-        with _patch_embedder(seed=1), _patch_classifier():
+        with _patch_embedder(seed=1):
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 build_global_index(cfg, registry)
@@ -749,7 +745,7 @@ class TestScopedAbsorbLateFailureAtomic:
         with mock.patch.object(
             _indexer, "_record_ingest_perf", side_effect=_boom,
         ):
-            with _patch_embedder(seed=9), _patch_classifier():
+            with _patch_embedder(seed=9):
                 with mock.patch.dict(os.environ):
                     os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                     with pytest.raises(RuntimeError, match="injected late"):
@@ -844,7 +840,7 @@ class TestPerSourceDataLossGuard:
             ),
         })
         cfg = _load_config(root_a, index_path)
-        with _patch_embedder(seed=1), _patch_classifier():
+        with _patch_embedder(seed=1):
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 build_global_index(cfg, registry)
@@ -870,7 +866,7 @@ class TestPerSourceDataLossGuard:
         (root_a / "notes" / "a.rst").unlink()
 
         monkeypatch.delenv("DAECORE_ALLOW_EMPTY_REBUILD", raising=False)
-        with _patch_embedder(seed=2), _patch_classifier():
+        with _patch_embedder(seed=2):
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
@@ -909,8 +905,8 @@ class TestPerSourceDataLossGuard:
         at = datetime.now(UTC)
         history = MemoryStore(cfg)
         try:
-            history.settle_delivery(
-                receipt_id='receipt-scoped-source-withdrawal',
+            history.record_return(
+                response_id='receipt-scoped-source-withdrawal',
                 occurrence={
                     'schema_version': 1,
                     'occurrence_id': 'occ-scoped-source-withdrawal',
@@ -930,7 +926,7 @@ class TestPerSourceDataLossGuard:
             history.close()
         (root_a / "notes" / "a.rst").unlink()
 
-        with _patch_embedder(seed=2), _patch_classifier():
+        with _patch_embedder(seed=2):
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
@@ -978,7 +974,7 @@ class TestPerSourceDataLossGuard:
         (root_a / "notes" / "a.rst").unlink()
 
         monkeypatch.delenv("DAECORE_ALLOW_EMPTY_REBUILD", raising=False)
-        with _patch_embedder(seed=2), _patch_classifier():
+        with _patch_embedder(seed=2):
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
                 os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)

@@ -14,7 +14,6 @@ from tests.indexing.test_scoped_absorb import (
     _load_config,
     _make_entry,
     _make_ws_root,
-    _patch_classifier,
     _patch_embedder,
     _seed_index,
 )
@@ -51,7 +50,7 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
         ws_b_vectors = {
             row["rowid"]: bytes(row["embedding"])
             for row in before.execute(
-                "SELECT vc.rowid, vc.embedding FROM vec_chunks vc "
+                "SELECT vc.rowid, vc.embedding FROM chunk_vectors vc "
                 "JOIN chunks c ON c.rowid = vc.rowid "
                 "WHERE c.workspace_id = 'ws-b'"
             )
@@ -67,6 +66,7 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
     finally:
         before.close()
     assert ws_b_ids
+    assert len(ws_b_vectors) == len(ws_b_ids)
 
     (root_a / "docs" / "main.md").write_text(
         "# Alpha Updated\n\nCompletely new alpha content after the update.\n",
@@ -77,7 +77,7 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
         _make_entry("ws-b", root_b),
     ))
     config = _load_config(root_a, index_path)
-    with _patch_embedder(seed=42), _patch_classifier(), mock.patch.dict(os.environ):
+    with _patch_embedder(seed=42), mock.patch.dict(os.environ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
         result = build_workspace_index(config, registry, "ws-a")
 
@@ -100,7 +100,7 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
         assert {
             row["rowid"]: bytes(row["embedding"])
             for row in after.execute(
-                "SELECT vc.rowid, vc.embedding FROM vec_chunks vc "
+                "SELECT vc.rowid, vc.embedding FROM chunk_vectors vc "
                 "JOIN chunks c ON c.rowid = vc.rowid "
                 "WHERE c.workspace_id = 'ws-b'"
             )
@@ -129,25 +129,21 @@ def test_scoped_update_projects_oversized_parent_with_bounded_children(
     index_path.parent.mkdir(parents=True, exist_ok=True)
     geometry = character_geometry(limit=128)
 
-    with mock.patch(
-        "daecore.retrieval.build.identity.passage_geometry_for_config",
-        return_value=geometry,
-    ):
-        _seed_index(index_path, root_a, "ws-a", root_b, "ws-b")
-        (root_a / "docs" / "main.md").write_text(
-            "# Alpha\n\n" + ("bounded passage content " * 60) + "\n",
-            encoding="utf-8",
+    _seed_index(index_path, root_a, "ws-a", root_b, "ws-b", geometry=geometry)
+    (root_a / "docs" / "main.md").write_text(
+        "# Alpha\n\n" + ("bounded passage content " * 60) + "\n",
+        encoding="utf-8",
+    )
+    registry = Registry(
+        workspaces=(
+            _make_entry("ws-a", root_a),
+            _make_entry("ws-b", root_b),
         )
-        registry = Registry(
-            workspaces=(
-                _make_entry("ws-a", root_a),
-                _make_entry("ws-b", root_b),
-            )
-        )
-        config = _load_config(root_a, index_path)
-        with _patch_embedder(seed=42), _patch_classifier(), mock.patch.dict(os.environ):
-            os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-            result = build_workspace_index(config, registry, "ws-a")
+    )
+    config = _load_config(root_a, index_path)
+    with _patch_embedder(seed=42, geometry=geometry), mock.patch.dict(os.environ):
+        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
+        result = build_workspace_index(config, registry, "ws-a")
 
     assert result.get("scoped") is True
     conn = storage.open_db(str(index_path))

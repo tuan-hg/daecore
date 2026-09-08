@@ -339,7 +339,7 @@ class McpRememberTests(unittest.TestCase):
 class DormantRecallVisibilityTests(unittest.TestCase):
     """A fresh write is immediately recallable, and a dormant one stays
     recallable, end to end. Retrieval itself commits no lifecycle credit:
-    only an acknowledged delivery receipt can move a record's deadline.
+    only a completed recall response write can move a record's deadline.
     """
 
     def _temp_store_config(self, td):

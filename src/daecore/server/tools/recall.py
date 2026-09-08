@@ -76,12 +76,6 @@ def empty_result_metadata(
     return result
 
 
-
-
-
-
-
-
 def _memory_query_log_row(
     item: dict,
     *,
@@ -352,7 +346,7 @@ def recall(
                 shown='delivered',
             )
         )
-        # The DELIVERED position, restamped here rather than carried from the
+        # The returned position, restamped here rather than carried from the
         # over-fetch pool: a rank the caller never saw is not a rank, and the
         # same restamping is what keeps lifecycle credit honest.
         row['rank'] = rank
@@ -492,113 +486,19 @@ def recall(
         metrics=metrics,
         summary=summary,
     )
-    # A receipt is minted against the EXACT text the caller receives, so it is
-    # the last thing built. An as-of read is excluded: credit belongs to
-    # current-state delivery, and a historical projection is a different
-    # claim about the record than the one its lifecycle tracks.
-    return _attach_delivery_receipt(
-        response,
-        tool='recall',
-        bundle=bundle,
-        ctx=ctx,
+    from daecore.server.return_credit import prepare_return
+
+    request_context = getattr(ctx, 'request_context', None)
+    return prepare_return(
+        response, bundle=bundle,
+        request=getattr(request_context, 'request', None),
+        request_id=getattr(request_context, 'request_id', None),
         requester=agent_runtime,
-        retrieval_identity=memory_context.get('ranking_pipeline'),
+        retrieval_identity=(execution.response.ranking or {}).get('identity'),
         eligible=(bool(delivered) and as_of_dt is None
                   and bundle['selection']['status'] == 'confident'),
     )
 
-
-def _attach_delivery_receipt(
-    response: str,
-    *,
-    tool: str,
-    bundle,
-    ctx,
-    requester: str | None,
-    retrieval_identity: str | None,
-    eligible: bool,
-):
-    """Mint and attach a delivery receipt for ``response``, if one is due.
-
-    Fail-soft in every direction: an unattested episode, a missing key, a
-    locked store, or a full outstanding set all mean the caller gets its
-    evidence with no receipt attached. Nothing here can turn a successful
-    recall into an error.
-
-    Each refusal is recorded with its reason. A delivery that earns nothing
-    because no receipt was ISSUED and one that earns nothing because no
-    acknowledgement arrived look identical downstream otherwise, and they
-    call for opposite fixes.
-    """
-    if not eligible:
-        return response
-    disposition = 'unavailable'
-    try:
-        import daecore.server as _s
-        from daecore.server import delivery
-        from daecore.server.attribution import relay_episode
-
-        episode = relay_episode(ctx)
-        if not episode:
-            disposition = 'no_attested_episode'
-            return response
-        epoch = delivery.current_epoch(_s._get_memory_store())
-        if epoch is None:
-            disposition = 'no_epoch'
-            return response
-        if delivery.issuance_closed():
-            # A planned drain has stopped minting: this delivery is served
-            # without a receipt by policy, not by refusal.
-            disposition = 'issuance_closed'
-            return response
-        issued = delivery.issue_receipt(
-            bundle=bundle,
-            body=response,
-            episode=episode,
-            requester=requester,
-            retrieval_identity=retrieval_identity,
-            epoch=epoch,
-        )
-        if not issued:
-            disposition = 'refused'
-            return response
-        result = delivery.attach_receipt(response, issued['token'])
-        # `attach_receipt` swallows its own failures and hands back the bare
-        # body, so a refusal to construct the result is silent here. Reporting
-        # `issued` on that path would send an operator to the acknowledgement
-        # relay when the token never reached the wire at all — the exact
-        # confusion the per-disposition record exists to prevent.
-        disposition = 'issued' if result is not response else 'attach_failed'
-        return result
-    except Exception:  # noqa: BLE001 — a receipt must never cost the response
-        disposition = 'error'
-        return response
-    finally:
-        _record_receipt_disposition(
-            tool=tool,
-            disposition=disposition,
-            delivered_rows=len(bundle.get('items') or []),
-            requester=requester,
-        )
-
-
-def _record_receipt_disposition(
-    *, tool: str, disposition: str, delivered_rows: int, requester: str | None,
-) -> None:
-    """Log why this delivery did or did not get a receipt. Never raises."""
-    try:
-        from daecore.observability.event_log import append_mcp_event
-
-        append_mcp_event(
-            'delivery_receipt',
-            'info' if disposition == 'issued' else 'warn',
-            tool=tool,
-            disposition=disposition,
-            delivered_rows=int(delivered_rows),
-            requester=requester or 'unknown',
-        )
-    except Exception:  # noqa: BLE001 — telemetry never breaks a response
-        pass
 
 
 def _make_timeline_recall_tool():

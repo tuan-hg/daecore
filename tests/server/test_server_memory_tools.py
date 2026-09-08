@@ -70,7 +70,7 @@ class RecallSurfaceTests(unittest.TestCase):
 
     Source projections and owned memory are ranked together in ONE pass and
     delivered as one flat packet. Delivery is non-mutating at retrieval time:
-    only an acknowledged delivery receipt can commit lifecycle credit.
+    only a completed recall response write can commit lifecycle credit.
     """
 
     def test_the_recall_surface_is_the_registered_one(self):

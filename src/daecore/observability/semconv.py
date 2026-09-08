@@ -163,39 +163,7 @@ _MCP_EVENTS = {
         'retry_after_ms': INT,
         'current_count': INT,
     }),
-    # Why a delivery that COULD have earned lifecycle credit did or did not
-    # get a receipt. Without this an issuance refusal (no attested episode,
-    # outstanding cap reached, no key) is indistinguishable from a delivery
-    # nobody acknowledged, and both read downstream as "earned nothing".
-    'delivery_receipt': _schema(optional={
-        'tool': STR,
-        'disposition': STR,
-        'delivered_rows': INT,
-        'requester': STR,
-    }),
-    # The daemon's own answer to each acknowledgement that reached it, and
-    # the relay's view of each attempt (which alone can name a protocol or
-    # transport failure the daemon never adjudicated). Compared with
-    # `delivery_receipt` issuances, these show whether deliveries actually
-    # earn credit; every field is a count or a closed vocabulary word.
-    'delivery_receipt_settlement': _schema({
-        'outcome': STR,
-        'credited': INT,
-    }),
-    'delivery_receipt_ack': _schema({
-        'outcome': STR,
-        'attempt': INT,
-    }),
-    # One row per planned drain: how many receipts were outstanding when
-    # issuance closed, how long the settlement window waited, and how many
-    # were forfeited when the epoch advanced.
-    'delivery_receipt_forfeit': _schema({
-        'drain': STR,
-        'outstanding_before': INT,
-        'forfeited': INT,
-        'waited_ms': NUMBER,
-        'epoch': INT,
-    }),
+    'recall_return': _schema({'outcome': STR, 'credited': INT}),
     'mcp_connection_opened': _schema({
         'connection_id': STR,
         'url': STR,

@@ -10,7 +10,7 @@ the final-erasure engine:
   - ``commit_lifecycle_state(record, event=None)`` — an event-free repair or
     audited tier change whose fields do not enter the retrieval projection
   - the specialized atomic transactions (remember, correction, delivery
-    settlement, mirror reconciliation, native-mirror removal, permanent erasure,
+    return recording, mirror reconciliation, native-mirror removal, permanent erasure,
     continuity-transfer publication), each of which touches additional tables
     or carries its own idempotency and recovery contract
   - ``list_events()`` / ``list_edges()`` / ``last_observed_at()``
@@ -1408,7 +1408,7 @@ class SqlcipherBackend:
             )
             # Consent revocation removes delivered-query links and any
             # occurrence made unreachable by those exact removals.  The
-            # receipt-settlement ledger deliberately survives.
+            # response-write ledger deliberately survives.
             self._delete_query_result_links_core(conn, memory_ids=ordered)
             conn.execute(
                 f'DELETE FROM records WHERE id IN ({placeholders})',
@@ -1685,7 +1685,7 @@ class SqlcipherBackend:
             ) from exc
 
     # ------------------------------------------------------------------
-    # Trusted-delivery settlement and encrypted query history
+    # Completed response writes and encrypted query history
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -1769,49 +1769,49 @@ class SqlcipherBackend:
             raise
 
     @_requires_store_effect(Effect.MUTATE)
-    def commit_delivery_settlement(
+    def commit_return(
         self,
         *,
-        receipt_id: str,
+        response_id: str,
         committed_at: str,
         occurrence: dict[str, Any],
         links: list[dict[str, Any]],
         records: list[MemoryRecord],
         events: list[MemoryEvent],
     ) -> str:
-        """Idempotently commit one acknowledged delivery as ONE transaction.
+        """Idempotently commit one completed response write as ONE transaction.
 
-        Inserts the unique receipt id, the encrypted query occurrence, its
-        result links, the qualifying ``DELIVERED`` lifecycle events, and the
+        Inserts the unique response id, the encrypted query occurrence, its
+        result links, the qualifying ``RETURNED`` lifecycle events, and the
         rematerialized records together. Returns ``'committed'``, or
-        ``'duplicate'`` when the receipt id already settled — the earlier
+        ``'duplicate'`` when the response id was already recorded — the earlier
         commit stands and nothing is written twice.
         """
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
             already = conn.execute(
-                'SELECT 1 FROM delivery_receipts WHERE receipt_id = ?',
-                (receipt_id,),
+                'SELECT 1 FROM response_writes WHERE response_id = ?',
+                (response_id,),
             ).fetchone()
             if already is not None:
                 conn.rollback()
                 return OUTCOME_DUPLICATE
             conn.execute(
-                'INSERT INTO delivery_receipts(receipt_id, committed_at) '
+                'INSERT INTO response_writes(response_id, committed_at) '
                 'VALUES (?, ?)',
-                (receipt_id, committed_at),
+                (response_id, committed_at),
             )
-            # A source-only receipt can reach settlement after every delivered
-            # source row was withdrawn. The receipt id still commits so a replay
+            # A response can finish after every selected row was withdrawn.
+            # Its response id still commits so a replay
             # is a duplicate, but no link means there is no retained query
             # occurrence to create. This preserves the final-link invariant at
-            # the same transaction boundary as ordinary settlement.
+            # the same transaction boundary as ordinary response recording.
             if links:
                 conn.execute(
                     'INSERT INTO query_occurrences ('
                     'occurrence_id, query, focus, created_at, requester, '
-                    'retrieval_identity, receipt_id, schema_version, payload'
+                    'retrieval_identity, response_id, schema_version, payload'
                     ') VALUES (?,?,?,?,?,?,?,?,?)',
                     (
                         str(occurrence['occurrence_id']),
@@ -1820,7 +1820,7 @@ class SqlcipherBackend:
                         str(occurrence['created_at']),
                         occurrence.get('requester'),
                         occurrence.get('retrieval_identity'),
-                        receipt_id,
+                        response_id,
                         int(occurrence['schema_version']),
                         json.dumps(occurrence, sort_keys=True),
                     ),
@@ -1847,7 +1847,7 @@ class SqlcipherBackend:
                 self._upsert_record_core(conn, record)
             if events:
                 self._insert_events_core(conn, events)
-            # Ordinary settlement changes only lifecycle fields and updated_at.
+            # Return credit changes only lifecycle fields and updated_at.
             # The shared writer avoids that redundant projection while still
             # enforcing an obligation if text or eligibility changes.
             conn.commit()
@@ -1924,34 +1924,6 @@ class SqlcipherBackend:
         ]
         return occurrence
 
-    def delivery_receipt_epoch(self) -> int:
-        """The durable delivery-receipt epoch (installation control metadata)."""
-        conn = self._connection()
-        row = conn.execute(
-            "SELECT value FROM runtime_state WHERE key = 'delivery_receipt_epoch'"
-        ).fetchone()
-        return int(row['value']) if row is not None else 1
-
-    @_requires_store_effect(Effect.MUTATE)
-    def advance_delivery_receipt_epoch(self) -> int:
-        """Atomically advance and persist the epoch; late old-epoch tokens die."""
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            row = conn.execute(
-                "SELECT value FROM runtime_state WHERE key = 'delivery_receipt_epoch'"
-            ).fetchone()
-            new_epoch = (int(row['value']) if row is not None else 1) + 1
-            conn.execute(
-                'INSERT INTO runtime_state(key, value) VALUES (?, ?) '
-                'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-                ('delivery_receipt_epoch', str(new_epoch)),
-            )
-            conn.commit()
-            return new_epoch
-        except BaseException:
-            conn.rollback()
-            raise
 
     # ------------------------------------------------------------------
     # Durable projection outbox + encrypted classifier stamp ledger
@@ -2336,7 +2308,7 @@ class SqlcipherBackend:
 
     # The families a transfer publishes plus the state that only exists for
     # them (holds, obligations, references, classifier stamps, and mirror
-    # reconciliation). Query occurrences and delivery receipts are retrieval
+    # reconciliation). Query occurrences and response writes are retrieval
     # history that a registered corpus workspace can produce without a memory
     # record, so they do not make the destination non-empty. Result links are
     # allowed only when they name corpus evidence.
@@ -2573,7 +2545,6 @@ class SqlcipherBackend:
 # ----------------------------------------------------------------------
 # Row-builders — explicit-column projection from dataclass.to_dict()
 # ----------------------------------------------------------------------
-
 
 
 def _decode_transfer_member(kind: str, identity: Any, payload: Any, factory: Any) -> Any:

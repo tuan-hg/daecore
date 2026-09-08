@@ -82,12 +82,7 @@ def test_fresh_schema_writes_current_versions_and_disabled_future_seams() -> Non
         "encrypted_schema_version": str(ENCRYPTED_SCHEMA_VERSION),
         "memory_schema_version": str(MEMORY_SCHEMA_VERSION),
     }
-    # A fresh store arms exactly one thing: the delivery-receipt epoch, which
-    # every issued receipt is bound to. The two "disabled" seams that used to
-    # sit beside it were seeded but never read by anything, so they recorded a
-    # mechanism the code no longer has — the equality below is what keeps a
-    # future placeholder from accumulating the same way.
-    assert runtime == {"delivery_receipt_epoch": "1"}
+    assert runtime == {}
 
 
 @pytest.mark.parametrize("damage", ["old_version", "missing_table", "wrong_records"])

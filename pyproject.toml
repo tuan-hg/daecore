@@ -44,7 +44,9 @@ dependencies = [
     "packaging>=24",
     # MCP 2 renamed FastMCP to MCPServer and moved the server modules. Keep
     # resolution on that API line; MCP 1 cannot import this server.
-    "mcp>=2.0.0,<3",
+    # The response-write observer uses the SDK's stdio descriptor handling.
+    # Qualify SDK changes through the HTTP and real-pipe transport tests.
+    "mcp==2.0.0",
     # Daecore uses AnyIO directly in launcher/setup probes and Starlette
     # directly in the HTTP transport wrappers.  They are MCP dependencies
     # today, but remain explicit here because those imports are Daecore's

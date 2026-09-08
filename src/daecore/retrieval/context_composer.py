@@ -175,6 +175,7 @@ def _memory_item(
         'kind': 'owned_memory' if record.is_owned else 'source_projection',
         'memory_id': record.id,
         'revision_identity': record.correction_revision_identity,
+        'incarnation_id': record.incarnation_id,
         'created_at': (
             record.created_at.isoformat() if record.created_at else None
         ),

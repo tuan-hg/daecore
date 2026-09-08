@@ -36,7 +36,6 @@ from typing import Any
 from daecore.security.key_material._derivation import (
     META_KEY_HKDF_INFO,
     META_KEY_HKDF_SALT,
-    derive_delivery_receipt_key,
     derive_erasure_fingerprint_key,
     derive_erasure_ledger_key,
     derive_index_key,
@@ -1022,7 +1021,6 @@ __all__ = [
     'ProviderStatus',
     'bootstrap_master',
     'credential_backend_available',
-    'derive_delivery_receipt_key',
     'derive_erasure_fingerprint_key',
     'derive_erasure_ledger_key',
     'derive_index_key',

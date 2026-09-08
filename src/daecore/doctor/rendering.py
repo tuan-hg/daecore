@@ -167,10 +167,6 @@ _REASON_MESSAGES = {
         "recorded. This does not mean this component is broken."
     ),
     "invalid_intent": "A saved feature-intent record is invalid.",
-    "delivery_settlement_stalled": (
-        "Recent recalls were issued delivery receipts, but none settled, so "
-        "delivered memory is earning no lifecycle credit."
-    ),
     "memory_consistency_failed": "Stored memory links reference data that no longer exists.",
     "memory_not_initialized": "The generated-memory store has not been created yet.",
     "memory_projection_pending": "Generated-memory changes are still waiting to reach retrieval.",

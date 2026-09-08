@@ -42,7 +42,6 @@ from daecore.relay import (
     HEALTH_ROUTE,
     LIFECYCLE_MAINTENANCE_KIND,
     MCP_ROUTE,
-    RECEIPT_ACK_METHOD,
     RELAY_PROTOCOL_VERSION,
     public_health_view,
 )
@@ -309,7 +308,10 @@ def run_stdio() -> None:
         return
 
     _common_boot(start_lifecycle_services=False)
-    _server_mod().mcp.run(transport='stdio')
+    import anyio
+    from daecore.server.response_write import serve_stdio
+
+    anyio.run(serve_stdio, _server_mod().mcp)
 
 
 def run_http(host: str = '127.0.0.1', port: int = 7424) -> None:
@@ -710,101 +712,6 @@ def _http_operation_refusal(exc):
     return JSONResponse(exc.refusal.as_dict(), status_code=503)
 
 
-def _drain_delivery_receipts(
-    budget_seconds: float,
-    *,
-    path: str,
-    cancel_event: threading.Event | None = None,
-) -> dict | None:
-    """Settle outstanding delivery receipts for a bounded window, then
-    advance the epoch and count what was forfeited.
-
-    Runs after public admission closed, so no new receipt can be issued
-    once the policy starts. Fail-soft by construction: the drain itself
-    never fails over receipt credit. A ``cancel_event`` that ends the policy
-    early means the drain is being reopened, and the tokens stay settleable.
-    Any other failure — no store, no key, an unwritable epoch — leaves the
-    epoch un-advanced, so a token minted by this daemon could still be
-    credited by its successor; that is named on stderr rather than hidden,
-    because it is the one outcome the policy exists to prevent. Returns the
-    settlement report, or None on failure.
-    """
-    try:
-        from daecore.server.delivery import settle_and_advance
-
-        # The policy owns issuance closure as its first step. A store that
-        # cannot be resolved here could not have minted a receipt either, so
-        # nothing is left open on that failure path.
-        return settle_and_advance(
-            _server_mod()._get_memory_store(),
-            budget_seconds,
-            path=path,
-            cancel_event=cancel_event,
-        )
-    except Exception as exc:  # noqa: BLE001 — never fail a drain over receipt credit
-        print(
-            f"daecore: delivery-receipt settlement skipped on the {path} drain "
-            f"({type(exc).__name__}); the receipt epoch did not advance",
-            file=sys.stderr,
-        )
-        return None
-
-
-def _reopen_receipt_issuance() -> None:
-    """Resume receipt issuance after a planned drain was cancelled."""
-    try:
-        from daecore.server.delivery import reopen_issuance
-
-        reopen_issuance()
-    except Exception:  # noqa: BLE001 — a reopen never fails over receipt state
-        pass
-
-
-def _receipt_ack_window_open() -> bool:
-    """Whether a planned drain's settlement window is admitting acks."""
-    try:
-        from daecore.server.delivery import settlement_window_open
-
-        return bool(settlement_window_open())
-    except Exception:  # noqa: BLE001 — an unreadable window is a closed one
-        return False
-
-
-async def _receipt_ack_admitted_during_drain(request) -> bool:
-    """Whether this request is a receipt acknowledgement the settlement
-    window admits past the drain and maintenance gates.
-
-    Only while a window is open, and only for a body whose JSON-RPC method
-    is the acknowledgement. The sessionless era's ``Mcp-Method`` header is a
-    cheap early reject, never the admission itself: it is caller-supplied,
-    and a frame the SDK routes onto the legacy session path is never
-    cross-checked against it downstream. Anything else stays behind the
-    gates, and outside the window even an acknowledgement does.
-    """
-    if not _receipt_ack_window_open():
-        return False
-    declared = request.headers.get('mcp-method')
-    if declared is not None and declared != RECEIPT_ACK_METHOD:
-        return False
-    return await _receipt_ack_in_body(request)
-
-
-async def _receipt_ack_in_body(request) -> bool:
-    """The legacy-session identification: one small JSON body read.
-
-    Starlette replays a body read in middleware to the application, so the
-    acknowledgement handler still receives it.
-    """
-    try:
-        raw = await request.body()
-        if len(raw) > 65536:
-            return False
-        frame = json.loads(raw.decode('utf-8'))
-    except Exception:  # noqa: BLE001 — not an acknowledgement
-        return False
-    return isinstance(frame, dict) and frame.get('method') == RECEIPT_ACK_METHOD
-
-
 def _quiesce_for_maintenance_unlocked(
     payload: dict,
     *,
@@ -899,34 +806,12 @@ def _quiesce_for_maintenance_unlocked(
             ),
         }, 409)
 
-    # Admission is closed, so no further delivery receipt can be issued;
-    # settle the outstanding ones for a bounded window before background
-    # mutation quiesces, then advance the epoch. The advance is what stops a
-    # token minted under the pre-maintenance store from being credited
-    # against the post-maintenance one. Bounded and fail-soft: receipt
-    # credit is never worth failing a maintenance quiesce over.
-    receipts = _drain_delivery_receipts(
-        max(0.0, timeout_sec - (time.monotonic() - started_at)),
-        path='maintenance',
-        cancel_event=_maintenance_quiesce_cancel,
+    quiescence.request_quiescence(f'{intent.operation} ({intent.correlation_id})')
+    remaining = max(0.0, timeout_sec - (time.monotonic() - started_at))
+    quiesced = quiescence.wait_for_quiescence(
+        timeout_sec=remaining, cancel_event=_maintenance_quiesce_cancel,
     )
-
-    try:
-        quiescence.request_quiescence(
-            f'{intent.operation} ({intent.correlation_id})'
-        )
-        remaining = max(0.0, timeout_sec - (time.monotonic() - started_at))
-        quiesced = quiescence.wait_for_quiescence(
-            timeout_sec=remaining,
-            cancel_event=_maintenance_quiesce_cancel,
-        )
-        snapshot = quiescence.snapshot()
-    except BaseException:
-        # Issuance closed for a maintenance that is now not going to happen,
-        # and the failure this becomes carries no reopen of its own; without
-        # this the daemon would keep serving and mint no receipt again.
-        _reopen_receipt_issuance()
-        raise
+    snapshot = quiescence.snapshot()
     body = {
         'quiesced': quiesced,
         'drain_state': final.value,
@@ -937,7 +822,6 @@ def _quiesce_for_maintenance_unlocked(
             {'name': name, 'count': count}
             for name, count in snapshot.active_units
         ],
-        'receipts': receipts,
     }
     if not quiesced:
         body['error'] = (
@@ -946,7 +830,6 @@ def _quiesce_for_maintenance_unlocked(
             else 'background mutation did not quiesce'
         )
         quiescence.reopen_after_failed_maintenance()
-        _reopen_receipt_issuance()
         if triggered and drain.reopen_after_failed_maintenance():
             _publish_pidfile_state_running()
         return body, 409
@@ -1036,7 +919,6 @@ def _reopen_after_failed_maintenance_unlocked(
             'error': 'only provisional maintenance quiescence can be cancelled',
         }, 409)
     quiescence.reopen_after_failed_maintenance()
-    _reopen_receipt_issuance()
     if drain.reopen_after_failed_maintenance():
         _publish_pidfile_state_running()
     return ({
@@ -1128,22 +1010,6 @@ def _register_admin_routes_once() -> None:
                     return await call_next(request)
                 maintenance = await maintenance_cache.get()
                 if maintenance is not None or not controller.is_accepting_requests():
-                    # A planned drain keeps the acknowledgement path open for
-                    # its bounded settlement window: the receipt was issued
-                    # under this daemon's epoch and the store is still this
-                    # daemon's to settle. Only the quiesce and replacement
-                    # handlers open that window, after the content drain, so
-                    # the exemption cannot precede a drain, and it is weighed
-                    # only for a request one of the two gates is about to
-                    # refuse, so the serving path pays nothing for it. Not
-                    # demand, not drain work — the window's own in-flight
-                    # count and the settle's quiescence enrolment cover it.
-                    if (
-                        request.method == 'POST'
-                        and path == MCP_ROUTE
-                        and await _receipt_ack_admitted_during_drain(request)
-                    ):
-                        return await call_next(request)
                     if maintenance is not None:
                         return JSONResponse(maintenance, status_code=503)
                     return JSONResponse(
@@ -1226,6 +1092,12 @@ def _register_admin_routes_once() -> None:
                     return
                 span = {'admitted': False, 'ended': False}
                 scope['daecore.request_span'] = span
+                from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite
+
+                written = ResponseWrite() if scope.get('path') in (MCP_ROUTE, '/retrieval') and scope.get('method') == 'POST' else None
+                if written is not None:
+                    scope[RESPONSE_WRITE_SCOPE_KEY] = written
+                response_status, content_type = 0, ''
 
                 def _end_span():
                     if span['ended'] or not span['admitted']:
@@ -1237,16 +1109,27 @@ def _register_admin_routes_once() -> None:
                         registry.end_request()
 
                 async def _send(message):
+                    nonlocal response_status, content_type
                     await send(message)
+                    if written is not None:
+                        if message.get('type') == 'http.response.start':
+                            response_status = message['status']
+                            content_type = dict(message.get('headers', ())).get(b'content-type', b'').decode('ascii')
+                        elif message.get('type') == 'http.response.body':
+                            written.append(message.get('body', b''))
                     if (
                         message.get('type') == 'http.response.body'
                         and not message.get('more_body', False)
                     ):
+                        if written is not None:
+                            await written.finish(content_type=content_type, status=response_status)
                         _end_span()
 
                 try:
                     await self._app(scope, receive, _send)
                 finally:
+                    if written is not None:
+                        written.close()
                     _end_span()
 
         async def _admin_replace(request):
@@ -1291,37 +1174,17 @@ def _register_admin_routes_once() -> None:
                         'current': current,
                         'target': target_version,
                     }, 409)
-                from daecore.server.delivery import (
-                    RECEIPT_SETTLEMENT_BUDGET_SECONDS,
-                )
-
                 triggered = controller.request_drain()
                 if triggered:
                     _publish_pidfile_state_draining()
-                # Accepted calls and the receipt settlement share the one
-                # force-close budget, so the replacement is answered inside a
-                # bound the launcher waits out before it may terminate the
-                # process. Every planned serving replacement settles what it
-                # can and advances the epoch before the successor binds, so a
-                # token minted by this daemon is never credited by the next.
                 final = controller.wait_for_drain(
-                    timeout_sec=max(
-                        0.0,
-                        controller.force_close_timeout_sec
-                        - RECEIPT_SETTLEMENT_BUDGET_SECONDS,
-                    ),
+                    timeout_sec=controller.force_close_timeout_sec,
                 )
-                receipts = None
-                if triggered:
-                    receipts = _drain_delivery_receipts(
-                        RECEIPT_SETTLEMENT_BUDGET_SECONDS, path='replace',
-                    )
                 return ({
                     'state': final.value,
                     'triggered': triggered,
                     'current_version': current,
                     'target_version': target_version,
-                    'receipts': receipts,
                 }, 200)
 
             try:
@@ -1541,7 +1404,17 @@ def _register_admin_routes_once() -> None:
                 )
 
                 _dispatch_autonomous_forget_sweep()
-                return execute_retrieval(parsed).response.to_payload()
+                execution = execute_retrieval(parsed)
+                from daecore.server.return_credit import prepare_return
+
+                return prepare_return(
+                    execution.response.to_payload(), bundle=execution.bundle,
+                    request=request, requester='cli',
+                    retrieval_identity=(execution.response.ranking or {}).get('identity'),
+                    eligible=(execution.response.ok and parsed.mode == 'search'
+                              and execution.bundle is not None
+                              and execution.bundle['selection']['status'] == 'confident'),
+                )
 
             try:
                 response_payload = await _asyncio.get_running_loop().run_in_executor(

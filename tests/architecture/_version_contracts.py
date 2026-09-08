@@ -143,6 +143,13 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/daemon/test_update_transaction.py', rows={
+            'src/daecore/daemon/update_transaction.py:PROTOCOL_VERSION':
+                'daemon.update-transaction',
+        },
+    ),
+    **_group(
         kind='wire-protocol', compatibility='exact', disposition='current',
         test_owner='tests/relay/test_protocol.py', rows={
             'src/daecore/relay.py:RELAY_PROTOCOL_VERSION': 'relay.protocol',
@@ -410,8 +417,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'observability.query-result',
             'src/daecore/retrieval/context_composer.py:CONTEXT_SCHEMA_VERSION':
                 'retrieval.context-packet',
-            'src/daecore/server/delivery.py:RECEIPT_PAYLOAD_VERSION':
-                'server.delivery-receipt-and-occurrence',
             'src/daecore/storage/schema.py:INGESTION_REPORT_SCHEMA':
                 'retrieval.ingestion-report-identity',
         },
@@ -570,8 +575,12 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/memory/projection_outbox.py:_SCHEMA_DRIFT_RETRY_SECONDS':
         'retry duration',
     'src/daecore/memory/sqlcipher_backend.py:_RECORD_REVISION_KEY': 'field name',
+    'src/daecore/memory/sqlcipher_backend.py:_ACTIVITY_REVISION_KEY': 'field name',
+    'src/daecore/memory/sqlcipher_backend.py:_QUERY_REVISION_KEY': 'field name',
+    'src/daecore/memory/as_of.py:_MAX_HISTORICAL_VERSIONS': 'query work limit',
+    'src/daecore/storage/search_atoms.py:_ADVANCE_SEARCH_REVISION': 'SQL mutation statement',
+    'src/daecore/storage/search_atoms.py:_SCHEMA_CONTRACTS': 'schema object registry',
     'src/daecore/observability/semconv.py:LOG_SCHEMAS': 'schema registry',
-    'src/daecore/relay.py:ACK_OUTCOME_PROTOCOL_FAILURE': 'acknowledgement outcome vocabulary',
     'src/daecore/retrieval/build/state.py:_BUILD_PUBLICATION_SCHEMA': 'SQL DDL',
     'src/daecore/retrieval/build/state.py:_SCHEMA': 'SQL DDL',
     'src/daecore/retrieval/build/state.py:_BUILD_EVENT_HINTS_SCHEMA': 'SQL DDL',
@@ -581,7 +590,6 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
 
 
 ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
-    'context-budget.v2': 'query-surfaces',
     'cpu.v1': 'current',
     'cuda-hybrid.v1': 'current',
     'dml.v1': 'current',
@@ -688,7 +696,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/inference/assurance.py:constructor:declaration_version=1': 2,
         "src/daecore/inference/assurance_provider.py:default:provider_version='1'": 2,
         'src/daecore/memory/assurance.py:constructor:declaration_version=1': 1,
-        "src/daecore/memory/assurance_provider.py:default:provider_version='4'": 1,
+        "src/daecore/memory/assurance_provider.py:default:provider_version='5'": 1,
         'src/daecore/observability/assurance.py:constructor:declaration_version=1': 1,
         "src/daecore/observability/assurance_provider.py:default:provider_version='2'": 1,
         'src/daecore/operations/contract.py:default:schema_version=1': 1,
@@ -721,6 +729,9 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     }),
     **_literal_group(disposition='query-surfaces', rows={
         'src/daecore/cli/memory_commands/verbs.py:constructor:schema_version=1': 9,
+        'src/daecore/server/return_credit.py:writer:schema_version=1': 1,
+        'src/daecore/retrieval/prefix_selection.py:reader:schema=1': 1,
+        'src/daecore/retrieval/prefix_selection.py:writer:schema=1': 1,
         'src/daecore/observability/semconv.py:reader:version=2': 1,
         'src/daecore/server/__init__.py:writer:schema_version=1': 3,
         'src/daecore/server/__init__.py:writer:schema_version=2': 1,
@@ -775,9 +786,6 @@ NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
     ),
     "src/daecore/cli/update_commands.py:reader:target_version='+'": LiteralExclusion(
         1, 'local-version string inspection',
-    ),
-    "src/daecore/daemon/activation.py:default:current_onnx_version='unverified'": (
-        LiteralExclusion(2, 'unknown-version state marker')
     ),
     "src/daecore/setup/install/apply.py:default:runtime_version='unverified'": (
         LiteralExclusion(1, 'unknown-version state marker')

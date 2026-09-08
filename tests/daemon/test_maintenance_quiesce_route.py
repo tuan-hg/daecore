@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -85,56 +84,9 @@ def test_exact_intent_drains_content_and_quiesces_background(
     assert quiescence.snapshot().requested is True
 
 
-def test_quiesce_runs_the_receipt_settlement_policy_after_the_content_drain(
-    isolated_control: None, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Receipts settle only once public admission is closed, on the
-    maintenance path, and the quiesce answer carries what was forfeited."""
-    observed: list[tuple[str, str, float]] = []
-
-    def fake_settlement(budget: float, *, path: str, cancel_event):
-        controller_state = controller.state.value
-        observed.append((controller_state, path, budget))
-        # The reopen route pre-empts this wait through the same event as the
-        # drain and quiescence waits on either side of it.
-        assert cancel_event is transport_module._maintenance_quiesce_cancel
-        return {'drain': path, 'outstanding_before': 2, 'forfeited': 1,
-                'waited_ms': 12.0, 'epoch': 3}
-
-    monkeypatch.setattr(transport_module, '_drain_delivery_receipts', fake_settlement)
-    lease, intent = _intent()
-    controller = DrainController()
-    try:
-        body, status = quiesce_for_maintenance(
-            {
-                "intent_hash": intent.intent_hash,
-                "correlation_id": intent.correlation_id,
-            },
-            controller=controller,
-            quiescence_controller=MaintenanceQuiescenceController(),
-            timeout_sec=0.5,
-        )
-    finally:
-        lease.release()
-
-    assert status == 200
-    assert body['receipts'] == {
-        'drain': 'maintenance', 'outstanding_before': 2, 'forfeited': 1,
-        'waited_ms': 12.0, 'epoch': 3,
-    }
-    assert len(observed) == 1
-    state, path, budget = observed[0]
-    assert state == DrainState.DRAINED.value
-    assert path == 'maintenance'
-    assert 0.0 < budget <= 0.5
-
-
-def test_a_failed_quiesce_reopens_receipt_issuance(
+def test_a_failed_quiesce_reopens_content_and_background_admission(
     isolated_control: None,
 ) -> None:
-    from daecore.server import delivery
-
-    delivery.reset_settlement_state()
     controller = DrainController()
     quiescence = MaintenanceQuiescenceController()
     try:
@@ -155,119 +107,10 @@ def test_a_failed_quiesce_reopens_receipt_issuance(
                 lease.release()
 
         assert status == 409
-        # Issuance closed when the policy ran and reopened with admission.
-        assert delivery.issuance_closed() is False
-        assert delivery.settlement_window_open() is False
+        assert controller.is_accepting_requests()
+        assert not quiescence.snapshot().requested
     finally:
-        delivery.reset_settlement_state()
-
-
-def test_a_real_intent_admits_a_window_settle_and_the_quiesce_waits_for_it(
-    isolated_control: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
-    """Every other window proof fakes the armed fence. This one publishes the
-    real maintenance intent, so the durable gate is closed and the ordinary
-    background unit would refuse; the window's own drain-step enrolment is
-    what lets the settle land, counted, before the epoch advances."""
-    from types import SimpleNamespace
-
-    from daecore import storage
-    from daecore.daemon.maintenance.quiescence import (
-        get_quiescence_controller,
-        reset_quiescence_controller_for_tests,
-    )
-    from daecore.memory.store import MemoryStore
-    from daecore.server import delivery
-
-    # The settle enrols in the process controller, the one the daemon hands
-    # this handler; an injected controller could not observe the unit.
-    reset_quiescence_controller_for_tests()
-    delivery.reset_settlement_state()
-    delivery.reset_outstanding()
-    delivery.reset_epoch_cache()
-    delivery.configure_receipt_key(b'r' * 32)
-    store = MemoryStore(
-        SimpleNamespace(repo_root=tmp_path, memory_root=tmp_path / 'memory'),
-    )
-    index_path = Path(store.memory_dir) / 'quiesce-test-index.db'
-    conn = storage.open_db(index_path)
-    try:
-        storage.init_schema(conn, embed_dim=storage.EMBED_DIM)
-    finally:
-        conn.close()
-    monkeypatch.setattr(
-        transport_module, '_server_mod',
-        lambda: SimpleNamespace(_get_memory_store=lambda: store),
-    )
-    results: list[dict] = []
-    try:
-        record = store.remember('delivered just before a real maintenance quiesce').record
-        body = 'the rendered packet body'
-        epoch = delivery.current_epoch(store)
-        assert epoch is not None
-        issued = delivery.issue_receipt(
-            bundle={
-                'query': 'why is the gate closed',
-                'items': [{
-                    'memory_id': record.id,
-                    'kind': 'owned_memory',
-                    'revision_identity': record.correction_revision_identity,
-                    'score_kind': 'hybrid_fused',
-                }],
-            },
-            body=body,
-            episode='episode-1',
-            epoch=epoch,
-        )
-        assert issued is not None and delivery.outstanding_count() == 1
-
-        def ack_when_the_window_opens() -> None:
-            deadline = time.monotonic() + 5.0
-            while not delivery.settlement_window_open() and time.monotonic() < deadline:
-                time.sleep(0.01)
-            results.append(delivery.acknowledge(
-                issued['token'],
-                response_digest_claim=delivery.response_digest(body),
-                store=store,
-                index_path=index_path,
-                epoch=epoch,
-            ))
-
-        relay = threading.Thread(target=ack_when_the_window_opens)
-        controller = DrainController()
-        quiescence = get_quiescence_controller()
-        lease, intent = _intent()
-        try:
-            relay.start()
-            answer, status = quiesce_for_maintenance(
-                {
-                    "intent_hash": intent.intent_hash,
-                    "correlation_id": intent.correlation_id,
-                },
-                controller=controller,
-                quiescence_controller=quiescence,
-                timeout_sec=10.0,
-            )
-        finally:
-            relay.join(timeout=10.0)
-            lease.release()
-
-        assert status == 200
-        assert answer['quiesced'] is True
-        assert results and results[0]['outcome'] == 'committed'
-        assert results[0]['credited'] == [record.id]
-        assert answer['receipts']['outstanding_before'] == 1
-        assert answer['receipts']['forfeited'] == 0
-        assert answer['receipts']['epoch'] == epoch + 1
-        assert quiescence.snapshot().requested is True
-        assert quiescence.snapshot().active_units == ()
-    finally:
-        delivery.reset_settlement_state()
-        delivery.reset_outstanding()
-        delivery.reset_epoch_cache()
-        delivery.reset_receipt_key()
-        store.close()
-        reset_quiescence_controller_for_tests()
+        quiescence.reopen_after_failed_maintenance()
 
 
 def test_durable_intent_refuses_content_before_explicit_drain(
