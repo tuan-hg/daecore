@@ -222,8 +222,7 @@ def test_refresh_receipt_explains_reused_and_new_vectors_without_debug_syntax(ca
         "mode": "full",
         "metrics": {
             "vectors_reused_candidate": 50,
-            "vectors_reused_serving_by_id": 700,
-            "vectors_reused_serving_by_content": 150,
+            "vectors_reused_serving": 850,
         },
     })
 
@@ -231,8 +230,7 @@ def test_refresh_receipt_explains_reused_and_new_vectors_without_debug_syntax(ca
     assert "1000 chunks indexed" in out
     assert "full source refresh" in out
     assert "900 reused" in out
-    assert "700 by stable identity" in out
-    assert "150 by byte-identical text" in out
+    assert "850 by byte-identical text" in out
     assert "50 resumed from the candidate" in out
     assert "100 newly generated" in out
     assert "cached=" not in out

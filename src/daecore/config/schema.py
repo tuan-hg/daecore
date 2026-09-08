@@ -29,12 +29,11 @@ class RetiredConfigKeyError(ConfigError):
 
 RETIRED_GLOBAL_CONFIG_MESSAGES = {
     "fusion": (
-        "[fusion] is retired: the release owns ranking; remove the table "
-        "or run daecore update to convert the existing configuration"
+        "[fusion] is retired: the release owns ranking; remove the table"
     ),
     "recall": (
         "[recall] is retired: each request supplies its workspace scope; "
-        "remove the table or run daecore update to convert the existing configuration"
+        "remove the table"
     ),
     "embedder": (
         "[embedder] is retired: Daecore ships one release-fixed embedder; "

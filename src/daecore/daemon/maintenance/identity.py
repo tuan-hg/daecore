@@ -174,18 +174,7 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
             "maintenance identity could not open the canonical store read-only"
         ) from exc
     try:
-        from daecore.storage.encrypted_schema import EncryptedSchemaMismatchError
-
-        try:
-            raw = store.read_identity_snapshot()
-        except EncryptedSchemaMismatchError:
-            # The updater may inspect its named predecessor or its durable
-            # conversion progress. Ordinary memory readers remain current-only.
-            from daecore.storage.encrypted_schema import open_store_snapshot, read_encrypted_store_identity
-
-            backend = store.backend
-            with open_store_snapshot(backend.store_path, backend._key) as conn:
-                raw = read_encrypted_store_identity(conn)
+        raw = store.read_identity_snapshot()
     except Exception as exc:
         backend = store.backend
         store_path = getattr(backend, "store_path", None)
@@ -339,16 +328,7 @@ def capture_installation_identity(config: Any) -> InstallationIdentity:
         else IndexIdentitySnapshot(-1, None, None, None, None, 0, None)
     )
     config_path = getattr(config, "config_path", None)
-    config_sha256 = None
-    if config_path is not None:
-        try:
-            config_sha256 = _sha256_file(Path(config_path))
-        except MaintenanceIdentityError as exc:
-            if not isinstance(exc.__cause__, FileNotFoundError):
-                raise
-            # A fenced configuration publication can stop with this name
-            # absent. Record that absence; it must NOT match the frozen hash.
-            # Only the owning sealed journal may then authorize recovery.
+    config_sha256 = None if config_path is None else _sha256_file(Path(config_path))
     config_signature = getattr(config, "registry_signature", None)
     if not config_signature:
         signature = getattr(config, "index_signature", None)

@@ -230,10 +230,6 @@ exclude = [
     "**/.DS_Store",
     "tests/**",
     "eval/**",
-    # One-time local migration utilities. They operate on an installed
-    # Daecore home by hand and are deleted once their cut is audited, so they
-    # are not part of what anyone installs.
-    "tools/**",
     ".github/**",
     ".venv/**",
     "attic/**",

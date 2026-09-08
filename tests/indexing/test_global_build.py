@@ -30,6 +30,7 @@ from daecore.workspace.registry import (
     load_registry,
     register_workspace,
 )
+from tests._helpers.model_stubs import model_free_release_stack
 from tests.indexing.build.equivalence import assert_semantic_equivalent
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
@@ -51,6 +52,21 @@ _DIM = 768
 class _FakeEmbedder:
     def embed(self, texts, batch_size=None, parallel=None):
         return [np.ones(_DIM, dtype=np.float32) for _ in texts]
+
+
+@pytest.fixture(autouse=True)
+def _model_io(tmp_path, monkeypatch):
+    bundle = tmp_path / 'embedder-bundle'
+    bundle.mkdir()
+    (bundle / 'model.onnx').write_bytes(b'controlled global-build model')
+    with model_free_release_stack():
+        # Global and scoped builders must see the same staged bytes. A
+        # missing bundle deliberately forces a full rebuild in production.
+        for name in ('stage_embedder_bundle', 'resolve_staged_embedder_bundle'):
+            monkeypatch.setattr(
+                f'daecore.retrieval.build.identity.{name}', lambda _model: bundle,
+            )
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -134,7 +150,7 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
             storage.get_meta(conn, "last_candidate_build_metrics") or "null"
         )
         assert build_metrics["schema_version"] == (
-            "daecore.candidate-build-metrics.v1"
+            "daecore.candidate-build-metrics.v2"
         )
         assert build_metrics["candidate_adopted"] is False
         # No private CHECKPOINT table survives publication. `build_publication`

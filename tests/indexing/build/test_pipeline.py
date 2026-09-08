@@ -71,8 +71,8 @@ def test_serving_vector_cache_requires_exact_embedding_semantics(tmp_path: Path)
     assert pipeline._serving_vectors_compatible(serving, _contract()) is True
 
 
-@pytest.mark.parametrize('schema', ['19', '99', ''])
-def test_unknown_predecessor_is_not_admitted_for_vector_reuse(tmp_path, schema):
+@pytest.mark.parametrize('schema', ['19', '20', '99', ''])
+def test_incompatible_schema_is_not_admitted_for_vector_reuse(tmp_path, schema):
     serving = storage.open_db(tmp_path / 'serving.db')
     try:
         storage.init_schema(serving, embed_dim=3)

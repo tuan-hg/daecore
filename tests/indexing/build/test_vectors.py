@@ -95,45 +95,6 @@ def test_copied_occurrences_are_embedded_once_and_all_membership_is_sealed(tmp_p
         candidate.close()
 
 
-@pytest.mark.parametrize('renamed', [False, True])
-def test_retained_schema_20_vectors_rebuild_into_shared_text_ownership(tmp_path, renamed):
-    serving = storage.open_db(tmp_path / 'predecessor.db')
-    candidate = _open_candidate(tmp_path / 'candidate.db')
-    try:
-        serving.execute('CREATE TABLE chunks(id TEXT PRIMARY KEY, content TEXT, memory_id TEXT)')
-        serving.execute('CREATE VIRTUAL TABLE vec_chunks USING vec0(embedding float[3] distance_metric=cosine)')
-        storage.set_meta(serving, 'schema_version', '20')
-        chunk = _chunk('retained exact content')
-        packed = storage.pack_float32([1.0, 2.0, 3.0])
-        serving.execute(
-            'INSERT INTO chunks(rowid, id, content) VALUES(17, ?, ?)',
-            (storage.resolve_chunk_id(chunk), chunk['content']),
-        )
-        serving.execute('INSERT INTO vec_chunks(rowid, embedding) VALUES(17, ?)', (packed,))
-        storage.stage_chunk(candidate, chunk=_chunk(
-            chunk['content'], path='renamed.md' if renamed else None,
-        ), now_epoch=1)
-        if renamed:
-            # The predecessor has no persisted text lookup. Its whole-corpus
-            # content pass is justified only for a substantial missing batch.
-            for number in range(32):
-                storage.stage_chunk(candidate, chunk=_chunk(f'new {number}'), now_epoch=1)
-        serving.commit()
-        candidate.commit()
-        result = reuse_serving_vectors(candidate, serving)
-        assert result.reused == 1
-        assert result.reused_by_content == int(renamed)
-        assert result.reused_by_id == int(not renamed)
-        row = candidate.execute(
-            'SELECT a.atom_id, v.embedding FROM search_atoms a JOIN vec_chunks v ON v.rowid=a.atom_id',
-        ).fetchone()
-        assert row[0] != 17
-        assert bytes(row[1]) == packed
-    finally:
-        serving.close()
-        candidate.close()
-
-
 def test_warm_reuse_counts_shared_vectors_and_physical_bytes(tmp_path):
     from tests._helpers.chunks import make_chunk, project_chunks
 
@@ -152,8 +113,7 @@ def test_warm_reuse_counts_shared_vectors_and_physical_bytes(tmp_path):
         candidate.commit()
 
         result = reuse_serving_vectors(candidate, serving, batch_size=7)
-        assert result.reused == result.reused_by_content == 1
-        assert result.reused_by_id == 0
+        assert result.reused == 1
         assert result.bytes_copied == 12
         assert candidate.execute('SELECT count(*) FROM vec_chunks').fetchone()[0] == 1
         assert candidate.execute('SELECT count(*) FROM chunk_vectors').fetchone()[0] == 80
@@ -232,8 +192,6 @@ def test_reuse_serving_vectors_matches_byte_identical_content_after_id_change(
         copied = reuse_serving_vectors(candidate, serving, batch_size=1)
 
         assert copied.reused == 1
-        assert copied.reused_by_id == 0
-        assert copied.reused_by_content == 1
         assert candidate.execute("SELECT COUNT(*) FROM vec_chunks").fetchone()[0] == 1
     finally:
         serving.close()
@@ -312,7 +270,7 @@ def test_content_reuse_never_writes_through_serving_connection(
         finally:
             reader.close()
 
-        assert copied.reused_by_content == 1
+        assert copied.reused == 1
     finally:
         serving.close()
         candidate.close()

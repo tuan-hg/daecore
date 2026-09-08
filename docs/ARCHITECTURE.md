@@ -329,9 +329,10 @@ into the shared index for retrieval.
 
 The canonical store also keeps compact query metadata, a keyword index, and
 dated activity entries inside the same encryption boundary. A record or event
-and its query metadata commit together. Update converts the supported predecessor
-in resumable batches before service reopens. Restore verifies the sealed checkpoint
-first, then converts its restored copy; canonical payloads and identities stay intact.
+and its query metadata commit together. Serving, update, and checkpoint restore
+require the current store format. One-time conversion belongs to external
+preparation, which must preserve canonical history and pass the current validators
+before activation. Sealed checkpoints remain unchanged.
 
 Each index generation contains these coordinated tables:
 

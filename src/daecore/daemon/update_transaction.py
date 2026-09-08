@@ -368,7 +368,6 @@ def _capture_predecessor(directory, state, fence) -> None:
 def _capture_preimage(config, request, directory, state, fence) -> None:
     from daecore.backup import core
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-    from daecore.config.update import snapshot_configuration
     from daecore.security.key_material import encrypted_artifacts_present, resolve_master
     from daecore.testing.crashpoints import crashpoint
 
@@ -389,7 +388,6 @@ def _capture_preimage(config, request, directory, state, fence) -> None:
         shutil.rmtree(staging)
     staging.mkdir()
     core._snapshot_restore_targets(config, staging, journal_id=request["id"], family=_FAMILY)
-    snapshot_configuration(staging, expected_active_sha256=fence.manifest.frozen_identity.config_sha256)
     if (directory / "preimage").exists():
         shutil.rmtree(directory / "preimage")
     staging.rename(directory / "preimage")
@@ -465,35 +463,16 @@ def _converge_data(config, fence) -> dict:
 
 
 def _converge(config, request, directory, state, fence) -> None:
-    from daecore.backup.checkpoint.verify import load_manifest
-    from daecore.config.update import apply_configuration
     from daecore.daemon import runtime, update
     from daecore.daemon.maintenance.manifest import MaintenancePhase
     from daecore.inference import profile
     from daecore.inference.accelerator import runtime_install_plan
     from daecore.inference.model.prepare import prepare_models
-    from daecore.security.key_material import derive_project_key, resolve_master
-    from daecore.storage.encrypted import open_encrypted_db
-    from daecore.storage.query_projection import upgrade_queries
     from daecore.testing.crashpoints import crashpoint
 
     _capture_preimage(config, request, directory, state, fence)
     if fence.manifest.phase is MaintenancePhase.FENCED:
         fence.mark_cutover()
-    apply_configuration(directory / 'preimage')
-    checkpoint, _ = load_manifest(Path(state['checkpoint']['path']))
-    projects = checkpoint['canonical']['projects']
-    if projects:
-        master = resolve_master(config=config).key
-        for project in projects:
-            store_path = paths.home() / 'projects' / project['id'] / 'store.enc'
-            if not store_path.is_file() or store_path.is_symlink():
-                raise RuntimeError('a checkpointed canonical store is unavailable during query conversion')
-            conn = open_encrypted_db(store_path, derive_project_key(master, project['id']))
-            try:
-                upgrade_queries(conn, after_batch=lambda progress: crashpoint('update-query-' + progress['phase']))
-            finally:
-                conn.close()
     if "new_profile" not in state:
         selected, mode, source, reason = _select_profile(request)
         record = profile.build_activation_record(
@@ -561,7 +540,6 @@ def _converge(config, request, directory, state, fence) -> None:
 
 
 def _verify_candidate(config, request, state, *, check_data: bool = True) -> None:
-    from daecore.config.update import verify_configuration
     from daecore.daemon import runtime, update
     from daecore.daemon.activation import _profile_payload_matches
     from daecore.inference import profile
@@ -583,14 +561,23 @@ def _verify_candidate(config, request, state, *, check_data: bool = True) -> Non
     ):
         raise RuntimeError("selected runtime provenance is not the candidate receipt")
     if check_data:
-        verify_configuration(_directory(request['id']) / 'preimage')
+        from daecore.config.loader import _resolve_daemon_authority
+        from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+
+        _, authority = _resolve_daemon_authority()
+        current_sha256 = authority.content_sha256 if authority.path is not None else None
+        manifest = read_maintenance_manifest()
+        if (manifest is None or manifest.operation_journal_id != request['id']
+                or manifest.frozen_identity is None):
+            raise RuntimeError('candidate verification requires its frozen maintenance identity')
+        if current_sha256 != manifest.frozen_identity.config_sha256:
+            raise RuntimeError('configuration changed during update; candidate cannot be certified')
         if plan_current(config, verify_stamps=True):
             raise RuntimeError("selected candidate still owes a data migration")
 
 
 def _rollback(config, request, directory, state, fence) -> None:
     from daecore.backup import core
-    from daecore.config.update import apply_configuration
     from daecore.daemon import runtime, update
     from daecore.daemon.maintenance.manifest import MaintenancePhase
     from daecore.inference import profile
@@ -624,7 +611,6 @@ def _rollback(config, request, directory, state, fence) -> None:
     if fence.manifest.phase is not MaintenancePhase.ROLLBACK:
         fence.begin_rollback(reason="normal update did not complete before reopening")
     core._restore_rollback(config, directory / "preimage", journal_id=request["id"], family=_FAMILY)
-    apply_configuration(directory / 'preimage', rollback=True)
     crashpoint("update-predecessor-data-restored")
     old = Path(request["old_runtime"]) if request["old_runtime"] else None
     runtime.restore_current_target(old)
@@ -690,7 +676,6 @@ def _finalize(directory: Path, state: dict) -> None:
 
 
 def _cleanup_committed(request, directory, state):
-    from daecore.config.update import cleanup_configuration
     from daecore.daemon.activation import _emit_flip_event, _emit_rollback_event, gc_runtimes
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect, Initiator
@@ -700,7 +685,6 @@ def _cleanup_committed(request, directory, state):
         raise RuntimeError("update cleanup requires a durable domain decision")
     with operation_scope("daecore.internal.runtime.update.cleanup", initiator=Initiator.INTERNAL):
         require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
-        cleanup_configuration(directory / 'preimage')
         for name in ("preimage", ".preimage-stage"):
             preimage = directory / name
             if preimage.is_symlink() or preimage.resolve().parent != directory.resolve():
@@ -786,7 +770,7 @@ UPDATE_RECOVERY_ADAPTER = _UpdateRecoveryAdapter()
 
 def _execute(request, directory, *, restart_service: bool = True):
     from daecore.config.schema import ConfigError
-    from daecore.config.update import prepare_configuration
+    from daecore.config.loader import _resolve_daemon_authority
     from daecore.daemon.maintenance.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.recovery import recover_offline_maintenance
     from daecore.daemon.maintenance.status import read_maintenance_status
@@ -797,13 +781,8 @@ def _execute(request, directory, *, restart_service: bool = True):
     state = _state(directory)
     status = read_maintenance_status()
     try:
-        preimage = None
-        if status.active and state.get('preimage_sha256'):
-            preimage = directory / 'preimage'
-            if _FAMILY.snapshot_sha256(preimage) != state['preimage_sha256']:
-                raise RuntimeError('update predecessor snapshot changed')
-        prepared = prepare_configuration(preimage=preimage)
-        config = prepared.config
+        config, authority = _resolve_daemon_authority()
+        configuration_sha256 = authority.content_sha256 if authority.path is not None else None
         if not status.active and not state.get("decided"):
             selected, _, _, _ = _select_profile(request)
             ensure_runtime_provider(
@@ -863,7 +842,7 @@ def _execute(request, directory, *, restart_service: bool = True):
             fence.restart_on_reopen = False
             with fence:
                 try:
-                    if prepared.active_sha256 != fence.manifest.frozen_identity.config_sha256:
+                    if configuration_sha256 != fence.manifest.frozen_identity.config_sha256:
                         raise ConfigError('configuration changed during update preparation; retry the update')
                     _converge(config, request, directory, state, fence)
                 except Exception as exc:

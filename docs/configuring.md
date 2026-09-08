@@ -195,9 +195,9 @@ moves that deadline.
 
 Generated/imported memory remains installation-global. Corpus scope follows
 each request's `workspaces` argument; it defaults to the current workspace.
-Ranking is fixed by the release. The normal updater removes retired `[fusion]`,
-`[recall.cross_workspace]`, and source `reconstitute` settings while preserving
-the remaining configuration and its comments.
+Ranking is fixed by the release. Configuration must use the current schema
+before update starts. One-time cleanup of retired settings is performed
+separately; the normal updater does not rewrite authored configuration.
 
 See [environment variables](env-vars.md) for the remaining process and
 operational controls. Retired model, index, and config-path overrides are not

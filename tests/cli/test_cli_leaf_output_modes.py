@@ -64,8 +64,8 @@ def _render_machine(stream: io.StringIO) -> str:
             "daecore.reconcile.plan_current", return_value=(),
         ),
         mock.patch(
-            "daecore.config.update.prepare_configuration",
-            return_value=SimpleNamespace(config=SimpleNamespace(), requires_conversion=False),
+            "daecore.config.load_config",
+            return_value=SimpleNamespace(),
         ),
     ):
         assert drift_commands.cmd_drift_plan(SimpleNamespace()) == 0

@@ -639,15 +639,10 @@ def _render_refresh_build_receipt(result: dict) -> int:
     metrics = result.get('metrics')
     metrics = metrics if isinstance(metrics, dict) else {}
     reused_candidate = int(metrics.get('vectors_reused_candidate', 0) or 0)
-    reused_by_id = int(metrics.get('vectors_reused_serving_by_id', 0) or 0)
-    reused_by_content = int(
-        metrics.get('vectors_reused_serving_by_content', 0) or 0
-    )
+    reused_serving = int(metrics.get('vectors_reused_serving', 0) or 0)
     reuse_breakdown = []
-    if reused_by_id:
-        reuse_breakdown.append(f'{reused_by_id} by stable identity')
-    if reused_by_content:
-        reuse_breakdown.append(f'{reused_by_content} by byte-identical text')
+    if reused_serving:
+        reuse_breakdown.append(f'{reused_serving} by byte-identical text')
     if reused_candidate:
         reuse_breakdown.append(f'{reused_candidate} resumed from the candidate')
     reused_text = f'{reused} reused'

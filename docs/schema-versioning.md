@@ -60,8 +60,8 @@ the wire, the private request state, the publication receipt, and the typed
 result), and evaluation artifacts own their own versions near their
 serializers. They are not aliases for the live storage schemas above.
 
-The current runtime declares retrieval-index `SCHEMA_VERSION` **20**,
-canonical-store `ENCRYPTED_SCHEMA_VERSION` **11**, memory-payload
+The current runtime declares retrieval-index `SCHEMA_VERSION` **21**,
+canonical-store `ENCRYPTED_SCHEMA_VERSION` **12**, memory-payload
 `MEMORY_SCHEMA_VERSION` **10**, and encrypted-meta
 `ENCRYPTED_META_SCHEMA_VERSION` **5**. These are independent equality tokens;
 their matching decimal values do not make them one version. Payload schema 8
@@ -72,7 +72,9 @@ events to the exact vocabulary the runtime reads and writes. Store schema 10
 and payload schema 9 replaced classified annotations with one event-linked
 additive-note shape. Store schema 11 and payload schema 10 add an opaque
 record-incarnation identity plus the reverse reference index used by final
-erasure; the public content-derived identity is unchanged.
+erasure; the public content-derived identity is unchanged. Store schema 12
+adds indexed query metadata and chronology. Index schema 21 gives each exact
+passage one vector and keyword entry, with separate occurrence identities.
 
 Encrypted-meta schema 5 removes the producerless `chain_anchors` and
 `assurance_chain_checkpoints` tables and the obsolete
@@ -90,9 +92,8 @@ Workspace registry schema 2 and native-consent schema 2 are one coordinated
 native-source identity cut. The registry now persists each workspace's stable
 human source reference, and consent rows carry exact provider, source, path,
 segment, and lifecycle identity. The runtime reads only those current shapes;
-it does not derive missing fields from predecessor files. A milestone-scoped,
-preview-first converter binds schema 1 to schema 2 and is removed after the
-supported installation is converted. `REGISTRY_SIGNATURE_VERSION` separately
+it does not derive missing fields from predecessor files. One-time conversion
+and its checks belong outside the tracked runtime. `REGISTRY_SIGNATURE_VERSION` separately
 owns the corpus-membership digest recipe, so adding registry metadata does not
 re-key an unchanged workspace population.
 
@@ -133,15 +134,14 @@ read-only recovery never rewrites it, and a newer unknown revision is refused.
 Record-hold validation has a separate validator revision. Changing parser or
 validator semantics can therefore recheck held rows without pretending the
 memory payload changed, while a payload change still moves
-`MEMORY_SCHEMA_VERSION` and is refused by a runtime that does not own an exact
-conversion.
+`MEMORY_SCHEMA_VERSION` and is refused by a runtime that does not read that format.
 
 A constant names what the runtime reads and writes, not what an installation
 already holds on disk. Installed state changes only when an upgrade acts on it:
 a store stamped with an earlier encrypted schema is refused without mutation
 until its data is brought to the current schema, and the served index keeps its
 generation until a rebuild publishes a new one. Existing index generations are
-never altered in place — `daecore refresh --all` builds a fresh schema-20
+never altered in place — `daecore refresh --all` builds a fresh schema-21
 generation before the pointer changes.
 
 ## Steady-state rule: one schema per surface
@@ -156,20 +156,20 @@ state while opening it.
   it; the old generation is never rewritten in place.
 - A non-current canonical store, memory payload, or encrypted meta-store is
   refused without mutation. The operator must use a runtime that matches the
-  data or an explicitly designed, maintenance-fenced upgrade release.
+  data or prepare the data externally before activating the new runtime.
 
-Migration machinery is milestone-scoped. When a change cannot be expressed as
-a fresh index generation, its upgrade code must:
+One-time checking, pruning, and conversion scripts stay outside the tracked
+repository and distribution. External preparation must:
 
 1. bind the exact source and target schemas;
 2. run under the installation maintenance fence;
 3. test rollback or safe continuation after interruption;
 4. validate the activated target through normal read and write paths; and
-5. be removed from the steady-state runtime after the installed data is
-   permanently upgraded.
+5. retain a rollback runtime that reads the prepared format, without relying
+   on a hidden downgrade in the new runtime.
 
-This keeps compatibility policy explicit instead of accumulating dormant
-branches for layouts the current installation no longer has.
+The tracked runtime owns current-format validation and recurring operations
+such as checkpointing, rebuilding derived indexes, and update recovery.
 
 ## Coordination rule
 
@@ -185,11 +185,10 @@ Before changing any registered contract:
 
 1. map every writer, reader, mirror, persisted copy, and public renderer;
 2. decide whether the change is compatible, refused, rebuilt, reset, or requires
-   one fenced conversion;
+   external fenced conversion;
 3. change the single runtime owner and any intentional native-free mirror;
 4. update the boundary test and the executable registry disposition; and
-5. remove milestone-only conversion code after the supported installation is
-   converted.
+5. keep any one-time preparation and its fixtures outside the repository.
 
 A version bump is required when the same token would otherwise let a current
 reader accept bytes with a meaning it does not implement. A bump is not required

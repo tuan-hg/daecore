@@ -744,10 +744,6 @@ def run_candidate_pipeline(
                     checkpoint_cadence=checkpoint_cadence,
                 )
             metrics.vectors_reused_serving += serving_reuse.reused
-            metrics.vectors_reused_serving_by_id += serving_reuse.reused_by_id
-            metrics.vectors_reused_serving_by_content += (
-                serving_reuse.reused_by_content
-            )
             metrics.bytes_copied += serving_reuse.bytes_copied
         # Model work is per distinct text; coverage receipts remain per chunk.
         # Count and estimate pending work in one pass without expanding copies.

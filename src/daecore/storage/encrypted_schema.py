@@ -20,7 +20,7 @@ from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.sqlite_identity import sql_contract_tokens
 from daecore.storage.query_projection import (
-    EVENT_ACTIVITY_DDL, QUERY_DDL, QUERY_INDEX_DDL, QUERY_INDEXES, QUERY_TABLES, QUERY_TRIGGERS,
+    EVENT_ACTIVITY_DDL, QUERY_DDL, QUERY_INDEX_DDL, QUERY_TABLES, QUERY_TRIGGERS,
     RECORD_QUERIES_DDL, RECORDS_FTS_DDL,
 )
 
@@ -545,7 +545,7 @@ def open_store_snapshot(path: Path, key: bytes):
     conn = open_encrypted_db(path, key, mode='recovery-ro')
     try:
         conn.execute('BEGIN')
-        validate_checkpoint_schema(conn)
+        validate_encrypted_schema(conn)
         yield conn
     finally:
         try:
@@ -610,29 +610,9 @@ def _schema_inventory(
 
 def validate_encrypted_schema(conn: Any) -> None:
     """Validate the exact current store without changing durable state."""
-
-    _validate_schema(conn, version=ENCRYPTED_SCHEMA_VERSION, projection=True)
-
-
-def validate_checkpoint_schema(conn: Any) -> None:
-    """Inspect current stores and the named rollback predecessor, read-only."""
-    from daecore.storage.query_projection import PREDECESSOR_SCHEMA, PROGRESS_KEY
-
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='daecore_meta'").fetchone() is None:
-        raise EncryptedSchemaMismatchError('encrypted store is missing required table: daecore_meta')
-    row = conn.execute("SELECT value FROM daecore_meta WHERE key='encrypted_schema_version'").fetchone()
-    if row is not None and str(row[0]) == str(PREDECESSOR_SCHEMA):
-        pending = conn.execute('SELECT 1 FROM daecore_meta WHERE key=?', (PROGRESS_KEY,)).fetchone()
-        _validate_schema(conn, version=PREDECESSOR_SCHEMA, projection=pending is not None)
-    else:
-        validate_encrypted_schema(conn)
-
-
-def _validate_schema(conn: Any, *, version: int, projection: bool) -> None:
-
     tables, indexes, triggers, views = _schema_inventory(conn)
-    # Serving admits only the current schema. Checkpoint inspection and the
-    # fenced updater additionally recognize the named rollback predecessor.
+    # Serving and checkpoint inspection admit the same current schema.
+    version = ENCRYPTED_SCHEMA_VERSION
     if 'daecore_meta' not in tables:
         raise EncryptedSchemaMismatchError(
             'encrypted store is missing required table: daecore_meta'
@@ -648,7 +628,7 @@ def _validate_schema(conn: Any, *, version: int, projection: bool) -> None:
             "; this runtime only opens the current store schema. Convert the "
             "store before starting this runtime; the failed open did not change it"
         )
-    expected_tables = EXPECTED_ENCRYPTED_TABLES if projection else EXPECTED_ENCRYPTED_TABLES - QUERY_TABLES
+    expected_tables = EXPECTED_ENCRYPTED_TABLES
     missing_tables = sorted(expected_tables - tables)
     if missing_tables:
         raise EncryptedSchemaMismatchError(
@@ -664,7 +644,7 @@ def _validate_schema(conn: Any, *, version: int, projection: bool) -> None:
         )
     expected_triggers = {
         sql_contract_tokens(statement.replace('IF NOT EXISTS ', '', 1))[2]: statement
-        for statement in (QUERY_TRIGGERS if projection else ())
+        for statement in QUERY_TRIGGERS
     }
     if triggers != set(expected_triggers):
         raise EncryptedSchemaMismatchError(
@@ -713,8 +693,6 @@ def _validate_schema(conn: Any, *, version: int, projection: bool) -> None:
         ),
     )
     for name, expected_ddl in checked_contracts:
-        if not projection and name in QUERY_TABLES:
-            continue
         actual_row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
             (name,),
@@ -733,7 +711,7 @@ def _validate_schema(conn: Any, *, version: int, projection: bool) -> None:
                 f"encrypted {name} table does not match the current checked "
                 "contract"
             )
-    expected_indexes = EXPECTED_ENCRYPTED_INDEXES if projection else EXPECTED_ENCRYPTED_INDEXES - QUERY_INDEXES
+    expected_indexes = EXPECTED_ENCRYPTED_INDEXES
     missing_indexes = sorted(expected_indexes - indexes)
     if missing_indexes:
         raise EncryptedSchemaMismatchError(

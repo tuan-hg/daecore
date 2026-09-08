@@ -23,11 +23,9 @@ from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
 )
 
 
-@pytest.mark.parametrize('predecessor_schema', [False, True])
 def test_checkpoint_restore_replaces_canonical_state_and_rebuilds_derived_index(
     tmp_path,
     monkeypatch,
-    predecessor_schema,
 ) -> None:
     from daecore.backup.checkpoint import CanonicalCheckpointEngine
     from daecore.backup.checkpoint import restore as restore_module
@@ -38,16 +36,6 @@ def test_checkpoint_restore_replaces_canonical_state_and_rebuilds_derived_index(
     with _canonical_mutation():
         _seed_project(source_home, "source-record", "from checkpoint")
         _seed_governed_state(source_home)
-        if predecessor_schema:
-            from daecore.security.key_material import derive_project_key
-            from daecore.storage.encrypted import open_encrypted_db
-            from tests._helpers.predecessor_store import make_schema_11
-
-            conn = open_encrypted_db(source_home / 'projects/default/store.enc', derive_project_key(MASTER_KEY, 'default'))
-            try:
-                make_schema_11(conn)
-            finally:
-                conn.close()
         CanonicalCheckpointEngine(source_home, MASTER_KEY).create_explicit(checkpoint)
         _share_home_identity(source_home, destination_home)
         _seed_project(destination_home, "destination-record", "replace me")

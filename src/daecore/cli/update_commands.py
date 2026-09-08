@@ -784,10 +784,10 @@ def _index_embedding_identity() -> _ServedEmbeddingIdentity | None:
     unreadable identity so the caller requires candidate-owned convergence.
     This never treats incomplete stamps as a compatible no-op.
     """
-    from daecore.config.update import prepare_configuration
+    from daecore.config import load_config
 
     try:
-        config = prepare_configuration().config
+        config = load_config()
     except Exception as exc:  # noqa: BLE001 - the caller names the fault
         raise _ConfigUnavailableError(
             f'{type(exc).__name__}: {exc}'

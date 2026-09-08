@@ -266,11 +266,7 @@ def search_revision(conn, *, workspace_ids=None, include_memory=True, include_ve
 
 
 def chunk_vector_relation(conn) -> str:
-    """Read vectors when importing or comparing a supported predecessor index.
-
-    Schema 20 is the C1 upgrade/rollback input. Its occurrence-owned vectors
-    remain readable until that predecessor is retired; no new index writes it.
-    """
+    """Validate current vector ownership before any reuse or comparison."""
     from daecore.schema_versions import INDEX_SCHEMA_VERSION
     from daecore.storage.profiles import SchemaMismatchError
 
@@ -280,8 +276,6 @@ def chunk_vector_relation(conn) -> str:
     version = str(row[0]) if row is not None else None
     if version == str(INDEX_SCHEMA_VERSION):
         return 'chunk_vectors'
-    if version == '20':
-        return 'vec_chunks'
     raise SchemaMismatchError(f'unsupported vector projection schema: {version}')
 
 

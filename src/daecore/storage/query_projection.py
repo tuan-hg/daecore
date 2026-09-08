@@ -1,19 +1,13 @@
 """Indexed query metadata derived from canonical records and events.
 
 Canonical payloads and table layouts stay independent of these rebuildable
-tables. The backend publishes each projection in its canonical transaction;
-the updater builds them for a supported predecessor before reopening service.
+tables. The backend publishes each projection in the same transaction as
+the canonical write. Serving accepts only the current store layout.
 """
 from __future__ import annotations
 
 import hashlib
-import json
 from collections.abc import Mapping
-
-# The predecessor runtime remains a supported rollback target. This conversion
-# and its read-only inspection boundary retire with that rollback contract.
-PREDECESSOR_SCHEMA = 11
-PROGRESS_KEY = 'query_projection_conversion'
 
 RECORD_QUERY_COLUMNS = (
     'timeline_at', 'content_sha256', 'source_consent_key', 'source_path',
@@ -143,122 +137,3 @@ def write_event_activity(conn, rowid: int, values: Mapping) -> None:
     activity = event_query_values(values)
     if activity[0] is not None:
         conn.execute('INSERT INTO event_activity VALUES (?,?,?,?,?)', (rowid, *activity))
-
-
-def _progress(conn, value: dict) -> None:
-    conn.execute(
-        'INSERT INTO daecore_meta(key, value) VALUES (?,?) '
-        'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-        (PROGRESS_KEY, json.dumps(value, sort_keys=True)),
-    )
-
-
-def _payload_metadata(payload) -> Mapping:
-    # A held or malformed payload is still canonical evidence. Conversion
-    # preserves its bytes; it cannot confer imported-source consent on it.
-    try:
-        value = json.loads(payload)
-    except (ValueError, TypeError):
-        return {}
-    return value.get('metadata', {}) if isinstance(value, Mapping) else {}
-
-
-def upgrade_queries(conn, *, batch_size: int = 256, after_batch=None) -> None:
-    """Build query tables in durable batches under the caller's update fence.
-
-    Records/events keep their exact table definitions, rowids and payloads.
-    Ordinary store open never calls this function or serves partial results.
-    """
-    from daecore.operations.context import require_operation_authority
-    from daecore.operations.contract import Authority, Effect
-    from daecore.storage.encrypted_schema import (
-        ENCRYPTED_SCHEMA_VERSION, validate_checkpoint_schema, validate_encrypted_schema,
-    )
-
-    require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
-    if type(batch_size) is not int or batch_size < 1 or batch_size > 1024:
-        raise ValueError('query conversion batch size must be between 1 and 1024')
-    if conn.in_transaction:
-        raise RuntimeError('query conversion must own its batch transactions')
-    version = conn.execute("SELECT value FROM daecore_meta WHERE key='encrypted_schema_version'").fetchone()
-    if version is not None and str(version[0]) == str(ENCRYPTED_SCHEMA_VERSION):
-        validate_encrypted_schema(conn)
-        return
-    validate_checkpoint_schema(conn)
-    if version is None or str(version[0]) != str(PREDECESSOR_SCHEMA):
-        raise RuntimeError('query conversion requires the supported predecessor store')
-    row = conn.execute('SELECT value FROM daecore_meta WHERE key=?', (PROGRESS_KEY,)).fetchone()
-    if row is None:
-        state = {'version': 1, 'phase': 'records', 'after': None}
-        with conn:
-            # A connection context commits existing transactions; it does not
-            # start one for DDL. Publish the layout and progress atomically.
-            conn.execute('BEGIN IMMEDIATE')
-            for statement in (*QUERY_DDL, *QUERY_INDEX_DDL):
-                conn.execute(statement)
-            _progress(conn, state)
-    else:
-        state = json.loads(row[0])
-        if (not isinstance(state, dict) or set(state) != {'version', 'phase', 'after'}
-                or type(state['version']) is not int or state['version'] != 1
-                or state['phase'] not in ('records', 'events', 'ready')
-                or (state['after'] is not None and type(state['after']) is not int)):
-            raise RuntimeError('query conversion progress is invalid')
-    while state['phase'] != 'ready':
-        table = 'records' if state['phase'] == 'records' else 'events'
-        where = '' if state['after'] is None else 'WHERE rowid>? '
-        parameters = () if state['after'] is None else (state['after'],)
-        rows = conn.execute(
-            f'SELECT rowid AS canonical_rowid, * FROM {table} '
-            + where + 'ORDER BY rowid LIMIT ?', (*parameters, batch_size),
-        ).fetchall()
-        with conn:
-            if not rows:
-                state = {'version': 1, 'phase': 'events' if table == 'records' else 'ready', 'after': None}
-            else:
-                for row in rows:
-                    values = dict(row)
-                    values['metadata'] = _payload_metadata(values['payload'])
-                    rowid = int(values['canonical_rowid'])
-                    if table == 'records':
-                        write_record_query(conn, rowid, values['id'], values)
-                        conn.execute('INSERT INTO records_fts(rowid, content) VALUES (?,?)',
-                                     (rowid, values['content']))
-                    else:
-                        write_event_activity(conn, rowid, values)
-                state = {'version': 1, 'phase': table, 'after': int(rows[-1]['canonical_rowid'])}
-            _progress(conn, state)
-        if after_batch is not None:
-            after_batch(dict(state))
-    with conn:
-        count = conn.execute('SELECT count(*) FROM records').fetchone()[0]
-        if conn.execute('SELECT count(*) FROM record_queries').fetchone()[0] != count:
-            raise RuntimeError('query conversion did not cover every canonical record')
-        conn.execute("INSERT INTO records_fts(records_fts, rank) VALUES ('integrity-check', 1)")
-        conn.execute("UPDATE daecore_meta SET value=? WHERE key='encrypted_schema_version'",
-                     (str(ENCRYPTED_SCHEMA_VERSION),))
-        conn.execute('DELETE FROM daecore_meta WHERE key=?', (PROGRESS_KEY,))
-        validate_encrypted_schema(conn)
-
-
-def restore_predecessor_queries(conn) -> None:
-    """Remove only derived query state, preserving post-update canonical writes."""
-    from daecore.operations.context import require_operation_authority
-    from daecore.operations.contract import Authority, Effect
-    from daecore.sqlite_identity import sql_contract_tokens
-    from daecore.storage.encrypted_schema import validate_checkpoint_schema
-
-    require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
-    if conn.in_transaction:
-        raise RuntimeError('query rollback must own its transaction')
-    validate_checkpoint_schema(conn)
-    with conn:
-        conn.execute('BEGIN IMMEDIATE')
-        for statement in QUERY_TRIGGERS:
-            name = sql_contract_tokens(statement.replace('IF NOT EXISTS ', '', 1))[2]
-            conn.execute(f'DROP TRIGGER IF EXISTS {name}')
-        for table in ('records_fts', 'record_queries', 'event_activity'):
-            conn.execute(f'DROP TABLE IF EXISTS {table}')
-        conn.execute('DELETE FROM daecore_meta WHERE key=?', (PROGRESS_KEY,))
-        conn.execute("UPDATE daecore_meta SET value=? WHERE key='encrypted_schema_version'", (str(PREDECESSOR_SCHEMA),))
-        validate_checkpoint_schema(conn)

@@ -25,7 +25,7 @@ def cmd_drift_plan(args) -> int:
     del args  # the closed protocol accepts no arguments
     try:
         from daecore import __version__
-        from daecore.config.update import prepare_configuration
+        from daecore.config import load_config
         from daecore.inference import profile
         from daecore.reconcile import plan_current
 
@@ -41,17 +41,16 @@ def cmd_drift_plan(args) -> int:
                 f'execution profile {active.profile.profile_id} requires '
                 f'update to {successor.profile_id}; run `daecore update`'
             )
-        prepared = prepare_configuration()
-        plan = plan_current(prepared.config, verify_stamps=True)
+        plan = plan_current(load_config(), verify_stamps=True)
     except Exception as exc:  # noqa: BLE001 - internal machine boundary
         from daecore.cli import machine
 
         machine.emit_error(str(exc), schema_version=_DRIFT_JSON_SCHEMA)
         return exit_codes.FAILED
-    return _emit_drift_json(plan, runtime_version, configuration_pending=prepared.requires_conversion)
+    return _emit_drift_json(plan, runtime_version)
 
 
-def _emit_drift_json(plan, runtime_version: str, *, configuration_pending: bool = False) -> int:
+def _emit_drift_json(plan, runtime_version: str) -> int:
     """Machine surface: the plan as one versioned JSON object.
 
     Reports drift without ever executing. The internal caller keys on the
@@ -62,8 +61,6 @@ def _emit_drift_json(plan, runtime_version: str, *, configuration_pending: bool 
     from daecore.cli import machine
 
     planned = [{'name': rule.name, 'command': list(rule.command)} for rule in plan]
-    if configuration_pending:
-        planned.insert(0, {'name': 'configuration', 'command': ['update']})
     machine.emit_success({
         'drift': bool(planned),
         'planned': planned,

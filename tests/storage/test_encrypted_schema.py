@@ -114,6 +114,16 @@ def test_existing_noncurrent_store_is_refused_without_self_migration(damage: str
     assert conn.serialize() == before
 
 
+def test_wrong_query_index_definition_is_refused() -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+    conn.execute('DROP INDEX idx_records_timeline')
+    conn.execute('CREATE INDEX idx_records_timeline ON record_queries(id)')
+
+    with pytest.raises(EncryptedSchemaMismatchError, match='index differs'):
+        validate_encrypted_schema(conn)
+
+
 _UNCONSTRAINED_EVENTS_DDL = """
 CREATE TABLE events (
     rowid                INTEGER PRIMARY KEY AUTOINCREMENT,
