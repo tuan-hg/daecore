@@ -184,7 +184,7 @@ training = [
     "onnx>=1.16",
     "pyarrow>=15,<22",
 ]
-# Eval-harness deps (run_eval.py + bootstrap CIs in stats_utils.py).
+# Eval-harness deps (run_eval.py + bootstrap CIs in daecore.eval._stats).
 eval = [
     "scipy>=1.11",
     "scikit-learn>=1.4,<2",
