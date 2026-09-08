@@ -1,0 +1,313 @@
+"""Interrupted vector work stays unpublished and resumes from durable batches."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from daecore import storage
+from daecore.retrieval import indexer
+from daecore.retrieval.build import reembed
+from daecore.retrieval.build.state import BuildStateIntegrityError
+from daecore.storage import index_generations as gens
+from daecore.storage.encrypted import DB_OPERATIONAL_ERRORS
+from tests.indexing import test_indexer as indexer_tests
+
+pytestmark = pytest.mark.usefixtures('generation_publication_authority')
+
+
+@pytest.fixture
+def operation(tmp_path, monkeypatch):
+    case = indexer_tests.ReembedOnlyTests()
+    case.setUp()
+    try:
+        base = tmp_path / 'index.db'
+        texts = case._seed_real_index(base, dim=4, n=6, embedder_model='old/model')
+        config = case._build_minimal_config(tmp_path, base)
+        monkeypatch.setattr(indexer, '_reembed_content_drift', lambda _: None)
+        monkeypatch.setattr(indexer, 'EMBED_BATCH_SIZE', 2)
+        yield config, base, texts
+    finally:
+        case.doCleanups()
+
+
+def _vectors(path):
+    conn = storage.open_db_readonly(path, allow_wal=True)
+    try:
+        return {row[0]: bytes(row[1]) for row in conn.execute(
+            'SELECT a.content, v.embedding FROM search_atoms a '
+            'JOIN vec_chunks v ON v.rowid=a.atom_id ORDER BY a.atom_id'
+        )}
+    finally:
+        conn.close()
+
+
+def _checkpoint(path):
+    conn = storage.open_db_readonly(path, allow_wal=True)
+    try:
+        return json.loads(storage.get_meta(conn, 'reembed_checkpoint'))
+    finally:
+        conn.close()
+
+
+class Embedder:
+    def __init__(self, *, fail_call=None, before_batch=None):
+        self.calls = []
+        self.fail_call = fail_call
+        self.before_batch = before_batch
+
+    def embed(self, texts, **kwargs):
+        self.calls.append(list(texts))
+        if self.before_batch:
+            self.before_batch()
+        if len(self.calls) == self.fail_call:
+            raise RuntimeError('model interrupted')
+        return [np.full(768, int(text.rsplit(' ', 1)[-1]) + 1, dtype=np.float32) for text in texts]
+
+
+def test_failed_initialization_restores_copied_vectors(operation, monkeypatch):
+    config, base, texts = operation
+    original = _vectors(base)
+
+    def interrupt(*args, **kwargs):
+        raise RuntimeError('checkpoint interrupted')
+
+    with monkeypatch.context() as injected:
+        injected.setattr(reembed, 'write_checkpoint', interrupt)
+        with pytest.raises(RuntimeError, match='checkpoint interrupted'):
+            indexer.reembed_index(config)
+    target = gens.generation_path(base, 1)
+    assert _vectors(target) == original
+    assert _vectors(base) == original
+    assert gens.read_pointer(base) is None
+    conn = storage.open_db_readonly(target, allow_wal=True)
+    try:
+        assert storage.get_meta(conn, 'reembed_checkpoint') is None
+    finally:
+        conn.close()
+    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: Embedder())
+    result = indexer.reembed_index(config)
+    assert result['cached'] == 0 and result['embedded'] == len(texts)
+
+
+def test_resume_embeds_only_missing_texts_and_preserves_occurrences(operation, monkeypatch):
+    config, base, texts = operation
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    conn = storage.open_db(base)
+    storage.set_meta(conn, 'resumable_build_receipt', 'inherited full-build attestation')
+    duplicate = project_chunks([make_chunk(
+        texts[0], source='lessons', source_path='other-copy.md',
+    )], source_name='lessons')[0]
+    storage.stage_chunk(conn, chunk=duplicate, now_epoch=0)
+    conn.commit()
+    tables = ('chunks', 'chunk_parents', 'chunk_search_atoms', 'search_atoms', 'chunks_fts')
+    before = {name: [tuple(row) for row in conn.execute(f'SELECT * FROM {name} ORDER BY 1')]
+              for name in tables}
+    conn.close()
+    original = _vectors(base)
+    candidate = gens.generation_path(base, 1)
+
+    def prove_no_write_lock_during_inference():
+        writer = storage.open_db(candidate)
+        try:
+            writer.execute('BEGIN IMMEDIATE')
+            writer.rollback()
+        finally:
+            writer.close()
+
+    model = Embedder(fail_call=2, before_batch=prove_no_write_lock_during_inference)
+    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: model)
+    with pytest.raises(RuntimeError, match='model interrupted'):
+        indexer.reembed_index(config)
+    saved = _vectors(candidate)
+    assert len(saved) == 2
+    assert _vectors(base) == original
+    assert gens.read_pointer(base) is None
+    assert not _checkpoint(candidate)['ready']
+
+    resumed = Embedder(before_batch=prove_no_write_lock_during_inference)
+    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: resumed)
+    result = indexer.reembed_index(config)
+    assert result['cached'] == 2 and result['embedded'] == 4 and result['chunk_count'] == 7
+    assert {t for batch in resumed.calls for t in batch} == set(texts) - saved.keys()
+    assert gens.resolve_index_path(base) == candidate
+    assert not list(base.parent.glob('*.quarantined-*'))
+    final = _vectors(base)
+    assert final.keys() == set(texts)
+    for text, blob in final.items():
+        np.testing.assert_array_equal(np.frombuffer(blob, dtype='<f4'),
+                                      np.full(768, int(text.rsplit(' ', 1)[-1]) + 1))
+    conn = storage.open_db_readonly(base)
+    try:
+        assert storage.get_meta(conn, 'resumable_build_receipt') is None
+        for name in tables:
+            assert [tuple(row) for row in conn.execute(f'SELECT * FROM {name} ORDER BY 1')] == before[name]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize('failure', ['metadata', 'publication'])
+def test_completed_vectors_resume_without_loading_model(operation, monkeypatch, failure):
+    config, base, texts = operation
+    original = _vectors(base)
+    model = Embedder()
+    with monkeypatch.context() as injected:
+        injected.setattr(indexer, 'make_embedder', lambda **_: model)
+        if failure == 'metadata':
+            set_meta = storage.set_meta
+
+            def fail_metadata(conn, key, value):
+                if key == 'embedder_dim':
+                    raise RuntimeError('metadata interrupted')
+                return set_meta(conn, key, value)
+
+            injected.setattr(storage, 'set_meta', fail_metadata)
+        else:
+            def fail_publication(*args, **kwargs):
+                raise RuntimeError('publication interrupted')
+
+            injected.setattr(gens, 'commit_generation', fail_publication)
+        with pytest.raises(RuntimeError, match='interrupted'):
+            indexer.reembed_index(config)
+    target = gens.generation_path(base, 1)
+    saved = _vectors(target)
+    assert len(saved) == len(texts)
+    assert _vectors(base) == original
+    assert _checkpoint(target)['ready'] is (failure == 'publication')
+
+    def forbidden_load(**kwargs):
+        pytest.fail('completed vectors must not load a model again')
+
+    monkeypatch.setattr(indexer, 'make_embedder', forbidden_load)
+    result = indexer.reembed_index(config)
+    assert result['cached'] == len(texts) and result['embedded'] == 0
+    assert _vectors(base) == saved
+    assert _checkpoint(target)['ready']
+
+
+@pytest.mark.parametrize('change', ['source', 'configuration', 'embedding'])
+def test_changed_inputs_cannot_resume_old_vectors(operation, monkeypatch, change):
+    config, base, texts = operation
+    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: Embedder(fail_call=2))
+    with pytest.raises(RuntimeError, match='model interrupted'):
+        indexer.reembed_index(config)
+    target = gens.generation_path(base, 1)
+    saved = _vectors(target)
+    if change == 'source':
+        from daecore.storage.search_atoms import advance_search_revision
+
+        conn = storage.open_db(base)
+        advance_search_revision(conn)
+        conn.commit()
+        conn.close()
+    elif change == 'configuration':
+        config = replace(config, is_global=True, registry_signature='changed')
+    else:
+        from daecore.retrieval.build import identity
+
+        monkeypatch.setattr(identity, 'embedding_semantic_sha256_for_config', lambda *a, **k: 'f' * 64)
+    model = Embedder()
+    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: model)
+    result = indexer.reembed_index(config)
+    assert result['cached'] == 0 and result['embedded'] == len(texts)
+    assert len([t for batch in model.calls for t in batch]) == len(texts)
+    quarantined = [p for p in base.parent.glob('*.quarantined-*') if not p.name.endswith(('-wal', '-shm'))]
+    assert len(quarantined) == 1
+    assert _vectors(quarantined[0]) == saved
+
+
+@pytest.mark.parametrize('change_at', ['inference', 'activation'])
+def test_source_changes_prevent_publication(operation, monkeypatch, change_at):
+    config, base, _ = operation
+    from daecore.storage.search_atoms import advance_search_revision
+
+    def change_source():
+        conn = storage.open_db(base)
+        advance_search_revision(conn)
+        conn.commit()
+        conn.close()
+
+    model = Embedder(before_batch=change_source if change_at == 'inference' else None)
+    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: model)
+
+    def activate(*args, source_drift_validator, **kwargs):
+        change_source()
+        drift = source_drift_validator()
+        assert drift is not None
+        raise reembed.ReembedSourceChanged(drift)
+
+    with pytest.raises(reembed.ReembedSourceChanged, match='index changed'):
+        indexer.reembed_index(config, generation_activator=activate if change_at == 'activation' else None)
+    assert gens.read_pointer(base) is None
+    assert gens.generation_path(base, 1).exists()
+
+
+@pytest.mark.parametrize('bad_output', ['count', 'dimension', 'nonfinite'])
+def test_invalid_batch_saves_no_partial_vectors(operation, monkeypatch, bad_output):
+    config, base, _ = operation
+
+    class InvalidEmbedder(Embedder):
+        def embed(self, texts, **kwargs):
+            outputs = super().embed(texts, **kwargs)
+            if len(self.calls) == 2:
+                if bad_output == 'count':
+                    outputs.pop()
+                elif bad_output == 'dimension':
+                    outputs[-1] = np.ones(4, dtype=np.float32)
+                else:
+                    outputs[-1][0] = np.nan
+            return outputs
+
+    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: InvalidEmbedder())
+    with pytest.raises((BuildStateIntegrityError, *DB_OPERATIONAL_ERRORS)):
+        indexer.reembed_index(config)
+    assert len(_vectors(gens.generation_path(base, 1))) == 2
+    assert len(_vectors(base)) == 6
+    assert gens.read_pointer(base) is None
+
+
+@pytest.mark.parametrize('batch_size', [2, 6])
+def test_process_death_keeps_committed_batch_for_resume(operation, monkeypatch, batch_size):
+    from unittest.mock import Mock
+
+    config, base, texts = operation
+    # Prepare the same candidate through the public operation, before inference.
+    monkeypatch.setattr(indexer, 'make_embedder', lambda **_: Embedder(fail_call=1))
+    with pytest.raises(RuntimeError, match='model interrupted'):
+        indexer.reembed_index(config)
+    target = gens.generation_path(base, 1)
+    child = r'''
+import sys
+from daecore import storage
+from daecore.security import key_material
+from daecore.retrieval.build.vectors import embed_missing_texts
+key_material.provisioning_order = tuple
+class Embedder:
+    def embed(self, texts, **kwargs):
+        return [[int(text.rsplit(' ', 1)[-1]) + 1.0] * 768 for text in texts]
+connection = storage.open_db(sys.argv[1])
+embed_missing_texts(connection, Embedder(), batch_size=int(sys.argv[2]), include_memory=True)
+raise AssertionError('armed process should have exited before cleanup')
+'''
+    env = dict(os.environ, DAECORE_CRASHPOINT='drill:build-embed-batch-committed')
+    done = subprocess.run([sys.executable, '-c', child, str(target), str(batch_size)], env=env,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 97, done.stdout + done.stderr
+    saved = _vectors(target)
+    assert len(saved) == batch_size
+    assert gens.read_pointer(base) is None
+    model = Embedder()
+    load = Mock(return_value=model)
+    monkeypatch.setattr(indexer, 'make_embedder', load)
+    result = indexer.reembed_index(config)
+    assert result['cached'] == batch_size and result['embedded'] == len(texts) - batch_size
+    if batch_size == len(texts):
+        load.assert_not_called()
+    assert {t for batch in model.calls for t in batch} == set(texts) - saved.keys()
+    assert all(_vectors(base)[text] == blob for text, blob in saved.items())

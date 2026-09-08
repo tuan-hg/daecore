@@ -3949,15 +3949,11 @@ def reembed_index(
     current, so a full build (which re-reads sources AND swaps the embedder)
     runs instead.
 
-    Atomicity: re-vectors a fresh GENERATION copy of the serving index
-    (``VACUUM INTO``), installed by atomic pointer flip only after the swap
-    transaction commits and quick_check passes — the serving file is never
-    written, so any failure simply discards the copy. The vector swap +
-    embedder-meta update run in ONE transaction (vec0 DDL is transactional).
-
-    A live daemon notices the pointer flip on its next request and reopens
-    the new generation (server generation check); older daemons serve the
-    prior generation until restarted.
+    Each vector batch commits into an unpublished generation copy. Compatible
+    interrupted work resumes from its missing vectors; source, configuration,
+    and provider changes cannot reuse that progress. Metadata is finalized and
+    source currency rechecked before the atomic pointer flip. Readers keep the
+    serving generation until publication; failure never deletes their file.
     """
     from daecore.storage import index_generations as gens
 
@@ -4033,39 +4029,54 @@ def reembed_index(
         config,
         embedder_bundle_path=staged_bundle,
     )
+    from daecore.retrieval.build import reembed as checkpoint
+
     with gens.generation_lease(base_path):
-        gens.refuse_next_generation_candidate(base_path)
-        target = gens.begin_generation(base_path)
-        storage.snapshot_index_copy(db_path, target)
-        try:
-            result = _reembed_core(
-                config,
-                str(target),
-                effective_embedder,
-                effective_dim,
-                embedding_fingerprint=embedding_fingerprint,
+        if str(gens.resolve_index_path(base_path)) != db_path:
+            raise checkpoint.ReembedSourceChanged('serving generation changed; repeat the refresh')
+        identity = {
+            'source': checkpoint.read_source_identity(db_path),
+            'embedding': embedding_fingerprint,
+            'configuration': (config.registry_signature or '') if config.is_global else config.index_signature(),
+            'dimension': effective_dim,
+        }
+        adoption = gens.adopt_or_begin_generation(
+            base_path, adopt_probe=lambda path: checkpoint.compatible_candidate(path, identity),
+        )
+        target = adoption.target
+        if not adoption.adopted:
+            storage.snapshot_index_copy(db_path, target)
+            candidate = storage.open_db(target)
+            try:
+                if checkpoint.source_identity(candidate, db_path) != identity['source']:
+                    raise checkpoint.ReembedSourceChanged('index changed while copied; repeat the refresh')
+                checkpoint.initialize(candidate, identity)
+            finally:
+                candidate.close()
+        # Keep unpublished progress on every interruption. A publication error
+        # may already have installed this file, so neither side is deleted.
+        result = _reembed_core(
+            config, str(target), effective_embedder, effective_dim,
+            embedding_fingerprint=embedding_fingerprint, checkpoint_identity=identity,
+        )
+        source_rebuild_nonce = result.pop('_source_rebuild_nonce', None)
+
+        def source_drift():
+            if checkpoint.read_source_identity(db_path) != identity['source']:
+                return 'index changed during re-embedding'
+            return _reembed_content_drift(config)
+
+        drift = source_drift()
+        if drift is not None:
+            raise checkpoint.ReembedSourceChanged(f'{drift}; repeat the refresh')
+        if generation_activator is None:
+            gens.commit_generation(base_path, target)
+        else:
+            generation_activator(
+                base_path, target, None,
+                expected_source_rebuild_nonce=source_rebuild_nonce,
+                source_drift_validator=source_drift,
             )
-            source_rebuild_nonce = result.pop('_source_rebuild_nonce', None)
-            if generation_activator is None:
-                gens.commit_generation(
-                    base_path, target,
-                )  # quick_check + atomic pointer flip
-            else:
-                generation_activator(
-                    base_path,
-                    target,
-                    None,
-                    expected_source_rebuild_nonce=source_rebuild_nonce,
-                    source_drift_validator=lambda: _reembed_content_drift(config),
-                )
-        except BaseException as exc:
-            # A commit failure at or after the pointer replacement may leave
-            # the pointer naming this generation; deleting it then strands
-            # every reader on a dangling pointer that forbids legacy fallback.
-            # Only a provably pre-commit failure discards the target.
-            if not gens.generation_may_be_referenced(exc):
-                _discard_generation(target)
-            raise
         gens.prune_generations(base_path)
 
     duration_ms = (time.perf_counter() - started) * 1000
@@ -4098,63 +4109,55 @@ def _reembed_core(
     effective_embedder: str,
     effective_dim: int,
     *,
-    embedding_fingerprint: str | None = None,
+    embedding_fingerprint: str,
+    checkpoint_identity: dict,
 ) -> dict:
-    """Re-vector body: read every chunk's content, re-embed through the owned
-    model route, and
-    atomically swap ``vec_chunks`` + embedder meta. Caller (``reembed_index``)
-    owns the snapshot/restore wrapper."""
+    """Resume vectors in an unpublished generation and seal its final metadata."""
+    from daecore.retrieval.build import reembed as checkpoint
+    from daecore.retrieval.build.state import WalCheckpointCadence
+    from daecore.retrieval.build.vectors import embed_missing_texts
+
     conn = storage.open_db(db_path)
     try:
         text_count = int(conn.execute('SELECT count(*) FROM search_atoms').fetchone()[0])
-        source_rebuild_nonce = storage.get_meta(conn, 'rebuild_nonce')
+        source_rebuild_nonce = checkpoint_identity['source']['rebuild_nonce']
+        ready = checkpoint.read_checkpoint(conn, checkpoint_identity)
+        if ready is None:
+            raise RuntimeError('re-embed checkpoint does not match this operation')
+        cached = int(conn.execute('SELECT count(*) FROM vec_chunks').fetchone()[0])
+        if ready:
+            checkpoint.verify_coverage(conn)
+            return {
+                'chunk_count': storage.get_chunk_count(conn), 'cached': cached,
+                'embedded': 0, 'mode': 'reembed', '_source_rebuild_nonce': source_rebuild_nonce,
+            }
 
-        # Filtered so the printed list is what embedding actually runs on —
-        # a demoted provider printed as active is a silent-downgrade report.
-        providers = _embed_providers_for_model(effective_embedder)
-        if providers:
-            from daecore.term import emit_line
-            emit_line(f"  embedder providers: {providers}", stream=sys.stderr)
-        with _term_task('Loading embedder', stream=sys.stderr) as _t:
-            model = make_embedder(providers=providers, model_id=effective_embedder)
-            _t.stop(detail=effective_embedder)
-        now_epoch = int(time.time())
+        embedded = 0
+        if cached < text_count:
+            # Filtered so the printed list is what embedding actually runs on —
+            # a demoted provider printed as active is a silent-downgrade report.
+            providers = _embed_providers_for_model(effective_embedder)
+            if providers:
+                from daecore.term import emit_line
+                emit_line(f"  embedder providers: {providers}", stream=sys.stderr)
+            with _term_task('Loading embedder', stream=sys.stderr) as _t:
+                model = make_embedder(providers=providers, model_id=effective_embedder)
+                _t.stop(detail=effective_embedder)
+            try:
+                with Progress('Re-embedding index', text_count) as progress:
+                    metrics = embed_missing_texts(
+                        conn, model, batch_size=EMBED_BATCH_SIZE, include_memory=True,
+                        checkpoint_cadence=WalCheckpointCadence(),
+                        on_progress=lambda completed, _pending: progress.update(cached + completed),
+                    )
+            finally:
+                del model
+            embedded = metrics.embedded
+        checkpoint.verify_coverage(conn)
         from uuid import uuid4 as _uuid4
-        cur = conn.cursor()
-        cur.execute('BEGIN')
+
+        conn.execute('BEGIN')
         try:
-            storage.recreate_vec_chunks(conn, effective_dim)
-            embedded = 0
-            last_atom = 0
-            with Progress('Re-embedding index', text_count) as progress:
-                while True:
-                    rows = conn.execute(
-                        'SELECT a.atom_id, a.content, '
-                        '(SELECT c.rowid FROM chunk_search_atoms r '
-                        'JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id '
-                        'ORDER BY r.chunk_id LIMIT 1) AS chunk_rowid '
-                        'FROM search_atoms a WHERE a.atom_id>? ORDER BY a.atom_id LIMIT ?',
-                        (last_atom, EMBED_BATCH_SIZE),
-                    ).fetchall()
-                    if not rows:
-                        break
-                    if any(row['chunk_rowid'] is None for row in rows):
-                        raise RuntimeError('search text has no canonical occurrence; rebuild the index before re-embedding')
-                    outputs = list(model.embed(
-                        [row['content'] for row in rows], batch_size=len(rows), parallel=None,
-                    ))
-                    if len(outputs) != len(rows):
-                        raise RuntimeError('re-embed returned a different vector count; aborting the swap')
-                    storage.insert_vector_batch(conn, (
-                        (row['chunk_rowid'], storage.pack_float32(vector))
-                        for row, vector in zip(rows, outputs, strict=True)
-                    ))
-                    last_atom = int(rows[-1]['atom_id'])
-                    embedded += len(rows)
-                    progress.update(embedded)
-            del model
-            if embedded != text_count:
-                raise RuntimeError('re-embed did not cover every search text; aborting the swap')
             from daecore.config.schema import _effective_embedder_max_seq
             from daecore.inference.model.registry import embed_model_fingerprint
             storage.set_meta(conn, 'embedder_model', effective_embedder)
@@ -4168,12 +4171,6 @@ def _reembed_core(
                 conn, 'embedder_max_seq',
                 str(_effective_embedder_max_seq(effective_embedder)),
             )
-            if embedding_fingerprint is None:
-                from daecore.retrieval.build.identity import (
-                    embedding_semantic_sha256_for_config,
-                )
-
-                embedding_fingerprint = embedding_semantic_sha256_for_config(config)
             storage.set_meta(
                 conn,
                 'embedding_semantic_sha256',
@@ -4195,7 +4192,7 @@ def _reembed_core(
                 ('execution_profile', active.profile_id),
             ):
                 storage.set_meta(conn, key, str(value))
-            storage.set_meta(conn, 'indexed_at', str(now_epoch))
+            storage.set_meta(conn, 'indexed_at', str(int(time.time())))
             storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
             storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
             # Match the full-build hash authority: a global index keys staleness
@@ -4208,15 +4205,16 @@ def _reembed_core(
                 else config.index_signature()
             )
             storage.set_meta(conn, 'config_hash', config_sig)
+            checkpoint.write_checkpoint(conn, checkpoint_identity, ready=True)
             conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
         n = storage.get_chunk_count(conn)
         return {
             'chunk_count': n,
-            'cached': 0,
+            'cached': cached,
             'embedded': embedded,
             'mode': 'reembed',
             '_source_rebuild_nonce': source_rebuild_nonce,

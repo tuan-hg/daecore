@@ -475,9 +475,12 @@ redesign before the next schema-shadow stage.
 that exists instead of enforcing an unmeasured chunk threshold. Approximate
 search, partitioning, parallel inference, or another successor opens only if
 the measured exact path misses its registered latency target or resource budget.
-Checkpoint/resume and bounded-memory generation writes have shipped; the
-interrupted-build benchmark itself has not yet run, so recoverability at scale
-remains an unbanked claim.
+Full builds and re-embedding save vector batches in an unpublished generation.
+Re-embedding resumes only when the source, configuration, and embedding identity
+still match, and loads no model when all vectors are already saved. Inference runs
+outside write transactions; the serving index changes only after complete coverage
+and a final source check. The interrupted-build benchmark has not yet run, so
+recoverability at scale remains unmeasured.
 
 ## Trust boundaries
 

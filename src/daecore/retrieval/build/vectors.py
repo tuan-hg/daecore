@@ -102,7 +102,7 @@ def reuse_serving_vectors(
 _MISSING_VECTOR_ORDER_TABLE = "build_missing_vector_order"
 
 
-def _prepare_missing_vector_order(candidate) -> int:
+def _prepare_missing_vector_order(candidate, *, include_memory: bool = False) -> int:
     """Materialize a compact, connection-local order for pending vectors.
 
     Keeping the original ordered SELECT cursor open across model inference would
@@ -118,6 +118,7 @@ def _prepare_missing_vector_order(candidate) -> int:
         "chunk_id TEXT NOT NULL, "
         "content_length INTEGER NOT NULL)"
     )
+    occurrence_filter = "" if include_memory else " AND c.memory_id IS NULL"
     candidate.execute(
         f"INSERT INTO {_MISSING_VECTOR_ORDER_TABLE} "
         "(chunk_rowid, chunk_id, content_length) "
@@ -125,7 +126,7 @@ def _prepare_missing_vector_order(candidate) -> int:
         "FROM search_atoms a LEFT JOIN vec_chunks v ON v.rowid=a.atom_id "
         "JOIN chunks ON chunks.id=(SELECT r.chunk_id FROM chunk_search_atoms r "
         "JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id "
-        "AND c.memory_id IS NULL ORDER BY r.chunk_id LIMIT 1) "
+        f"{occurrence_filter} ORDER BY r.chunk_id LIMIT 1) "
         "WHERE v.rowid IS NULL ORDER BY length(a.content) DESC, a.text_sha256"
     )
     candidate.commit()
@@ -174,11 +175,12 @@ def _hydrate_vector_window(candidate, ordered_rows):
     ]
 
 
-def embed_missing_vectors(
+def embed_missing_texts(
     candidate,
     embedder,
     *,
     batch_size: int,
+    include_memory: bool = False,
     checkpoint_cadence=None,
     governor=None,
     on_progress=None,
@@ -187,17 +189,8 @@ def embed_missing_vectors(
     """Embed candidate misses in bounded, independently durable windows."""
     if batch_size < 1:
         raise ValueError("embedding batch size must be positive")
-    if read_stage(candidate, "embed") is not None:
-        verify_stage_membership(
-            candidate,
-            stage="embed",
-            actual_item_ids=vector_membership(candidate),
-            ordered_unique=True,
-        )
-        return VectorStageMetrics()
-
     embedded = 0
-    pending_count = _prepare_missing_vector_order(candidate)
+    pending_count = _prepare_missing_vector_order(candidate, include_memory=include_memory)
     if on_progress is not None:
         on_progress(0, pending_count)
     try:
@@ -233,6 +226,10 @@ def embed_missing_vectors(
                     "embedder returned a different number of vectors than inputs"
                 )
             packed = [storage.pack_float32(output) for output in outputs]
+            import numpy as np
+
+            if any(not np.isfinite(np.frombuffer(value, dtype='<f4')).all() for value in packed):
+                raise BuildStateIntegrityError('embedder returned a non-finite vector')
             candidate.execute("BEGIN")
             try:
                 storage.insert_vector_batch(
@@ -256,6 +253,36 @@ def embed_missing_vectors(
     finally:
         _drop_missing_vector_order(candidate)
 
+    return VectorStageMetrics(embedded=embedded)
+
+
+def embed_missing_vectors(
+    candidate,
+    embedder,
+    *,
+    batch_size: int,
+    checkpoint_cadence=None,
+    governor=None,
+    on_progress=None,
+    cancel_requested=None,
+) -> VectorStageMetrics:
+    """Embed candidate misses in bounded, independently durable windows."""
+    if batch_size < 1:
+        raise ValueError("embedding batch size must be positive")
+    if read_stage(candidate, "embed") is not None:
+        verify_stage_membership(
+            candidate,
+            stage="embed",
+            actual_item_ids=vector_membership(candidate),
+            ordered_unique=True,
+        )
+        return VectorStageMetrics()
+
+    metrics = embed_missing_texts(
+        candidate, embedder, batch_size=batch_size,
+        checkpoint_cadence=checkpoint_cadence, governor=governor,
+        on_progress=on_progress, cancel_requested=cancel_requested,
+    )
     chunk_count = int(
         candidate.execute(
             "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL"
@@ -286,7 +313,7 @@ def embed_missing_vectors(
     except BaseException:
         candidate.rollback()
         raise
-    return VectorStageMetrics(embedded=embedded)
+    return metrics
 
 
 __all__ = [
@@ -296,5 +323,6 @@ __all__ = [
     "_ordered_missing_vectors",
     "_prepare_missing_vector_order",
     "embed_missing_vectors",
+    "embed_missing_texts",
     "reuse_serving_vectors",
 ]

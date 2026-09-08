@@ -45,7 +45,19 @@ def _authority(index_and_store_write_authority):
 
 
 @pytest.fixture(autouse=True)
-def _accelerated_embedder(monkeypatch):
+def _accelerated_embedder(monkeypatch, tmp_path):
+    from daecore.retrieval.build import identity
+    from tests._helpers.chunk_geometry import character_geometry
+
+    # Keep the real residency and classifier-loading paths; replace only model I/O.
+    bundle = tmp_path / 'bundle'
+    bundle.mkdir()
+    (bundle / 'model.onnx').write_bytes(b'controlled residency model')
+    for name in ('stage_embedder_bundle', 'resolve_staged_embedder_bundle'):
+        monkeypatch.setattr(
+            identity, name, lambda *_a, **_k: bundle,
+        )
+    monkeypatch.setattr(identity, 'passage_geometry_for_config', lambda *_a, **_k: character_geometry())
     monkeypatch.setattr(
         indexer, "_embedder_providers",
         lambda: ["DmlExecutionProvider", "CPUExecutionProvider"],

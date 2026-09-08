@@ -186,7 +186,7 @@ class ReembedOnlyTests(unittest.TestCase):
     Pins the embedder-swap fast path: chunks + facets + FTS are preserved,
     only `vec_chunks` + embedder meta change, and the swap is atomic — the
     re-vector lands in a fresh generation copy installed by pointer flip, so
-    a failure discards the copy and never touches the serving index.
+    a failure retains resumable work and never touches the serving index.
     """
 
     def setUp(self):
@@ -298,7 +298,7 @@ class ReembedOnlyTests(unittest.TestCase):
         from daecore import storage
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'index.db'
-            # Seed at dim 4 under an OLD embedder; re-embed to bge (dim 768).
+            # Seed at dim 4 under an old embedder; replace with 768-dimensional vectors.
             contents = self._seed_real_index(
                 db, dim=4, n=5, embedder_model='old/model-sentinel',
             )
@@ -313,9 +313,8 @@ class ReembedOnlyTests(unittest.TestCase):
 
             self.assertEqual(result['mode'], 'reembed')
             self.assertEqual(result['embedded'], 5)
-            # The embedder must have re-embedded the STORED chunk content,
-            # in rowid order — proves no re-parse.
-            self.assertEqual(fake.seen, contents)
+            # Stored text is embedded once, including the memory-only atom.
+            self.assertCountEqual(fake.seen, contents)
 
             conn = storage.open_db(str(db))
             try:
@@ -339,21 +338,18 @@ class ReembedOnlyTests(unittest.TestCase):
                 )
                 fts_n = conn.execute('SELECT COUNT(*) FROM chunks_fts').fetchone()[0]
                 self.assertEqual(fts_n, 5)
-                # vec_chunks recreated at the new dim, re-keyed to every chunk.
+                # Verify every output against its text, independently of batch order.
+                import numpy as np
                 vec_rows = conn.execute(
-                    'SELECT rowid, embedding FROM vec_chunks ORDER BY rowid'
+                    'SELECT a.content, v.embedding FROM search_atoms a '
+                    'JOIN vec_chunks v ON v.rowid=a.atom_id'
                 ).fetchall()
                 self.assertEqual(len(vec_rows), 5)
-                # Read a vector BACK and confirm it is the NEW embedder's output
-                # (not stale/garbage): the recording embedder set component 0 to
-                # (position-in-rowid-order + 1), so the lowest rowid -> 1.0, and
-                # the stored vector is 768-dim. A reembed that wrote correct-dim
-                # garbage or kept the old vectors would fail here.
-                import numpy as np
-                vec0 = np.frombuffer(vec_rows[0]['embedding'], dtype='<f4')
-                self.assertEqual(vec0.shape, (768,))
-                self.assertAlmostEqual(float(vec0[0]), 1.0, places=5)
-                self.assertAlmostEqual(float(vec0[1]), 0.0, places=5)
+                for text, blob in vec_rows:
+                    actual = np.frombuffer(blob, dtype='<f4')
+                    expected = np.zeros(768, dtype=np.float32)
+                    expected[0] = fake.seen.index(text) + 1
+                    np.testing.assert_array_equal(actual, expected)
                 # Embedder meta now reflects the swap.
                 self.assertEqual(storage.get_meta(conn, 'embedder_model'),
                                  'Alibaba-NLP/gte-modernbert-base')
@@ -403,50 +399,10 @@ class ReembedOnlyTests(unittest.TestCase):
                 conn.close()
             self.assertIsNone(gens.read_pointer(db),
                               'a failed reembed must not install a pointer')
-            self.assertFalse(
+            self.assertTrue(
                 gens.generation_path(db, 1).exists(),
-                'a failed reembed must discard its generation target',
+                'a failed reembed must retain its unpublished progress',
             )
-
-    def test_reembed_inner_transaction_rolls_back_vec_swap(self):
-        # Isolates the vec0-transactional claim that lets reembed skip an
-        # atomic file swap. Call _reembed_core DIRECTLY (no .bak wrapper) and
-        # make set_meta fail AFTER recreate_vec_chunks + the vector inserts have
-        # run inside the single BEGIN. The rollback must undo the DROP+CREATE+
-        # INSERT so the ORIGINAL dim-4 vec_chunks survives — proving in-
-        # transaction crash consistency, not just the outer snapshot net.
-        from unittest.mock import patch
-
-        from daecore import storage
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / 'index.db'
-            self._seed_real_index(
-                db, dim=4, n=6, embedder_model='old/model-sentinel',
-            )
-            cfg = self._build_minimal_config(Path(tmp), db)
-            fake = _RecordingEmbedder(dim=768)
-
-            with (
-                patch.object(indexer, 'make_embedder', return_value=fake),
-                patch.object(storage, 'set_meta',
-                             side_effect=RuntimeError('post-swap meta failure')),
-            ):
-                with self.assertRaises(RuntimeError):
-                    indexer._reembed_core(
-                        cfg, str(db), 'Alibaba-NLP/gte-modernbert-base', 768,
-                    )
-
-            conn = storage.open_db(str(db))
-            try:
-                ddl = conn.execute(
-                    "SELECT sql FROM sqlite_master WHERE name='vec_chunks'"
-                ).fetchone()[0]
-                self.assertIn('float[4]', ddl,
-                              'rollback must restore the original dim-4 vec table')
-                vec_n = conn.execute('SELECT COUNT(*) FROM vec_chunks').fetchone()[0]
-                self.assertEqual(vec_n, 6, 'rollback must restore the original vec rows')
-            finally:
-                conn.close()
 
     def test_reembed_refuses_orphan_text_and_preserves_previous_vectors(self):
         from unittest.mock import patch
@@ -467,9 +423,13 @@ class ReembedOnlyTests(unittest.TestCase):
                 conn.close()
             cfg = self._build_minimal_config(Path(tmp), db)
             fake = _RecordingEmbedder(dim=768)
-            with patch.object(indexer, 'make_embedder', return_value=fake):
-                with self.assertRaisesRegex(RuntimeError, 'no canonical occurrence'):
-                    indexer._reembed_core(cfg, str(db), 'Alibaba-NLP/gte-modernbert-base', 768)
+            with (
+                patch.object(indexer, 'make_embedder', return_value=fake) as load,
+                patch.object(indexer, '_reembed_content_drift', return_value=None),
+            ):
+                with self.assertRaisesRegex(ValueError, 'no canonical occurrence'):
+                    indexer.reembed_index(cfg)
+                load.assert_not_called()
             conn = storage.open_db(str(db))
             try:
                 after = [tuple(row) for row in conn.execute('SELECT rowid, embedding FROM vec_chunks ORDER BY rowid')]

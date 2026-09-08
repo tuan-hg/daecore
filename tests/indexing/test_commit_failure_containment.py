@@ -9,13 +9,12 @@ unlinks the very file the pointer serves: the pointer dangles, generations are
 activated, legacy fallback is forbidden, and every read fails closed until a
 full rebuild.
 
-These tests drive the two incremental builders that clean up after a failed
-commit (``reembed_index`` and ``build_workspace_index``) through a commit that
+These tests drive the two incremental builders
+(``reembed_index`` and ``build_workspace_index``) through a commit that
 REALLY flips the pointer and then fails as a committed durability error, and
 assert the served generation survives, the pointer resolves, and a reader can
-open it. The paired pre-commit tests pin the other side: a provably pre-commit
-failure must still discard the target, or every failed build leaks a
-full-size generation file.
+open it. Before publication, re-embedding retains its resumable candidate;
+the workspace builder discards its non-resumable target.
 
 Killing mutation: revert either call site to an unconditional
 ``_discard_generation(target)`` — the survival assertions fail because the
@@ -79,9 +78,10 @@ def _reembed_harness(tmp_path, monkeypatch):
         index_path=tmp_path / 'index.db',
     )
     base = Path(config.index_path)
-    # Legacy bare layout the reembed snapshots — encrypted, like every index
-    # artifact the current runtime will open.
-    storage.open_db(str(base)).close()
+    connection = storage.open_db(base)
+    storage.init_schema(connection, embed_dim=768)
+    connection.commit()
+    connection.close()
 
     from daecore.retrieval.build import identity
     from tests._helpers.chunk_geometry import character_geometry
@@ -124,19 +124,17 @@ def test_reembed_keeps_the_generation_when_commit_fails_after_the_replacement(
     storage.open_db_readonly(str(built)).close()  # a reader can open the served index
 
 
-def test_reembed_still_discards_the_target_on_a_pre_commit_failure(
+def test_reembed_retains_progress_on_a_pre_commit_failure(
     tmp_path, monkeypatch,
 ):
-    # The other side of the boundary: a provably pre-commit failure leaves the
-    # pointer untouched, so keeping the target would leak one full-size copy
-    # per failed reembed.
+    # The unchanged pointer leaves this one candidate available to resume.
     config, base = _reembed_harness(tmp_path, monkeypatch)
     _fail_before_commit(monkeypatch)
 
     with pytest.raises(gens.IndexIntegrityError):
         indexer.reembed_index(config)
 
-    assert not gens.generation_path(base, 1).exists()
+    assert gens.generation_path(base, 1).exists()
     assert gens.read_pointer(base) is None
 
 
@@ -184,6 +182,10 @@ def _workspace_harness(tmp_path, monkeypatch):
     # Authority-revision withholding has its own end-to-end suite; a synthetic
     # in-memory registry has no on-disk authority pair for that gate to prove.
     monkeypatch.setattr(indexer, '_config_revision_gate', lambda *_a, **_k: None)
+    from daecore.retrieval.build import identity
+    from tests._helpers.chunk_geometry import character_geometry
+
+    monkeypatch.setattr(identity, 'passage_geometry_for_config', lambda *_a, **_k: character_geometry())
     pcfg = replace(config, workspace_id='ws-a')
     return config, registry, base, pcfg
 
