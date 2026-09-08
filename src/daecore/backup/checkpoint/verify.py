@@ -401,20 +401,12 @@ def _verify_meta(path: Path, master_key: bytes, expected: dict[str, Any]) -> Non
 
 
 def _verify_project(path: Path, master_key: bytes, expected: dict[str, Any]) -> None:
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
     from daecore.security.key_material import derive_project_key
+    from daecore.storage.encrypted_schema import open_store_snapshot, read_encrypted_store_identity
 
-    backend = SqlcipherBackend(
-        path.parent,
-        derive_project_key(master_key, expected["id"]),
-        mode="recovery-ro",
-    )
-    try:
-        identity = backend.read_identity_snapshot()
-        conn = backend._connection()  # internal recovery verifier owns this backend
+    with open_store_snapshot(path, derive_project_key(master_key, expected['id'])) as conn:
+        identity = read_encrypted_store_identity(conn)
         canonical_count = _canonical_project_row_count(conn)
-    finally:
-        backend.close()
     comparisons = {
         "schema_version": str(identity["schema_version"]),
         "semantic_sha256": str(identity["semantic_sha256"]),

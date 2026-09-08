@@ -500,34 +500,14 @@ class SqlcipherBackend:
 
     def read_identity_snapshot(self) -> dict[str, object]:
         """Read stable store identity and projection watermarks."""
-        from daecore.sqlite_identity import (
-            require_database_integrity,
-            semantic_database_digest,
-        )
+        from daecore.sqlite_identity import require_database_integrity
+        from daecore.storage.encrypted_schema import read_encrypted_store_identity
 
         conn = self._connection()
         conn.execute("BEGIN")
         try:
             require_database_integrity(conn)
-            schema_row = conn.execute(
-                "SELECT value FROM daecore_meta WHERE key = ?",
-                ("encrypted_schema_version",),
-            ).fetchone()
-            if schema_row is None or not str(schema_row[0]).strip():
-                raise RuntimeError("encrypted store schema identity is missing")
-            record_count = int(
-                conn.execute("SELECT COUNT(*) FROM records").fetchone()[0]
-            )
-            outbox_row = conn.execute(
-                "SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM projection_outbox"
-            ).fetchone()
-            return {
-                "semantic_sha256": semantic_database_digest(conn),
-                "schema_version": str(schema_row[0]),
-                "record_count": record_count,
-                "projection_outbox_count": int(outbox_row[0]),
-                "projection_outbox_max_seq": int(outbox_row[1]),
-            }
+            return read_encrypted_store_identity(conn)
         finally:
             conn.rollback()
 

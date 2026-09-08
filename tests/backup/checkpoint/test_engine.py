@@ -120,6 +120,35 @@ def _seed_governed_state(home) -> None:
         store.close()
 
 
+def test_project_identity_and_counts_use_one_snapshot_during_a_concurrent_commit(tmp_path, monkeypatch):
+    from daecore.backup.checkpoint import engine
+    from daecore.storage import encrypted_schema
+    from tests._helpers.records import commit_test_records
+
+    writer = _seed_project(tmp_path)
+    try:
+        before = engine._inspect_project(writer.store_path, 'ws-checkpoint', MASTER_KEY)
+        read = encrypted_schema.read_encrypted_store_identity
+        commits = []
+
+        def commit_after_identity(conn):
+            identity = read(conn)
+            if not commits:
+                commit_test_records(writer, [_record('concurrent')])
+                commits.append(True)
+            return identity
+
+        monkeypatch.setattr(encrypted_schema, 'read_encrypted_store_identity', commit_after_identity)
+        during = engine._inspect_project(writer.store_path, 'ws-checkpoint', MASTER_KEY)
+        assert commits and during == before
+        after = engine._inspect_project(writer.store_path, 'ws-checkpoint', MASTER_KEY)
+        assert after.record_count == before.record_count + 1
+        assert after.canonical_row_count > before.canonical_row_count
+        assert after.semantic_sha256 != before.semantic_sha256
+    finally:
+        writer.close()
+
+
 def test_explicit_empty_genesis_binds_identity_without_provisioning_a_key_or_store(
     tmp_path,
 ) -> None:

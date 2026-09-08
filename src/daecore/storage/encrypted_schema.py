@@ -7,6 +7,8 @@ the current schema; any other schema is refused.
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from daecore.evidence_identity import (
@@ -529,6 +531,47 @@ class EncryptedSchemaMismatchError(RuntimeError):
     """Existing encrypted store does not match the current runtime schema."""
 
 
+@contextmanager
+def open_store_snapshot(path: Path, key: bytes):
+    """Inspect one validated, read-only store snapshot through checkpoint reads."""
+    from daecore.storage.encrypted import open_encrypted_db
+
+    conn = open_encrypted_db(path, key, mode='recovery-ro')
+    try:
+        conn.execute('BEGIN')
+        validate_encrypted_schema(conn)
+        yield conn
+    finally:
+        try:
+            conn.rollback()
+        finally:
+            conn.close()
+
+
+def read_encrypted_store_identity(conn: Any) -> dict[str, object]:
+    """Read identity and counts from the caller's validated transaction."""
+    from daecore.sqlite_identity import semantic_database_digest
+
+    if not conn.in_transaction:
+        raise RuntimeError('store identity requires a read transaction')
+    schema_row = conn.execute(
+        "SELECT value FROM daecore_meta WHERE key='encrypted_schema_version'",
+    ).fetchone()
+    if schema_row is None or not str(schema_row[0]).strip():
+        raise RuntimeError('encrypted store schema identity is missing')
+    record_count = int(conn.execute('SELECT COUNT(*) FROM records').fetchone()[0])
+    outbox_row = conn.execute(
+        'SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM projection_outbox',
+    ).fetchone()
+    return {
+        'semantic_sha256': semantic_database_digest(conn),
+        'schema_version': str(schema_row[0]),
+        'record_count': record_count,
+        'projection_outbox_count': int(outbox_row[0]),
+        'projection_outbox_max_seq': int(outbox_row[1]),
+    }
+
+
 def _schema_inventory(
     conn: Any,
 ) -> tuple[set[str], set[str], set[str], set[str]]:
@@ -739,10 +782,12 @@ __all__ = [
     "events_ddl",
     "init_encrypted_schema",
     "mirror_reconcile_state_ddl",
+    "open_store_snapshot",
     "projection_outbox_ddl",
     "query_result_links_ddl",
     "record_holds_ddl",
     "records_ddl",
+    "read_encrypted_store_identity",
     "stamp_ledger_ddl",
     "validate_encrypted_schema",
 ]

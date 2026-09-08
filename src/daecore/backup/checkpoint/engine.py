@@ -233,21 +233,13 @@ def _inspect_meta(path: Path, master_key: bytes) -> _MetaIdentity:
 
 
 def _inspect_project(path: Path, project_id: str, master_key: bytes) -> _ProjectIdentity:
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
     from daecore.security.key_material import derive_project_key
+    from daecore.storage.encrypted_schema import open_store_snapshot, read_encrypted_store_identity
 
-    backend = SqlcipherBackend(
-        path.parent,
-        derive_project_key(master_key, project_id),
-        mode="recovery-ro",
-    )
-    try:
-        identity = backend.read_identity_snapshot()
-        conn = backend._connection()  # package-owned read-only recovery backend
+    with open_store_snapshot(path, derive_project_key(master_key, project_id)) as conn:
+        identity = read_encrypted_store_identity(conn)
         canonical_count = _canonical_project_row_count(conn)
         change_digest = _project_change_identity(conn)
-    finally:
-        backend.close()
     return _ProjectIdentity(
         project_id=project_id,
         source_path=path,
