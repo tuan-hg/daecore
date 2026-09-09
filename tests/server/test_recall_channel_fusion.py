@@ -353,6 +353,49 @@ def test_recall_runs_exactly_one_cross_encoder_pass(fused_recall, monkeypatch):
     assert any(p.startswith('memory note') for p in scored)
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_query_cache_reuses_vectors_but_rechecks_canonical_eligibility(fused_recall, monkeypatch):
+    from daecore.memory.schema import utc_now
+    from daecore.retrieval.query_cache import QueryEmbeddingCache
+    from daecore.server import lifecycle
+    from daecore.server.search import service
+    from tests._helpers.records import commit_test_records
+
+    srv, reranker = fused_recall()
+    _qualify_test_reranker(srv, reranker, monkeypatch)
+    calls, executions = [], []
+
+    class Model:
+        def embed(self, texts, *, input_role):
+            assert input_role == 'query'
+            calls.append(tuple(texts))
+            return [[1., 0., 0.] for _ in texts]
+
+    model, cache = Model(), QueryEmbeddingCache()
+    monkeypatch.setattr('daecore.retrieval.query_cache.QUERY_EMBEDDINGS', cache)
+    monkeypatch.setattr(lifecycle, '_get_model', lambda: model)
+    monkeypatch.setattr(srv, '_embed', lifecycle._embed)
+    execute = service.execute_search
+
+    def capture(*args, **kwargs):
+        result = execute(*args, **kwargs)
+        executions.append(result)
+        return result
+
+    monkeypatch.setattr(service, 'execute_search', capture)
+    srv.recall('memory and corpus')
+    reference = _memory_ref(0)
+    assert any(item['reference'] == reference for item in executions[-1].response.items)
+    store = srv._get_memory_store()
+    record = store.get(reference)
+    record.invalid_at = utc_now()
+    commit_test_records(store.backend, [record])
+    srv.recall('memory and corpus')
+    assert not any(item['reference'] == reference for item in executions[-1].response.items)
+    assert len(calls) == 1 and cache.snapshot()['hits'] == 1
+    assert len(reranker.calls) == 2
+
+
 def test_recall_query_log_stamps_the_corpus_embedder_outage(fused_recall, monkeypatch):
     """The durable query log is what degradation-rate metrics read.
 

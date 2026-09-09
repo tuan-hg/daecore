@@ -678,8 +678,9 @@ def _is_index_drift_error(exc: Exception) -> bool:
 
 def _embed(text: str):
     from daecore.retrieval import query_variant_pairs
+    from daecore.retrieval.query_cache import QUERY_EMBEDDINGS
 
-    return query_variant_pairs(_get_model(), text)
+    return query_variant_pairs(_get_model(), text, cache=QUERY_EMBEDDINGS)
 
 
 # ---------------------------------------------------------------------------

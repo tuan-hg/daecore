@@ -166,6 +166,9 @@ def health(ctx: Context | None = None) -> str:
         if scale.notice is not None
         else f"  scale_status:  {scale.status}\n"
     )
+    from daecore.retrieval.query_cache import QUERY_EMBEDDINGS
+
+    cache = QUERY_EMBEDDINGS.snapshot()
     body = (
         f"daecore health\n"
         f"  index_path:    {resolved_index_path}\n"
@@ -182,6 +185,9 @@ def health(ctx: Context | None = None) -> str:
         f"  indexed_at:    {human}\n"
         f"  last_index_duration: {_format_duration_ms(last_index_duration_ms)}\n"
         f"{scale_line}"
+        f"  query_cache:   {cache['hits']} hits, {cache['misses']} misses, "
+        f"{cache['coalesced']} shared loads, {cache['evictions']} evictions, "
+        f"{cache['invalidations']} invalidations, {cache['bypasses']} bypasses, {cache['bytes']} bytes\n"
         f"{memory.text}\n"
         f"  per source:\n{per_source}"
     )
