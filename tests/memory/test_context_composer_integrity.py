@@ -1,21 +1,51 @@
 """Optional presentation cannot change or displace selected evidence."""
+import pytest
+
 from daecore.retrieval import context_composer as composer
 from tests._helpers.evidence_ids import evt_ref, mem_ref
 
 
-def test_additive_annotations_do_not_claim_a_conflict():
-    assert composer._inspection_hints([{
-        'memory_id': mem_ref('annotated'),
-        'annotations_summary': [{'content': 'Related context.', 'event_id': evt_ref('note')}],
-    }]) == []
+def _bundle(items):
+    return composer.compose_context_bundle('What is the decision?', items, selection={
+        'policy': 'usefulness-prefix', 'status': 'confident', 'depth': len(items),
+        'calibration_id': 'a' * 64, 'utility': .8 * len(items),
+    })
 
 
-def test_correction_lineage_still_requests_inspection():
+@pytest.mark.parametrize('metadata', [
+    None,
+    {},
+    {'annotations_summary': [{'content': 'Related context.', 'event_id': evt_ref('note')}]},
+    {'lifecycle': {'attention': 'dormant', 'dormant_at': '2020-01-01T00:00:00Z',
+                   'credited_deliveries': 0}},
+], ids=['empty', 'complete', 'additive-note', 'long-dormant-unused'])
+def test_no_inspection_invitation_without_a_concrete_detail_gap(metadata):
+    items = [] if metadata is None else [{
+        'memory_id': mem_ref('ordinary'), 'kind': 'owned_memory',
+        'text': 'The retry limit is three because requests have a short deadline.',
+        **metadata,
+    }]
+    bundle = _bundle(items)
+    assert bundle['inspection_hints'] == []
+    assert 'inspect' not in composer.render_context_bundle(bundle).lower()
+    assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
+
+
+def test_correction_history_offers_optional_detail_without_claiming_an_error():
     reference = mem_ref('winner')
-    assert composer._inspection_hints([{
+    bundle = _bundle([{
         'memory_id': reference,
+        'kind': 'owned_memory', 'text': 'The corrected retry limit is three.',
         'correction': {'corrected_memory_id': mem_ref('previous')},
-    }]) == [{'memory_id': reference, 'reason': composer.HINT_CORRECTION_LINEAGE}]
+    }])
+    assert bundle['inspection_hints'] == [
+        {'memory_id': reference, 'reason': composer.HINT_CORRECTION_LINEAGE},
+    ]
+    rendered = composer.render_context_bundle(bundle)
+    assert f'Correction history is available for {reference}' in rendered
+    assert 'if earlier claims affect this question' in rendered
+    assert rendered.count('inspect_memory') == 1
+    assert bundle['items'][0]['excerpt'] == 'The corrected retry limit is three.'
 
 
 def test_optional_presentation_overflow_preserves_every_selected_passage(monkeypatch):
@@ -34,3 +64,5 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
     assert bundle['budget']['presentation_chars_used'] <= 1000
     assert bundle['budget']['presentation_omitted']
     assert len(bundle['display_query']) <= 502
+    rendered = composer.render_context_bundle(bundle)
+    assert rendered.count('Correction history is available') == len(bundle['inspection_hints'])

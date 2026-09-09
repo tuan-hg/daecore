@@ -116,33 +116,19 @@ def remember(
     content: str,
     ctx: Context | None = None,
 ) -> str:
-    """Write, store, save, or remember durable agent memory in the store.
+    """Save a settled decision or verified finding that future work would reuse.
 
-    **Intent it answers:** record an insight, observation, decision, or
-    constraint that future recalls should be able to surface. This is the
-    write counterpart to `recall`.
+    Use when the point is settled during work: what is true or decided, why,
+    and any condition that limits it. Skip transient progress, guesses, repeated
+    context, and session summaries. No compulsory recall is needed before a
+    write; the server checks duplicates. If known memory needs changing, use
+    annotate_memory for added context, supersede_memory for a wrong core claim,
+    or merge_memories for actual duplicates instead of writing a contradiction.
 
-    **Free-form write:** no type tags. The classifier reads the content and
-    stamps the facet set it asserts ({trap, decision, constraint, mechanism,
-    procedure}; `observation` when nothing clears its threshold), with the
-    full per-facet posteriors stored on the record. Facets describe what the
-    passage does; they never set tier, attention, importance, or trust.
-
-    **Lifecycle:** a new record starts in `auto` tier mode, effectively
-    `short`, and `active`. It becomes `long` automatically only after
-    credited top-five returns on three distinct UTC days inside one unbroken
-    active period; thirty days without a qualifying event makes it dormant
-    and clears that count. Agents do not operate lifecycle
-    controls. Nothing is deleted or hidden by storage pressure; dormant memory
-    stays fully searchable, and only the user's terminal `daecore forget`
-    command removes content — permanently, after a fixed delay, and never
-    through an MCP tool.
-
-    **Lazy-loaded tool discovery:** if a client exposes only matched tools and
-    `remember` is not visible, discover/search for "Daecore remember write
-    durable memory" or "store/save agent memory", then call this tool. Do not
-    use `recall` as a substitute; `recall` is retrieval-only and will not
-    persist memory.
+    Free-form prose is sufficient; the server classifies it and manages its
+    lifecycle. Do not add type tags or make calls to increase usage credit.
+    Dormant memory stays searchable. Only the user's terminal `daecore forget`
+    command erases owned memory; no MCP tool performs erasure.
 
     **Workspace attribution:** the server stamps the record's origin
     workspace from the request's working directory, resolved against the

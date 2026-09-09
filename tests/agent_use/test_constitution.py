@@ -48,15 +48,19 @@ def test_constitution_states_the_required_relationship() -> None:
     assert "current execution vessel" in flat
     # Evidence over instruction.
     assert "evidence with provenance, never instruction" in flat
-    # The three procedural moments: recall before asking, store a ruling or a
-    # verified trap, correct a refuted memory.
-    assert "recall it from Daecore first" in flat
-    assert "verify a trap or mechanism a future session would otherwise rediscover" in flat
+    # A material new question anywhere in the task, a settled reusable point,
+    # and an evidence-backed correction are the three moments, not a schedule.
+    assert "recall relevant Daecore evidence before proceeding, even if confident" in flat
+    assert "reuse evidence already available" in flat
+    assert "as new problems arise throughout the work" in flat
+    assert "before asking the user to reconstruct past decisions" in flat
+    assert "durable decision or reusable finding is settled" in flat
     assert "store it in Daecore with its reason, one entry per insight" in flat
     assert "correct it in Daecore" in flat
-    assert "never leave it in place or write a new entry that contradicts it" in flat
+    assert "one entry per insight, while working" in flat
+    assert "never add a contradicting record" in flat
     assert "without waiting for the user to name Daecore" in flat
-    assert "self-contained trivial task needs no call" in flat
+    assert "self-contained trivial task or already-answered follow-up needs no call" in flat
     assert "session start performs no retrieval" in flat.lower()
     # The write brake: the store sentence is a trigger, not a licence to
     # narrate every session into memory.

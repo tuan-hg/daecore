@@ -207,9 +207,10 @@ other MCP host, add an entry by hand to that host's own server configuration
 ```
 
 Restart the host afterwards. The installed Constitution directs the agent to
-recall from Daecore before asking the user about a past decision or precedent,
-to store a durable decision or a verified trap with its reason, and to correct
-a recalled memory that proves wrong; session start itself performs no retrieval.
+check Daecore when a new question could benefit from prior decisions or lessons,
+including midway through work; reuse evidence already available; save settled
+reusable knowledge with its reason; and correct memory that proves wrong.
+Session start, trivial tasks, and already-answered follow-ups need no call.
 The recall
 surface is fixed and hand-built — workspace `[[sources]]` blocks in
 `~/.daecore/daecore.toml` control what gets indexed, not what tools exist.

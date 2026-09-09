@@ -23,16 +23,16 @@ def inspect_memory(
     cursor: str | None = None,
     ctx: Context | None = None,
 ) -> str:
-    """Inspect the retained evidence behind one exact recall reference.
+    """Read the full evidence or provenance behind one exact returned reference.
 
-    **Intent it answers:** a recall result needs deeper provenance than its
-    compact labels — exact revision lineage, full classifier posteriors, why
-    this memory is in the tier and attention state it is in, the typed events
-    it earned, the queries it was actually delivered to, or the current
-    source context around a projected chunk.
+    Use when a shortened passage is insufficient, earlier corrected claims
+    matter, or the source context or history needs checking. Skip when the
+    returned evidence already answers the question. A correction-history hint
+    offers detail; it does not mean the current claim is wrong.
 
     **Not a search.** It performs exact identity lookup and expansion only.
-    Accepts any `memory_id` a recall response carried, for either kind.
+    Accepts exact memory or source references from the read tools. Never invent
+    an ID or search phrase. The default already returns the full referenced body.
 
     **Owned memory** returns exact revision lineage (predecessors, successor,
     merges, annotations, authors), full posteriors with producing
@@ -54,11 +54,15 @@ def inspect_memory(
     attention, or query credit, invokes no model, and generates no summary.
 
     Args:
-        memory_id: the exact identifier a recall response carried.
+        memory_id: the exact returned memory or source evidence identifier.
         include_bodies: expand exact predecessor/successor bodies for an
-            owned-memory chain. Bodies are exact, never truncated.
+            owned-memory chain; false by default. Set true only when earlier or
+            replacement wording matters, not just to read the referenced body.
+            Bodies are exact, never truncated.
         cursor: opaque continuation token from a previous response's
-            `events.continuation`. Omit for the first page.
+            `events.continuation`. Omit for the first page; continue with the
+            same memory_id and options only when more events matter. On an
+            invalid continuation restart without it.
     """
     import daecore.server as _s
     from daecore.evidence_identity import EvidenceIdentityError

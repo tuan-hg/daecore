@@ -136,41 +136,42 @@ def recall(
     as_of: str | None = None,
     ctx: Context | None = None,
 ) -> str:
-    """Recall relevant evidence across source documents and owned memory.
+    """Find prior evidence that could affect a question arising during the work.
 
-    **Intent it answers:** what does this workspace already know that bears on
-    this question? One relevance-ranked packet over eligible source
-    projections and Daecore-owned memory, ranked together in one pass on one
-    shared relevance order.
+    Use for relevant decisions, constraints, mechanisms, procedures, or lessons,
+    including a new problem midway through a task. Ask before requesting that
+    the user reconstruct a past decision. Reuse evidence already available;
+    skip trivial tasks and follow-ups it already answers.
 
-    **Does not write memory:** `recall` is retrieval-only. To record a durable
-    insight for future sessions, call `remember(content)` instead.
+    Results rank eligible source documents and memory together. Nothing is
+    remembered by this read; use `remember` for a settled reusable insight.
+    For dated topic history use `recall_timeline`; for what changed recently
+    use `recent_context`; for detail behind a known ID use `inspect_memory`.
 
-    **Focus is presentation intent, not a filter.** It selects headings and
-    cue emphasis; it never changes the query sent to retrieval, the
-    candidates, the scores, the order, the delivered identities, or the
-    evidence excerpts. The same query returns the same evidence under every
-    focus.
-
-    Dormant owned memory is always eligible — dormancy means outside the
-    active working set, never erased or unsearchable — and surfacing it
-    grants no lifecycle credit. Source projections and owned memory share one
-    relevance pool and one returned-item cap; neither channel is owed a slot.
+    Choose options only when the question needs them. A different focus does
+    not find different evidence. An empty result is not proof of global absence
+    and is not a reason by itself to search other projects. Dormant memory
+    remains searchable; age and return-credit labels do not establish truth.
 
     Args:
-        query: a natural-language question. State the real information need in
-            task vocabulary; dense retrieval works best on question shapes.
-        focus: presentation only — `general`, `decision`, `constraint`,
-            `mechanism`, `procedure`, or `trap`.
+        query: one short natural-language evidence question, such as "Why was
+            this retry limit chosen?" Include a known condition when it matters;
+            avoid speculative alternatives or a long list of related terms.
+        focus: `general` by default. `decision`, `constraint`, `mechanism`,
+            `procedure`, or `trap` changes headings and cues only, never
+            eligibility, ranking, identities, or excerpts. Do not retry the
+            same query under different focuses to seek more evidence.
         workspaces: `current`, `all`, or a nonempty list of exact public workspace names.
-            Corpus scope never filters installation-global memory. An unresolved
+            Keep `current` unless the task gives a reason to broaden source
+            scope; prefer named projects when known. Corpus scope never filters
+            installation-global memory. An unresolved
             current workspace returns global memory with a notice; invalid named
             workspaces fail explicitly.
-        as_of: ISO-8601 timestamp for a bi-temporal read of owned-memory
-            correction history. It does not reconstruct old source bytes; a
-            source projection is eligible only when its current projection
-            supports that time, and the packet carries a coverage caveat
-            otherwise. Omit for current state.
+        as_of: optional ISO-8601 time for a question about an earlier state.
+            Resolves retained history of the evidence selected by today's
+            search; it does not rerun search over a past corpus or reconstruct
+            old source bytes. Unsupported periods are disclosed as gaps.
+            Omit for current evidence; use the timeline for dated browsing.
     """
     import daecore.server as _s
     from daecore.observability import query_log
@@ -561,21 +562,34 @@ def _make_timeline_recall_tool():
         return json.dumps({'ok': True, **page}, ensure_ascii=False)
 
     _tool.__name__ = 'recall_timeline'
-    _tool.__doc__ = (
-        'Browse dated source passages and retained memory revisions matching any '
-        'whole-word keyword in the query. Matching ignores case and accents and uses text, '
-        'not model similarity. Metadata dates filter and order the matches. '
-        'from_date and to_date are inclusive YYYY-MM-DD bounds. Each page has up '
-        'to 20 entries, oldest_first by default or newest_first. Pass the returned '
-        'cursor with the same arguments for the next page, even if damaged records '
-        'leave the page short or empty. Data or access changes '
-        'invalidate the cursor; restart without it. workspaces is current, all, '
-        'or a list of exact enabled public workspace names. It controls source '
-        'membership; memory remains installation-global. Each entry declares its '
-        'timeline_at, time_basis and time_precision. Historical revisions show '
-        'their validity bounds. For relevance-ranked historical context, use '
-        'recall with as_of instead.'
-    )
+    _tool.__doc__ = """Trace when a topic appeared or changed in documents and memory.
+
+    Use when dates and sequence answer the question. For the most relevant
+    explanation use recall; for recent changes without a topic use recent_context.
+    Matching uses any whole-word query keyword, ignoring case and accents,
+    not model similarity. Metadata dates determine the order. Each result
+    declares its time_basis and time_precision; a date mentioned in prose need
+    not be the timeline_at date used for ordering. Retained revisions include
+    validity bounds.
+
+    Args:
+        query: a few distinctive topic words, such as "retry limit". Any word
+            can match, so a long natural-language question can add noise.
+        from_date: optional inclusive YYYY-MM-DD lower date bound.
+        to_date: optional inclusive YYYY-MM-DD upper date bound. Omit either
+            bound when the question does not require it.
+        direction: oldest_first by default for the sequence of events;
+            newest_first when the latest matching entries matter first.
+        cursor: returned continuation for the next page of up to 20 entries.
+            Omit initially; keep all other arguments unchanged when continuing.
+            A short or empty page may still have a cursor. Continue only if
+            the question needs more; after cursor_stale restart without it.
+        workspaces: current by default, all, or a nonempty list of exact enabled
+            public workspace names. Broaden source scope only for a task-related
+            reason. Owned and imported memory remains installation-global.
+
+    Read-only. Chronological returns do not earn memory lifecycle credit.
+    """
     return _tool
 
 
@@ -639,19 +653,26 @@ def _make_recent_context_tool():
         return json.dumps({'ok': True, **page}, ensure_ascii=False)
 
     _tool.__name__ = 'recent_context'
-    _tool.__doc__ = (
-        'Show up to 10 recent changes to current source documents and owned or '
-        'imported memory, newest first. No query or model inference. Sources '
-        'come only from the request workspace; memory is installation-global. '
-        'Each source change appears once, even when it changes many passages. '
-        'Unchanged rebuilds and recall activity do not move older content here. '
-        'Entries declare their actual change time, activity kind, bounded '
-        'excerpt and exact inspection reference. Deleted, retired, held or '
-        'disabled material is excluded. An unresolved workspace returns global '
-        'memory with an explicit corpus_workspace_unresolved notice. This read '
-        'earns no lifecycle credit. Use recall_timeline to explore older dated '
-        'material by keyword, or recall for relevance-ranked evidence.'
-    )
+    _tool.__doc__ = """See what changed recently when that is a real gap in the task.
+
+    Takes no arguments. Returns up to 10 recent changes to current source
+    documents and owned or imported memory, newest first. Use for a question
+    such as "What changed since the last discussion?", while checking the
+    returned dates: this is a bounded recent view, not a complete since-date
+    history. Do not call routinely at session start or after every message.
+
+    Sources come only from the request workspace; memory is installation-global.
+    Each source change appears once even when it changes many passages.
+    Unchanged rebuilds and recall activity do not move older content here.
+    Entries show actual change time, activity kind, a bounded excerpt, and an
+    exact inspection reference. Deleted, retired, held, or disabled material
+    is excluded. An unresolved workspace returns global memory with an explicit
+    corpus_workspace_unresolved notice.
+
+    Use recall_timeline to explore older dated material by keyword, recall for
+    relevance, or inspect_memory if an entry needs more detail. No model inference
+    or memory write; this read earns no lifecycle credit.
+    """
     return _tool
 
 

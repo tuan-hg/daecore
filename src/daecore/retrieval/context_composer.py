@@ -36,14 +36,6 @@ PENDING_BUDGET_CHARS = 800
 class CompositionBudgetExceeded(ValueError):
     """The selected evidence cannot be framed within the packet budget."""
 
-# The one evidence-inspection handoff string. Rendered packets append it here;
-# `server.banner` imports it for surfaces that do not go through the Composer.
-# Server may import retrieval — not the reverse — so it lives here.
-INSPECT_HINT = (
-    'inspect: pass any memory_id above to inspect_memory(memory_id) for exact '
-    'lineage, posteriors, lifecycle derivation, and source context.'
-)
-
 # Strict (contract-table) role cues are a named, precision-heavy read of the
 # classifier's own evidence. A cue is emitted only when the atom carries a
 # complete posterior map AND the producing threshold identities, so an
@@ -58,12 +50,6 @@ STRICT_ROLE_TABLE_ID = CLASSIFIER_BUNDLE.contract_tau_version
 # Deterministic inspection-hint reason codes. A hint is emitted only when its
 # reason is structurally present in the delivered atom — never speculatively.
 HINT_CORRECTION_LINEAGE = 'correction_lineage'
-HINT_LONG_INACTIVE = 'long_inactive_evidence'
-
-# An owned revision dormant this long is consequential evidence the caller
-# may want to inspect before relying on it. Deterministic and clock-derived,
-# never a relevance or importance judgment.
-_LONG_INACTIVE_DAYS = 90
 
 
 def _memory_filter_reason(
@@ -434,17 +420,12 @@ def _continuity_cue(atom: dict[str, Any]) -> str | None:
     return ' · '.join(parts) if parts else None
 
 
-def _inspection_hints(
-    atoms: list[dict[str, Any]], *, now=None,
-) -> list[dict[str, str]]:
-    """Reason-coded inspection recommendations, deterministic and advisory.
+def _inspection_hints(atoms: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Factual correction-history availability, never an age or usage nudge.
 
     A hint is emitted only when its reason is structurally present in the
     delivered atom. The Composer never inspects anything itself.
     """
-    from daecore.time_utils import utc_now
-
-    at = now or utc_now()
     hints: list[dict[str, str]] = []
     for atom in atoms:
         reference = atom.get('memory_id') or atom.get('chunk_id')
@@ -452,24 +433,15 @@ def _inspection_hints(
             continue
         if atom.get('correction'):
             hints.append({'memory_id': str(reference), 'reason': HINT_CORRECTION_LINEAGE})
-            continue
-        lifecycle = atom.get('lifecycle')
-        if isinstance(lifecycle, dict) and lifecycle.get('attention') == (
-            Attention.DORMANT.value
-        ):
-            dormant_at = lifecycle.get('dormant_at')
-            if isinstance(dormant_at, str):
-                try:
-                    from daecore.memory.schema import parse_time
-
-                    if (at - parse_time(dormant_at)).days >= _LONG_INACTIVE_DAYS:
-                        hints.append({
-                            'memory_id': str(reference),
-                            'reason': HINT_LONG_INACTIVE,
-                        })
-                except (TypeError, ValueError):
-                    pass
     return hints
+
+
+def _inspection_hint_line(hint: dict[str, str]) -> str:
+    """One rendering shared by the optional budget and the visible response."""
+    return (
+        f"Correction history is available for {hint['memory_id']}; "
+        'use inspect_memory if earlier claims affect this question.'
+    )
 
 
 def _bound_presentation(
@@ -551,9 +523,7 @@ def _bound_presentation(
 
     kept_hints: list[dict[str, str]] = []
     for hint in hints:
-        if not admit(
-            f"inspect {hint['memory_id']} — reason: {hint['reason']}"
-        ):
+        if not admit(_inspection_hint_line(hint)):
             omitted['inspection_hints'] += 1
             continue
         kept_hints.append(hint)
@@ -752,7 +722,7 @@ def compose_context_bundle(
     display_query = _shorten(query, PRESENTATION_QUERY_CHARS)
     hints, presentation = _bound_presentation(
         query=display_query, profile=profile, atoms=delivered, inventory=inventory,
-        hints=_inspection_hints(delivered, now=now),
+        hints=_inspection_hints(delivered),
     )
     context = memory_context or {}
     pending = []
@@ -830,7 +800,5 @@ def render_context_bundle(bundle: dict[str, Any]) -> str:
     if count:
         parts.extend(['', sealed_exclusion_note(count)])
     for hint in bundle['inspection_hints']:
-        parts.append(f"inspect {hint['memory_id']} — reason: {hint['reason']}")
-    if items:
-        parts.extend(['', INSPECT_HINT])
+        parts.append(_inspection_hint_line(hint))
     return '\n'.join(parts)

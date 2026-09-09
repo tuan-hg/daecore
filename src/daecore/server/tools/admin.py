@@ -67,11 +67,15 @@ def _render_source_counts(
 @mcp.tool()
 @mcp_tool_guard('health')
 def health(ctx: Context | None = None) -> str:
-    """Diagnostic snapshot: chunk count, embedder, schema, fusion, per-source breakdown.
+    """Check Daecore readiness when missing or unexpected results need diagnosis.
 
     **Call when:** debugging unexpected retrieval behaviour ("why is recall
     returning nothing?", "is the index even built?") — health surfaces the
     state Daecore is operating against without rebuilding anything.
+    Takes no arguments and changes no configuration. It is not a prerequisite
+    for ordinary reads and does not answer the underlying evidence question.
+    Use reported readiness or coverage gaps to explain limits; do not treat
+    a healthy index or a successful call as proof that no relevant memory exists.
     """
 
     import daecore.server as _s

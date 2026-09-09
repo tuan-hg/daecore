@@ -194,19 +194,17 @@ Useful recovery paths:
 
 ## 6. MCP host wiring
 
-`daecore install` runs `daecore setup` for the selected hosts. User scope is
-the default, so one setup can serve all workspaces without repository churn.
-Use `daecore setup --scope project` only when the user deliberately wants
-team-shared in-repository wiring. Restart the MCP host after setup changes.
+`daecore install` runs `daecore setup` for the selected hosts. All supported
+wiring is user-scoped, so one setup serves every workspace. Project-scoped
+wiring and the `--scope` selector are retired. Use `daecore setup --check` to
+inspect drift and `daecore setup --refresh-templates` to refresh the installed
+package's owned templates. Restart the MCP host after setup changes.
 
-The fixed read surface is `recall` (relevance across canonical sources and
-owned memory in one ranked packet), `recall_timeline` (chronology),
-`recall_history` (recent continuity), and `inspect_memory` (one exact record),
-alongside the generated-memory lifecycle tools. `recall` takes a `focus` that
-shapes presentation only; the same query returns the same evidence under every
-focus. Workspace source stanzas control indexed content, not which tools exist.
-Generated and imported memory remains installation-global; `workspace_id` is
-provenance rather than membership.
+Verify tool registration against the connected runtime's capability map and
+tool descriptions. A newer source checkout is not proof that an older
+installation exposes those tools. Production setup owns continuity guidance;
+do not maintain a second tool menu or usage policy in workspace instructions.
+Workspace source stanzas control indexed content, not which tools exist.
 
 ## Avoid retired or unsafe advice
 

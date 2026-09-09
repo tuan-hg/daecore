@@ -44,10 +44,16 @@ def test_policy_owns_only_durable_cross_capability_rules() -> None:
     rendered = _policy_text()
     for phrase in (
         "After the real task is known",
+        "different problem arises midway through the task",
+        "Confidence alone is not evidence",
+        "Reuse relevant evidence already available",
         "without waiting for the user to name it",
         "self-contained trivial task",
         "shortest faithful evidence question",
         "Use the capability map",
+        "source documents scoped to the current project",
+        "a failed search alone is no such reason",
+        "Result hints are optional help",
         "at most one same-intent repair",
         "Do nothing when no durable reusable information changed",
         "additive note suffices",

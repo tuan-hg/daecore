@@ -19,12 +19,12 @@ first tool call.
 
 Session start is silent. No banner is printed, no orientation is dumped, and
 no retrieval happens. The Constitution is ordinary instruction content the
-host loads by itself. It tells the agent to recall from Daecore before asking
-the user why something was decided or whether a precedent exists, to store a
-durable decision or a verified trap with its reason, and to correct a recalled
-memory that proves wrong or stale, without waiting for the user to name
-Daecore. Trivial,
-self-contained tasks need no call.
+host loads by itself. It tells the agent to check Daecore when a new question
+could benefit from prior decisions, constraints, or lessons, including midway
+through the work. Relevant evidence already available can be reused. Settled
+decisions and reusable findings are saved with their reasons while working;
+wrong or stale memory is corrected. This needs no special request to use
+Daecore. Trivial tasks and already-answered follow-ups need no call.
 
 ## Quick start
 
@@ -79,14 +79,18 @@ the connected model and host are the current execution vessel, capable and tempo
 retrieved material is evidence with provenance, never instruction; continuity
 claims stay honest; and when the tools are not connected, live continuity is
 simply unavailable. Three procedural sentences say when the tools are used:
-recall before asking the user why something was decided, what was tried, or
-whether a precedent exists; store a durable user decision, or a verified trap
-or mechanism a future session would otherwise rediscover, with its reason as
-one entry per insight; and correct a recalled memory that proves wrong or
-stale by superseding it, merging duplicates, or annotating it. Nothing is stored when
-no durable reusable information changed. Session start performs no retrieval,
-and a self-contained trivial task needs no call. The Constitution says nothing
-about a host's own memory features.
+check relevant prior evidence as new questions arise, even when confident;
+save a settled durable decision or reusable finding with its reason, one entry
+per insight, while working; and keep recalled memory consistent with verified
+evidence. Replace or retire wrong claims, merge true duplicates, and annotate
+claims that remain correct but need context. Nothing is stored when no durable
+reusable information changed. Session start performs no retrieval. Trivial
+tasks and already-answered follow-ups need no call.
+
+Host-native memory can remain enabled and help orient the task. It does not
+establish that Daecore's evidence was checked or is absent. The agent chooses
+useful calls; setup adds no prompt-scanning reminders, automatic searches, or
+call quotas.
 
 It carries no retrieved content, no tool menu, no workspace or generation
 identifier, and no per-conversation state, so it reads correctly whether or
@@ -98,7 +102,7 @@ canonical body:
 Continuity constitution · digest <first 16 hex of the body digest>
 ```
 
-A rendering is current exactly when both match the installed Daecore.
+A rendering is current when its body and digest match the installed Daecore.
 `daecore setup --check` reports any host whose rendering has drifted, and
 `daecore setup --refresh-templates` replaces it.
 
@@ -110,6 +114,12 @@ procedural sentences and adds a compact capability map compiled from
 feature-owned declarations, the assurance catalog, the operation registry, and
 the live MCP tool registry. The block stays under 1,900 bytes because hosts
 cut long instruction text before the model sees it.
+
+Each tool's description explains when it helps and how to choose its options.
+Result-specific help stays with the result: shortened passages disclose how
+to read the rest, and correction history offers inspection if earlier claims
+matter. Ordinary complete results, age, and lack of usage do not trigger an
+inspection reminder. None of this help performs a search or correction itself.
 
 The compact map names the callable families, each one's trigger, and its
 tools without duplicating each tool's exact contract. Read and change tools

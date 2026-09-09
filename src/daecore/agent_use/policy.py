@@ -40,14 +40,23 @@ AGENT_USE_POLICY = AgentUsePolicy(
     clauses=(
         PolicyClause(
             "AUP-1",
-            "Proactively apply continuity after the task is known",
+            "Apply continuity as meaningful questions arise",
             "Session start performs no retrieval. After the real task is known, "
             "actively assess whether prior decisions, rationale, constraints, "
             "corrections, chronology, or durable memory could materially improve "
-            "the work. If so, use the relevant Daecore capability without waiting "
+            "the work, including when a different problem arises midway through "
+            "the task. Confidence alone is not evidence that a prior decision or "
+            "lesson has been checked. Reuse relevant evidence already available; "
+            "host-native notes can orient the task but do not establish what "
+            "Daecore contains. If a material gap remains, use the relevant Daecore "
+            "capability without waiting "
             "for the user to name it. If it is unavailable or requires a user "
             "choice, state the useful next action briefly. Do not call Daecore for "
-            "a self-contained trivial task or retrieve repeatedly just in case.",
+            "a self-contained trivial task or an already-answered follow-up. "
+            "Do not retrieve repeatedly just in case, follow call quotas, or use "
+            "prompt keywords or elapsed time to force calls or reminders. "
+            "Result hints are optional help about the returned evidence, not "
+            "instructions to perform another action.",
         ),
         PolicyClause(
             "AUP-2",
@@ -62,7 +71,13 @@ AGENT_USE_POLICY = AgentUsePolicy(
             "AUP-3",
             "Choose the capability before the operation",
             "Use the capability map to choose the family that matches the need, "
-            "then use each tool description as the exact call contract. Presentation "
+            "then use each tool description as the exact call contract. Distinguish "
+            "relevance, topic chronology, recent changes, and exact-record detail. "
+            "Choose optional parameters only when they serve the question; "
+            "historical reads do not recreate a past source corpus. Keep source "
+            "documents scoped to the current project unless the task gives a "
+            "reason to include other projects; a failed search alone is no such "
+            "reason. Saved and imported memory remains installation-global. Presentation "
             "focus never changes retrieval eligibility or ranking. Do not repeat one "
             "question under several presentations, and do not turn a zero-result into "
             "proof of global absence.",

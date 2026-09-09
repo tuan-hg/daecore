@@ -67,10 +67,11 @@ def supersede_memory(
     """Correct a wrong, stale, or refuted memory by retiring or replacing it.
 
     **Intent it answers:** "a recalled memory was checked against current
-    reality, and it is wrong — fix it." This is the hard-correction primitive;
-    it is the successor to the soft `resolve_conflict` nudge. The target is
-    retired from recall and preserved on disk (lossless, reversible at any time
-    via `revert_correction`).
+    reality, and it is wrong — fix it." Use verified evidence, not age, lack of
+    usage, or a hint alone. For a still-correct claim needing added context use
+    `annotate_memory`; for several duplicate owned memories use `merge_memories`.
+    The target is retired from default recall and retained for inspection and
+    correction history. `revert_correction` can undo a mistaken correction.
 
     **Two shapes:**
       - **retire** — omit `new_content`: the memory is simply wrong and should
@@ -87,8 +88,8 @@ def supersede_memory(
     closes (hiding it from default recall) but it is never erased; only the
     user's terminal `daecore forget` command removes content, permanently and
     after a fixed delay. Every correction is audited (authorship chain + a
-    `superseded` event carrying the correction id) and reversible at any
-    time. A wrong correction is always recoverable.
+    `superseded` event carrying the correction id). Correction does not erase
+    content; terminal erasure is a separate user-directed action.
 
     Args:
         target_memory_id: id of the memory to correct (e.g. `mem_abc123…`),
@@ -97,8 +98,9 @@ def supersede_memory(
             and, ideally, what the truth is. Required.
         new_content: optional corrected memory body. Present → replace; absent →
             pure retire.
-        evidence_refs: optional memory ids supporting the correction; recorded
-            on the correction event.
+        evidence_refs: optional exact memory or corpus evidence ids supporting
+            the correction, recorded on its event. Cite only evidence actually
+            available; do not invent ids or add a search just to fill this field.
 
     Returns: a confirmation with the correction id (needed to revert), the
     mode (retire/replace), and the replacement id when one was authored.
@@ -328,6 +330,10 @@ def merge_memories(
     consolidation and brings every merged memory back. N separate supersedes would
     need N separate reverts and could leave a torn half-merged state.
 
+    Merge only after checking that the targets describe the same durable fact.
+    Similar headings or adjacent chunks alone do not establish duplicates.
+    Keep independent decisions separate so they remain independently correctable.
+
     **Owned-memory only.** Every target must be a current ``mem_`` reference.
     Imported ``imp_`` memory and corpus ``corp_`` evidence remain source-owned;
     change their source instead of merging them here.
@@ -335,17 +341,18 @@ def merge_memories(
     **Trust model — supersede, don't delete.** Each target's validity interval
     closes but its row is never erased; the merge
     is audited (one `superseded` event per target, all sharing the correction id)
-    and reversible at any time.
+    and can be undone through `revert_correction` while retained.
 
     Args:
         target_memory_ids: ≥2 distinct memory ids to consolidate (e.g.
-            `[mem_abc…, mem_def…]`), as returned by `recall`. Must share a
-            workspace attribution.
+            `[mem_abc…, mem_def…]`), as returned by the read tools. Attributed
+            targets must share one workspace; unattributed targets may join that group.
         new_content: the consolidated memory body. Required — a merge always
             authors a replacement (there is no retire-only merge).
         correction_reason: short (≤256 char) why — what is being consolidated and
             into what. Required.
-        evidence_refs: optional supporting memory ids, recorded on the events.
+        evidence_refs: optional exact supporting memory or corpus evidence ids,
+            recorded on the events. Omit when no such references are available.
 
     Returns: a confirmation with the correction id (needed to revert), the new
     consolidated memory id, and the merged target ids.
@@ -565,19 +572,23 @@ def revert_correction(
     reason: str | None = None,
     ctx: Context | None = None,
 ) -> str:
-    """Undo a supersede at any time, restoring the corrected memory.
+    """Undo a mistaken supersede or merge using its correction id.
 
     **Intent it answers:** "that correction was a mistake — put the original
     memory back." Restores the target from the pre-supersession snapshot taken
     at correction time; if the correction authored a replacement, that
-    replacement is cycled back out of recall. Idempotent: a second revert of the
-    same correction is refused.
+    replacement is retired from recall. A merge revert restores all its targets.
+    Use the original correction id rather than writing the old content again.
+    A second revert of the same correction is refused. This cannot undo erasure
+    or remove an additive annotation.
 
     Args:
-        correction_id: the id returned by `supersede_memory`.
+        correction_id: the correction id returned by `supersede_memory` or
+            `merge_memories`, not a memory id. Inspect retained correction
+            history if the original result is no longer available.
         reason: optional note on why the correction is being undone.
 
-    Returns: a confirmation with the restored target id and whether a
+    Returns: a confirmation with the restored target ids and whether a
     replacement was retired.
     """
     import daecore.server as _s
@@ -658,6 +669,8 @@ def annotate_memory(
     **Intent it answers:** "the core claim is still coherent, but future users
     need this additional context without changing the original text." The note
     may cite related memory or corpus evidence through ``evidence_refs``.
+    Add only new reusable context; a recall or inspection alone does not justify
+    a note. Skip when the existing record already says it.
 
     **Additive only.** Content, lifecycle, tier, facet confidence, and ranking
     are untouched. The attributed note surfaces on future recalls. If the core
@@ -670,9 +683,12 @@ def annotate_memory(
     through ``evidence_refs``.
 
     Args:
-        target_memory_id: id of the memory to annotate (e.g. `mem_abc123…`).
+        target_memory_id: exact current owned or imported memory id returned
+            by the read tools (e.g. `mem_abc123…` or `imp_abc123…`).
         content: ≤512-character additive note.
-        evidence_refs: optional related memory or corpus evidence ids.
+        evidence_refs: optional exact related memory or corpus evidence ids.
+            Omit when none are available; these references are supporting
+            evidence, not additional annotation targets.
 
     Returns: a confirmation with the note and the record's annotation count.
     """

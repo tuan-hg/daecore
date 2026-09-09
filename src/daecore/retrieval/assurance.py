@@ -79,9 +79,8 @@ def assurance_declarations() -> FeatureDeclarations:
                     "is later consent; sync disconnect is terminal user revocation."
                 ),
                 use_when=(
-                    "Prior evidence could help, approved sources need catch-up, a later "
-                    "source needs sync connect SOURCE, or automatic sync must be "
-                    "repaired with sync --auto."
+                    "a new question needs prior decisions, constraints, or lessons, "
+                    "or approved source sync needs attention."
                 ),
                 avoid_when=(
                     "Skip recall when the task is self-contained. Do not invent native "
