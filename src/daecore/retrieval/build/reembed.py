@@ -68,7 +68,7 @@ def verify_coverage(conn) -> int:
 
 def compatible_candidate(path: Path, identity: dict) -> bool:
     """Environmental read errors propagate; mismatched work is not reused."""
-    from daecore.storage.chunk_projection import _vec_chunks_ddl
+    from daecore.storage.chunk_projection import vector_schema_matches
 
     conn = storage.open_db_readonly(path, allow_wal=True)
     try:
@@ -77,8 +77,7 @@ def compatible_candidate(path: Path, identity: dict) -> bool:
         ready = read_checkpoint(conn, identity)
         if ready is None:
             return False
-        table = conn.execute("SELECT sql FROM sqlite_master WHERE name='vec_chunks'").fetchone()
-        if table is None or table[0] != _vec_chunks_ddl(identity['dimension']).replace(' IF NOT EXISTS', ''):
+        if not vector_schema_matches(conn, identity['dimension']):
             return False
         if conn.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
             return False

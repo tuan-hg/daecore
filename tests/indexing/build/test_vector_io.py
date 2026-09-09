@@ -4,7 +4,7 @@ import sqlite3
 import struct
 
 import numpy as np
-import sqlite_vec
+import pytest
 
 from daecore import storage
 
@@ -26,12 +26,10 @@ def _chunk() -> dict:
     return project_chunks([chunk], source_name="docs")[0]
 
 
-def test_pack_float32_matches_existing_sqlite_vec_encoding() -> None:
+def test_pack_float32_uses_little_endian_float32_for_arrays_and_lists() -> None:
     vector = np.array([0.25, -0.5, 1.0], dtype=np.float32)
 
-    assert storage.pack_float32(vector) == sqlite_vec.serialize_float32(
-        vector.tolist()
-    )
+    assert storage.pack_float32(vector) == struct.pack('<3f', 0.25, -0.5, 1.0)
     assert storage.pack_float32(vector.tolist()) == storage.pack_float32(vector)
 
 
@@ -41,12 +39,26 @@ def test_pack_float32_preserves_already_packed_bytes() -> None:
     assert storage.pack_float32(packed) == packed
 
 
+@pytest.mark.parametrize('invalid', [None, '[1, 2, 3]', b'', bytes(8), bytes(16)])
+def test_vector_table_enforces_blob_shape_without_an_extension(invalid) -> None:
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    storage.init_schema(conn, embed_dim=3)
+    packed = struct.pack('<3f', 0.25, -0.5, 1.0)
+    conn.execute('INSERT INTO vec_chunks VALUES (1, ?)', (packed,))
+    conn.commit()
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute('UPDATE vec_chunks SET embedding=? WHERE rowid=1', (invalid,))
+        conn.rollback()
+        assert conn.execute('SELECT embedding FROM vec_chunks WHERE rowid=1').fetchone()[0] == packed
+    finally:
+        conn.close()
+
+
 def test_stage_chunk_and_vector_batch_preserve_existing_row_shape() -> None:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    conn.enable_load_extension(True)
-    sqlite_vec.load(conn)
-    conn.enable_load_extension(False)
     storage.init_schema(conn, embed_dim=3)
     try:
         rowid = storage.stage_chunk(conn, chunk=_chunk(), now_epoch=100)
@@ -70,9 +82,6 @@ def test_stage_chunk_and_vector_batch_preserve_existing_row_shape() -> None:
 def test_insert_chunk_uses_the_same_packed_vector_representation() -> None:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    conn.enable_load_extension(True)
-    sqlite_vec.load(conn)
-    conn.enable_load_extension(False)
     storage.init_schema(conn, embed_dim=3)
     try:
         vector = [0.25, -0.5, 1.0]
@@ -94,9 +103,6 @@ def test_insert_chunk_uses_the_same_packed_vector_representation() -> None:
 def test_single_vector_insert_accepts_already_packed_bytes() -> None:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    conn.enable_load_extension(True)
-    sqlite_vec.load(conn)
-    conn.enable_load_extension(False)
     storage.init_schema(conn, embed_dim=3)
     try:
         rowid = storage.stage_chunk(conn, chunk=_chunk(), now_epoch=100)

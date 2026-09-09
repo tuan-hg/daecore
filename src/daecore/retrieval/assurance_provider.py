@@ -1,7 +1,6 @@
 """Feature-owned assurance provider for the served retrieval generation."""
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -152,7 +151,7 @@ _PROBE_TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 
 
 def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
-    """Exercise lexical and dense SQLite lanes without serving or telemetry."""
+    """Exercise lexical and uncached dense retrieval without serving or telemetry."""
     rows = connection.execute(
         "SELECT a.atom_id, a.content, v.embedding FROM search_atoms a "
         "JOIN vec_chunks v ON v.rowid=a.atom_id "
@@ -191,16 +190,18 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
             lexical_ok = True
             break
 
-    distance_row = connection.execute(
-        "SELECT vec_distance_cosine(embedding, ?) FROM vec_chunks WHERE rowid=?",
-        (bytes(selected[2]), rowid),
-    ).fetchone()
-    distance = None if distance_row is None else distance_row[0]
-    dense_ok = (
-        isinstance(distance, int | float)
-        and math.isfinite(float(distance))
-        and abs(float(distance)) <= 1e-6
-    )
+    import numpy as np
+
+    from daecore.retrieval.dense import retrieve
+    from daecore.retrieval.selection import ChunkSelection
+
+    try:
+        query = np.frombuffer(bytes(selected[2]), dtype='<f4')
+        selection = ChunkSelection('c.memory_id IS NULL AND c.atom_id=?', (rowid,))
+        hits = retrieve(connection, None, [query], 1, selection)[0]
+        dense_ok = bool(hits and hits[0][0] == rowid and abs(hits[0][1] - 1.) <= 1e-6)
+    except (TypeError, ValueError):
+        dense_ok = False
     return 2, int(not lexical_ok) + int(not dense_ok)
 
 

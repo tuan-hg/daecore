@@ -20,13 +20,6 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 
-# sqlite_vec, fastembed, and onnxruntime are hard daecore runtime deps installed
-# in the venv. Stubbing them with empty ModuleType objects pollutes sys.modules
-# session-wide, breaking any subsequent test that exercises real fastembed
-# (test_storage ModelAllowList) or real vec0 virtual tables (test_delta_update,
-# test_server registration tests that hit storage). conftest.py preloads real
-# sqlite_vec; fastembed/onnxruntime are loaded transitively by daecore.retrieval.indexer.
-
 from daecore.server import lifecycle  # noqa: E402
 
 # ---------------------------------------------------------------------------

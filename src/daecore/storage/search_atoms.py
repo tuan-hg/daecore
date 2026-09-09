@@ -41,6 +41,27 @@ def _advance_scope_sql(alias: str) -> str:
     return (f'INSERT INTO search_scope_revisions(scope, revision) VALUES ({_scope_sql(alias)}, 1) '
             'ON CONFLICT(scope) DO UPDATE SET revision=revision+1;')
 
+
+def _vector_revision_sql(alias: str) -> str:
+    return (
+        f"INSERT INTO search_scope_revisions(scope, revision) VALUES ('dense-block:' || ({alias}.rowid / {DENSE_BLOCK_ROWS}), 1) "
+        'ON CONFLICT(scope) DO UPDATE SET revision=revision+1; '
+        f"INSERT INTO search_scope_revisions(scope, revision) SELECT DISTINCT 'vector:' || {_scope_sql('r')}, 1 "
+        f'FROM chunk_search_atoms r WHERE r.atom_id={alias}.rowid '
+        'ON CONFLICT(scope) DO UPDATE SET revision=revision+1;'
+    )
+
+
+_VECTOR_TRIGGERS = (
+    f'CREATE TRIGGER IF NOT EXISTS vector_revision_insert AFTER INSERT ON vec_chunks '
+    f'BEGIN {_ADVANCE_SEARCH_REVISION} {_vector_revision_sql("NEW")} END',
+    f'CREATE TRIGGER IF NOT EXISTS vector_revision_delete AFTER DELETE ON vec_chunks '
+    f'BEGIN {_ADVANCE_SEARCH_REVISION} {_vector_revision_sql("OLD")} END',
+    'CREATE TRIGGER IF NOT EXISTS vector_revision_update AFTER UPDATE ON vec_chunks '
+    'WHEN OLD.rowid<>NEW.rowid OR OLD.embedding IS NOT NEW.embedding '
+    f'BEGIN {_ADVANCE_SEARCH_REVISION} {_vector_revision_sql("OLD")} {_vector_revision_sql("NEW")} END',
+)
+
 # Ranking and eligibility changes invalidate a query. Build progress, health,
 # usage counters and other operational metadata do not change its snapshot.
 _CHUNK_QUERY_FIELDS = (
@@ -99,14 +120,11 @@ _DDL = (
         BEGIN
             SELECT RAISE(ABORT, 'search text entries are immutable');
         END""",
-    f"""CREATE TRIGGER IF NOT EXISTS search_atoms_delete AFTER DELETE ON search_atoms
+    """CREATE TRIGGER IF NOT EXISTS search_atoms_delete AFTER DELETE ON search_atoms
         BEGIN
             INSERT INTO chunks_fts(chunks_fts, rowid, content)
                 VALUES('delete', OLD.atom_id, OLD.content);
             DELETE FROM vec_chunks WHERE rowid=OLD.atom_id;
-            INSERT INTO search_scope_revisions(scope, revision)
-                VALUES ('dense-block:' || (OLD.atom_id / {DENSE_BLOCK_ROWS}), 1)
-                ON CONFLICT(scope) DO UPDATE SET revision=revision+1;
         END""",
     """CREATE TRIGGER IF NOT EXISTS chunks_delete_search AFTER DELETE ON chunks
         BEGIN
@@ -146,6 +164,7 @@ _DDL = (
     f"""CREATE TRIGGER IF NOT EXISTS chunks_search_revision_update AFTER UPDATE ON chunks
         WHEN {' OR '.join(f'OLD.{field} IS NOT NEW.{field}' for field in _CHUNK_QUERY_FIELDS)}
         BEGIN {_ADVANCE_SEARCH_REVISION} {_advance_scope_sql('OLD')} {_advance_scope_sql('NEW')} END""",
+    *_VECTOR_TRIGGERS,
 )
 
 _SCHEMA_CONTRACTS = {}
@@ -160,6 +179,8 @@ def search_schema_faults(conn) -> list[str]:
     present = {row[0]: (row[1], row[2]) for row in conn.execute('SELECT name, type, sql FROM sqlite_master')}
     faults = []
     for name, (kind, expected) in _SCHEMA_CONTRACTS.items():
+        if name.startswith('vector_revision_') and 'vec_chunks' not in present:
+            continue  # Missing dense storage has its own lane-degradation contract.
         actual_kind, definition = present.get(name, (None, None))
         try:
             matches = actual_kind == kind and sql_contract_tokens(definition or '') == expected
@@ -216,28 +237,15 @@ def init_search_schema(conn) -> None:
 
 def init_vector_view(conn) -> None:
     conn.execute(_VECTOR_VIEW_DDL)
+    for statement in _VECTOR_TRIGGERS:
+        conn.execute(statement)
 
 
-def advance_search_revision(conn, *, atom_ids=None) -> None:
-    """Mark a vector-lane mutation in its caller's transaction."""
+def advance_search_revision(conn) -> None:
+    """Invalidate every vector block after full table replacement."""
     conn.execute(_ADVANCE_SEARCH_REVISION)
-    if atom_ids is None:
-        conn.execute("INSERT INTO search_scope_revisions VALUES('vectors', 1) "
-                     'ON CONFLICT(scope) DO UPDATE SET revision=revision+1')
-    elif atom_ids:
-        placeholders = ','.join('?' for _ in atom_ids)
-        conn.execute(
-            f"INSERT INTO search_scope_revisions(scope, revision) SELECT DISTINCT 'vector:' || {_scope_sql('c')}, 1 "
-            'FROM chunk_search_atoms r JOIN chunks c ON c.id=r.chunk_id '
-            f'WHERE r.atom_id IN ({placeholders}) '
-            'ON CONFLICT(scope) DO UPDATE SET revision=revision+1', tuple(atom_ids),
-        )
-        conn.executemany(
-            'INSERT INTO search_scope_revisions(scope, revision) VALUES (?, 1) '
-            'ON CONFLICT(scope) DO UPDATE SET revision=revision+1',
-            [('dense-block:' + str(block_id),)
-             for block_id in sorted({int(value) // DENSE_BLOCK_ROWS for value in atom_ids})],
-        )
+    conn.execute("INSERT INTO search_scope_revisions VALUES('vectors', 1) "
+                 'ON CONFLICT(scope) DO UPDATE SET revision=revision+1')
 
 
 def search_revision(conn, *, workspace_ids=None, include_memory=True, include_vectors=True) -> int:
@@ -350,7 +358,6 @@ def insert_chunk_vectors(conn, rows) -> int:
             ((atom_id, sqlite3.Binary(payload)) for atom_id, payload in vectors.items()),
         )
         if vectors:
-            advance_search_revision(conn, atom_ids=tuple(vectors))
             written += len(vectors)
     return written
 
@@ -373,9 +380,7 @@ def replace_chunk_vector(conn, chunk_rowid: int, payload: bytes) -> bool:
     atom_id, existing = row
     if existing is not None and bytes(existing) == payload:
         return False
-    # vec0 has no ON CONFLICT upsert. Both writes belong to this transaction.
-    conn.execute('DELETE FROM vec_chunks WHERE rowid=?', (atom_id,))
-    conn.execute('INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?)',
+    conn.execute('INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?) '
+                 'ON CONFLICT(rowid) DO UPDATE SET embedding=excluded.embedding',
                  (atom_id, sqlite3.Binary(payload)))
-    advance_search_revision(conn, atom_ids=(atom_id,))
     return True

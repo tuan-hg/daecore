@@ -9,16 +9,14 @@ import sqlite3
 from pathlib import Path
 
 
-def _load_sqlite_vec(conn: sqlite3.Connection) -> None:
-    """Load the sqlite-vec extension via the package attribute.
+def _check_vector_storage(conn) -> None:
+    """Refuse unsupported storage before SQLite tries to load a removed extension."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE name='vec_chunks'").fetchone()
+    if row and row[0] and 'VIRTUAL TABLE' in ' '.join(row[0].upper().split()):
+        from daecore.storage.profiles import SchemaMismatchError
 
-    Resolved at call time so callers that rebind ``storage.sqlite_vec``
-    (stub vs real C extension) or patch its ``load`` are honored on every
-    connection this module opens.
-    """
-    from daecore import storage as _pkg
-
-    _pkg.sqlite_vec.load(conn)
+        raise SchemaMismatchError('Index uses unsupported virtual-vector storage. '
+                                  'Run `daecore refresh --all` to rebuild; all passages will be re-embedded.')
 
 
 def open_db(
@@ -26,7 +24,7 @@ def open_db(
     *,
     encryption_key: bytes | None = None,
 ) -> sqlite3.Connection:
-    """Open a connection with sqlite-vec loaded. Caller owns lifecycle.
+    """Open an encrypted index writer. Caller owns lifecycle.
 
     `check_same_thread=False`: the MCP server holds a singleton searcher
     whose connection is reused across asyncio worker threads. Writes are
@@ -37,8 +35,6 @@ def open_db(
     ``encryption_key`` is an explicit 32-byte test/recovery override. When
     omitted, the installation-global index key is resolved. Plaintext index
     artifacts are refused.
-
-    sqlite-vec loads against the SQLCipher driver's SQLite-compatible surface.
 
     Generational resolution: when a ``<db_path>.pointer.json`` sibling exists
     (see :mod:`daecore.storage.index_generations`), the connection opens the
@@ -69,9 +65,11 @@ def open_db(
     from daecore.storage.encrypted import open_encrypted_db
 
     conn = open_encrypted_db(resolved_path, encryption_key)
-    conn.enable_load_extension(True)
-    _load_sqlite_vec(conn)
-    conn.enable_load_extension(False)
+    try:
+        _check_vector_storage(conn)
+    except Exception:
+        conn.close()
+        raise
     # WAL mode persists at the database level; idempotent on re-open.
     # synchronous=NORMAL and wal_autocheckpoint are connection-scoped; safe to
     # set every open. Together these cut fsync stalls without sacrificing
@@ -131,9 +129,6 @@ def open_db_readonly(
 
     conn = open_encrypted_db(resolved, encryption_key, mode='recovery-ro')
     try:
-        conn.enable_load_extension(True)
-        _load_sqlite_vec(conn)
-        conn.enable_load_extension(False)
         conn.execute('PRAGMA busy_timeout=5000')
     except Exception:
         conn.close()
@@ -188,9 +183,6 @@ def snapshot_index_copy(
     from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
 
     conn = open_encrypted_db(source, key)
-    conn.enable_load_extension(True)
-    _load_sqlite_vec(conn)
-    conn.enable_load_extension(False)
     attached = False
     try:
         escaped = str(target).replace("'", "''")

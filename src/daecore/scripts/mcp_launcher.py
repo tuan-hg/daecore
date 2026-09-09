@@ -1400,7 +1400,7 @@ def _spawn_and_wait_with_backoff(
 ) -> bool:
     """Spawn the daemon and wait for bind; retry with exponential backoff.
 
-    Why backoff: cold ONNX/sqlite_vec loads can spike past the configured
+    Why backoff: cold ONNX/SQLCipher loads can spike past the configured
     DAECORE_SPAWN_TIMEOUT on a busy or slow disk. A single attempt is
     fail-fast in a way that surprises operators when the daemon WOULD have
     come up given more time. Three attempts with exponential backoff caps

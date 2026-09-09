@@ -63,7 +63,7 @@ def reuse_serving_vectors(
         if checkpoint_cadence is not None:
             checkpoint_cadence.after_batch(candidate)
         copied += written
-        # vec0 enforces one dimension/type for the entire table. Duplicate
+        # The vector table enforces one float32 width. Duplicate
         # occurrences share an entry and must not inflate copied-byte metrics.
         bytes_copied += written * len(inserts[0][1])
 

@@ -318,6 +318,9 @@ def _project_record_into_index(record) -> None:
             raise ProjectionDeferred('serving index disappeared before projection')
         conn = storage.open_db(db_path)
         try:
+            from daecore.storage.search_atoms import chunk_vector_relation
+
+            chunk_vector_relation(conn)
             index_projection.project_record(conn, record, vec)
             conn.commit()
         finally:
@@ -345,6 +348,9 @@ def _remove_record_from_index(memory_id: str) -> None:
             raise ProjectionDeferred('no serving index exists yet')
         conn = storage.open_db(db_path)
         try:
+            from daecore.storage.search_atoms import chunk_vector_relation
+
+            chunk_vector_relation(conn)
             index_projection.remove_record(conn, memory_id)
             conn.commit()
         finally:

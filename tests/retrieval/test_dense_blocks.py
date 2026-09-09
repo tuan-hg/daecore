@@ -1,4 +1,6 @@
 """Native dense arithmetic, invalidation and bounded concurrent block reuse."""
+import math
+import struct
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event
 
@@ -12,7 +14,7 @@ from daecore.storage.search_atoms import DENSE_BLOCK_ROWS, replace_chunk_vector
 from tests.retrieval.test_unique_text_ranking import _put
 
 
-def test_three_forms_match_native_cosine_order_with_cutoff_ties(native_text_searcher):
+def test_three_forms_match_reference_cosine_order_with_cutoff_ties(native_text_searcher):
     searcher = native_text_searcher
     rng = np.random.default_rng(1729)
     for i in range(70):
@@ -21,14 +23,19 @@ def test_three_forms_match_native_cosine_order_with_cutoff_ties(native_text_sear
     queries = np.array([[1., 0., 0.], [.3, -.7, .1], [-.6, .5, .8]], dtype=np.float32)
     references = []
     with searcher.read_snapshot():
+        rows = searcher.conn.execute(
+            'SELECT v.rowid, v.embedding, a.text_sha256 '
+            'FROM vec_chunks v JOIN search_atoms a ON a.atom_id=v.rowid'
+        ).fetchall()
         for vector in queries:
-            rows = searcher.conn.execute(
-                'SELECT v.rowid, vec_distance_cosine(v.embedding, ?) AS cosine_distance '
-                'FROM vec_chunks v JOIN search_atoms a ON a.atom_id=v.rowid '
-                'WHERE cosine_distance < 3.4028235e38 ORDER BY cosine_distance, a.text_sha256 LIMIT 7',
-                (vector.tobytes(),),
-            ).fetchall()
-            references.append([(row[0], 1. - row[1]) for row in rows])
+            expected = []
+            for atom_id, payload, text_hash in rows:
+                values = struct.unpack('<3f', payload)
+                score = math.fsum(float(a) * b for a, b in zip(vector, values, strict=True))
+                score /= math.hypot(*map(float, vector)) * math.hypot(*values)
+                expected.append((atom_id, max(-1., min(1., score)), text_hash))
+            expected.sort(key=lambda row: (-row[1], row[2]))
+            references.append([(row[0], row[1]) for row in expected[:7]])
         actual = searcher._dense_retrieve_many(queries, 7)
     for expected, result in zip(references, actual, strict=True):
         assert [row[0] for row in result] == [row[0] for row in expected]
@@ -126,6 +133,50 @@ def test_cache_byte_bound_and_owner_retirement():
     assert cache.bytes == 0
     cache.get((owner, 0, 0, 1), load)
     assert cache.bytes == 0
+
+
+def test_a_new_hot_working_set_can_replace_old_resident_blocks():
+    block = _block()
+    cache = dense._BlockCache(capacity=2 * block.nbytes)
+    owner = _DenseCacheOwner()
+    loads = []
+    for batch in ((0, 1), (2, 3), (2, 3), (2, 3)):
+        for block_id in batch:
+            def load(block_id=block_id):
+                loads.append(block_id)
+                return block
+            cache.get((owner, block_id, 0, 1), load)
+    assert loads == [0, 1, 2, 3]
+    assert cache.bytes <= cache.capacity
+
+
+def test_direct_vector_writes_invalidate_cached_blocks_transactionally(native_text_searcher):
+    searcher = native_text_searcher
+    _put(searcher, 'direct.md', 'direct vector write')
+    assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == 1.
+    searcher.conn.execute('UPDATE vec_chunks SET embedding=?', (storage.pack_float32([-1., 0., 0.]),))
+    assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == 1.
+    searcher.conn.rollback()
+    assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == 1.
+    searcher.conn.execute('UPDATE vec_chunks SET embedding=?', (storage.pack_float32([-1., 0., 0.]),))
+    searcher.conn.commit()
+    assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == -1.
+
+
+def test_block_revisions_are_read_in_one_statement(native_text_searcher):
+    searcher = native_text_searcher
+    _put(searcher, 'first.md', 'first revision block')
+    searcher.conn.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (DENSE_BLOCK_ROWS, 'search_atoms'))
+    _put(searcher, 'second.md', 'second revision block')
+    statements = []
+    with searcher.read_snapshot():
+        searcher.conn.set_trace_callback(statements.append)
+        try:
+            searcher._dense_retrieve_many([[1., 0., 0.]], 2)
+        finally:
+            searcher.conn.set_trace_callback(None)
+    revision_reads = [sql for sql in statements if sql.startswith('SELECT scope, revision FROM search_scope_revisions')]
+    assert len(revision_reads) == 1
 
 
 def test_concurrent_cold_readers_share_one_block_load():

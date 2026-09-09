@@ -2,11 +2,10 @@
 
 The generational build/install primitives (`daecore.storage.index_generations`)
 are exercised independently of the full embed-and-write pipeline so the suite
-runs without the sqlite-vec C extension or any embedder model.
+runs with deterministic embedding doubles and real vector storage.
 """
 import json
 import os
-import sys
 import tempfile
 import types
 import unittest
@@ -18,15 +17,6 @@ import pytest
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
 
-def _stub_sqlite_vec():
-    if 'sqlite_vec' not in sys.modules:
-        m = types.ModuleType('sqlite_vec')
-        m.load = lambda _c: None
-        m.serialize_float32 = lambda v: v
-        sys.modules['sqlite_vec'] = m
-
-
-_stub_sqlite_vec()
 from daecore.retrieval import indexer  # noqa: E402
 from daecore.storage import index_generations as gens  # noqa: E402
 from tests._helpers.evidence_ids import mem_ref  # noqa: E402

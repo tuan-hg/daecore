@@ -28,15 +28,6 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 
-def _stub_deps():
-    if 'sqlite_vec' not in sys.modules:
-        m = types.ModuleType('sqlite_vec')
-        m.load = lambda _c: None
-        m.serialize_float32 = lambda v: v
-        sys.modules['sqlite_vec'] = m
-
-
-_stub_deps()
 from daecore.retrieval import indexer  # noqa: E402
 
 

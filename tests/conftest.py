@@ -459,26 +459,6 @@ if not str(_daecore_file).startswith(str(_expected_prefix)):
 del _daecore_bootstrap_probe
 
 
-# Pre-load the REAL sqlite_vec into sys.modules before any test file's
-# module-level code runs. Many test files contain a guarded stub of the form:
-#
-#     if 'sqlite_vec' not in sys.modules:
-#         m = types.ModuleType('sqlite_vec')
-#         m.load = lambda _c: None
-#         sys.modules['sqlite_vec'] = m
-#
-# Without this preload, the FIRST test file collected wins — its no-op stub
-# poisons sys.modules['sqlite_vec'] for the rest of the session. Subsequent
-# files that need the real vec0 virtual table (test_delta_update, test_storage,
-# test_indexer, server-side registration tests) then fail with
-# `sqlite3.OperationalError: no such module: vec0` because daecore.storage's
-# module-level `import sqlite_vec` baked a reference to the stub.
-#
-# sqlite_vec is a declared runtime dependency (storage/__init__.py imports it
-# at module load and CREATE VIRTUAL TABLE USING vec0 requires the real extension
-# at SQL execution time). The venv always has it installed. Loading it here
-# guarantees every test file's `if 'sqlite_vec' not in sys.modules` check
-# sees the real module and skips its local stub.
 # Pre-load an MCPServer stub into sys.modules['mcp.server.mcpserver'] so test_server.py
 # (which asserts on `server.mcp._tools` — a stub-only attribute) can run AFTER
 # any other test file that triggers a real `mcp.server.mcpserver` import. Without
@@ -489,8 +469,6 @@ del _daecore_bootstrap_probe
 # The stub mirrors _server_test_helpers.py:_FakeMCPServer so reload-driven
 # re-registration produces the expected _tools/_prompts/_resources lists.
 import types as _types  # noqa: E402
-
-import sqlite_vec as _sqlite_vec_preload  # noqa: E402, F401
 
 if 'mcp.server.mcpserver' not in sys.modules:
     _mcpserver = _types.ModuleType('mcp.server.mcpserver')

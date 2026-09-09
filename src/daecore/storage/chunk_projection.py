@@ -165,13 +165,23 @@ def decode_posteriors(raw: str | None) -> dict[str, float]:
 
 
 def _vec_chunks_ddl(embed_dim: int) -> str:
-    """The `vec_chunks` CREATE statement at a given dim — single source of
-    truth so `init_schema` and `recreate_vec_chunks` can't drift. vec0 needs
-    an explicit dim; cosine metric so distance == 1 - cos_sim."""
+    """One indexed float32 blob per search text, with its dimension enforced."""
+    if type(embed_dim) is not int or embed_dim < 1:
+        raise ValueError('embedding dimension must be a positive integer')
     return (
-        f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0("
-        f"embedding float[{embed_dim}] distance_metric=cosine)"
+        'CREATE TABLE IF NOT EXISTS vec_chunks ('
+        'rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL '
+        f"CHECK(typeof(embedding)='blob' AND length(embedding)={embed_dim * 4}))"
     )
+
+
+def vector_schema_matches(conn, embed_dim: int) -> bool:
+    """Check the actual width constraint without reading vector payloads."""
+    from daecore.sqlite_identity import sql_contract_tokens
+
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='vec_chunks'").fetchone()
+    expected = _vec_chunks_ddl(embed_dim).replace(' IF NOT EXISTS', '')
+    return bool(row and row[0] and sql_contract_tokens(row[0]) == sql_contract_tokens(expected))
 
 
 def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
@@ -265,12 +275,9 @@ def recreate_vec_chunks(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) ->
     """DROP + CREATE the dense-vector table at ``embed_dim``, leaving chunks /
     FTS / references untouched.
 
-    The portable way to re-vector an index in place: vec0 has no reliable
-    bulk-DELETE, so a full re-embed (or a dimension change) recreates the
-    table; callers then insert vectors through the chunk-to-text mapping using
-    ``chunks.rowid``. Does NOT commit — vec0 DDL is transactional, so the
-    caller can wrap DROP + CREATE + re-insert + meta in one transaction for an
-    all-or-nothing swap.
+    Recreating the table also replaces its dimension constraint. Callers insert
+    through the chunk-to-text mapping using ``chunks.rowid``. Does not commit;
+    the caller owns the transaction and any resumable replacement boundary.
     """
     cur = conn.cursor()
     cur.execute('DROP VIEW IF EXISTS chunk_vectors')
@@ -292,7 +299,7 @@ def insert_chunk_vector(
     The re-embed path recreates ``vec_chunks`` and re-vectors the existing
     chunks in place (content + FTS + facets untouched), so it needs to write a
     vec row without going through ``insert_chunk`` (which also writes chunks +
-    FTS). Keeps sqlite_vec serialization inside storage."""
+    FTS). Keeps float32 serialization inside storage."""
     insert_vector_batch(conn, [(rowid, pack_float32(embedding))])
 
 

@@ -1,84 +1,18 @@
-"""Integration test: real sqlite-vec C extension end-to-end.
-
-Closes a real coverage gap: every other test in this suite stubs
-`sqlite_vec` to a no-op (`_stub_sqlite_vec()` in test_storage / test_searcher
-/ test_server / test_cli / test_indexer). Without this test, a breaking
-change to the sqlite-vec ABI — `vec0` virtual table shape, `MATCH`
-operator, distance metric — would ship green.
-
-Embeddings are synthetic, not from fastembed. The goal here is to
-exercise the C extension's storage + retrieval path; real-embedder
-end-to-end coverage belongs in a separate (slower, network-dependent)
-test that is out of scope for v0.1.0 CI.
-"""
+"""Encrypted vector storage and exact retrieval with deterministic synthetic inputs."""
 from __future__ import annotations
 
-import importlib
-import struct
-import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
-import pytest
+from daecore import storage
+from daecore.retrieval.searcher import SemanticSearcher
 
-
-def _ensure_real_sqlite_vec():
-    """Force the real sqlite-vec C extension into the active import graph.
-
-    Other test modules in this suite stub `sqlite_vec` via
-    `_stub_sqlite_vec()` (replaces `sys.modules['sqlite_vec']` with a fake
-    module whose `load` is a no-op). Once that stub is bound into
-    `daecore.storage`'s namespace, every subsequent `storage.open_db()`
-    silently fails to register the `vec0` virtual table — and the next
-    `CREATE VIRTUAL TABLE ... USING vec0` raises `OperationalError`.
-
-    Skip the test module entirely if the real C extension can't be
-    loaded; otherwise rebind it into `daecore.storage` so this test sees
-    the same `sqlite_vec` it imported.
-    """
-    sys.modules.pop("sqlite_vec", None)
-    try:
-        real = importlib.import_module("sqlite_vec")
-    except ImportError:
-        return None
-    # Sanity: the stub's `serialize_float32` is `lambda values: values`.
-    # The real one returns bytes.
-    if not hasattr(real, "serialize_float32"):
-        return None
-    sample = real.serialize_float32([0.5])
-    if not isinstance(sample, bytes | bytearray):
-        return None
-    return real
-
-
-sqlite_vec = _ensure_real_sqlite_vec()
-if sqlite_vec is None:
-    pytest.skip("sqlite_vec real C extension not available", allow_module_level=True)
-
-# Rely on tests/conftest.py's real-sqlite_vec preload: it loads the C extension
-# before any stub module runs, so daecore.storage binds the real vec0 at its first
-# import. Do NOT pop daecore.storage / daecore.retrieval.searcher here to force a
-# re-import -- that forks the module identity: modules imported earlier (e.g.
-# daecore.retrieval.indexer) keep the ORIGINAL storage object, while a later
-# `from daecore import storage` would resolve a NEW one. A downstream
-# `patch.object(storage, 'set_meta', ...)` then patches a different object than the
-# one indexer captured, silently bypassing the mock (regressed ReembedOnlyTests's
-# vec-swap-rollback assertion in full-suite collection order).
-from daecore import storage  # noqa: E402
-from daecore.retrieval.searcher import SemanticSearcher  # noqa: E402
-
-# Defensive: if some other module captured a stale `storage.sqlite_vec`
-# earlier, force-rebind to the real one just imported.
-storage.sqlite_vec = sqlite_vec
-
-
-# 768 to match the default embedder's stored dim. The vectors themselves
-# are synthetic — labeled `BAAI/bge-base-en-v1.5` only to satisfy
-# `verify_schema`'s dim cross-check, NOT to claim they're real embeddings.
+# Synthetic vectors exercise storage and ranking; model metadata supplies
+# the dimension contract only.
 EMBED_DIM = 768
-EMBEDDER_LABEL = "BAAI/bge-base-en-v1.5"
+EMBEDDER_LABEL = storage.DEFAULT_EMBED_MODEL
 
 
 def _unit_vec(seed: int) -> list[float]:
@@ -98,12 +32,7 @@ def _unit_vec(seed: int) -> list[float]:
     return [x / norm for x in raw]
 
 
-def _serialize_f32(v: list[float]) -> bytes:
-    """sqlite-vec accepts the canonical little-endian float32 packing."""
-    return struct.pack(f"{len(v)}f", *v)
-
-
-class SqliteVecIntegrationTests(unittest.TestCase):
+class DenseStorageIntegrationTests(unittest.TestCase):
     """End-to-end: init_schema → insert_chunk → SemanticSearcher.search."""
 
     def setUp(self):
@@ -155,8 +84,8 @@ class SqliteVecIntegrationTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_real_sqlite_vec_search_returns_ranked_results(self):
-        """The C extension MATCH produces a valid ranked result set."""
+    def test_vector_search_returns_ranked_results(self):
+        """The real dense reader produces a valid ranked result set."""
         self._build_corpus()
 
         searcher = SemanticSearcher(
@@ -192,16 +121,15 @@ class SqliteVecIntegrationTests(unittest.TestCase):
         finally:
             searcher.close()
 
-    def test_source_filter_widens_dense_pool(self):
-        """C-1 regression guard: source_filter widens dense retrieval pool.
-
-        Without the widening fix, a small top_n followed by post-filter
-        could miss in-source candidates that cross-source dominators
-        displaced. Here all chunks share `source='test_source'`, so the
-        filter accepts everything — this only confirms the path runs and
-        returns a complete result set.
-        """
+    def test_source_filter_applies_before_the_dense_limit(self):
+        """Higher-scoring foreign passages cannot displace eligible evidence."""
         self._build_corpus()
+        conn = storage.open_db(self.db_path)
+        try:
+            conn.execute("UPDATE chunks SET source='foreign' WHERE source_path<>'docs/chunk_4.md'")
+            conn.commit()
+        finally:
+            conn.close()
         searcher = SemanticSearcher(
             str(self.db_path),
             embedder_model=EMBEDDER_LABEL,
@@ -213,21 +141,12 @@ class SqliteVecIntegrationTests(unittest.TestCase):
                 query_emb,
                 source_filter="test_source",
                 threshold=-1.0,
-                max_results=5,
+                max_results=1,
             )
-            self.assertEqual(len(results), 5)
-            self.assertTrue(
-                all(r["source"] == "test_source" for r in results),
-                "source_filter let through a foreign-source chunk",
-            )
+            self.assertEqual([r['source_path'] for r in results], ['docs/chunk_4.md'])
         finally:
             searcher.close()
 
-    def test_serialize_format_matches_sqlite_vec(self):
-        """Sanity: `sqlite_vec.serialize_float32` matches local struct.pack."""
-        local = _serialize_f32([0.1, 0.2, 0.3])
-        upstream = sqlite_vec.serialize_float32([0.1, 0.2, 0.3])
-        self.assertEqual(local, upstream)
 
 
 if __name__ == "__main__":

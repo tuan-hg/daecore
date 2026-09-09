@@ -1,4 +1,4 @@
-"""Daecore indexer — build/refresh the SQLite + sqlite-vec index from a Config.
+"""Daecore indexer — build/refresh the encrypted vector and lexical index from a Config.
 
 Resolves workspace sources from the installation configuration authority,
 dispatches each to the universal parser,

@@ -72,13 +72,6 @@ def _stub_deps() -> None:
     Idempotent — safe to call from multiple test files in the same session;
     each check guards against double-insertion.
 
-    sqlite_vec is NOT stubbed: it is a hard runtime dependency (storage/__init__.py
-    imports it at module load and CREATE VIRTUAL TABLE USING vec0 requires the
-    real extension at SQL execution time). Stubbing it with a no-op load() bakes
-    a non-functional reference into daecore.storage's module-level imports, which
-    then poisons any test that exercises real SQLite vec0 tables (test_delta_update,
-    test_storage, server tests that hit storage). The venv installs the real
-    package as a declared dep, so no stub is needed.
     """
     if 'mcp.server.mcpserver' not in sys.modules:
         server_module = types.ModuleType('mcp.server.mcpserver')

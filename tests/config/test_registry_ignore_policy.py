@@ -94,7 +94,6 @@ blocked = {
     'daecore.admission.prototypes',
     'daecore.retrieval.indexer',
     'numpy',
-    'sqlite_vec',
 }
 print(json.dumps(sorted(blocked.intersection(sys.modules))))
 """

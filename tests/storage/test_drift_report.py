@@ -58,12 +58,14 @@ class CheckVersionDriftTests(unittest.TestCase):
         ''')
         if with_parents:
             self.conn.execute(f'CREATE TABLE chunk_parents ({col_defs})')
-        if with_vec:
-            self.conn.execute(
-                'CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB)'
-            )
+        self.conn.execute(
+            'CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, '
+            "embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=3072))"
+        )
         from daecore.storage.search_atoms import init_search_schema
         init_search_schema(self.conn)
+        if not with_vec:
+            self.conn.execute('DROP TABLE vec_chunks')
         if not with_fts:
             self.conn.execute('DROP TABLE chunks_fts')
         storage.set_meta(self.conn, 'schema_version', version)
@@ -130,8 +132,7 @@ class CheckVersionDriftTests(unittest.TestCase):
     def test_current_chunk_columns_matches_init_schema(self):
         # CURRENT_CHUNK_COLUMNS is the reader/doctor source of truth for a
         # complete layout; pin it to what init_schema actually builds so the
-        # two can never drift. Uses `open_db` (loads the vec0 extension
-        # init_schema needs) against a real temp file.
+        # two can never drift. Uses `open_db` against a real encrypted temp file.
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as td:

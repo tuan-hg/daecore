@@ -20,7 +20,6 @@ from __future__ import annotations
 import shutil
 import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
 
@@ -32,21 +31,6 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
-
-
-# ---------------------------------------------------------------------------
-# Stub sqlite_vec so open_db() works without the C extension installed
-# ---------------------------------------------------------------------------
-
-def _stub_sqlite_vec() -> None:
-    if 'sqlite_vec' not in sys.modules:
-        mod = types.ModuleType('sqlite_vec')
-        mod.load = lambda _conn: None
-        mod.serialize_float32 = lambda values: values
-        sys.modules['sqlite_vec'] = mod
-
-
-_stub_sqlite_vec()
 
 
 # ---------------------------------------------------------------------------

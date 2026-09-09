@@ -9,7 +9,7 @@ A quick lookup for common errors. If your problem isn't here, run
 daecore doctor
 ```
 
-Runs the full check battery (Python version, sqlite-vec, config, environment,
+Runs the full check battery (Python version, SQLCipher, config, environment,
 embedder/reranker/classifier cache, the execution profile and its GPU
 runtime, index file, schema, index generations, keystore, residency, and
 more).
@@ -34,19 +34,17 @@ daecore uninstall --purge --yes --confirm-purge PURGE
 For an interactive purge, omit both flags and type `PURGE` when prompted.
 `--confirm-purge PURGE` alone does not bypass the normal interaction contract.
 
-### `ModuleNotFoundError: No module named 'sqlite_vec'`
+### Index uses the retired vector storage
 
-**Cause:** install incomplete, or you're running the CLI from a different Python than the one daecore was installed into.
+Index schema 22 stores vectors as checked float32 blobs and no longer needs
+sqlite-vec. A schema-21 index must be rebuilt; its vectors cannot be reused by
+this runtime. The rebuild re-embeds every unique passage, so its duration depends
+on corpus size and the serving device. Budget for a complete rebuild, not a
+package-only update.
 
-**Fix:**
-
-```bash
-which daecore && which python
-pip show daecore | grep -i location
-```
-
-If the `daecore` CLI and `python` resolve to different envs, activate the
-right one or `pip install daecore` into the env you're using.
+The updater can read the predecessor's metadata to plan that work. Serving and
+memory projection refuse the old layout with a rebuild message. For explicit
+repair, run `daecore refresh --all`. No old-format converter ships in the runtime.
 
 ### `pip install` resolves multiple ONNX Runtime packages together
 

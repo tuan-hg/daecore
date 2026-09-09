@@ -10,13 +10,13 @@ venv-launched MCP relay is alive, for two independent reasons:
      manually re-run ``/mcp``.
   2. Even a non-venv launch is insufficient if the relay imports managed
      runtime modules: their transitive dependencies can load native
-     ``sqlcipher3`` / ``sqlite_vec`` / pydantic extensions from the venv. The
+     ``sqlcipher3`` / pydantic extensions from the venv. The
      OS then file-locks those files, so replacing the runtime can fail.
 
 This module defeats BOTH locks. It is launched from a STABLE NON-VENV
 interpreter (rendered by ``setup/render.py``), so the ExecutablePath sweep
 misses it; and it imports ZERO ``daecore.*`` and ZERO third-party packages, so
-no venv-resident native extension (``sqlcipher3``, ``sqlite_vec``,
+no venv-resident native extension (``sqlcipher3``,
 ``pydantic_core`` via ``mcp``, ``rpds``, ``watchfiles``, ...) is ever loaded
 into this process. The ``daecore-mcp`` launcher imports ``mcp`` (whose pydantic
 core is a native ``.pyd`` under the venv), so it can NOT be reused here -- this

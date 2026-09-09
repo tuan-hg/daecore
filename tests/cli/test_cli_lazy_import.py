@@ -43,7 +43,6 @@ class CliLazyImportTests(unittest.TestCase):
             '  "daecore.cli.retrieval_commands.refresh",\n'
             '  "daecore.memory.store",\n'
             '  "numpy",\n'
-            '  "sqlite_vec",\n'
             ']\n'
             'print(json.dumps([name for name in owners if name in sys.modules]))\n'
         )

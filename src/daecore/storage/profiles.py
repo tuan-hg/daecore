@@ -144,7 +144,7 @@ def verify_schema(
     `embed_dim` is the dimension the *current* configured embedder
     produces. If the stored `embedder_dim` meta differs, the on-disk
     `vec_chunks` rows are the wrong shape for the current embedder
-    and search would either crash inside sqlite-vec or return garbage
+    and search would compare incompatible vectors or return garbage
     similarities — surfacing the mismatch here keeps the failure mode
     legible.
     """
@@ -253,6 +253,12 @@ def verify_schema(
                 f'return garbage. Run `daecore refresh --all` to rebuild under the '
                 f'release model.'
             )
+
+    from daecore.storage.chunk_projection import vector_schema_matches
+
+    if not vector_schema_matches(conn, embed_dim):
+        raise SchemaMismatchError('Index vector storage or width constraint is invalid. '
+                                  'Run `daecore refresh --all` to rebuild and re-embed the index.')
 
 
 @dataclass(frozen=True)
@@ -437,6 +443,14 @@ def check_version_drift(
                     f'shape, dense suppressed, serving BM25-only. Run `daecore refresh --all` to '
                     f'rebuild.'
                 )
+
+    if has_vec and dim_ok:
+        from daecore.storage.chunk_projection import vector_schema_matches
+
+        if not vector_schema_matches(conn, embed_dim):
+            dim_ok = False
+            dim_message = ('Index vector storage or width constraint is invalid; serving BM25-only. '
+                           'Run `daecore refresh --all` to rebuild and re-embed the index.')
 
     model_ok = True
     model_message = None

@@ -2,7 +2,7 @@
 
 Complements `tests/test_delta_update.py` (real embedder, slow ~10 s) by
 exercising the same action paths with a patched embedder so the suite runs
-without an ONNX runtime or network download.  sqlite-vec is used as-is
+without an ONNX runtime or network download.  vector storage is used as-is
 (the real C extension must be installed; if it is not, these tests skip).
 
 Pinned contracts:

@@ -3,7 +3,7 @@
 The chunks table is a rebuild-only corpus index (no in-place ALTER migration).
 ``init_schema`` accepts only the current layout and refuses mismatches without
 mutating them; fresh generations replace stale indexes. These tests pin that
-contract against the real sqlite-vec extension (no stub). Inserts go through
+contract against the real encrypted storage. Inserts go through
 the same ``CorpusProjector`` stamping the indexer uses, because the writer
 accepts only fully projected rows.
 """

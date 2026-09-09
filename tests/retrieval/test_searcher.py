@@ -1,20 +1,8 @@
 """searcher.py — fusion math, helpers, _build_results filter-then-slice contract."""
-import sys
 import threading
-import types
 import unittest
 from pathlib import Path
 
-
-def _stub_deps():
-    if 'sqlite_vec' not in sys.modules:
-        m = types.ModuleType('sqlite_vec')
-        m.load = lambda _c: None
-        m.serialize_float32 = lambda v: v
-        sys.modules['sqlite_vec'] = m
-
-
-_stub_deps()
 from daecore.retrieval import searcher  # noqa: E402
 
 

@@ -27,8 +27,9 @@ class _Block:
 class _BlockCache:
     """Process-wide byte bound with one loader per key and no cached failures.
 
-    The 1 GiB retained bound leaves 512 MiB of the search-cache envelope for
-    the eight readers' SQLite page caches, active blocks and scoring buffers.
+    Retains at most 1 GiB of plaintext vectors, norms and identity hashes.
+    SQLite page caches, active blocks and scoring buffers use additional RAM.
+    Scans larger than this LRU capacity can reload every block on every query.
     Owners retire their entries on close; a late load cannot republish them.
     """
 
@@ -104,7 +105,12 @@ def _load_block(conn, block_id):
     if not rows:
         return _Block(np.empty(0, dtype=np.int64), np.empty(0, dtype='S32'),
                       np.empty((0, 0), dtype=np.float32), np.empty(0, dtype=np.float32))
-    dimension = len(rows[0][2]) // 4
+    width = len(rows[0][2]) if isinstance(rows[0][2], bytes) else 0
+    if not width or width % 4 or any(not isinstance(row[2], bytes) or len(row[2]) != width for row in rows):
+        from daecore.storage.profiles import SchemaMismatchError
+
+        raise SchemaMismatchError('Index contains malformed vector bytes. Run `daecore refresh --all` to rebuild.')
+    dimension = width // 4
     vectors = np.frombuffer(b''.join(row[2] for row in rows), dtype='<f4').reshape(len(rows), dimension)
     with np.errstate(invalid='ignore', over='ignore'):
         norms = np.linalg.norm(vectors, axis=1)
@@ -134,6 +140,7 @@ def retrieve(conn, owner, query_embeddings, limit, selection):
     streams from SQL once, in atom order; neither vectors nor eligible IDs are
     materialized for the whole corpus. Cache keys bind the reader owner, block
     mutation and full-vector replacement, never a timeout or an index mtime.
+    An owner of ``None`` performs an uncached verification read.
     """
     results = [[] for _ in query_embeddings]
     forms = [(i, np.asarray(value, dtype=np.float32)) for i, value in enumerate(query_embeddings)
@@ -150,8 +157,10 @@ def retrieve(conn, owner, query_embeddings, limit, selection):
     if not forms:
         return results
     queries, query_norms = queries[valid], query_norms[valid]
-    epoch_row = conn.execute("SELECT revision FROM search_scope_revisions WHERE scope='vectors'").fetchone()
-    epoch = int(epoch_row[0]) if epoch_row else 0
+    revisions = dict(conn.execute(
+        "SELECT scope, revision FROM search_scope_revisions WHERE scope='vectors' OR scope GLOB 'dense-block:*'",
+    ))
+    epoch = int(revisions.get('vectors', 0))
     cursor = conn.execute(
         'SELECT DISTINCT c.atom_id FROM search_occurrences c '
         f'WHERE ({selection.sql}) ORDER BY c.atom_id', selection.parameters,
@@ -160,10 +169,9 @@ def retrieve(conn, owner, query_embeddings, limit, selection):
     try:
         for block_id, members in groupby(cursor, lambda row: int(row[0]) // DENSE_BLOCK_ROWS):
             eligible = np.fromiter((row[0] for row in members), dtype=np.int64)
-            revision = conn.execute('SELECT revision FROM search_scope_revisions WHERE scope=?',
-                                    ('dense-block:' + str(block_id),)).fetchone()
-            key = (owner, block_id, epoch, int(revision[0]) if revision else 0)
-            block = BLOCK_CACHE.get(key, lambda block_id=block_id: _load_block(conn, block_id))
+            key = (owner, block_id, epoch, int(revisions.get('dense-block:' + str(block_id), 0)))
+            block = (_load_block(conn, block_id) if owner is None else
+                     BLOCK_CACHE.get(key, lambda block_id=block_id: _load_block(conn, block_id)))
             if not len(block.ids):
                 continue
             if block.vectors.shape[1] != queries.shape[1]:

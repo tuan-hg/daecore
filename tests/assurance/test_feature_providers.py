@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import sqlite3
 
+import pytest
+
 
 def _health(provider_id: str):
     from daecore.assurance.builtin import build_builtin_catalog
@@ -495,34 +497,34 @@ def test_retrieval_source_coverage_requires_a_report_on_both_sides() -> None:
     connection.close()
 
 
-def test_retrieval_functional_probe_executes_fts_and_dense_lanes() -> None:
+def test_retrieval_functional_probe_executes_fts_and_uncached_dense_lanes(native_text_searcher) -> None:
+    from daecore import storage
     from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+    from tests.retrieval.test_unique_text_ranking import _put
 
-    connection = sqlite3.connect(":memory:")
-    connection.create_function(
-        "vec_distance_cosine",
-        2,
-        lambda left, right: 0.0 if bytes(left) == bytes(right) else 1.0,
-    )
-    connection.executescript(
-        """
-        CREATE TABLE chunks (
-            id TEXT,
-            content TEXT,
-            memory_id TEXT
-        );
-        CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB);
-        CREATE VIRTUAL TABLE chunks_fts USING fts5(content);
-        INSERT INTO chunks(rowid, id, content, memory_id)
-        VALUES (1, 'c1', 'assurance probe token', NULL);
-        INSERT INTO vec_chunks(rowid, embedding) VALUES (1, x'00010203');
-        INSERT INTO chunks_fts(rowid, content)
-        VALUES (1, 'assurance probe token');
-        """
-    )
-
+    _put(native_text_searcher, 'probe.md', 'assurance probe token')
+    connection = native_text_searcher.conn
     assert _functional_retrieval_probe(connection) == (2, 0)
-
-    connection.execute("DELETE FROM chunks_fts")
+    assert native_text_searcher._dense_retrieve([1., 0., 0.], 1)
+    # Assurance must inspect stored bytes even when a healthy vector was cached.
+    connection.execute('UPDATE vec_chunks SET embedding=?',
+                       (storage.pack_float32([float('nan'), 0., 0.]),))
+    connection.commit()
     assert _functional_retrieval_probe(connection) == (2, 1)
-    connection.close()
+    connection.execute("DELETE FROM chunks_fts")
+    connection.commit()
+    assert _functional_retrieval_probe(connection) == (2, 2)
+
+
+@pytest.mark.parametrize('field,value', [('corpus_state', 'sealed'), ('invalid_at', '2026-09-09'),
+                                       ('served_to', '2026-09-09')])
+def test_retrieval_assurance_probe_uses_the_same_population_for_selection_and_scoring(native_text_searcher, field, value):
+    from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+    from tests.retrieval.test_unique_text_ranking import _put
+
+    first = _put(native_text_searcher, 'older.md', 'older assurance probe')
+    _put(native_text_searcher, 'live.md', 'live assurance probe')
+    reason = ", corpus_state_reason='test sealed source'" if field == 'corpus_state' else ''
+    native_text_searcher.conn.execute(f'UPDATE chunks SET {field}=?{reason} WHERE rowid=?', (value, first))
+    native_text_searcher.conn.commit()
+    assert _functional_retrieval_probe(native_text_searcher.conn) == (2, 0)

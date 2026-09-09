@@ -21,7 +21,6 @@ Skipped as already covered:
 from __future__ import annotations
 
 import sys
-import types
 import unittest
 from pathlib import Path
 
@@ -33,14 +32,6 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
-
-# sqlite_vec is a native extension that is not installed in the test venv;
-# stub it out before importing searcher, mirroring test_searcher.py.
-if 'sqlite_vec' not in sys.modules:
-    _m = types.ModuleType('sqlite_vec')
-    _m.load = lambda _c: None  # noqa: E731
-    _m.serialize_float32 = lambda v: v  # noqa: E731
-    sys.modules['sqlite_vec'] = _m
 
 from daecore.retrieval import searcher  # noqa: E402
 

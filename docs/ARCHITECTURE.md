@@ -22,7 +22,7 @@ markdown corpus (per authority workspace stanza)
    retrieval.indexer.build_index()  ← bounded, checkpointed candidate build;
        │                              exact-contract resume + content-hash reuse
        ▼
-   SQLCipher + sqlite-vec + FTS5 encrypted generation
+   SQLCipher + float32 vectors + FTS5 encrypted generation
        │  logical base: ~/.daecore/index.db; immutable generations selected by pointer
        │  schema owner: storage.schema.SCHEMA_VERSION
        │  (distinct from config.authority.AUTHORITY_SCHEMA_VERSION)
@@ -320,7 +320,7 @@ channel as an automatic winner.
 
 ## Storage layer
 
-The shared retrieval index is a sequence of immutable SQLCipher/sqlite-vec
+The shared retrieval index is a sequence of immutable SQLCipher
 generations selected by an atomic pointer. Every generation uses the
 installation-global index key; the encryption marker permanently forbids
 plaintext fallback. Generated memory
@@ -456,7 +456,7 @@ top-level help and hidden eval/curation verbs in `daecore memory --help`.
 
 The shipped indexer is single-process and batched. It reuses unchanged
 inference by content identity, while dense retrieval is an exact linear
-sqlite-vec scan. Classification, embedding, query encoding, exact scan,
+vector scan. Classification, embedding, query encoding, exact scan,
 hybrid merge, and optional reranking are distinct costs and are measured
 separately; a small-corpus timing is not extrapolated into a supported scale
 claim.
@@ -502,7 +502,7 @@ recoverability at scale remains unmeasured.
 
 ## What Daecore is NOT
 
-- A hosted vector database. The current exact sqlite-vec path remains until measured scale evidence justifies and selects a replacement.
+- A hosted vector database. The current exact vector path remains until measured scale evidence justifies and selects a replacement.
 - Multilingual quality guarantees (the default embedder/reranker are English-focused).
 - A cloud service (single-machine, single-file storage; no multi-tenant story).
 - An LLM (optional cross-encoder rerankers are classifiers, not generative models, in the retrieval path).

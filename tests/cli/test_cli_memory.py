@@ -7,21 +7,10 @@ import types
 
 import pytest
 
-from tests._helpers.evidence_ids import corr_ref, mem_ref
-
-
-def _stub_deps() -> None:
-    if 'sqlite_vec' not in sys.modules:
-        m = types.ModuleType('sqlite_vec')
-        m.load = lambda _c: None
-        m.serialize_float32 = lambda v: v
-        sys.modules['sqlite_vec'] = m
-
-
-_stub_deps()
 from daecore import cli  # noqa: E402
 from daecore.cli.parser import _build_command_handlers, build_parser  # noqa: E402
 from daecore.cli.parser.handlers import LazyHandler  # noqa: E402
+from tests._helpers.evidence_ids import corr_ref, mem_ref
 
 # Direct handler invocations reach guarded store writers without the parser's
 # admission step; run the module under the registered internal coordinator.

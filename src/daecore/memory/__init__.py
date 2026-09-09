@@ -2,7 +2,7 @@
 
 Store classes deliberately live at ``daecore.memory.store``. Keeping them
 out of this package facade lets lightweight modules such as
-``daecore.memory.forget`` load without importing SQLCipher, sqlite-vec, or
+``daecore.memory.forget`` load without importing SQLCipher or
 NumPy.
 
 This package also does not import ``daecore.eval``: doing so creates a

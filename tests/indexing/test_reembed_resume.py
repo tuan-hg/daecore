@@ -9,13 +9,13 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+import sqlcipher3
 
 from daecore import storage
 from daecore.retrieval import indexer
 from daecore.retrieval.build import reembed
 from daecore.retrieval.build.state import BuildStateIntegrityError
 from daecore.storage import index_generations as gens
-from daecore.storage.encrypted import DB_OPERATIONAL_ERRORS
 from tests.indexing import test_indexer as indexer_tests
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
@@ -265,7 +265,9 @@ def test_invalid_batch_saves_no_partial_vectors(operation, monkeypatch, bad_outp
             return outputs
 
     monkeypatch.setattr(indexer, 'make_embedder', lambda **_: InvalidEmbedder())
-    with pytest.raises((BuildStateIntegrityError, *DB_OPERATIONAL_ERRORS)):
+    # Vector width is enforced by the table; count and finite values by the builder.
+    expected_error = sqlcipher3.IntegrityError if bad_output == 'dimension' else BuildStateIntegrityError
+    with pytest.raises(expected_error):
         indexer.reembed_index(config)
     assert len(_vectors(gens.generation_path(base, 1))) == 2
     assert len(_vectors(base)) == 6

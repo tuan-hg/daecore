@@ -1,5 +1,5 @@
 """
-Daecore storage layer — SQLite + sqlite-vec + FTS5.
+Daecore storage layer — SQLCipher, indexed vectors, and FTS5.
 
 The logical global-index base defaults to ``~/.daecore/index.db`` (override
 via ``[index].path`` in the configuration authority). Serving resolves that base to an
@@ -9,21 +9,17 @@ contract; indexer/searcher/server all go through this module.
 Tables (production):
   chunks             — full text + metadata, primary table
   chunk_parents      — retained canonical content for over-window passages
-  chunks_fts         — FTS5 (BM25) external-content view of `chunks.content`
-  vec_chunks         — sqlite-vec dense embeddings (rowid joins back to chunks)
+  search_atoms       — one entry per exact passage text
+  chunk_search_atoms — canonical occurrence references and query metadata
+  chunks_fts         — FTS5 (BM25) over `search_atoms.content`
+  vec_chunks         — float32 blobs keyed by `search_atoms.atom_id`
   daecore_meta          — k/v config (embedder model id, dim, indexed_at, chunking,
                         schema_version)
 
-Embedding dim is governed by `EMBED_DIM` below. `vec_chunks` is recreated at
-the chosen dim each time `init_schema()` runs.
-
-Stable fitting-chunk id:
-  id = corp_ + sha256(content + '\\x1f' + source_path + '\\x1f' + (section_path or ''))
-
-Overflow parents and child passages receive geometry-issued identities that
-also bind the canonical atom and passage ordinal. Writers honor an issued
-``chunk['id']`` and use the fitting-chunk formula only for legacy/unprojected
-callers. Stability matters because cache reuse keys on these ids across builds.
+The vector table enforces its float32 dimension. Full re-embedding can replace
+that table while retaining canonical chunks, their text references, and FTS.
+Corpus IDs bind canonical source and passage geometry; generated-memory IDs
+bind the governed record revision. Shared text never replaces those identities.
 
 Schema version is bumped whenever the table layout changes. ``init_schema``
 creates only the current shape and refuses any populated non-current layout.
@@ -31,15 +27,10 @@ Milestone-specific conversion code is not part of the steady-state runtime.
 
 The package facade is the complete import surface: submodules hold the
 implementation, and every name below is re-exported here. Cross-module calls
-on patchable seams (``set_meta``, ``open_db``, ``sqlite_vec``) resolve through
+on patchable seams (``set_meta``, ``open_db``) resolve through
 this package at call time so a patched or rebound package attribute is always
 honored.
 """
-# Kept as a package attribute (`storage.sqlite_vec`): connection openers
-# resolve it at call time, and the test suite rebinds it to swap the stub
-# for the real C extension (and patches its `load`).
-import sqlite_vec  # noqa: F401
-
 from daecore.storage.chunk_projection import (  # noqa: F401
     _chunk_row_values,
     _upsert_chunk_row,

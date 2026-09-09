@@ -92,7 +92,7 @@ class VerifySchemaTests(unittest.TestCase):
             version = str(storage.SCHEMA_VERSION)
         self.conn.executescript(f'''
             {_current_chunks_ddl()};
-            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB);
+            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=3072));
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         init_search_schema(self.conn)
@@ -151,7 +151,7 @@ class VerifySchemaTests(unittest.TestCase):
     def test_embed_dim_mismatch_raises(self):
         # Building the index with one embedder, then querying with a
         # different-dim embedder, must surface as a SchemaMismatchError
-        # (not as a sqlite-vec runtime crash or — worse — silent garbage
+        # (not as a vector shape error or — worse — silent garbage
         # similarities).
         self._build_minimal_schema()
         storage.set_meta(self.conn, 'embedder_dim', '768')
@@ -198,7 +198,7 @@ class EmbedderMismatchTests(unittest.TestCase):
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(f'''
             {_current_chunks_ddl()};
-            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB);
+            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=3072));
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         init_search_schema(self.conn)
@@ -233,7 +233,7 @@ class EmbedderMismatchTests(unittest.TestCase):
         c2.row_factory = sqlite3.Row
         c2.executescript(f'''
             {_current_chunks_ddl()};
-            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB);
+            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=3072));
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         init_search_schema(c2)
@@ -293,7 +293,7 @@ class InsertChunkFullRebuildFlagTests(unittest.TestCase):
     """PST-009: insert_chunk full_rebuild guard.
 
     Runs against the real current schema (`init_schema` over an encrypted
-    in-memory db with the real sqlite-vec extension) because the current writer
+    in-memory database) because the current writer
     accepts only fully projected rows — a hand-built non-current layout can no
     longer host `insert_chunk`. Fixtures go through the shared projected-chunk
     helper, the same `CorpusProjector` stamping the indexer uses.

@@ -4,7 +4,7 @@ Daemon boot and MCP entry consult the watermark before opening the canonical
 store. That only stays cheap if reaching the gate is cheap too: while
 ``daecore.memory.__init__`` used to re-export ``MemoryStore`` and
 ``daecore.memory.forget`` imported it at module level. Consulting the gate
-therefore imported the SQLCipher backend, sqlite-vec and NumPy before it could
+therefore imported the SQLCipher backend and NumPy before it could
 report that no work was due.
 
 The store is no longer part of the package facade, and the forget module opens
@@ -19,7 +19,7 @@ import pytest
 
 # Watched because each is a distinct symptom: the store is the module that was
 # imported, and the other two are what it drags in.
-WATCHED = ('daecore.memory.store', 'sqlite_vec', 'numpy')
+WATCHED = ('daecore.memory.store', 'numpy')
 
 _PROBE = """
 import sys

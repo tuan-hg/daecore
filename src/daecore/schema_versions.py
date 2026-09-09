@@ -1,7 +1,7 @@
 """Persistent payload-schema versions shared across package boundaries."""
 
-# Index schema 21 moves lexical statistics and dense vectors to exact-text
-# entries. Canonical chunks retain their identities and link to those entries.
+# Index schema 22 stores dense vectors as indexed float32 blobs. Lexical and
+# vector entries still belong to exact text; canonical chunks retain their IDs.
 # Noncurrent layouts are refused; preparation happens outside the runtime.
 #
 # MEMORY_SCHEMA_VERSION 11 records response-write RETURNED events.
@@ -12,7 +12,7 @@
 # value in its manifest and the destination refuses any other before a member
 # is decoded.
 
-INDEX_SCHEMA_VERSION = 21
+INDEX_SCHEMA_VERSION = 22
 MEMORY_SCHEMA_VERSION = 11
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

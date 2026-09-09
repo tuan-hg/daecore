@@ -32,7 +32,7 @@ if str(SRC) not in sys.path:
 # Stdlib .pyd/.so/.dll live under the interpreter's own DLLs / lib dir, NOT the
 # venv site-packages; only a SITE-PACKAGES native module is venv-lockable. The
 # guard walks ALL loaded native extensions and flags any under site-packages,
-# rather than a hardcoded name list (sqlcipher3/sqlite_vec/onnxruntime) -- that
+# rather than a hardcoded name list (sqlcipher3/onnxruntime) -- that
 # list would FALSE-PASS an `mcp` import, which pulls pydantic_core/rpds/
 # watchfiles .pyds. It is the trap, not the safety net.
 _NATIVE_PROBE = r"""
@@ -99,7 +99,6 @@ def test_relay_module_source_has_no_daecore_or_thirdparty_import():
         "rpds",
         "watchfiles",
         "sqlcipher3",
-        "sqlite_vec",
         "onnxruntime",
     }
     tree = ast.parse(RELAY_FILE.read_text(encoding="utf-8"))

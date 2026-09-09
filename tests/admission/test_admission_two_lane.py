@@ -595,7 +595,7 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
 
     Uses a LOCAL 768-dim fake embedder (not the module-level `_FakeEmbedder`
     / `_DIM=8` used by the embed-gating tests above, which never touch real
-    storage): `build_global_index` sizes the vec0 table from
+    storage): `build_global_index` sizes the vector table from
     `storage.infer_embed_dim(cfg.embedder_model)` -- the DEFAULT model here,
     Alibaba-NLP/gte-modernbert-base -- regardless of what the mock actually
     returns, so an 8-dim vector would raise a dimension mismatch on insert.

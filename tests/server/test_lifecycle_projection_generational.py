@@ -60,6 +60,7 @@ def _make_generational_index(tmp_path, monkeypatch):
     gen = ig.generation_path(base, 1)
     conn = storage.open_db(gen, encryption_key=TEST_KEY)
     try:
+        storage.init_schema(conn)
         conn.execute('CREATE TABLE proof(value TEXT)')
         conn.commit()
     finally:

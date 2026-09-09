@@ -49,7 +49,6 @@ def test_open_db_readonly_preserves_bytes_mtime_mode_and_sidecars(
     conn.execute('PRAGMA journal_mode=DELETE')
     conn.close()
 
-    monkeypatch.setattr(storage.sqlite_vec, 'load', lambda _conn: None)
     before_bytes = db_path.read_bytes()
     before_mtime = db_path.stat().st_mtime_ns
     before_names = sorted(path.name for path in tmp_path.iterdir())
@@ -98,7 +97,6 @@ def test_open_db_readonly_can_include_committed_wal_for_live_telemetry(
     writer.commit()
     wal_path = db_path.with_name('index.db-wal')
     assert wal_path.exists() and wal_path.stat().st_size > 0
-    monkeypatch.setattr(storage.sqlite_vec, 'load', lambda _conn: None)
 
     probe = storage.open_db_readonly(db_path, allow_wal=True)
     try:
