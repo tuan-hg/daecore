@@ -50,13 +50,21 @@ def assurance_declarations() -> FeatureDeclarations:
             "authority:store:conversations",
             "authority:store:response_writes",
             "authority:store:durable_reference_index",
+            "authority:store:event_activity",
             "authority:store:events",
             "authority:store:memory_source_bindings",
             "authority:store:query_occurrences",
             "authority:store:query_result_links",
             "authority:store:mirror_reconcile_state",
             "authority:store:record_holds",
+            "authority:store:record_queries",
             "authority:store:records",
+            # FTS owns these shadow tables within the canonical store transaction.
+            "authority:store:records_fts",
+            "authority:store:records_fts_config",
+            "authority:store:records_fts_data",
+            "authority:store:records_fts_docsize",
+            "authority:store:records_fts_idx",
         ),
     )
     health = HealthContract(
