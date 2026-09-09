@@ -129,9 +129,10 @@ class RecallSurfaceTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         recall_doc = ' '.join((server.recall.__doc__ or '').lower().split())
         self.assertIn(
-            'dormancy means outside the active working set, never erased',
+            'dormant memory remains searchable',
             recall_doc,
         )
+        self.assertIn('age and return-credit labels do not establish truth', recall_doc)
         self.assertIn(
             'a dormant memory is outside the active working set, not wrong '
             'and not erased',
@@ -162,16 +163,10 @@ class RecallSurfaceTests(unittest.TestCase):
         remember_doc = ' '.join((server.remember.__doc__ or '').lower().split())
         recall_doc = ' '.join((server.recall.__doc__ or '').lower().split())
 
-        self.assertIn('write, store, save', remember_doc)
-        self.assertIn('tool discovery', remember_doc)
-        self.assertIn('daecore remember write durable memory', remember_doc)
-        self.assertIn('`recall` is retrieval-only', recall_doc)
-        self.assertIn('does not write memory', recall_doc)
-        self.assertIn('call `remember(content)` instead', recall_doc)
-        # Dormant memory is eligible evidence, and saying so is what keeps a
-        # caller from reading the label as deletion.
-        self.assertIn('dormant owned memory is always eligible', recall_doc)
-        self.assertIn('grants no lifecycle credit', recall_doc)
+        self.assertIn('save a settled decision or verified finding', remember_doc)
+        self.assertIn('free-form prose is sufficient', remember_doc)
+        self.assertIn('nothing is remembered by this read', recall_doc)
+        self.assertIn('use `remember` for a settled reusable insight', recall_doc)
 
     def test_instructions_do_not_advertise_removed_remember_params(self):
         # Contract guard: the remember tool dropped agent-set tags/confidence
