@@ -1,6 +1,6 @@
 """indexer.delta_update_for_file — chunk-level incremental updates.
 
-Real sqlite-vec with a deterministic release-model test double. The model
+Encrypted vector storage with a deterministic release-model test double. The model
 delivery contract is tested separately; this module locks delta behavior:
 
   - Path round-trip: watchdog-reported absolute paths match DB-stored
@@ -66,8 +66,7 @@ def _make_config(repo: Path) -> Config:
 @pytest.fixture(autouse=True)
 def _model_free_delta_boundary(monkeypatch):
     """Keep delta tests offline while preserving the release model identity."""
-    del monkeypatch
-    with model_free_release_stack():
+    with model_free_release_stack(monkeypatch=monkeypatch):
         yield
 
 

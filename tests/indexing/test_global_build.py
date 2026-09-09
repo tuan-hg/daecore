@@ -1,6 +1,6 @@
 """End-to-end build of the shared global multi-workspace index.
 
-Exercises `build_global_index` over real sqlite-vec with a patched
+Exercises `build_global_index` over encrypted vector storage with a patched
 deterministic embedder + no classifier (unit builds must never load a real
 model). The load-bearing invariant: a full rebuild reconstructs every
 registered workspace, so absorbing B can never drop A.
@@ -55,8 +55,8 @@ class _FakeEmbedder:
 
 
 @pytest.fixture(autouse=True)
-def _model_io():
-    with model_free_release_stack():
+def _model_io(monkeypatch):
+    with model_free_release_stack(monkeypatch=monkeypatch):
         yield
 
 

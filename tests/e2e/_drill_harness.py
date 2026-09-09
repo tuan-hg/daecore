@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -49,6 +50,11 @@ def drill_env(home: Path, *, crash_at: str | None = None) -> dict[str, str]:
     )
     env['DAECORE_HOME'] = str(home)
     env['DAECORE_MEMORY_HOME'] = str(home / 'memory')
+    # Home isolation must include the TCP endpoint: the default port may belong
+    # to the operator's live daemon, which this child must never probe or stop.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(('127.0.0.1', 0))
+        env['DAECORE_DAEMON_PORT'] = str(probe.getsockname()[1])
     control = control_root(home)
     if os.name == 'nt':
         env['LOCALAPPDATA'] = str(control / 'local-app-data')
