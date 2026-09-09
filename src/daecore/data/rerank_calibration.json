@@ -1,0 +1,20 @@
+{
+  "calibrations": [
+    {
+      "binding": {
+        "model_sha256": "0466c8072f67dac935d9c7d11e0b71aec95b2d96639c2d192c15a54c6274ec72",
+        "pipeline_sha256": "ddd07bf99f4178c95e540749179bd09652d2c9bcc9bc8b20a8673e2c4121e376",
+        "runtime_sha256": "dd076aeed730c37adc109f13db99e317f9e9bf10132e8823d79c1c000b68ec06"
+      },
+      "coefficients": [
+        0.617763333720995,
+        -5.417695094061216
+      ],
+      "data_sha256": "6ef305bdbc5796d66c67a8504ad3c2497f958286cf7f5198739fe2a41809e088",
+      "policy": "relevance-threshold",
+      "policy_sha256": "77187fe8695066a690caf307b242634f926c24b0b02669799056febcf7df3c1d",
+      "schema": 3
+    }
+  ],
+  "schema": 1
+}

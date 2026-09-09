@@ -434,12 +434,22 @@ def execute_search(
         memory_context['degradation_reason'] = memory_fault
 
     from daecore.retrieval.context_composer import context_items
-    from daecore.retrieval.prefix_selection import registered_calibration, select_prefix
+    from daecore.retrieval.prefix_selection import (
+        CalibrationRejectedError,
+        registered_calibration,
+        select_prefix,
+    )
 
+    calibration_binding = getattr(corpus_results, 'calibration_binding', None)
+    calibration_error = None
+    try:
+        calibration = registered_calibration(calibration_binding)
+    except CalibrationRejectedError as exc:
+        calibration, calibration_error = None, str(exc)
     prefix = select_prefix(
         context_items(corpus_results, memory_context),
-        calibration=registered_calibration(),
-        binding=getattr(corpus_results, 'calibration_binding', None),
+        calibration=calibration, calibration_error=calibration_error,
+        binding=calibration_binding,
         healthy=bool(rerank_served and rerank_degradation is None
                      and embedder_degradation is None
                      and corpus_index_degradation is None and memory_index_degradation is None),
@@ -467,6 +477,9 @@ def execute_search(
         rerank_degradation=rerank_degradation,
         memory_context=memory_context,
     )
+    if calibration_error:
+        notices.append({'code': 'calibration_rejected', 'reason': calibration_error,
+                        'message': 'Relevance calibration was rejected; returning best-available evidence.'})
     if corpus_selection is not None and corpus_selection.state == 'unresolved':
         from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE, unresolved_notice
 

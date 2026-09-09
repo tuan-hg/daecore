@@ -589,6 +589,8 @@ def _evidence_lines(item: dict, position: int | str) -> list[str]:
     probability = item.get('usefulness_probability')
     if probability is not None:
         labels.append(f'usefulness {probability:.2f}')
+        if not item.get('selection_confident'):
+            labels.append('best available')
     if item.get('source_path'):
         labels.append(str(item['source_path']))
     dates = []

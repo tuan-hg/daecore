@@ -452,7 +452,7 @@ def test_separate_passages_keep_valid_query_log_counts(
     srv.recall('how does the deploy pipeline work?')
 
     rows = captured['results']
-    assert len([row for row in rows if row['shown'] == 'delivered']) == 5
+    assert len([row for row in rows if row['shown'] == 'delivered']) == 3
     assert not any(row.get('drop_reason') == 'stitched_into_sibling' for row in rows)
 
     # Build the entry exactly as the writer does and validate it. Zero issues
@@ -534,9 +534,37 @@ def _qualify_test_reranker(srv, reranker, monkeypatch):
     instance._embedder_model = None
     binding = instance.hybrid_search('passage', [1., 0., 0.]).calibration_binding
     assert binding is not None
+    calibrated = replace(_calibration(), binding=binding)
     monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration',
-                        lambda: replace(_calibration(), binding=binding))
+                        lambda actual: calibrated if actual == binding else None)
     reranker.calls.clear()
+
+
+def test_mcp_reports_rejected_calibration_without_losing_ranked_evidence(fused_recall, monkeypatch):
+    from daecore.retrieval.prefix_selection import CalibrationRejectedError
+
+    srv, reranker = fused_recall()
+    _qualify_test_reranker(srv, reranker, monkeypatch)
+
+    def rejected(_binding):
+        raise CalibrationRejectedError('test policy mismatch')
+
+    monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration', rejected)
+    body = srv.recall('passage memory')
+    assert 'Relevance calibration was rejected' in body
+    assert body.count('<evidence ') == 3
+    assert len(reranker.calls) == 1
+
+
+def test_mcp_marks_below_threshold_fill_separately(fused_recall, monkeypatch):
+    srv, reranker = fused_recall()
+    _qualify_test_reranker(srv, reranker, monkeypatch)
+    monkeypatch.setattr(reranker, 'rerank', lambda query, passages: (
+        .9 if text.startswith('corpus passage 0 ') else .1 for text in passages
+    ))
+    body = srv.recall('passage memory')
+    assert body.count('<evidence ') == 3
+    assert body.count('best available') == 2
 
 
 @pytest.mark.parametrize('scope', ['resolved', 'absent', 'outside', 'disabled'])
@@ -802,8 +830,8 @@ def test_recall_as_of_resolves_history_over_the_fused_results(
     monkeypatch.setattr('daecore.memory.as_of.resolve_selected_as_of', resolve)
     body = srv.recall('how does the deploy pipeline work?', as_of='2020-01-01')
     assert len(reranker.calls) == 1
-    assert applied['selected_count'] == 5
-    assert '5 outside the period' in body
+    assert applied['selected_count'] == 3
+    assert '3 outside the period' in body
     assert 'historical items earn no lifecycle credit' in body
 
 
@@ -915,7 +943,7 @@ def test_native_recall_repeats_execution_and_focus_changes_only_presentation(fus
                         lambda response, **kwargs: receipts.append(kwargs) or response)
     for focus in (*FOCUS_VALUES, 'general'):
         body = srv.recall('memory and corpus evidence', focus=focus)
-        assert 'Returned evidence (5, in retrieval order)' in body
+        assert 'Returned evidence (3, in retrieval order)' in body
     assert len(reranker.calls) == len(FOCUS_VALUES) + 1
     assert all(call == reranker.calls[0] for call in reranker.calls)
     assert embeddings == ['memory and corpus evidence'] * (len(FOCUS_VALUES) + 1)
@@ -934,14 +962,14 @@ def test_native_query_accounting_includes_every_computed_candidate(fused_recall,
     monkeypatch.setattr(reranker, 'rerank', scores)
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **kwargs: logged.update(kwargs))
     body = srv.recall('memory and corpus evidence')
-    assert 'Returned evidence (5, in retrieval order)' in body
+    assert 'Returned evidence (3, in retrieval order)' in body
     assert len(logged['results']) == len(reranker.calls[0]) == 12
     assert len({row.get('memory_id') or row['chunk_id'] for row in logged['results']}) == 12
     delivered = [row for row in logged['results'] if row['shown'] == 'delivered']
-    assert [row['rank'] for row in delivered] == [1, 2, 3, 4, 5]
+    assert [row['rank'] for row in delivered] == [1, 2, 3]
     assert logged['channel_status']['memory']['delivered_rows'] == 1
     assert logged['channel_status']['memory']['computed_only_rows'] == 5
-    assert logged['channel_status']['corpus']['computed_only_rows'] == 2
+    assert logged['channel_status']['corpus']['computed_only_rows'] == 4
 
 
 @pytest.mark.parametrize('failure_kind', ['integrity', 'read'])

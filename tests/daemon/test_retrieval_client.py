@@ -10,8 +10,8 @@ def _response(request: RetrievalRequest) -> RetrievalResponse:
     return RetrievalResponse.success_search(
         request,
         pending=[],
-        selection={'policy': 'usefulness-prefix', 'status': 'calibration_unavailable',
-                   'depth': 1, 'calibration_id': None, 'utility': None},
+        selection={'policy': 'relevance-threshold', 'status': 'calibration_unavailable',
+                   'depth': 1, 'calibration_id': None, 'estimated_precision': None},
         items=[{
             'reference': 'corp_' + 'a' * 64,
             'kind': 'corpus',

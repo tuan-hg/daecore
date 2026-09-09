@@ -731,7 +731,11 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/cli/memory_commands/verbs.py:constructor:schema_version=1': 9,
         'src/daecore/server/return_credit.py:writer:schema_version=1': 1,
         'src/daecore/retrieval/prefix_selection.py:reader:schema=1': 1,
-        'src/daecore/retrieval/prefix_selection.py:writer:schema=1': 1,
+        # Catalog envelope and semantic policy digest each own a schema-1 input.
+        # The exact-bound calibration payload is schema 3; predecessor payloads refuse.
+        'src/daecore/retrieval/prefix_selection.py:writer:schema=1': 2,
+        'src/daecore/retrieval/prefix_selection.py:reader:schema=3': 1,
+        'src/daecore/retrieval/prefix_selection.py:writer:schema=3': 1,
         'src/daecore/observability/semconv.py:reader:version=2': 1,
         'src/daecore/server/__init__.py:writer:schema_version=1': 3,
         'src/daecore/server/__init__.py:writer:schema_version=2': 1,

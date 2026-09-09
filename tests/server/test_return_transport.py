@@ -137,6 +137,7 @@ os.environ['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
 key_material.provisioning_order = tuple
 store = MemoryStore(SimpleNamespace(repo_root=home, memory_root=home/'memory'))
 record = store.remember('a response through the authenticated daemon').record
+weak_record = store.remember('best available evidence below the cutoff').record
 server._get_memory_store = lambda: store
 server._get_config = lambda: SimpleNamespace(index_path=home/'index.db')
 registry = install_registry(AttachmentRegistry())
@@ -146,8 +147,11 @@ bundle = {'query':'which gate?', 'items':[{'memory_id':record.id, 'kind':'owned_
     'revision_identity':record.correction_revision_identity, 'incarnation_id':record.incarnation_id}]}
 bundle['items'][0].update(channel='generated_memory', excerpt=body, excerpt_exact=True,
     original_length=len(body), selection_confident=True, usefulness_probability=0.9)
-bundle['selection'] = {'policy':'usefulness-prefix', 'status':'confident', 'depth':1,
-    'calibration_id':'a'*64, 'utility':0.65}
+bundle['items'].append(dict(bundle['items'][0], memory_id=weak_record.id,
+    revision_identity=weak_record.correction_revision_identity, incarnation_id=weak_record.incarnation_id,
+    selection_confident=False, usefulness_probability=0.2))
+bundle['selection'] = {'policy':'relevance-threshold', 'status':'confident', 'depth':2,
+    'calibration_id':'a'*64, 'estimated_precision':0.55}
 def controlled_execution(request):
     response = RetrievalResponse.success_search(request, items=service._public_items(bundle), pending=[],
         selection=bundle['selection'], ranking={
@@ -155,7 +159,7 @@ def controlled_execution(request):
             'reranker_state':'served', 'generation':1, 'index_signature':'b'*16,
             'memory_pipeline':'hybrid_rerank', 'identity':'c'*64}, channels={
             'corpus':{'attempted':True,'delivered':0,'degraded':False,'reason':None},
-            'memory':{'attempted':True,'delivered':1,'degraded':False,'reason':None}})
+            'memory':{'attempted':True,'delivered':2,'degraded':False,'reason':None}})
     return service.RetrievalExecution(request=request, response=response, bundle=bundle)
 service.execute_retrieval = controlled_execution
 server.mcp.remove_tool('recall')
@@ -221,8 +225,10 @@ conn=store.backend._connection()
 assert conn.execute('SELECT count(*) FROM response_writes').fetchone()[0]==1
 assert conn.execute('SELECT count(*) FROM query_occurrences').fetchone()[0]==1
 assert conn.execute('SELECT count(*) FROM query_result_links WHERE lifecycle_credit=1').fetchone()[0]==1
+assert conn.execute('SELECT count(*) FROM query_result_links WHERE lifecycle_credit=0').fetchone()[0]==1
 assert conn.execute("SELECT count(*) FROM events WHERE event_type='returned'").fetchone()[0]==1
 assert store.get(record.id).dormancy_basis_event_type=='returned'
+assert store.get(weak_record.id).dormancy_basis_event_type=='created'
 store.close()
 print('http-return-ok')
 """

@@ -26,9 +26,9 @@ from daecore.memory.coordinates import (
     primary_content_type as _primary_content_type,
 )
 from daecore.memory.lifecycle import (
-    RETURN_RANK_METADATA_KEY,
     LIFECYCLE_CREDIT_RANK_MAX,
     OUTCOME_COMMITTED,
+    RETURN_RANK_METADATA_KEY,
     TierMode,
     materialize_lifecycle,
 )
@@ -923,7 +923,7 @@ class Engine:
         produce, or an occurrence whose credit never landed.
 
         A link earns credit only when it names an exact owned CURRENT
-        revision at commit time and its final rank is within
+        revision at commit time, the selector marked it confident, and its final rank is within
         ``LIFECYCLE_CREDIT_RANK_MAX``. Anything else — a source projection,
         a retired revision, a mirrored record, a rank past the cut — is
         recorded as delivered evidence with ``lifecycle_credit`` false.
@@ -986,7 +986,8 @@ class Engine:
                         if not imported_record_is_eligible(record, consent):
                             continue
                 could_earn = (
-                    str(link.get('kind')) == 'owned_memory'
+                    link.get('lifecycle_credit') is True
+                    and str(link.get('kind')) == 'owned_memory'
                     and final_rank <= LIFECYCLE_CREDIT_RANK_MAX
                     and bool(revision_identity)
                 )

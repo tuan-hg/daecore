@@ -7,8 +7,8 @@ from tests._helpers.evidence_ids import evt_ref, mem_ref
 
 def _bundle(items):
     return composer.compose_context_bundle('What is the decision?', items, selection={
-        'policy': 'usefulness-prefix', 'status': 'confident', 'depth': len(items),
-        'calibration_id': 'a' * 64, 'utility': .8 * len(items),
+        'policy': 'relevance-threshold', 'status': 'confident', 'depth': len(items),
+        'calibration_id': 'a' * 64, 'estimated_precision': .8,
     })
 
 
@@ -57,8 +57,8 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
               'lifecycle': {'effective_tier': 'long', 'attention': 'active', 'tier_mode': 'auto'}}
              for i in range(20)]
     bundle = composer.compose_context_bundle('q' * 4000, items, selection={
-        'policy': 'usefulness-prefix', 'status': 'confident', 'depth': 20,
-        'calibration_id': 'a' * 64, 'utility': 11.0,
+        'policy': 'relevance-threshold', 'status': 'confident', 'depth': 20,
+        'calibration_id': 'a' * 64, 'estimated_precision': .8,
     })
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
     assert bundle['budget']['presentation_chars_used'] <= 1000

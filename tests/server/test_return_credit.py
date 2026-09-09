@@ -35,6 +35,7 @@ def _links(record, rank=1):
                     {
                         "memory_id": record.id,
                         "kind": "owned_memory",
+                        "selection_confident": True,
                         "incarnation_id": record.incarnation_id,
                         "revision_identity": record.correction_revision_identity,
                     },
@@ -51,6 +52,19 @@ def _occurrence(name="one", at=NOW):
         "query": "what controls this gate?",
         "created_at": format_time(at),
     }
+
+
+def test_below_threshold_fill_is_recorded_without_lifecycle_credit(store):
+    record = store.remember('supporting evidence below the cutoff', now=NOW - timedelta(days=1)).record
+    bundle = {'items': [{'memory_id': record.id, 'kind': 'owned_memory',
+                         'incarnation_id': record.incarnation_id,
+                         'revision_identity': record.correction_revision_identity,
+                         'selection_confident': False}]}
+    links = returned_links(bundle)
+    assert links[0]['lifecycle_credit'] is False
+    result = store.record_return(response_id='resp_fill', occurrence=_occurrence(), links=list(links), now=NOW)
+    assert result['credited'] == []
+    assert store.delivered_query_count_for(record.id) == 1
 
 
 def test_written_top_five_return_moves_lifecycle_once_and_records_atomic_history(store):
@@ -129,9 +143,9 @@ def test_boolean_rank_refuses_before_any_canonical_write(store):
 
 
 def test_erased_incarnation_cannot_recreate_a_query_link(store):
-    from daecore.operations.runtime import operation_scope
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
 
     record = store.remember("erasure before the response is recorded", now=NOW).record
     links = _links(record)
@@ -171,9 +185,9 @@ def test_source_withdrawal_keeps_surviving_memory_at_its_original_rank(store, tm
 
 
 def test_recreated_text_cannot_inherit_a_response_for_the_erased_incarnation(store):
-    from daecore.operations.runtime import operation_scope
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
 
     original = store.remember("identical content, different incarnation", now=NOW).record
     links = _links(original)
@@ -195,6 +209,7 @@ def test_recreated_text_cannot_inherit_a_response_for_the_erased_incarnation(sto
 
 def test_canonical_credit_refuses_a_busy_thread_lock_without_waiting_for_its_owner(store):
     import threading
+
     from daecore.memory.backend_errors import MemoryStoreLockTimeout
 
     record = store.remember("busy credit must not stall response output", now=NOW).record
@@ -243,7 +258,7 @@ def test_imported_return_uses_consent_without_requiring_a_corpus_index(
 ):
     from daecore.memory import native_import
     from daecore.memory.coordinates import Origin
-    from tests._helpers.records import make_record, make_created_event
+    from tests._helpers.records import make_created_event, make_record
 
     record = make_record("imported evidence is not a corpus occurrence", origin=Origin.IMPORTED)
     store.backend.commit_record_events([record], [make_created_event(record.id)])

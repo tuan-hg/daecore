@@ -14,10 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from daecore.retrieval.prefix_selection import MAX_SELECTED
-
 RETRIEVAL_REQUEST_SCHEMA_VERSION = 2
-RETRIEVAL_RESPONSE_SCHEMA_VERSION = 2
+RETRIEVAL_RESPONSE_SCHEMA_VERSION = 3
 
 RetrievalMode = Literal['search', 'inspect']
 RetrievalType = Literal['memory', 'corpus']
@@ -110,11 +108,13 @@ def _validate_selection(selection: object, items: tuple[dict, ...]) -> None:
 
     if not isinstance(selection, dict):
         raise RetrievalContractError('a search requires selection metadata')
-    _exact_keys(selection, frozenset({'policy', 'status', 'depth', 'calibration_id', 'utility'}), field='selection')
+    _exact_keys(selection, frozenset({
+        'policy', 'status', 'depth', 'calibration_id', 'estimated_precision',
+    }), field='selection')
     status = selection['status']
     if selection['policy'] != SELECTOR_POLICY or status not in (
         'confident', 'low_confidence_best_available', 'ranking_degraded',
-        'calibration_unavailable', 'calibration_mismatch', 'ranking_invalid', 'no_candidates',
+        'calibration_unavailable', 'calibration_rejected', 'ranking_invalid', 'no_candidates', 'historical',
     ):
         raise RetrievalContractError('selection policy or status is invalid')
     if status == 'no_candidates' and items:
@@ -123,23 +123,30 @@ def _validate_selection(selection: object, items: tuple[dict, ...]) -> None:
         raise RetrievalContractError('selection depth differs from the returned prefix')
     confident = status == 'confident'
     calibrated = confident or status == 'low_confidence_best_available'
-    if any(item['selection_confident'] != confident for item in items):
+    flags = [item['selection_confident'] for item in items]
+    if bool(any(flags)) != confident or flags != sorted(flags, reverse=True):
         raise RetrievalContractError('item confidence differs from the selection status')
     if calibrated:
-        utility = selection['utility']
-        if not _sha256(selection['calibration_id']) or type(utility) not in (int, float) or not math.isfinite(utility):
-            raise RetrievalContractError('calibrated selection requires its exact receipt and finite utility')
-        if (confident and (utility <= 0 or not items)) or (not confident and utility != 0):
-            raise RetrievalContractError('selection confidence does not match its utility')
+        precision = selection['estimated_precision']
+        if (not _sha256(selection['calibration_id']) or type(precision) not in (int, float)
+                or not math.isfinite(precision) or not 0 <= precision <= 1 or not items):
+            raise RetrievalContractError('calibrated selection requires its mapping and estimated precision')
         if any(item['usefulness_probability'] is None for item in items):
             raise RetrievalContractError('calibrated items require usefulness probabilities')
-    elif selection['calibration_id'] is not None or selection['utility'] is not None or any(
+        expected = math.fsum(item['usefulness_probability'] for item in items) / len(items)
+        if not math.isclose(precision, expected, rel_tol=0, abs_tol=1e-12):
+            raise RetrievalContractError('selection precision differs from its returned probabilities')
+        probabilities = [item['usefulness_probability'] for item in items]
+        if probabilities != sorted(probabilities, reverse=True):
+            raise RetrievalContractError('selection probabilities differ from the ranked order')
+    elif selection['calibration_id'] is not None or selection['estimated_precision'] is not None or any(
         item['usefulness_probability'] is not None for item in items
     ):
         raise RetrievalContractError('uncalibrated selection cannot claim calibrated scores')
-    maximum = MAX_SELECTED if confident else 3 if calibrated else 5
-    if len(items) > maximum:
-        raise RetrievalContractError('selection exceeds its permitted depth')
+    # The transport bounds the candidate envelope; tuning and fallback decisions
+    # belong to the producer and do not silently change this wire schema.
+    if len(items) > 50:
+        raise RetrievalContractError('selection exceeds the candidate envelope')
 
 
 def _validate_pending(pending: tuple[dict, ...]) -> None:
@@ -293,10 +300,6 @@ def _validate_search_semantics(
     channels: dict[str, Any],
 ) -> None:
     """Bind returned rows and channel arithmetic to the exact request."""
-    if len(items) > MAX_SELECTED:
-        raise RetrievalContractError(
-            'retrieval response exceeds the selector maximum'
-        )
     ranks = [int(item['rank']) for item in items]
     if ranks != list(range(1, len(items) + 1)):
         raise RetrievalContractError(

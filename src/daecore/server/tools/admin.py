@@ -166,9 +166,14 @@ def health(ctx: Context | None = None) -> str:
         if scale.notice is not None
         else f"  scale_status:  {scale.status}\n"
     )
+    from daecore.retrieval.prefix_selection import calibration_status
     from daecore.retrieval.query_cache import QUERY_EMBEDDINGS
 
     cache = QUERY_EMBEDDINGS.snapshot()
+    calibration = calibration_status()
+    calibration_line = calibration['status']
+    if calibration.get('reason'):
+        calibration_line += ' — ' + calibration['reason']
     body = (
         f"daecore health\n"
         f"  index_path:    {resolved_index_path}\n"
@@ -180,6 +185,7 @@ def health(ctx: Context | None = None) -> str:
         f"  embedder:      {embedder_model} (dim={embedder_dim})\n"
         f"  index_config_hash: {config_hash}\n"
         f"  reranker:      {config.reranker_model}\n"
+        f"  calibration_asset: {calibration_line}\n"
         f"  schema_version: {schema_version}\n"
         "  fusion:        reciprocal rank fusion\n"
         f"  indexed_at:    {human}\n"

@@ -36,6 +36,22 @@ def _health_surfaces(result) -> tuple[str, dict]:
 
 
 class HealthToolTests(unittest.TestCase):
+    def test_health_names_a_rejected_calibration(self):
+        from daecore import storage
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'index.db'
+            server, _ = _load_server_with_config(_BASIC_TOML + f'\n[index]\npath = "{path.as_posix()}"\n')
+            conn = storage.open_db(path)
+            storage.init_schema(conn, embed_dim=3)
+            conn.close()
+            with mock.patch('daecore.retrieval.prefix_selection.calibration_status',
+                            return_value={'status': 'rejected', 'reason': 'test policy mismatch'}), \
+                    mock.patch.object(server, '_memory_health_block', return_value=_memory_health('ready')):
+                text, _ = _health_surfaces(server.health())
+            self.assertIn('calibration_asset: rejected', text)
+            self.assertIn('test policy mismatch', text)
+
     def test_health_source_breakdown_is_bounded(self):
         from daecore.server.tools.admin import _render_source_counts
 

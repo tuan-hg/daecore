@@ -12,8 +12,8 @@ from daecore.retrieval.contracts import RetrievalResponse
 def _response(request, *, items, **kwargs):
     return RetrievalResponse.success_search(
         request, items=items, pending=[],
-        selection={'policy': 'usefulness-prefix', 'status': 'calibration_unavailable',
-                   'depth': len(items), 'calibration_id': None, 'utility': None}, **kwargs,
+        selection={'policy': 'relevance-threshold', 'status': 'calibration_unavailable',
+                   'depth': len(items), 'calibration_id': None, 'estimated_precision': None}, **kwargs,
     )
 
 
@@ -143,7 +143,7 @@ def test_json_search_emits_exactly_one_versioned_object(monkeypatch, capsys) -> 
     assert cmd_search(_args(json=True)) == 0
 
     payload = json.loads(capsys.readouterr().out)
-    assert payload['schema_version'] == 2
+    assert payload['schema_version'] == 3
     assert payload['mode'] == 'search'
     assert payload['items'][0]['reference'] == 'mem_' + 'a' * 64
 
@@ -211,7 +211,7 @@ def test_json_flag_conflict_emits_one_machine_usage_envelope(
     streams = capsys.readouterr()
     payload = json.loads(streams.out)
     assert streams.err == ''
-    assert payload['schema_version'] == 2
+    assert payload['schema_version'] == 3
     assert payload['ok'] is False
     assert payload['code'] == 'invalid_request'
 

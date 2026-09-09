@@ -14,8 +14,8 @@ from daecore.retrieval.contracts import (
 def _response(request, *, items, **kwargs):
     return RetrievalResponse.success_search(
         request, items=items, pending=[],
-        selection={'policy': 'usefulness-prefix', 'status': 'calibration_unavailable',
-                   'depth': len(items), 'calibration_id': None, 'utility': None}, **kwargs,
+        selection={'policy': 'relevance-threshold', 'status': 'calibration_unavailable',
+                   'depth': len(items), 'calibration_id': None, 'estimated_precision': None}, **kwargs,
     )
 
 
@@ -192,13 +192,42 @@ def test_response_round_trip_is_closed_and_versioned(tmp_path) -> None:
         RetrievalResponse.from_payload(payload)
 
 
-def test_search_response_cannot_exceed_the_unqualified_prefix(tmp_path) -> None:
+def test_wire_does_not_reapply_the_local_fallback_tuning(tmp_path) -> None:
     payload = _valid_search_payload(tmp_path)
     first = payload['items'][0]
-    payload['items'] = [{**first, 'reference': 'corp_' + format(i, '064x'), 'rank': i + 1} for i in range(6)]
-    payload['channels']['corpus']['delivered'] = 6
-    payload['selection']['depth'] = 6
-    with pytest.raises(RetrievalContractError, match='permitted depth'):
+    payload['items'] = [{**first, 'reference': 'corp_' + format(i, '064x'), 'rank': i + 1} for i in range(4)]
+    payload['channels']['corpus']['delivered'] = 4
+    payload['selection']['depth'] = 4
+    assert len(RetrievalResponse.from_payload(payload).items) == 4
+
+
+@pytest.mark.parametrize('corrupt', ['precision', 'confidence_order', 'false_fallback'])
+def test_calibrated_response_checks_confidence_order_and_reported_precision(tmp_path, corrupt):
+    payload = _valid_search_payload(tmp_path)
+    payload['items'][0].update(usefulness_probability=.75, selection_confident=True)
+    payload['selection'].update(status='confident', calibration_id='a' * 64, estimated_precision=.75)
+    assert RetrievalResponse.from_payload(payload).selection['estimated_precision'] == .75
+    if corrupt == 'precision':
+        payload['selection']['estimated_precision'] = .95
+    elif corrupt == 'confidence_order':
+        first = payload['items'][0]
+        payload['items'] = [dict(first, rank=i + 1, reference='corp_' + format(i, '064x'),
+                                 usefulness_probability=p) for i, p in enumerate([.99, .99, .99, .7])]
+        payload['channels']['corpus']['delivered'] = 4
+        payload['selection'].update(depth=4, estimated_precision=(.99 * 3 + .7) / 4)
+        payload['items'][1]['selection_confident'] = False
+    else:
+        payload['items'][0]['selection_confident'] = False
+    with pytest.raises(RetrievalContractError, match='precision|confidence'):
+        RetrievalResponse.from_payload(payload)
+
+
+def test_historical_response_clears_current_calibration(tmp_path):
+    payload = _valid_search_payload(tmp_path)
+    payload['selection']['status'] = 'historical'
+    assert RetrievalResponse.from_payload(payload).selection['status'] == 'historical'
+    payload['selection']['calibration_id'] = 'a' * 64
+    with pytest.raises(RetrievalContractError, match='uncalibrated'):
         RetrievalResponse.from_payload(payload)
 
 

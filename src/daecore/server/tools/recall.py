@@ -245,7 +245,8 @@ def recall(
             )
             bundle = compose_context_bundle(
                 query, selected,
-                selection={**bundle['selection'], 'depth': len(selected), 'status': 'historical'},
+                selection={**bundle['selection'], 'depth': len(selected), 'status': 'historical',
+                           'estimated_precision': None, 'calibration_id': None},
                 memory_context={**(execution.memory_context or {}), 'pending': []},
                 focus=resolved_focus, now=operation_now,
             )
@@ -297,7 +298,7 @@ def recall(
     from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE
 
     for notice in execution.response.notices:
-        if notice['code'] == CORPUS_UNRESOLVED_CODE:
+        if notice['code'] in {CORPUS_UNRESOLVED_CODE, 'calibration_rejected'}:
             body += '\n\n' + notice['message']
     if not delivered:
         metadata = empty_result_metadata(

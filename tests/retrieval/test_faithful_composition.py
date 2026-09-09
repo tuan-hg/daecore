@@ -22,7 +22,7 @@ def _item(index, text):
 def _compose(items, **kwargs):
     return composer.compose_context_bundle('query', items, selection={
         'status': 'confident', 'depth': len(items), 'calibration_id': 'a' * 64,
-        'policy': 'usefulness-prefix', 'utility': .55 * len(items),
+        'policy': 'relevance-threshold', 'estimated_precision': .8,
     }, **kwargs)
 
 

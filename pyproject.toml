@@ -259,6 +259,7 @@ artifacts = [
     "src/daecore/data/admission_prototypes.jsonl",
     "src/daecore/data/admission_student.json",
     "src/daecore/data/admission_student.provenance.json",
+    "src/daecore/data/rerank_calibration.json",
 ]
 
 [tool.hatch.build.targets.wheel.force-include]

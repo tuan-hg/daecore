@@ -31,6 +31,7 @@ def returned_links(bundle: dict[str, Any]) -> tuple[dict[str, Any], ...]:
             "score_kind": atom.get("score_kind"),
             "lifecycle_credit": bool(
                 atom.get("kind") == "owned_memory" and rank <= LIFECYCLE_CREDIT_RANK_MAX
+                and atom.get("selection_confident") is True
             ),
         }
         for rank, atom in enumerate(bundle.get("items") or (), start=1)

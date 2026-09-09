@@ -46,6 +46,17 @@ The updater can read the predecessor's metadata to plan that work. Serving and
 memory projection refuse the old layout with a rebuild message. For explicit
 repair, run `daecore refresh --all`. No old-format converter ships in the runtime.
 
+### Recall reports a rejected relevance calibration
+
+`calibration_rejected` means a packaged mapping is unreadable, malformed, or
+belongs to a different selector policy. Recall returns at most three best-available
+results without calibrated confidence; the MCP notice and `health` name the fault.
+Repair the package through the normal update process. Rejected loads are retried.
+
+`calibration_unavailable` instead means no mapping is packaged for the exact model,
+runtime, and ranking pipeline in use. It makes the same small fallback explicit.
+A mapping for one provider is never borrowed by another.
+
 ### `pip install` resolves multiple ONNX Runtime packages together
 
 **Cause:** `fastembed` depends on the CPU distribution name

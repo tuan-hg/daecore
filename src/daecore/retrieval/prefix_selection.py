@@ -1,24 +1,35 @@
-"""Choose a prefix of the final ranking using a qualified usefulness mapping.
+"""Return a strong prefix of the final ranking, with a small explicit fallback.
 
-Calibration changes how much evidence is returned, never its order. Receipts
-bind the model bytes, runtime realization and retrieval contract; a different
-provider or candidate policy cannot inherit another experiment's confidence.
+The score mapping estimates passage relevance, not query answerability or agent
+use. One realization-specific threshold selects an unchanged prefix.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
-from bisect import bisect_right
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from importlib.resources import files
-from typing import Literal
 
 MAX_SELECTED = 20
-WEAK_RETURN_COST = 0.25
+FALLBACK_RESULTS = 3
+MIN_RESULT_USEFULNESS = 0.75
 FIXED_DEPTHS = (3, 5, 10, 20)
-SELECTOR_POLICY = 'usefulness-prefix'
+SELECTOR_POLICY = 'relevance-threshold'
+
+
+@lru_cache(maxsize=1)
+def selector_policy_sha256() -> str:
+    """Bind release data to the decision contract, independent of source packaging."""
+    contract = {
+        'schema': 1, 'policy': SELECTOR_POLICY, 'mapping': 'sigmoid(slope*score+intercept)',
+        'minimum_usefulness': MIN_RESULT_USEFULNESS, 'minimum_results': FALLBACK_RESULTS,
+        'maximum_results': MAX_SELECTED, 'order': 'unchanged-prefix',
+        'confidence': 'per-item-threshold', 'empty': 'no-candidates',
+    }
+    return hashlib.sha256(json.dumps(contract, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 def _finite(value: object) -> bool:
@@ -29,30 +40,16 @@ def _digest(value: object) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(c in '0123456789abcdef' for c in value)
 
 
-def calibrated_probability(score: float, *, method: str, coefficients: tuple[float, ...],
-                           probabilities: tuple[float, ...]) -> float:
-    """The single score mapping used for held-out evaluation and serving."""
+def calibrated_probability(score: float, *, coefficients: tuple[float, float]) -> float:
+    """The same monotonic logistic mapping used in evaluation and serving."""
     if not _finite(score):
         raise ValueError('calibration requires a finite reranker score')
-    if method == 'platt':
-        slope, intercept = coefficients
-        value = slope * score + intercept
-        if value >= 0:
-            return 1 / (1 + math.exp(-value))
-        exponential = math.exp(value)
-        return exponential / (1 + exponential)
-    right = bisect_right(coefficients, score)
-    if right == 0:
-        return probabilities[0]
-    if right == len(coefficients):
-        return probabilities[-1]
-    left = right - 1
-    fraction = (score - coefficients[left]) / (
-        coefficients[right] - coefficients[left]
-    )
-    return probabilities[left] + fraction * (
-        probabilities[right] - probabilities[left]
-    )
+    slope, intercept = coefficients
+    value = slope * score + intercept
+    if value >= 0:
+        return 1 / (1 + math.exp(-value))
+    exponential = math.exp(value)
+    return exponential / (1 + exponential)
 
 
 @dataclass(frozen=True)
@@ -68,57 +65,27 @@ class CalibrationBinding:
 
 @dataclass(frozen=True)
 class Calibration:
+    """A measured score mapping; evaluation outcomes belong in its report."""
+
     binding: CalibrationBinding
     data_sha256: str
-    method: Literal['platt', 'isotonic']
-    # Platt: (nonnegative slope, intercept). Isotonic: increasing score knots
-    # with nondecreasing probabilities, interpolated just as during fitting.
-    coefficients: tuple[float, ...]
-    probabilities: tuple[float, ...]
-    oof_brier: float
-    oof_decision_cost: float
-    fixed_decision_costs: tuple[float, ...]
+    coefficients: tuple[float, float]
+    policy_sha256: str = field(default_factory=selector_policy_sha256)
 
     def __post_init__(self) -> None:
         if not isinstance(self.binding, CalibrationBinding) or not _digest(self.data_sha256):
             raise ValueError('calibration identity is incomplete')
-        if not isinstance(self.coefficients, tuple) or not isinstance(self.probabilities, tuple):
-            raise ValueError('calibration parameters must be immutable')
-        if not isinstance(self.fixed_decision_costs, tuple):
-            raise ValueError('calibration qualification must be immutable')
-        numbers = (*self.coefficients, *self.probabilities, self.oof_brier,
-                   self.oof_decision_cost, *self.fixed_decision_costs)
-        if not all(_finite(value) for value in numbers):
-            raise ValueError('calibration parameters and metrics must be finite numbers')
-        if self.method == 'platt':
-            if len(self.coefficients) != 2 or self.coefficients[0] < 0 or self.probabilities:
-                raise ValueError('Platt calibration requires a nonnegative slope and intercept')
-        elif self.method == 'isotonic':
-            if not self.coefficients or len(self.coefficients) != len(self.probabilities):
-                raise ValueError('isotonic calibration requires paired score and probability knots')
-            if any(a >= b for a, b in zip(self.coefficients, self.coefficients[1:], strict=False)):
-                raise ValueError('isotonic score knots must increase')
-            if any(a > b for a, b in zip(self.probabilities, self.probabilities[1:], strict=False)):
-                raise ValueError('isotonic probabilities must not decrease')
-            if not all(0 <= p <= 1 for p in self.probabilities):
-                raise ValueError('calibrated probabilities must be within zero and one')
-        else:
-            raise ValueError('unknown calibration method')
-        if not 0 <= self.oof_brier <= 1 or self.oof_decision_cost < 0:
-            raise ValueError('calibration qualification metrics are invalid')
-        if len(self.fixed_decision_costs) != len(FIXED_DEPTHS) or any(
-            value < 0 for value in self.fixed_decision_costs
-        ):
-            raise ValueError('qualification requires costs for fixed depths 3, 5, 10 and 20')
-        if self.oof_decision_cost >= min(self.fixed_decision_costs):
-            raise ValueError('adaptive selection did not beat every fixed-depth baseline')
+        if self.policy_sha256 != selector_policy_sha256():
+            raise ValueError('calibration belongs to a different selector policy')
+        if (not isinstance(self.coefficients, tuple) or len(self.coefficients) != 2
+                or not all(_finite(value) for value in self.coefficients) or self.coefficients[0] <= 0):
+            raise ValueError('calibration requires a finite positive slope and finite intercept')
 
     def probability(self, score: float) -> float:
-        return calibrated_probability(score, method=self.method, coefficients=self.coefficients,
-                                      probabilities=self.probabilities)
+        return calibrated_probability(score, coefficients=self.coefficients)
 
     def to_payload(self) -> dict:
-        return {'schema': 1, 'policy': SELECTOR_POLICY, **asdict(self)}
+        return {'schema': 3, 'policy': SELECTOR_POLICY, **asdict(self)}
 
     @property
     def identity(self) -> str:
@@ -128,37 +95,86 @@ class Calibration:
     @classmethod
     def from_payload(cls, payload: object) -> Calibration:
         if not isinstance(payload, dict) or set(payload) != {
-            'schema', 'policy', 'binding', 'data_sha256', 'method', 'coefficients',
-            'probabilities', 'oof_brier', 'oof_decision_cost', 'fixed_decision_costs',
+            'schema', 'policy', 'binding', 'data_sha256', 'coefficients', 'policy_sha256',
         }:
             raise ValueError('invalid calibration receipt fields')
-        if type(payload['schema']) is not int or payload['schema'] != 1 or payload['policy'] != SELECTOR_POLICY:
+        if type(payload['schema']) is not int or payload['schema'] != 3 or payload['policy'] != SELECTOR_POLICY:
             raise ValueError('unsupported calibration receipt')
         try:
-            binding = CalibrationBinding(**payload['binding'])
             return cls(
-                binding=binding, data_sha256=payload['data_sha256'], method=payload['method'],
-                coefficients=tuple(payload['coefficients']), probabilities=tuple(payload['probabilities']),
-                oof_brier=payload['oof_brier'], oof_decision_cost=payload['oof_decision_cost'],
-                fixed_decision_costs=tuple(payload['fixed_decision_costs']),
+                binding=CalibrationBinding(**payload['binding']), data_sha256=payload['data_sha256'],
+                coefficients=tuple(payload['coefficients']), policy_sha256=payload['policy_sha256'],
             )
         except (TypeError, KeyError) as exc:
             raise ValueError('malformed calibration receipt') from exc
 
 
-@lru_cache(maxsize=1)
-def registered_calibration() -> Calibration | None:
-    """Read the release's immutable qualification once, never an operator override.
+@dataclass(frozen=True)
+class CalibrationCatalog:
+    """Release mappings for distinct, exactly bound serving realizations."""
 
-    The file is absent until a calibration wins its qualification. Missing or
-    invalid evidence disables confidence; mismatched bindings are refused by
-    the selector. Candidate and installed packages own separate cached reads.
-    """
+    calibrations: tuple[Calibration, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.calibrations, tuple) or not self.calibrations or any(
+            not isinstance(value, Calibration) for value in self.calibrations
+        ):
+            raise ValueError('a calibration catalog requires measured mappings')
+        bindings = [value.binding for value in self.calibrations]
+        if len(set(bindings)) != len(bindings):
+            raise ValueError('duplicate calibration binding')
+
+    def for_binding(self, binding: CalibrationBinding) -> Calibration | None:
+        return next((value for value in self.calibrations if value.binding == binding), None)
+
+    def to_payload(self) -> dict:
+        ordered = sorted(self.calibrations, key=lambda value: (
+            value.binding.model_sha256, value.binding.runtime_sha256, value.binding.pipeline_sha256,
+        ))
+        return {'schema': 1, 'calibrations': [value.to_payload() for value in ordered]}
+
+    @classmethod
+    def from_payload(cls, payload: object) -> CalibrationCatalog:
+        if (not isinstance(payload, dict) or set(payload) != {'schema', 'calibrations'}
+                or type(payload['schema']) is not int or payload['schema'] != 1
+                or not isinstance(payload['calibrations'], list)):
+            raise ValueError('invalid calibration catalog')
+        return cls(tuple(Calibration.from_payload(value) for value in payload['calibrations']))
+
+
+class CalibrationRejectedError(ValueError):
+    """A present release asset could not establish its declared calibration."""
+
+
+@lru_cache(maxsize=1)
+def _registered_calibrations() -> CalibrationCatalog | None:
+    """Cache immutable valid/absent package data; exceptions remain retryable."""
     try:
         payload = json.loads(files('daecore').joinpath('data/rerank_calibration.json').read_text(encoding='utf-8'))
-        return Calibration.from_payload(payload)
-    except (OSError, ValueError, TypeError):
+        return CalibrationCatalog.from_payload(payload)
+    except FileNotFoundError:
         return None
+    except (OSError, ValueError, TypeError) as exc:
+        reason = f'Packaged relevance calibration rejected: {exc}'
+        logging.getLogger(__name__).warning(reason)
+        raise CalibrationRejectedError(reason) from exc
+
+
+def calibration_status() -> dict:
+    """Inspect the package without constructing any inference session."""
+    try:
+        catalog = _registered_calibrations()
+    except CalibrationRejectedError as exc:
+        return {'status': 'rejected', 'reason': str(exc)}
+    return {'status': 'not_packaged' if catalog is None else 'loaded',
+            'mappings': 0 if catalog is None else len(catalog.calibrations)}
+
+
+def registered_calibration(binding: CalibrationBinding | None) -> Calibration | None:
+    if binding is None:
+        return None
+    catalog = _registered_calibrations()
+    return catalog.for_binding(binding) if catalog is not None else None
 
 
 @dataclass(frozen=True)
@@ -166,7 +182,7 @@ class SelectedPrefix:
     items: tuple[dict, ...]
     status: str
     calibration_id: str | None = None
-    utility: float | None = None
+    estimated_precision: float | None = None
 
     @property
     def confident(self) -> bool:
@@ -175,27 +191,22 @@ class SelectedPrefix:
     def metadata(self) -> dict:
         return {
             'policy': SELECTOR_POLICY, 'status': self.status, 'depth': len(self.items),
-            'calibration_id': self.calibration_id, 'utility': self.utility,
+            'calibration_id': self.calibration_id, 'estimated_precision': self.estimated_precision,
         }
 
 
-def prefix_depth(probabilities: list[float]) -> tuple[int, float]:
-    """Utility-optimal depth before the low-confidence top-three fallback."""
-    if not all(_finite(p) and 0 <= p <= 1 for p in probabilities):
-        raise ValueError('selection requires probabilities within zero and one')
-    best_depth, best_utility = 0, 0.0
-    increments = []
-    for depth, probability in enumerate(probabilities[:MAX_SELECTED], start=1):
-        increments.append(probability - WEAK_RETURN_COST)
-        utility = math.fsum(increments)
-        if utility > best_utility:
-            best_depth, best_utility = depth, utility
-    return best_depth, best_utility
+def prefix_depth(probabilities: list[float]) -> int:
+    """Count the qualifying prefix; the caller applies the minimum delivery size."""
+    if (not all(_finite(p) and 0 <= p <= 1 for p in probabilities)
+            or any(a < b for a, b in zip(probabilities, probabilities[1:], strict=False))):
+        raise ValueError('selection requires descending probabilities within zero and one')
+    return next((rank for rank, p in enumerate(probabilities[:MAX_SELECTED])
+                 if p < MIN_RESULT_USEFULNESS), min(MAX_SELECTED, len(probabilities)))
 
 
 def select_prefix(
     ranked: list[dict], *, calibration: Calibration | None,
-    binding: CalibrationBinding | None, healthy: bool,
+    binding: CalibrationBinding | None, healthy: bool, calibration_error: str | None = None,
 ) -> SelectedPrefix:
     """Select without sorting, mutating inputs or trusting partial rerank scores."""
     if not ranked:
@@ -203,10 +214,12 @@ def select_prefix(
     status = None
     if not healthy:
         status = 'ranking_degraded'
+    elif calibration_error:
+        status = 'calibration_rejected'
     elif calibration is None:
         status = 'calibration_unavailable'
     elif binding != calibration.binding:
-        status = 'calibration_mismatch'
+        status = 'calibration_rejected'
     scores = [item.get('rerank_score') for item in ranked]
     if status is None and (
         not all(_finite(score) for score in scores)
@@ -215,15 +228,14 @@ def select_prefix(
         status = 'ranking_invalid'
     if status is not None:
         return SelectedPrefix(tuple({**item, 'usefulness_probability': None,
-                                     'selection_confident': False} for item in ranked[:5]), status)
-
+                                     'selection_confident': False} for item in ranked[:FALLBACK_RESULTS]), status)
     probabilities = [calibration.probability(score) for score in scores[:MAX_SELECTED]]
-    best_depth, best_utility = prefix_depth(probabilities)
-    confident = best_depth > 0
-    depth = best_depth if confident else min(3, len(ranked))
+    selected = prefix_depth(probabilities)
+    confident = selected > 0
+    depth = min(len(ranked), max(FALLBACK_RESULTS, selected))
     return SelectedPrefix(
         tuple({**item, 'usefulness_probability': probabilities[i],
-               'selection_confident': confident} for i, item in enumerate(ranked[:depth])),
+               'selection_confident': i < selected} for i, item in enumerate(ranked[:depth])),
         'confident' if confident else 'low_confidence_best_available',
-        calibration.identity, best_utility,
+        calibration.identity, math.fsum(probabilities[:depth]) / depth,
     )
