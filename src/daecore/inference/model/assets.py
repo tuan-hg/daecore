@@ -40,6 +40,7 @@ from daecore._exclusive_lock import (
     acquire_exclusive,
     exclusive_lock_held,
 )
+from daecore.filesystem_walk import physical_path
 from daecore.inference.model._file_identity import FileStamp
 from daecore.inference.model._file_identity import file_stamp as _artifact_stamp
 from daecore.paths import models_home
@@ -758,9 +759,9 @@ def model_stage_in_progress(dest: Path) -> bool:
 def bundle_staging_dir(dest: Path) -> Path:
     """Stable sibling download directory retained after failure for resume.
 
-    Stable — never pid-scoped — so a retry in ANY process resumes the same
-    partial transfer; the cross-process stage lock is what keeps two stagers
-    out of it simultaneously.
+    Stable — never pid-scoped — so a retry can reuse completed downloads.
+    The hub owns whether unfinished transfers can resume. The cross-process
+    stage lock keeps two stagers out of this directory simultaneously.
     """
 
     path = Path(dest)
@@ -770,7 +771,7 @@ def bundle_staging_dir(dest: Path) -> Path:
 def cleanup_bundle_staging(dest: Path) -> None:
     """Drop transfer scratch after the verified bundle is durable."""
 
-    staging = bundle_staging_dir(dest)
+    staging = physical_path(bundle_staging_dir(dest))
     if staging.exists():
         shutil.rmtree(staging, ignore_errors=True)
 
@@ -780,7 +781,7 @@ def bundle_staging_bytes(dest: Path) -> int:
 
     total = 0
     try:
-        for root, _dirs, files in os.walk(bundle_staging_dir(dest)):
+        for root, _dirs, files in os.walk(physical_path(bundle_staging_dir(dest))):
             for name in files:
                 with contextlib.suppress(OSError):
                     total += (Path(root) / name).stat().st_size
@@ -928,12 +929,10 @@ def stage_managed_bundle(
 ) -> Path:
     """Deliver, verify, and atomically publish one managed bundle.
 
-    Idempotent and resumable at two granularities: an already-verified
-    artifact is never re-fetched, and an interrupted transfer's partial bytes
-    stay in the stable staging sibling for the next attempt — from any
-    process. The sentinel is written last, after the WHOLE manifest verifies,
-    so a partial bundle can never present as ready. On failure the staging
-    directory is retained so a retry resumes instead of restarting.
+    An already-verified artifact is never re-fetched. On failure the stable
+    staging sibling is retained for retry from any process; the hub controls
+    reuse of an unfinished transfer. The sentinel is written last, after the
+    WHOLE manifest verifies, so a partial bundle can never present as ready.
 
     ``transform`` rewrites a downloaded file before publication and runs only
     for artifacts that register an installed identity (which is verified
@@ -1035,7 +1034,9 @@ def stage_managed_bundle(
                     bundle.hf_repo,
                     item.source_path,
                     revision=bundle.revision,
-                    local_dir=str(staging),
+                    # The hub adds names after its own length checks. Pass a
+                    # Windows-safe root before any temporary child is derived.
+                    local_dir=str(physical_path(staging)),
                 ))
                 prepared = fetched
                 published = False

@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import os
+from pathlib import Path
 from unittest import mock
+
+import pytest
 
 from daecore.inference import lora_reranker as reranker
 from daecore.inference.model import assets as ma
@@ -12,7 +16,11 @@ from daecore.inference.sequence_budget import (
 from tests._helpers.rerank_staging import _fixture_realization, build_pair_tokenizer, copy_download
 
 
-def test_registered_reranker_can_stage_only_its_tokenizer(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize('long_temporary_name', [
+    False,
+    pytest.param(True, marks=pytest.mark.skipif(os.name != 'nt', reason='Windows download path boundary')),
+])
+def test_registered_reranker_can_stage_only_its_tokenizer(tmp_path, monkeypatch, long_temporary_name) -> None:
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("DAECORE_MODELS_HOME", raising=False)
     monkeypatch.delenv("DAECORE_MODELS_READ_ONLY", raising=False)
@@ -45,8 +53,19 @@ def test_registered_reranker_can_stage_only_its_tokenizer(tmp_path, monkeypatch)
     monkeypatch.setitem(reranker.RERANK_BUNDLE_SPECS, model_id, spec)
     destination = spec.managed_bundle().dir()
 
+    def download(repo, filename, **kwargs):
+        if not long_temporary_name:
+            return copy_download(source)(repo, filename, **kwargs)
+        staging = Path(kwargs['local_dir'])
+        temporary = staging / ('x' * 180 + '.incomplete')
+        assert len(str(temporary)) > 260
+        temporary.write_bytes(tokenizer_bytes)
+        target = staging / filename
+        temporary.replace(target)
+        return str(target)
+
     with mock.patch(
-        "huggingface_hub.hf_hub_download", side_effect=copy_download(source),
+        "huggingface_hub.hf_hub_download", side_effect=download,
     ) as fetched:
         staged = reranker.stage_reranker_tokenizer(model_id)
         repeated = reranker.stage_reranker_tokenizer(model_id)

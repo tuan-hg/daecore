@@ -213,6 +213,45 @@ def test_stage_is_idempotent_and_never_refetches_verified_artifacts(
     assert len(calls) == 2, 'a verified bundle must not re-download anything'
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows download path boundary')
+def test_stage_accepts_long_hub_temporary_filenames(model_home, monkeypatch) -> None:
+    body = b'graph-bytes'
+    bundle = _bundle('demo', {'model.onnx': body})
+
+    def download(_repo, filename, *, local_dir, **_kw):
+        staging = Path(local_dir)
+        temporary = staging / ('x' * 180 + '.incomplete')
+        assert len(str(temporary)) > 260
+        temporary.write_bytes(body)
+        fetched = staging / filename
+        temporary.replace(fetched)
+        return str(fetched)
+
+    monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
+
+    dest = stage_managed_bundle(bundle, quiet=True)
+
+    assert (dest / 'model.onnx').read_bytes() == body
+    assert bundle_ready(bundle)
+    assert not bundle_staging_dir(dest).exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows staging scratch path boundary')
+def test_stage_counts_and_cleans_long_temporary_files(model_home) -> None:
+    from daecore.filesystem_walk import physical_path
+    from daecore.inference.model.assets import bundle_staging_bytes, cleanup_bundle_staging
+
+    dest = _bundle('demo', {'model.onnx': b'graph'}).dir()
+    staging = physical_path(bundle_staging_dir(dest))
+    staging.mkdir(parents=True)
+    temporary = staging / ('x' * 180 + '.incomplete')
+    temporary.write_bytes(b'partial-download')
+
+    assert bundle_staging_bytes(dest) == len(b'partial-download')
+    cleanup_bundle_staging(dest)
+    assert not staging.exists()
+
+
 def test_interrupted_stage_resumes_without_refetching_finished_artifacts(
     model_home, monkeypatch,
 ) -> None:

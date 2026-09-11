@@ -636,7 +636,9 @@ def create(*, retained: bool = False) -> Sandbox:
         control=control,
         pipx_home=root / 'pipx',
         bin_dir=root / 'bin',
-        models_home=root / 'models',
+        # Match the ordinary installation depth, including the hub's nested
+        # transfer files; a shorter sibling cache hid Windows path failures.
+        models_home=home / 'models',
         workspace=root / 'ws',
         profile=root / 'profile',
         temp=root / 'tmp',

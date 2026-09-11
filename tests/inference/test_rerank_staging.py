@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from daecore.filesystem_walk import logical_path
 from daecore.inference import lora_reranker as L
 from daecore.inference.model import assets as ma
 from daecore.inference.sequence_budget import (
@@ -180,7 +181,7 @@ class SingleCopyStagingTests(unittest.TestCase):
             L._stage_rerank_bundle(self.spec)
         self.assertTrue(self.local_dirs, "every download must be given a local_dir")
         for local_dir in self.local_dirs:
-            self.assertEqual(local_dir, ma.bundle_staging_dir(self.dest))
+            self.assertEqual(logical_path(local_dir), ma.bundle_staging_dir(self.dest))
 
     def test_exactly_one_persistent_copy_survives(self):
         with mock.patch("huggingface_hub.hf_hub_download", side_effect=self._staged_dl):

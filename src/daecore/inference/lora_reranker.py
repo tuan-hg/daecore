@@ -25,6 +25,7 @@ from pathlib import Path
 
 from daecore import envconf
 from daecore._atomic_file import _replace_with_retry
+from daecore.filesystem_walk import physical_path
 from daecore.inference._locked_session import LockedSession
 from daecore.inference.accelerator import (
     CUDA_RUNTIME_REQUIREMENT,
@@ -745,7 +746,7 @@ def stage_reranker_tokenizer(model_id: str) -> Path | None:
                     spec.hf_repo,
                     tokenizer_artifact.source_path,
                     revision=spec.revision,
-                    local_dir=str(staging),
+                    local_dir=str(physical_path(staging)),
                 )
             )
         try:

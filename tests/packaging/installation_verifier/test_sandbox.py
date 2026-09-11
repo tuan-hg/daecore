@@ -198,8 +198,9 @@ def test_package_caches_are_pinned_inside_the_run_root(box) -> None:
         )
 
 
-def test_model_cache_is_owned_by_this_run(box) -> None:
-    assert box.models_home.is_relative_to(box.root)
+def test_model_cache_uses_the_ordinary_installation_location(box) -> None:
+    env = sandbox.child_env(box)
+    assert Path(env['DAECORE_MODELS_HOME']) == Path(env['DAECORE_HOME']) / 'models'
 
 
 def test_product_authority_persists_the_run_port_for_host_rendering(box) -> None:
