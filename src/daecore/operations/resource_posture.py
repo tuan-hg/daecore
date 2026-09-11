@@ -90,13 +90,16 @@ def _serving_index_resolves(config: Any) -> bool:
         return False
 
 
-def classify_refresh_build(args: Any, config: Any) -> BuildClass | None:
+def classify_refresh_build(
+    args: Any, config: Any, *, scoped_requires_global: bool = False,
+) -> BuildClass | None:
     """Classify a refresh invocation as an escalation-eligible build, or None.
 
     Whole-index rebuilds are escalation-eligible: an explicit global rebuild,
     an embedder re-vector, and a plain refresh that must implicitly become a
-    global cold rebuild to apply hard authority geometry. An ordinary scoped
-    refresh returns ``None`` and never escalates. Explicit ``--all --cold`` is
+    global cold rebuild to apply hard authority geometry. A scoped request that
+    the build planner resolves to a full rebuild is priced the same way as
+    ``--all``. A genuinely scoped refresh never escalates. Explicit ``--all --cold`` is
     always COLD; an ordinary explicit global build turns on whether a serving
     index already resolves for the root config.
     """
@@ -110,6 +113,8 @@ def classify_refresh_build(args: Any, config: Any) -> BuildClass | None:
 
     if hard_refresh_required(config):
         return BuildClass.COLD
+    if scoped_requires_global:
+        return BuildClass.FULL if _serving_index_resolves(config) else BuildClass.COLD
     return None
 
 
@@ -152,6 +157,8 @@ def resolve_cli_residency(
     operation_type: str,
     args: Any,
     config: Any,
+    *,
+    scoped_requires_global: bool = False,
 ) -> tuple[str, ResidencyDecision | None]:
     """Resolve the operation type a CLI refresh should be admitted under.
 
@@ -164,7 +171,9 @@ def resolve_cli_residency(
     """
     if operation_type != REFRESH_OPERATION_TYPE:
         return operation_type, None
-    build_class = classify_refresh_build(args, config)
+    build_class = classify_refresh_build(
+        args, config, scoped_requires_global=scoped_requires_global,
+    )
     if build_class is None:
         return operation_type, None
     decision = _decide_for_build_class(build_class, config)

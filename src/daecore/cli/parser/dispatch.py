@@ -442,8 +442,27 @@ def _resolve_dispatch_residency(args, operation_type: str) -> str:
 
         config = _load_config(args)
         args._daecore_resolved_config = config
+        scoped_requires_global = False
+        if not (
+            getattr(args, 'rebuild_global', False)
+            or getattr(args, 'reembed_only', False)
+        ):
+            from daecore.cli.retrieval_commands.refresh import _refresh_workspace_root
+            from daecore.retrieval.indexer import _workspace_refresh_requires_global
+            from daecore.workspace.registry import load_registry
+            from daecore.workspace.scope import workspace_owning_path
+
+            registry = load_registry()
+            entry = workspace_owning_path(registry, _refresh_workspace_root(args))
+            # An unregistered or disabled workspace must reach the handler's
+            # intake refusal, never become authority for an offline rebuild.
+            if entry is not None and not entry.disabled:
+                scoped_requires_global = _workspace_refresh_requires_global(
+                    config, registry, entry.workspace_id,
+                )
         rewritten, decision = resolve_cli_residency(
             operation_type, args, config,
+            scoped_requires_global=scoped_requires_global,
         )
     except Exception:  # noqa: BLE001 - a residency hiccup must never crash dispatch
         return operation_type

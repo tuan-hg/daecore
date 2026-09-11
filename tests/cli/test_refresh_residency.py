@@ -660,6 +660,68 @@ def test_offline_fence_admits_the_profile_transition_authority(
 # --- parser dispatch seam ---------------------------------------------------
 
 
+@pytest.mark.parametrize('serving', [False, True])
+def test_dispatch_prices_single_workspace_full_fallback(tmp_path, monkeypatch, serving):
+    from daecore.cli import parser
+    from daecore.operations import resource_posture as rp
+    from daecore.operations.registry import REFRESH_OPERATION_TYPE
+    from daecore.retrieval import indexer
+
+    config = _config(tmp_path)
+    entry = SimpleNamespace(
+        workspace_id='ws-a', root_path=str(tmp_path), disabled=False,
+    )
+    registry = SimpleNamespace(workspaces=(entry,), enabled_workspaces=lambda: (entry,))
+    monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: registry)
+    monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: config)
+    monkeypatch.setattr('daecore.config.application.hard_refresh_required', lambda _c: False)
+    monkeypatch.setattr(indexer, '_resolve_rebuild_source', lambda _base: (config.index_path, False))
+    monkeypatch.setattr(rp, '_serving_index_resolves', lambda _c: serving)
+    classes = []
+    decision = _offline_decision()
+
+    def decide(build_class, supplied):
+        assert supplied is config
+        classes.append(build_class)
+        return decision
+
+    monkeypatch.setattr(rp, '_decide_for_build_class', decide)
+    args = SimpleNamespace(workspace_root=tmp_path)
+    assert parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OFFLINE_OPERATION_TYPE
+    assert classes == [BuildClass.FULL if serving else BuildClass.COLD]
+    assert args._daecore_residency_decision is decision
+
+
+@pytest.mark.parametrize('scope', ['scoped', 'disabled', 'unregistered'])
+def test_dispatch_does_not_escalate_scoped_or_refused_workspace(tmp_path, monkeypatch, scope):
+    from daecore.cli import parser
+    from daecore.operations import resource_posture as rp
+    from daecore.operations.registry import REFRESH_OPERATION_TYPE
+    from daecore.retrieval import indexer
+
+    config = _config(tmp_path)
+    entries = tuple(SimpleNamespace(
+        workspace_id=name, root_path=str(tmp_path / name), disabled=scope == 'disabled',
+    ) for name in ('a', 'b'))
+    registry = SimpleNamespace(workspaces=entries)
+    monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: registry)
+    monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: config)
+    monkeypatch.setattr('daecore.config.application.hard_refresh_required', lambda _c: False)
+    plans = []
+
+    def plan(supplied, supplied_registry, workspace_id):
+        assert supplied is config and supplied_registry is registry
+        plans.append(workspace_id)
+        return False
+
+    monkeypatch.setattr(indexer, '_workspace_refresh_requires_global', plan)
+    monkeypatch.setattr(rp, '_decide_for_build_class', lambda *_: pytest.fail('unexpected escalation'))
+    args = SimpleNamespace(workspace_root=tmp_path / ('outside' if scope == 'unregistered' else 'a'))
+    assert parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OPERATION_TYPE
+    assert args._daecore_residency_decision is None
+    assert plans == (['a'] if scope == 'scoped' else [])
+
+
 def test_dispatch_seam_leaves_ordinary_scoped_refresh_live_and_stashes_config(monkeypatch):
     # Every refresh resolves authority before admission because a bare command
     # may implicitly promote to global cold. An ordinary scoped refresh still
@@ -678,7 +740,7 @@ def test_dispatch_seam_leaves_ordinary_scoped_refresh_live_and_stashes_config(mo
     monkeypatch.setattr(
         rp,
         "resolve_cli_residency",
-        lambda operation_type, _args, supplied: (
+        lambda operation_type, _args, supplied, **_kw: (
             operation_type,
             None,
         ) if supplied is config else pytest.fail("dispatch changed config objects"),
@@ -722,7 +784,7 @@ def test_dispatch_seam_rewrites_build_shaped_refresh_and_stashes_decision(monkey
     monkeypatch.setattr(cli_common, "_load_config", lambda _a: config)
     monkeypatch.setattr(
         rp, "resolve_cli_residency",
-        lambda op, args, config: (REFRESH_OFFLINE_OPERATION_TYPE, decision),
+        lambda op, args, config, **_kw: (REFRESH_OFFLINE_OPERATION_TYPE, decision),
     )
     args = SimpleNamespace(rebuild_global=True, reembed_only=False)
     out = parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE)
@@ -750,7 +812,7 @@ def test_dispatch_seam_rewrites_implicit_hard_refresh(monkeypatch):
     monkeypatch.setattr(
         rp,
         "resolve_cli_residency",
-        lambda op, args, supplied: (
+        lambda op, args, supplied, **_kw: (
             REFRESH_OFFLINE_OPERATION_TYPE,
             decision,
         ) if supplied is config else pytest.fail("dispatch changed config objects"),
