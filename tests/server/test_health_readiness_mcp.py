@@ -10,7 +10,7 @@ import pytest
 
 
 @pytest.mark.smoke
-def test_health_keeps_its_string_schema_while_carrying_metadata(tmp_path):
+def test_health_publishes_its_packet_schema_while_carrying_metadata(tmp_path):
     home = tmp_path / 'schema-home'
     home.mkdir()
     (home / 'daecore.toml').write_text(
@@ -65,22 +65,18 @@ async def main():
             await session.initialize()
             listed = await session.list_tools()
             tool = next(item for item in listed.tools if item.name == 'health')
-            assert tool.output_schema == {{
-                'properties': {{'result': {{'title': 'Result', 'type': 'string'}}}},
-                'required': ['result'],
-                'title': 'healthOutput',
-                'type': 'object',
-            }}, tool.output_schema
+            schema = tool.output_schema
+            assert schema['type'] == 'object' and 'result' not in schema['properties'], schema
+            assert {{'tool', 'ok', 'outcome', 'code', 'error', 'retryable',
+                    'duration_ms', 'readiness', 'components', 'windows'}} <= set(schema['required']), schema
             result = await session.call_tool('health', {{}})
-            text = '\\n'.join(
-                item.text for item in result.content
-                if getattr(item, 'text', None)
-            )
-            assert result.structured_content == {{'result': text}}
+            packet = result.structured_content
+            assert packet['tool'] == 'health' and packet['ok'] is True and 'result' not in packet, packet
             readiness = parse_health_readiness(
                 (result.meta or {{}}).get(HEALTH_READINESS_META_KEY)
             )
             assert readiness.memory == 'ready', readiness
+            assert packet['readiness']['memory'] == readiness.memory, packet['readiness']
             print('OK', readiness.index)
 
 try:

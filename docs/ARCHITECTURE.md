@@ -281,7 +281,7 @@ Ordinary `remember` can mint only `mem_`; native import and corpus indexing are
 the only writers for their respective namespaces.
 
 - `recall(query, focus='general', workspaces='current', as_of=None)` ranks eligible source passages and global memory together. Dense and lexical retrieval select up to 50 distinct texts for one reranker pass; the selector returns an unchanged prefix of at most 20 results. It returns at least three when available, marking below-threshold additions best available. Without a matching qualified calibration it returns up to three and names the limitation. `focus` changes presentation only: `general`, `decision`, `constraint`, `mechanism`, `procedure`, or `trap`. It never changes candidates, scores, order, identities, or excerpts. Dormant owned memory remains eligible. Corpus defaults to the request workspace; `all` or exact public workspace names select other corpus membership. If the default workspace cannot be resolved, recall returns global memory with a `corpus_workspace_unresolved` notice. Invalid named workspaces fail explicitly. Every recall reads current canonical eligibility. `as_of` substitutes retained versions into the selected order; unavailable history is disclosed, and historical requests earn no lifecycle credit.
-- `recall_timeline(query, from_date?, to_date?, direction?, cursor?, workspaces?)` matches whole-word keywords, ignoring case and accents, and applies inclusive metadata date bounds. It returns up to 20 chronological source passages and retained memory revisions per page. Cursors become stale when the data or access policy changes. It makes no model calls.
+- `recall_timeline(query, from_date?, to_date?, direction?, cursor?, workspaces?)` matches whole-word keywords, ignoring case and accents, and applies inclusive metadata date bounds. It returns up to 20 chronological source passages and retained memory revisions per page, with excerpts capped at 800 characters and exact inspection references. Cursors become stale when the data or access policy changes. It makes no model calls.
 - `recent_context()` returns up to 10 current activity entries, newest first: canonical memory changes and source changes observed by Daecore. A source with many passages appears once. An unchanged rebuild, classification pass or recall does not make old content appear new. Sources are restricted to the request workspace; owned and eligible imported memory remain installation-global. Each entry includes its change time, bounded excerpt and inspection reference. This read earns no lifecycle credit.
 - `inspect_memory(memory_id)` — resolve one exact reference a recall returned into its retained evidence. Owned memory resolves to exact revision lineage, full classifier posteriors with their producing identities, the derived lifecycle state **with the exact qualifying event its deadline runs from**, the retained queries whose responses the daemon wrote (not proof of agent use), and the typed events on that revision; a source-projection reference resolves to the exact current occurrence plus its surrounding source context. A reference the current serving state no longer carries fails explicitly and asks for a fresh recall — similar text is never substituted. Event pagination is a continuation token this surface issued, never caller-supplied offsets.
 - `remember(content)` — generated-memory write path for reusable traps, decisions, constraints, observations, and handoff state. Confidence and tags are system-derived (classifier posterior + provenance), not agent-set. Content is free-form; a classifier stamps the facet set (trap / decision / constraint / mechanism / procedure; observation residual) from the content. Stamps describe what a passage does; they never set importance or durability. Every new revision starts in automatic tier mode — effectively short and active — and lifecycle policy alone may promote it: credited top-five returns on three distinct UTC days inside one unbroken active period make it long, thirty days without a qualifying event make it dormant and clear that count, and a revived memory starts again as short. Records are attributed to the MCP producer, stamped with the workspace_id resolved from the caller's working directory (unattributed if it falls outside every registered workspace), and stored under the portable memory home. A success response reports one typed disposition and confirms that the canonical record and projection obligation committed; lock, disk, or fsync failures return an explicit unpersisted-write error instead of silently dropping the memory.
@@ -303,9 +303,33 @@ deadline is 30 seconds (`[mcp].tool_timeout_sec` or
 debugging. Timeout and saturated-worker events are written to
 `~/.daecore/mcp_events.jsonl`.
 
+### Tool results
+
+Every tool answers with one readable text block and one typed packet as
+`structuredContent`; its shape is the tool's published `outputSchema`
+(`src/daecore/server/packets.py`), and the SDK validates every result
+against it before it leaves the daemon. One envelope opens every packet:
+`tool`, `ok`, `outcome`, `code`, `error`, `retryable`,
+`duration_ms`. `ok` and `isError` say whether the call completed its work;
+`outcome` says what it found in the tool's own vocabulary (`served`, `empty`,
+`created`, `reaffirmed`, `retired`, `replaced`, `merged`, `reverted`,
+`annotated`, `healthy`, `degraded`, `unavailable`, ...). A validation error,
+an authority refusal, or a failure the tool answers itself returns `ok:
+false`, `isError: true`, a `code`, and an honest `retryable`; the text keeps
+its `ERROR: ...` or `REFUSED [...]` form. Refusals raised by the runtime guard
+(deadline, saturation, fences, a locked store) remain protocol errors, never
+packets. Evidence text appears once, in the text block: recall packets carry
+references, ranks, probabilities, identities, stage timings and notices, not
+passages. Timeline and recent activity render escaped excerpts with dates,
+references, notices and continuation. Inspection renders full bodies once,
+with structured metadata pointing to the same evidence blocks; text-only
+hosts also receive the inspection metadata below those bodies. `health`
+additionally keeps the schema-1 readiness block in result `_meta` for
+install.
+
 ### Selection and evidence
 
-The selector chooses one prefix shared across corpus and memory. A fixed logistic calibration keeps passages with at least 75% estimated material relevance, up to 20. It fills short prefixes to three when available; only individually qualified owned results can earn lifecycle credit. The displayed estimated precision includes the entire delivered prefix. Calibration does not infer whether an agent used a result. Health reports calibration-asset availability; each recall reports whether a mapping matched its actual ranking pipeline. The composer preserves every selected identity and its order. Passages remain whole when they fit the 12,000-character evidence budget. Otherwise, marked excerpts use exact prefixes, preferring word boundaries; text with no usable word boundary retains a nonempty character prefix. Inspection returns the complete passage. Mandatory evidence metadata that cannot fit causes an explicit composition error. Pending writes are a separate bounded notice, never extra ranked results.
+The selector chooses one prefix shared across corpus and memory. A fixed logistic calibration keeps passages with at least 75% estimated material relevance, up to 20. It fills short prefixes to three when available; only individually qualified owned results can earn lifecycle credit. The displayed estimated precision includes the entire delivered prefix. Calibration does not infer whether an agent used a result. Health reports calibration-asset availability; each recall reports whether a mapping matched its actual ranking pipeline. The composer preserves every selected identity and its order. Passages remain whole when they fit the 63,000-character evidence budget. A measured candidate delivered every selected passage whole on 99% of 970 queries (p50 9,035, p99 62,866, maximum 73,750 characters); candidate selection changes require that measurement to be repeated. Otherwise, marked excerpts use exact prefixes, preferring word boundaries; text with no usable word boundary retains a nonempty character prefix. Inspection returns the complete passage. Mandatory evidence metadata that cannot fit causes an explicit composition error. Pending writes are a separate bounded notice, never extra ranked results.
 
 Recall results carry provenance and governance coordinates, not an `authority`
 field or authority score. Source projections expose `origin`, `origin_subtype`,

@@ -197,11 +197,14 @@ class RealMcpImportTests:
             "    engine._get_write_classifier = lambda: None\n"
             "    tool = srv.mcp._tool_manager._tools['remember']\n"
             "    assert set(tool.parameters['properties']) == {'content'}\n"
-            "    body = asyncio.run(tool.run(\n"
+            "    result = asyncio.run(tool.run(\n"
             "        {'content': 'Registered fallback provenance proof'}, None\n"
             "    ))\n"
+            "    body = result.content[0].text\n"
             "    assert 'disposition: created' in body, body\n"
             "    assert 'source: host-agent' in body, body\n"
+            "    assert result.structured_content['origin_subtype'] == 'host-agent', result\n"
+            "    assert result.structured_content['outcome'] == 'created', result\n"
             "    record = srv._get_memory_store().list_records()[0]\n"
             "    assert record.origin_subtype == 'host-agent'\n"
             "    drainer = srv._state._outbox_drainer\n"
@@ -284,6 +287,11 @@ async def main():
                 assert "daecore://capabilities" in initialized.instructions
                 listed = await session.list_tools()
                 names = [tool.name for tool in listed.tools]
+                for tool in listed.tools:
+                    schema = tool.output_schema or {{}}
+                    assert schema.get('type') == 'object', (tool.name, schema)
+                    assert {{'tool', 'ok', 'outcome', 'code', 'error', 'retryable'}} <= set(
+                        schema.get('required') or ()), (tool.name, schema)
                 assert set(names) == {{
                     "annotate_memory",
                     "health",
@@ -305,12 +313,19 @@ async def main():
                 assert capability_payload["intent_resolved"] is True
                 health = await session.call_tool("health", {{}})
                 assert not getattr(health, "isError", False), health
+                assert health.structured_content["tool"] == "health", health.structured_content
+                assert health.structured_content["ok"] is True, health.structured_content
                 # Exercise a real read tool without making this transport smoke
                 # depend on a network model download. Model-backed retrieval is
                 # covered by its own integration tests; recent_context has no
                 # query embedding and still crosses the full MCP tool boundary.
                 history = await session.call_tool("recent_context", {{}})
                 assert not getattr(history, "isError", False), history
+                assert history.structured_content["tool"] == "recent_context", history.structured_content
+                assert history.structured_content["ok"] is True, history.structured_content
+                assert history.content[0].text.startswith('Recent context:'), history.content
+                assert all('text' not in item and 'excerpt' not in item
+                           for item in history.structured_content['items'])
                 remembered = await session.call_tool(
                     "remember",
                     {{"content": "Real registered MCP remember path preserves durable rights."}},
@@ -321,6 +336,9 @@ async def main():
                 )
                 assert "disposition: created" in remembered_text, remembered_text
                 assert "mem_" in remembered_text, remembered_text
+                packet = remembered.structured_content
+                assert packet["tool"] == "remember" and packet["outcome"] == "created", packet
+                assert packet["memory_id"].startswith("mem_") and packet["committed"] is True, packet
                 print("OK", len(names))
     finally:
         if pidfile.exists():

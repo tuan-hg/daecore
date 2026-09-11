@@ -20,6 +20,7 @@ import daecore.server as server
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
 from tests._helpers.evidence_ids import corp_ref
+from tests._server_test_helpers import text_of as _text
 
 
 def _corpus_item() -> dict:
@@ -86,7 +87,7 @@ def recall_boundary(monkeypatch):
 
     # The unwrapped function: the tool runtime would convert a staging refusal
     # into its structured McpError, which is exactly what one test asserts on.
-    return recall_tools.recall.__wrapped__, seen
+    return (lambda *args, **kwargs: _text(recall_tools.recall.__wrapped__(*args, **kwargs))), seen
 
 
 def _break_embedder(monkeypatch):

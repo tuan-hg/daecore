@@ -5,13 +5,13 @@ tool and the operator `search --inspect` mode.
 """
 from __future__ import annotations
 
-import json
 import time
 
 from mcp.server.mcpserver import Context
 
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.attribution import telemetry_client_id
+from daecore.server.packets import InspectionPacket, inspection_result
 from daecore.server.tool_runtime import mcp_tool_guard
 
 
@@ -22,7 +22,7 @@ def inspect_memory(
     include_bodies: bool = False,
     cursor: str | None = None,
     ctx: Context | None = None,
-) -> str:
+) -> InspectionPacket:
     """Read the full evidence or provenance behind one exact returned reference.
 
     Use when a shortened passage is insufficient, earlier corrected claims
@@ -79,6 +79,7 @@ def inspect_memory(
     t0 = time.perf_counter()
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
     stale = False
+    failure = None
 
     try:
         payload = execute_inspection(RetrievalRequest.inspect(
@@ -86,49 +87,26 @@ def inspect_memory(
             include_bodies=bool(include_bodies),
             cursor=cursor,
         )).response.inspection or {}
-        body = json.dumps(payload, indent=2, sort_keys=True)
         hits = 1
     except InvalidContinuation as exc:
-        body = json.dumps(
-            {
-                'kind': 'evidence_inspection',
-                'reference': str(memory_id),
-                'invalid_continuation': True,
-                'error': str(exc),
-                'action': 'call inspect_memory again without a cursor',
-            },
-            indent=2,
-            sort_keys=True,
-        )
+        failure = ('invalid_continuation', str(exc), 'call inspect_memory again without a cursor')
         hits = 0
     except (EvidenceIdentityError, StaleEvidenceReference) as exc:
         stale = True
-        body = json.dumps(
-            {
-                'kind': 'evidence_inspection',
-                'reference': str(memory_id),
-                'stale_reference': True,
-                'error': str(exc),
-                'action': 'run recall again for a current reference',
-            },
-            indent=2,
-            sort_keys=True,
-        )
+        failure = ('stale', str(exc), 'run recall again for a current reference')
         hits = 0
     except RetrievalContractError as exc:
-        body = json.dumps(
-            {
-                'kind': 'evidence_inspection',
-                'reference': str(memory_id),
-                'invalid_reference': True,
-                'error': str(exc),
-                'action': 'use an exact reference returned by recall',
-            },
-            indent=2,
-            sort_keys=True,
-        )
+        failure = ('invalid', str(exc), 'use an exact reference returned by recall')
         hits = 0
     elapsed_ms = (time.perf_counter() - t0) * 1000
+    if failure is None:
+        result = inspection_result(reference=str(memory_id), outcome='served', duration_ms=elapsed_ms,
+                                   inspection=payload)
+    else:
+        outcome, error, action = failure
+        result = inspection_result(reference=str(memory_id), outcome=outcome, ok=False,
+                                   code={'stale': 'stale_reference', 'invalid': 'invalid_reference'}.get(outcome, outcome),
+                                   error=error, action=action, duration_ms=elapsed_ms)
     try:
         append_mcp_event(
             'read_audit',
@@ -143,10 +121,4 @@ def inspect_memory(
         )
     except Exception:  # noqa: BLE001 - audit failure cannot hide evidence
         pass
-    return _s._wrap_with_banner(
-        'inspect_memory',
-        body,
-        hits,
-        elapsed_ms,
-        count_label=('reference', 'references'),
-    )
+    return result

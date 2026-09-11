@@ -10,6 +10,7 @@ from tests._server_test_helpers import (  # noqa: E402
     _load_server_with_config,
     _stub_deps,
 )
+from tests._server_test_helpers import text_of as _text  # noqa: E402
 
 _stub_deps()
 
@@ -73,10 +74,10 @@ class McpRememberTests(unittest.TestCase):
             self._reset_store(server)
             try:
                 ctx = self._ctx_with_client('claude-code')
-                body = server.remember(
+                body = _text(server.remember(
                     content="trap: cosine threshold mis-tuned for BGE",
                     ctx=ctx,
-                )
+                ))
                 self.assertIn('Stored `mem_', body)
                 self.assertIn('attention: active', body)
                 store = server._get_memory_store()
@@ -102,10 +103,10 @@ class McpRememberTests(unittest.TestCase):
             self._reset_store(server)
             try:
                 ctx = self._ctx_with_client('claude-code')
-                body = server.remember(
+                body = _text(server.remember(
                     content='x' * (MAX_MEMORY_CONTENT_BYTES + 1),
                     ctx=ctx,
-                )
+                ))
 
                 self.assertTrue(
                     body.startswith('REFUSED [action_preflight.invalid_content]:'),
@@ -126,10 +127,10 @@ class McpRememberTests(unittest.TestCase):
             self._reset_store(server)
             try:
                 ctx = self._ctx_with_client('Codex CLI')
-                body = server.remember(
+                body = _text(server.remember(
                     content="pattern: compact MCP output keeps the useful fields",
                     ctx=ctx,
-                )
+                ))
 
                 self.assertIn('Stored `mem_', body)
                 self.assertIn('facets: observation', body)
@@ -174,10 +175,10 @@ class McpRememberTests(unittest.TestCase):
                     '_notify_projection_drainer',
                     side_effect=RuntimeError('wake failed'),
                 ):
-                    body = server.remember(
+                    body = _text(server.remember(
                         content='durable write survives a missed worker wakeup',
                         ctx=ctx,
-                    )
+                    ))
 
                 self.assertNotIn('ERROR', body)
                 self.assertIn('disposition: created', body)
@@ -240,7 +241,7 @@ class McpRememberTests(unittest.TestCase):
             self._reset_store(server)
             try:
                 ctx = self._ctx_with_client('Codex CLI')
-                server.remember(content="observation a", ctx=ctx)
+                _text(server.remember(content="observation a", ctx=ctx))
                 store = server._get_memory_store()
                 r = list(store.list_records())[0]
                 # `Codex CLI` normalises to `codex-cli` per `_extract_agent_attribution`
@@ -256,7 +257,7 @@ class McpRememberTests(unittest.TestCase):
             self._reset_store(server)
             try:
                 ctx = self._ctx_with_client('claude-code')
-                server.remember(content="observation for origin stamping", ctx=ctx)
+                _text(server.remember(content="observation for origin stamping", ctx=ctx))
                 store = server._get_memory_store()
                 r = list(store.list_records())[0]
                 # daecore_remember writes are agent-authored, not the imported
@@ -281,10 +282,10 @@ class McpRememberTests(unittest.TestCase):
             with unittest.mock.patch.object(
                 server, '_get_memory_store', return_value=fake_store,
             ):
-                body = server.remember(
+                body = _text(server.remember(
                     content="write should not claim success",
                     ctx=ctx,
-                )
+                ))
             self.assertIn('ERROR', body)
             self.assertIn('timed out waiting for memory store lock', body)
             self.assertIn('memory write was not persisted', body)
@@ -302,10 +303,10 @@ class McpRememberTests(unittest.TestCase):
             with unittest.mock.patch.object(
                 server, '_get_memory_store', return_value=fake_store,
             ):
-                body = server.remember(
+                body = _text(server.remember(
                     content="write should not claim success",
                     ctx=ctx,
-                )
+                ))
             self.assertIn('ERROR', body)
             self.assertIn('disk write failed', body)
             self.assertIn('memory write was not persisted', body)
@@ -327,10 +328,10 @@ class McpRememberTests(unittest.TestCase):
             with unittest.mock.patch.object(
                 server, '_get_memory_store', return_value=fake_store,
             ):
-                body = server.remember(
+                body = _text(server.remember(
                     content='contention must return a tool result',
                     ctx=ctx,
-                )
+                ))
             self.assertIn('ERROR', body)
             self.assertIn('store replacement owns the lease', body)
             self.assertIn('memory write was not persisted', body)
@@ -365,7 +366,7 @@ class DormantRecallVisibilityTests(unittest.TestCase):
         with patch.object(server, '_search_recall_channels',
                           return_value=([], None, {})), \
              patch.object(server, '_embed', side_effect=lambda query: [(query, [0.0] * 8)]):
-            return server.recall(query, workspaces='all')
+            return _text(server.recall(query, workspaces='all'))
 
     def _close(self, server, store):
         drainer = server._state._outbox_drainer

@@ -28,6 +28,7 @@ import daecore.server as server  # noqa: E402
 from daecore.retrieval.searcher import SemanticSearcher  # noqa: E402
 from daecore.server import search as server_search  # noqa: E402
 from daecore.server.scoping import CorpusWorkspaceSelection  # noqa: E402
+from tests._server_test_helpers import text_of as _text  # noqa: E402
 
 # Two sources, neither reconstituting, so the end-to-end tests exercise the
 # fused pass rather than entry reassembly (which has its own coverage).
@@ -345,7 +346,7 @@ def test_recall_runs_exactly_one_cross_encoder_pass(fused_recall, monkeypatch):
         lambda *_a, **_kw: empty_memory,
     )
 
-    srv.recall('how does the deploy pipeline work?')
+    _text(srv.recall('how does the deploy pipeline work?'))
 
     assert len(reranker.calls) == 1, 'the cross-encoder must run once per recall'
     scored = reranker.calls[0]
@@ -386,14 +387,14 @@ def test_query_cache_reuses_vectors_but_rechecks_canonical_eligibility(fused_rec
         return result
 
     monkeypatch.setattr(service, 'execute_search', capture)
-    srv.recall('memory and corpus')
+    _text(srv.recall('memory and corpus'))
     reference = _memory_ref(0)
     assert any(item['reference'] == reference for item in executions[-1].response.items)
     store = srv._get_memory_store()
     record = store.get(reference)
     record.invalid_at = utc_now()
     commit_test_records(store.backend, [record])
-    srv.recall('memory and corpus')
+    _text(srv.recall('memory and corpus'))
     assert not any(item['reference'] == reference for item in executions[-1].response.items)
     assert len(calls) == 1 and cache.snapshot()['hits'] == 1
     assert len(reranker.calls) == 2
@@ -422,7 +423,7 @@ def test_recall_query_log_stamps_the_corpus_embedder_outage(fused_recall, monkey
         lambda **kwargs: captured.update(kwargs),
     )
 
-    srv.recall('how does the deploy pipeline work?')
+    _text(srv.recall('how does the deploy pipeline work?'))
 
     corpus = captured['channel_status']['corpus']
     assert corpus['degraded'] is True
@@ -452,7 +453,7 @@ def test_separate_passages_keep_valid_query_log_counts(
         lambda **kwargs: captured.update(kwargs),
     )
 
-    srv.recall('how does the deploy pipeline work?')
+    _text(srv.recall('how does the deploy pipeline work?'))
 
     rows = captured['results']
     assert len([row for row in rows if row['shown'] == 'delivered']) == 3
@@ -495,7 +496,7 @@ def test_recall_scores_both_channels_on_a_keyword_query(fused_recall, monkeypatc
         lambda *_a, **_kw: empty_memory,
     )
 
-    srv.recall('stale index deployment rollback')
+    _text(srv.recall('stale index deployment rollback'))
 
     assert len(reranker.calls) == 1
     scored = reranker.calls[0]
@@ -517,7 +518,7 @@ def test_recall_hands_scored_hits_to_the_store_side_stages(fused_recall, monkeyp
         'daecore.retrieval.context_composer.prepare_memory_context', _capture,
     )
 
-    srv.recall('how does the deploy pipeline work?')
+    _text(srv.recall('how does the deploy pipeline work?'))
 
     assert seen['hits'] is not None
     # A second ranking of the same query is exactly what fusion removes.
@@ -553,7 +554,7 @@ def test_mcp_reports_rejected_calibration_without_losing_ranked_evidence(fused_r
         raise CalibrationRejectedError('test policy mismatch')
 
     monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration', rejected)
-    body = srv.recall('passage memory')
+    body = _text(srv.recall('passage memory'))
     assert 'Relevance calibration was rejected' in body
     assert body.count('<evidence ') == 3
     assert len(reranker.calls) == 1
@@ -565,7 +566,7 @@ def test_mcp_marks_below_threshold_fill_separately(fused_recall, monkeypatch):
     monkeypatch.setattr(reranker, 'rerank', lambda query, passages: (
         .9 if text.startswith('corpus passage 0 ') else .1 for text in passages
     ))
-    body = srv.recall('passage memory')
+    body = _text(srv.recall('passage memory'))
     assert body.count('<evidence ') == 3
     assert body.count('best available') == 2
 
@@ -598,7 +599,7 @@ def test_mcp_current_scope_returns_global_memory_and_discloses_only_the_fallback
 
     monkeypatch.setattr(service, 'execute_search', capture)
     ctx = SimpleNamespace(request_context=SimpleNamespace(meta={'cwd': cwd}))
-    body = srv.recall('passage memory', ctx=ctx)
+    body = _text(srv.recall('passage memory', ctx=ctx))
     response = executions[0].response
     assert response.ok
     assert response.selection['status'] == 'confident'
@@ -629,7 +630,7 @@ def test_mcp_unknown_named_workspace_does_not_fall_back_or_run_inference(fused_r
         pytest.fail('invalid named workspace reached embedding')
 
     monkeypatch.setattr(srv, '_embed', unexpected_embedding)
-    body = srv.recall('passage memory', workspaces=['unknown'])
+    body = _text(srv.recall('passage memory', workspaces=['unknown']))
     assert body.startswith('ERROR: invalid_request: unknown workspace')
     assert not reranker.calls
 
@@ -644,7 +645,7 @@ def test_unresolved_workspace_uses_the_existing_memory_only_model_staging_fallba
         raise ModelStagingInProgress('embedder is staging')
 
     monkeypatch.setattr(srv, '_embed', staging)
-    body = srv.recall('memory note')
+    body = _text(srv.recall('memory note'))
     assert 'memory note' in body
     assert 'memory_embedder_unavailable' in body
     assert 'corpus_workspace_unresolved' in body
@@ -657,8 +658,6 @@ def test_unresolved_workspace_uses_the_existing_memory_only_model_staging_fallba
 def test_recent_context_keeps_canonical_memory_when_the_corpus_index_cannot_open(
     fused_recall, monkeypatch, fault,
 ):
-    import json
-
     from daecore.storage import SchemaMismatchError
     from daecore.storage.encrypted import EncryptedDbUnavailable
 
@@ -676,10 +675,12 @@ def test_recent_context_keeps_canonical_memory_when_the_corpus_index_cannot_open
         raise failures[fault]
 
     monkeypatch.setattr(srv, '_get_searcher', unavailable)
-    result = json.loads(_make_recent_context_tool()())
+    response = _make_recent_context_tool()()
+    result = response.structured_content
     assert result['ok'] is True
     assert {item['reference'] for item in result['items']} == {_memory_ref(i) for i in range(6)}
     assert result['degradations'] == ['corpus_index_unavailable']
+    assert 'Notice: corpus_index_unavailable' in _text(response)
     assert not reranker.calls
 
 
@@ -742,7 +743,7 @@ def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypat
         return [56.5 if passage == _memory_text(0) else float(len(passage)) for passage in passages]
     monkeypatch.setattr(reranker, 'rerank', score)
 
-    body = srv.recall('how does the deploy pipeline work?')
+    body = _text(srv.recall('how does the deploy pipeline work?'))
 
     assert len(reranker.calls) == 1
     # One flat packet, both channels inside it, no grouping to reorder them.
@@ -771,7 +772,7 @@ def test_recall_still_degrades_visibly_when_the_store_is_unavailable(
 
     monkeypatch.setattr(srv, '_get_memory_store', _broken)
 
-    body = srv.recall('how does the deploy pipeline work?')
+    body = _text(srv.recall('how does the deploy pipeline work?'))
 
     assert len(reranker.calls) == 1
     assert 'Returned evidence' in body
@@ -806,7 +807,7 @@ def test_recall_store_outage_is_not_reported_as_an_absent_projection(
         lambda **kwargs: logged.update(kwargs),
     )
 
-    body = srv.recall('how does the deploy pipeline work?')
+    body = _text(srv.recall('how does the deploy pipeline work?'))
 
     assert logged['channel_status']['memory']['degradation_reason'] == (
         'memory_store_unavailable'
@@ -831,7 +832,7 @@ def test_recall_as_of_resolves_history_over_the_fused_results(
         return resolve_selected_as_of(items, at, store, **kwargs)
 
     monkeypatch.setattr('daecore.memory.as_of.resolve_selected_as_of', resolve)
-    body = srv.recall('how does the deploy pipeline work?', as_of='2020-01-01')
+    body = _text(srv.recall('how does the deploy pipeline work?', as_of='2020-01-01'))
     assert len(reranker.calls) == 1
     assert applied['selected_count'] == 3
     assert '3 outside the period' in body
@@ -845,7 +846,7 @@ def test_recall_reconstituting_corpus_keeps_one_pass(fused_recall, monkeypatch):
         lambda *_a, **_kw: {'items': [], 'filtered_total': 0, 'filtered_reasons': {}},
     )
 
-    srv.recall('how does the deploy pipeline work?')
+    _text(srv.recall('how does the deploy pipeline work?'))
 
     assert len(reranker.calls) == 1
 
@@ -894,8 +895,6 @@ def test_context_capture_uses_one_serving_pass_and_cannot_pass_a_skipped_memory_
 
 
 def test_timeline_public_tool_threads_dates_and_scope_without_inference(fused_recall, monkeypatch):
-    import json
-
     from daecore.server.tools.recall import _make_timeline_recall_tool
 
     srv, reranker = fused_recall()
@@ -903,9 +902,9 @@ def test_timeline_public_tool_threads_dates_and_scope_without_inference(fused_re
     index.execute("UPDATE chunks SET corpus_date='2026-09-02' WHERE memory_id IS NULL")
     index.commit()
     monkeypatch.setattr(srv, '_embed', lambda *_: pytest.fail('timeline must not embed'))
-    output = json.loads(_make_timeline_recall_tool().__wrapped__(
+    output = _make_timeline_recall_tool().__wrapped__(
         'corpus', from_date='2026-09-02', to_date='2026-09-02', ctx=None,
-    ))
+    ).structured_content
     assert output['ok'] is True
     assert len(output['items']) == 6
     assert {item['workspace_id'] for item in output['items']} == {'ws-test'}
@@ -915,7 +914,6 @@ def test_timeline_public_tool_threads_dates_and_scope_without_inference(fused_re
 
 def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fused_recall, monkeypatch):
     import inspect
-    import json
 
     from daecore.server.tools.recall import _make_recent_context_tool
 
@@ -926,11 +924,12 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
     tool = _make_recent_context_tool()
     assert set(inspect.signature(tool).parameters) == {'ctx'}
     before = srv._get_memory_store().backend.record_revision()
-    first = json.loads(tool.__wrapped__(ctx=None))
+    first = tool.__wrapped__(ctx=None).structured_content
     assert first['ok'] is True
     assert len(first['items']) == 10
     assert {item['workspace_id'] for item in first['items'] if not item.get('memory_id')} == {'ws-test'}
-    assert json.loads(tool.__wrapped__(ctx=None)) == first
+    second = tool.__wrapped__(ctx=None).structured_content
+    assert {k: v for k, v in second.items() if k != 'duration_ms'} == {k: v for k, v in first.items() if k != 'duration_ms'}
     assert reranker.calls == []
     assert srv._get_memory_store().backend.record_revision() == before
 
@@ -945,7 +944,7 @@ def test_native_recall_repeats_execution_and_focus_changes_only_presentation(fus
     monkeypatch.setattr('daecore.server.return_credit.prepare_return',
                         lambda response, **kwargs: receipts.append(kwargs) or response)
     for focus in (*FOCUS_VALUES, 'general'):
-        body = srv.recall('memory and corpus evidence', focus=focus)
+        body = _text(srv.recall('memory and corpus evidence', focus=focus))
         assert 'Returned evidence (3, in retrieval order)' in body
     assert len(reranker.calls) == len(FOCUS_VALUES) + 1
     assert all(call == reranker.calls[0] for call in reranker.calls)
@@ -964,7 +963,7 @@ def test_native_query_accounting_includes_every_computed_candidate(fused_recall,
 
     monkeypatch.setattr(reranker, 'rerank', scores)
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **kwargs: logged.update(kwargs))
-    body = srv.recall('memory and corpus evidence')
+    body = _text(srv.recall('memory and corpus evidence'))
     assert 'Returned evidence (3, in retrieval order)' in body
     assert len(logged['results']) == len(reranker.calls[0]) == 12
     assert len({row.get('memory_id') or row['chunk_id'] for row in logged['results']}) == 12
@@ -1001,7 +1000,7 @@ def test_historical_storage_failure_does_not_present_current_text_as_history(fus
 
     monkeypatch.setattr(reranker, 'rerank', scores)
     monkeypatch.setattr(backend, 'query_snapshot', historical_failure)
-    body = srv.recall('memory and corpus evidence', as_of='2020-01-01')
+    body = _text(srv.recall('memory and corpus evidence', as_of='2020-01-01'))
     assert len(reads) == 2
     assert 'Historical context unavailable (historical_unavailable); showing current evidence.' in body
     assert 'This request earns no lifecycle credit.' in body
@@ -1028,7 +1027,7 @@ def test_historical_fallback_never_credits_or_reuses_retired_current_evidence(fu
         return response
 
     monkeypatch.setattr('daecore.server.return_credit.prepare_return', receipt_boundary)
-    current = srv.recall('memory and corpus evidence')
+    current = _text(srv.recall('memory and corpus evidence'))
     assert eligibility == [True], 'the control must be calibrated and credit-eligible'
     assert _memory_ref(0) in current
 
@@ -1055,7 +1054,7 @@ def test_historical_fallback_never_credits_or_reuses_retired_current_evidence(fu
 
     monkeypatch.setattr('daecore.memory.as_of.resolve_selected_as_of', historical)
     before = len(reranker.calls)
-    body = srv.recall('memory and corpus evidence', as_of='2020-01-01')
+    body = _text(srv.recall('memory and corpus evidence', as_of='2020-01-01'))
     assert eligibility == [True, False]
     assert 'showing current evidence' in body
     assert 'This request earns no lifecycle credit.' in body
@@ -1076,7 +1075,7 @@ def test_historical_programming_errors_are_not_disguised_as_store_outages(fused_
 
     monkeypatch.setattr('daecore.memory.as_of.resolve_selected_as_of', broken)
     with pytest.raises(TypeError, match='composer contract defect'):
-        srv.recall('memory and corpus evidence', as_of='2020-01-01')
+        _text(srv.recall('memory and corpus evidence', as_of='2020-01-01'))
 
 
 def test_composer_budget_refusal_is_a_typed_service_failure(fused_recall, monkeypatch):

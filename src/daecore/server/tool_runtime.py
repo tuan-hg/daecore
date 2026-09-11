@@ -152,7 +152,6 @@ def harden_registered_tool_arguments(fastmcp: Any) -> None:
     _CONTENT_READINESS_TOOLS.update(content_readiness_tools)
 
 
-@functools.lru_cache(maxsize=1)
 @functools.cache
 def write_audit_tools() -> frozenset[str]:
     """The public tools whose operations mutate memory.
@@ -228,13 +227,18 @@ def mcp_tool_guard(
             started = time.perf_counter()
             outcome = 'completed'
             try:
-                return run_mcp_tool(
+                result = run_mcp_tool(
                     tool_name,
                     ctx,
                     lambda: fn(*args, **kwargs),
                     breach_check=breach_check,
                     content_readiness=content_readiness,
                 )
+                try:
+                    outcome = _result_outcome(result)
+                except Exception:  # Observability cannot alter the completed tool result.
+                    outcome = 'outcome_unavailable'
+                return result
             except BaseException as exc:
                 # Every refusal the runtime raises is an `McpError`; its code
                 # is what tells a throttled or fenced call from a failure.
@@ -244,12 +248,19 @@ def mcp_tool_guard(
                 )
                 raise
             finally:
+                elapsed_ms = (time.perf_counter() - started) * 1000
+                try:
+                    from daecore.observability.rolling import record_mcp_call
+
+                    record_mcp_call(tool_name, outcome, elapsed_ms)
+                except Exception:  # noqa: BLE001 - a counter never breaks a tool
+                    pass
                 if audited:
                     _emit_write_audit(
                         tool_name,
                         ctx,
                         outcome,
-                        (time.perf_counter() - started) * 1000,
+                        elapsed_ms,
                     )
 
         # Census marker: the public-tool guard test proves every registered
@@ -871,6 +882,22 @@ def _resolve_timeout_hard_exit_seconds() -> float:
         return float(
             envconf.REGISTRY['DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC'].default
         )
+
+
+def _result_outcome(result: Any) -> str:
+    """The content-free outcome a returned tool result reports.
+
+    A tool result that carries ``isError`` is a refusal or failure the tool
+    answered itself (validation, authority, a busy store); its packet names
+    the code, so the rolling window and the write audit count it as such
+    instead of as a completed write.
+    """
+    if not getattr(result, 'is_error', False):
+        return 'completed'
+    packet = getattr(result, 'structured_content', None) or {}
+    kind = 'refused' if packet.get('outcome') == 'refused' else 'error'
+    code = packet.get('code')
+    return f'{kind}:{code}' if code else kind
 
 
 def _extract_ctx(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any | None:

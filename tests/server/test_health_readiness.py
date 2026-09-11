@@ -130,15 +130,20 @@ class TestProducer:
         assert 'unavailable' in text
         assert result.meta[HEALTH_READINESS_META_KEY]['memory'] == 'unavailable'
 
-    def test_the_declared_string_output_contract_is_preserved(self, monkeypatch):
-        """`structuredContent` must keep matching the tool's `-> str` schema.
-
-        The SDK validates it against the declared output model, so anything
-        else here would be rejected at the boundary rather than ignored.
+    def test_the_typed_packet_reports_the_same_readiness_as_the_metadata(self, monkeypatch):
+        """`structuredContent` is the HealthPacket, validated by the SDK against
+        the tool's declared output model, and its readiness block says exactly
+        what the install-facing metadata says. The text is not duplicated into it.
         """
+        from daecore.health_readiness import HEALTH_READINESS_META_KEY, parse_health_readiness
+
         result, _calls = self._health(monkeypatch)
-        text = '\n'.join(item.text for item in result.content)
-        assert result.structured_content == {'result': text}
+        packet = result.structured_content
+        readiness = parse_health_readiness(result.meta[HEALTH_READINESS_META_KEY])
+        assert packet['tool'] == 'health' and packet['ok'] is True and result.is_error is False
+        assert packet['readiness'] == {'memory': readiness.memory, 'index': readiness.index,
+                                       'chunk_count': readiness.chunk_count}
+        assert 'result' not in packet
 
     def test_the_readiness_block_is_content_free(self, monkeypatch):
         """Three facts, no paths and no record text."""

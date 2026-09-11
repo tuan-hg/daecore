@@ -41,6 +41,27 @@ def test_guard_returns_success_before_deadline(monkeypatch, tmp_path):
     assert _events(tmp_path) == []
 
 
+def test_observation_failure_preserves_the_tools_error_packet(monkeypatch, tmp_path):
+    from daecore.observability import rolling
+    from daecore.server.packets import envelope, tool_result
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
+    tool_runtime._reset_tool_runtime_for_tests()
+    monkeypatch.setattr(rolling, 'MCP_CALLS', rolling.RollingWindow())
+    result = tool_result('The lookup failed.', envelope('recall', outcome='failed', duration_ms=1.0,
+                         ok=False, code='test_failure', error='The lookup failed.'))
+
+    def broken_observation(_):
+        raise RuntimeError('observation failed')
+
+    monkeypatch.setattr(tool_runtime, '_result_outcome', broken_observation)
+    wrapped = tool_runtime.mcp_tool_guard('recall')(lambda ctx=None: result)
+    assert wrapped() is result
+    assert result.is_error
+    assert rolling.MCP_CALLS.snapshot()['by_outcome'] == {'outcome_unavailable': 1}
+
+
 def test_guard_raises_mcp_error_and_logs_when_tool_exceeds_deadline(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.05')

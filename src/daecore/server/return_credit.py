@@ -19,6 +19,12 @@ class ReturnedRecall:
     links: tuple[dict[str, Any], ...]
 
 
+def credit_eligible(atom: dict[str, Any], rank: int) -> bool:
+    """The shared item-level rule for the packet and durable return credit."""
+    return (atom.get('kind') == 'owned_memory' and 1 <= rank <= LIFECYCLE_CREDIT_RANK_MAX
+            and atom.get('selection_confident') is True)
+
+
 def returned_links(bundle: dict[str, Any]) -> tuple[dict[str, Any], ...]:
     """Keep the final visible order, including non-creditable source links."""
     return tuple(
@@ -29,10 +35,7 @@ def returned_links(bundle: dict[str, Any]) -> tuple[dict[str, Any], ...]:
             "kind": atom.get("kind", "source_projection"),
             "final_rank": rank,
             "score_kind": atom.get("score_kind"),
-            "lifecycle_credit": bool(
-                atom.get("kind") == "owned_memory" and rank <= LIFECYCLE_CREDIT_RANK_MAX
-                and atom.get("selection_confident") is True
-            ),
+            "lifecycle_credit": credit_eligible(atom, rank),
         }
         for rank, atom in enumerate(bundle.get("items") or (), start=1)
     )

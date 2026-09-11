@@ -358,27 +358,31 @@ def test_mcp_failure_preserves_a_started_but_incomplete_first_call() -> None:
     assert failed['first_call'] == 'recall'
 
 
-@pytest.mark.parametrize(('body', 'expected'), [
-    ('{"ok": true, "items": []}', True),
-    ('{"ok": false, "code": "activity_unavailable"}', False),
-    ('{"items": []}', False),
-    ('null', False),
-    ('unreadable', False),
-    ('', False),
+@pytest.mark.parametrize(('packet', 'expected'), [
+    ({'ok': True, 'tool': 'recent_context', 'items': []}, True),
+    ({'ok': False, 'tool': 'recent_context', 'code': 'activity_unavailable'}, False),
+    ({'tool': 'recent_context', 'items': []}, False),
+    ({'ok': True, 'tool': 'recall', 'items': []}, False),
+    (None, False),
 ])
-def test_recent_context_probe_checks_the_tool_result_not_just_mcp_delivery(body, expected):
-    from types import SimpleNamespace
+def test_recent_context_probe_checks_the_tool_result_not_just_mcp_delivery(packet, expected):
+    from mcp.types import CallToolResult
 
-    result = SimpleNamespace(isError=False, content=[SimpleNamespace(type='text', text=body)])
+    result = CallToolResult.model_validate({
+        'isError': False, 'structuredContent': packet,
+        'content': [{'type': 'text', 'text': 'Recent activity\nNo changes.'}],
+    })
     assert mcp_probe._ok(result, tool='recent_context') is expected
-    result.isError = True
+    result.is_error = True
     assert not mcp_probe._ok(result, tool='recent_context')
 
 
 def test_recall_probe_rejects_a_tool_error_delivered_as_text():
-    from types import SimpleNamespace
+    from mcp.types import CallToolResult
 
-    result = SimpleNamespace(isError=False, content=[SimpleNamespace(type='text', text='ERROR: retrieval_changed')])
+    result = CallToolResult.model_validate({
+        'isError': False, 'content': [{'type': 'text', 'text': 'ERROR: retrieval_changed'}],
+    })
     assert not mcp_probe._ok(result, tool='recall')
 
 

@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from daecore.server.search.recall import RecallCorpusResults
 from tests._server_test_helpers import _load_server_with_config
+from tests._server_test_helpers import text_of as _text
 from tests.server.test_server_memory_tools import _BASIC_TOML
 
 
@@ -20,6 +21,6 @@ def test_recall_discloses_scoped_sealed_chunks():
         'daecore.retrieval.context_composer.prepare_memory_context',
         return_value=empty_memory,
     ), patch('daecore.memory.store.MemoryStore', autospec=True):
-        markdown = server.recall('q', workspaces='all')
+        markdown = _text(server.recall('q', workspaces='all'))
 
     assert '3 sealed source chunk(s) were excluded' in markdown

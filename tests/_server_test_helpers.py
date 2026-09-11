@@ -337,3 +337,11 @@ def quiesce_abandoned_index_writers() -> None:
             continue
         _already_awaited.add(thread)
         thread.join(timeout=_ABANDONED_JOIN_BUDGET_SEC)
+
+
+def text_of(result) -> str:
+    """The readable text of an MCP tool result (typed packets travel beside it)."""
+    content = getattr(result, 'content', None)
+    if content is None:
+        return result
+    return '\n'.join(item.text for item in content if getattr(item, 'text', None))

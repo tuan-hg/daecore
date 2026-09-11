@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 
 from tests._helpers.evidence_ids import mem_ref
+from tests._server_test_helpers import text_of as _text  # noqa: E402
 
 
 def test_inspect_memory_records_the_read_and_requester(monkeypatch) -> None:
@@ -19,11 +19,6 @@ def test_inspect_memory_records_the_read_and_requester(monkeypatch) -> None:
         lambda _ctx: ('codex', 'session'),
     )
     monkeypatch.setattr(
-        server,
-        '_wrap_with_banner',
-        lambda _name, body, *_args, **_kwargs: body,
-    )
-    monkeypatch.setattr(
         service,
         'execute_inspection',
         lambda _request: SimpleNamespace(
@@ -35,9 +30,10 @@ def test_inspect_memory_records_the_read_and_requester(monkeypatch) -> None:
         lambda *args, **kwargs: events.append((args, kwargs)),
     )
 
-    body = inspect_tools.inspect_memory.__wrapped__(reference, ctx=object())
+    result = inspect_tools.inspect_memory.__wrapped__(reference, ctx=object())
 
-    assert json.loads(body)['reference'] == reference
+    assert result.structured_content['inspection']['reference'] == reference
+    assert _text(result).startswith('Evidence inspection: ' + reference)
     assert events[0][0] == ('read_audit', 'info')
     assert events[0][1]['tool'] == 'inspect_memory'
     assert events[0][1]['records_read'] == 1
@@ -55,11 +51,6 @@ def test_inspect_memory_returns_a_bounded_invalid_reference_result(monkeypatch) 
         lambda _ctx: (None, None),
     )
     monkeypatch.setattr(
-        server,
-        '_wrap_with_banner',
-        lambda _name, body, *_args, **_kwargs: body,
-    )
-    monkeypatch.setattr(
         service,
         'execute_inspection',
         lambda _request: (_ for _ in ()).throw(
@@ -71,8 +62,10 @@ def test_inspect_memory_returns_a_bounded_invalid_reference_result(monkeypatch) 
         lambda *_args, **_kwargs: True,
     )
 
-    body = inspect_tools.inspect_memory.__wrapped__('', ctx=None)
+    result = inspect_tools.inspect_memory.__wrapped__('', ctx=None)
 
-    payload = json.loads(body)
+    payload = result.structured_content
     assert payload['invalid_reference'] is True
     assert payload['action'] == 'use an exact reference returned by recall'
+    assert result.is_error is True
+    assert _text(result).startswith('ERROR: invalid_reference:')

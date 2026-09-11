@@ -20,6 +20,17 @@ from mcp.server.mcpserver import Context
 
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.attribution import telemetry_client_id
+from daecore.server.packets import (
+    ActivityPacket,
+    RecallPacket,
+    TimelinePacket,
+    activity_packet,
+    chronology_result,
+    recall_error_packet,
+    recall_packet,
+    timeline_packet,
+    tool_result,
+)
 from daecore.server.search.degradation import (
     CORPUS_EMBEDDER_UNAVAILABLE as _CORPUS_EMBEDDER_DEGRADATION,
 )
@@ -28,6 +39,22 @@ from daecore.server.search.degradation import (
 )
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.workspace.registry import load_registry  # module-level so tests can patch it
+
+# Codes a caller can act on by retrying (after restarting without a cursor,
+# or once the busy reader frees up); validation and refusals are final.
+_RETRYABLE_CODES = frozenset({'cursor_stale', 'retrieval_busy', 'activity_changed'})
+
+
+def _recall_error(code: str, message: str, *, started: float, retryable: bool = False, text: str | None = None):
+    """An error result: unchanged readable text, ``isError`` set, a schema-valid packet."""
+    elapsed = (time.perf_counter() - started) * 1000
+    return tool_result(f'ERROR: {code}: {message}' if text is None else text,
+                       recall_error_packet(code, message, retryable=retryable, duration_ms=elapsed))
+
+
+def _invalid_request(message: str, *, started: float):
+    """Local argument validation keeps its bare ``ERROR: message`` text."""
+    return _recall_error('invalid_request', message, started=started, text=f'ERROR: {message}')
 
 
 def empty_result_metadata(
@@ -135,7 +162,7 @@ def recall(
     workspaces: str | list[str] = 'current',
     as_of: str | None = None,
     ctx: Context | None = None,
-) -> str:
+) -> RecallPacket:
     """Find prior evidence that could affect a question arising during the work.
 
     Use for relevant decisions, constraints, mechanisms, procedures, or lessons,
@@ -189,12 +216,10 @@ def recall(
     try:
         query = _s._clamp_query(query)
     except ValueError as e:
-        return f"ERROR: {e}"
+        return _invalid_request(str(e), started=t0)
     resolved_focus = str(focus or DEFAULT_FOCUS).strip().lower()
     if resolved_focus not in FOCUS_VALUES:
-        return (
-            f"ERROR: focus must be one of {', '.join(sorted(FOCUS_VALUES))}"
-        )
+        return _invalid_request(f"focus must be one of {', '.join(sorted(FOCUS_VALUES))}", started=t0)
     # Compare the RESOLVED focus, not the raw argument. The routing report's
     # headline `focus_share` is built from this flag alone, and comparing raw
     # text gets it wrong in both directions: `"General"` and `" general "`
@@ -211,15 +236,19 @@ def recall(
         try:
             as_of_dt = parse_as_of(as_of)
         except ValueError as e:
-            return f"ERROR: {e}"
+            return _invalid_request(str(e), started=t0)
 
     from daecore.retrieval.contracts import RetrievalRequest
     from daecore.server.search.service import execute_search
 
-    request = RetrievalRequest.search(query, workspaces=workspaces, focus=resolved_focus, cwd=request_cwd)
+    try:
+        request = RetrievalRequest.search(query, workspaces=workspaces, focus=resolved_focus, cwd=request_cwd)
+    except ValueError as e:
+        return _invalid_request(str(e), started=t0)
     execution = execute_search(request, focus=resolved_focus)
     if not execution.response.ok:
-        return f'ERROR: {execution.response.code}: {execution.response.error}'
+        return _recall_error(str(execution.response.code), str(execution.response.error), started=t0,
+                             retryable=bool(execution.response.retryable))
     query = execution.query or query
     operation_now = execution.operation_now or operation_now
     bundle = execution.bundle
@@ -261,7 +290,8 @@ def recall(
                 # evidence. Re-read current state before serving a history fallback.
                 execution = execute_search(request, focus=resolved_focus)
                 if not execution.response.ok:
-                    return f'ERROR: {execution.response.code}: {execution.response.error}'
+                    return _recall_error(str(execution.response.code), str(execution.response.error), started=t0,
+                                         retryable=bool(execution.response.retryable))
                 bundle = execution.bundle
                 if bundle is None:
                     raise RuntimeError('current recall retry produced no composed packet') from exc
@@ -488,10 +518,22 @@ def recall(
         metrics=metrics,
         summary=summary,
     )
+    from daecore.observability.rolling import record_recall
     from daecore.server.return_credit import prepare_return
 
+    packet = recall_packet(
+        execution=execution, bundle=bundle, focus=resolved_focus, workspaces=workspaces,
+        as_of_status=as_of_status, duration_ms=elapsed_ms, stages=execution.stages,
+    )
+    try:
+        record_recall(state=packet['outcome'], selection=str(bundle['selection']['status']),
+                      depth=hits, duration_ms=elapsed_ms, stages={
+                          name: value for name, value in (execution.stages or {}).items()
+                          if name.endswith('_ms')})
+    except Exception:  # noqa: BLE001 - a counter never breaks recall
+        pass
     request_context = getattr(ctx, 'request_context', None)
-    return prepare_return(
+    response = prepare_return(
         response, bundle=bundle,
         request=getattr(request_context, 'request', None),
         request_id=getattr(request_context, 'request_id', None),
@@ -500,6 +542,7 @@ def recall(
         eligible=(bool(delivered) and as_of_dt is None
                   and bundle['selection']['status'] == 'confident'),
     )
+    return tool_result(response, packet)
 
 
 
@@ -514,7 +557,7 @@ def _make_timeline_recall_tool():
         cursor: str | None = None,
         workspaces: str | list[str] = 'current',
         ctx: Context | None = None,
-    ) -> str:
+    ) -> TimelinePacket:
         import dataclasses
 
         import daecore.server as server
@@ -523,6 +566,11 @@ def _make_timeline_recall_tool():
         from daecore.server.search.timeline import TimelineError, timeline_page
 
         started = time.perf_counter()
+
+        def failed(code: str, message: str):
+            return chronology_result(timeline_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
+                                               code=code, error=message, retryable=code in _RETRYABLE_CODES))
+
         try:
             cwd = server._extract_request_cwd(ctx)
             config = server._get_config()
@@ -543,14 +591,13 @@ def _make_timeline_recall_tool():
                 to_date=to_date, direction=direction, cursor=cursor,
             )
         except TimelineError as exc:
-            return json.dumps({'ok': False, 'code': exc.code, 'error': str(exc)})
+            return failed(exc.code, str(exc))
         except ValueError as exc:
-            return json.dumps({'ok': False, 'code': 'invalid_request', 'error': str(exc)})
+            return failed('invalid_request', str(exc))
         except Exception:
             # Do not mislabel unavailable/corrupt storage as an empty timeline
             # or as a transient cursor race. Doctor owns storage diagnostics.
-            return json.dumps({'ok': False, 'code': 'timeline_unavailable',
-                               'error': 'timeline storage could not be read; run daecore doctor'})
+            return failed('timeline_unavailable', 'timeline storage could not be read; run daecore doctor')
         try:
             from daecore.observability.event_log import append_mcp_event
 
@@ -560,7 +607,7 @@ def _make_timeline_recall_tool():
         except Exception:  # telemetry cannot break a successful read
             pass
         # Chronological delivery has no relevance probability or memory credit.
-        return json.dumps({'ok': True, **page}, ensure_ascii=False)
+        return chronology_result(timeline_packet(page, duration_ms=(time.perf_counter() - started) * 1000), page['items'])
 
     _tool.__name__ = 'recall_timeline'
     _tool.__doc__ = """Trace when a topic appeared or changed in documents and memory.
@@ -576,6 +623,7 @@ def _make_timeline_recall_tool():
     Args:
         query: a few distinctive topic words, such as "retry limit". Any word
             can match, so a long natural-language question can add noise.
+            At most 32 distinct keywords are accepted.
         from_date: optional inclusive YYYY-MM-DD lower date bound.
         to_date: optional inclusive YYYY-MM-DD upper date bound. Omit either
             bound when the question does not require it.
@@ -597,7 +645,7 @@ def _make_timeline_recall_tool():
 def _make_recent_context_tool():
     """Build a queryless view of current source and memory activity."""
     @mcp_tool_guard('recent_context', breach_check=True)
-    def _tool(ctx: Context | None = None) -> str:
+    def _tool(ctx: Context | None = None) -> ActivityPacket:
         import dataclasses
 
         import daecore.server as server
@@ -609,6 +657,11 @@ def _make_recent_context_tool():
         from daecore.storage.read_pool import ReadPoolUnavailable
 
         started = time.perf_counter()
+
+        def failed(code: str, message: str):
+            return chronology_result(activity_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
+                                               code=code, error=message, retryable=code in _RETRYABLE_CODES))
+
         try:
             cwd = server._extract_request_cwd(ctx)
             scope = server._resolve_request_workspace(cwd)
@@ -637,12 +690,11 @@ def _make_recent_context_tool():
                 selection=selection, policy_snapshot=policy_snapshot,
             )
         except ActivityChanged as exc:
-            return json.dumps({'ok': False, 'code': 'activity_changed', 'error': str(exc)})
+            return failed('activity_changed', str(exc))
         except ReadPoolUnavailable as exc:
-            return json.dumps({'ok': False, 'code': 'retrieval_busy', 'error': str(exc)})
+            return failed('retrieval_busy', str(exc))
         except Exception:
-            return json.dumps({'ok': False, 'code': 'activity_unavailable',
-                               'error': 'recent activity could not be read; run daecore doctor'})
+            return failed('activity_unavailable', 'recent activity could not be read; run daecore doctor')
         try:
             from daecore.observability.event_log import append_mcp_event
 
@@ -651,7 +703,7 @@ def _make_recent_context_tool():
                              duration_ms=round((time.perf_counter() - started) * 1000, 1))
         except Exception:  # telemetry cannot break a successful read
             pass
-        return json.dumps({'ok': True, **page}, ensure_ascii=False)
+        return chronology_result(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000), page['items'])
 
     _tool.__name__ = 'recent_context'
     _tool.__doc__ = """See what changed recently when that is a real gap in the task.

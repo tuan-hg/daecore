@@ -11,6 +11,7 @@ from tests._server_test_helpers import (  # noqa: E402
     _load_server_with_config,
     _stub_deps,
 )
+from tests._server_test_helpers import text_of as _text  # noqa: E402
 
 _stub_deps()
 
@@ -214,7 +215,7 @@ class RecallSurfaceTests(unittest.TestCase):
             fake_store.return_value = types.SimpleNamespace(
                 backend=_InertStoreBackend(),
             )
-            body = server.recall('regional payout fees', workspaces='all')
+            body = _text(server.recall('regional payout fees', workspaces='all'))
         # Both banner-enabled and banner-suppressed forms carry the same
         # semantic counts; pin those rather than one presentation mode.
         banner = body.splitlines()[0]
@@ -236,7 +237,7 @@ class RecallSurfaceTests(unittest.TestCase):
              patch.object(server, '_search_recall_channels',
                           return_value=([], [], {})), \
              patch.object(server, '_get_memory_store', autospec=True):
-            body = server.recall('topic with no evidence', workspaces='all')
+            body = _text(server.recall('topic with no evidence', workspaces='all'))
         self.assertIn('No relevant evidence was returned for this query.', body)
         # A zero result carries its own diagnosis metadata rather than a
         # routing nudge to sibling tools that no longer exist.
@@ -267,7 +268,7 @@ class RecallSurfaceTests(unittest.TestCase):
              patch.object(server, '_search_recall_channels',
                           return_value=([], None, {})), \
              patch.object(server, '_embed', side_effect=lambda query: [(query, [0.0] * 8)]):
-            body = server.recall('topic10', workspaces='all')
+            body = _text(server.recall('topic10', workspaces='all'))
 
         # The exact reference sits on the evidence fence; the label line no
         # longer repeats it.
@@ -314,7 +315,7 @@ class RecallSurfaceTests(unittest.TestCase):
                  patch.object(server, '_search_recall_channels',
                               return_value=([], [], {})), \
              patch.object(server, '_get_memory_store', autospec=True):
-                server.recall('rank disposition probe', workspaces='all')
+                _text(server.recall('rank disposition probe', workspaces='all'))
             lines = _read_query_log(log_path)
         self.assertEqual(len(lines), 1)
         rows = {c['memory_id']: c for c in lines[0]['chunks']}
@@ -370,7 +371,7 @@ class RecallSurfaceTests(unittest.TestCase):
                      server, '_embed',
                      side_effect=RuntimeError('embedder bundle missing'),
                  ):
-                server.recall('embedder outage probe', workspaces='all')
+                _text(server.recall('embedder outage probe', workspaces='all'))
             lines = _read_query_log(log_path)
         rows = {c['memory_id']: c for c in lines[0]['chunks']}
         self.assertEqual(
@@ -401,7 +402,7 @@ class RecallSurfaceTests(unittest.TestCase):
              patch.object(server, '_search_recall_channels',
                           return_value=([], None, {})), \
              patch.object(server, '_embed', side_effect=lambda query: [(query, [0.0] * 8)]):
-            body = server.recall('topic10', as_of='2020-01-01', workspaces='all')
+            body = _text(server.recall('topic10', as_of='2020-01-01', workspaces='all'))
 
         self.assertEqual(pending_calls, [])
         self.assertNotIn('pending outbox content about topic10', body)
@@ -426,7 +427,7 @@ class RecallSurfaceTests(unittest.TestCase):
              patch.object(server, '_search_recall_channels',
                           return_value=([], None, {})), \
              patch.object(server, '_embed', side_effect=lambda query: [(query, [0.0] * 8)]):
-            body = server.recall('topic11', workspaces='all')
+            body = _text(server.recall('topic11', workspaces='all'))
 
         self.assertIn(marker_like.id, body)
         self.assertIn('Pending acknowledged write (unranked)', body)
@@ -444,7 +445,7 @@ class RecallSurfaceTests(unittest.TestCase):
                           return_value=([], [], {})), \
              patch.object(server, '_get_memory_store', autospec=True), \
              patch.object(server.query_log, 'append_recall') as fake_log:
-            server.recall('q', focus='trap', workspaces='all')
+            _text(server.recall('q', focus='trap', workspaces='all'))
         fake_log.assert_called_once()
         kwargs = fake_log.call_args.kwargs
         self.assertEqual(kwargs['tool'], 'recall')
@@ -481,9 +482,9 @@ class RecallSurfaceTests(unittest.TestCase):
              patch.object(server, '_get_memory_store', autospec=True), \
                  patch.object(server.query_log, 'append_recall') as fake_log:
                 if focus is None:
-                    server.recall('q', workspaces='all')
+                    _text(server.recall('q', workspaces='all'))
                 else:
-                    server.recall('q', focus=focus, workspaces='all')
+                    _text(server.recall('q', focus=focus, workspaces='all'))
             kwargs = fake_log.call_args.kwargs
             self.assertEqual(kwargs['recall_focus'], expected_focus)
             self.assertIs(bool(kwargs['focus_explicit']), expected_explicit)
@@ -499,14 +500,14 @@ class RecallSurfaceTests(unittest.TestCase):
 
     def test_recall_rejects_blank_query(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
-        body = server.recall('   ', workspaces='all')
+        body = _text(server.recall('   ', workspaces='all'))
         self.assertTrue(body.startswith('ERROR'))
 
     def test_recall_rejects_an_unknown_focus_instead_of_silently_defaulting(self):
         # Silently substituting `general` would answer a question the caller
         # did not ask under a heading they did not choose.
         server, _ = _load_server_with_config(_BASIC_TOML)
-        body = server.recall('q', focus='vibes', workspaces='all')
+        body = _text(server.recall('q', focus='vibes', workspaces='all'))
         self.assertTrue(body.startswith('ERROR'))
         self.assertIn('focus must be one of', body)
 
@@ -533,7 +534,7 @@ class RecallCorpusWorkspaceUnresolvedTests(unittest.TestCase):
              patch('daecore.retrieval.context_composer.prepare_memory_context',
                    return_value=self._empty_memory), \
              patch.object(self._server, '_get_memory_store', autospec=True):
-            return self._server.recall('q', **kwargs)
+            return _text(self._server.recall('q', **kwargs))
 
     def test_unresolved_workspace_returns_a_corpus_notice(self):
         body = self._recall()

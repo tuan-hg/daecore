@@ -12,6 +12,7 @@ from daecore.memory.store import MemoryStore
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
 from tests._helpers.evidence_ids import corp_ref, mem_ref
+from tests._server_test_helpers import text_of as _text
 
 
 def _corpus_item() -> dict:
@@ -70,7 +71,7 @@ def recall_boundary(monkeypatch):
         "daecore.observability.event_log.append_mcp_event",
         lambda *_args, **_kwargs: None,
     )
-    return recall_tools.recall.__wrapped__
+    return (lambda *args, **kwargs: _text(recall_tools.recall.__wrapped__(*args, **kwargs)))
 
 
 def test_memory_channel_is_relevance_ranked_not_facet_filtered(
