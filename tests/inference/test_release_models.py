@@ -62,23 +62,30 @@ def test_cuda_accelerates_all_five_roles_without_a_second_runtime():
     for placement in registry.CUDA_PROFILE.placements:
         assert placement.provider == CUDA_PROVIDER
         assert placement.provider_chain == (CUDA_PROVIDER, CPU_PROVIDER)
-    assert registry.CUDA_PROFILE.placement(ModelRole.RERANKING).realization == RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID].realization
+    bundle = RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID]
+    assert registry.CUDA_PROFILE.placement(ModelRole.RERANKING).realization == bundle.realizations[0].realization
     for role in (ModelRole.BULK_CLASSIFICATION, ModelRole.WRITE_CLASSIFICATION):
         assert registry.CUDA_PROFILE.placement(role).fallback_realizations == (registry.CLASSIFY_GLICLASS_CPU,)
 
 
 @pytest.mark.parametrize('profile', [registry.CPU_PROFILE, registry.DML_PROFILE], ids=lambda p: p.mode)
-def test_cpu_and_directml_profiles_use_cpu_queries_and_skip_reranking(profile):
+def test_cpu_and_directml_profiles_use_cpu_queries(profile):
     placement = profile.placement(ModelRole.QUERY_EMBEDDING)
     assert (placement.provider, placement.realization, placement.provider_chain) == (CPU_PROVIDER, 'fp32-cpu', (CPU_PROVIDER,))
-    rerank = profile.placement(ModelRole.RERANKING)
+
+def test_cpu_profile_skips_unqualified_reranking():
+    rerank = registry.CPU_PROFILE.placement(ModelRole.RERANKING)
     assert not rerank.served and rerank.realization is None and rerank.provider_chain == ()
     assert 'fusion order' in rerank.detail
 
 
-def test_directml_accelerates_bulk_embedding_and_classification():
+def test_directml_accelerates_bulk_embedding_classification_and_reranking():
     embed = registry.DML_PROFILE.placement(ModelRole.CORPUS_EMBEDDING)
     assert (embed.provider, embed.realization, embed.provider_chain) == (DML_PROVIDER, 'fp32-dml', (DML_PROVIDER, CPU_PROVIDER))
     bulk = registry.DML_PROFILE.placement(ModelRole.BULK_CLASSIFICATION)
     assert bulk.provider == DML_PROVIDER and bulk.fallback_realizations == (registry.CLASSIFY_GLICLASS_CPU,)
     assert registry.DML_PROFILE.placement(ModelRole.WRITE_CLASSIFICATION).provider == CPU_PROVIDER
+    rerank = registry.DML_PROFILE.placement(ModelRole.RERANKING)
+    assert (rerank.provider, rerank.realization, rerank.provider_chain) == (DML_PROVIDER, 'dml-fp32', (DML_PROVIDER, CPU_PROVIDER))
+    bundle = RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID]
+    assert any(r.realization == rerank.realization and r.required_provider == rerank.provider for r in bundle.realizations)

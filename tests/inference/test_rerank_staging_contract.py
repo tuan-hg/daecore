@@ -12,8 +12,8 @@ from daecore.inference import lora_reranker as reranker
 from daecore.inference.model import assets as ma
 from tests._helpers.rerank_staging import (
     _COMPANIONS,
-    _REV,
     _content,
+    _fixture_realization,
     _fixture_spec,
 )
 
@@ -34,20 +34,17 @@ def model_home(monkeypatch, tmp_path):
 
 
 def test_cpu_fallback_policy_changes_the_serving_identity() -> None:
-    strict = reranker.RerankBundleSpec(
-        bundle_id="daecore/test-rr",
-        hf_repo="org/test-rr",
-        onnx_file="onnx/model.onnx",
-        revision=_REV,
+    realization = _fixture_realization(
         required_provider="DmlExecutionProvider",
         include_cpu_control_provider=False,
     )
+    strict = dataclasses.replace(_fixture_spec(), realizations=(realization,))
     explicit_fallback = dataclasses.replace(
-        strict, include_cpu_control_provider=True,
+        strict, realizations=(dataclasses.replace(realization, include_cpu_control_provider=True),),
     )
 
-    strict_identity = strict.serving_identity()
-    fallback_identity = explicit_fallback.serving_identity()
+    strict_identity = strict.serving_identity(strict.realizations[0])
+    fallback_identity = explicit_fallback.serving_identity(explicit_fallback.realizations[0])
 
     assert strict_identity["include_cpu_control_provider"] is False
     assert fallback_identity["include_cpu_control_provider"] is True
@@ -64,8 +61,9 @@ def test_ready_bundle_rechecks_the_exact_registered_bytes(
 
     # A same-length rewrite of the graph must fail exact verification — the
     # sentinel alone can never carry readiness.
-    original = (destination / spec.local_onnx_file).read_bytes()
-    (destination / spec.local_onnx_file).write_bytes(b"X" * len(original))
+    graph = destination / spec.realizations[0].local_onnx_file
+    original = graph.read_bytes()
+    graph.write_bytes(b"X" * len(original))
     ma._VERIFIED_MEMO.clear()
     assert reranker.rerank_bundle_ready(spec) is False
 
@@ -162,4 +160,4 @@ def test_make_reranker_stamps_contract_and_realization_identity(
     )
     spec = reranker.RERANK_BUNDLE_SPECS["daecore/ettin-150m-memory-reranker-ft-v1"]
     assert result.ranking_contract_sha256 == spec.ranking_contract_identity()["sha256"]
-    assert result.serving_realization_sha256 == spec.serving_identity()["sha256"]
+    assert result.serving_realization_sha256 == spec.serving_identity(spec.realizations[0])["sha256"]

@@ -8,6 +8,7 @@ import pytest
 from daecore.inference import lora_reranker as module
 from daecore.inference.batch_geometry import RealizationGeometry, SessionGeometry
 from daecore.inference.device_memory import DeviceMemory
+from tests._helpers.rerank_staging import build_pair_tokenizer
 
 
 @pytest.fixture
@@ -18,6 +19,7 @@ def reranker(monkeypatch):
     model.batch_size = 16
     model._batch_lock = threading.Lock()
     model._provider = 'CUDAExecutionProvider'
+    model._budget_observed_at = float('-inf')
     model.input_names = {'input_ids', 'attention_mask'}
     model._pad_id, model._pad_type_id, model._pad_token = 0, 0, '[PAD]'
     model._geometry = SessionGeometry(RealizationGeometry(
@@ -82,3 +84,96 @@ def test_single_pair_memory_failure_is_visible(reranker):
     with pytest.raises(RuntimeError, match='CUDA out of memory'):
         list(reranker.rerank('query', ['1']))
     assert reranker.calls == [(1, 1)]
+
+
+def test_directml_plans_from_worker_memory_and_bounds_probe_frequency(reranker, monkeypatch):
+    reranker._provider = 'DmlExecutionProvider'
+    clock = [100.0]
+    probes = []
+
+    def worker_memory(*, fresh):
+        probes.append(fresh)
+        return DeviceMemory('DmlExecutionProvider', 'worker', 8 << 30, None,
+                            7 << 30, 7 << 30 if len(probes) == 1 else 0, ('dxgi',))
+
+    def parent_memory(*_args):
+        pytest.fail('the parent process does not own DirectML allocations')
+
+    reranker.session.device_memory = worker_memory
+    monkeypatch.setattr(module, 'device_memory', parent_memory)
+    monkeypatch.setattr(module._time, 'monotonic', lambda: clock[0])
+    assert list(reranker.rerank('query', ['1', '2', '3'])) == [1., 2., 3.]
+    assert reranker.calls == [(1, 3), (1, 2), (1, 1)]
+    assert probes == [True]
+    clock[0] += 3
+    reranker.calls.clear()
+    assert list(reranker.rerank('query', ['1', '2', '3'])) == [1., 2., 3.]
+    assert reranker.calls == [(3, 3)]
+    assert probes == [True, True]
+
+
+def test_budget_source_follows_the_required_provider(tmp_path, monkeypatch):
+    build_pair_tokenizer(tmp_path / 'tokenizer.json')
+    memory = DeviceMemory('DmlExecutionProvider', 'worker', 8 << 30, None, 7 << 30, 0, ('dxgi',))
+    probes, providers = [], []
+
+    def worker_memory(*, fresh):
+        probes.append(fresh)
+        return memory
+
+    def session(_path, **kwargs):
+        providers.append(kwargs['providers'])
+        return SimpleNamespace(get_inputs=lambda: [], device_memory=worker_memory)
+
+    monkeypatch.setattr(module, 'create_resident_session', session)
+    monkeypatch.setattr(module, 'device_memory', lambda *_args: pytest.fail('DirectML memory belongs to its worker'))
+    model = module.LoraOnnxReranker(
+        tmp_path, providers=['CPUExecutionProvider', 'DmlExecutionProvider'],
+        required_provider='DmlExecutionProvider', include_cpu_control_provider=True,
+        geometry=RealizationGeometry(max_tokens=512, floor_rows=1, max_rows=8,
+                                     session_bytes=64 << 20, bytes_per_row_token=1024, reference_ms_per_row=1),
+    )
+    model._observe_budget()
+    assert probes == [True]
+    assert providers == [['DmlExecutionProvider', 'CPUExecutionProvider']]
+
+
+@pytest.mark.parametrize('fault', ['crash', 'allocation', 'repeated-crash'])
+def test_directml_rebuilds_once_before_retrying_unpublished_pairs(reranker, monkeypatch, fault):
+    from daecore.inference.directml_worker import DirectMLWorkerCrashed
+
+    reranker._provider = 'DmlExecutionProvider'
+    reranker._providers = ['DmlExecutionProvider', 'CPUExecutionProvider']
+    reranker.weights_path = 'qualified.onnx'
+    reranker.required_provider = 'DmlExecutionProvider'
+    reranker.include_cpu_control_provider = True
+    closed = []
+    created = []
+    run = reranker.session.run
+    memory = lambda **_kwargs: DeviceMemory('DmlExecutionProvider', 'worker', 8 << 30,
+                                           None, 7 << 30, 0, ('dxgi',))
+
+    def fail(_names, _feeds):
+        if fault != 'allocation':
+            raise DirectMLWorkerCrashed(exit_code=99, operation='run_session')
+        raise RuntimeError('DML E_OUTOFMEMORY')
+
+    def replacement(_path, **kwargs):
+        created.append(kwargs)
+        return SimpleNamespace(run=fail if fault == 'repeated-crash' else run, device_memory=memory,
+                               get_providers=lambda: reranker._providers,
+                               get_inputs=lambda: [SimpleNamespace(name=n) for n in reranker.input_names])
+
+    reranker.session = SimpleNamespace(run=fail, device_memory=memory,
+                                      close=lambda: closed.append(True))
+    monkeypatch.setattr(module, 'create_resident_session', replacement)
+    values = reranker.rerank('query', ['1', '2', '3', '4'])
+    if fault == 'repeated-crash':
+        with pytest.raises(DirectMLWorkerCrashed):
+            next(values)
+        assert reranker.calls == []
+    else:
+        assert list(values) == [1., 2., 3., 4.]
+        assert reranker.calls == ([(4, 4)] if fault == 'crash' else [(2, 4), (2, 2)])
+    assert len(created) == len(closed) == 1
+    assert created[0]['retry_on_crash'] is False

@@ -24,6 +24,7 @@ EMBED_GEMMA_FP32_CUDA = "fp32-cuda"
 EMBED_GEMMA_FP32_CPU = "fp32-cpu"
 EMBED_GEMMA_FP32_DML = "fp32-dml"
 RERANK_ETTIN_FP16_CUDA = "cuda-fp16"
+RERANK_ETTIN_FP32_DML = "dml-fp32"
 
 GEMMA_FP32_QUERY_FP32_V1 = EmbeddingCompatibilityContract(
     contract_id="embeddinggemma-300m-memory-ft-v1-fp32.query-fp32.v1",
@@ -113,7 +114,16 @@ _RERANK_ETTIN_NOT_SERVED = RolePlacement(
     provider_chain=(),
     realization=None,
     model_id=RERANKER_MODEL_ID,
-    detail="no qualified CPU or DirectML Ettin realization; search serves fusion order with flagged results",
+    detail="no qualified CPU Ettin realization; search serves fusion order with flagged results",
+)
+
+_RERANK_ETTIN_DML = RolePlacement(
+    role=ModelRole.RERANKING,
+    provider=DML_PROVIDER,
+    provider_chain=(DML_PROVIDER, CPU_PROVIDER),
+    realization=RERANK_ETTIN_FP32_DML,
+    model_id=RERANKER_MODEL_ID,
+    detail="Ettin DirectML FP32 realization; shared weights; CPU shape/control allowance; no qualified fallback tier",
 )
 
 _GEMMA_QUERY_CPU_DETAIL = "single query vector; fp32 CPU realization, parity-qualified against CUDA and DirectML"
@@ -150,7 +160,7 @@ DML_PROFILE = ExecutionProfile(
         corpus_realization=EMBED_GEMMA_FP32_DML,
         query_realization=EMBED_GEMMA_FP32_CPU,
         query_detail=_GEMMA_QUERY_CPU_DETAIL,
-        rerank=_RERANK_ETTIN_NOT_SERVED,
+        rerank=_RERANK_ETTIN_DML,
         bulk_classify_provider=DML_PROVIDER,
         bulk_classify_chain=(DML_PROVIDER, CPU_PROVIDER),
         bulk_classify_realization=CLASSIFY_GLICLASS_DML,

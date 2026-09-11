@@ -19,10 +19,11 @@ def _cuda_spec():
 
 
 def test_cuda_selects_the_correct_release_profile() -> None:
-    spec = _cuda_spec()
+    bundle = _cuda_spec()
+    spec = reranker._select_serving_realization(bundle, ["CUDAExecutionProvider"])
 
     assert spec.onnx_file == "model.onnx"
-    assert spec.artifact_sha256 == (
+    assert bundle.serving_identity(spec)["artifact_sha256"] == (
         "7df4a3b3cd89d216c016abd7d169f0fd215e9f79c06a2ffed57bac1abf556073"
     )
     assert spec.precision == "fp16"
@@ -60,7 +61,6 @@ def test_unsupported_registered_runtime_refuses_before_staging(
 
     with pytest.raises(reranker.RerankerProviderUnavailable) as exc_info:
         reranker._construct_registered(
-            storage.DEFAULT_RERANKER_MODEL,
             spec_factory(),
             providers,
         )
@@ -149,7 +149,7 @@ def test_registered_cuda_session_carries_the_cpu_control_provider(
         providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
         weights_name="model_fp16.onnx",
         required_provider="CUDAExecutionProvider",
-        include_cpu_control_provider=_cuda_spec().include_cpu_control_provider,
+        include_cpu_control_provider=_cuda_spec().realizations[0].include_cpu_control_provider,
     )
 
     assert captured["providers"] == [

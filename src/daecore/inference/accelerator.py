@@ -861,7 +861,8 @@ def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
     if (mode != "cuda" and classify_gpu_vendor(gpu_detail) == "nvidia"
             and all(p.provider == "CUDAExecutionProvider" for p in cuda.placements)):
         detail += (
-            " CUDA is recommended on this NVIDIA GPU: it accelerates all three models. "
+            " CUDA is recommended on this NVIDIA GPU: it also accelerates query embedding "
+            "and memory-write classification. "
             "Use `daecore update --accelerator cuda`."
         )
     return detail

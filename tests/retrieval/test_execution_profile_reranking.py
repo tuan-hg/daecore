@@ -32,10 +32,11 @@ def _empty_searcher():
     return instance
 
 
-def test_provider_failure_warns_and_keeps_fusion_order():
+@pytest.mark.parametrize('profile', [CUDA_PROFILE, DML_PROFILE], ids=lambda profile: profile.mode)
+def test_provider_failure_warns_and_keeps_fusion_order(profile):
     instance = _empty_searcher()
     with mock.patch(
-        'daecore.inference.profile.placement', CUDA_PROFILE.placement,
+        'daecore.inference.profile.placement', profile.placement,
     ), mock.patch(
         'daecore.inference.lora_reranker.make_reranker',
         side_effect=RerankerProviderUnavailable(
@@ -54,11 +55,10 @@ def test_provider_failure_warns_and_keeps_fusion_order():
     assert instance.rerank_degradation.code == 'rerank-failed'
 
 
-@pytest.mark.parametrize('profile', [CPU_PROFILE, DML_PROFILE], ids=lambda profile: profile.mode)
-def test_fusion_only_profile_is_designed_posture_not_degradation(profile):
+def test_cpu_fusion_only_profile_is_designed_posture_not_degradation():
     instance = _empty_searcher()
     with mock.patch('sys.stderr', new_callable=io.StringIO) as stderr, mock.patch(
-        'daecore.inference.profile.placement', profile.placement,
+        'daecore.inference.profile.placement', CPU_PROFILE.placement,
     ), mock.patch('daecore.inference.lora_reranker.make_reranker') as factory:
         instance._init_reranker()
 
@@ -90,11 +90,12 @@ def test_mid_rerank_execution_failure_returns_the_existing_fusion_order(native_t
     assert 'returning fusion-order candidates' in stderr.getvalue()
 
 
-def test_a_new_searcher_reads_the_rerank_placement_from_the_profile():
+@pytest.mark.parametrize('profile', [CUDA_PROFILE, DML_PROFILE], ids=lambda profile: profile.mode)
+def test_a_new_searcher_reads_the_rerank_placement_from_the_profile(profile):
     """A searcher republished after an index swap has not run
     `_init_reranker`; it must still answer the warm-admission gate."""
     assert searcher._reranking_unserved() is True
-    with mock.patch('daecore.inference.profile.placement', CUDA_PROFILE.placement):
+    with mock.patch('daecore.inference.profile.placement', profile.placement):
         assert searcher._reranking_unserved() is False
 
 

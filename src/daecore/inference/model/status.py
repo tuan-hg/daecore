@@ -139,7 +139,7 @@ def reranker_applicable(model_id: str) -> bool:
         available = set(str(value) for value in rerank_providers())
     except Exception:  # provider applicability must fail closed when unknown
         return True
-    return spec.required_provider is None or spec.required_provider in available
+    return any(item.required_provider in available for item in spec.realizations)
 
 
 def selected_reranker_realization(model_id: str):
@@ -197,7 +197,8 @@ def reranker_status(config, *, trust_persisted_stamp: bool = False) -> RoleStatu
             detail="no supported accelerator; search serves fusion order",
         )
     try:
-        bundle = realization.managed_bundle()
+        bundle = spec.managed_bundle()
+        spec.serving_identity(realization)
     except ValueError as exc:
         return RoleStatus(
             role="reranker", model_id=model_id, posture=POSTURE_MANAGED,
@@ -315,16 +316,19 @@ def _quick_reranker_state(model_id: str) -> RoleServingState:
             return RoleServingState("reranker", "not-applicable")
         if placement.model_id != model_id or placement.realization is None:
             return RoleServingState("reranker", "unknown")
-        primary = RERANK_BUNDLE_SPECS.get(model_id)
-        if primary is None:
+        spec = RERANK_BUNDLE_SPECS.get(model_id)
+        if spec is None:
             return RoleServingState("reranker", "unknown")
-        realization = primary if primary.realization == placement.realization else None
+        realization = next(
+            (item for item in spec.realizations if item.realization == placement.realization),
+            None,
+        )
     except Exception:  # noqa: BLE001 — a quick probe reports, never raises
         return RoleServingState("reranker", "unknown")
     if realization is None:
         # The persisted placement names no release-registered realization.
         return RoleServingState("reranker", "unknown")
-    return _quick_role_state("reranker", realization.managed_bundle)
+    return _quick_role_state("reranker", spec.managed_bundle)
 
 
 def serving_summary(config=None) -> ServingSummary:

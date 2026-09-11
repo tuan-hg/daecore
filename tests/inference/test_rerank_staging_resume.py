@@ -8,7 +8,7 @@ import pytest
 from daecore.inference import lora_reranker as reranker
 from daecore.inference.model import assets as ma
 from daecore.inference.sequence_budget import tokenizer_identity_fingerprints
-from tests._helpers.rerank_staging import build_pair_tokenizer, copy_download
+from tests._helpers.rerank_staging import _fixture_realization, build_pair_tokenizer, copy_download
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ def test_tokenizer_only_stage_preserves_graph_transfer_state(
     spec = reranker.RerankBundleSpec(
         bundle_id=model_id,
         hf_repo="example/resume-preserve-test",
-        onnx_file="onnx/model.onnx",
+        realizations=(_fixture_realization("onnx/model.onnx"),),
         revision="2" * 40,
         artifacts=(
             ma.ArtifactFile("onnx/model.onnx", "model.onnx", "a" * 64, 100),

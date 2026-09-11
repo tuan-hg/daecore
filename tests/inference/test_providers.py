@@ -62,7 +62,7 @@ class RecordedProfileSelectionTests(_IsolatedHome):
         )
         self.assertEqual(
             rerank_providers(),
-            [],
+            ["DmlExecutionProvider", "CPUExecutionProvider"],
         )
         self.assertEqual(
             bulk_classifier_providers(),

@@ -9,7 +9,7 @@ from daecore.inference.sequence_budget import (
     RerankSequenceProfile,
     tokenizer_identity_fingerprints,
 )
-from tests._helpers.rerank_staging import build_pair_tokenizer, copy_download
+from tests._helpers.rerank_staging import _fixture_realization, build_pair_tokenizer, copy_download
 
 
 def test_registered_reranker_can_stage_only_its_tokenizer(tmp_path, monkeypatch) -> None:
@@ -23,7 +23,7 @@ def test_registered_reranker_can_stage_only_its_tokenizer(tmp_path, monkeypatch)
     spec = reranker.RerankBundleSpec(
         bundle_id=model_id,
         hf_repo="example/tokenizer-only-test",
-        onnx_file="onnx/model.onnx",
+        realizations=(_fixture_realization("onnx/model.onnx"),),
         revision="1" * 40,
         artifacts=(
             ma.ArtifactFile("onnx/model.onnx", "model.onnx", "a" * 64, 100),

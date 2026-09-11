@@ -26,16 +26,18 @@ def _search(native_text_searcher, selection=None):
     return native_text_searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], selection=selection)
 
 
-def test_release_ranking_resolves_its_packaged_calibration(native_text_searcher):
+@pytest.mark.parametrize('provider', ['CUDAExecutionProvider', 'DmlExecutionProvider'])
+def test_release_ranking_resolves_its_packaged_calibration(native_text_searcher, provider):
     from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
     from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
     from daecore.retrieval.prefix_selection import registered_calibration, select_prefix
 
     spec = RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID]
+    realization = next(item for item in spec.realizations if item.required_provider == provider)
 
     class Reranker:
         model_manifest_sha256 = spec.managed_bundle().manifest_sha256
-        serving_realization_sha256 = spec.serving_identity()['sha256']
+        serving_realization_sha256 = spec.serving_identity(realization)['sha256']
         ranking_contract_sha256 = spec.ranking_contract_identity()['sha256']
 
         def rerank(self, _query, passages):

@@ -16,8 +16,8 @@ doesn't, [open an issue](https://github.com/tuan-hg/daecore/issues).
 GPU is optional for retrieval — the CPU execution profile serves fusion-only
 retrieval and says so. DirectML accelerates large cold rebuilds; DirectML and
 CUDA both accelerate the registered reranker. CUDA uses its fixed FP16
-reranker graph; DirectML uses the correctness-checked FP32 graph and warns,
-without disabling itself, only after sustained slow full-window calls.
+reranker graph; DirectML uses the measured FP32 graph. Both share the same
+stored weights and adjust their batches to available memory.
 
 ## Install
 

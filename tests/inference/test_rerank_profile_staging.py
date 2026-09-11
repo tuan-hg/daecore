@@ -13,6 +13,7 @@ from daecore.inference.sequence_budget import (
     PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
     PRODUCTION_RERANK_SEQUENCE_PROFILE,
 )
+from tests._helpers.rerank_staging import _fixture_realization
 
 
 class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
@@ -27,7 +28,7 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
         spec = reranker.RerankBundleSpec(
             bundle_id="daecore/test-budget",
             hf_repo="org/test-budget",
-            onnx_file="onnx/model_int8.onnx",
+            realizations=(_fixture_realization(),),
             revision="deadbeef",
         )
         self.assertEqual(spec.max_seq_len, 512)
@@ -45,19 +46,20 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
             DENSE_SEQUENCE_BUDGET,
         )
         self.assertEqual(PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, 1153)
-        self.assertEqual(spec.onnx_file, "model.onnx")
+        realization = reranker._select_serving_realization(spec, ["CUDAExecutionProvider"])
+        self.assertEqual(realization.onnx_file, "model.onnx")
         self.assertEqual(
-            spec.artifact_sha256,
+            spec.serving_identity(realization)["artifact_sha256"],
             "7df4a3b3cd89d216c016abd7d169f0fd215e9f79c06a2ffed57bac1abf556073",
         )
-        self.assertEqual(spec.precision, "fp16")
-        self.assertEqual(spec.required_provider, "CUDAExecutionProvider")
+        self.assertEqual(realization.precision, "fp16")
+        self.assertEqual(realization.required_provider, "CUDAExecutionProvider")
         self.assertEqual(
-            spec.runtime_requirement,
+            realization.runtime_requirement,
             "onnxruntime-gpu[cuda,cudnn]==1.24.4",
         )
-        self.assertEqual(spec.geometry.max_rows, 16)
-        self.assertEqual(spec.geometry.max_tokens, spec.max_seq_len)
+        self.assertEqual(realization.geometry.max_rows, 16)
+        self.assertEqual(realization.geometry.max_tokens, spec.max_seq_len)
 
     def test_production_profile_aligns_passage_with_embedder(self):
         embed_len = model_registry.EMBED_MODEL_SPECS[
@@ -75,10 +77,13 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
         alternate = dataclasses.replace(
             spec,
             artifacts=(alternate_graph, *spec.artifacts[1:]),
-            precision="fp32",
-            required_provider="OpenVINOExecutionProvider",
-            runtime_requirement="onnxruntime-openvino==1.24.0",
-            geometry=dataclasses.replace(spec.geometry, max_rows=1),
+            realizations=(dataclasses.replace(
+                spec.realizations[0],
+                precision="fp32",
+                required_provider="DmlExecutionProvider",
+                runtime_requirement="onnxruntime-directml==1.24.4",
+                geometry=dataclasses.replace(spec.realizations[0].geometry, max_rows=1),
+            ),),
         )
 
         self.assertEqual(
@@ -86,6 +91,6 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
             alternate.ranking_contract_identity(),
         )
         self.assertNotEqual(
-            spec.serving_identity()["sha256"],
-            alternate.serving_identity()["sha256"],
+            spec.serving_identity(spec.realizations[0])["sha256"],
+            alternate.serving_identity(alternate.realizations[0])["sha256"],
         )

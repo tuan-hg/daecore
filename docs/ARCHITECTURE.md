@@ -54,9 +54,10 @@ A profile places five roles separately: corpus embedding, query embedding,
 reranking, bulk classification, and asynchronous write classification. CUDA
 serves all five roles on the GPU, with CPU limited to qualified shape/control
 work and the classifier's explicit fault fallback. DirectML accelerates bulk
-Gemma embedding and classification; query embedding and write classification
-use CPU. Ettin runs only on CUDA. Other profiles preserve fusion order and
-expose that state in the result packet.
+Gemma embedding, classification, and Ettin reranking; query embedding and write
+classification use CPU. Ettin shares one weight file between its fast CUDA
+FP16 graph and its DirectML FP32 graph. The CPU profile preserves fusion order
+and exposes that state in the result packet.
 
 The managed embedding and reranking adapters share the classifier's resource
 planner. Model-owned memory costs and row ceilings bound each batch; current

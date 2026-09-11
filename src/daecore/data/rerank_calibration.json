@@ -2,8 +2,23 @@
   "calibrations": [
     {
       "binding": {
-        "model_sha256": "0466c8072f67dac935d9c7d11e0b71aec95b2d96639c2d192c15a54c6274ec72",
-        "pipeline_sha256": "6d4427ed0559a44fd208c11e9462201d665ca1c509e4fc5384ffafea3961f43c",
+        "model_sha256": "ebaa0caf8e761bafd18686990983092c4de9e2f5e9f687245b65ad476c8d76ba",
+        "pipeline_sha256": "dfb737d10249895e3badccbcd1a2c21ed4a882f200586cebb9a2d2b91368a0b5",
+        "runtime_sha256": "218c61b2591774e33f8957d1ce96ef06b1ad80298f3f99bda2002f64f082cfef"
+      },
+      "coefficients": [
+        0.617763333720995,
+        -5.417695094061216
+      ],
+      "data_sha256": "6ef305bdbc5796d66c67a8504ad3c2497f958286cf7f5198739fe2a41809e088",
+      "policy": "relevance-threshold",
+      "policy_sha256": "77187fe8695066a690caf307b242634f926c24b0b02669799056febcf7df3c1d",
+      "schema": 3
+    },
+    {
+      "binding": {
+        "model_sha256": "ebaa0caf8e761bafd18686990983092c4de9e2f5e9f687245b65ad476c8d76ba",
+        "pipeline_sha256": "dfb737d10249895e3badccbcd1a2c21ed4a882f200586cebb9a2d2b91368a0b5",
         "runtime_sha256": "bb87e78ec567a2b9f4a12860df1c91152edaf5b8bf1bd7f7777232fba9507b55"
       },
       "coefficients": [

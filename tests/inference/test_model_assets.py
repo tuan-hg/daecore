@@ -844,7 +844,10 @@ def test_production_specs_carry_complete_public_artifact_manifests() -> None:
     # artifact — identity reporting and staging both key on that exact name.
     embed = EMBED_MODEL_SPECS[DEFAULT_EMBED_MODEL]
     assert any(i.local_path == embed.onnx_file for i in embed.artifacts)
-    assert any(i.local_path == reranker.local_onnx_file for i in reranker.artifacts)
+    assert all(
+        any(i.local_path == realization.local_onnx_file for i in reranker.artifacts)
+        for realization in reranker.realizations
+    )
     assert any(
         i.local_path == CLASSIFIER_BUNDLE.onnx_file
         for i in CLASSIFIER_BUNDLE.artifacts

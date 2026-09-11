@@ -28,6 +28,7 @@ from daecore._atomic_file import _replace_with_retry
 from daecore.inference._locked_session import LockedSession
 from daecore.inference.accelerator import (
     CUDA_RUNTIME_REQUIREMENT,
+    DML_RUNTIME_REQUIREMENT,
 )
 from daecore.inference.batch_geometry import (
     RealizationGeometry,
@@ -37,7 +38,10 @@ from daecore.inference.batch_geometry import (
     plan_batches,
 )
 from daecore.inference.device_memory import device_memory
-from daecore.inference.directml_worker import create_resident_session
+from daecore.inference.directml_worker import (
+    DirectMLWorkerCrashed,
+    create_resident_session,
+)
 from daecore.inference.model.assets import (
     ArtifactFile,
     ManagedBundle,
@@ -145,8 +149,11 @@ class LoraOnnxReranker:
         self.batch_size = int(batch_size)
         self.length_sort = bool(length_sort)
         self._batch_lock = _threading.Lock()
-        self._provider = requested_providers[0]
-        self._geometry = SessionGeometry(geometry, device_memory(self._provider)) if geometry is not None else None
+        self._provider = required_provider or requested_providers[0]
+        self._geometry = SessionGeometry(
+            geometry, None if self._provider == 'DmlExecutionProvider' else device_memory(self._provider),
+        ) if geometry is not None else None
+        self._budget_observed_at = float('-inf')
         if geometry is not None:
             self.batch_size = min(self.batch_size, geometry.max_rows)
             self.length_sort = True
@@ -189,29 +196,43 @@ class LoraOnnxReranker:
                         "the registered provider chain requires CPUExecutionProvider"
                     )
                 requested_providers.append("CPUExecutionProvider")
+        self._providers = requested_providers
+        self._load_session()
+        _emit_init("lora.session_create", (_time.perf_counter() - t) * 1000)
+        self.max_length = (
+            sequence_profile.pair_total_tokens if sequence_profile is not None else max_length
+        )
+
+    def _load_session(self) -> None:
+        """Construct the registered session and retire its previous arena estimates."""
         try:
             session = create_resident_session(
                 self.weights_path,
-                providers=requested_providers,
+                providers=self._providers,
                 disable_cpu_fallback=(
-                    required_provider is not None and not include_cpu_control_provider
+                    self.required_provider is not None and not self.include_cpu_control_provider
                 ),
+                retry_on_crash=self._geometry is None,
                 cuda_memory_limit_bytes=self._geometry.memory_limit_bytes() if self._geometry is not None else None,
             )
         except Exception as exc:
-            if required_provider is None:
+            if self.required_provider is None:
                 raise
             raise RerankerProviderUnavailable(
-                f"{required_provider} could not create the registered reranker session: {exc}"
+                f"{self.required_provider} could not create the registered reranker session: {exc}"
             ) from exc
         self.session = LockedSession(session)
         if self._geometry is not None:
             self._geometry.session_started()
-        _emit_init("lora.session_create", (_time.perf_counter() - t) * 1000)
+        self._budget_observed_at = float('-inf')
         self.input_names = {i.name for i in self.session.get_inputs()}
-        self.max_length = (
-            sequence_profile.pair_total_tokens if sequence_profile is not None else max_length
-        )
+
+    def _observe_budget(self) -> None:
+        if _time.monotonic() - self._budget_observed_at >= 2.0:
+            reading = (self.session.device_memory(fresh=True) if self._provider == 'DmlExecutionProvider'
+                       else device_memory(self._provider))
+            self._geometry.observe_budget(reading)
+            self._budget_observed_at = _time.monotonic()
 
     def _encode_query(self, query: str):
         """Encode and enforce the registered query-content envelope."""
@@ -341,13 +362,14 @@ class LoraOnnxReranker:
         lengths = [sum(encoding.attention_mask) for encoding in encodings]
         pending = list(range(len(passages)))
         restored: list[float | None] = [None] * len(passages)
+        crash_retried = False
         while pending:
             # Serialize one bounded GPU batch, not an entire rerank request.
             # Concurrent requests cannot each spend the same session budget.
             with self._batch_lock:
                 plan = self._geometry
                 if plan is not None:
-                    plan.observe_budget(device_memory(self._provider))
+                    self._observe_budget()
                 if self.length_sort:
                     group = plan_batches(
                         [lengths[index] for index in pending],
@@ -361,8 +383,15 @@ class LoraOnnxReranker:
                 try:
                     scores = self._score_encodings(self._pad_encodings([encodings[index] for index in indices]))
                 except Exception as exc:
-                    if plan is None or not is_out_of_memory(exc) or plan.note_overflow(len(indices), tokens) is None:
+                    if plan is None:
                         raise
+                    if isinstance(exc, DirectMLWorkerCrashed) and not crash_retried:
+                        crash_retried = True
+                    elif not is_out_of_memory(exc) or plan.note_overflow(len(indices), tokens) is None:
+                        raise
+                    if self._provider == 'DmlExecutionProvider':
+                        self.session.close()
+                        self._load_session()
                     continue
                 if plan is not None:
                     elapsed = getattr(self.session, 'last_run_seconds', None)
@@ -396,56 +425,53 @@ def _identity_with_sha256(material: dict[str, object]) -> dict[str, object]:
 
 
 @dataclass(frozen=True)
-class RerankBundleSpec:
-    """One serving realization of a `daecore/<name>` reranker bundle: the exact
-    registered artifact set it downloads plus the provider chain it serves on.
-    The ONNX graph is flattened from the HF repo's `onnx/` subdir to the
-    bundle root under its source basename."""
+class RerankRealization:
+    """One qualified graph and execution policy within a shared model bundle."""
 
-    bundle_id: str
-    hf_repo: str
-    onnx_file: str  # path within the HF repo; flattened to its basename
-    revision: str  # immutable HF commit pin — never stage from a mutable `main`
-    # Complete registered manifest for THIS realization (graph + tokenizer +
-    # config files) with exact byte counts and digests. Realizations that
-    # select different graphs therefore have different manifests, and the
-    # shared managed layer keeps their bundles in different directories.
-    artifacts: tuple[ArtifactFile, ...] = ()
-    # Safe total-pair floor for unregistered BERT-family bundles. A registered
-    # independent profile replaces this with its larger assembled-pair cap.
-    max_seq_len: int = 512
-    sequence_profile: RerankSequenceProfile | None = None
-    content_tokenizer_sha256: str | None = None
-    pair_template_sha256: str | None = None
-    precision: str | None = None
-    required_provider: str | None = None
+    onnx_file: str
+    precision: str
+    required_provider: str
+    runtime_requirement: str
+    geometry: RealizationGeometry
     include_cpu_control_provider: bool = False
-    runtime_requirement: str | None = None
-    geometry: RealizationGeometry | None = None
 
     @property
     def local_onnx_file(self) -> str:
         return Path(self.onnx_file).name
 
     @property
-    def artifact_sha256(self) -> str | None:
-        """The registered graph's source digest, from the artifact manifest."""
-        for item in self.artifacts:
-            if item.local_path == self.local_onnx_file:
-                return item.source_sha256
-        return None
-
-    @property
-    def realization(self) -> str | None:
+    def realization(self) -> str:
         """Short realization key for status output, e.g. ``cuda-fp16``."""
-        if self.required_provider is None:
-            return None
         provider = {
             "CUDAExecutionProvider": "cuda",
             "DmlExecutionProvider": "dml",
             "CPUExecutionProvider": "cpu",
         }.get(self.required_provider, self.required_provider.lower())
-        return f"{provider}-{self.precision}" if self.precision else provider
+        return f"{provider}-{self.precision}"
+
+
+@dataclass(frozen=True)
+class RerankBundleSpec:
+    """One immutable artifact set shared by its qualified execution policies.
+
+    Graphs may differ by provider while sharing weights, tokenizer, staging,
+    and cache ownership. Passage geometry is independent of graph selection.
+    """
+
+    bundle_id: str
+    hf_repo: str
+    revision: str
+    realizations: tuple[RerankRealization, ...]
+    artifacts: tuple[ArtifactFile, ...] = ()
+    max_seq_len: int = 512
+    sequence_profile: RerankSequenceProfile | None = None
+    content_tokenizer_sha256: str | None = None
+    pair_template_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        providers = [item.required_provider for item in self.realizations]
+        if not providers or len(set(providers)) != len(providers):
+            raise ValueError("reranker requires one realization per supported provider")
 
     def managed_bundle(self) -> ManagedBundle:
         if not self.artifacts:
@@ -459,17 +485,25 @@ class RerankBundleSpec:
             artifacts=self.artifacts,
         )
 
-    def serving_identity(self) -> dict[str, object]:
+    def serving_identity(self, realization: RerankRealization) -> dict[str, object]:
+        if realization not in self.realizations:
+            raise ValueError("reranker realization does not belong to this bundle")
+        artifact = next(
+            (item for item in self.artifacts if item.local_path == realization.local_onnx_file),
+            None,
+        )
+        if artifact is None:
+            raise ValueError("reranker graph is absent from the registered manifest")
         return _identity_with_sha256(
             {
                 "schema": "daecore.rerank-serving-realization.v2",
-                "artifact_sha256": self.artifact_sha256,
-                "include_cpu_control_provider": self.include_cpu_control_provider,
-                "batch_geometry": asdict(self.geometry) if self.geometry is not None else None,
-                "onnx_file": self.onnx_file,
-                "precision": self.precision,
-                "required_provider": self.required_provider,
-                "runtime_requirement": self.runtime_requirement,
+                "artifact_sha256": artifact.source_sha256,
+                "include_cpu_control_provider": realization.include_cpu_control_provider,
+                "batch_geometry": asdict(realization.geometry),
+                "onnx_file": realization.onnx_file,
+                "precision": realization.precision,
+                "required_provider": realization.required_provider,
+                "runtime_requirement": realization.runtime_requirement,
             }
         )
 
@@ -507,8 +541,30 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
     RERANKER_MODEL_ID: RerankBundleSpec(
         bundle_id=RERANKER_MODEL_ID,
         hf_repo="Daecore/ettin-150m-memory-reranker-ft-v1",
-        onnx_file="model.onnx",
-        revision="bc82ea21969c97d7b84dce96bc26e1bdb915f200",
+        revision="2e1d6d0bef0e3a1a801496fac1fbb9c0d87effd4",
+        realizations=(RerankRealization(
+            onnx_file="model.onnx",
+            precision="fp16",
+            required_provider="CUDAExecutionProvider",
+            include_cpu_control_provider=True,
+            runtime_requirement=CUDA_RUNTIME_REQUIREMENT,
+            geometry=RealizationGeometry(
+                max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=16,
+                session_bytes=768 << 20, bytes_per_row_token=256 << 10,
+                reference_ms_per_row=47,
+            ),
+        ), RerankRealization(
+            onnx_file="model.directml.onnx",
+            precision="fp32",
+            required_provider="DmlExecutionProvider",
+            include_cpu_control_provider=True,
+            runtime_requirement=DML_RUNTIME_REQUIREMENT,
+            geometry=RealizationGeometry(
+                max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=8,
+                session_bytes=1024 << 20, bytes_per_row_token=512 << 10,
+                reference_ms_per_row=200,
+            ),
+        )),
         artifacts=(
             ArtifactFile(
                 source_path="model.onnx",
@@ -521,6 +577,18 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
                 local_path="model.onnx.data",
                 source_sha256="78ddab681c2f506d62bbcd475fec5c10c62d867ed60d97a0170828efaff5bdde",
                 download_bytes=299270144,
+            ),
+            ArtifactFile(
+                source_path="model.directml.onnx",
+                local_path="model.directml.onnx",
+                source_sha256="05abdc03628b599712a993381919aef1e22fcc5ad6384608abc2e069c402e369",
+                download_bytes=2242802,
+            ),
+            ArtifactFile(
+                source_path="serving.directml.json",
+                local_path="serving.directml.json",
+                source_sha256="7a43e53663efc6e82db9b29a13fa3775a35d73bd6731e1163601f8f36748925f",
+                download_bytes=711,
             ),
             ArtifactFile(
                 source_path="config.json",
@@ -551,15 +619,6 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
         sequence_profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
         content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
         pair_template_sha256=MODERNBERT_PAIR_TEMPLATE_SHA256,
-        precision="fp16",
-        required_provider="CUDAExecutionProvider",
-        include_cpu_control_provider=True,
-        runtime_requirement=CUDA_RUNTIME_REQUIREMENT,
-        geometry=RealizationGeometry(
-            max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=16,
-            session_bytes=768 << 20, bytes_per_row_token=256 << 10,
-            reference_ms_per_row=47,
-        ),
     ),
 }
 
@@ -725,7 +784,7 @@ def stage_reranker_tokenizer(model_id: str) -> Path | None:
 
 
 def rerank_bundle_ready(spec: RerankBundleSpec) -> bool:
-    """True when this realization's managed bundle verifies on disk."""
+    """True when the shared model bundle verifies on disk."""
     try:
         return bundle_ready(spec.managed_bundle())
     except ValueError:
@@ -750,7 +809,7 @@ def _verify_reranker_tokenizer_identity(spec: RerankBundleSpec, dest: Path) -> N
 
 
 def _stage_rerank_bundle(spec: RerankBundleSpec, *, wait: bool = True) -> Path:
-    """Deliver this realization's registered artifacts through the shared
+    """Deliver the model's registered artifacts through the shared
     managed layer: pinned immutable revision, exact per-file verification,
     cross-process locking, resumable staging, sentinel-last publication.
 
@@ -766,21 +825,22 @@ def _stage_rerank_bundle(spec: RerankBundleSpec, *, wait: bool = True) -> Path:
 
 
 def _select_serving_realization(
-    primary: RerankBundleSpec,
+    spec: RerankBundleSpec,
     providers,
-) -> RerankBundleSpec:
+) -> RerankRealization:
     """Select one release-fixed realization for the requested provider."""
 
-    requested = list(providers or [])
-    if primary.required_provider is None or primary.required_provider in requested:
-        return primary
+    for provider in providers or ():
+        for realization in spec.realizations:
+            if realization.required_provider == provider:
+                return realization
     raise RerankerProviderUnavailable(
-        f"{primary.required_provider} is unavailable; the registered reranker will be skipped"
+        f"none of the registered reranker providers ({', '.join(r.required_provider for r in spec.realizations)}) "
+        "is available; the registered reranker will be skipped"
     )
 
 
 def _construct_registered(
-    model_id: str,
     spec: RerankBundleSpec,
     providers,
     *,
@@ -792,33 +852,38 @@ def _construct_registered(
     stamps the ranking-contract and serving-realization identities.
     """
 
+    realization = _select_serving_realization(spec, providers)
+    serving_realization = spec.serving_identity(realization)
+    ranking_contract = spec.ranking_contract_identity()
+    if ranking_contract is None:
+        raise RuntimeError("registered reranker has no ranking contract identity")
     try:
         import onnxruntime as ort
     except ImportError as exc:
         raise RerankerProviderUnavailable(
-            f"{spec.required_provider} runtime is unavailable; the registered "
+            f"{realization.required_provider} runtime is unavailable; the registered "
             "reranker will be skipped"
         ) from exc
-    if spec.runtime_requirement:
+    if realization.runtime_requirement:
         observed_version = str(getattr(ort, "__version__", "unknown"))
-        expected_version = spec.runtime_requirement.rsplit("==", 1)[-1]
+        expected_version = realization.runtime_requirement.rsplit("==", 1)[-1]
         if observed_version != expected_version:
             provider_mode = {
                 "CUDAExecutionProvider": "cuda",
                 "DmlExecutionProvider": "dml",
-            }.get(spec.required_provider)
+            }.get(realization.required_provider)
             repair = (
                 f"daecore update --accelerator {provider_mode}"
                 if provider_mode is not None
                 else "daecore update"
             )
             raise RerankerProviderUnavailable(
-                f"{spec.required_provider} reranking is unavailable because the installed "
+                f"{realization.required_provider} reranking is unavailable because the installed "
                 f"ONNX Runtime version is {observed_version}; the supported "
                 f"version is {expected_version}. Upgrade and verify it with:\n\n"
                 f"  {repair}"
             )
-    if spec.required_provider == "CUDAExecutionProvider":
+    if realization.required_provider == "CUDAExecutionProvider":
         # One process-wide, lock-protected preload path owns CUDA DLL setup.
         # Session construction below remains the authoritative failure surface.
         from daecore.inference.providers import _ensure_cuda_ready
@@ -837,22 +902,18 @@ def _construct_registered(
         max_length=spec.max_seq_len,
         sequence_profile=spec.sequence_profile,
         expected_content_tokenizer_sha256=spec.content_tokenizer_sha256,
-        weights_name=spec.local_onnx_file,
-        required_provider=spec.required_provider,
-        include_cpu_control_provider=spec.include_cpu_control_provider,
-        geometry=spec.geometry,
+        weights_name=realization.local_onnx_file,
+        required_provider=realization.required_provider,
+        include_cpu_control_provider=realization.include_cpu_control_provider,
+        geometry=realization.geometry,
     )
-    required = spec.required_provider
+    required = realization.required_provider
     realized = list(result.session.get_providers())
     if required is not None and required not in realized:
         raise RerankerProviderUnavailable(
             f"{required} was requested but the ONNX session fell back to "
             f"{realized}; the registered reranker will be skipped"
         )
-    ranking_contract = spec.ranking_contract_identity()
-    serving_realization = spec.serving_identity()
-    if ranking_contract is None:
-        raise RuntimeError("registered reranker has no ranking contract identity")
     result.ranking_contract_sha256 = str(ranking_contract["sha256"])
     result.serving_realization_sha256 = str(serving_realization["sha256"])
     result.model_manifest_sha256 = spec.managed_bundle().manifest_sha256
@@ -879,10 +940,9 @@ def make_reranker(
     t = _time.perf_counter()
     storage._check_model_allowed(effective, storage.ALLOWED_RERANKER_MODELS, "reranker")
     _emit_init("provider_check", (_time.perf_counter() - t) * 1000)
-    primary = RERANK_BUNDLE_SPECS.get(effective)
-    if primary is None:
+    spec = RERANK_BUNDLE_SPECS.get(effective)
+    if spec is None:
         raise ValueError(f"reranker model {effective!r} is not registered by this Daecore release")
-    bundle_spec = _select_serving_realization(primary, providers)
 
     # State line so traces grep cleanly: which branch + provider list.
     _profile_io.profile_write(
@@ -891,10 +951,8 @@ def make_reranker(
         f"gpu_available={_gpu_dispatch_available(providers)}"
     )
 
-    # The registered default is one selected release-fixed profile. It never
-    # enters the custom adaptive-routing path or accepts an unpinned CPU graph.
     t = _time.perf_counter()
-    result = _construct_registered(effective, bundle_spec, providers, wait=wait)
+    result = _construct_registered(spec, providers, wait=wait)
     _emit_init("factory_call", (_time.perf_counter() - t) * 1000)
     _emit_init("total", (_time.perf_counter() - t_total) * 1000)
     return result

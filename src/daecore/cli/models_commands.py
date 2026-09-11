@@ -84,10 +84,12 @@ def _tracked_bundle(role: str, config):
         model_id = str(config.embedder_model)
         return embed_bundle(model_id)
     if role == 'reranker':
+        from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
         from daecore.inference.model.status import selected_reranker_realization
 
-        realization = selected_reranker_realization(str(config.reranker_model))
-        return realization.managed_bundle() if realization is not None else None
+        model_id = str(config.reranker_model)
+        realization = selected_reranker_realization(model_id)
+        return RERANK_BUNDLE_SPECS[model_id].managed_bundle() if realization is not None else None
     if role == 'classifier':
         from daecore.inference.classifier import CLASSIFIER_BUNDLE
 

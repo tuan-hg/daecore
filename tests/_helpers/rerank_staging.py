@@ -23,6 +23,24 @@ def _content(filename: str) -> bytes:
     return f"content-of-{filename}".encode()
 
 
+def _fixture_realization(onnx_file: str = "onnx/model_int8.onnx", **overrides):
+    from daecore.inference.batch_geometry import RealizationGeometry
+    from daecore.inference.lora_reranker import RerankRealization
+
+    return RerankRealization(**{
+        "onnx_file": onnx_file,
+        "precision": "int8",
+        "required_provider": "CPUExecutionProvider",
+        "runtime_requirement": "onnxruntime==1.24.4",
+        "geometry": RealizationGeometry(
+            max_tokens=512, floor_rows=1, max_rows=8,
+            session_bytes=64 << 20, bytes_per_row_token=64 << 10,
+            reference_ms_per_row=100,
+        ),
+        **overrides,
+    })
+
+
 def _fixture_spec(*, onnx_file: str = "onnx/model_int8.onnx", **overrides):
     from daecore.inference import lora_reranker as L
     from daecore.inference.model import assets as ma
@@ -38,7 +56,7 @@ def _fixture_spec(*, onnx_file: str = "onnx/model_int8.onnx", **overrides):
 
     return L.RerankBundleSpec(
         bundle_id="daecore/test-rr", hf_repo="org/test-rr",
-        onnx_file=onnx_file, revision=_REV,
+        realizations=(_fixture_realization(onnx_file),), revision=_REV,
         artifacts=tuple(artifact(source) for source in sources),
         **overrides,
     )

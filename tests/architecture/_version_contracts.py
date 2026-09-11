@@ -736,7 +736,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         "src/daecore/inference/classifier.py:constructor:classifier_version='gliclass-std-base-v3-daecore-5facet-qint8-v2'": 1,
         "src/daecore/inference/classifier.py:constructor:revision='8ac074c0fc0dc90911ea552c5b30ae3574168fd9'": 1,
         "src/daecore/inference/classifier.py:default:classifier_version=''": 1,
-        "src/daecore/inference/lora_reranker.py:constructor:revision='bc82ea21969c97d7b84dce96bc26e1bdb915f200'": 1,
+        "src/daecore/inference/lora_reranker.py:constructor:revision='2e1d6d0bef0e3a1a801496fac1fbb9c0d87effd4'": 1,
         "src/daecore/inference/model/registry.py:constructor:revision='d4b3438923217e05c2ff7b85de77e74ea99be4f6'": 1,
         "src/daecore/inference/profile/registry.py:constructor:revision='d4b3438923217e05c2ff7b85de77e74ea99be4f6'": 1,
     }),

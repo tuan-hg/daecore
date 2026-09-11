@@ -173,8 +173,9 @@ def test_directml_on_nvidia_reports_placements_and_recommends_cuda():
     assert "GPU acceleration ready (DirectML)" in notice
     assert "Embedding: DirectML" in notice
     assert "Classification: DirectML for bulk, CPU for writes" in notice
-    assert "Reranking: off" in notice
+    assert "Reranking: DirectML" in notice
     assert "CUDA is recommended on this NVIDIA GPU" in notice
+    assert "query embedding and memory-write classification" in notice
     assert "daecore update --accelerator cuda" in notice
 
 
@@ -237,7 +238,7 @@ def test_model_notice_does_not_recommend_cuda_on_amd_or_unknown_hardware():
     for hardware in ("AMD Radeon RX 7800 XT", None):
         notice = model_runtime_notice("dml", gpu_detail=hardware)
         assert "Embedding: DirectML" in notice
-        assert "Reranking: off" in notice
+        assert "Reranking: DirectML" in notice
         assert "CUDA" not in notice
 
 

@@ -135,7 +135,7 @@ def test_reranker_reports_the_selected_realization(model_home, config, monkeypat
     assert record.applicable
     assert record.realization == 'cuda-fp16'
     assert record.state == 'missing' and not record.ready
-    assert record.expected_download_bytes == 305_088_149
+    assert record.expected_download_bytes == 307_331_662
 
 
 def test_reranker_applicability_fails_closed_when_the_chain_breaks(
@@ -160,7 +160,7 @@ def test_reranker_applicability_matches_serving_realizations(monkeypatch) -> Non
         return reranker_applicable(_DEFAULT_RERANKER)
 
     assert not _with('CPUExecutionProvider')
-    assert not _with('DmlExecutionProvider', 'CPUExecutionProvider')
+    assert _with('DmlExecutionProvider', 'CPUExecutionProvider')
     assert _with('CUDAExecutionProvider', 'CPUExecutionProvider')
     # Unregistered ids stay applicable: applicability can never excuse a
     # bundle the registry does not describe.
