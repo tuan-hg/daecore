@@ -98,16 +98,22 @@ def _resolve_onnx_graph(anchor: Path | None) -> Path | None:
 
 
 def _reranker_anchor(config: Any, record: Any | None = None) -> Path | None:
-    """Where the configured reranker's bytes would live, if anywhere.
+    """The graph selected by the shared status authority for this provider.
 
-    The shared status authority resolves the managed realization directory.
-    Callers that already resolved the role's status record pass it through."""
+    A shared bundle can contain multiple graphs. Probing a preferred filename
+    would test a different provider's calculations instead of the serving path.
+    """
+    from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
+
     if record is None:
         from daecore.inference.model.status import reranker_status
 
         record = reranker_status(config)
-    if record.location is not None:
-        return Path(record.location)
+    spec = RERANK_BUNDLE_SPECS.get(str(config.reranker_model))
+    if record.location is not None and spec is not None:
+        for realization in spec.realizations:
+            if realization.realization == record.realization:
+                return Path(record.location) / realization.local_onnx_file
     return None
 
 

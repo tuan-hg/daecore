@@ -7,6 +7,7 @@ preparation runs it on the exact graph and chain a realization serves.
 import json
 import weakref
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,38 @@ DML = 'DmlExecutionProvider'
 CUDA = 'CUDAExecutionProvider'
 ROCM = 'ROCMExecutionProvider'
 CPU = 'CPUExecutionProvider'
+
+
+@pytest.mark.parametrize('provider,realization,filename', [
+    (CUDA, 'cuda-fp16', 'model.onnx'),
+    (DML, 'dml-fp32', 'model.directml.onnx'),
+])
+def test_deep_inspection_selects_the_serving_graph_from_a_shared_bundle(
+    tmp_path, monkeypatch, provider, realization, filename,
+):
+    from daecore.inference.lora_reranker import RERANKER_MODEL_ID
+    from daecore.inference.model.status import RoleStatus
+
+    for graph in ('model.onnx', 'model.directml.onnx'):
+        (tmp_path / graph).write_bytes(b'graph')
+    status = RoleStatus(
+        'reranker', RERANKER_MODEL_ID, 'managed', True, 'ready',
+        realization=realization, location=str(tmp_path),
+    )
+    monkeypatch.setattr('daecore.inference.model.status.reranker_status', lambda _config: status)
+    monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: [provider, CPU])
+    monkeypatch.setattr(assurance_provider, '_embedder_anchor', lambda _model: None)
+    monkeypatch.setattr('daecore.inference.classifier._resolve_model_dir', lambda: None)
+    config = SimpleNamespace(embedder_model='daecore/embeddinggemma-300m-memory-ft-v1',
+                             reranker_model=RERANKER_MODEL_ID)
+    inventory = SimpleNamespace(reranker_applicable=True, classifier_ready=False)
+
+    def rerank_graph():
+        return next(row for row in assurance_provider._model_graphs(config, inventory) if row[0] == 'reranker')
+
+    assert rerank_graph() == ('reranker', tmp_path / filename, (provider, CPU))
+    (tmp_path / filename).unlink()
+    assert rerank_graph() == ('reranker', None, (provider, CPU))
 
 
 def _event(provider: str, op_name: str) -> dict:
