@@ -1090,16 +1090,47 @@ class TransferHomes:
                 on_approval(presentation)
             return approve
 
-        with self.receiving() as config, cli_operation('store import'):
-            outcome = receive_continuity(
-                config,
-                receive_file=self.receive_file,
-                listen_host=listen_host,
-                listen_port=listen_port,
-                approve_transfer=_approve,
-                on_request_ready=_launch,
-                progress=lambda stage, detail: print(f'[destination:{stage}] {detail}', file=sys.stderr),
-            )
+        from daecore.transfer import receiver
+
+        bind = receiver._bind
+
+        class SenderAwareListener:
+            def __init__(self, listener):
+                self.listener = listener
+
+            def __getattr__(self, name):
+                return getattr(self.listener, name)
+
+            def accept(listener_self):
+                process = sender.get('process')
+                # Exit 2 is a deliberate protocol refusal. Those scenarios
+                # leave the receiver open until their shortened request expires.
+                if process is not None and process.poll() not in {None, 0, 2}:
+                    stopped = self.finish_sender(process)
+                    raise AssertionError(f'sender stopped before the receiver completed: {stopped}')
+                return listener_self.listener.accept()
+
+        # A test has one sender, unlike the public day-long receive window.
+        # Report a dead sender and its stderr instead of hanging until expiry.
+        try:
+            with self.receiving() as config, cli_operation('store import'), mock.patch.object(
+                receiver, '_bind', side_effect=lambda *args: SenderAwareListener(bind(*args)),
+            ):
+                outcome = receive_continuity(
+                    config,
+                    receive_file=self.receive_file,
+                    listen_host=listen_host,
+                    listen_port=listen_port,
+                    approve_transfer=_approve,
+                    on_request_ready=_launch,
+                    progress=lambda stage, detail: print(f'[destination:{stage}] {detail}', file=sys.stderr),
+                )
+        except BaseException:
+            process = sender.get('process')
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.communicate(timeout=10)
+            raise
         sent = self.finish_sender(sender['process']) if 'process' in sender else None
         return outcome, sent
 

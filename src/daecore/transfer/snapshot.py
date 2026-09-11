@@ -415,7 +415,7 @@ def capture_source_snapshot(
             raise refusal from exc
         raise
     try:
-        conversion = _Conversion({}, {}, set(), set())
+        conversion = _Conversion(mapping={}, natives={}, withheld=set())
         try:
             store = MemoryStore(config, create=False, recovery_ro=True)
         except StoreNotProvisionedError:

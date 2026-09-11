@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import os
 import socket
+import subprocess
+import sys
 import threading
 import time
 from datetime import timedelta
@@ -22,6 +24,21 @@ from tests.transfer._harness import (
 @pytest.fixture
 def homes(tmp_path) -> TransferHomes:
     return TransferHomes(tmp_path)
+
+
+def test_sender_crash_reports_stderr_without_waiting_for_receive_expiry(homes, monkeypatch):
+    homes.prepare_destination()
+
+    def crash(_receive_file, *, decision):
+        return subprocess.Popen(
+            [sys.executable, '-c', "raise RuntimeError('sender failed before connecting')"],
+            env=homes.env_for(homes.source, SOURCE_USER),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
+    monkeypatch.setattr(homes, 'start_sender', crash)
+    with pytest.raises(AssertionError, match='sender failed before connecting'):
+        homes.receive()
 
 
 @pytest.fixture
