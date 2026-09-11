@@ -440,7 +440,8 @@ class SeedLauncherTests:
         assert status.seed_venv == seed
         assert status.current is True
 
-    def test_distlib_parser_ignores_shebang_bytes_inside_the_zip(self, tmp_path):
+    @pytest.mark.parametrize('line_ending', [b'\n', b'\r\n', b'\n\r\n'])
+    def test_distlib_parser_ignores_shebang_bytes_inside_the_zip(self, tmp_path, line_ending):
         seed = tmp_path / "seed"
         seed_site = self._site(seed)
         (seed_site / "_daecore_entry.py").write_text(
@@ -449,7 +450,7 @@ class SeedLauncherTests:
         launcher = tmp_path / "daecore.exe"
         launcher.write_bytes(
             b"binary-prefix#!" + str(seed / "Scripts" / "python.exe").encode()
-            + b"\nPK\x03\x04from _daecore_entry import main\n"
+            + line_ending + b"PK\x03\x04from _daecore_entry import main\n"
             + b"zip-metadata#!not-an-interpreter\n"
         )
 
@@ -477,6 +478,19 @@ class SeedLauncherTests:
         assert status.current is False
         assert "does not match required 2" in status.detail
         assert "older" not in status.detail
+
+    @pytest.mark.parametrize('separator', [b'', b'\nintervening-content\n'])
+    def test_distlib_parser_requires_only_line_endings_before_the_zip(self, tmp_path, separator):
+        launcher = tmp_path / 'daecore.exe'
+        launcher.write_bytes(
+            b'binary-prefix#!' + str(tmp_path / 'seed/Scripts/python.exe').encode()
+            + separator + b'PK\x03\x04from _daecore_entry import main\n'
+        )
+
+        status = update.inspect_seed_launcher(launcher_executable=launcher)
+
+        assert status.seed_venv is None
+        assert not status.current
 
 
 class UpdateNoticeTests:

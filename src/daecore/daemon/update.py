@@ -1176,7 +1176,9 @@ def _launcher_seed_venv(launcher: Path) -> tuple[Path | None, bool, str]:
         zip_header = payload.find(b'PK\x03\x04')
         marker = payload.rfind(b'#!', 0, zip_header) if zip_header >= 0 else -1
         end = payload.find(b'\n', marker) if marker >= 0 else -1
-        if end < 0 or end + 1 != zip_header:
+        # Windows distlib can append CRLF to a shebang already ending in LF.
+        # Accept its extra line ending, but no intervening script or metadata.
+        if end < 0 or end >= zip_header or payload[end + 1:zip_header] not in (b'', b'\r\n'):
             marker = -1
     if marker < 0:
         return None, wrapper_current, 'launcher interpreter marker is missing'
