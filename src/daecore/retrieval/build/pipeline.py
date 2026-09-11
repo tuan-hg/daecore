@@ -120,14 +120,8 @@ class PreparedWorkspace:
 
 
 def _open_serving_cache(path: Path):
-    """Open the mutable serving generation with live-WAL visibility.
-
-    ``open_db_readonly`` is an evidence boundary that intentionally refuses a
-    non-empty WAL.  A serving generation can legitimately have committed WAL
-    frames while the daemon holds it open, so warm-cache reads use the normal
-    WAL-aware connection and keep this module's use strictly read-only.
-    """
-    return storage.open_db(path)
+    """Read committed serving metadata without admitting its format for writes."""
+    return storage.open_db_readonly(path, allow_wal=True)
 
 
 def _boundary_pressure(snapshot) -> dict:

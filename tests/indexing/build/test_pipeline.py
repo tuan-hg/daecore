@@ -56,6 +56,35 @@ def _contract():
     )
 
 
+def test_rebuild_can_read_metadata_from_an_unsupported_vector_store(tmp_path):
+    path = tmp_path / 'serving.db'
+    writer = storage.open_db(path)
+    try:
+        writer.execute('CREATE TABLE daecore_meta(key TEXT PRIMARY KEY, value TEXT)')
+        # Any virtual-vector layout is unsupported. Use SQLite's built-in
+        # module so the regression needs no retired extension or decoder.
+        writer.execute('CREATE VIRTUAL TABLE vec_chunks USING fts5(embedding)')
+        storage.set_meta(writer, 'schema_version', '20')
+        storage.set_meta(writer, 'classifier_version', 'stored-classifier')
+        writer.commit()
+    finally:
+        writer.close()
+
+    with pytest.raises(storage.SchemaMismatchError, match='unsupported virtual-vector'):
+        storage.open_db(path)
+    reader = pipeline._open_serving_cache(path)
+    try:
+        assert storage.get_meta(reader, 'classifier_version') == 'stored-classifier'
+        assert not pipeline._serving_vectors_compatible(reader, _contract())
+        assert reader.execute('PRAGMA query_only').fetchone()[0] == 1
+        from daecore.storage.encrypted import _sqlcipher
+
+        with pytest.raises(_sqlcipher.OperationalError, match='readonly'):
+            storage.set_meta(reader, 'classifier_version', 'changed')
+    finally:
+        reader.close()
+
+
 def test_serving_vector_cache_requires_exact_embedding_semantics(tmp_path: Path) -> None:
     serving = storage.open_db(tmp_path / "serving.db")
     storage.init_schema(serving, embed_dim=3)
