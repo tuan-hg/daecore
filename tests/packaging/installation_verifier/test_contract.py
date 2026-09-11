@@ -246,6 +246,40 @@ def _receipt(tmp_path, roles=None) -> receipt.Receipt:
     )
 
 
+@pytest.mark.parametrize('blocked_attempts', [1, 5])
+def test_receipt_replace_retries_brief_windows_readers_but_reports_denied_writes(
+    tmp_path, monkeypatch, blocked_attempts,
+):
+    book = _receipt(tmp_path)
+    book.flush()
+    before = (tmp_path / 'receipt.json').read_bytes()
+    replace = receipt.os.replace
+    attempts = []
+
+    def observed_replace(source, target):
+        attempts.append(True)
+        if len(attempts) <= blocked_attempts:
+            error = PermissionError('receipt is being read')
+            error.winerror = 32
+            raise error
+        return replace(source, target)
+
+    monkeypatch.setattr(receipt.os, 'replace', observed_replace)
+    monkeypatch.setattr(receipt.time, 'sleep', lambda _seconds: None)
+    try:
+        if blocked_attempts == 5:
+            with pytest.raises(PermissionError):
+                book.finish(finished_at='2026-08-19T00:00:01Z')
+            assert (tmp_path / 'receipt.json').read_bytes() == before
+            assert (tmp_path / '.receipt.json.r1.staged').is_file()
+        else:
+            book.finish(finished_at='2026-08-19T00:00:01Z')
+            assert json.loads((tmp_path / 'receipt.json').read_text(encoding='utf-8')) == book.payload
+        assert len(attempts) == min(blocked_attempts + 1, 5)
+    finally:
+        book.close()
+
+
 def test_sandbox_paths_are_replaced_by_role_names(tmp_path) -> None:
     book = _receipt(tmp_path, roles={r'C:\dt\abc\home': 'sandbox_home'})
 

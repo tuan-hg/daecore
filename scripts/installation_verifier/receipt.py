@@ -29,6 +29,7 @@ import os
 import platform
 import re
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -497,7 +498,16 @@ class Receipt:
             json.dumps(self._payload, indent=2, sort_keys=True) + '\n',
             encoding='utf-8',
         )
-        os.replace(staged, self._path)
+        # This standalone verifier must not import the package under test.
+        # Windows readers can briefly deny replacement while polling a receipt.
+        for attempt in range(5):
+            try:
+                os.replace(staged, self._path)
+                break
+            except PermissionError as exc:
+                if attempt == 4 or getattr(exc, 'winerror', None) not in {5, 32, 33}:
+                    raise
+                time.sleep(0.025 * (attempt + 1))
 
 
 def percentile(samples: list[float], fraction: float) -> float | None:
