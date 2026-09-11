@@ -76,7 +76,6 @@ def _search_response(request):
             'section_path': None,
             'origin': 'authored',
             'lifecycle': {'attention': 'active'},
-            'continuity_cue': 'short-term · active',
             'annotations': [],
             'evidence': {},
             'fused_rank': 0,

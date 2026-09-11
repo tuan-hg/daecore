@@ -103,7 +103,7 @@ def test_merge_versions_share_one_inherited_slot_and_never_publish_hidden_full_b
     assert 'text' not in bundle['items'][0] and 'content' not in bundle['items'][0]
     for version in bundle['items'][0]['historical_versions']:
         assert 'text' not in version and 'content' not in version
-        assert version['excerpt_shortened']
+        assert not version['excerpt_exact']
 
 
 def test_large_merge_refuses_instead_of_silently_omitting_historical_versions(backend):

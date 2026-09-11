@@ -164,7 +164,7 @@ def _memory_page(reader, consent, terms, lower, upper, after, direction):
         if record is None or not imported_record_is_eligible(record, consent):
             items.append({'reference': row['id'], 'timeline_at': row['timeline_at'], '_omitted': True})
             continue
-        items.append({'reference': record.id, 'memory_id': record.id,
+        items.append({'reference': record.id,
                       'text': record.content, 'kind': 'owned_memory' if record.is_owned else 'source_projection',
                       'timeline_at': row['timeline_at'], 'time_precision': 'instant',
                       'time_basis': ('valid_at' if record.valid_at else

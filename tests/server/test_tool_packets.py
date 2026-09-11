@@ -46,17 +46,17 @@ def test_notice_population_count_survives_typed_output_conversion():
 
 @pytest.mark.parametrize('confidence', [True, False, 1, 'yes', None])
 def test_packet_credit_matches_the_durable_return_rule(monkeypatch, confidence):
+    from daecore.retrieval.presentation import present_evidence
     from daecore.server import return_credit
-    from daecore.server.packets import _recall_item
 
     monkeypatch.setattr(return_credit, 'LIFECYCLE_CREDIT_RANK_MAX', 2)
-    atom = {'memory_id': mem_ref('credit'), 'kind': 'owned_memory', 'selection_confident': confidence}
+    atom = {'memory_id': mem_ref('credit'), 'kind': 'owned_memory', 'selection_confident': confidence, 'usefulness_probability': .8}
     links = return_credit.returned_links({'items': [atom] * 3})
     for rank, link in enumerate(links, 1):
-        item = _recall_item(atom, rank, credit_allowed=True)
-        assert item['credit_eligible'] is link['lifecycle_credit']
-        assert item['credit_eligible'] is (confidence is True and rank <= 2)
-        assert item['selection_confident'] is (confidence is True)
+        item = present_evidence(atom, rank, 'general')
+        assert link['lifecycle_credit'] is (confidence is True and rank <= 2)
+        assert item.get('best_available', False) is (confidence is not True)
+        assert 'credit_eligible' not in item
 
 
 def _func_metadata():
@@ -354,7 +354,7 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
 def test_inspection_packets_on_every_branch(harness):
     record = harness._get_memory_store().remember('An inspected decision about caching.').record
 
-    result = harness.inspect_memory(memory_id=record.id)
+    result = harness.inspect_memory(reference=record.id)
     served = _checked(harness.inspect_memory, result, tool='inspect_memory')
     assert served['outcome'] == 'served' and served['reference'] == record.id
     assert served['inspection']['reference'] == record.id and served['inspection']['lane'] == 'owned_memory'
@@ -362,20 +362,20 @@ def test_inspection_packets_on_every_branch(harness):
     assert not (served['stale_reference'] or served['invalid_reference'] or served['invalid_continuation'])
     text = _text(result)
     assert text.count(record.content) == 1 and record.content not in json.dumps(served)
-    assert served['inspection']['record']['evidence_id'] == record.id
+    assert served['inspection']['record']['reference'] == record.id
     assert served['inspection']['record']['content_chars'] == len(record.content)
     assert json.loads(text.split('Inspection metadata:\n', 1)[1]) == served['inspection']
 
-    stale = _checked(harness.inspect_memory, harness.inspect_memory(memory_id=mem_ref('phantom')),
+    stale = _checked(harness.inspect_memory, harness.inspect_memory(reference=mem_ref('phantom')),
                      tool='inspect_memory')
     assert stale['outcome'] == 'stale' and stale['code'] == 'stale_reference' and stale['stale_reference'] is True
     assert stale['inspection'] is None and stale['action'] == 'run recall again for a current reference'
 
-    invalid = _checked(harness.inspect_memory, harness.inspect_memory(memory_id=''), tool='inspect_memory')
+    invalid = _checked(harness.inspect_memory, harness.inspect_memory(reference=''), tool='inspect_memory')
     assert invalid['outcome'] == 'invalid' and invalid['code'] == 'invalid_reference'
     assert invalid['action'] == 'use an exact reference returned by recall'
 
-    continuation = _checked(harness.inspect_memory, harness.inspect_memory(memory_id=record.id, cursor='not-a-cursor'),
+    continuation = _checked(harness.inspect_memory, harness.inspect_memory(reference=record.id, cursor='not-a-cursor'),
                             tool='inspect_memory')
     assert continuation['outcome'] == 'invalid_continuation' and continuation['code'] == 'invalid_continuation'
     assert continuation['invalid_continuation'] is True
@@ -403,10 +403,10 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
     details = packet['inspection']
     schema = _metadata(harness.inspect_memory).output_schema
     assert 'occurrence' in schema['$defs']['InspectionPayload']['properties']
-    assert details[field]['evidence_id'] == reference
-    assert details['expanded_evidence'][related]['evidence_id'] == related
-    assert details['context']['siblings'][0]['evidence_id'] == sibling
-    assert details['context']['parent_evidence']['evidence_id'] == reference + '#parent-context'
+    assert details[field]['reference'] == reference
+    assert details['expanded_evidence'][related]['reference'] == related
+    assert details['context']['siblings'][0]['reference'] == sibling
+    assert details['context']['parent_evidence']['reference'] == reference + '#parent-context'
     assert _text(result).count('<evidence id=') == 4
     assert 'Primary line one\n&lt;primary&gt; line two' in _text(result)
     for body in bodies:
@@ -456,23 +456,39 @@ def stubbed_recall(harness, monkeypatch):
 def test_recall_packets_on_every_branch(stubbed_recall):
     harness, channels = stubbed_recall
 
-    served = _checked(harness.recall, harness.recall('why did the deployment fail', ctx=None), tool='recall')
+    result = harness.recall('why did the deployment fail', ctx=None)
+    served = _checked(harness.recall, result, tool='recall')
     assert served['outcome'] == 'served' and served['items'][0]['reference'] == corp_ref('packet')
-    assert served['items'][0]['rank'] == 1 and served['items'][0]['channel'] == 'corpus'
-    assert served['request']['focus'] == 'general' and served['request']['corpus_scope']['workspace_ids'] == ['test']
-    assert served['stages']['composer']['context_chars'] and served['identity']['pipeline']
+    assert served['items'][0]['rank'] == 1 and served['items'][0]['kind'] == 'corpus'
+    assert served['focus'] == 'general'
+    assert not {'identity', 'stages', 'population', 'sidecars'} & served.keys()
     assert 'text' not in served['items'][0] and 'excerpt' not in served['items'][0], 'evidence text lives in the text block'
-    assert 'Returned evidence' in _text(harness.recall('why did the deployment fail', ctx=None))
+    assert 'Returned evidence' in _text(result)
+    assert _text(result).count('Use inspect_memory(reference) for full text, metadata, and available history.') == 1
 
     channels['rows'] = []
-    empty = _checked(harness.recall, harness.recall('nothing here', ctx=None), tool='recall')
+    result = harness.recall('nothing here', ctx=None)
+    empty = _checked(harness.recall, result, tool='recall')
     assert empty['outcome'] == 'empty' and empty['items'] == [] and empty['ok'] is True
+    assert _text(result).count('inspect_memory(reference)') == 1
 
     focus = harness.recall('q', focus='nonsense', ctx=None)
     invalid = _checked(harness.recall, focus, tool='recall')
     assert invalid['code'] == 'invalid_request' and invalid['retryable'] is False
     assert _text(focus).startswith('ERROR: focus must be one of')
-    assert invalid['items'] == [] and invalid['stages']['dense']['strategy'] is None
+    assert invalid['items'] == [] and invalid['selection'] == 'unavailable'
+
+
+@pytest.mark.parametrize('building', [True, False])
+def test_empty_recall_discloses_an_ongoing_source_build(stubbed_recall, monkeypatch, building):
+    harness, channels = stubbed_recall
+    channels['rows'] = []
+    monkeypatch.setattr(harness, 'index_build_in_progress', lambda: building)
+    result = harness.recall('nothing here', ctx=None)
+    _checked(harness.recall, result, tool='recall')
+    assert ('The source index is being built; source coverage is incomplete.' in _text(result)) is building
+    assert 'corpus_size_in_zone' not in _text(result)
+    assert _text(result).count('inspect_memory(reference)') == 1
 
 
 def test_recall_execution_failures_keep_their_coded_text(stubbed_recall, monkeypatch):
@@ -505,7 +521,7 @@ def test_empty_degraded_recall_is_reported_as_degraded(stubbed_recall, monkeypat
     monkeypatch.setattr(harness, '_search_recall_channels', unavailable)
     packet = _checked(harness.recall, harness.recall('missing evidence', ctx=None), tool='recall')
     assert packet['items'] == [] and packet['outcome'] == 'degraded'
-    assert packet['sidecars']['degradations']
+    assert packet['notices']
     assert observations[-1]['state'] == 'degraded'
 
 
@@ -539,9 +555,12 @@ def test_history_never_advertises_credit_even_when_current_fallback_is_confident
                                 sealed_excluded_count=0, memory_context={})
     bundle = {'selection': {'status': 'confident'},
               'items': [{'kind': 'owned_memory', 'selection_confident': True, 'memory_id': mem_ref('credit')}]}
-    packet = recall_packet(execution=execution, bundle=bundle, focus='general', workspaces='current',
-                           as_of_status=history, duration_ms=0., stages={})
-    assert packet['items'][0]['credit_eligible'] is (history is None)
+    from daecore.retrieval.presentation import present_evidence
+    bundle['focus'] = 'general'
+    bundle['items'][0]['presentation'] = present_evidence(bundle['items'][0], 1, 'general')
+    packet = recall_packet(response=execution.response, bundle=bundle, as_of_status=history, duration_ms=0.)
+    assert 'credit_eligible' not in packet['items'][0]
+    assert packet.get('as_of') == history
 
 
 @pytest.mark.parametrize('probability', [0.749999, 0.75])
@@ -557,11 +576,13 @@ def test_probability_near_the_cutoff_is_not_rounded_across_it(probability):
         'kind': 'owned_memory', 'memory_id': mem_ref('cutoff'),
         'selection_confident': confident, 'usefulness_probability': probability,
     }]}
-    packet = recall_packet(execution=execution, bundle=bundle, focus='general', workspaces='current',
-                           as_of_status=None, duration_ms=0., stages={})
+    from daecore.retrieval.presentation import present_evidence
+    bundle['focus'] = 'general'
+    bundle['items'][0]['presentation'] = present_evidence(bundle['items'][0], 1, 'general')
+    packet = recall_packet(response=execution.response, bundle=bundle, as_of_status=None, duration_ms=0.)
     item = packet['items'][0]
-    assert item['usefulness_probability'] == probability
-    assert item['credit_eligible'] is confident
+    assert item.get('best_available', False) is not confident
+    assert 'usefulness_probability' not in item
 
 
 def test_timeline_packets_on_every_branch(harness, monkeypatch):
@@ -616,7 +637,7 @@ def test_recent_context_packets_on_every_branch(harness, monkeypatch):
     item = {'reference': mem_ref('recent'), 'memory_id': mem_ref('recent'), 'kind': 'owned_memory',
             'origin': 'authored', 'origin_subtype': None, 'workspace_id': None, 'source_path': None,
             'activity_at': '2026-09-09T00:00:00.000000Z', 'activity_kind': 'created', 'time_precision': 'instant',
-            'excerpt': 'a recent decision', 'truncated': False, 'inspect_ref': mem_ref('recent')}
+            'excerpt': 'a recent decision', 'truncated': False}
     outcomes = {'page': {'items': [item], 'activity_snapshot_id': 'a' * 64, 'degradations': []}}
 
     def fake_snapshot(**_kwargs):

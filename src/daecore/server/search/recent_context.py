@@ -50,7 +50,7 @@ def _corpus_activity(conn, workspace_ids):
              'time_precision': 'instant', 'kind': 'source_projection',
              'excerpt': row['content'][:EXCERPT_CHARS],
              'truncated': len(row['content']) > EXCERPT_CHARS,
-             'inspect_ref': row['id']} for row in rows[:ACTIVITY_LIMIT]]
+             } for row in rows[:ACTIVITY_LIMIT]]
 
 
 def _memory_activity(reader, consent):
@@ -112,14 +112,14 @@ def _memory_activity(reader, consent):
                     source_path = metadata.get('_daecore_source_path')
                     if source_path:
                         imported_files.add((metadata.get('_daecore_source_consent_key'), source_path))
-                items.append({'reference': record.id, 'memory_id': record.id,
+                items.append({'reference': record.id,
                               'kind': 'owned_memory' if record.is_owned else 'source_projection',
                               'origin': record.origin.value, 'origin_subtype': record.origin_subtype,
                               'workspace_id': record.workspace_id,
                               'source_path': source_path,
                               'activity_at': row['activity_at'], 'activity_kind': row['activity_kind'],
                               'time_precision': 'instant', 'excerpt': record.content[:EXCERPT_CHARS],
-                              'truncated': len(record.content) > EXCERPT_CHARS, 'inspect_ref': record.id})
+                              'truncated': len(record.content) > EXCERPT_CHARS})
                 if len(items) == ACTIVITY_LIMIT:
                     break
         return items, unreadable

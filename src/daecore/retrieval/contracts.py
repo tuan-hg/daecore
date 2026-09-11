@@ -51,7 +51,7 @@ _RESPONSE_KEYS = frozenset({
 _ITEM_KEYS = frozenset({
     'reference', 'kind', 'channel', 'rank', 'score', 'score_kind', 'excerpt',
     'source', 'source_path', 'section_path', 'origin', 'lifecycle',
-    'continuity_cue', 'annotations', 'evidence', 'fused_rank', 'hybrid_rank',
+    'annotations', 'evidence', 'fused_rank', 'hybrid_rank',
     'pending_projection', 'usefulness_probability', 'selection_confident',
     'search_text_id', 'provenance', 'provenance_count', 'original_length',
     'truncated', 'created_at', 'revised_at',
@@ -205,7 +205,7 @@ def _validate_item(item: dict[str, Any]) -> None:
         )
     for field in (
         'score_kind', 'excerpt', 'source', 'source_path', 'section_path',
-        'origin', 'continuity_cue',
+        'origin',
     ):
         value = item.get(field)
         if value is not None and not isinstance(value, str):

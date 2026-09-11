@@ -90,7 +90,9 @@ def test_presentation_is_read_only_and_earns_no_credit(store):
     before = store.read_identity_snapshot()
     context = prepare_memory_context(store, 'read memory', hits=_hits([(record, .8)]), now=_NOW)
     assert [item['memory_id'] for item in context['items']] == [record.id]
-    assert context['items'][0]['lifecycle']['credited_deliveries'] == 0
+    assert 'credited_deliveries' not in context['items'][0]['lifecycle']
+    # The complete canonical identity, including events, proves no credit was
+    # written. The expensive usage count belongs to explicit inspection.
     assert store.read_identity_snapshot() == before
 
 

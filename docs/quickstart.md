@@ -220,14 +220,16 @@ The agent sees:
   relevance operation. Source documents and generated memory are ranked
   together in a single pass and returned as one flat packet ordered by
   relevance alone. Daecore selects one prefix shared across both channels;
-  neither channel reserves a slot. Results carry explicit provenance,
-  governance, and lifecycle labels rather than a cross-channel authority
-  score; every owned memory also shows its creation date and how often and
-  when it was last credited; the packet invents no automatic winner. `focus` selects
-  presentation only — headings and cue emphasis — and never changes the
-  query, the candidates, the scores, the order, or the excerpts, so the same
-  query returns the same evidence under every focus. Choose `decision`,
-  `constraint`, `mechanism`, `procedure`, `trap`, or the default `general`.
+  neither channel reserves a slot. Each item carries one inspection reference,
+  its kind and a short source label, with correction, low-confidence or shortening
+  warnings when needed. Full classifier scores, usage history and provenance
+  belong to `inspect_memory(reference)`.
+  `focus` adds one reading guide and a map of relevant passage labels. Focused
+  reads also distinguish strong labels, broader labels and unavailable classification
+  in the returned prefix and the original candidate set. This describes labels,
+  not whether the question was answered; it never searches again or changes
+  scores, order or evidence words. Choose `decision`, `constraint`, `mechanism`,
+  `procedure`, `trap`, or the default `general`.
   Corpus selection is workspace-aware; the generated-memory channel is
   installation-global under every corpus workspace selection, and a record's
   `workspace_id` is provenance, not membership. If the default workspace
@@ -251,7 +253,7 @@ rather than choosing one. `remember` has no origin selector: it always writes
 owned content-addressed memory, while imported and corpus evidence enter only
 through their dedicated source writers.
 
-- `inspect_memory(memory_id)` — resolve one exact reference a recall
+- `inspect_memory(reference)` — resolve one exact reference a recall
   returned into its retained evidence: revision lineage, classifier
   posteriors with their producing identities, the derived lifecycle state
   together with the exact event its deadline runs from, and the typed events

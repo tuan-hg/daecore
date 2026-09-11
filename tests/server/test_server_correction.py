@@ -991,8 +991,8 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         # `source_projection` label here would claim an owned memory is
         # mirrored content the external source governs. The exact reference
         # sits on the evidence fence, the coordinates on the label line.
-        self.assertIn('owned_memory · authored', result)
-        self.assertIn(f'<evidence id="{old.id}" kind="owned_memory">', result)
+        self.assertIn('1. owned_memory', result)
+        self.assertIn(f'<evidence id="{old.id}">', result)
         self.assertIn('As of 2026-02-01', result)
 
     def test_as_of_surfaces_dormant_record_without_reviving_it(self):

@@ -55,16 +55,7 @@ from daecore.server._utils import (
 # ---------------------------------------------------------------------------
 # Extracted sub-modules — canonical definitions live there; re-exported below.
 # ---------------------------------------------------------------------------
-from daecore.server.banner import (
-    _BANNER_STYLES,
-    _banner_enabled,
-    _count_text,
-    _format_banner,
-    _format_retrieval_metrics,
-    _format_retrieval_summary,
-    _render_daecore_token,
-    _wrap_with_banner,
-)
+from daecore.server.banner import _wrap_with_banner
 from daecore.server.lifecycle import (
     _background_rebuild_and_swap,
     _embed,

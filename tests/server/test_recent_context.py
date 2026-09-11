@@ -57,7 +57,7 @@ def test_observed_source_changes_collapse_and_merge_with_global_memory(recent):
     assert len(result['items']) == 3
     assert result['items'][0]['reference'] == memory.id
     assert [item.get('source_path') for item in result['items'][1:]] == ['large.md', 'old.md']
-    assert all(item['inspect_ref'] == item['reference'] for item in result['items'])
+    assert all('inspect_ref' not in item and 'memory_id' not in item for item in result['items'])
     assert snapshot() == result
     assert result['degradations'] == []
 
@@ -168,7 +168,7 @@ def test_imported_file_is_one_activity_and_disabled_or_retired_records_disappear
     result = snapshot()
     assert len(result['items']) == 3
     assert len([item for item in result['items'] if item.get('source_path') == 'notes/MEMORY.md']) == 1
-    assert len([item for item in result['items'] if item.get('memory_id') == owned.id]) == 1
+    assert len([item for item in result['items'] if item['reference'] == owned.id]) == 1
     owned.invalid_at = BASE + timedelta(days=1)
     backend.commit_correction([owned], [])
     policy['consent'] = {'imported:codex': {'enabled': False}}

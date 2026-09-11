@@ -40,8 +40,8 @@ def test_a_body_longer_than_the_excerpt_budget_is_marked_as_a_prefix(monkeypatch
     rendered = _render('sustained ' * 900)
 
     assert 'shortened="true" original_chars="9000"' in rendered
-    assert 'Marked passages were shortened.' in rendered
-    assert 'Inspect their evidence IDs for the complete text' in rendered
+    assert 'Marked passages were shortened; their original lengths are shown.' in rendered
+    assert rendered.count('inspect_memory(reference)') == 1
 
 
 def test_a_body_within_the_excerpt_budget_is_rendered_whole_and_unmarked() -> None:
@@ -51,4 +51,4 @@ def test_a_body_within_the_excerpt_budget_is_rendered_whole_and_unmarked() -> No
 
     assert body in rendered
     assert 'shortened="true"' not in rendered
-    assert 'Inspect their evidence IDs' not in rendered
+    assert rendered.count('inspect_memory(reference)') == 1

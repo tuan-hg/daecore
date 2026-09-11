@@ -19,15 +19,15 @@ def _bundle(items):
     {'lifecycle': {'attention': 'dormant', 'dormant_at': '2020-01-01T00:00:00Z',
                    'credited_deliveries': 0}},
 ], ids=['empty', 'complete', 'additive-note', 'long-dormant-unused'])
-def test_no_inspection_invitation_without_a_concrete_detail_gap(metadata):
+def test_inspection_hint_is_once_without_spurious_correction_labels(metadata):
     items = [] if metadata is None else [{
         'memory_id': mem_ref('ordinary'), 'kind': 'owned_memory',
         'text': 'The retry limit is three because requests have a short deadline.',
         **metadata,
     }]
     bundle = _bundle(items)
-    assert bundle['inspection_hints'] == []
-    assert 'inspect' not in composer.render_context_bundle(bundle).lower()
+    assert all(not item['presentation'].get('corrected') for item in bundle['items'])
+    assert composer.render_context_bundle(bundle).count('inspect_memory(reference)') == 1
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
 
 
@@ -38,13 +38,11 @@ def test_correction_history_offers_optional_detail_without_claiming_an_error():
         'kind': 'owned_memory', 'text': 'The corrected retry limit is three.',
         'correction': {'corrected_memory_id': mem_ref('previous')},
     }])
-    assert bundle['inspection_hints'] == [
-        {'memory_id': reference, 'reason': composer.HINT_CORRECTION_LINEAGE},
-    ]
+    assert bundle['items'][0]['presentation']['corrected'] is True
     rendered = composer.render_context_bundle(bundle)
-    assert f'Correction history is available for {reference}' in rendered
-    assert 'if earlier claims affect this question' in rendered
-    assert rendered.count('inspect_memory') == 1
+    assert '1. owned_memory · corrected' in rendered
+    assert rendered.count('inspect_memory(reference)') == 1
+    assert rendered.count(reference) == 1
     assert bundle['items'][0]['excerpt'] == 'The corrected retry limit is three.'
 
 
@@ -62,7 +60,8 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
     })
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
     assert bundle['budget']['presentation_chars_used'] <= 1000
-    assert bundle['budget']['presentation_omitted']
+    assert all(item['presentation']['corrected'] for item in bundle['items'])
     assert len(bundle['display_query']) <= 502
     rendered = composer.render_context_bundle(bundle)
-    assert rendered.count('Correction history is available') == len(bundle['inspection_hints'])
+    assert rendered.count('owned_memory · corrected') == len(items)
+    assert rendered.count('inspect_memory(reference)') == 1

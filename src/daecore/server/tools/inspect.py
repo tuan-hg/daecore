@@ -18,7 +18,7 @@ from daecore.server.tool_runtime import mcp_tool_guard
 @mcp.tool()
 @mcp_tool_guard('inspect_memory', breach_check=True)
 def inspect_memory(
-    memory_id: str,
+    reference: str,
     include_bodies: bool = False,
     cursor: str | None = None,
     ctx: Context | None = None,
@@ -54,14 +54,14 @@ def inspect_memory(
     attention, or query credit, invokes no model, and generates no summary.
 
     Args:
-        memory_id: the exact returned memory or source evidence identifier.
+        reference: the exact returned memory or source evidence identifier.
         include_bodies: expand exact predecessor/successor bodies for an
             owned-memory chain; false by default. Set true only when earlier or
             replacement wording matters, not just to read the referenced body.
             Bodies are exact, never truncated.
         cursor: opaque continuation token from a previous response's
             `events.continuation`. Omit for the first page; continue with the
-            same memory_id and options only when more events matter. On an
+            same reference and options only when more events matter. On an
             invalid continuation restart without it.
     """
     import daecore.server as _s
@@ -83,7 +83,7 @@ def inspect_memory(
 
     try:
         payload = execute_inspection(RetrievalRequest.inspect(
-            memory_id,
+            reference,
             include_bodies=bool(include_bodies),
             cursor=cursor,
         )).response.inspection or {}
@@ -100,11 +100,11 @@ def inspect_memory(
         hits = 0
     elapsed_ms = (time.perf_counter() - t0) * 1000
     if failure is None:
-        result = inspection_result(reference=str(memory_id), outcome='served', duration_ms=elapsed_ms,
+        result = inspection_result(reference=str(reference), outcome='served', duration_ms=elapsed_ms,
                                    inspection=payload)
     else:
         outcome, error, action = failure
-        result = inspection_result(reference=str(memory_id), outcome=outcome, ok=False,
+        result = inspection_result(reference=str(reference), outcome=outcome, ok=False,
                                    code={'stale': 'stale_reference', 'invalid': 'invalid_reference'}.get(outcome, outcome),
                                    error=error, action=action, duration_ms=elapsed_ms)
     try:

@@ -25,7 +25,6 @@ def _response(request: RetrievalRequest) -> RetrievalResponse:
             'section_path': None,
             'origin': None,
             'lifecycle': None,
-            'continuity_cue': None,
             'annotations': [],
             'evidence': {},
             'fused_rank': 0,

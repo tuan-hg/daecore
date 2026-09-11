@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
+from daecore.retrieval.presentation import evidence_kind, evidence_reference
 from daecore.server.search.degradation import (
     CORPUS_EMBEDDER_UNAVAILABLE as _CORPUS_EMBEDDER_DEGRADATION,
 )
@@ -165,24 +166,14 @@ def _memory_context(
     return context
 
 
-def _result_kind(reference: str, fallback: object) -> str:
-    if reference.startswith('mem_'):
-        return 'owned_memory'
-    if reference.startswith('imp_'):
-        return 'imported_memory'
-    if reference.startswith('corp_'):
-        return 'corpus'
-    return str(fallback or 'unknown')
-
-
 def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
     """Project bounded Composer atoms into the stable CLI result shape."""
     output: list[dict[str, Any]] = []
     for rank, atom in enumerate(bundle.get('items') or (), start=1):
-        reference = str(atom.get('memory_id') or atom.get('chunk_id') or '')
+        reference = evidence_reference(atom)
         output.append({
             'reference': reference,
-            'kind': _result_kind(reference, atom.get('kind')),
+            'kind': evidence_kind(reference),
             'channel': (
                 'memory'
                 if atom.get('channel') == 'generated_memory'
@@ -197,7 +188,6 @@ def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
             'section_path': atom.get('section_path'),
             'origin': atom.get('origin'),
             'lifecycle': atom.get('lifecycle'),
-            'continuity_cue': atom.get('continuity_cue'),
             'annotations': atom.get('annotations_summary') or [],
             'evidence': atom.get('evidence') or {},
             'fused_rank': atom.get('fused_rank'),
@@ -447,8 +437,9 @@ def execute_search(
         calibration = registered_calibration(calibration_binding)
     except CalibrationRejectedError as exc:
         calibration, calibration_error = None, str(exc)
+    candidates = context_items(corpus_results, memory_context)
     prefix = select_prefix(
-        context_items(corpus_results, memory_context),
+        candidates,
         calibration=calibration, calibration_error=calibration_error,
         binding=calibration_binding,
         healthy=bool(rerank_served and rerank_degradation is None
@@ -460,7 +451,7 @@ def execute_search(
     try:
         bundle = compose_context_bundle(
             query, prefix.items, selection=prefix.metadata(), memory_context=memory_context,
-            focus=focus or request.focus, now=operation_now,
+            focus=focus or request.focus, candidates=candidates,
         )
     except CompositionBudgetExceeded:
         return RetrievalExecution(

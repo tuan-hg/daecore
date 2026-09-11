@@ -100,9 +100,6 @@ def _render_search(response, *, verbose: bool) -> None:
                     + (f' · {section}' if section else ''),
                     stream=sys.stdout,
                 )
-            cue = item.get('continuity_cue')
-            if cue:
-                term.block(f'    {cue}', stream=sys.stdout)
             term.block(
                 '    ' + (item.get('excerpt') or ''),
                 stream=sys.stdout,

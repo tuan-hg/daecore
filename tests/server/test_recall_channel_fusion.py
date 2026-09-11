@@ -927,7 +927,7 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
     first = tool.__wrapped__(ctx=None).structured_content
     assert first['ok'] is True
     assert len(first['items']) == 10
-    assert {item['workspace_id'] for item in first['items'] if not item.get('memory_id')} == {'ws-test'}
+    assert {item['workspace_id'] for item in first['items'] if item['reference'].startswith('corp_')} == {'ws-test'}
     second = tool.__wrapped__(ctx=None).structured_content
     assert {k: v for k, v in second.items() if k != 'duration_ms'} == {k: v for k, v in first.items() if k != 'duration_ms'}
     assert reranker.calls == []

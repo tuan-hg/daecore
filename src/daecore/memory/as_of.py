@@ -11,6 +11,7 @@ from contextlib import closing, nullcontext
 from datetime import UTC, datetime
 
 from daecore.memory.coordinates import governance
+from daecore.memory.correction import annotations_for, correction_summary
 from daecore.memory.schema import MemoryRecord
 from daecore.time_utils import utc_now
 
@@ -81,6 +82,11 @@ def _record_labels(
         "governance": governance(record.origin).value,
         "zone": record.zone,
         "content_types": index_content_types(record),
+        "facet_posteriors": record.facet_posteriors,
+        "classifier_version": record.classifier_version,
+        "tau_version": record.tau_version,
+        "correction": correction_summary(record),
+        "annotations_summary": annotations_for(record),
         "current": record.is_current,
     }
 

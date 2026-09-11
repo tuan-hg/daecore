@@ -216,15 +216,11 @@ class RecallSurfaceTests(unittest.TestCase):
                 backend=_InertStoreBackend(),
             )
             body = _text(server.recall('regional payout fees', workspaces='all'))
-        # Both banner-enabled and banner-suppressed forms carry the same
-        # semantic counts; pin those rather than one presentation mode.
-        banner = body.splitlines()[0]
-        self.assertIn('1 context item retrieved', banner)
-        self.assertNotIn('hits', banner)
+        self.assertTrue(body.startswith('# Relevant evidence:'))
         self.assertIn('Returned evidence (1, in retrieval order)', body)
         self.assertIn(f'id="{mem_ref("m-abc")}"', body)
-        self.assertIn('kind="owned_memory"', body)
-        self.assertIn('owned_memory · authored', body)
+        self.assertIn('1. owned_memory', body)
+        self.assertEqual(body.count('inspect_memory(reference)'), 1)
 
     def test_recall_zero_result_states_the_absence_it_actually_proves(self):
         from unittest.mock import patch
@@ -239,9 +235,10 @@ class RecallSurfaceTests(unittest.TestCase):
              patch.object(server, '_get_memory_store', autospec=True):
             body = _text(server.recall('topic with no evidence', workspaces='all'))
         self.assertIn('No relevant evidence was returned for this query.', body)
-        # A zero result carries its own diagnosis metadata rather than a
-        # routing nudge to sibling tools that no longer exist.
-        self.assertIn('metadata: ', body)
+        # Empty relevance is not evidence that the underlying corpus is empty.
+        self.assertNotIn('corpus_size_in_zone', body)
+        self.assertNotIn('metadata: ', body)
+        self.assertEqual(body.count('inspect_memory(reference)'), 1)
         self.assertNotIn('recall_<source>', body)
         self.assertNotIn('recall_risks', body)
 

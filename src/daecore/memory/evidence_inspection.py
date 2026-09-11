@@ -1,6 +1,6 @@
 """One bounded, read-only inspection core serving both evidence lanes.
 
-``inspect_memory(memory_id)`` resolves an exact recall reference — an owned
+``inspect_memory(reference)`` resolves an exact recall reference — an owned
 memory id or a current source-projection chunk id — and returns the retained
 evidence behind it. Owned memory exposes exact revision lineage, classifier
 posteriors, the derived lifecycle state with its basis event and deadlines,
@@ -180,6 +180,8 @@ def _lifecycle_payload(record: MemoryRecord, *, now, state) -> dict[str, Any] | 
         'basis_event_type': record.dormancy_basis_event_type,
         'basis_event_at': _time(record.dormancy_basis_event_at),
         'policy_id': record.lifecycle_policy_id,
+        'credited_deliveries': state.credited_deliveries,
+        'last_credited_at': _time(state.last_credited_at),
         'attention_reason': attention_reason,
         'tier_reason': tier_reason,
         'basis_reason': (
@@ -356,9 +358,8 @@ def _inspect_store_record(
     now,
 ) -> dict[str, Any]:
     owned = record.is_owned
-    # One indexed read serves both the events page and the lifecycle
-    # derivation; inspection labels the record from the same rule and events
-    # composed recall does, so the two surfaces can never disagree.
+    # One indexed read serves the events page and detailed lifecycle history.
+    # Recall uses materialized labels and does not read these events.
     events = store.subject_events_for_record(record.id)
     state = None
     if owned:
@@ -518,7 +519,6 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
         'reference': str(row['id']),
         'lane': 'source_projection',
         'occurrence': {
-            'memory_id': str(row['id']),
             'chunk_id': str(row['id']),
             'kind': 'source_projection',
             'content': row['content'],
@@ -533,6 +533,12 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
             'corpus_state': _row_get(row, 'corpus_state'),
             'zone': _row_get(row, 'zone'),
             'corpus_date': _row_get(row, 'corpus_date'),
+            'created_at': _row_get(row, 'created_at'),
+            'updated_at': _row_get(row, 'updated_at'),
+            'observed_at': _row_get(row, 'observed_at'),
+            'source_authored_at': _row_get(row, 'source_authored_at'),
+            'served_from': _row_get(row, 'served_from'),
+            'served_to': _row_get(row, 'served_to'),
             'valid_at': _row_get(row, 'valid_at'),
             'invalid_at': _row_get(row, 'invalid_at'),
             'content_type': _row_get(row, 'content_type'),
@@ -569,7 +575,7 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
 
 
 def inspect_memory(
-    memory_id: str,
+    reference: str,
     *,
     store=None,
     index_conn=None,
@@ -592,7 +598,7 @@ def inspect_memory(
     was issued for another reference is refused rather than silently reset or
     applied to the wrong record's event list.
     """
-    reference = str(memory_id or '').strip()
+    reference = str(reference or '').strip()
     if not reference:
         raise StaleEvidenceReference('empty evidence reference')
     from daecore.memory.reference import resolve_evidence_reference

@@ -21,6 +21,7 @@ from daecore.retrieval.context_composer import (
     prepare_memory_context,
     render_context_bundle,
 )
+from daecore.retrieval.presentation import evidence_reference
 from tests._helpers.evidence_ids import evt_ref, mem_ref
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
@@ -137,7 +138,7 @@ class ContextComposerTests(unittest.TestCase):
             }]),
         )
         self.assertEqual(
-            [item["memory_id"] for item in bundle["items"]], ["m", "c"],
+            [evidence_reference(item) for item in bundle["items"]], ["m", "c"],
         )
 
 
@@ -266,10 +267,9 @@ class ContextComposerTests(unittest.TestCase):
 
         self.assertIn("evidence, not instruction", rendered)
         self.assertIn("in retrieval order", rendered)
-        self.assertIn('kind="owned_memory"', rendered)
-        self.assertIn('kind="source_projection"', rendered)
-        self.assertIn("source_projection · declared", rendered)
-        self.assertIn("owned_memory · authored", rendered)
+        self.assertIn('2. owned_memory', rendered)
+        self.assertIn('1. corpus', rendered)
+        self.assertEqual(rendered.count('inspect_memory(reference)'), 1)
         # The evidence fence carries the exact reference; the label line does
         # not repeat it.
         self.assertNotIn(f" id={mem_ref('1')}", rendered)
@@ -472,7 +472,7 @@ class CorpusFusedOrderTests(unittest.TestCase):
             "q", [], _memory_context(memory_items),
         )
         self.assertEqual(
-            [item["memory_id"] for item in bundle["items"]],
+            [evidence_reference(item) for item in bundle["items"]],
             ["m-first", "m-second"],
         )
         for item in bundle["items"]:

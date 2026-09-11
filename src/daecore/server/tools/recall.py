@@ -13,7 +13,6 @@ patch.object(server, ...) in tests patches the live binding.
 """
 from __future__ import annotations
 
-import json
 import time
 
 from mcp.server.mcpserver import Context
@@ -38,7 +37,6 @@ from daecore.server.search.degradation import (
     RERANK_DEGRADED as _RERANK_DEGRADED,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
-from daecore.workspace.registry import load_registry  # module-level so tests can patch it
 
 # Codes a caller can act on by retrying (after restarting without a cursor,
 # or once the busy reader frees up); validation and refusals are final.
@@ -55,52 +53,6 @@ def _recall_error(code: str, message: str, *, started: float, retryable: bool = 
 def _invalid_request(message: str, *, started: float):
     """Local argument validation keeps its bare ``ERROR: message`` text."""
     return _recall_error('invalid_request', message, started=started, text=f'ERROR: {message}')
-
-
-def empty_result_metadata(
-    *,
-    query: str,
-    corpus_size_in_zone: int,
-    warmup: bool,
-) -> dict:
-    """Return structured metadata for zero-result recall responses."""
-    import daecore.server as _s
-    try:
-        building = _s.index_build_in_progress()
-    except Exception:
-        building = False
-    # Check whether the global registry has zero absorbed workspaces. This is
-    # advisory only — bare recall never errors, and a corrupt registry here must
-    # not propagate (it would violate that invariant).
-    no_workspaces = False
-    try:
-        _reg = load_registry()
-        no_workspaces = len(_reg.workspaces) == 0
-    except Exception:  # noqa: BLE001 — advisory enrichment must never raise
-        pass
-    # `building` wins the reason: during the cold first build the index is an
-    # empty placeholder, so a zero-result is "still indexing", not a genuinely
-    # empty corpus — the agent must not treat it as "no memory exists".
-    reason = (
-        'index_build_in_progress'
-        if building else
-        'warmup_mode_active'
-        if warmup else
-        'no_workspaces_absorbed'
-        if no_workspaces else
-        'empty_source_zone'
-        if corpus_size_in_zone == 0 else
-        'no_hits_above_threshold'
-    )
-    result: dict = {
-        'warmup': bool(warmup),
-        'index_status': 'building' if building else 'ready',
-        'corpus_size_in_zone': int(corpus_size_in_zone),
-        'reason': reason,
-    }
-    if reason == 'no_workspaces_absorbed':
-        result['hint'] = 'No workspaces absorbed — run `daecore absorb <path>`, then `daecore refresh`.'
-    return result
 
 
 def _memory_query_log_row(
@@ -137,17 +89,7 @@ def _corpus_query_log_row(
     shown: str,
     drop_reason: str | None = None,
 ) -> dict:
-    """Query-log projection for one corpus-channel disposition.
-
-    `memory_id` is cleared to None. The composer publishes ONE uniform
-    inspection reference under that name — `inspect_memory` accepts either
-    kind — but in the query log `memory_id` means "this row came from the
-    memory channel", and the reader classifies on it. Copying the composer's
-    reference through would tag every corpus atom as memory, and the channel
-    counts would then contradict `channel_status`, which makes the record
-    invalid and silently discards the whole recall entry. None, not '', is
-    what a corpus row has always carried here.
-    """
+    """A corpus occurrence has no canonical-memory ID in the query log."""
     row = {**item, 'shown': shown, 'memory_id': None}
     if drop_reason is not None:
         row['drop_reason'] = drop_reason
@@ -185,9 +127,11 @@ def recall(
             this retry limit chosen?" Include a known condition when it matters;
             avoid speculative alternatives or a long list of related terms.
         focus: `general` by default. `decision`, `constraint`, `mechanism`,
-            `procedure`, or `trap` changes headings and cues only, never
-            eligibility, ranking, identities, or excerpts. Do not retry the
-            same query under different focuses to seek more evidence.
+            `procedure`, or `trap` adds a reading map and relevant facts.
+            Strong labels use the classifier's contract thresholds; broad
+            coverage uses its recall-leaning stamp. Coverage describes labels,
+            not answer completeness. It never changes ranking or excerpts;
+            do not repeat the same query under different focuses to get more.
         workspaces: `current`, `all`, or a nonempty list of exact public workspace names.
             Keep `current` unless the task gives a reason to broaden source
             scope; prefer named projects when known. Corpus scope never filters
@@ -226,7 +170,6 @@ def recall(
     # resolve to the default yet would read as declared intent, while a caller
     # who deliberately typed `"general"` would read as having declared none.
     focus_explicit = focus is not None and resolved_focus != DEFAULT_FOCUS
-    config = _s._get_config()
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
     request_cwd = _s._extract_request_cwd(ctx)
 
@@ -277,7 +220,7 @@ def recall(
                 selection={**bundle['selection'], 'depth': len(selected), 'status': 'historical',
                            'estimated_precision': None, 'calibration_id': None},
                 memory_context={**(execution.memory_context or {}), 'pending': []},
-                focus=resolved_focus, now=operation_now,
+                focus=resolved_focus,
             )
             bundle['historical_gaps'] = outside
             as_of_status = {'requested': as_of, 'applied': True, 'substituted': len(selected),
@@ -323,18 +266,27 @@ def recall(
     if as_of_status is not None:
         bundle['as_of'] = as_of_status
 
+    from daecore.retrieval.context_composer import CompositionBudgetExceeded
+
+    try:
+        packet = recall_packet(
+            response=execution.response, bundle=bundle, as_of_status=as_of_status,
+            duration_ms=(time.perf_counter() - t0) * 1000,
+        )
+    except CompositionBudgetExceeded:
+        return _recall_error('composition_failed', 'Required recall notices exceed the response budget.', started=t0)
+
     delivered = list(bundle['items'])
     body = render_context_bundle(bundle)
+    if packet.get('metadata_omitted'):
+        body += '\nSome structured metadata was omitted.'
     from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE
 
     for notice in execution.response.notices:
         if notice['code'] in {CORPUS_UNRESOLVED_CODE, 'calibration_rejected'}:
             body += '\n\n' + notice['message']
-    if not delivered:
-        metadata = empty_result_metadata(
-            query=query, corpus_size_in_zone=len(corpus_results), warmup=False,
-        )
-        body += '\n\nmetadata: ' + json.dumps(metadata, sort_keys=True)
+    if not delivered and _s.index_build_in_progress():
+        body += '\n\nThe source index is being built; source coverage is incomplete.'
     if embedder_degradation is not None:
         body += (
             f'\n\n{embedder_degradation}: the query embedder could not '
@@ -363,9 +315,9 @@ def recall(
 
     elapsed_ms = (time.perf_counter() - t0) * 1000
     hits = len(delivered)
-    delivered_ids = {
-        str(item.get('memory_id') or '') for item in delivered
-    }
+    from daecore.retrieval.presentation import evidence_reference
+
+    delivered_ids = {evidence_reference(item) for item in delivered}
     log_results = []
     for rank, item in enumerate(delivered, start=1):
         row = (
@@ -429,10 +381,8 @@ def recall(
         agent_session=agent_session,
         recall_focus=resolved_focus,
         focus_explicit=bool(focus_explicit),
-        strict_role_inventory=dict(bundle.get('strict_role_inventory') or {}),
-        inspection_hint_reasons=sorted(
-            {str(hint['reason']) for hint in bundle.get('inspection_hints') or []}
-        ),
+        strict_role_inventory={role: len(ranks) for role, ranks in bundle['focus_map'].items() if role != 'corrected'},
+        inspection_hint_reasons=(['correction_lineage'] if any(item.get('correction') for item in delivered) else []),
         channel_status={
             'corpus': {
                 'attempted': True,
@@ -497,34 +447,10 @@ def recall(
         )
     except Exception:  # noqa: BLE001 — audit must never break recall
         pass
-    summary = _s._format_retrieval_summary(
-        sources_searched=len(_s._configured_source_entries(config)),
-        found=hits,
-        retrieved=hits,
-        retrieved_label=('context item', 'context items'),
-    )
-    metrics = _s._format_retrieval_metrics(
-        sources_searched=len(_s._configured_source_entries(config)),
-        found=hits,
-        retrieved=hits,
-        retrieved_label=('context item', 'context items'),
-    )
-    response = _s._wrap_with_banner(
-        'recall',
-        body,
-        hits,
-        elapsed_ms,
-        count_label=('context item', 'context items'),
-        metrics=metrics,
-        summary=summary,
-    )
     from daecore.observability.rolling import record_recall
     from daecore.server.return_credit import prepare_return
 
-    packet = recall_packet(
-        execution=execution, bundle=bundle, focus=resolved_focus, workspaces=workspaces,
-        as_of_status=as_of_status, duration_ms=elapsed_ms, stages=execution.stages,
-    )
+    packet['duration_ms'] = round(elapsed_ms, 1)
     try:
         record_recall(state=packet['outcome'], selection=str(bundle['selection']['status']),
                       depth=hits, duration_ms=elapsed_ms, stages={
@@ -533,8 +459,8 @@ def recall(
     except Exception:  # noqa: BLE001 - a counter never breaks recall
         pass
     request_context = getattr(ctx, 'request_context', None)
-    response = prepare_return(
-        response, bundle=bundle,
+    body = prepare_return(
+        body, bundle=bundle,
         request=getattr(request_context, 'request', None),
         request_id=getattr(request_context, 'request_id', None),
         requester=agent_runtime,
@@ -542,7 +468,7 @@ def recall(
         eligible=(bool(delivered) and as_of_dt is None
                   and bundle['selection']['status'] == 'confident'),
     )
-    return tool_result(response, packet)
+    return tool_result(body, packet)
 
 
 

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore.memory.lifecycle import LIFECYCLE_CREDIT_RANK_MAX
+from daecore.retrieval.presentation import evidence_reference
 from daecore.time_utils import format_time, utc_now
 
 
@@ -20,7 +21,7 @@ class ReturnedRecall:
 
 
 def credit_eligible(atom: dict[str, Any], rank: int) -> bool:
-    """The shared item-level rule for the packet and durable return credit."""
+    """The item-level rule for durable return credit; presentation never grants it."""
     return (atom.get('kind') == 'owned_memory' and 1 <= rank <= LIFECYCLE_CREDIT_RANK_MAX
             and atom.get('selection_confident') is True)
 
@@ -29,7 +30,7 @@ def returned_links(bundle: dict[str, Any]) -> tuple[dict[str, Any], ...]:
     """Keep the final visible order, including non-creditable source links."""
     return tuple(
         {
-            "memory_id": atom["memory_id"],
+            "memory_id": evidence_reference(atom),
             "revision_identity": atom.get("revision_identity"),
             "incarnation_id": atom.get("incarnation_id"),
             "kind": atom.get("kind", "source_projection"),
