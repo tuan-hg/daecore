@@ -355,7 +355,7 @@ class SeedLauncherTests:
         seed = tmp_path / "seed"
         seed_site = self._site(seed)
         (seed_site / "_daecore_entry.py").write_text(
-            "LAUNCHER_PROTOCOL_VERSION = 2\n", encoding="utf-8",
+            f"LAUNCHER_PROTOCOL_VERSION = {update._expected_launcher_protocol()}\n", encoding="utf-8",
         )
         launcher = seed / "Scripts" / "daecore.exe"
         launcher.parent.mkdir(parents=True, exist_ok=True)
@@ -394,7 +394,7 @@ class SeedLauncherTests:
         seed = tmp_path / "seed"
         seed_site = self._site(seed)
         (seed_site / "_daecore_entry.py").write_text(
-            "LAUNCHER_PROTOCOL_VERSION = 2\n", encoding="utf-8",
+            f"LAUNCHER_PROTOCOL_VERSION = {update._expected_launcher_protocol()}\n", encoding="utf-8",
         )
         launcher = seed / "Scripts" / "daecore.exe"
         launcher.parent.mkdir(parents=True, exist_ok=True)
@@ -419,7 +419,7 @@ class SeedLauncherTests:
         seed = tmp_path / "seed"
         seed_site = self._site(seed)
         (seed_site / "_daecore_entry.py").write_text(
-            "LAUNCHER_PROTOCOL_VERSION = 2\n", encoding="utf-8",
+            f"LAUNCHER_PROTOCOL_VERSION = {update._expected_launcher_protocol()}\n", encoding="utf-8",
         )
         launcher = tmp_path / "daecore.exe"
         launcher.write_bytes(
@@ -455,6 +455,40 @@ class SeedLauncherTests:
 
 
 class UpdateNoticeTests:
+    @pytest.mark.parametrize("action", ["refresh", "claim"])
+    def test_notice_writes_exclude_other_writers_without_blocking_mcp(
+        self, tmp_path, monkeypatch, action,
+    ):
+        path = tmp_path / "update-state.json"
+        monkeypatch.setattr(update, "update_state_path", lambda: path)
+        monkeypatch.setattr(update, "passive_update_checks_enabled", lambda: True)
+        monkeypatch.setattr("daecore.paths.home", lambda: tmp_path)
+        update.write_update_state(UpdateState(
+            source_kind="published", installed_version="1.0.0",
+            runtime_target=str(tmp_path / "runtime"), latest_version="1.1.0",
+        ), path)
+        write = update.write_update_state
+        observed = []
+
+        def guarded_write(*args, **kwargs):
+            from daecore.daemon.filelock import lock_is_fresh
+
+            assert lock_is_fresh(tmp_path / "update.lock")
+            assert not update.update_in_progress()
+            assert update.acquire_update_lock(tmp_path / "update.lock") is None
+            observed.append(True)
+            return write(*args, **kwargs)
+
+        monkeypatch.setattr(update, "write_update_state", guarded_write)
+        if action == "refresh":
+            response = _pypi_response({"1.1.0": [{"yanked": False}]})
+            assert update.refresh_release_notice(
+                now=100.0, urlopen=lambda *_a, **_k: response,
+            )
+        else:
+            assert update.claim_human_release_notice(now=100.0)
+        assert observed == [True]
+
     def test_human_notice_is_claimed_at_most_daily(self, tmp_path, monkeypatch):
         path = tmp_path / "update-state.json"
         monkeypatch.setattr(update, "update_state_path", lambda: path)

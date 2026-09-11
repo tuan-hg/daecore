@@ -655,7 +655,7 @@ def test_installed_distribution_records_pip_check_inventory_and_entry_points(
                 ],
                 'entry_points': {
                     'daecore': '_daecore_entry:main',
-                    'daecore-mcp': 'daecore.scripts.mcp_launcher:main',
+                    'daecore-mcp': '_daecore_entry:main',
                 },
             }) + '\n',
             stderr='',
@@ -676,7 +676,7 @@ def test_installed_distribution_records_pip_check_inventory_and_entry_points(
     assert inventory[0] == {'name': 'daecore', 'version': '0.2.0'}
     assert steps[1].data['entry_points'] == {
         'daecore': '_daecore_entry:main',
-        'daecore-mcp': 'daecore.scripts.mcp_launcher:main',
+        'daecore-mcp': '_daecore_entry:main',
     }
 
 

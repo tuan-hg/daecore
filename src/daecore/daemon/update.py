@@ -83,21 +83,18 @@ class UpdateState:
     human_notified_target: str | None = None
 
 
-def acquire_update_lock(lock_path: Path) -> HeldFileLock | None:
+def acquire_update_lock(lock_path: Path, *, notice_only: bool = False) -> HeldFileLock | None:
     """Acquire the persistent update lock without blocking.
 
     The file is never removed: OS-held ownership prevents concurrent
-    updates. The written JSON state (``{"pid": ..., "state": "active"}``)
-    is the authoritative signal readers key on -- `mcp_launcher.
-    _update_in_progress` and :func:`update_in_progress` both check the
-    recorded pid's liveness, never the file's mtime. The mtime touch below
-    remains only as a best-effort freshness hint for any reader that
-    predates the pid-liveness protocol.
+    updates and lost notice writes. ``notice_only`` keeps this exclusion
+    while telling readers that no code or runtime pointer is changing.
+    Actual updates continue to block attachment through the live-owner state.
     """
-    lock = acquire_held_lock(lock_path)
-    if lock is not None:
-        lock.touch()
-    return lock
+    return acquire_held_lock(
+        lock_path,
+        purpose=relay.RELEASE_NOTICE_LOCK_PURPOSE if notice_only else None,
+    )
 
 
 @dataclass(frozen=True)
@@ -606,7 +603,7 @@ def refresh_release_notice(
         )
 
     from daecore.paths import home
-    lock = acquire_update_lock(relay.update_lock_path(home()))
+    lock = acquire_update_lock(relay.update_lock_path(home()), notice_only=True)
     if lock is None:
         return False
     try:
@@ -667,7 +664,7 @@ def claim_human_release_notice(*, now: float | None = None) -> str | None:
         return None
 
     from daecore.paths import home
-    lock = acquire_update_lock(relay.update_lock_path(home()))
+    lock = acquire_update_lock(relay.update_lock_path(home()), notice_only=True)
     if lock is None:
         return None
     try:

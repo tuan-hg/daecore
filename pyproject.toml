@@ -208,7 +208,7 @@ Changelog = "https://github.com/tuan-hg/daecore/blob/main/CHANGELOG.md"
 
 [project.scripts]
 daecore = "_daecore_entry:main"
-daecore-mcp = "daecore.scripts.mcp_launcher:main"
+daecore-mcp = "_daecore_entry:main"
 
 # ---------------------------------------------------------------------
 # Hatch build configuration

@@ -1,4 +1,4 @@
-"""Console-script entry stub for the ``daecore`` command.
+"""Shared entry stub for the ``daecore`` and ``daecore-mcp`` commands.
 
 The pipx-installed ``daecore`` console script targets this module instead
 of the real CLI package directly. ``daecore update`` installs new versions
@@ -19,7 +19,7 @@ never depend on the package bytes it exists to route around. The real CLI
 is imported lazily, on the one path where redirection is ruled out.
 ``python -m daecore`` shares this exact authority — ``daecore.__main__``
 delegates to :func:`main` — so both public spellings select the same
-runtime.
+runtime. ``daecore-mcp`` uses the same selector before importing its launcher.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from pathlib import Path
 # is a stable handoff point, not a second Daecore runtime; this integer lets the
 # managed runtime verify that the handoff logic understands its current
 # protocol without importing the full package from the seed.
-LAUNCHER_PROTOCOL_VERSION = 2
+LAUNCHER_PROTOCOL_VERSION = 3
 
 # Set on the child process by this module's own re-exec, so that process
 # knows it already IS the redirected target and must not redirect again.
@@ -117,13 +117,13 @@ def _resolve_pointer(pointer: Path) -> Path | None:
         return None
 
 
-def _runtime_exe(target: Path) -> Path:
+def _runtime_exe(target: Path, command: str = "daecore") -> Path:
     """Return the path a runtime directory's own ``daecore`` executable
     would live at, given the directory's OS-specific venv layout."""
-    return target / ("Scripts/daecore.exe" if os.name == "nt" else "bin/daecore")
+    return target / (f"Scripts/{command}.exe" if os.name == "nt" else f"bin/{command}")
 
 
-def _reexec_target(home: Path) -> Path | None:
+def _reexec_target(home: Path, command: str = "daecore") -> Path | None:
     """Decide which runtime, if any, this invocation should redirect to.
 
     Returns the runtime directory to redirect into, or ``None`` when this
@@ -138,7 +138,7 @@ def _reexec_target(home: Path) -> Path | None:
     target = _resolve_pointer(home / "runtime" / "current")
     if target is None:
         return None
-    if not _runtime_exe(target).exists():
+    if not _runtime_exe(target, command).exists():
         return None
     own_venv = Path(sys.executable).resolve().parent.parent
     if own_venv == target.resolve():
@@ -160,8 +160,15 @@ def _run_real_cli() -> int | None:
     sys.exit(_cli_main())
 
 
+def _run_real_mcp() -> None:
+    """Import the MCP launcher only after selecting its runtime."""
+    from daecore.scripts.mcp_launcher import main as mcp_main
+
+    mcp_main()
+
+
 def main() -> None:
-    """Entry point wired up as the ``daecore`` console script.
+    """Entry point for both public console scripts, selected by executable name.
 
     A process that finds ``DAECORE_REEXEC=1`` already set knows it is the
     child spawned by a previous run of this very function, so it skips
@@ -175,14 +182,16 @@ def main() -> None:
     on other platforms ``os.execve`` replaces the process directly, which
     carries none of those problems there.
     """
+    command = "daecore-mcp" if Path(sys.argv[0]).stem.lower() == "daecore-mcp" else "daecore"
+    run = _run_real_mcp if command == "daecore-mcp" else _run_real_cli
     if os.environ.get(_REEXEC_ENV_VAR) == "1":
-        return _run_real_cli()
+        return run()
 
-    target = _reexec_target(_daecore_home())
+    target = _reexec_target(_daecore_home(), command)
     if target is None:
-        return _run_real_cli()
+        return run()
 
-    target_exe = _runtime_exe(target)
+    target_exe = _runtime_exe(target, command)
     own_venv = Path(sys.executable).resolve().parent.parent
     env = {**os.environ, _REEXEC_ENV_VAR: "1"}
     env.pop(_SEED_ENV_VAR, None)

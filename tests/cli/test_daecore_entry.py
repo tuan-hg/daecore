@@ -125,13 +125,15 @@ def test_resolver_matches_runtime_read_pointer_for_missing_pointer(tmp_path):
 # === Re-exec decision ==========================================================
 
 
-def _make_runtime_target(base: Path, name: str = "daecore-9.9.9") -> Path:
+def _make_runtime_target(
+    base: Path, name: str = "daecore-9.9.9", command: str = "daecore",
+) -> Path:
     """Build a fake runtime dir with a fake daecore executable of its own,
     so `_reexec_target` accepts it as a redirection candidate."""
     target = base / "runtime" / name
     exe_dir = target / ("Scripts" if os.name == "nt" else "bin")
     exe_dir.mkdir(parents=True)
-    exe_name = "daecore.exe" if os.name == "nt" else "daecore"
+    exe_name = f"{command}.exe" if os.name == "nt" else command
     (exe_dir / exe_name).write_text("")
     return target
 
@@ -159,7 +161,8 @@ def test_reexec_target_is_none_when_pointer_names_own_venv(tmp_path, monkeypatch
     assert _daecore_entry._reexec_target(tmp_path) is None
 
 
-def test_main_reexecs_into_current_runtime(tmp_path, monkeypatch):
+@pytest.mark.parametrize("command", ["daecore", "daecore-mcp"])
+def test_main_reexecs_into_current_runtime(tmp_path, monkeypatch, command):
     """A valid pointer to a runtime other than the one currently running
     must be redirected to: the target's own executable is invoked with
     DAECORE_REEXEC=1 set and the original argv forwarded, and the child's
@@ -168,8 +171,8 @@ def test_main_reexecs_into_current_runtime(tmp_path, monkeypatch):
     platforms it replaces the process image via os.execve."""
     monkeypatch.delenv("DAECORE_REEXEC", raising=False)
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    monkeypatch.setattr(sys, "argv", ["daecore", "status"])
-    target = _make_runtime_target(tmp_path)
+    monkeypatch.setattr(sys, "argv", [command, "status"])
+    target = _make_runtime_target(tmp_path, command=command)
     _write_text_pointer(tmp_path, target)
     seed = tmp_path / "pipx" / "venvs" / "daecore"
     seed_python = seed / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -179,7 +182,7 @@ def test_main_reexecs_into_current_runtime(tmp_path, monkeypatch):
     }), encoding="utf-8")
     monkeypatch.setattr(sys, "executable", str(seed_python))
 
-    expected_exe = str(target / ("Scripts/daecore.exe" if os.name == "nt" else "bin/daecore"))
+    expected_exe = str(target / (f"Scripts/{command}.exe" if os.name == "nt" else f"bin/{command}"))
 
     if os.name == "nt":
         fake_completed = mock.Mock(returncode=0)
@@ -273,3 +276,19 @@ def test_main_falls_through_when_no_pointer_exists(tmp_path, monkeypatch):
     fallthrough.assert_called_once()
     run_mock.assert_not_called()
     execve_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("redirected", [False, True])
+def test_mcp_falls_through_to_its_launcher_without_importing_the_cli(
+    tmp_path, monkeypatch, redirected,
+):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    monkeypatch.setenv("DAECORE_REEXEC", "1" if redirected else "0")
+    monkeypatch.setattr(sys, "argv", ["daecore-mcp.exe"])
+    with mock.patch.object(_daecore_entry, "_run_real_mcp") as mcp, \
+         mock.patch.object(_daecore_entry, "_run_real_cli") as cli, \
+         mock.patch("subprocess.run") as spawn:
+        _daecore_entry.main()
+    mcp.assert_called_once_with()
+    cli.assert_not_called()
+    spawn.assert_not_called()

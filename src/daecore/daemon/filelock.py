@@ -117,7 +117,7 @@ class HeldFileLock:
         self.release()
 
 
-def acquire_held_lock(lock_path: Path) -> HeldFileLock | None:
+def acquire_held_lock(lock_path: Path, *, purpose: str | None = None) -> HeldFileLock | None:
     """Non-blocking acquire. Returns the lock, or ``None`` if another holder has it.
 
     The file is never unlinked: OS-held ownership is the exclusion, and the
@@ -143,7 +143,10 @@ def acquire_held_lock(lock_path: Path) -> HeldFileLock | None:
                 return None
             raise
         try:
-            _write_state(handle, {'pid': os.getpid(), 'state': 'active'})
+            state = {'pid': os.getpid(), 'state': 'active'}
+            if purpose is not None:
+                state['purpose'] = purpose
+            _write_state(handle, state)
         except OSError:
             try:
                 _unlock(handle.fileno())

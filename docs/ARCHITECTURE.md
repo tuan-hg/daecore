@@ -269,6 +269,10 @@ These shape identifiers are informational — they surface in diagnostics and pa
 
 ## MCP tool surface
 
+The `daecore` and `daecore-mcp` commands select the current managed runtime
+through the same small standard-library entry point before importing the product.
+Configured MCP hosts use the stable relay published under the installation home.
+
 The recall surface is **fixed and hand-built** — every recall tool is designed deliberately (listed below). There are **no per-source `recall_<source>` tools**: a source discovered by convention or declared in an authority workspace stanza feeds ingestion only. Its content reaches agents through the fixed tools, never a dedicated `recall_<name>` tool.
 
 Always present:

@@ -4,8 +4,8 @@ MCP configs call this script through any suitable Python executable
 instead of depending on a generated virtualenv console script.
 
 Path resolution:
-  - Wheel-shipped console script: `daecore-mcp` entrypoint runs
-    `daecore.scripts.mcp_launcher:main` from the installed package.
+  - Wheel-shipped console script: `daecore-mcp` selects the current runtime
+    through `_daecore_entry`, then calls this module's `main`.
   - Source checkout: `<repo>/src/daecore/scripts/mcp_launcher.py` or
     the repo-root convenience copy `<repo>/scripts/mcp_launcher.py`
     may be invoked directly with any Python interpreter.

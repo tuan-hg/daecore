@@ -775,6 +775,9 @@ def pid_is_alive(pid) -> bool:
     return True
 
 
+RELEASE_NOTICE_LOCK_PURPOSE = "release-notice"
+
+
 def update_in_progress(home: Path) -> bool:
     """True while ``daecore update`` records an active, live owner under ``home``.
 
@@ -784,10 +787,13 @@ def update_in_progress(home: Path) -> bool:
     False. The file is never unlinked here: the lock's own acquire/release
     protocol owns its lifecycle, and a reader that deleted it could let a
     second updater create and lock a new inode while the first is still
-    installing.
+    installing. Passive release notices share the writer lock but never
+    replace code, so they do not block readers or daemon startup.
     """
     state = read_lock_state(update_lock_path(home))
     if state is None or state.get("state") != "active":
+        return False
+    if state.get("purpose") == RELEASE_NOTICE_LOCK_PURPOSE:
         return False
     raw_pid = state.get("pid")
     if isinstance(raw_pid, bool):
