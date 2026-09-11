@@ -62,7 +62,7 @@ def _workspace_labels(registry) -> dict[str, str]:
 
 
 def cmd_stats(args) -> int:
-    """Report corpus-generation truth for one workspace or all workspaces."""
+    """Report installation corpus totals and the selected workspace details."""
     machine_mode = bool(getattr(args, 'json', False))
     try:
         from daecore.cli.common import _load_config
@@ -93,7 +93,7 @@ def cmd_stats(args) -> int:
         stream=sys.stdout,
     )
     term.panel(
-        'totals',
+        'installation totals',
         [(label.replace('_', ' '), f'{value:,}') for label, value in payload['totals'].items()],
         stream=sys.stdout,
     )

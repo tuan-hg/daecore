@@ -475,7 +475,7 @@ moved intact to a journal-bound preserved path before the source is restored.
 | `daecore forget status [REQUEST]` / `daecore forget undo REQUEST` | Inspect open erasure requests, or cancel one completely while still pending |
 | `daecore search QUERY [-n N] [-w WORKSPACE \| --all] [--type memory\|corpus] [-v] [--json]` | Search corpus and memory through the daemon's one fused relevance authority |
 | `daecore search --inspect REFERENCE [--include-bodies] [--cursor TOKEN] [--json]` | Expand one exact typed result without rerunning relevance or mutating state |
-| `daecore reports stats [-w WORKSPACE \| --all] [--json]` | Read corpus-generation truth for one or all workspaces |
+| `daecore reports stats [-w WORKSPACE \| --all] [--json]` | Read installation corpus totals, with details for the selected workspace or all workspaces |
 | `daecore reports sources [-w WORKSPACE] [--path PATH \| --all] [--json]` | Verify stored source discovery, admission, and parser decisions |
 | `daecore reports memory [--json]` | Read content-free memory, corpus projection, history, relationship, activity, and storage arithmetic |
 | `daecore reports audit` | Read assurance and governance history |

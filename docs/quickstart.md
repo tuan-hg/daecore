@@ -394,7 +394,7 @@ daecore reports stats
 Common fixes:
 
 - `daecore doctor` reports a schema issue → run `daecore refresh --all` to build one current-schema global generation.
-- `daecore reports stats` shows `chunks: 0` → the workspace stanza's `[[sources]]` paths in `~/.daecore/daecore.toml` do not match anything. Review the stanza, then run `daecore reports sources --all` to inspect stored admission decisions after the next sync.
+- `daecore reports stats` shows zero chunks under the workspace heading → the workspace stanza's `[[sources]]` paths in `~/.daecore/daecore.toml` do not match anything. The top totals cover the whole installation. Review the stanza, then run `daecore reports sources --all` to inspect stored admission decisions after the next sync.
 - `daecore search` returns no relevant evidence → add `-v` to see the served workspace, generation, and ranking posture; use `--all` only when cross-workspace corpus search is actually intended.
 
 If those don't help, [`troubleshooting.md`](troubleshooting.md) has

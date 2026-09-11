@@ -99,20 +99,23 @@ def build_stats_snapshot(
     workspace_labels: dict[str, str],
     scope: str,
 ) -> dict[str, Any]:
-    """Describe corpus rows in one immutable serving-generation snapshot."""
+    """Report installation totals with a scoped workspace breakdown."""
     if scope not in {'workspace', 'all'}:
         raise ValueError("scope must be 'workspace' or 'all'")
     if scope == 'workspace' and len(workspace_ids) != 1:
         raise ValueError('workspace stats require exactly one workspace id')
 
     with _generation_connection(index_path) as (snapshot, connection):
+        # Totals and source details must describe the same committed read, even
+        # when the watcher changes the serving generation during this report.
+        connection.execute('BEGIN')
         where = 'WHERE memory_id IS NULL'
         params: tuple[object, ...] = ()
         if scope == 'workspace':
             where += ' AND workspace_id = ?'
             params = (workspace_ids[0],)
         rows = connection.execute(
-            f'''SELECT workspace_id,
+            '''SELECT workspace_id,
                        COUNT(*) AS chunks,
                        COUNT(DISTINCT source) AS sources,
                        SUM(CASE WHEN corpus_state = 'sealed' THEN 1 ELSE 0 END)
@@ -120,10 +123,9 @@ def build_stats_snapshot(
                        SUM(CASE WHEN corpus_state = 'live' THEN 1 ELSE 0 END)
                            AS live_chunks
                 FROM chunks
-                {where}
+                WHERE memory_id IS NULL
                 GROUP BY workspace_id
                 ORDER BY workspace_id''',
-            params,
         ).fetchall()
         source_rows = connection.execute(
             f'''SELECT workspace_id, source, COUNT(*) AS chunks
@@ -149,7 +151,7 @@ def build_stats_snapshot(
                 'sealed_chunks': int(row['sealed_chunks'] or 0),
                 'by_source': [],
             }
-        for workspace_id in workspace_ids:
+        for workspace_id in dict.fromkeys((*workspace_labels, *workspace_ids)):
             by_workspace.setdefault(workspace_id, {
                 'workspace_id': workspace_id,
                 'workspace': workspace_labels.get(workspace_id, workspace_id),
@@ -189,7 +191,10 @@ def build_stats_snapshot(
                 'live_chunks': sum(item['live_chunks'] for item in workspaces),
                 'sealed_chunks': sum(item['sealed_chunks'] for item in workspaces),
             },
-            'workspaces': workspaces,
+            'workspaces': [
+                item for item in workspaces
+                if scope == 'all' or item['workspace_id'] == workspace_ids[0]
+            ],
         }
 
 

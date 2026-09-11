@@ -43,23 +43,32 @@ def _seed_index(path) -> None:
         connection.close()
 
 
-def test_stats_snapshot_scopes_one_workspace_without_mutating_index(tmp_path) -> None:
+@pytest.mark.parametrize('workspace_id', ['ws-a', 'ws-empty'])
+def test_stats_totals_stay_global_while_details_follow_workspace(tmp_path, workspace_id) -> None:
     index = tmp_path / 'index.db'
     _seed_index(index)
     before = index.stat().st_mtime_ns
 
     payload = build_stats_snapshot(
         index,
-        workspace_ids=('ws-a',),
-        workspace_labels={'ws-a': 'alpha'},
+        workspace_ids=(workspace_id,),
+        workspace_labels={'ws-a': 'alpha', 'ws-empty': 'empty'},
         scope='workspace',
     )
 
-    assert payload['totals']['chunks'] == 1
-    assert payload['workspaces'][0]['workspace'] == 'alpha'
-    assert payload['workspaces'][0]['by_source'] == [
-        {'source': 'lessons', 'chunks': 1},
-    ]
+    complete = build_stats_snapshot(
+        index, workspace_ids=('ws-a', 'ws-empty'),
+        workspace_labels={'ws-a': 'alpha', 'ws-empty': 'empty'}, scope='all',
+    )
+    assert payload['totals'] == complete['totals']
+    assert payload['totals']['chunks'] == 2
+    assert payload['totals']['workspaces'] == 3
+    assert [row['workspace_id'] for row in payload['workspaces']] == [workspace_id]
+    expected = next(row for row in complete['workspaces'] if row['workspace_id'] == workspace_id)
+    assert payload['workspaces'] == [expected]
+    assert expected['by_source'] == (
+        [{'source': 'lessons', 'chunks': 1}] if workspace_id == 'ws-a' else []
+    )
     assert index.stat().st_mtime_ns == before
 
 

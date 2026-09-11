@@ -485,8 +485,6 @@ def _designed_bare_screens(parser, argv) -> int | None:
             help_screens.render_bare_usage()
         return exit_codes.USAGE
     if len(argv) == 1:
-        if argv[0] == 'reports':
-            return None
         sub = help_screens._subparsers_action(parser)  # noqa: SLF001
         candidate = sub.choices.get(argv[0]) if sub is not None else None
         if candidate is not None and isinstance(getattr(candidate, '_dc_role', None), tuple):

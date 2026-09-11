@@ -147,7 +147,7 @@ def _wire_reports(reports_sub):
     """Reports group: typed public observations, then hidden diagnostics."""
     stats_p = reports_sub.add_parser(
         'stats',
-        help='Show corpus-generation truth for one workspace or all workspaces',
+        help='Show installation corpus totals and workspace details',
     )
     stats_scope = stats_p.add_mutually_exclusive_group()
     stats_scope.add_argument(
@@ -156,7 +156,7 @@ def _wire_reports(reports_sub):
     )
     stats_scope.add_argument(
         '--all', action='store_true',
-        help='Report every registered and indexed workspace',
+        help='Show details for every registered and indexed workspace',
     )
     stats_p.add_argument(
         '--json',

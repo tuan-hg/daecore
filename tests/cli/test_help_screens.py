@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -35,14 +37,20 @@ class TestBareInvocations:
         assert "'daecore --help' lists all commands" in result.stderr
         assert len(result.stderr.strip().splitlines()) == 1
 
-    def test_bare_group_renders_member_screen_exit_2(self):
-        result = _run_cli('store')
+    @pytest.mark.parametrize(('group', 'members'), [
+        ('store', ('backup', 'restore', 'export', 'import')),
+        ('reports', ('stats', 'sources', 'memory', 'audit')),
+    ])
+    def test_bare_group_renders_member_screen_exit_2(self, group, members):
+        result = _run_cli(group)
         assert result.returncode == 2
-        assert 'daecore store' in result.stderr
+        assert f'daecore {group}' in result.stderr
         assert 'needs a subcommand' in result.stderr
-        for member in ('backup', 'restore', 'export'):
+        for member in members:
             assert member in result.stderr
-        assert "'daecore store <subcommand> --help' for details" in result.stderr
+        assert f"'daecore {group} <subcommand> --help' for details" in result.stderr
+        assert 'telemetry' not in result.stderr and 'monitoring' not in result.stderr
+        assert result.stdout == ''
         assert '{' not in result.stderr
 
     def test_bare_front_door_tty_renders_brand_and_sections(self):
@@ -127,14 +135,11 @@ class TestHelpScreens:
             assert result.returncode == 0, argv
             assert '{' not in result.stdout, argv
 
-    def test_reports_help_lists_members_and_requires_one(self):
+    def test_reports_help_lists_members(self):
         helped = _run_cli('reports', '--help')
-        bare = _run_cli('reports')
         assert helped.returncode == 0
         for member in ('stats', 'sources', 'memory', 'audit'):
             assert member in helped.stdout
-        assert bare.returncode == 2
-        assert 'required' in bare.stderr
 
     def test_designed_help_wraps_descriptions_to_terminal_width(self, monkeypatch):
         monkeypatch.setenv('COLUMNS', '60')
