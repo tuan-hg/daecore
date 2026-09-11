@@ -97,9 +97,11 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
 }
 
 
-def area_line(name: str, verdict: DoctorVerdict, *, stream) -> str:
+def area_line(name: str, verdict: DoctorVerdict, *, stream, unproven: bool = False) -> str:
     """Render one area with a semantic label and an aligned verdict."""
-    raw_mark, label, verdict_styles = _PRESENTATION[verdict]
+    raw_mark, label, verdict_styles = (
+        ("▲", "UNVERIFIED", ("yellow", "bold")) if unproven else _PRESENTATION[verdict]
+    )
     raw_status = f"{term.glyph(raw_mark, stream)} {label}"
     row_width = min(term.term_width(stream), 80)
     status_width = term._visible_len(raw_status)
@@ -283,7 +285,12 @@ def check_lines(
     stream,
 ) -> list[str]:
     """Render one nested proof with a left-edge status anchor."""
-    raw_mark, _label, verdict_styles = _PRESENTATION[check.verdict]
+    presentation = (
+        DoctorVerdict.ATTENTION
+        if check.reason_code in {"evidence_missing", "evidence_stale"}
+        else check.verdict
+    )
+    raw_mark, _label, verdict_styles = _PRESENTATION[presentation]
     mark = term.style(
         term.glyph(raw_mark, stream),
         *verdict_styles,
@@ -341,7 +348,7 @@ def check_lines(
     return lines
 
 
-def _only_missing_or_stale_evidence(area: AreaResult) -> bool:
+def evidence_unproven(area: AreaResult) -> bool:
     if area.verdict is not DoctorVerdict.FAILED:
         return False
     nonpassing = tuple(
@@ -372,7 +379,7 @@ def installation_paused(areas: Iterable[AreaResult]) -> bool:
 
 def tally(areas: Iterable[AreaResult]) -> str:
     members = tuple(areas)
-    unproven = sum(_only_missing_or_stale_evidence(area) for area in members)
+    unproven = sum(evidence_unproven(area) for area in members)
     failed = (
         sum(area.verdict is DoctorVerdict.FAILED for area in members) - unproven
     )
@@ -409,6 +416,7 @@ __all__ = [
     "area_line",
     "check_lines",
     "detail_for_counts",
+    "evidence_unproven",
     "installation_paused",
     "message_for_reason",
     "tally",

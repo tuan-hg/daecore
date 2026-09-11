@@ -7,7 +7,7 @@ import sys
 
 from daecore import term
 from daecore.doctor.deep.contracts import DeepDoctorResult
-from daecore.doctor.rendering import area_line, check_lines, tally
+from daecore.doctor.rendering import area_line, check_lines, evidence_unproven, tally
 from daecore.doctor.standard.contracts import DoctorVerdict
 
 
@@ -37,7 +37,7 @@ def render_human(result: DeepDoctorResult, *, verbose: bool = False, stream=None
     term.header("Deep diagnosis", stream=output)
     lines: list[str] = []
     for area in result.areas:
-        lines.append(area_line(area.name, area.verdict, stream=output))
+        lines.append(area_line(area.name, area.verdict, stream=output, unproven=evidence_unproven(area)))
         for check in area.checks:
             lines.extend(
                 check_lines(

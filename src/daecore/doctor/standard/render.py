@@ -9,6 +9,7 @@ from daecore import term
 from daecore.doctor.rendering import (
     area_line,
     check_lines,
+    evidence_unproven,
     installation_paused,
     tally,
 )
@@ -30,8 +31,11 @@ def _detail_lines(
     if installation_paused(result.areas):
         lines.append(term.style(_DISABLED_NOTICE, "dim", stream=stream))
     for area in result.areas:
-        lines.append(area_line(area.name, area.verdict, stream=stream))
+        unproven = evidence_unproven(area)
+        lines.append(area_line(area.name, area.verdict, stream=stream, unproven=unproven))
         if area.verdict is DoctorVerdict.PASS:
+            continue
+        if unproven and not verbose:
             continue
         for check in area.checks:
             if check.verdict is DoctorVerdict.PASS:
@@ -44,6 +48,11 @@ def _detail_lines(
                     stream=stream,
                 )
             )
+    if not verbose and any(evidence_unproven(area) for area in result.areas):
+        lines.extend(term._wrap_text(
+            'Health evidence needs refreshing. Run `daecore doctor --deep` for current checks.',
+            width,
+        ))
     return lines
 
 
@@ -58,12 +67,20 @@ def render_human(
         "\n".join(_detail_lines(result, verbose=verbose, stream=output)),
         stream=output,
     )
+    only_unproven = (
+        result.completed
+        and any(evidence_unproven(area) for area in result.areas)
+        and all(
+            area.verdict is not DoctorVerdict.FAILED or evidence_unproven(area)
+            for area in result.areas
+        )
+    )
     term.summary(
         tally(result.areas),
         elapsed=term._fmt_secs(result.duration_ms / 1000),
         ok=(
             None
-            if result.verdict is DoctorVerdict.ATTENTION
+            if result.verdict is DoctorVerdict.ATTENTION or only_unproven
             else result.verdict
             in {
                 DoctorVerdict.PASS,

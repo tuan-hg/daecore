@@ -64,6 +64,47 @@ def test_standard_result_always_projects_the_catalogs_nine_areas_in_order() -> N
     assert result.verdict.value == "pass"
 
 
+def test_stale_checks_are_unverified_with_one_refresh_hint():
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.standard.engine import assemble_standard_result
+    from daecore.doctor.standard.render import render_human
+
+    checks = tuple(
+        _check(area, check_id=f'test.{index}', verdict='failed', reason_code='evidence_stale')
+        for index, area in enumerate(AssuranceArea)
+    )
+    result = assemble_standard_result(
+        checks, completed=True, evidence_persisted=True, duration_ms=1,
+    )
+    output = _Utf8Stream()
+    render_human(result, stream=output)
+    text = output.getvalue()
+    assert text.count('UNVERIFIED') == 9
+    assert 'FAILED' not in text and '✗' not in text
+    assert text.count('daecore doctor --deep') == 1
+    assert result.verdict.value == 'failed', 'presentation must not grant a healthy verdict'
+    assert all(check['verdict'] == 'failed' for area in result.as_dict()['areas'] for check in area['checks'])
+
+
+def test_real_fault_stays_failed_beside_stale_evidence():
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.standard.engine import assemble_standard_result
+    from daecore.doctor.standard.render import render_human
+
+    checks = tuple(
+        _check(area, check_id=f'test.{index}', verdict='failed', reason_code=(
+            'storage_integrity_failed' if index == 2 else 'evidence_stale'
+        )) for index, area in enumerate(AssuranceArea)
+    )
+    result = assemble_standard_result(checks, completed=True, evidence_persisted=True, duration_ms=1)
+    output = _Utf8Stream()
+    render_human(result, stream=output)
+    text = output.getvalue()
+    assert text.count('FAILED') == 1
+    assert 'Encrypted storage failed its structural integrity check.' in text
+    assert '1 component failed' in text
+
+
 def test_area_rollup_is_fail_then_attention_then_pass_then_not_applicable() -> None:
     from daecore.assurance.contracts import AssuranceArea
     from daecore.doctor.standard.contracts import DoctorVerdict
