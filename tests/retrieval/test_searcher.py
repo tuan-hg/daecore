@@ -20,53 +20,33 @@ class SearcherLifecycleTests(unittest.TestCase):
         self.assertIsNone(instance.drift_report)
 
 
+def _fuse(rankings, k=60):
+    return list(searcher.SemanticSearcher._rrf_scores([[(atom, rank) for rank, atom in enumerate(rows, 1)] for rows in rankings], k))
+
+
 class RrfFuseTests(unittest.TestCase):
     def test_basic(self):
-        fused = searcher.SemanticSearcher._rrf_fuse([[0, 1, 2], [0, 2, 1]], k=60)
+        fused = _fuse([[0, 1, 2], [0, 2, 1]], k=60)
         self.assertEqual(fused[0], 0)
         self.assertEqual(set(fused[1:]), {1, 2})
 
     def test_head_agreement(self):
-        fused = searcher.SemanticSearcher._rrf_fuse([[5, 3, 1], [5, 2, 4]], k=60)
+        fused = _fuse([[5, 3, 1], [5, 2, 4]], k=60)
         self.assertEqual(fused[0], 5)
         self.assertEqual(set(fused), {1, 2, 3, 4, 5})
 
     def test_union_of_singletons(self):
-        fused = searcher.SemanticSearcher._rrf_fuse([[1], [2]], k=60)
+        fused = _fuse([[1], [2]], k=60)
         self.assertEqual(set(fused), {1, 2})
 
     def test_k_canonical(self):
         self.assertEqual(searcher.RRF_K_DEFAULT, 60)
 
     def test_empty(self):
-        self.assertEqual(searcher.SemanticSearcher._rrf_fuse([[], []], k=60), [])
-        self.assertEqual(searcher.SemanticSearcher._rrf_fuse([[5]], k=60), [5])
+        self.assertEqual(_fuse([[], []], k=60), [])
+        self.assertEqual(_fuse([[5]], k=60), [5])
 
 
-
-
-class FtsQueryTests(unittest.TestCase):
-    def test_drops_short_tokens_and_punct(self):
-        # `_fts_query` keeps tokens whose word-only length is >= 2.
-        self.assertEqual(searcher._fts_query('a! b?'), '""')  # both 1-char post-strip
-        self.assertEqual(searcher._fts_query('foo bar'), '"foo" OR "bar"')
-        # Hyphenated identifiers must split into both halves so each
-        # part can match the FTS5-tokenized index. The naïve form
-        # concatenates `idr-007` → `idr007`, which never matches `idr`
-        # / `007` as separate tokens in the index.
-        self.assertEqual(searcher._fts_query('idr-007'), '"idr" OR "007"')
-
-    def test_fts_query_quotes_reserved_operators(self):
-        self.assertEqual(
-            searcher._fts_query('why not this'),
-            '"why" OR "not" OR "this"',
-        )
-
-    def test_caps_oversized_query(self):
-        # Cap to prevent unbounded FTS expressions DoSing the engine.
-        big = ' '.join(f't{i}' for i in range(100))
-        out = searcher._fts_query(big)
-        self.assertEqual(len(out.split(' OR ')), 32)
 
 
 class QueryVariantTests(unittest.TestCase):

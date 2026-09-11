@@ -309,6 +309,7 @@ def run_stdio() -> None:
 
     _common_boot(start_lifecycle_services=False)
     import anyio
+
     from daecore.server.response_write import serve_stdio
 
     anyio.run(serve_stdio, _server_mod().mcp)

@@ -11,8 +11,8 @@ from datetime import UTC, datetime, timedelta
 
 from daecore.memory.lifecycle import (
     AUTO_LONG_RENEWAL,
-    RETURN_RANK_METADATA_KEY,
     LONG_DORMANCY,
+    RETURN_RANK_METADATA_KEY,
     SHORT_DORMANCY,
     Attention,
     MemoryTier,

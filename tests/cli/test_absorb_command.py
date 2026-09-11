@@ -17,8 +17,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from tests._helpers.model_stubs import model_free_release_stack
-
 import pytest
 
 from daecore.cli import exit_codes
@@ -26,6 +24,7 @@ from daecore.cli.absorb_commands import cmd_absorb
 from daecore.retrieval import indexer
 from daecore.storage.index_generations import index_exists
 from daecore.workspace.registry import load_registry
+from tests._helpers.model_stubs import model_free_release_stack
 
 pytestmark = pytest.mark.usefixtures('absorb_authority')
 

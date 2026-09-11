@@ -19,6 +19,7 @@ from unittest import mock
 
 import numpy as np
 import pytest
+
 from tests._helpers.model_stubs import model_free_release_stack
 
 _SRC = str(Path(__file__).resolve().parents[2] / "src")

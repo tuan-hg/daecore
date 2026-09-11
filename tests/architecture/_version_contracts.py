@@ -737,8 +737,8 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/retrieval/prefix_selection.py:reader:schema=3': 1,
         'src/daecore/retrieval/prefix_selection.py:writer:schema=3': 1,
         'src/daecore/observability/semconv.py:reader:version=2': 1,
-        'src/daecore/server/__init__.py:writer:schema_version=1': 3,
-        'src/daecore/server/__init__.py:writer:schema_version=2': 1,
+        'src/daecore/server/__init__.py:writer:schema_version=1': 1,
+        'src/daecore/server/__init__.py:writer:schema_version=2': 3,
     }),
     **_literal_group(disposition='retrieval-evaluation', rows={
         "src/daecore/inference/classifier.py:constructor:classifier_version='gliclass-std-base-v3-daecore-5facet-qint8-v2'": 1,
@@ -778,6 +778,12 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
 
 
 NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
+    'src/daecore/retrieval/candidate_cache.py:reader:canonical_revision=0': LiteralExclusion(
+        1, 'lower bound of a mutable memory change counter, not a format version',
+    ),
+    'src/daecore/retrieval/searcher.py:reader:canonical_revision=0': LiteralExclusion(
+        3, 'mutable memory change counter; zero denotes no canonical reader',
+    ),
     'src/daecore/memory/sqlcipher_backend.py:reader:revision=0': LiteralExclusion(
         count=1,
         reason='absence sentinel before the named reference-index rebuild revision',

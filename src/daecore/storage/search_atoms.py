@@ -1,7 +1,9 @@
 """Unique exact-text search entries and their canonical chunk references.
 
-Canonical chunk identities stay unchanged. FTS and vectors belong to one
-text entry; transactional triggers remove them only after its last reference.
+Canonical chunk identities stay unchanged. Keyword data, the compact vector and its
+sign code belong to one text entry; transactional triggers remove them only
+after its last reference. Sign codes are partitioned per search scope so a
+scoped query scans only the codes it may return.
 """
 from __future__ import annotations
 
@@ -11,9 +13,15 @@ import sqlite3
 from itertools import islice
 
 from daecore.sqlite_identity import sql_contract_tokens
+from daecore.storage.lexical import BLOCK_ROWS as CODE_BLOCK_ROWS
+from daecore.storage.lexical import DDL as LEXICAL_DDL
+from daecore.storage.lexical import DELETE_BODY, INSERT_BODY
+from daecore.storage.lexical import initialize as initialize_lexical
 
-# Stable vector-block ownership for bounded reads and cache invalidation.
+# Float32 rows are invalidated per block so a write retires a bounded set of
+# cached accurate rows, never the whole generation.
 DENSE_BLOCK_ROWS = 2048
+# Sign-code blocks and keyword eligibility use the same atom bitmap geometry.
 
 # The fields read by ChunkSelection. Keep the hot membership scan separate
 # from the much wider provenance row, with one transactional projection.
@@ -32,14 +40,56 @@ _ADVANCE_SEARCH_REVISION = """INSERT INTO daecore_meta(key, value) VALUES ('sear
     ON CONFLICT(key) DO UPDATE SET value=CAST(daecore_meta.value AS INTEGER)+1;"""
 
 
+def code_bytes(embed_dim: int) -> int:
+    """Sign-code width: one bit per dimension, padded to whole 64-bit words."""
+    if type(embed_dim) is not int or embed_dim < 1:
+        raise ValueError('embedding dimension must be a positive integer')
+    return -(-embed_dim // 64) * 8
+
+
+def sign_codes(vectors, embed_dim: int):
+    """Little-endian packed sign bits, one row per vector, as a uint8 matrix."""
+    import numpy as np
+
+    matrix = np.asarray(vectors, dtype='<f4')
+    if matrix.ndim == 1:
+        matrix = matrix[None, :]
+    if matrix.ndim != 2 or matrix.shape[1] != embed_dim:
+        raise ValueError('sign codes require vectors of the index dimension')
+    packed = np.packbits(matrix > 0, axis=1, bitorder='little')
+    width = code_bytes(embed_dim)
+    if packed.shape[1] < width:
+        packed = np.concatenate((packed, np.zeros((len(packed), width - packed.shape[1]), dtype=np.uint8)), axis=1)
+    return np.ascontiguousarray(packed)
+
+
 def _scope_sql(alias: str) -> str:
     return (f"CASE WHEN {alias}.memory_id IS NOT NULL THEN 'memory' "
             f"ELSE 'corpus:' || COALESCE({alias}.workspace_id, '') END")
 
 
+def _searchable_sql(alias: str) -> str:
+    """An occurrence that dense discovery may return: current memory or live corpus."""
+    return (f'{alias}.invalid_at IS NULL AND {alias}.served_to IS NULL AND '
+            f"({alias}.memory_id IS NOT NULL OR {alias}.corpus_state='live')")
+
+
 def _advance_scope_sql(alias: str) -> str:
     return (f'INSERT INTO search_scope_revisions(scope, revision) VALUES ({_scope_sql(alias)}, 1) '
             'ON CONFLICT(scope) DO UPDATE SET revision=revision+1;')
+
+
+def _withdraw_scope_sql(alias: str, condition: str = '1') -> str:
+    """Invalidate in-flight reads only when an occurrence may have been withdrawn."""
+    return (
+        'INSERT INTO search_scope_revisions(scope, revision) '
+        f"SELECT 'withdraw:' || {_scope_sql(alias)}, 1 WHERE {_searchable_sql(alias)} AND ({condition}) "
+        'ON CONFLICT(scope) DO UPDATE SET revision=revision+1;'
+    )
+
+
+def _code_block_sql(scope_sql: str, atom_sql: str) -> str:
+    return f"'codes:' || ({scope_sql}) || ':' || ({atom_sql} / {CODE_BLOCK_ROWS})"
 
 
 def _vector_revision_sql(alias: str) -> str:
@@ -52,14 +102,83 @@ def _vector_revision_sql(alias: str) -> str:
     )
 
 
+def _partition_insert_sql(alias: str) -> str:
+    """Admit one occurrence's scope row when it is searchable and coded."""
+    scope = _scope_sql(alias)
+    return (
+        'INSERT INTO search_scope_codes(scope, atom_id, code) '
+        f'SELECT {scope}, {alias}.atom_id, v.code FROM vec_codes v '
+        f'WHERE v.rowid={alias}.atom_id AND {_searchable_sql(alias)} '
+        f'AND NOT EXISTS (SELECT 1 FROM search_scope_codes s WHERE s.scope={scope} AND s.atom_id={alias}.atom_id); '
+    )
+
+
+def _partition_delete_sql(alias: str) -> str:
+    """Retire one occurrence's scope row when no searchable occurrence remains there."""
+    scope = _scope_sql(alias)
+    remaining = (
+        'EXISTS (SELECT 1 FROM chunk_search_atoms r WHERE r.atom_id={atom} '
+        f'AND {_scope_sql("r")}={scope} AND {_searchable_sql("r")})'
+    ).format(atom=f'{alias}.atom_id')
+    return (
+        f'DELETE FROM search_scope_codes WHERE scope={scope} AND atom_id={alias}.atom_id AND NOT {remaining}; '
+    )
+
+
+def _partition_revision_sql(alias: str) -> str:
+    # The global counter never resets inside a generation. Recreating an
+    # emptied block therefore cannot reuse an old cache key, even though its
+    # dead directory entry is removed immediately.
+    key = _code_block_sql(f'{alias}.scope', f'{alias}.atom_id')
+    return (
+        _ADVANCE_SEARCH_REVISION
+        + 'INSERT INTO search_scope_revisions(scope,revision) '
+        f"SELECT {key}, CAST(value AS INTEGER) FROM daecore_meta WHERE key='search_revision' "
+        'ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision; '
+        f'DELETE FROM search_scope_revisions WHERE scope={key} AND NOT EXISTS ('
+        'SELECT 1 FROM search_scope_codes s '
+        f'WHERE s.scope={alias}.scope AND s.atom_id>=({alias}.atom_id/{CODE_BLOCK_ROWS})*{CODE_BLOCK_ROWS} '
+        f'AND s.atom_id<({alias}.atom_id/{CODE_BLOCK_ROWS}+1)*{CODE_BLOCK_ROWS}); '
+    )
+
+
 _VECTOR_TRIGGERS = (
+    'CREATE TRIGGER IF NOT EXISTS scope_code_insert AFTER INSERT ON search_scope_codes '
+    f'BEGIN {_partition_revision_sql("NEW")} END',
+    'CREATE TRIGGER IF NOT EXISTS scope_code_delete AFTER DELETE ON search_scope_codes '
+    f'BEGIN {_partition_revision_sql("OLD")} END',
+    'CREATE TRIGGER IF NOT EXISTS scope_code_update AFTER UPDATE ON search_scope_codes '
+    'WHEN OLD.scope<>NEW.scope OR OLD.atom_id<>NEW.atom_id OR OLD.code IS NOT NEW.code '
+    f'BEGIN {_partition_revision_sql("OLD")} {_partition_revision_sql("NEW")} END',
+
     f'CREATE TRIGGER IF NOT EXISTS vector_revision_insert AFTER INSERT ON vec_chunks '
     f'BEGIN {_ADVANCE_SEARCH_REVISION} {_vector_revision_sql("NEW")} END',
+    # A vector without a matching code is invisible to dense discovery until
+    # the writer re-codes it; a stale code can never outlive its vector.
     f'CREATE TRIGGER IF NOT EXISTS vector_revision_delete AFTER DELETE ON vec_chunks '
-    f'BEGIN {_ADVANCE_SEARCH_REVISION} {_vector_revision_sql("OLD")} END',
+    f'BEGIN {_ADVANCE_SEARCH_REVISION} {_vector_revision_sql("OLD")} '
+    'DELETE FROM vec_codes WHERE rowid=OLD.rowid; END',
     'CREATE TRIGGER IF NOT EXISTS vector_revision_update AFTER UPDATE ON vec_chunks '
     'WHEN OLD.rowid<>NEW.rowid OR OLD.embedding IS NOT NEW.embedding '
-    f'BEGIN {_ADVANCE_SEARCH_REVISION} {_vector_revision_sql("OLD")} {_vector_revision_sql("NEW")} END',
+    f'BEGIN {_ADVANCE_SEARCH_REVISION} {_vector_revision_sql("OLD")} {_vector_revision_sql("NEW")} '
+    'DELETE FROM vec_codes WHERE rowid IN (OLD.rowid, NEW.rowid); END',
+    # Sign codes fan out into every searchable scope of their text. Trigger
+    # bodies inherit the firing statement's conflict policy, so partition
+    # rows are guarded with NOT EXISTS rather than OR IGNORE.
+    'CREATE TRIGGER IF NOT EXISTS code_partition_insert AFTER INSERT ON vec_codes BEGIN '
+    'INSERT INTO search_scope_codes(scope, atom_id, code) '
+    f'SELECT DISTINCT {_scope_sql("r")}, NEW.rowid, NEW.code FROM chunk_search_atoms r '
+    f'WHERE r.atom_id=NEW.rowid AND {_searchable_sql("r")} AND NOT EXISTS '
+    f'(SELECT 1 FROM search_scope_codes s WHERE s.scope={_scope_sql("r")} AND s.atom_id=NEW.rowid); END',
+    'CREATE TRIGGER IF NOT EXISTS code_partition_delete BEFORE DELETE ON vec_codes BEGIN '
+    'DELETE FROM search_scope_codes WHERE atom_id=OLD.rowid; END',
+    'CREATE TRIGGER IF NOT EXISTS code_partition_update AFTER UPDATE ON vec_codes '
+    'WHEN OLD.rowid<>NEW.rowid OR OLD.code IS NOT NEW.code BEGIN '
+    'DELETE FROM search_scope_codes WHERE atom_id=OLD.rowid; '
+    'INSERT INTO search_scope_codes(scope, atom_id, code) '
+    f'SELECT DISTINCT {_scope_sql("r")}, NEW.rowid, NEW.code FROM chunk_search_atoms r '
+    f'WHERE r.atom_id=NEW.rowid AND {_searchable_sql("r")} AND NOT EXISTS '
+    f'(SELECT 1 FROM search_scope_codes s WHERE s.scope={_scope_sql("r")} AND s.atom_id=NEW.rowid); END',
 )
 
 # Ranking and eligibility changes invalidate a query. Build progress, health,
@@ -108,22 +227,16 @@ _DDL = (
             r.timeline_at,
             (SELECT content FROM search_atoms a WHERE a.atom_id=r.atom_id) AS content
         FROM chunk_search_atoms r""",
-    """CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
-        content, content='search_atoms', content_rowid='atom_id', tokenize='unicode61'
-    )""",
     _VECTOR_VIEW_DDL,
-    """CREATE TRIGGER IF NOT EXISTS search_atoms_insert AFTER INSERT ON search_atoms
-        BEGIN
-            INSERT INTO chunks_fts(rowid, content) VALUES(NEW.atom_id, NEW.content);
-        END""",
+    f"""CREATE TRIGGER IF NOT EXISTS search_atoms_insert AFTER INSERT ON search_atoms
+        BEGIN {INSERT_BODY} END""",
     """CREATE TRIGGER IF NOT EXISTS search_atoms_immutable BEFORE UPDATE ON search_atoms
         BEGIN
             SELECT RAISE(ABORT, 'search text entries are immutable');
         END""",
-    """CREATE TRIGGER IF NOT EXISTS search_atoms_delete AFTER DELETE ON search_atoms
+    f"""CREATE TRIGGER IF NOT EXISTS search_atoms_delete AFTER DELETE ON search_atoms
         BEGIN
-            INSERT INTO chunks_fts(chunks_fts, rowid, content)
-                VALUES('delete', OLD.atom_id, OLD.content);
+            {DELETE_BODY}
             DELETE FROM vec_chunks WHERE rowid=OLD.atom_id;
         END""",
     """CREATE TRIGGER IF NOT EXISTS chunks_delete_search AFTER DELETE ON chunks
@@ -131,11 +244,12 @@ _DDL = (
             DELETE FROM chunk_search_atoms WHERE chunk_id=OLD.id;
         END""",
     f"""CREATE TRIGGER IF NOT EXISTS chunk_search_insert AFTER INSERT ON chunk_search_atoms
-        BEGIN {_ADVANCE_SEARCH_REVISION} {_advance_scope_sql('NEW')} END""",
+        BEGIN {_ADVANCE_SEARCH_REVISION} {_advance_scope_sql('NEW')} {_partition_insert_sql('NEW')} END""",
     f"""CREATE TRIGGER IF NOT EXISTS chunk_search_delete_orphan
         AFTER DELETE ON chunk_search_atoms
         BEGIN
-            {_ADVANCE_SEARCH_REVISION} {_advance_scope_sql('OLD')}
+            {_ADVANCE_SEARCH_REVISION} {_advance_scope_sql('OLD')} {_partition_delete_sql('OLD')}
+            {_withdraw_scope_sql('OLD')}
             DELETE FROM search_atoms WHERE atom_id=OLD.atom_id AND NOT EXISTS (
                 SELECT 1 FROM chunk_search_atoms WHERE atom_id=OLD.atom_id
             );
@@ -146,6 +260,9 @@ _DDL = (
             OR {' OR '.join(f'OLD.{field} IS NOT NEW.{field}' for field in _OCCURRENCE_FIELDS)}
         BEGIN
             {_ADVANCE_SEARCH_REVISION} {_advance_scope_sql('OLD')} {_advance_scope_sql('NEW')}
+            {_withdraw_scope_sql('OLD', 'OLD.atom_id<>NEW.atom_id OR OLD.chunk_id<>NEW.chunk_id OR ' +
+                                 ' OR '.join(f'OLD.{field} IS NOT NEW.{field}' for field in _ELIGIBILITY_FIELDS))}
+            {_partition_delete_sql('OLD')} {_partition_insert_sql('NEW')}
             DELETE FROM search_atoms WHERE atom_id=OLD.atom_id AND NOT EXISTS (
                 SELECT 1 FROM chunk_search_atoms WHERE atom_id=OLD.atom_id
             );
@@ -168,10 +285,40 @@ _DDL = (
 )
 
 _SCHEMA_CONTRACTS = {}
-for _statement in _DDL:
+for _statement in (*_DDL, *LEXICAL_DDL):
     _tokens = sql_contract_tokens(_statement.replace('IF NOT EXISTS ', '', 1))
     if _tokens[1] != 'virtual':
         _SCHEMA_CONTRACTS[_tokens[2]] = (_tokens[1], _tokens)
+
+_CODE_TRIGGER_PREFIXES = ('vector_revision_', 'code_partition_', 'scope_code_')
+
+
+def code_table_ddl(embed_dim: int) -> tuple[str, ...]:
+    """Sign codes per text and per searchable scope, with their width enforced.
+
+    The atom index serves code retirement: a retired vector drops its rows
+    from every scope, and without it each retirement scans the whole
+    partition table (measured at 224 ms per deleted row on 316k rows).
+    """
+    width = code_bytes(embed_dim)
+    check = f"CHECK(typeof(code)='blob' AND length(code)={width})"
+    return (
+        f'CREATE TABLE IF NOT EXISTS vec_codes (rowid INTEGER PRIMARY KEY, code BLOB NOT NULL {check})',
+        'CREATE TABLE IF NOT EXISTS search_scope_codes ('
+        f'scope TEXT NOT NULL, atom_id INTEGER NOT NULL, code BLOB NOT NULL {check}, '
+        'PRIMARY KEY (scope, atom_id)) WITHOUT ROWID',
+        'CREATE INDEX IF NOT EXISTS search_scope_code_atom ON search_scope_codes(atom_id)',
+    )
+
+
+def code_schema_matches(conn, embed_dim: int) -> bool:
+    """Check code widths and the retirement index without reading payloads."""
+    for statement in code_table_ddl(embed_dim):
+        expected = sql_contract_tokens(statement.replace(' IF NOT EXISTS', ''))
+        row = conn.execute('SELECT sql FROM sqlite_master WHERE type=? AND name=?', expected[1:3]).fetchone()
+        if not (row and row[0] and sql_contract_tokens(row[0]) == expected):
+            return False
+    return True
 
 
 def search_schema_faults(conn) -> list[str]:
@@ -179,7 +326,7 @@ def search_schema_faults(conn) -> list[str]:
     present = {row[0]: (row[1], row[2]) for row in conn.execute('SELECT name, type, sql FROM sqlite_master')}
     faults = []
     for name, (kind, expected) in _SCHEMA_CONTRACTS.items():
-        if name.startswith('vector_revision_') and 'vec_chunks' not in present:
+        if name.startswith(_CODE_TRIGGER_PREFIXES) and ('vec_chunks' not in present or 'vec_codes' not in present):
             continue  # Missing dense storage has its own lane-degradation contract.
         actual_kind, definition = present.get(name, (None, None))
         try:
@@ -188,12 +335,6 @@ def search_schema_faults(conn) -> list[str]:
             matches = False
         if not matches:
             faults.append(name)
-    # A missing lexical/vector lane has its own degraded-service policy. When
-    # present, it must use the shared-text layout rather than the old chunks FTS.
-    if present.get('chunks_fts', (None,))[0] == 'table':
-        columns = {str(row[1]) for row in conn.execute('PRAGMA table_info(chunks_fts)')}
-        if columns != {'content'}:
-            faults.append('chunks_fts columns')
     return sorted(faults)
 
 
@@ -225,14 +366,47 @@ def search_integrity_faults(conn) -> list[str]:
             'SELECT 1 FROM vec_chunks v LEFT JOIN search_atoms a ON a.atom_id=v.rowid '
             'WHERE a.atom_id IS NULL LIMIT 1'
         ),
+        'vector without sign code': (
+            'SELECT 1 FROM vec_chunks v LEFT JOIN vec_codes c ON c.rowid=v.rowid '
+            'WHERE c.rowid IS NULL LIMIT 1'
+        ),
+        'sign code without vector': (
+            'SELECT 1 FROM vec_codes c LEFT JOIN vec_chunks v ON v.rowid=c.rowid '
+            'WHERE v.rowid IS NULL LIMIT 1'
+        ),
+        'searchable occurrence without scope code': (
+            'SELECT 1 FROM chunk_search_atoms r JOIN vec_codes v ON v.rowid=r.atom_id '
+            f'WHERE {_searchable_sql("r")} AND NOT EXISTS (SELECT 1 FROM search_scope_codes s '
+            f'WHERE s.scope={_scope_sql("r")} AND s.atom_id=r.atom_id AND s.code=v.code) LIMIT 1'
+        ),
+        'scope code without searchable occurrence': (
+            'SELECT 1 FROM search_scope_codes s WHERE NOT EXISTS (SELECT 1 FROM chunk_search_atoms r '
+            f'WHERE r.atom_id=s.atom_id AND {_scope_sql("r")}=s.scope AND {_searchable_sql("r")}) LIMIT 1'
+        ),
     }
     return [name for name, query in checks.items() if conn.execute(query).fetchone()]
+
+
+def scope_codes_missing(conn) -> bool:
+    """Check every searchable vector's partition and its discovery directory.
+
+    This runs at generation load, not per query. One healthy partition must
+    not conceal a missing scope or block. Sealed-only vectors need no code.
+    """
+    return conn.execute(
+        'SELECT 1 FROM chunk_search_atoms r JOIN vec_chunks v ON v.rowid=r.atom_id '
+        f'WHERE {_searchable_sql("r")} AND NOT EXISTS ('
+        'SELECT 1 FROM search_scope_codes s JOIN vec_codes c ON c.rowid=s.atom_id '
+        f'JOIN search_scope_revisions d ON d.scope={_code_block_sql("s.scope", "s.atom_id")} '
+        f'WHERE s.scope={_scope_sql("r")} AND s.atom_id=r.atom_id AND s.code=c.code) LIMIT 1',
+    ).fetchone() is not None
 
 
 def init_search_schema(conn) -> None:
     """Create search ownership after the canonical chunks and vector tables."""
     for statement in _DDL:
         conn.execute(statement)
+    initialize_lexical(conn)
 
 
 def init_vector_view(conn) -> None:
@@ -242,10 +416,10 @@ def init_vector_view(conn) -> None:
 
 
 def advance_search_revision(conn) -> None:
-    """Invalidate every vector block after full table replacement."""
+    """Invalidate every vector block and code partition after full table replacement."""
     conn.execute(_ADVANCE_SEARCH_REVISION)
-    conn.execute("INSERT INTO search_scope_revisions VALUES('vectors', 1) "
-                 'ON CONFLICT(scope) DO UPDATE SET revision=revision+1')
+    conn.executemany("INSERT INTO search_scope_revisions VALUES(?, 1) "
+                     'ON CONFLICT(scope) DO UPDATE SET revision=revision+1', [('vectors',), ('codes',)])
 
 
 def search_revision(conn, *, workspace_ids=None, include_memory=True, include_vectors=True) -> int:
@@ -271,6 +445,21 @@ def search_revision(conn, *, workspace_ids=None, include_memory=True, include_ve
     if not str(value).isdecimal():
         raise ValueError('the search revision is invalid')
     return int(value)
+
+
+def withdrawal_revision(conn, *, workspace_ids=None, include_memory=True) -> int:
+    """A scoped watermark for deletions or eligibility changes, excluding additions."""
+    if workspace_ids is None:
+        return int(conn.execute(
+            "SELECT COALESCE(sum(revision), 0) FROM search_scope_revisions WHERE scope GLOB 'withdraw:*'",
+        ).fetchone()[0])
+    scopes = ['withdraw:corpus:' + workspace for workspace in sorted(set(workspace_ids))]
+    if include_memory:
+        scopes.append('withdraw:memory')
+    return sum(row[0] for row in conn.execute(
+        'SELECT revision FROM search_scope_revisions WHERE scope IN (SELECT value FROM json_each(?))',
+        (json.dumps(scopes),),
+    ))
 
 
 def chunk_vector_relation(conn) -> str:
@@ -325,8 +514,26 @@ def bind_chunk_text(conn, *, chunk_id: str, content: str) -> int:
     return atom_id
 
 
+def _write_codes(conn, rows) -> None:
+    """Store sign codes for freshly written vectors, in the same transaction."""
+    if not rows:
+        return
+    from daecore.storage.vector_encoding import PEAK_BYTES, unpack_embeddings
+
+    # The vector table's CHECK constraint already refused any payload whose
+    # width differs from the index dimension, so the first row fixes it.
+    dimension = len(bytes(rows[0][1])) - PEAK_BYTES
+    atom_ids = [int(atom_id) for atom_id, _ in rows]
+    matrix = unpack_embeddings([bytes(payload) for _, payload in rows], dimension)
+    codes = sign_codes(matrix, dimension)
+    conn.executemany(
+        'INSERT INTO vec_codes(rowid, code) VALUES (?, ?) ON CONFLICT(rowid) DO UPDATE SET code=excluded.code',
+        ((atom_id, sqlite3.Binary(codes[index].tobytes())) for index, atom_id in enumerate(atom_ids)),
+    )
+
+
 def insert_chunk_vectors(conn, rows) -> int:
-    """Store one vector per text, accepting bounded windows of chunk rowids.
+    """Store one vector and sign code per text, accepting bounded windows of chunk rowids.
 
     A new occurrence reuses an existing vector. Repair is a single-text
     operation (replace_chunk_vector); a batch cannot supply conflicting
@@ -358,6 +565,7 @@ def insert_chunk_vectors(conn, rows) -> int:
             ((atom_id, sqlite3.Binary(payload)) for atom_id, payload in vectors.items()),
         )
         if vectors:
+            _write_codes(conn, list(vectors.items()))
             written += len(vectors)
     return written
 
@@ -379,8 +587,24 @@ def replace_chunk_vector(conn, chunk_rowid: int, payload: bytes) -> bool:
         raise KeyError('vector repair requires an indexed chunk text reference')
     atom_id, existing = row
     if existing is not None and bytes(existing) == payload:
-        return False
+        from daecore.storage.vector_encoding import unpack_embedding
+
+        vector = unpack_embedding(payload)
+        expected = sign_codes(vector, len(vector))[0].tobytes()
+        code = conn.execute('SELECT code FROM vec_codes WHERE rowid=?', (atom_id,)).fetchone()
+        expected_scopes = {row[0] for row in conn.execute(
+            f'SELECT DISTINCT {_scope_sql("r")} FROM chunk_search_atoms r '
+            f'WHERE r.atom_id=? AND {_searchable_sql("r")}', (atom_id,),
+        )}
+        actual_scopes = dict(conn.execute('SELECT scope, code FROM search_scope_codes WHERE atom_id=?', (atom_id,)))
+        if (code is not None and bytes(code[0]) == expected and set(actual_scopes) == expected_scopes
+                and all(bytes(value) == expected for value in actual_scopes.values())):
+            return False
+        # Reinsert through the ordinary vector triggers: they retire stale
+        # codes and invalidate both candidate and row caches transactionally.
+        conn.execute('DELETE FROM vec_chunks WHERE rowid=?', (atom_id,))
     conn.execute('INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?) '
                  'ON CONFLICT(rowid) DO UPDATE SET embedding=excluded.embedding',
                  (atom_id, sqlite3.Binary(payload)))
+    _write_codes(conn, [(int(atom_id), payload)])
     return True

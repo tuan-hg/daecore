@@ -13,8 +13,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from tests._helpers.model_stubs import model_free_release_stack
-
 import pytest
 
 import daecore.server as server
@@ -30,6 +28,7 @@ from daecore.workspace.registry import (
 )
 from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
 from tests._config_factory import load_test_config as load_config
+from tests._helpers.model_stubs import model_free_release_stack
 
 _INDEX_KEY = b"W" * 32
 

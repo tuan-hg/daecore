@@ -100,7 +100,7 @@ def test_row_stage_reconciles_source_rebase_without_rewriting_unchanged_rows(
         )
         storage.insert_vector_batch(
             conn,
-            [(keep_rowid, storage.pack_float32([1.0, 2.0, 3.0]))],
+            [(keep_rowid, storage.pack_embedding([1.0, 2.0, 3.0]))],
         )
         conn.execute("DELETE FROM build_stages WHERE stage = 'rows'")
         conn.commit()
@@ -122,7 +122,7 @@ def test_row_stage_reconciles_source_rebase_without_rewriting_unchanged_rows(
         conn.close()
 
 
-def test_incomplete_row_stage_can_rewalk_without_duplicate_fts_rows(tmp_path: Path) -> None:
+def test_incomplete_row_stage_can_rewalk_without_duplicate_keyword_rows(tmp_path: Path) -> None:
     conn = _candidate(tmp_path / "candidate.db")
     try:
         begin_row_staging(conn)
@@ -139,7 +139,7 @@ def test_incomplete_row_stage_can_rewalk_without_duplicate_fts_rows(tmp_path: Pa
 
         assert result.staged == 1
         assert result.reused == 2
-        assert conn.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0] == 3
+        assert conn.execute("SELECT COUNT(*) FROM lexical_documents").fetchone()[0] == 3
     finally:
         conn.close()
 
@@ -159,7 +159,7 @@ def test_source_rebase_refreshes_metadata_without_reembedding(tmp_path: Path) ->
         rowid = int(
             conn.execute("SELECT rowid FROM chunks WHERE id = ?", (chunk_id,)).fetchone()[0]
         )
-        packed = storage.pack_float32([1.0, 2.0, 3.0])
+        packed = storage.pack_embedding([1.0, 2.0, 3.0])
         storage.insert_vector_batch(conn, [(rowid, packed)])
         conn.execute("DELETE FROM build_stages WHERE stage = 'rows'")
         conn.commit()
@@ -185,7 +185,7 @@ def test_source_rebase_refreshes_metadata_without_reembedding(tmp_path: Path) ->
         ).fetchone()
         assert bytes(vector[0]) == packed
         assert conn.execute(
-            "SELECT COUNT(*) FROM chunks_fts WHERE rowid = ?", (rowid,)
+            "SELECT COUNT(*) FROM lexical_documents WHERE atom_id = ?", (rowid,)
         ).fetchone()[0] == 1
     finally:
         conn.close()

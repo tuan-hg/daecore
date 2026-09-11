@@ -326,7 +326,7 @@ def _restamp_corpus_chunks(
     """Re-run the classifier over `corpus_rows` (see `_corpus_reclassify_scope`,
     which yields both `chunks` and `chunk_parents` rows) and write the resolved
     facets back via `storage.update_chunk_classifier_stamp` --
-    NO re-embed (`vec_chunks`/`chunks_fts` are untouched). Reuses the SAME
+    No re-embedding or keyword reindexing. Reuses the same
     ingest-time planner (`_classify_and_stamp_facets`) so a deterministically
     stamped row (frontmatter/override/source-name) is left alone exactly as
     ingest would leave it; only classifier-eligible sections move, and an

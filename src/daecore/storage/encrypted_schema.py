@@ -20,8 +20,13 @@ from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.sqlite_identity import sql_contract_tokens
 from daecore.storage.query_projection import (
-    EVENT_ACTIVITY_DDL, QUERY_DDL, QUERY_INDEX_DDL, QUERY_TABLES, QUERY_TRIGGERS,
-    RECORD_QUERIES_DDL, RECORDS_FTS_DDL,
+    EVENT_ACTIVITY_DDL,
+    QUERY_DDL,
+    QUERY_INDEX_DDL,
+    QUERY_TABLES,
+    QUERY_TRIGGERS,
+    RECORD_QUERIES_DDL,
+    RECORDS_FTS_DDL,
 )
 
 # Version 13 records completed response writes. Only current formats are

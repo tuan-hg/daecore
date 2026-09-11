@@ -79,7 +79,7 @@ class RrfDeterminismTests(unittest.TestCase):
     @_PROFILE
     @given(lists=st.lists(_ROWIDS, min_size=1, max_size=4))
     def test_rrf_fuse_is_deterministic(self, lists: list[list[int]]) -> None:
-        fn = searcher.SemanticSearcher._rrf_fuse
+        fn = _fuse
         first = fn(lists, k=60)
         second = fn(lists, k=60)
         self.assertEqual(first, second)
@@ -92,7 +92,7 @@ class RrfClosureTests(unittest.TestCase):
     @_PROFILE
     @given(lists=st.lists(_ROWIDS, min_size=1, max_size=4))
     def test_rrf_output_ids_equal_input_union(self, lists: list[list[int]]) -> None:
-        fn = searcher.SemanticSearcher._rrf_fuse
+        fn = _fuse
         expected = set()
         for L in lists:
             expected.update(L)
@@ -102,7 +102,7 @@ class RrfClosureTests(unittest.TestCase):
     @_PROFILE
     @given(lists=st.lists(_ROWIDS, min_size=1, max_size=4))
     def test_rrf_output_no_duplicates(self, lists: list[list[int]]) -> None:
-        fn = searcher.SemanticSearcher._rrf_fuse
+        fn = _fuse
         result = fn(lists, k=60)
         self.assertEqual(len(result), len(set(result)))
 
@@ -118,7 +118,7 @@ class RrfSingleListIdentityTests(unittest.TestCase):
     @_PROFILE
     @given(L=_ROWIDS)
     def test_single_list_identity(self, L: list[int]) -> None:
-        result = searcher.SemanticSearcher._rrf_fuse([L], k=60)
+        result = _fuse([L], k=60)
         self.assertEqual(result, L)
 
 
@@ -134,7 +134,7 @@ class RrfUnitInvariantTests(unittest.TestCase):
         list2. X's two-list score must exceed Y's one-list score.
         """
         X, Y = 10, 20
-        fused = searcher.SemanticSearcher._rrf_fuse([[Y, X], [X]], k=60)
+        fused = _fuse([[Y, X], [X]], k=60)
         x_pos = fused.index(X)
         y_pos = fused.index(Y)
         self.assertLess(x_pos, y_pos, f'X(pos={x_pos}) should outrank Y(pos={y_pos})')
@@ -156,7 +156,7 @@ class RrfUnitInvariantTests(unittest.TestCase):
         """
         list1 = [10, 11, 12, 20]
         list2 = [13, 14, 15, 20]
-        fn = searcher.SemanticSearcher._rrf_fuse
+        fn = _fuse
 
         fused_small_k = fn([list1, list2], k=1)
         fused_large_k = fn([list1, list2], k=60)
@@ -173,7 +173,7 @@ class RrfUnitInvariantTests(unittest.TestCase):
         )
 
     def test_empty_rankings_list_returns_empty(self) -> None:
-        self.assertEqual(searcher.SemanticSearcher._rrf_fuse([], k=60), [])
+        self.assertEqual(_fuse([], k=60), [])
 
 
 # ===========================================================================
@@ -290,3 +290,7 @@ class ToResultContractTests(unittest.TestCase):
 
 if __name__ == '__main__':  # pragma: no cover
     unittest.main()
+
+
+def _fuse(rankings, k=60):
+    return list(searcher.SemanticSearcher._rrf_scores([[(atom, rank) for rank, atom in enumerate(rows, 1)] for rows in rankings], k))

@@ -412,6 +412,23 @@ def test_corpus_context_is_the_neighbourhood_not_the_document_opening(parented):
     assert positions == sorted(positions)
 
 
+@pytest.mark.parametrize('parented', [False, True])
+def test_source_context_never_mixes_equal_paths_from_other_workspaces(parented):
+    target, sibling, foreign = [corp_ref(name) for name in ('context-target', 'context-sibling', 'context-foreign')]
+    rows = []
+    for index, (reference, workspace) in enumerate(((target, 'a'), (foreign, 'b'), (sibling, 'a'))):
+        rows.append({'id': reference, 'content': f'{workspace} passage {index}',
+                     'source': 'docs', 'source_path': 'docs/same.md', 'workspace_id': workspace,
+                     'source_uid': 'source-' + workspace, 'origin': 'declared', 'passage_ordinal': index,
+                     **({'parent_id': corp_ref('same-parent')} if parented else {})})
+    conn = _index_conn(rows)
+    try:
+        context = inspect_memory(target, index_conn=conn)['context']
+        assert [row['chunk_id'] for row in context['siblings']] == [sibling]
+    finally:
+        conn.close()
+
+
 def test_stale_reference_fails_explicitly_without_substitution(tmp_path):
     store = MemoryStore(_config(tmp_path))
     _remember_typed(store, 'a very similar body', ['decision'])

@@ -80,7 +80,7 @@ def health(ctx: Context | None = None) -> str:
 
     import daecore.server as _s
     from daecore import storage
-    from daecore.retrieval.strategy import assess_index_scale
+    from daecore.retrieval.capacity import assess_capacity
 
     t0 = time.perf_counter()
     config = _s._get_config()
@@ -160,11 +160,16 @@ def health(ctx: Context | None = None) -> str:
         if profile.generation is not None
         else ''
     )
-    scale = assess_index_scale(chunk_count)
+    from daecore.retrieval.dense import capacity_snapshot
+
+    capacity = assess_capacity(chunk_count, observation=capacity_snapshot(getattr(_s._state._searcher, '_dense_cache_owner', None)))
     scale_line = (
-        f"  scale_status:  {scale.status} — {scale.notice}\n"
-        if scale.notice is not None
-        else f"  scale_status:  {scale.status}\n"
+        f"  capacity:      {capacity.state} — {capacity.notice}\n"
+        if capacity.notice is not None
+        else f"  capacity:      {capacity.state}\n"
+    ) + (
+        f"  dense_strategy: {capacity.strategy} (verified through "
+        f"{capacity.verified_max_chunks or 'unset'}, designed through {capacity.design_max_chunks or 'unset'} chunks)\n"
     )
     from daecore.retrieval.prefix_selection import calibration_status
     from daecore.retrieval.query_cache import QUERY_EMBEDDINGS

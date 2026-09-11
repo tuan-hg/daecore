@@ -4,7 +4,7 @@ Evidence search over encrypted exact-text entries.
 Two search modes:
   * `search(query_embedding, ...)` — exact dense cosine with a threshold filter,
     for callers that explicitly request the dense-only lane.
-  * `hybrid_search(query_text, query_embedding, ...)` — FTS5 BM25 and one
+  * `hybrid_search(query_text, query_embedding, ...)` — native BM25 and one
     bounded dense block pass for all forms, RRF fusion, then optional reranking.
 
 Result shape:
@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from contextlib import ExitStack, contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
 from typing import Any
@@ -32,6 +32,7 @@ from daecore.retrieval.channel_fusion import (
     RERANK_MAX,
     FusedSearchResults,
 )
+from daecore.retrieval.resource_budget import INDEX_PAGE_CACHE_KIB
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage import decode_content_types, decode_posteriors
 from daecore.storage.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
@@ -40,7 +41,7 @@ from daecore.storage.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
 class SearchResults(list):
     """Ranked exact texts with their qualification and memory-read status."""
 
-    __slots__ = ("calibration_binding", "memory_degradation", "rerank_degradation", "memory_records")
+    __slots__ = ("calibration_binding", "memory_degradation", "rerank_degradation", "memory_records", "stages")
 
     def __init__(self, *args: Any) -> None:
         super().__init__(*args)
@@ -48,6 +49,8 @@ class SearchResults(list):
         self.memory_degradation = None
         self.rerank_degradation = None
         self.memory_records = {}
+        # Content-free stage evidence for the recall packet and health windows.
+        self.stages = {}
 
 
 class RetrievalStateChanged(RuntimeError):
@@ -57,6 +60,7 @@ class RetrievalStateChanged(RuntimeError):
 @dataclass(eq=False)
 class _DenseCacheOwner:
     retired: bool = False
+    capacity: dict = field(default_factory=dict)
 
 
 def _reranking_unserved() -> bool:
@@ -101,7 +105,6 @@ _RERANK_MODES = frozenset({'replace', 'off'})
 # inside the searcher to keep module imports cheap.
 
 _QUERY_VARIANT_MAX = 3
-_QUERY_PAGE_CACHE_KIB = 32 * 1024
 
 
 _WH_WORDS = ("what", "why", "how", "where", "when", "who", "which")
@@ -223,7 +226,6 @@ class SemanticSearcher:
     def conn(self, connection):
         self._base_connection = connection
         self._dense_cache_owner = _DenseCacheOwner()
-        self._dense_cache = None
         from daecore.storage.read_pool import ReadPool
 
         if connection is not None and self.__dict__.get('_query_readers') is None:
@@ -234,10 +236,9 @@ class SemanticSearcher:
     def _open_query_reader(self):
         connection = storage.open_db_readonly(self.resolved_db_path, allow_wal=True)
         try:
-            # The default 2 MiB cache repeatedly decrypts the same metadata
-            # pages during eligibility joins. Eight readers reserve 256 MiB
-            # here, within the shared search-cache and active-buffer envelope.
-            connection.execute(f'PRAGMA cache_size=-{_QUERY_PAGE_CACHE_KIB}')
+            # Eligibility masks have their own cache. Keep page caches bounded
+            # across every concurrent reader and its canonical attachment.
+            connection.execute(f'PRAGMA cache_size=-{INDEX_PAGE_CACHE_KIB}')
             return connection
         except BaseException:
             connection.close()
@@ -255,7 +256,8 @@ class SemanticSearcher:
             yield
             return
         from daecore.memory.backend_errors import MemoryQueryChanged
-        from daecore.storage.search_atoms import search_revision
+        from daecore.storage.read_pool import ReadPoolUnavailable
+        from daecore.storage.search_atoms import search_revision, withdrawal_revision
 
         readers = self.__dict__.get('_query_readers')
         if self.__dict__.get('_closed', False):
@@ -272,8 +274,10 @@ class SemanticSearcher:
                     revision_scope = dict(workspace_ids=workspace_ids, include_memory=include_memory,
                                           include_vectors=include_vectors)
                     before = search_revision(connection, **revision_scope)
+                    withdrawals = withdrawal_revision(connection, workspace_ids=workspace_ids,
+                                                       include_memory=include_memory)
                     yield before
-                except (MemoryQueryChanged, RetrievalStateChanged) as exc:
+                except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolUnavailable) as exc:
                     # A canonical-store or policy change invalidates the
                     # result, not this handle after successful cleanup.
                     changed = exc
@@ -283,16 +287,22 @@ class SemanticSearcher:
                     # be detached while SQLite still holds its read snapshot.
                     if any(row[1] == 'canonical_memory' for row in connection.execute('PRAGMA database_list')):
                         connection.execute('DETACH DATABASE canonical_memory')
-                after = search_revision(connection, **revision_scope)
+                after_withdrawals = withdrawal_revision(connection, workspace_ids=workspace_ids,
+                                                         include_memory=include_memory)
             finally:
                 self._query_connections.connection = None
                 self._query_connections.dense_owner = None
-        # The transaction ended cleanly. A newer committed revision invalidates
-        # this result, not the healthy reader we can reuse for the retry.
+        # SQLite already gave this call one consistent WAL snapshot. Later
+        # additions and vector updates belong to the next request, whose cache
+        # key observes their revision. Withdrawals must still stop an old
+        # result from escaping. Canonical-memory and access changes retain
+        # their separate cross-database checks.
         if changed is not None:
             raise changed
-        if before != after or readers is not self.__dict__.get('_query_readers'):
-            raise RetrievalStateChanged('the search index changed during retrieval')
+        if withdrawals != after_withdrawals:
+            raise RetrievalStateChanged('searchable evidence was withdrawn during retrieval')
+        if readers is not self.__dict__.get('_query_readers'):
+            raise RetrievalStateChanged('the search index closed or reloaded during retrieval')
 
 
 
@@ -337,7 +347,6 @@ class SemanticSearcher:
         self._fusion_only_noted = False
         self._rerank_degradation: RerankDegradation | None = None
         self._drift: storage.DriftReport | None = None
-        self._parent_geometry_available = False
         self._announce_drift = announce_drift
         self._load()
 
@@ -351,11 +360,6 @@ class SemanticSearcher:
     def drift_report(self):
         """Read-path drift verdict from the last load (None if unloaded)."""
         return self._drift
-
-    @property
-    def parent_geometry_available(self) -> bool:
-        """Whether this generation has the schema-17 parent passage contract."""
-        return bool(getattr(self, '_parent_geometry_available', True))
 
     @property
     def rerank_degradation(self) -> RerankDegradation | None:
@@ -372,7 +376,6 @@ class SemanticSearcher:
     def _load(self):
         self._closed = False
         self._drift = None
-        self._parent_geometry_available = False
         # Resolve a logical index path to its installed generation before the
         # existence gate: the bare path may not exist under a pointer layout,
         # and bailing here would leave conn=None silently for a valid index.
@@ -410,13 +413,6 @@ class SemanticSearcher:
             # response leaves this optional observation empty rather than
             # borrowing a hash from whichever generation is current later.
             self.index_config_hash = None
-        chunk_columns = {
-            str(row[1]) for row in self.conn.execute("PRAGMA table_info(chunks)")
-        }
-        self._parent_geometry_available = (
-            storage.PARENT_GEOMETRY_COLUMNS.issubset(chunk_columns)
-            and storage._table_present(self.conn.cursor(), "chunk_parents")
-        )
         self._drift = report
         if report.degraded and self._announce_drift:
             # Loud like the reranker fallback — a degrade must never be silent.
@@ -435,9 +431,12 @@ class SemanticSearcher:
         self._closed = True
         owner = self._dense_cache_owner
         owner.retired = True
-        if self._dense_cache is not None:
-            self._dense_cache.discard(owner)
-            self._dense_cache = None
+        from daecore.retrieval.candidate_cache import ACTIVITY_BODIES, FIRST_STAGE
+        from daecore.retrieval.dense import DENSE_CACHE
+
+        DENSE_CACHE.discard(owner)
+        FIRST_STAGE.discard(owner)
+        ACTIVITY_BODIES.discard(owner)
         connection = self.__dict__.get('_base_connection')
         self._base_connection = None
         readers = self.__dict__.get('_query_readers')
@@ -446,11 +445,8 @@ class SemanticSearcher:
             if readers is not None:
                 readers.close()
         finally:
-            try:
-                if connection is not None:
-                    connection.close()
-            finally:
-                self._parent_geometry_available = False
+            if connection is not None:
+                connection.close()
 
     def __enter__(self):
         return self
@@ -675,70 +671,70 @@ class SemanticSearcher:
     def _dense_retrieve(self, query_embedding, top_n, *, selection=None):
         return self._dense_retrieve_many([query_embedding], top_n, selection=selection)[0]
 
-    def _dense_retrieve_many(self, query_embeddings, top_n, *, selection=None):
+    def _dense_retrieve_many(self, query_embeddings, top_n, *, selection=None, stats=None, canonical_revision=0,
+                             observe_capacity=True):
         """One eligible block read serves all query forms, including inspection."""
         if self.conn is None or top_n <= 0 or self._drift is not None and not self._drift.dense_usable:
             return [[] for _ in query_embeddings]
-        from daecore.retrieval.dense import BLOCK_CACHE, retrieve
+        from daecore.retrieval.dense import retrieve
 
         selected = selection if selection is not None else ChunkSelection()
-        self._dense_cache = BLOCK_CACHE
         with self.read_snapshot():
-            return retrieve(self.conn, self._query_connections.dense_owner, query_embeddings, int(top_n), selected)
+            revision = ((selected.revision(self.conn, include_vectors=False), canonical_revision)
+                        if type(canonical_revision) is int and canonical_revision >= 0 else None)
+            return retrieve(self.conn, self._query_connections.dense_owner, query_embeddings, int(top_n), selected,
+                            stats=stats, eligibility_revision=revision, observe_capacity=observe_capacity)
 
-    def _bm25_retrieve_scored(self, query_text, top_n, *, selection=None):
-        """BM25 ranks unique text before its candidate limit, within eligibility."""
-        if self.conn is None or top_n <= 0 or not query_text.strip():
-            return []
+    def _lexical_retrieve_many(self, queries, *, selection, canonical_revision=0, stats=None, watched=()):
+        """Share keyword posting reads across all forms inside the query snapshot."""
         if self._drift is not None and not self._drift.bm25_usable:
-            return []
-        selected = selection if selection is not None else ChunkSelection()
-        rows = self.conn.execute(
-            'SELECT chunks_fts.rowid, bm25(chunks_fts) AS score FROM chunks_fts '
-            'JOIN search_atoms a INDEXED BY search_atom_hash_lookup ON a.atom_id=chunks_fts.rowid '
-            'WHERE chunks_fts MATCH ? '
-            f'AND {selected.atom_predicate("chunks_fts.rowid")} '
-            'ORDER BY score, a.text_sha256 LIMIT ?',
-            (_fts_query(query_text), *selected.parameters, int(top_n)),
-        ).fetchall()
-        return [(int(row['rowid']), float(row['score'])) for row in rows]
+            return [[] for _ in queries]
+        from daecore.retrieval.lexical import retrieve
+
+        with self.read_snapshot():
+            local = self._query_connections
+            revision = ((selection.revision(self.conn, include_vectors=False), canonical_revision)
+                        if type(canonical_revision) is int and canonical_revision >= 0 else None)
+            return retrieve(lambda: local.connection, local.dense_owner, queries, selection,
+                            eligibility_revision=revision, stats=stats, watched=watched)
 
     @staticmethod
     def _rrf_scores(rankings, k=RRF_K_DEFAULT):
         scores = {}
         for ranking in rankings:
-            for rank, atom_id in enumerate(dict.fromkeys(ranking), start=1):
+            seen = set()
+            for atom_id, rank in ranking:
+                if atom_id in seen:
+                    continue
+                seen.add(atom_id)
                 scores[atom_id] = scores.get(atom_id, 0.0) + 1.0 / (k + rank)
         return dict(sorted(scores.items(), key=lambda pair: -pair[1]))
-
-    @staticmethod
-    def _rrf_fuse(rankings, k=RRF_K_DEFAULT):
-        """ID-only projection used by the evaluation reader."""
-        return list(SemanticSearcher._rrf_scores(rankings, k))
 
     @staticmethod
     def _rerank_requested() -> bool:
         return resolve_rerank_mode() == 'replace'
 
-    def _score_passages(self, query_text, atom_ids, *, reranker):
+    def _score_passages(self, query_text, atom_ids, *, reranker, stats=None):
         """One complete score vector, or this call's explicit degradation."""
         if not atom_ids:
             return {}, None
         placeholders = ','.join('?' for _ in atom_ids)
         by_id = {
-            int(row[0]): str(row[1])
+            int(row[0]): (str(row[1]), str(row[2]))
             for row in self.conn.execute(
-                f'SELECT atom_id, content FROM search_atoms WHERE atom_id IN ({placeholders})',
+                f'SELECT atom_id, text_sha256, content FROM search_atoms WHERE atom_id IN ({placeholders})',
                 tuple(atom_ids),
             )
         }
         if len(by_id) != len(atom_ids):
             raise RuntimeError('ranked search text is missing from its query snapshot')
-        passages = [by_id[atom_id] for atom_id in atom_ids]
+        passages = [by_id[atom_id][1] for atom_id in atom_ids]
         from daecore.inference.sequence_budget import RerankQueryOverflow
+        from daecore.retrieval.candidate_cache import RERANK_SCORES
 
+        score_stats = stats if stats is not None else {}
         try:
-            scores = list(reranker.rerank(query_text, passages))
+            scores = RERANK_SCORES.scores(reranker, query_text, [by_id[atom_id] for atom_id in atom_ids], stats=score_stats)
         except RerankQueryOverflow as exc:
             if exc.action != 'bypass':
                 raise
@@ -757,7 +753,8 @@ class SemanticSearcher:
             return None, self._reranker_failed(reranker, f'{type(exc).__name__}: {exc}')
         if len(scores) != len(passages) or any(not _is_finite_distance(score) for score in scores):
             return None, self._reranker_failed(reranker, 'rerank returned an invalid score vector')
-        self._reranker_succeeded(reranker)
+        if not score_stats.get('cached_pairs'):
+            self._reranker_succeeded(reranker)
         return dict(zip(atom_ids, scores, strict=True)), None
 
     def _fetch_rows(self, atom_ids, *, selection=None):
@@ -953,6 +950,8 @@ class SemanticSearcher:
                     result = self._rank_snapshot(
                         query_text, query_embedding, selection=selected, query_variants=query_variants,
                         rerank=rerank,
+                        canonical_revision=(getattr(memory_reader, 'snapshot_revision', None)
+                                            if memory_reader is not None else 0),
                     )
                     if memory_reader is not None:
                         readable = []
@@ -1000,38 +999,124 @@ class SemanticSearcher:
                 if attempt + 1 == attempts:
                     raise
 
-    def _rank_snapshot(self, query_text, query_embedding, *, selection, query_variants=None, rerank=True):
-        """One fixed top-50 fusion order and one complete reranker pass."""
-        if not selection.exists(self.conn):
-            return SearchResults()
-        variants = _normalize_query_variant_pairs(query_text, query_embedding, query_variants)
+    def _first_stage(self, variants, *, selection, canonical_revision=0):
+        """Dense and lexical lanes per form, fused once into the fixed head."""
         rankings = []
         dense_scores = {}
+        stages = {'query_forms': len(variants)}
         started = time.perf_counter()
-        dense_forms = self._dense_retrieve_many([embedding for _, embedding in variants], RERANK_MAX, selection=selection)
-        _profile_recall('search_dense', (time.perf_counter() - started) * 1000)
-        for (text, _), dense in zip(variants, dense_forms, strict=True):
-            started = time.perf_counter()
-            lexical = self._bm25_retrieve_scored(text, RERANK_MAX, selection=selection)
-            _profile_recall('search_bm25', (time.perf_counter() - started) * 1000)
-            rankings.extend(([atom_id for atom_id, _ in lexical], [atom_id for atom_id, _ in dense]))
+        dense_stats = {}
+        dense_forms = self._dense_retrieve_many([embedding for _, embedding in variants], RERANK_MAX,
+                                                selection=selection, stats=dense_stats, canonical_revision=canonical_revision,
+                                                observe_capacity=False)
+        stages['dense_ms'] = (time.perf_counter() - started) * 1000
+        stages.update(population=dense_stats.get('population'), eligible_texts=dense_stats.get('eligible_texts'),
+                      head=dense_stats.get('head'))
+        _profile_recall('search_dense', stages['dense_ms'])
+        started = time.perf_counter()
+        lexical_stats = {}
+        watched = tuple(dict.fromkeys(atom for form in dense_forms for atom, _ in form))
+        lexical_forms = self._lexical_retrieve_many([text for text, _ in variants], selection=selection,
+                                                     canonical_revision=canonical_revision, stats=lexical_stats,
+                                                     watched=watched)
+        # The native reader competes for the same cache as vector codes and
+        # rows. Count shared masks once and record one combined observation.
+        if 'codes_epoch' in dense_stats:
+            from daecore.retrieval.dense import _observe_working_set
+
+            working = (dense_stats['working_set_bytes'] - dense_stats['mask_bytes']
+                       + max(dense_stats['mask_bytes'], lexical_stats.get('mask_bytes', 0))
+                       + lexical_stats.get('reader_bytes', 0))
+            _observe_working_set(self._query_connections.dense_owner, working, dense_stats['codes_epoch'])
+            stages['working_set_bytes'] = working
+            stages['lexical_peak_bytes'] = lexical_stats.get('peak_reader_bytes', 0)
+        stages['lexical_ms'] = (time.perf_counter() - started) * 1000
+        _profile_recall('search_bm25', stages['lexical_ms'])
+        for lexical, dense in zip(lexical_forms, dense_forms, strict=True):
+            rankings.extend(([(atom, rank) for atom, _, rank in lexical],
+                             [(atom, rank) for rank, (atom, _) in enumerate(dense, 1)]))
             for atom_id, score in dense:
                 dense_scores[atom_id] = max(score, dense_scores.get(atom_id, score))
         fusion_scores = self._rrf_scores(rankings)
         fusion = list(fusion_scores)[:RERANK_MAX]
+        return (fusion, {atom: fusion_scores[atom] for atom in fusion},
+                {atom: dense_scores[atom] for atom in fusion if atom in dense_scores}, stages)
+
+    def _rank_snapshot(self, query_text, query_embedding, *, selection, query_variants=None, rerank=True,
+                       canonical_revision=0):
+        """One fixed top-50 fusion order and one complete reranker pass."""
+        if not selection.exists(self.conn):
+            return SearchResults()
+        variants = _normalize_query_variant_pairs(query_text, query_embedding, query_variants)
+        owner = getattr(self._query_connections, 'dense_owner', None)
+        watermark = selection.revision(self.conn)
+        # Zero means no canonical reader. An attached reader with an unknown
+        # revision must recompute eligibility and candidates on every request.
+        if (owner is None or watermark is None
+                or self._drift is not None and not self._drift.bm25_usable
+                or type(canonical_revision) is not int or canonical_revision < 0):
+            fusion, fusion_scores, dense_scores, stages = self._first_stage(
+                variants, selection=selection, canonical_revision=canonical_revision)
+        else:
+            from daecore.retrieval.candidate_cache import (
+                FIRST_STAGE,
+                first_stage_key,
+                first_stage_size,
+            )
+            from daecore.storage.lexical import read_state
+
+            computed = []
+
+            def load():
+                computed.append(True)
+                return self._first_stage(variants, selection=selection, canonical_revision=canonical_revision)
+
+            fusion, fusion_scores, dense_scores, stages = FIRST_STAGE.get(
+                first_stage_key(owner, variants, selection, watermark=watermark,
+                                lexical_revision=read_state(self.conn)[0],
+                                canonical_revision=canonical_revision,
+                                profile={'depth': RERANK_MAX, 'rrf_k': RRF_K_DEFAULT}),
+                load, first_stage_size,
+            )
+            # A served entry carries the timings of the call that computed it;
+            # a hit did no first-stage work, so its stage times are absent and
+            # health percentiles only ever see compute that happened.
+            if not computed:
+                stages = {name: value for name, value in stages.items() if not name.endswith('_ms')}
+            stages = {**stages, 'first_stage_cached': not computed}
+        from daecore.retrieval.capacity import STRATEGY_ID
+
+        stages = {**stages, 'dense_strategy': STRATEGY_ID, 'candidates': len(fusion)}
         fusion_ranks = {atom_id: rank for rank, atom_id in enumerate(fusion)}
         scores = None
         reranker = None
         degradation = None
         if rerank and fusion and self._rerank_requested():
+            from daecore.observability.rolling import record_rerank_attempt
+
+            started = time.perf_counter()
             with self._reranker_session() as (reranker, degradation):
                 if reranker is not None:
-                    started = time.perf_counter()
-                    scores, degradation = self._score_passages(query_text, fusion, reranker=reranker)
-                    _profile_recall('search_rerank', (time.perf_counter() - started) * 1000)
+                    pair_stats = {}
+                    scores, degradation = self._score_passages(query_text, fusion, reranker=reranker, stats=pair_stats)
+                    stages['rerank_ms'] = (time.perf_counter() - started) * 1000
+                    stages['reranked'] = len(fusion)
+                    stages['cached_pairs'] = int(pair_stats.get('cached_pairs', 0))
+                    _profile_recall('search_rerank', stages['rerank_ms'])
+                    if scores:
+                        outcome = 'cached' if stages['cached_pairs'] else 'served'
+                    else:
+                        outcome = str(getattr(degradation, 'code', 'rerank-failed'))
+                    record_rerank_attempt(outcome, stages['rerank_ms'])
+                elif degradation is not None:
+                    # A failed load or open circuit still deprived this
+                    # request of ranking; it cannot disappear from health.
+                    stages.update(rerank_ms=(time.perf_counter() - started) * 1000, reranked=0, cached_pairs=0)
+                    record_rerank_attempt(str(degradation.code), stages['rerank_ms'])
         ranked = sorted(fusion, key=lambda atom_id: -scores[atom_id]) if scores else fusion
         results = SearchResults()
         results.rerank_degradation = degradation
+        results.stages = stages
         if scores:
             from daecore.inference.model.registry import embed_model_fingerprint
             from daecore.retrieval.prefix_selection import CalibrationBinding
@@ -1040,11 +1125,15 @@ class SemanticSearcher:
             runtime_sha = getattr(reranker, 'serving_realization_sha256', None)
             contract_sha = getattr(reranker, 'ranking_contract_sha256', None)
             if model_sha and runtime_sha and contract_sha:
+                from daecore.retrieval.dense import ranking_policy
+                from daecore.retrieval.lexical import ranking_policy as lexical_policy
+
                 policy = {
                     'reranker_contract': contract_sha,
                     'embedder': embed_model_fingerprint(self._effective_embedder_model()),
-                    'text_identity': 'exact-utf8', 'lexical': 'unique-content-only',
+                    'text_identity': 'exact-utf8', 'lexical': lexical_policy(),
                     'eligibility': 'current-canonical-before-limit',
+                    'dense': ranking_policy(),
                     'first_stage_depth': RERANK_MAX, 'rrf_k': RRF_K_DEFAULT,
                     'query_forms': _QUERY_VARIANT_MAX,
                 }
@@ -1090,6 +1179,7 @@ class SemanticSearcher:
         out.memory_degradation = results.memory_degradation
         out.rerank_degradation = results.rerank_degradation
         out.memory_records = results.memory_records
+        out.stages = results.stages
         for result in results:
             name = 'memory' if result.get('memory_id') else 'corpus'
             out[name].append(result)
@@ -1106,8 +1196,6 @@ class SemanticSearcher:
                 for row in self._fetch_rows(list(scores), selection=selected)
             ])
 
-
-_FTS_MAX_TERMS = 32  # Bound native FTS expression work.
 
 def _clean_query_fragment(text: str) -> str:
     cleaned = ' '.join(text.strip().split())
@@ -1199,30 +1287,3 @@ def _normalize_query_variant_pairs(
     if not out:
         out.append((query_text, query_embedding))
     return out
-
-
-def _fts_query(text: str) -> str:
-    """Sanitize a free-text query for FTS5 MATCH.
-
-    A naïve "strip non-word, concatenate" pass makes `ADR-007` look like
-    `adr007` to FTS5 — and FTS5's tokenizer indexes `ADR` / `007` as
-    separate tokens, so the rewritten query never matches. Split on
-    non-word boundaries and keeps each fragment as a separate OR term.
-
-    FTS5 has special syntax (AND/OR/NEAR/quotes/punctuation). Tokenize
-    on whitespace AND non-word boundaries, keep parts of length ≥ 2,
-    OR-join the result. Empty input returns a no-op match-nothing query.
-    """
-    import re as _re
-    safe: list[str] = []
-    for ws_tok in _re.split(r'\s+', text.strip()):
-        for sub in _re.split(r'[^\w]+', ws_tok):
-            if sub and len(sub) >= 2:
-                # Quote every token so prose words that are also FTS5
-                # operators (AND, OR, NOT, NEAR) remain literal terms.
-                safe.append(f'"{sub}"')
-    if not safe:
-        return '""'
-    if len(safe) > _FTS_MAX_TERMS:
-        safe = safe[:_FTS_MAX_TERMS]
-    return ' OR '.join(safe)

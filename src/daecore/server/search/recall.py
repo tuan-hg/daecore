@@ -26,6 +26,7 @@ class RecallCorpusResults(list):
         served_index_signature: str | None = None,
         calibration_binding=None,
         memory_degradation=None,
+        stages=None,
     ) -> None:
         super().__init__(rows)
         self.sealed_excluded_count = max(0, int(sealed_excluded_count))
@@ -34,6 +35,7 @@ class RecallCorpusResults(list):
         self.served_index_signature = served_index_signature
         self.calibration_binding = calibration_binding
         self.memory_degradation = memory_degradation
+        self.stages = dict(stages or {})
 
 
 def _search_recall_channels(
@@ -118,6 +120,7 @@ def _search_recall_channels(
                     sealed_excluded_count=sealed_excluded_count,
                     calibration_binding=getattr(ranked, 'calibration_binding', None),
                     memory_degradation=getattr(ranked, 'memory_degradation', None),
+                    stages=getattr(ranked, 'stages', None),
                     rerank_degradation=ranked.rerank_degradation,
                     served_generation=optional_observation(searcher, 'generation'),
                     served_index_signature=optional_observation(

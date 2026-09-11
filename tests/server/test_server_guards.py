@@ -69,7 +69,6 @@ class BackgroundRebuildKeyUnavailableTests(unittest.TestCase):
     def test_key_unavailable_preserves_candidate_and_records_category(self):
         import contextlib
         import io
-        import tempfile
 
         from daecore.retrieval import indexer
         from daecore.storage.index_key import IndexKeyUnavailable
@@ -106,47 +105,23 @@ class BackgroundRebuildKeyUnavailableTests(unittest.TestCase):
             self.assertIn('index key unavailable', event['error'])
 
 
-class VerifySchemaFtsCheckTests(unittest.TestCase):
-    """NF-4: verify_schema must surface missing chunks_fts.
+class VerifySchemaLexicalTests(unittest.TestCase):
+    """A missing keyword schema must be visible before any query serves."""
 
-    Without this check the searcher's BM25 lane silently falls back to
-    dense-only on FTS corruption / missing-table — a ~10pp recall drop
-    with no log line.
-    """
-    def test_missing_chunks_fts_raises_schema_mismatch(self):
-        import sqlite3
-
+    def test_missing_keyword_table_raises_schema_mismatch(self):
         from daecore import storage
-        from daecore.storage.schema import chunks_ddl
 
-        with tempfile.NamedTemporaryFile(suffix='.db', delete=False) as f:
-            db_path = f.name
+        conn = storage.open_db(':memory:', encryption_key=b'x' * 32)
         try:
-            conn = sqlite3.connect(db_path)
-            conn.row_factory = sqlite3.Row
-            try:
-                cur = conn.cursor()
-                # Build only what verify_schema's earlier checks need; skip chunks_fts.
-                cur.execute('CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT)')
-                cur.executemany(
-                    'INSERT INTO daecore_meta (key, value) VALUES (?, ?)',
-                    [('schema_version', str(storage.SCHEMA_VERSION)),
-                     ('embedder_dim', str(storage.EMBED_DIM))],
-                )
-                cur.executescript(chunks_ddl() + ';' + chunks_ddl('chunk_parents'))
-                cur.execute('CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB)')
-                conn.commit()
-                with self.assertRaises(storage.SchemaMismatchError) as ctx:
-                    storage.verify_schema(conn, embed_dim=storage.EMBED_DIM)
-                self.assertIn('chunks_fts', str(ctx.exception))
-                self.assertIn('BM25', str(ctx.exception))
-            finally:
-                conn.close()
+            storage.init_schema(conn)
+            conn.execute('DROP TABLE lexical_terms')
+            conn.commit()
+            with self.assertRaises(storage.SchemaMismatchError) as error:
+                storage.verify_schema(conn, embed_dim=storage.EMBED_DIM)
+            self.assertIn('lexical_terms', str(error.exception))
+            self.assertIn('refresh --all', str(error.exception))
         finally:
-            try:
-                os.unlink(db_path)
-            except OSError:
-                pass
+            conn.close()
 
 
 class McpInputClampTests(unittest.TestCase):

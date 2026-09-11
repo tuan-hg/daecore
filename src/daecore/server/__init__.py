@@ -390,7 +390,7 @@ def resource_sources() -> str:
 @mcp.resource("daecore://index/stats")
 def resource_index_stats() -> str:
     """Read-only SQLite index statistics for agent inventory checks."""
-    from daecore.retrieval.strategy import assess_index_scale
+    from daecore.retrieval.capacity import assess_capacity
     from daecore.security.lock_state import assert_unlocked
 
     assert_unlocked()
@@ -399,7 +399,7 @@ def resource_index_stats() -> str:
         profile = storage.read_index_profile(config.index_path)
     except Exception as exc:  # noqa: BLE001 — resources stay readable diagnostics.
         payload = {
-            'schema_version': 1,
+            'schema_version': 2,
             'index_path': str(config.index_path),
             'resolved_index_path': str(config.index_path),
             'generation': None,
@@ -417,15 +417,16 @@ def resource_index_stats() -> str:
             'indexed_at': None,
             'last_index_duration_ms': None,
             'source_counts': {},
-            'scale_status': None,
-            'scale_notice': None,
+            'capacity': None,
             'error': f'{type(exc).__name__}: {exc}',
         }
         return _resource_json(payload)
     resolved_index_path = profile.resolved_index_path
-    scale = assess_index_scale(profile.chunk_count)
+    from daecore.retrieval.dense import capacity_snapshot
+
+    capacity = assess_capacity(profile.chunk_count, observation=capacity_snapshot(getattr(_state._searcher, '_dense_cache_owner', None)))
     payload = {
-        'schema_version': 1,
+        'schema_version': 2,
         'index_path': str(config.index_path),
         'resolved_index_path': str(resolved_index_path),
         'generation': profile.generation,
@@ -443,8 +444,7 @@ def resource_index_stats() -> str:
         'indexed_at': profile.indexed_at,
         'last_index_duration_ms': profile.last_index_duration_ms,
         'source_counts': profile.source_counts,
-        'scale_status': scale.status,
-        'scale_notice': scale.notice,
+        'capacity': capacity.as_dict(),
         'error': None,
     }
     return _resource_json(payload)

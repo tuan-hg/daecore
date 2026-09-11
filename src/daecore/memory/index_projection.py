@@ -145,14 +145,16 @@ def remove_record(conn, memory_id: str) -> bool:
 
 
 def _projection_matches(record: MemoryRecord, row: dict | None, *, dimensions: int) -> bool:
+    from daecore.storage.vector_encoding import encoded_vector_size
+
     if row is None or row['id'] != storage.memory_chunk_id(record.id):
         return False
     vector = row.get('_embedding')
-    if vector is None or len(vector) != dimensions * 4:
+    if vector is None or len(vector) != encoded_vector_size(dimensions):
         return False
     import numpy as np
 
-    if not np.isfinite(np.frombuffer(vector, dtype=np.float32)).all():
+    if not np.isfinite(storage.unpack_embedding(vector)).all():
         return False
     expected = record_to_chunk(record, served_from=row['served_from'])
     for field, value in expected.items():
@@ -203,6 +205,9 @@ def converge_projection(config, store, *, fence, embed_fn: Callable[[list[str]],
             conn = storage.open_db_readonly(config.index_path, allow_wal=True)
             try:
                 storage.verify_schema(conn, embed_dim=dimensions, embedder_model=config.embedder_model)
+                from daecore.storage.lexical import require_coverage
+
+                require_coverage(conn)
                 if (
                     storage.get_meta(conn, 'embedder_fingerprint') != embed_model_fingerprint(config.embedder_model)
                     or _embed_compat_mismatch(conn) is not None
@@ -244,14 +249,16 @@ def converge_projection(config, store, *, fence, embed_fn: Callable[[list[str]],
         store.backend.enqueue_projection(record_id, 'delete')
 
     def project(record):
+        from daecore.storage.vector_encoding import encoded_vector_size
+
         prior = indexed.get(record.id)
         vector = None
         if prior is not None and prior['content'] == record.content:
             candidate = prior.get('_embedding')
-            if candidate is not None and len(candidate) == dimensions * 4:
+            if candidate is not None and len(candidate) == encoded_vector_size(dimensions):
                 import numpy as np
 
-                if np.isfinite(np.frombuffer(candidate, dtype=np.float32)).all():
+                if np.isfinite(storage.unpack_embedding(candidate)).all():
                     vector = candidate
         if vector is None:
             vectors = iter(embed_fn([record.content]))
@@ -348,7 +355,7 @@ def project_all_records(
         # strict: a short embed batch must fail loudly here, not mispair
         # vectors against the wrong record contents downstream.
         for r, emb in zip(miss_records, embeddings, strict=True):
-            miss_map[r.content] = storage.pack_float32(emb)
+            miss_map[r.content] = storage.pack_embedding(emb)
     now_epoch = int(time.time())
     count = 0
     for record in live:

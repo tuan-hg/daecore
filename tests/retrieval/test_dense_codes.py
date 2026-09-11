@@ -1,0 +1,784 @@
+"""Sign-code discovery, accurate rescoring, invalidation and bounded caches."""
+import math
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
+
+import numpy as np
+import pytest
+
+from daecore import storage
+from daecore.retrieval import dense
+from daecore.retrieval.searcher import _DenseCacheOwner
+from daecore.retrieval.selection import ChunkSelection
+from daecore.storage.search_atoms import (
+    CODE_BLOCK_ROWS,
+    replace_chunk_vector,
+    search_integrity_faults,
+)
+from tests.retrieval.test_unique_text_ranking import _put
+
+
+def _reference(searcher, queries, limit):
+    """Exact cosine order over every stored vector, ties on the text hash."""
+    references = []
+    rows = searcher.conn.execute(
+        'SELECT v.rowid, v.embedding, a.text_sha256 FROM vec_chunks v JOIN search_atoms a ON a.atom_id=v.rowid'
+    ).fetchall()
+    for vector in queries:
+        expected = []
+        for atom_id, payload, text_hash in rows:
+            values = storage.unpack_embedding(payload)
+            score = math.fsum(float(a) * b for a, b in zip(vector, values, strict=True))
+            score /= math.hypot(*map(float, vector)) * math.hypot(*values)
+            expected.append((atom_id, max(-1., min(1., score)), text_hash))
+        expected.sort(key=lambda row: (-row[1], row[2]))
+        references.append([(row[0], row[1]) for row in expected[:limit]])
+    return references
+
+
+def test_three_forms_match_reference_cosine_order_with_cutoff_ties(native_text_searcher):
+    searcher = native_text_searcher
+    rng = np.random.default_rng(1729)
+    for i in range(70):
+        vector = rng.normal(size=3).astype(np.float32) if i < 60 else np.array([1., 0., 0.], dtype=np.float32)
+        _put(searcher, f'{i}.md', f'dense passage {i}', vector=vector)
+    queries = np.array([[1., 0., 0.], [.3, -.7, .1], [-.6, .5, .8]], dtype=np.float32)
+    with searcher.read_snapshot():
+        references = _reference(searcher, queries, 7)
+        actual = searcher._dense_retrieve_many(queries, 7)
+    for expected, result in zip(references, actual, strict=True):
+        assert [row[0] for row in result] == [row[0] for row in expected]
+        assert [row[1] for row in result] == pytest.approx([row[1] for row in expected], abs=1e-6)
+        assert all(-1. <= score <= 1. for _, score in result)
+
+
+def test_coarse_head_prunes_before_the_exact_rescore(native_text_searcher, monkeypatch):
+    """A head that covers every atom at or inside the exact top-k's Hamming
+    radius reproduces the exact result; a head below k returns only the head."""
+    from daecore.storage.search_atoms import sign_codes
+
+    searcher = native_text_searcher
+    rng = np.random.default_rng(7)
+    vectors = rng.normal(size=(96, 3)).astype(np.float32)
+    for i, vector in enumerate(vectors):
+        _put(searcher, f'{i}.md', f'dense passage {i}', vector=vector)
+    query = np.array([1., 1., -1.], dtype=np.float32)
+    with searcher.read_snapshot():
+        expected = _reference(searcher, [query], 10)[0]
+        rows = {int(r[0]): storage.unpack_embedding(bytes(r[1]))
+                for r in searcher.conn.execute('SELECT rowid, embedding FROM vec_chunks')}
+    distances = {atom: int(np.bitwise_count(sign_codes(vector, 3).view('<u8') ^ sign_codes(query, 3).view('<u8')).sum())
+                 for atom, vector in rows.items()}
+    radius = max(distances[atom] for atom, _ in expected)
+    head = sum(distance <= radius for distance in distances.values())
+    assert 10 <= head < len(rows)
+    monkeypatch.setattr(dense, 'coarse_head', lambda population: head)
+    actual = searcher._dense_retrieve(query, 10)
+    assert [row[0] for row in actual] == [row[0] for row in expected]
+    monkeypatch.setattr(dense, 'coarse_head', lambda population: 4)
+    assert len(searcher._dense_retrieve(query, 10)) == 4
+
+
+def test_coarse_head_ladder_grows_sublinearly_and_is_capped():
+    assert dense.coarse_head(0) == dense.coarse_head(249_999) == 3200
+    assert dense.coarse_head(250_000) == dense.coarse_head(2_499_999) == 6400
+    assert dense.coarse_head(2_500_000) == 12800
+    assert dense.coarse_head(25_000_000) == dense.HEAD_MAX == 16384
+
+
+def test_production_head_retains_close_matches_across_all_768_dimensions(native_text_searcher):
+    """A fixed production head must beat noisy and blended distractors.
+
+    This regression exercises real pruning and all twelve code words. It is
+    deliberately a controlled margin case, not the real-corpus scale gate.
+    """
+    searcher = native_text_searcher
+    dimensions, population, neighbors = 768, 4096, 50
+    storage.recreate_vec_chunks(searcher.conn, embed_dim=dimensions)
+    rng = np.random.default_rng(8301)
+    queries = rng.normal(size=(3, dimensions)).astype(np.float32)
+    queries /= np.linalg.norm(queries, axis=1, keepdims=True)
+    vectors = rng.normal(size=(population, dimensions)).astype(np.float32)
+    vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
+    for form, query in enumerate(queries):
+        start = form * neighbors
+        noise = np.linspace(0.04, 0.3, neighbors, dtype=np.float32)[:, None]
+        vectors[start:start + neighbors] = query + noise * vectors[start:start + neighbors]
+        start = 200 + form * 200
+        vectors[start:start + 200] = 0.6 * query + 0.8 * vectors[start:start + 200]
+    for index, vector in enumerate(vectors):
+        _put(searcher, f'{index}.md', f'controlled margin passage {index}', vector=vector, commit=False)
+    searcher.conn.commit()
+    assert dense.coarse_head(population) == 3200 < population
+    stats = {}
+    with searcher.read_snapshot():
+        references = _reference(searcher, queries, neighbors)
+        actual = dense.retrieve(searcher.conn, searcher._dense_cache_owner, queries, neighbors,
+                               ChunkSelection.corpus(), stats=stats)
+    assert stats['head'] == 3200
+    for expected, found in zip(references, actual, strict=True):
+        assert [atom for atom, _ in found] == [atom for atom, _ in expected]
+        assert [score for _, score in found] == pytest.approx([score for _, score in expected], abs=1e-6)
+
+
+def test_workspaces_share_one_bounded_coarse_cut_per_block(native_text_searcher, monkeypatch):
+    searcher = native_text_searcher
+    for i in range(40):
+        _put(searcher, f'{i}.md', f'shared block evidence {i}', workspace=f'ws-{i % 8}', commit=False)
+    searcher.conn.commit()
+    expected = [row[0] for row in searcher.conn.execute('SELECT atom_id FROM search_atoms ORDER BY text_sha256 LIMIT 5')]
+    original = dense._nearest
+    cuts = []
+
+    def counted(conn, distances, ids, limit, **kwargs):
+        cuts.append(len(ids))
+        return original(conn, distances, ids, limit, **kwargs)
+
+    monkeypatch.setattr(dense, 'HEAD_MAX', 8)
+    monkeypatch.setattr(dense, 'coarse_head', lambda _population: 5)
+    monkeypatch.setattr(dense, '_nearest', counted)
+    result = searcher._dense_retrieve([1., 0., 0.], 5)
+    assert [atom for atom, _ in result] == expected
+    assert cuts == [40, 8], 'workspace count must not multiply encrypted cutoff reads'
+
+
+@pytest.mark.parametrize('invalid', [[0., 0., 0.], [float('inf'), 1., 0.], [float('nan'), 1., 0.]])
+def test_invalid_query_cannot_become_a_perfect_or_zero_similarity_hit(native_text_searcher, invalid):
+    _put(native_text_searcher, 'a.md', 'finite vector')
+    assert native_text_searcher._dense_retrieve(invalid, 1) == []
+
+
+def test_full_vector_replacement_is_owned_by_the_reader(native_text_searcher):
+    searcher = native_text_searcher
+    rowid = _put(searcher, 'a.md', 'original vector')
+    assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == 1.
+    with searcher.read_snapshot():
+        assert searcher.conn.execute('PRAGMA query_only').fetchone()[0] == 1
+    storage.recreate_vec_chunks(searcher.conn, embed_dim=3)
+    storage.insert_vector_batch(searcher.conn, [(rowid, storage.pack_embedding([-1., 0., 0.]))])
+    searcher.conn.commit()
+    assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == -1.
+    assert search_integrity_faults(searcher.conn) == []
+
+
+def test_writer_replacements_invalidate_transactionally(native_text_searcher):
+    searcher = native_text_searcher
+    rowid = _put(searcher, 'direct.md', 'replaced vector')
+    assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == 1.
+    replace_chunk_vector(searcher.conn, rowid, storage.pack_embedding([-1., 0., 0.]))
+    # A caller's open writer transaction cannot poison the independent query cache.
+    assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == 1.
+    searcher.conn.rollback()
+    assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == 1.
+    replace_chunk_vector(searcher.conn, rowid, storage.pack_embedding([-1., 0., 0.]))
+    searcher.conn.commit()
+    assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == -1.
+
+
+def test_raw_vector_update_leaves_the_text_uncoded_and_flagged(native_text_searcher):
+    searcher = native_text_searcher
+    _put(searcher, 'raw.md', 'raw update')
+    searcher.conn.execute('UPDATE vec_chunks SET embedding=?', (storage.pack_embedding([-1., 0., 0.]),))
+    searcher.conn.commit()
+    assert searcher.conn.execute('SELECT count(*) FROM vec_codes').fetchone()[0] == 0
+    assert searcher.conn.execute('SELECT count(*) FROM search_scope_codes').fetchone()[0] == 0
+    assert searcher._dense_retrieve([1., 0., 0.], 1) == []
+    assert search_integrity_faults(searcher.conn) == ['vector without sign code']
+
+
+@pytest.mark.parametrize('damage', ['missing_code', 'wrong_code', 'missing_partition'])
+def test_equal_vector_repair_restores_codes_and_invalidates_cached_candidates(native_text_searcher, damage):
+    searcher = native_text_searcher
+    rowid = _put(searcher, 'repair.md', 'repairable projection')
+    if damage == 'missing_code':
+        searcher.conn.execute('DELETE FROM vec_codes')
+    elif damage == 'wrong_code':
+        searcher.conn.execute('UPDATE vec_codes SET code=?', (bytes(8),))
+    else:
+        searcher.conn.execute('DELETE FROM search_scope_codes')
+    searcher.conn.commit()
+    before = storage.get_meta(searcher.conn, 'search_revision')
+    vector = storage.pack_embedding([1., 0., 0.])
+    assert replace_chunk_vector(searcher.conn, rowid, vector) is True
+    searcher.conn.commit()
+    assert int(storage.get_meta(searcher.conn, 'search_revision')) > int(before)
+    assert search_integrity_faults(searcher.conn) == []
+    assert searcher._dense_retrieve([1., 0., 0.], 1)[0][1] == 1.
+    unchanged = searcher.conn.total_changes
+    assert replace_chunk_vector(searcher.conn, rowid, vector) is False
+    assert searcher.conn.total_changes == unchanged
+
+
+def test_only_changed_partitions_reload_and_rolled_back_writes_never_enter_the_cache(native_text_searcher, monkeypatch):
+    searcher = native_text_searcher
+    first = _put(searcher, 'a.md', 'first text')
+    searcher.conn.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (CODE_BLOCK_ROWS, 'search_atoms'))
+    second = _put(searcher, 'b.md', 'second text', vector=(0., 1., 0.))
+    loads = []
+    original = dense._load_code_block
+
+    def load(conn, scope, block, width):
+        loads.append((scope, block))
+        return original(conn, scope, block, width)
+
+    monkeypatch.setattr(dense, '_load_code_block', load)
+    query = [1., 0., 0.]
+    initial = searcher._dense_retrieve(query, 2)
+    assert searcher._dense_retrieve(query, 2) == initial
+    assert loads == [('corpus:a', 0), ('corpus:a', 1)]
+    replace_chunk_vector(searcher.conn, first, storage.pack_embedding([0., 0., 1.]))
+    assert searcher._dense_retrieve(query, 2) == initial
+    searcher.conn.rollback()
+    replace_chunk_vector(searcher.conn, first, storage.pack_embedding([-1., 0., 0.]))
+    searcher.conn.commit()
+    repaired = searcher._dense_retrieve(query, 2)
+    assert sorted(score for _, score in repaired) == [-1., 0.]
+    assert loads == [('corpus:a', 0), ('corpus:a', 1), ('corpus:a', 0)]
+    searcher.conn.execute('DELETE FROM chunks WHERE rowid=?', (second,))
+    searcher.conn.commit()
+    assert [score for _, score in searcher._dense_retrieve(query, 2)] == [-1.]
+
+
+def test_scoped_queries_scan_only_their_partitions(native_text_searcher, monkeypatch):
+    searcher = native_text_searcher
+    _put(searcher, 'a.md', 'workspace a text', workspace='a')
+    _put(searcher, 'b.md', 'workspace b text', workspace='b', vector=(0.9, 0.1, 0.))
+    _put(searcher, 'sealed.md', 'sealed text', workspace='a', state='sealed', vector=(0.99, 0.01, 0.))
+    loads = []
+    original = dense._load_code_block
+
+    def load(conn, scope, block, width):
+        loads.append(scope)
+        return original(conn, scope, block, width)
+
+    monkeypatch.setattr(dense, '_load_code_block', load)
+    only_a = ChunkSelection.corpus() & ChunkSelection.workspaces(('a',))
+    with searcher.read_snapshot():
+        rows = searcher._dense_retrieve([1., 0., 0.], 10, selection=only_a)
+    assert loads == ['corpus:a']
+    assert [searcher.conn.execute('SELECT content FROM search_atoms WHERE atom_id=?', (atom,)).fetchone()[0]
+            for atom, _ in rows] == ['workspace a text']
+    assert searcher.conn.execute("SELECT count(*) FROM search_scope_codes WHERE scope='corpus:a'").fetchone()[0] == 1
+    searcher.conn.execute("UPDATE chunks SET corpus_state='live', corpus_state_reason=NULL WHERE source_path='sealed.md'")
+    searcher.conn.commit()
+    with searcher.read_snapshot():
+        rows = searcher._dense_retrieve([1., 0., 0.], 10, selection=only_a)
+    assert len(rows) == 2
+    assert search_integrity_faults(searcher.conn) == []
+
+
+def test_partition_directory_is_read_in_one_statement(native_text_searcher):
+    searcher = native_text_searcher
+    _put(searcher, 'first.md', 'first revision block')
+    searcher.conn.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (CODE_BLOCK_ROWS, 'search_atoms'))
+    _put(searcher, 'second.md', 'second revision block')
+    statements = []
+    with searcher.read_snapshot():
+        searcher.conn.set_trace_callback(statements.append)
+        try:
+            searcher._dense_retrieve_many([[1., 0., 0.]], 2)
+        finally:
+            searcher.conn.set_trace_callback(None)
+    revision_reads = [sql for sql in statements if 'FROM search_scope_revisions' in sql]
+    assert len(revision_reads) == 2  # the partition directory, then the touched accurate blocks
+    assert sum('FROM search_scope_codes' in sql for sql in statements) == 2
+
+
+def test_empty_partition_retires_its_directory_and_cannot_reuse_cached_codes(native_text_searcher):
+    searcher = native_text_searcher
+    _put(searcher, 'first.md', 'first scoped code')
+    assert searcher._dense_retrieve([1., 0., 0.], 1)
+    before = dense._directory(searcher.conn)[1]['corpus:a'][0]
+    searcher.conn.execute("UPDATE chunks SET corpus_state='sealed',corpus_state_reason='superseded'")
+    searcher.conn.commit()
+    assert dense._directory(searcher.conn)[1] == {}
+    searcher.conn.execute("UPDATE chunks SET corpus_state='live',corpus_state_reason=NULL")
+    searcher.conn.commit()
+    after = dense._directory(searcher.conn)[1]['corpus:a'][0]
+    assert after > before
+    assert searcher._dense_retrieve([1., 0., 0.], 1)
+    searcher.conn.execute('DELETE FROM chunks')
+    searcher.conn.commit()
+    assert dense._directory(searcher.conn)[1] == {}
+
+
+@pytest.mark.parametrize('scope', ['codes:broken', 'codes:memory:-1', 'codes:other:1'])
+def test_malformed_partition_directory_has_rebuild_guidance(native_text_searcher, scope):
+    native_text_searcher.conn.execute('INSERT INTO search_scope_revisions VALUES(?,1)', (scope,))
+    with pytest.raises(storage.SchemaMismatchError, match='directory is malformed.*refresh'):
+        dense._directory(native_text_searcher.conn)
+
+
+def _block(rows=1):
+    return dense._CodeBlock(0, np.arange(rows, dtype=np.uint16),
+                            np.zeros((rows, 1), dtype='<u8'), np.zeros(rows, dtype=np.uint16))
+
+
+def test_failed_block_load_is_not_cached_and_does_not_strand_waiters():
+    cache = dense._ByteCache(1 << 20)
+    key = (_DenseCacheOwner(), 'memory', 0, 0, 1)
+
+    def fail():
+        raise OSError('encrypted block unavailable')
+
+    with pytest.raises(OSError, match='encrypted block unavailable'):
+        cache.get(key, fail, lambda value: value.nbytes)
+    assert cache.bytes == 0
+    block = _block()
+    assert cache.get(key, lambda: block, lambda value: value.nbytes) is block
+
+
+def test_cache_byte_bound_and_owner_retirement():
+    block = _block()
+    cache = dense._ByteCache(2 * block.nbytes)
+    owner = _DenseCacheOwner()
+    loaded = []
+
+    def load():
+        loaded.append(1)
+        return block
+
+    for number in range(3):
+        cache.get((owner, 'memory', number, 0, 1), load, lambda value: value.nbytes)
+        assert cache.bytes <= cache.capacity
+    cache.get((owner, 'memory', 2, 0, 1), load, lambda value: value.nbytes)
+    assert len(loaded) == 3
+    cache.get((owner, 'memory', 0, 0, 1), load, lambda value: value.nbytes)
+    assert len(loaded) == 4
+    owner.retired = True
+    cache.discard(owner)
+    assert cache.bytes == 0
+    cache.get((owner, 'memory', 0, 0, 1), load, lambda value: value.nbytes)
+    assert cache.bytes == 0
+
+
+def test_a_new_hot_working_set_can_replace_old_resident_blocks():
+    block = _block()
+    cache = dense._ByteCache(2 * block.nbytes)
+    owner = _DenseCacheOwner()
+    loads = []
+    for batch in ((0, 1), (2, 3), (2, 3), (2, 3)):
+        for block_id in batch:
+            def load(block_id=block_id):
+                loads.append(block_id)
+                return block
+            cache.get((owner, 'memory', block_id, 0, 1), load, lambda value: value.nbytes)
+    assert loads == [0, 1, 2, 3]
+    assert cache.bytes <= cache.capacity
+
+
+def test_concurrent_cold_readers_share_one_block_load():
+    cache = dense._ByteCache(1 << 20)
+    owner = _DenseCacheOwner()
+    start = Barrier(4)
+    entered, finish = Event(), Event()
+    loads = []
+
+    def load():
+        loads.append(1)
+        entered.set()
+        assert finish.wait(3)
+        return _block()
+
+    def read():
+        start.wait(timeout=3)
+        return cache.get((owner, 'memory', 0, 0, 1), load, lambda value: value.nbytes)
+
+    with ThreadPoolExecutor(3) as executor:
+        futures = [executor.submit(read) for _ in range(3)]
+        start.wait(timeout=3)
+        assert entered.wait(3)
+        finish.set()
+        blocks = [future.result(timeout=3) for future in futures]
+    assert len(loads) == 1
+    assert all(block is blocks[0] for block in blocks)
+
+
+@pytest.mark.parametrize('failure', ['reader', 'sizing'])
+def test_a_waiter_retries_its_own_reader_after_a_shared_load_fails(monkeypatch, failure):
+    from concurrent.futures import Future
+
+    entered, waiting, release = Event(), Event(), Event()
+
+    class ObservedFuture(Future):
+        def result(self, timeout=None):
+            waiting.set()
+            return super().result(timeout)
+
+    monkeypatch.setattr(dense, 'Future', ObservedFuture)
+    cache, owner = dense._ByteCache(1 << 20), _DenseCacheOwner()
+    key = (owner, 'memory', 0, 0, 1)
+
+    def failing_reader():
+        entered.set()
+        assert release.wait(3)
+        if failure == 'reader':
+            raise OSError('only this reader failed')
+        return _block()
+
+    def failing_size(_):
+        raise ValueError('sizing failed')
+
+    healthy = _block()
+    with ThreadPoolExecutor(2) as pool:
+        leader = pool.submit(cache.get, key, failing_reader, failing_size)
+        assert entered.wait(3)
+        waiter = pool.submit(cache.get, key, lambda: healthy, lambda value: value.nbytes)
+        assert waiting.wait(3)
+        release.set()
+        with pytest.raises((OSError, ValueError)):
+            leader.result(timeout=3)
+        assert waiter.result(timeout=3) is healthy
+    assert cache.get(key, lambda: pytest.fail('healthy load was not cached'), lambda value: value.nbytes) is healthy
+
+
+def test_capacity_history_belongs_to_its_reader_owner(monkeypatch):
+    left, right = _DenseCacheOwner(), _DenseCacheOwner()
+    monkeypatch.setattr(dense.DENSE_CACHE, 'capacity', 8)
+    dense._observe_working_set(left, 20, 1)
+    dense._observe_working_set(right, 4, 1)
+    assert dense.capacity_snapshot(left)['blocked'] is True
+    assert dense.capacity_snapshot(left)['budget_misses'] == 1
+    assert dense.capacity_snapshot(right)['blocked'] is False
+    assert dense.capacity_snapshot(right)['budget_misses'] == 0
+    assert dense.capacity_snapshot(right)['peak_working_set_bytes'] == 4
+
+
+def test_old_inflight_load_cannot_displace_a_newer_block_or_repopulate_a_closed_owner():
+    for close_owner in (False, True):
+        cache = dense._ByteCache(1 << 20)
+        owner = _DenseCacheOwner()
+        entered, finish = Event(), Event()
+        old, new = _block(), _block()
+
+        def load_old(entered=entered, finish=finish, old=old):
+            entered.set()
+            assert finish.wait(3)
+            return old
+
+        with ThreadPoolExecutor(1) as executor:
+            future = executor.submit(cache.get, (owner, 'memory', 0, 0, 1), load_old, lambda value: value.nbytes)
+            assert entered.wait(3)
+            cache.get((owner, 'memory', 0, 0, 2), lambda new=new: new, lambda value: value.nbytes)
+            if close_owner:
+                owner.retired = True
+                cache.discard(owner)
+            finish.set()
+            assert future.result(timeout=3) is old
+        if close_owner:
+            assert cache.bytes == 0
+        else:
+            assert cache.get((owner, 'memory', 0, 0, 2), lambda: pytest.fail('newer block was discarded'),
+                             lambda value: value.nbytes) is new
+            assert cache.bytes == new.nbytes
+
+
+def test_replaced_revision_retires_its_predecessor_at_once():
+    cache = dense._ByteCache(1 << 20)
+    owner = _DenseCacheOwner()
+    cache.get((owner, 'memory', 0, 0, 1), _block, lambda value: value.nbytes)
+    cache.get((owner, 'memory', 0, 0, 2), _block, lambda value: value.nbytes)
+    assert cache.snapshot()['entries'] == 1
+    assert cache.bytes == _block().nbytes
+
+
+def test_working_set_beyond_the_code_budget_is_reported_as_blocked(native_text_searcher, monkeypatch):
+    searcher = native_text_searcher
+    _put(searcher, 'a.md', 'budget text')
+    assert searcher._dense_retrieve([1., 0., 0.], 1)
+    assert dense.capacity_snapshot(searcher._dense_cache_owner)['blocked'] is False
+    monkeypatch.setattr(dense.DENSE_CACHE, 'capacity', 8)
+    assert searcher._dense_retrieve([1., 0., 0.], 1)
+    assert dense.capacity_snapshot(searcher._dense_cache_owner)['blocked'] is True
+    assert dense.capacity_snapshot(searcher._dense_cache_owner)['working_set_bytes'] > 8
+
+
+def test_a_full_replacement_resets_the_capacity_latch(native_text_searcher, monkeypatch):
+    from daecore.storage.search_atoms import advance_search_revision
+
+    searcher = native_text_searcher
+    _put(searcher, 'a.md', 'budget text')
+    monkeypatch.setattr(dense.DENSE_CACHE, 'capacity', 8)
+    assert searcher._dense_retrieve([1., 0., 0.], 1)
+    assert dense.capacity_snapshot(searcher._dense_cache_owner)['blocked'] is True
+    monkeypatch.setattr(dense.DENSE_CACHE, 'capacity', dense.DENSE_CACHE_BYTES)
+    advance_search_revision(searcher.conn)
+    searcher.conn.commit()
+    assert searcher._dense_retrieve([1., 0., 0.], 1)
+    snapshot = dense.capacity_snapshot(searcher._dense_cache_owner)
+    assert snapshot['blocked'] is False
+    assert dense.CODE_BLOCK_ROWS <= snapshot['working_set_bytes'] <= dense.CODE_BLOCK_ROWS + 8 * 1024
+
+
+def _put_from_source(searcher, path, text, *, source, vector):
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    chunk = project_chunks([make_chunk(
+        text, source=source, source_path=path, section_path=path, workspace_id='a',
+    )], source_name=source)[0]
+    rowid = storage.insert_chunk(searcher.conn, chunk=chunk, embedding=vector, now_epoch=1)
+    searcher.conn.commit()
+    return rowid
+
+
+def test_narrow_predicate_is_applied_before_the_coarse_head(native_text_searcher, monkeypatch):
+    """Better but excluded rows cannot crowd out any of the eligible texts."""
+    searcher = native_text_searcher
+    rng = np.random.default_rng(11)
+    for i in range(96):
+        _put(searcher, f'{i}.md', f'common passage {i}', vector=rng.normal(size=3).astype(np.float32))
+    rare = {}
+    for i, vector in enumerate(([-1., 0., 0.], [-1., .1, 0.], [-1., 0., .1])):
+        rare[_put_from_source(searcher, f'rare-{i}.md', f'rare passage {i}', source='rare', vector=vector)] = vector
+    monkeypatch.setattr(dense, 'coarse_head', lambda population: 4)
+    monkeypatch.setattr(dense, 'HEAD_MAX', 8)
+    result = searcher._dense_retrieve([1., 0., 0.], 10, selection=ChunkSelection.source('rare'))
+    assert sorted(atom for atom, _ in result) == sorted(rare)
+
+
+def test_a_text_present_in_two_partitions_is_scored_once(native_text_searcher):
+    searcher = native_text_searcher
+    _put(searcher, 'shared.md', 'shared passage', workspace='a', vector=(1., 0., 0.))
+    _put(searcher, 'shared.md', 'shared passage', workspace='b', vector=(1., 0., 0.))
+    _put(searcher, 'other.md', 'other passage', vector=(0., 1., 0.))
+    atoms = [atom for atom, _ in searcher._dense_retrieve([1., 0., 0.], 5)]
+    assert len(atoms) == len(set(atoms)) == 2
+
+
+def test_cross_workspace_copies_cannot_consume_the_coarse_head(native_text_searcher, monkeypatch):
+    searcher = native_text_searcher
+    for i in range(8):
+        _put(searcher, f'{i}.md', f'head passage {i}', vector=(1., i / 10, 0.))
+    monkeypatch.setattr(dense, 'coarse_head', lambda population: 4)
+    monkeypatch.setattr(dense, 'HEAD_MAX', 4)
+    before = searcher._dense_retrieve([1., 0., 0.], 2)
+    duplicated = searcher._fetch_rows([before[0][0]])[0]['content']
+    vector = storage.unpack_embedding(searcher.conn.execute(
+        'SELECT embedding FROM vec_chunks WHERE rowid=?', (before[0][0],),
+    ).fetchone()[0])
+    for i in range(6):
+        _put(searcher, f'copy-{i}.md', duplicated, workspace=f'other-{i}', vector=vector)
+    assert searcher._dense_retrieve([1., 0., 0.], 2) == before
+
+
+def test_eligibility_cache_is_independent_of_query_and_obeys_both_revisions(native_text_searcher, monkeypatch):
+    searcher = native_text_searcher
+    rowid = _put(searcher, 'a.md', 'eligible until metadata changes')
+    loads = []
+    original = dense._eligibility_mask
+
+    def counted(conn, selection, block):
+        loads.append(block)
+        return original(conn, selection, block)
+
+    monkeypatch.setattr(dense, '_eligibility_mask', counted)
+    monkeypatch.setattr(dense, 'DENSE_CACHE', dense._ByteCache(1 << 20))
+    selection = ChunkSelection.source('docs')
+    assert searcher._dense_retrieve_many([[1., 0., 0.]], 1, selection=selection, canonical_revision=1)[0]
+    assert searcher._dense_retrieve_many([[0., 1., 0.]], 1, selection=selection, canonical_revision=1)[0]
+    assert loads == [0], 'a different question reuses the exact eligibility snapshot'
+    assert searcher._dense_retrieve_many([[1., 0., 0.]], 1, selection=selection, canonical_revision=2)[0]
+    assert loads == [0, 0], 'a canonical write cannot reuse the old eligibility mask'
+    searcher.conn.execute('UPDATE chunks SET source=? WHERE rowid=?', ('changed', rowid))
+    searcher.conn.commit()
+    assert searcher._dense_retrieve_many([[1., 0., 0.]], 1, selection=selection, canonical_revision=2) == [[]]
+    assert loads == [0, 0, 0]
+    searcher.close()
+    assert dense.DENSE_CACHE.snapshot()['bytes'] == 0
+
+
+def test_dense_ties_are_stable_when_an_index_is_rebuilt_in_reverse_order(native_text_searcher, monkeypatch):
+    searcher = native_text_searcher
+    monkeypatch.setattr(dense, 'coarse_head', lambda population: 4)
+    monkeypatch.setattr(dense, 'HEAD_MAX', 4)
+
+    def build_and_search(order):
+        for i in order:
+            _put(searcher, f'{i}.md', f'tied text {i}', vector=(1., 1., 1.))
+        atoms = [atom for atom, _ in searcher._dense_retrieve([1., 1., 1.], 4)]
+        return [row['content'] for row in searcher._fetch_rows(atoms)]
+
+    before = build_and_search(range(40))
+    searcher.conn.execute('DELETE FROM chunks')
+    searcher.conn.commit()
+    assert build_and_search(reversed(range(40))) == before
+
+
+def test_query_dimension_mismatch_is_reported_as_a_mismatch(native_text_searcher):
+    searcher = native_text_searcher
+    _put(searcher, 'a.md', 'dim passage', vector=(1., 0., 0.))
+    with pytest.raises(ValueError, match='dimensions differ'):   # a different sign-code width
+        searcher._dense_retrieve([1.] + [0.] * 99, 1)
+    with pytest.raises(ValueError, match='dimensions differ'):   # the same code width, another row width
+        searcher._dense_retrieve([1., 0., 0., 0.], 1)
+
+
+@pytest.mark.parametrize('populated', [False, True])
+def test_exact_dimension_is_checked_before_any_code_scan(native_text_searcher, monkeypatch, populated):
+    searcher = native_text_searcher
+    if populated:
+        _put(searcher, 'a.md', 'geometry before scanning')
+    monkeypatch.setattr(dense, '_load_code_block', lambda *args: pytest.fail('mismatched query scanned codes'))
+    with pytest.raises(ValueError, match='dimensions differ'):
+        searcher._dense_retrieve([1., 0., 0., 0.], 1)
+
+
+def test_an_orphan_code_tie_reports_a_repairable_index_fault(native_text_searcher):
+    from daecore.storage.profiles import SchemaMismatchError
+
+    with pytest.raises(SchemaMismatchError, match='orphan sign codes.*refresh'):
+        dense._nearest(native_text_searcher.conn, np.array([0, 0]), np.array([9001, 9002]), 1,
+                       prefixes=np.zeros(2, dtype=np.uint16), hashes={})
+
+
+@pytest.mark.parametrize('atom', [2**16 - 1, 2**16, 10_000_000, 2**31 + 7, 2**53 + 7, 2**63 - 1])
+def test_code_cache_offsets_preserve_every_sqlite_identity(native_text_searcher, atom):
+    import hashlib
+
+    conn = native_text_searcher.conn
+    text = 'compact identity'
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    conn.execute('INSERT INTO search_atoms(atom_id,text_sha256,content) VALUES(?,?,?)', (atom, digest, text))
+    conn.execute('INSERT INTO search_scope_codes(scope,atom_id,code) VALUES(?,?,?)',
+                 ('corpus:x', atom, bytes(8)))
+    block = dense._load_code_block(conn, 'corpus:x', atom // dense.CODE_BLOCK_ROWS, 8)
+    assert block.ids.tolist() == [atom]
+    assert block.offsets.dtype.itemsize == block.prefixes.dtype.itemsize == 2
+    assert block.prefixes.tolist() == [int(digest[:4], 16)]
+    assert block.nbytes == 8 + 4 + 256
+
+
+def test_code_loader_refuses_an_orphan_even_without_a_cutoff_tie(native_text_searcher):
+    conn = native_text_searcher.conn
+    conn.execute('INSERT INTO search_scope_codes(scope,atom_id,code) VALUES(?,?,?)', ('corpus:x', 42, bytes(8)))
+    with pytest.raises(storage.SchemaMismatchError, match='without valid text identities.*refresh'):
+        dense._load_code_block(conn, 'corpus:x', 0, 8)
+
+
+def test_coarse_prefix_collisions_preserve_full_hash_order(native_text_searcher):
+    import hashlib
+
+    searcher = native_text_searcher
+    seen = {}
+    for number in range(10_000):
+        text = f'prefix collision {number}'
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        if digest[:4] in seen:
+            texts = [seen[digest[:4]], text]
+            break
+        seen[digest[:4]] = text
+    else:
+        pytest.fail('deterministic collision fixture did not find its pair')
+    for number, text in enumerate([*texts, *(f'other text {i}' for i in range(62))]):
+        _put(searcher, f'{number}.md', text, commit=False)
+    searcher.conn.commit()
+    rows = searcher.conn.execute('SELECT atom_id,text_sha256 FROM search_atoms ORDER BY atom_id').fetchall()
+    ids = np.array([row[0] for row in rows])
+    full = {row[0]: row[1] for row in rows}
+    prefixes = np.array([int(row[1][:4], 16) for row in rows], dtype=np.uint16)
+    distances = np.random.default_rng(27).integers(1, 5, len(ids))
+    distances[:2] = 0
+    assert prefixes[0] == prefixes[1]
+    for limit in (1, 2, 7, 31):
+        expected = sorted(range(len(ids)), key=lambda i: (distances[i], full[ids[i]]))[:limit]
+        for permutation in (np.arange(len(ids)), np.random.default_rng(limit).permutation(len(ids))):
+            actual = dense._nearest(searcher.conn, distances[permutation], ids[permutation], limit,
+                                    prefixes=prefixes[permutation], hashes={})
+            assert set(ids[permutation][actual]) == set(ids[expected])
+
+
+def test_capacity_observations_cannot_revive_a_retired_or_older_generation(native_text_searcher):
+    owner = native_text_searcher._dense_cache_owner
+    dense._observe_working_set(owner, 100, 2)
+    before = dense.capacity_snapshot(owner)
+    dense._observe_working_set(owner, 999, 1)
+    assert dense.capacity_snapshot(owner) == before
+    owner.retired = True
+    dense._observe_working_set(owner, 999, 3)
+    assert dense.capacity_snapshot(owner)['working_set_bytes'] is None
+
+
+def test_a_fitting_scan_clears_blocked_and_the_miss_stays_counted(native_text_searcher, monkeypatch):
+    searcher = native_text_searcher
+    _put(searcher, 'a.md', 'budget text')
+    monkeypatch.setattr(dense.DENSE_CACHE, 'capacity', 8)
+    assert searcher._dense_retrieve([1., 0., 0.], 1)
+    missed = dense.capacity_snapshot(searcher._dense_cache_owner)
+    assert missed['blocked'] is True and missed['budget_misses'] >= 1
+    monkeypatch.setattr(dense.DENSE_CACHE, 'capacity', dense.DENSE_CACHE_BYTES)
+    assert searcher._dense_retrieve([1., 0., 0.], 1)
+    fitting = dense.capacity_snapshot(searcher._dense_cache_owner)
+    assert fitting['blocked'] is False, 'one oversized scan must not report every later query as reloading'
+    assert fitting['budget_misses'] == missed['budget_misses']
+    assert fitting['peak_working_set_bytes'] >= fitting['working_set_bytes'] > 0
+    assert fitting['capacity_bytes'] == dense.DENSE_CACHE_BYTES
+
+
+
+
+
+
+def test_code_retirement_looks_a_text_up_across_scopes_without_a_partition_scan(native_text_searcher):
+    from daecore.storage.chunk_projection import recreate_vec_chunks
+
+    conn = native_text_searcher.conn
+    _put(native_text_searcher, 'a.md', 'indexed retirement')
+
+    def plan(sql):
+        return ' ; '.join(str(row[3]) for row in conn.execute('EXPLAIN QUERY PLAN ' + sql, ('x',)))
+
+    assert 'USING INDEX search_scope_code_atom' in plan('DELETE FROM search_scope_codes WHERE atom_id=?')
+    recreate_vec_chunks(conn, 3)
+    assert 'USING INDEX search_scope_code_atom' in plan('DELETE FROM search_scope_codes WHERE atom_id=?'), (
+        'a rebuilt code table keeps its retirement index')
+
+
+def test_a_stalled_shared_loader_cannot_hold_every_waiter(monkeypatch):
+    from daecore.storage.read_pool import ReadPoolUnavailable
+
+    cache, owner = dense._ByteCache(1024), _DenseCacheOwner()
+    entered, finish = Event(), Event()
+    key = (owner, 'blocked', 0, 1)
+    monkeypatch.setattr(dense, 'LOAD_WAIT_SECONDS', 0.02)
+
+    def loader():
+        entered.set()
+        assert finish.wait(3)
+        return b'value'
+
+    with ThreadPoolExecutor(1) as executor:
+        first = executor.submit(cache.get, key, loader, len)
+        try:
+            assert entered.wait(1)
+            with pytest.raises(ReadPoolUnavailable, match='still busy'):
+                cache.get(key, lambda: pytest.fail('waiter started a duplicate load'), len)
+            assert not first.done()
+        finally:
+            finish.set()
+        assert first.result(timeout=1) == b'value'
+    assert cache.get(key, lambda: pytest.fail('completed load was lost'), len) == b'value'
+
+
+def test_codes_without_an_accurate_vector_are_a_typed_index_fault(native_text_searcher):
+    from daecore.storage.profiles import SchemaMismatchError
+
+    searcher = native_text_searcher
+    _put(searcher, 'orphan.md', 'orphan vector code')
+    searcher.conn.execute('DROP TRIGGER vector_revision_delete')
+    searcher.conn.execute('DELETE FROM vec_chunks')
+    searcher.conn.commit()
+    with pytest.raises(SchemaMismatchError, match='without matching vectors'):
+        searcher._dense_retrieve([1., 0., 0.], 1)
+
+
+def test_combined_capacity_includes_the_keyword_reader_once(native_text_searcher, monkeypatch):
+    searcher = native_text_searcher
+    _put(searcher, 'budget.md', 'keyword reader budget')
+    assert searcher._dense_retrieve([1., 0., 0.], 1)
+    initial = dense.capacity_snapshot(searcher._dense_cache_owner)['working_set_bytes']
+    monkeypatch.setattr(dense.DENSE_CACHE, 'capacity', initial)
+    with searcher.read_snapshot():
+        *_, stages = searcher._first_stage([('keyword', [1., 0., 0.])], selection=ChunkSelection())
+    snapshot = dense.capacity_snapshot(searcher._dense_cache_owner)
+    assert snapshot['working_set_bytes'] == stages['working_set_bytes'] > initial
+    assert snapshot['blocked'] is True and snapshot['budget_misses'] == 1

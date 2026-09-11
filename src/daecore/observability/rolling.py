@@ -1,0 +1,154 @@
+"""Content-free rolling windows the health snapshot summarizes.
+
+Four bounded process windows: the last 1,000 MCP calls by tool and outcome,
+the last 1,000 recall calls by served state and stage timing, the last 1,000
+reranker attempts for the degradation objective, and faults from the last 24
+hours by kind. Entries carry codes, counts and durations only; no query,
+result text, identity or path enters a window.
+"""
+from __future__ import annotations
+
+import time
+from collections import Counter, deque
+from math import ceil
+from threading import Lock
+
+WINDOW = 1000
+FAULT_WINDOW_SECONDS = 24 * 3600
+
+
+def _percentile(values, fraction):
+    if not values:
+        return None
+    ordered = sorted(values)
+    return round(ordered[max(0, min(len(ordered) - 1, ceil(fraction * len(ordered)) - 1))], 1)
+
+
+def _summarize(entries, capacity, *, groups=('outcome',), duration='duration_ms'):
+    durations = [entry[duration] for entry in entries if isinstance(entry.get(duration), int | float)]
+    return {
+        'window': capacity, 'count': len(entries),
+        **{'by_' + group: dict(sorted(Counter(str(entry.get(group)) for entry in entries).items()))
+           for group in groups},
+        'p50_ms': _percentile(durations, 0.5), 'p95_ms': _percentile(durations, 0.95),
+    }
+
+
+class RollingWindow:
+    """The last ``capacity`` content-free records of one kind."""
+
+    def __init__(self, capacity=WINDOW):
+        self._lock = Lock()
+        self._entries = deque(maxlen=capacity)
+        self.capacity = capacity
+
+    def record(self, **fields):
+        with self._lock:
+            self._entries.append({'at': time.time(), **fields})
+
+    def snapshot(self, *, group='outcome', duration='duration_ms'):
+        return _summarize(self.entries(), self.capacity, groups=(group,), duration=duration)
+
+    def entries(self):
+        with self._lock:
+            return list(self._entries)
+
+class FaultWindow:
+    """Up to 1,000 faults in the last 24 hours, with an explicit coverage flag."""
+
+    def __init__(self, seconds=FAULT_WINDOW_SECONDS):
+        self._lock = Lock()
+        self._entries = deque(maxlen=WINDOW)
+        self.seconds = seconds
+        self._evicted_at = None
+
+    def record(self, kind: str):
+        with self._lock:
+            if len(self._entries) == self._entries.maxlen:
+                at = self._entries[0][0]
+                self._evicted_at = max(at, self._evicted_at) if self._evicted_at is not None else at
+            self._entries.append((time.time(), str(kind)))
+
+    def snapshot(self):
+        cutoff = time.time() - self.seconds
+        with self._lock:
+            recent = [(at, kind) for at, kind in self._entries if at >= cutoff]
+            complete = self._evicted_at is None or self._evicted_at < cutoff
+        return {'window_seconds': self.seconds, 'count': len(recent),
+                'by_kind': dict(sorted(Counter(kind for _, kind in recent).items())),
+                'last_at': max((at for at, _ in recent), default=None),
+                'capacity': self._entries.maxlen, 'complete': complete}
+
+
+MCP_CALLS = RollingWindow()
+RECALLS = RollingWindow()
+RERANK_ATTEMPTS = RollingWindow()
+FAULTS = FaultWindow()
+
+
+def record_mcp_call(tool: str, outcome: str, duration_ms: float) -> None:
+    MCP_CALLS.record(tool=tool, outcome=outcome, duration_ms=round(duration_ms, 1))
+
+
+def record_recall(*, state: str, selection: str, depth: int, duration_ms: float, stages: dict | None = None) -> None:
+    """One recall: its served state, selection status, depth, and stage timings (``*_ms`` only)."""
+    RECALLS.record(state=state, selection=selection, depth=int(depth), duration_ms=round(duration_ms, 1),
+                   **{f'stage_{name}': round(value, 1) for name, value in (stages or {}).items()
+                      if name.endswith('_ms') and isinstance(value, int | float) and not isinstance(value, bool)})
+
+
+# A reranker outcome the request decided, not the reranker: the query exceeded
+# its content envelope and the call served fusion order by design.
+RERANK_BYPASS_OUTCOMES = frozenset({'rerank-query-overflow'})
+
+
+def record_rerank_attempt(outcome: str, duration_ms: float | None = None) -> None:
+    RERANK_ATTEMPTS.record(outcome=outcome, duration_ms=None if duration_ms is None else round(duration_ms, 1))
+    if outcome not in {'served', 'cached'} and outcome not in RERANK_BYPASS_OUTCOMES:
+        FAULTS.record('rerank:' + outcome)
+
+
+def rerank_degraded_count(snapshot: dict) -> int:
+    """Attempts the reranker failed to serve; a per-query bypass is neither served nor degraded."""
+    by_outcome = snapshot.get('by_outcome') or {}
+    excluded = sum(int(count) for outcome, count in by_outcome.items()
+                   if outcome in {'served', 'cached'} or outcome in RERANK_BYPASS_OUTCOMES)
+    return int(snapshot.get('count', 0)) - excluded
+
+
+def record_fault(kind: str) -> None:
+    FAULTS.record(kind)
+
+
+def _stage_percentiles(entries):
+    """p50/p95 per recorded stage over the recall window."""
+    stages = {}
+    for entry in entries:
+        for key, value in entry.items():
+            if key.startswith('stage_') and isinstance(value, int | float):
+                stages.setdefault(key[len('stage_'):-3], []).append(value)
+    return {name: {'p50_ms': _percentile(values, 0.5), 'p95_ms': _percentile(values, 0.95)}
+            for name, values in sorted(stages.items())}
+
+
+def health_windows() -> dict:
+    """The call windows as health reports them: counts, codes and timings only.
+
+    Faults are a separate snapshot (``FAULTS.snapshot()``) beside the windows.
+    """
+    calls = _summarize(MCP_CALLS.entries(), MCP_CALLS.capacity, groups=('tool', 'outcome'))
+    recalls = RECALLS.entries()
+    reranks = RERANK_ATTEMPTS.snapshot()
+    degraded = rerank_degraded_count(reranks)
+    return {
+        'mcp_calls': calls,
+        'recalls': {**_summarize(recalls, RECALLS.capacity, groups=('state', 'selection')),
+                    'stages': _stage_percentiles(recalls)},
+        'rerank_attempts': {**reranks, 'degraded': degraded,
+                            'objective': {'max_degraded_per_window': 1, 'breached': degraded > 1}},
+    }
+
+
+__all__ = ['FAULTS', 'MCP_CALLS', 'RECALLS', 'RERANK_ATTEMPTS', 'RERANK_BYPASS_OUTCOMES', 'FaultWindow',
+           'RollingWindow', 'health_windows', 'record_fault', 'record_mcp_call', 'record_recall',
+           'record_rerank_attempt', 'rerank_degraded_count']

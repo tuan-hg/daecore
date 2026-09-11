@@ -2,7 +2,7 @@
 
 Stable content-addressed ids, the byte-stable JSON codecs for classifier
 columns, schema initialization, and the insert/upsert/delete paths that keep
-``chunks``, ``chunks_fts``, and ``vec_chunks`` in step.
+canonical chunks, keyword publication, vectors, and sign-code partitions in step.
 """
 
 import json
@@ -23,12 +23,15 @@ from daecore.storage.schema import (
 )
 from daecore.storage.search_atoms import (
     bind_chunk_text,
+    code_schema_matches,
+    code_table_ddl,
     init_search_schema,
     init_vector_view,
     insert_chunk_vectors,
     replace_chunk_vector,
     search_schema_faults,
 )
+from daecore.storage.vector_encoding import pack_embedding
 
 
 def chunk_id(
@@ -165,23 +168,27 @@ def decode_posteriors(raw: str | None) -> dict[str, float]:
 
 
 def _vec_chunks_ddl(embed_dim: int) -> str:
-    """One indexed float32 blob per search text, with its dimension enforced."""
-    if type(embed_dim) is not int or embed_dim < 1:
-        raise ValueError('embedding dimension must be a positive integer')
+    """One compact vector per search text, with its dimension enforced."""
+    from daecore.storage.vector_encoding import encoded_vector_size
+
+    width = encoded_vector_size(embed_dim)
     return (
         'CREATE TABLE IF NOT EXISTS vec_chunks ('
         'rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL '
-        f"CHECK(typeof(embedding)='blob' AND length(embedding)={embed_dim * 4}))"
+        f"CHECK(typeof(embedding)='blob' AND length(embedding)={width}))"
     )
 
 
 def vector_schema_matches(conn, embed_dim: int) -> bool:
-    """Check the actual width constraint without reading vector payloads."""
+    """Check the vector and sign-code width constraints without reading payloads."""
     from daecore.sqlite_identity import sql_contract_tokens
 
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='vec_chunks'").fetchone()
     expected = _vec_chunks_ddl(embed_dim).replace(' IF NOT EXISTS', '')
-    return bool(row and row[0] and sql_contract_tokens(row[0]) == sql_contract_tokens(expected))
+    return bool(
+        row and row[0] and sql_contract_tokens(row[0]) == sql_contract_tokens(expected)
+        and code_schema_matches(conn, embed_dim)
+    )
 
 
 def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
@@ -255,6 +262,8 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
     """)
 
     cur.execute(_vec_chunks_ddl(embed_dim))
+    for statement in code_table_ddl(embed_dim):
+        cur.execute(statement)
 
     init_search_schema(conn)
 
@@ -272,17 +281,21 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
 
 
 def recreate_vec_chunks(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
-    """DROP + CREATE the dense-vector table at ``embed_dim``, leaving chunks /
-    FTS / references untouched.
+    """DROP + CREATE the dense-vector and sign-code tables at ``embed_dim``,
+    leaving chunks / FTS / references untouched.
 
-    Recreating the table also replaces its dimension constraint. Callers insert
+    Recreating the tables also replaces their width constraints. Callers insert
     through the chunk-to-text mapping using ``chunks.rowid``. Does not commit;
     the caller owns the transaction and any resumable replacement boundary.
     """
     cur = conn.cursor()
     cur.execute('DROP VIEW IF EXISTS chunk_vectors')
+    cur.execute('DROP TABLE IF EXISTS search_scope_codes')
+    cur.execute('DROP TABLE IF EXISTS vec_codes')
     cur.execute('DROP TABLE IF EXISTS vec_chunks')
     cur.execute(_vec_chunks_ddl(embed_dim))
+    for statement in code_table_ddl(embed_dim):
+        cur.execute(statement)
     init_vector_view(conn)
     from daecore.storage.search_atoms import advance_search_revision
 
@@ -299,29 +312,8 @@ def insert_chunk_vector(
     The re-embed path recreates ``vec_chunks`` and re-vectors the existing
     chunks in place (content + FTS + facets untouched), so it needs to write a
     vec row without going through ``insert_chunk`` (which also writes chunks +
-    FTS). Keeps float32 serialization inside storage."""
-    insert_vector_batch(conn, [(rowid, pack_float32(embedding))])
-
-
-def pack_float32(values) -> bytes:
-    """Return one contiguous little-endian float32 vector.
-
-    NumPy is imported lazily so ordinary metadata and control-plane reads do
-    not pay its import cost. Existing float32 arrays take the no-conversion
-    path; lists and other numeric sequences are converted once.
-    """
-    if isinstance(values, bytes | bytearray | memoryview):
-        packed = bytes(values)
-        if len(packed) % 4:
-            raise ValueError('packed float32 embedding length must be divisible by 4')
-        return packed
-
-    import numpy as np
-
-    vector = np.asarray(values, dtype=np.dtype('<f4'))
-    if vector.ndim != 1:
-        raise ValueError('embedding must be one-dimensional')
-    return vector.tobytes(order='C')
+    FTS). Keeps vector serialization inside storage."""
+    insert_vector_batch(conn, [(rowid, pack_embedding(embedding))])
 
 
 def insert_vector_batch(
@@ -533,7 +525,7 @@ def insert_chunk(
         chunk=chunk,
         now_epoch=now_epoch,
     )
-    insert_vector_batch(conn, [(rowid, pack_float32(embedding))])
+    insert_vector_batch(conn, [(rowid, pack_embedding(embedding))])
     return rowid
 
 
@@ -642,13 +634,14 @@ def upsert_memory_chunk(
         chunk_id_value=cid,
         now_epoch=now_epoch,
     )
-    replace_chunk_vector(conn, rowid, pack_float32(embedding))
+    replace_chunk_vector(conn, rowid, pack_embedding(embedding))
     return rowid
 
 
 def delete_memory_chunk(conn: sqlite3.Connection, memory_id: str) -> bool:
-    """Remove a memory record's index row (all three tables). Returns True
-    if a row existed. FTS delete is fed the OLD values per the
-    external-content FTS5 contract."""
+    """Remove a memory occurrence and retire its unreferenced search data.
+
+    The trigger retains deleted text until keyword publication at commit.
+    """
     cid = memory_chunk_id(memory_id)
     return conn.execute('DELETE FROM chunks WHERE id = ?', (cid,)).rowcount == 1

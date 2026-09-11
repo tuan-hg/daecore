@@ -1,5 +1,5 @@
 """
-Daecore storage layer — SQLCipher, indexed vectors, and FTS5.
+Daecore storage layer — SQLCipher, compact vectors, and native keyword search.
 
 The logical global-index base defaults to ``~/.daecore/index.db`` (override
 via ``[index].path`` in the configuration authority). Serving resolves that base to an
@@ -11,12 +11,12 @@ Tables (production):
   chunk_parents      — retained canonical content for over-window passages
   search_atoms       — one entry per exact passage text
   chunk_search_atoms — canonical occurrence references and query metadata
-  chunks_fts         — FTS5 (BM25) over `search_atoms.content`
-  vec_chunks         — float32 blobs keyed by `search_atoms.atom_id`
+  lexical_*          — keyword files, live term counts, and pending publication
+  vec_chunks         — compact vectors keyed by `search_atoms.atom_id`
   daecore_meta          — k/v config (embedder model id, dim, indexed_at, chunking,
                         schema_version)
 
-The vector table enforces its float32 dimension. Full re-embedding can replace
+The vector table enforces its encoded dimension. Full re-embedding can replace
 that table while retaining canonical chunks, their text references, and FTS.
 Corpus IDs bind canonical source and passage geometry; generated-memory IDs
 bind the governed record revision. Shared text never replaces those identities.
@@ -46,7 +46,6 @@ from daecore.storage.chunk_projection import (  # noqa: F401
     insert_chunk_vector,
     insert_vector_batch,
     memory_chunk_id,
-    pack_float32,
     recreate_vec_chunks,
     refresh_chunk_projection,
     resolve_chunk_id,
@@ -122,6 +121,11 @@ from daecore.storage.schema import (  # noqa: F401
     PROJECTION_IDENTITY_SCHEMA,
     SCHEMA_VERSION,
     chunks_ddl,
+)
+from daecore.storage.vector_encoding import (  # noqa: F401
+    pack_embedding,
+    unpack_embedding,
+    unpack_embeddings,
 )
 
 # The drift exceptions are defined in `profiles.py` but keep this package as

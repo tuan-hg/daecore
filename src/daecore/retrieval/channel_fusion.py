@@ -50,6 +50,7 @@ class FusedSearchResults(dict[str, list[dict]]):
         self.memory_degradation = None
         self.rerank_degradation = None
         self.memory_records = {}
+        self.stages = {}
 
 
 def _shared_rank(item: dict) -> tuple[int, int]:

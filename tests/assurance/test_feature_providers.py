@@ -367,6 +367,7 @@ def test_retrieval_inspector_classifies_a_configuration_hash_mismatch(
         lambda *_args, **_kwargs: _Connection(),
     )
     monkeypatch.setattr(storage, 'verify_schema', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr('daecore.storage.lexical.require_coverage', lambda _conn: None)
     monkeypatch.setattr(storage, 'infer_embed_dim', lambda _model: 768)
     monkeypatch.setattr(keys, 'derive_index_key', lambda _key: b'index-key')
     monkeypatch.setattr(
@@ -497,8 +498,9 @@ def test_retrieval_source_coverage_requires_a_report_on_both_sides() -> None:
     connection.close()
 
 
-def test_retrieval_functional_probe_executes_fts_and_uncached_dense_lanes(native_text_searcher) -> None:
-    from daecore import storage
+def test_retrieval_functional_probe_executes_keyword_and_uncached_dense_lanes(native_text_searcher) -> None:
+    import struct
+
     from daecore.retrieval.assurance_provider import _functional_retrieval_probe
     from tests.retrieval.test_unique_text_ranking import _put
 
@@ -508,12 +510,62 @@ def test_retrieval_functional_probe_executes_fts_and_uncached_dense_lanes(native
     assert native_text_searcher._dense_retrieve([1., 0., 0.], 1)
     # Assurance must inspect stored bytes even when a healthy vector was cached.
     connection.execute('UPDATE vec_chunks SET embedding=?',
-                       (storage.pack_float32([float('nan'), 0., 0.]),))
+                       (struct.pack('<f', float('nan')) + bytes(3),))
     connection.commit()
     assert _functional_retrieval_probe(connection) == (2, 1)
-    connection.execute("DELETE FROM chunks_fts")
+    connection.execute("UPDATE lexical_pages SET data=zeroblob(length(data)) WHERE name LIKE '%.term'")
+    assert connection.execute('SELECT changes()').fetchone()[0] > 0
     connection.commit()
     assert _functional_retrieval_probe(connection) == (2, 2)
+
+
+@pytest.mark.parametrize('workspace', [None, 'a'])
+def test_probe_uses_the_stored_quantized_vector_and_nullable_workspace(native_text_searcher, workspace):
+    from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+    from tests.retrieval.test_unique_text_ranking import _put
+
+    _put(native_text_searcher, 'probe.md', 'quantized probe evidence', workspace='a',
+         vector=(0.12345, 0.87654, -0.00432))
+    if workspace is None:
+        native_text_searcher.conn.execute('UPDATE chunks SET workspace_id=NULL')
+        native_text_searcher.conn.commit()
+    assert _functional_retrieval_probe(native_text_searcher.conn) == (2, 0)
+
+
+def test_stored_full_dimension_quantization_preserves_the_probe_self_cosine(tmp_path):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from daecore import storage
+    from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+    from tests.retrieval.test_unique_text_ranking import _put
+
+    connection = storage.open_db(tmp_path / 'quantized.db')
+    try:
+        storage.init_schema(connection, embed_dim=768)
+        rng = np.random.default_rng(812)
+        for number in range(8):
+            vector = rng.normal(size=768).astype(np.float32)
+            vector /= np.linalg.norm(vector)
+            _put(SimpleNamespace(conn=connection), f'{number}.md', f'quantized probe {number}', vector=vector, commit=False)
+        connection.commit()
+        assert _functional_retrieval_probe(connection) == (2, 0)
+    finally:
+        connection.close()
+
+
+def test_probe_reports_a_typed_dense_integrity_fault(native_text_searcher, monkeypatch):
+    from daecore.retrieval import dense
+    from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+    from daecore.storage.profiles import SchemaMismatchError
+    from tests.retrieval.test_unique_text_ranking import _put
+
+    _put(native_text_searcher, 'probe.md', 'broken dense integrity')
+    def broken(*args, **kwargs):
+        raise SchemaMismatchError('orphan sign code')
+    monkeypatch.setattr(dense, 'retrieve', broken)
+    assert _functional_retrieval_probe(native_text_searcher.conn) == (2, 1)
 
 
 @pytest.mark.parametrize('field,value', [('corpus_state', 'sealed'), ('invalid_at', '2026-09-09'),

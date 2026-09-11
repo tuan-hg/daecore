@@ -356,6 +356,7 @@ def test_recall_runs_exactly_one_cross_encoder_pass(fused_recall, monkeypatch):
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_query_cache_reuses_vectors_but_rechecks_canonical_eligibility(fused_recall, monkeypatch):
     from daecore.memory.schema import utc_now
+    from daecore.retrieval.candidate_cache import RERANK_SCORES
     from daecore.retrieval.query_cache import QueryEmbeddingCache
     from daecore.server import lifecycle
     from daecore.server.search import service
@@ -363,6 +364,8 @@ def test_query_cache_reuses_vectors_but_rechecks_canonical_eligibility(fused_rec
 
     srv, reranker = fused_recall()
     _qualify_test_reranker(srv, reranker, monkeypatch)
+    # Reranker calls count searches here, so the exact pair cache stands aside.
+    monkeypatch.setattr(RERANK_SCORES, 'capacity', 0)
     calls, executions = [], []
 
     class Model:
@@ -1010,11 +1013,14 @@ def test_historical_storage_failure_does_not_present_current_text_as_history(fus
 @pytest.mark.parametrize('change', ['large_history', 'retired_head'])
 def test_historical_fallback_never_credits_or_reuses_retired_current_evidence(fused_recall, monkeypatch, change):
     from daecore.memory.as_of import HistoricalContextTooLarge, resolve_selected_as_of
+    from daecore.retrieval.candidate_cache import RERANK_SCORES
     from daecore.time_utils import utc_now
     from tests._helpers.records import commit_test_records
 
     srv, reranker = fused_recall()
     _qualify_test_reranker(srv, reranker, monkeypatch)
+    # Reranker calls count searches here, so the exact pair cache stands aside.
+    monkeypatch.setattr(RERANK_SCORES, 'capacity', 0)
     eligibility = []
 
     def receipt_boundary(response, *, eligible, **_kwargs):

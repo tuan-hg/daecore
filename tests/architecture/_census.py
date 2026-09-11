@@ -180,11 +180,11 @@ def eval_python_files() -> list[Path]:
     for root in _EVAL_ROOTS:
         if not root.exists():
             continue
-        for path in root.rglob('*.py'):
-            rel = path.relative_to(REPO)
-            if _EXCLUDED_PARTS.intersection(rel.parts):
-                continue
-            files.append(path)
+        for directory, subdirs, names in root.walk():
+            # Evidence and build caches can contain millions of files. They
+            # are outside this census, so exclude them before descending.
+            subdirs[:] = [name for name in subdirs if name not in _EXCLUDED_PARTS]
+            files.extend(directory / name for name in names if Path(name).match('*.py'))
     return sorted(files)
 
 

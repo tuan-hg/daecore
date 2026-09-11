@@ -87,6 +87,13 @@ def inspect_retrieval_generation(
             embed_dim=storage.infer_embed_dim(config.embedder_model),
             embedder_model=config.embedder_model,
         )
+        from daecore.storage.lexical import require_coverage
+
+        keyword_faults = None
+        try:
+            require_coverage(connection)
+        except storage.SchemaMismatchError:
+            keyword_faults = 1
         expected_hash = (
             config.registry_signature
             if bool(getattr(config, "is_global", False))
@@ -108,6 +115,7 @@ def inspect_retrieval_generation(
             present=True,
             generation=snapshot.generation,
             config_hash_faults=config_hash_faults,
+            fts_faults=keyword_faults,
             authority_hash_faults=authority_hash_faults,
         )
     finally:
@@ -152,12 +160,20 @@ _PROBE_TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 
 def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
     """Exercise lexical and uncached dense retrieval without serving or telemetry."""
+    # Sample the population dense discovery serves: live corpus occurrences
+    # that are neither invalidated nor superseded. Sealed or retired copies
+    # have no sign-code partition row and must not be scored.
     rows = connection.execute(
-        "SELECT a.atom_id, a.content, v.embedding FROM search_atoms a "
-        "JOIN vec_chunks v ON v.rowid=a.atom_id "
+        "SELECT a.atom_id, a.content, v.embedding, "
+        "(SELECT c.workspace_id FROM chunk_search_atoms r "
+        "JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id "
+        "AND c.memory_id IS NULL AND c.corpus_state='live' "
+        "AND c.invalid_at IS NULL AND c.served_to IS NULL ORDER BY c.id LIMIT 1) "
+        "FROM search_atoms a JOIN vec_chunks v ON v.rowid=a.atom_id "
         "WHERE EXISTS (SELECT 1 FROM chunk_search_atoms r "
         "JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id "
-        "AND c.memory_id IS NULL) ORDER BY a.atom_id LIMIT 64"
+        "AND c.memory_id IS NULL AND c.corpus_state='live' "
+        "AND c.invalid_at IS NULL AND c.served_to IS NULL) ORDER BY a.atom_id LIMIT 64"
     ).fetchall()
     if not rows:
         return 0, 0
@@ -178,29 +194,33 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
         return 0, 2
 
     rowid = int(selected[0])
-    lexical_ok = False
-    for token in tokens:
-        query = '"' + token.replace('"', '""') + '"'
-        match = connection.execute(
-            "SELECT 1 FROM chunks_fts "
-            "WHERE chunks_fts MATCH ? AND rowid=? LIMIT 1",
-            (query, rowid),
-        ).fetchone()
-        if match is not None:
-            lexical_ok = True
-            break
+    from daecore.retrieval.lexical import matching
+    from daecore.storage.lexical import BLOCK_ROWS
+    from daecore.storage.profiles import SchemaMismatchError
 
-    import numpy as np
+    try:
+        masks = dict(matching(lambda: connection, [' '.join(tokens)]))
+        bits = masks.get(rowid // BLOCK_ROWS)
+        lexical_ok = bits is not None and bool(bits[(rowid % BLOCK_ROWS) // 8] & (1 << (rowid % 8)))
+    except SchemaMismatchError:
+        lexical_ok = False
 
     from daecore.retrieval.dense import retrieve
     from daecore.retrieval.selection import ChunkSelection
+    from daecore.storage.vector_encoding import unpack_embedding
 
     try:
-        query = np.frombuffer(bytes(selected[2]), dtype='<f4')
-        selection = ChunkSelection('c.memory_id IS NULL AND c.atom_id=?', (rowid,))
+        query = unpack_embedding(bytes(selected[2]))
+        # The probe verifies the lane, not the population: dense discovery
+        # reads only the atom's own workspace partitions, uncached.
+        selection = (
+            ChunkSelection.corpus()
+            & ChunkSelection('c.atom_id=? AND c.workspace_id IS ?', (rowid, selected[3]),
+                             frozenset({'corpus:' + (selected[3] or '')}))
+        )
         hits = retrieve(connection, None, [query], 1, selection)[0]
         dense_ok = bool(hits and hits[0][0] == rowid and abs(hits[0][1] - 1.) <= 1e-6)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, SchemaMismatchError):
         dense_ok = False
     return 2, int(not lexical_ok) + int(not dense_ok)
 
@@ -242,9 +262,13 @@ def inspect_retrieval_generation_deep(
         source_count = int(
             connection.execute("SELECT COUNT(DISTINCT source) FROM chunks").fetchone()[0]
         )
-        fts_count = int(
-            connection.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0]
-        )
+        from daecore.storage.lexical import verify_integrity
+
+        keyword_faults = 0
+        try:
+            verify_integrity(connection)
+        except storage.SchemaMismatchError:
+            keyword_faults = 1
         expected_hash = (
             config.registry_signature
             if bool(getattr(config, "is_global", False))
@@ -255,8 +279,7 @@ def inspect_retrieval_generation_deep(
         )
         from daecore.storage.search_atoms import search_integrity_faults
 
-        atom_count = int(connection.execute('SELECT COUNT(*) FROM search_atoms').fetchone()[0])
-        fts_faults = int(fts_count != atom_count) + len(search_integrity_faults(connection))
+        fts_faults = keyword_faults + len(search_integrity_faults(connection))
         authority_hash = getattr(config, "authority_geometry_hash", None)
         authority_hash_faults = 0
         if authority_hash:

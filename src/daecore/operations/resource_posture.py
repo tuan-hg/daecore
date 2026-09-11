@@ -279,6 +279,9 @@ def _verified_served_generation(config: Any) -> int:
                 embed_dim=storage.infer_embed_dim(config.embedder_model),
                 embedder_model=config.embedder_model,
             )
+            from daecore.storage.lexical import require_coverage
+
+            require_coverage(conn)
         finally:
             conn.close()
     except Exception as exc:

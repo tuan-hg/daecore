@@ -37,10 +37,13 @@ def _put(conn, path, text, *, heading='Heading', vector=(1.0, 0.0, 0.0)):
 
 
 def _lexical(conn, query='anchor'):
-    return [tuple(row) for row in conn.execute(
-        'SELECT content, bm25(chunks_fts) FROM chunks_fts '
-        'WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts), content', (query,),
-    )]
+    from daecore.retrieval.lexical import retrieve
+    from daecore.retrieval.selection import ChunkSelection
+
+    conn.commit()
+    found = retrieve(lambda: conn, None, [query], ChunkSelection())[0]
+    return [(conn.execute('SELECT content FROM search_atoms WHERE atom_id=?', (atom,)).fetchone()[0], score)
+            for atom, score, _ in found]
 
 
 def test_copies_do_not_change_lexical_statistics_or_consume_candidates(index):
@@ -106,32 +109,36 @@ def test_vector_replacement_and_rollback_preserve_shared_ownership(index):
     storage.recreate_vec_chunks(index, embed_dim=3)
     storage.insert_chunk_vector(index, first, [0.0, 1.0, 0.0])
     assert [bytes(row[0]) for row in index.execute('SELECT embedding FROM chunk_vectors')] == [
-        storage.pack_float32([0.0, 1.0, 0.0]),
+        storage.pack_embedding([0.0, 1.0, 0.0]),
     ] * 2
     index.rollback()
     assert [bytes(row[0]) for row in index.execute('SELECT embedding FROM chunk_vectors')] == [
-        storage.pack_float32([1.0, 0.0, 0.0]),
+        storage.pack_embedding([1.0, 0.0, 0.0]),
     ] * 2
 
 
 def test_missing_text_reference_blocks_publication(index):
-    from daecore.retrieval.build.state import BuildStateIntegrityError, _verify_fts_integrity
+    from daecore.retrieval.build.state import BuildStateIntegrityError, _verify_search_integrity
 
     _put(index, 'docs/a.md', 'anchor text')
     index.execute('DELETE FROM chunk_search_atoms')
     with pytest.raises(BuildStateIntegrityError, match='missing or mismatched text reference'):
-        _verify_fts_integrity(index)
+        _verify_search_integrity(index)
 
 
 def test_explicit_repair_replaces_bad_shared_vector_and_rolls_back(index):
+    import struct
+
     from daecore.storage.search_atoms import replace_chunk_vector, search_revision
 
-    first = _put(index, 'docs/a.md', 'anchor text', vector=(float('nan'), 0.0, 0.0))
+    first = _put(index, 'docs/a.md', 'anchor text')
     _put(index, 'docs/b.md', 'anchor text')
+    index.execute('UPDATE vec_chunks SET embedding=?',
+                  (struct.pack('<f', float('nan')) + bytes(3),))
     bad = bytes(index.execute('SELECT embedding FROM vec_chunks').fetchone()[0])
     index.commit()
     before = search_revision(index)
-    fixed = storage.pack_float32([0.0, 1.0, 0.0])
+    fixed = storage.pack_embedding([0.0, 1.0, 0.0])
     assert replace_chunk_vector(index, first, fixed)
     assert [bytes(row[0]) for row in index.execute('SELECT embedding FROM chunk_vectors')] == [fixed, fixed]
     assert search_revision(index) > before
@@ -146,19 +153,19 @@ def test_explicit_repair_replaces_bad_shared_vector_and_rolls_back(index):
 @pytest.mark.parametrize('repetitions', [1, 513])
 def test_vector_batch_cannot_replace_existing_shared_text(index, repetitions):
     first = _put(index, 'docs/a.md', 'anchor text')
-    original = storage.pack_float32([1.0, 0.0, 0.0])
-    changed = storage.pack_float32([0.0, 1.0, 0.0])
+    original = storage.pack_embedding([1.0, 0.0, 0.0])
+    changed = storage.pack_embedding([0.0, 1.0, 0.0])
     assert storage.insert_vector_batch(index, [(first, changed)] * repetitions) == 0
     assert bytes(index.execute('SELECT embedding FROM vec_chunks').fetchone()[0]) == original
 
 
 def test_wrong_reference_content_blocks_publication(index):
-    from daecore.retrieval.build.state import BuildStateIntegrityError, _verify_fts_integrity
+    from daecore.retrieval.build.state import BuildStateIntegrityError, _verify_search_integrity
 
     rowid = _put(index, 'docs/a.md', 'anchor text')
     index.execute('UPDATE chunks SET content=? WHERE rowid=?', ('changed', rowid))
     with pytest.raises(BuildStateIntegrityError, match='missing or mismatched text reference'):
-        _verify_fts_integrity(index)
+        _verify_search_integrity(index)
 
 
 def test_binder_refuses_missing_chunk_without_leaving_search_text(index):

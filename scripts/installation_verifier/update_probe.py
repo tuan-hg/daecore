@@ -25,6 +25,7 @@ def snapshot(*, probe_models=False):
     from daecore.memory.reclassification import _existing_transition_store
     from daecore.reconcile import plan_current, stored_fingerprints_for
     from daecore.storage.index_generations import index_exists
+    from daecore.storage.vector_encoding import encoded_vector_size, unpack_embedding
 
     config = load_config()
     dimensions = storage.infer_embed_dim(config.embedder_model)
@@ -64,8 +65,8 @@ def snapshot(*, probe_models=False):
                     else:
                         vector = row["_embedding"]
                         valid_corpus_vectors += int(
-                            vector is not None and len(vector) == dimensions * 4
-                            and np.isfinite(np.frombuffer(vector, dtype=np.float32)).all()
+                            vector is not None and len(vector) == encoded_vector_size(dimensions)
+                            and np.isfinite(unpack_embedding(vector)).all()
                         )
                         if row["parent_id"] is None or row["parent_id"] == row["id"]:
                             corpus_atoms.append([row["source_uid"], _digest(row["content"])])

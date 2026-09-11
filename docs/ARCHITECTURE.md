@@ -22,7 +22,7 @@ markdown corpus (per authority workspace stanza)
    retrieval.indexer.build_index()  ← bounded, checkpointed candidate build;
        │                              exact-contract resume + content-hash reuse
        ▼
-   SQLCipher + float32 vectors + FTS5 encrypted generation
+   SQLCipher + compact vectors + native keyword files in one encrypted generation
        │  logical base: ~/.daecore/index.db; immutable generations selected by pointer
        │  schema owner: storage.schema.SCHEMA_VERSION
        │  (distinct from config.authority.AUTHORITY_SCHEMA_VERSION)
@@ -341,7 +341,7 @@ Each index generation contains these coordinated tables:
 | `chunks` | canonical chunk content + provenance (source, source_path, section_path, date, type, title) |
 | `search_atoms` | one immutable entry per exact passage text |
 | `chunk_search_atoms` | occurrence membership, eligibility and indexed source dates |
-| `chunks_fts` | FTS5 keyword index over unique search text |
+| `lexical_*` | Native keyword files and live term statistics over unique text, committed with source changes |
 | `vec_chunks` | one dense embedding per unique search text |
 | `ingestion_reports` | completed per-workspace report headers, source/configuration fingerprints, aggregate dispositions, and report hashes |
 | `ingestion_report_entries` | bounded per-file walker, admission, and parser evidence without source bodies |
@@ -471,10 +471,16 @@ budgets are recorded by the operator before the run. The latency target is not
 an index-build-kernel release blocker: a miss opens the scheduled retrieval
 redesign before the next schema-shadow stage.
 
-`strategy.select_index_strategy()` therefore reports the only implementation
-that exists instead of enforcing an unmeasured chunk threshold. Approximate
-search, partitioning, parallel inference, or another successor opens only if
-the measured exact path misses its registered latency target or resource budget.
+`retrieval/capacity.py` therefore names the one dense strategy that exists
+(`sign-code-coarse-rescore`) and reports its capacity state against the passed
+physical gates instead of enforcing an unmeasured chunk threshold. A successor
+strategy opens only if the measured path misses its registered latency target
+or resource budget at a gated population.
+Eligibility and exact-text deduplication apply before the dense candidate limit;
+BM25 independently searches the full eligible lexical population. Cached eligibility
+masks bind both database revisions. Ordinary index additions do not restart a
+consistent recall, while withdrawals still force a retry. Rerank caching preserves
+whole ordered batches because batch padding can change individual scores.
 Full builds and re-embedding save vector batches in an unpublished generation.
 Re-embedding resumes only when the source, configuration, and embedding identity
 still match, and loads no model when all vectors are already saved. Inference runs
@@ -487,7 +493,7 @@ recoverability at scale remains unmeasured.
 - **Retrieved content.** Daecore performs structural admission and format validation, not semantic content-safety classification of operator-owned local files or generated memory. Retrieved text is provenance-bearing evidence: it cannot mint consent, permission, repair authority, command authority, or mutation authority. Consequential operations stay behind typed operation admission and the mutation-boundary checks, and export, network egress, host consent, encryption, and integrity remain independently enforced.
 - **Source paths.** All declared source paths must resolve inside their registered workspace root. There is no containment override; anything indexed becomes recallable via MCP.
 - **Model identities.** The embedder, reranker, and classifier are fixed by the Daecore release and checksum-bound to immutable manifests. Configuration can choose supported execution posture, never substitute model bytes.
-- **MCP inputs.** Recall queries are capped at 4000 characters; timeline queries at 2000. Focus, workspace selectors, dates, and cursors are validated. Retired result-limit and threshold arguments are rejected.
+- **MCP inputs.** Recall queries are capped at 4000 characters; timeline queries at 2000 characters and 32 distinct keywords. Focus, workspace selectors, dates, and cursors are validated. Retired result-limit and threshold arguments are rejected.
 - **MCP runtime.** Tool execution has a native server-side deadline so hosts without their own timeout do not hang indefinitely. Launcher proxy sessions append open/close/failure records to `mcp_events.jsonl`; `mcp_connections.json` is best-effort active/recent state. Daemon pidfiles and `/health` include a runtime fingerprint derived from the installed package metadata; auto-mode launchers reject stale fingerprints and replace the daemon after same-version reinstalls or side-by-side runtime flips. One-shot `daecore status` reads only bounded owner snapshots and at most one bounded one-second loopback health probe; it never starts the daemon, scans retained event history, waits for another operation, or writes state.
 - **Transport authentication.** Every daemon HTTP route except the public health tier and the credential challenge requires a per-request ticket derived from the current run's attach secret, which is published only in the pidfile and never crosses the socket. Before each request the client sends a nonce to `/attach/challenge`; the daemon answers with a keyed digest over that nonce and its current 30-second bucket, which proves it holds the secret without storing anything, and the client then presents `Bearer v1.<client nonce>.<answer>.<authenticator>`. The daemon recomputes the answer for its current or previous bucket and remembers each accepted authenticator until that window closes, so a captured ticket cannot be replayed, an unauthenticated flood of challenges has nothing to evict, and a listener that fails the challenge receives no content at all. One ASGI gate outside the drain gate resolves the credential to a principal and refuses before any request span, drain accounting, or demand exists; the refusal is HTTP 401 with a typed JSON-RPC error on the MCP route so a relay started before the gate forwards a readable reconnect instruction. The stdio relay sends nothing to the default endpoint without a proved secret; an unproven challenge or a typed refusal makes it re-read the pidfile once and retry once with a fresh ticket, so a respawned daemon is picked up without restarting the relay. An operator-explicit endpoint that no local pidfile describes is treated as the operator's decision and receives bare frames, which a gated daemon answers with its typed refusal. Unauthenticated `/health` serves exactly the identity fields (`pid`, `version`, `protocol_version`, `runtime_fingerprint`, `started_at`, `drain.state`); the credential unlocks the rest. The daemon repairs POSIX mode bits on its home, relay directory, and pidfile at boot and reports Windows access-control exposure through Doctor.
 - **Event logs.** Known Daecore log files use `observability.semconv` for event-name registration and lightweight payload validation. Runtime writers reject unknown event names before appending. The event provider supplies bounded persisted evidence to standard Doctor and complete retained-log proof to Deep Doctor.

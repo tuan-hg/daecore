@@ -877,7 +877,7 @@ def _vector_payload_membership(conn: sqlite3.Connection) -> Iterable[str]:
         yield f"{row[0]}\x00{digest}"
 
 
-def _verify_fts_integrity(conn: sqlite3.Connection) -> None:
+def _verify_search_integrity(conn: sqlite3.Connection) -> None:
     from daecore.storage.search_atoms import search_integrity_faults
 
     faults = search_integrity_faults(conn)
@@ -885,13 +885,14 @@ def _verify_fts_integrity(conn: sqlite3.Connection) -> None:
         raise BuildStateIntegrityError(
             f'candidate search ownership is inconsistent: {", ".join(faults)}'
         )
+    from daecore.storage.lexical import verify_integrity
+    from daecore.storage.profiles import SchemaMismatchError
+
     try:
-        conn.execute(
-            "INSERT INTO chunks_fts(chunks_fts, rank) VALUES('integrity-check', 1)"
-        )
-    except Exception as exc:
+        verify_integrity(conn)
+    except SchemaMismatchError as exc:
         raise BuildStateIntegrityError(
-            "candidate FTS payload does not match candidate rows"
+            "candidate keyword payload does not match candidate rows"
         ) from exc
 
 
@@ -916,7 +917,7 @@ def verify_finalized_build_receipt(
         raise BuildStateIntegrityError(
             "finalized build receipt does not match candidate vectors"
         )
-    _verify_fts_integrity(conn)
+    _verify_search_integrity(conn)
 
 
 def restore_finalized_build_state(
@@ -1044,7 +1045,10 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
     vectors_count, vectors_sha256 = _ordered_unique_membership(
         _vector_payload_membership(conn)
     )
-    _verify_fts_integrity(conn)
+    from daecore.storage.lexical import prepare_commit
+
+    prepare_commit(conn)
+    _verify_search_integrity(conn)
     receipt = FinalizedBuildReceipt(
         version=_FINALIZED_BUILD_RECEIPT_VERSION,
         build_id=manifest.build_id,

@@ -200,19 +200,6 @@ def verify_schema(
             'Index has chunks but no vec_chunks table. Run `daecore refresh --all` to rebuild.'
         )
 
-    # FTS5 virtual table for the BM25 lane. Without it the searcher
-    # silently degrades to dense-only — recall drops by ~10pp and the
-    # only tell is a missing column in the query plan. Surfacing it
-    # here makes the failure mode legible.
-    fts_exists = bool(cur.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks_fts'"
-    ).fetchone())
-    if not fts_exists:
-        raise SchemaMismatchError(
-            'Index has chunks but no chunks_fts (FTS5) table. BM25 retrieval '
-            'would silently degrade to dense-only. Run `daecore refresh --all` to rebuild.'
-        )
-
     from daecore.storage.search_atoms import search_schema_faults
 
     search_faults = search_schema_faults(conn)
@@ -419,7 +406,21 @@ def check_version_drift(
             "to rebuild.",
         )
     has_vec = _table_present(cur, "vec_chunks")
-    has_fts = _table_present(cur, "chunks_fts")
+    from daecore.storage.lexical import require_coverage
+
+    try:
+        require_coverage(conn)
+        has_lexical = True
+    except SchemaMismatchError:
+        has_lexical = False
+    # Dense discovery reads sign-code partitions, never the vectors directly:
+    # searchable vectors without any code would serve silently empty dense
+    # results, while vectors of sealed copies need no partition row.
+    codes_ok = True
+    if has_vec:
+        from daecore.storage.search_atoms import scope_codes_missing
+
+        codes_ok = _table_present(cur, "search_scope_codes") and not scope_codes_missing(conn)
 
     dim_ok = True
     dim_message = None
@@ -552,15 +553,17 @@ def check_version_drift(
                 f'rebuild.'
             )
 
-    dense_usable = has_vec and dim_ok and model_ok and compat_ok
-    bm25_usable = has_fts
+    dense_usable = has_vec and dim_ok and model_ok and compat_ok and codes_ok
+    bm25_usable = has_lexical
 
     if not dense_usable and not bm25_usable:
         reasons = []
         if not has_vec:
             reasons.append('no vec_chunks table')
-        if not has_fts:
-            reasons.append('no chunks_fts table')
+        if not codes_ok:
+            reasons.append('sign-code partitions missing')
+        if not has_lexical:
+            reasons.append('keyword index incomplete')
         if not dim_ok:
             reasons.append('embedder_dim mismatch')
         if not model_ok:
@@ -573,7 +576,7 @@ def check_version_drift(
             f'({"; ".join(reasons)}). Run `daecore refresh --all` to rebuild.',
         )
 
-    if has_vec and has_fts and dim_ok and model_ok and compat_ok:
+    if has_vec and has_lexical and dim_ok and model_ok and compat_ok and codes_ok:
         return _OK_REPORT
 
     # Current-schema lane degradation: the payload layout is known and exact,
@@ -584,10 +587,16 @@ def check_version_drift(
             'Index has chunks but no vec_chunks table; serving BM25-only. Run '
             '`daecore refresh --all` to rebuild.',
         )
-    if not has_fts:
+    if not codes_ok:
         return DriftReport(
-            'missing-fts', 'warn', dense_usable, bm25_usable, False,
-            'Index has chunks but no chunks_fts (FTS5) table; serving dense-only. '
+            'missing-codes', 'warn', dense_usable, bm25_usable, False,
+            'Index has vectors but no sign-code partitions; serving BM25-only. Run '
+            '`daecore refresh --all` to rebuild.',
+        )
+    if not has_lexical:
+        return DriftReport(
+            'missing-lexical', 'warn', dense_usable, bm25_usable, False,
+            'Index keyword coverage is incomplete; serving dense-only. '
             'Run `daecore refresh --all` to rebuild.',
         )
     if not dim_ok:

@@ -127,7 +127,7 @@ def project_memory_records(
                     parallel=None,
                 )
                 for record, vector in zip(misses, iterator, strict=True):
-                    miss_vectors[record.id] = storage.pack_float32(vector)
+                    miss_vectors[record.id] = storage.pack_embedding(vector)
                 embedded += len(misses)
             for record in live:
                 cached_item = cached.get(record.id)

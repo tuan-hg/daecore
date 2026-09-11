@@ -62,9 +62,11 @@ def open_db(
             logical_base=logical_base,
             resolved_path=resolved_path,
         )
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.encrypted import _sqlcipher, open_encrypted_db
+    from daecore.storage.lexical import connection_factory
 
-    conn = open_encrypted_db(resolved_path, encryption_key)
+    conn = open_encrypted_db(resolved_path, encryption_key,
+                             connection_factory=connection_factory(_sqlcipher) if _sqlcipher is not None else None)
     try:
         _check_vector_storage(conn)
     except Exception:

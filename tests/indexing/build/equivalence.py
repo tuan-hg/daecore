@@ -84,8 +84,8 @@ def assert_semantic_equivalent(
                 assert actual_blob == expected_blob
                 continue
             np.testing.assert_allclose(
-                np.frombuffer(actual_blob, dtype="<f4"),
-                np.frombuffer(expected_blob, dtype="<f4"),
+                storage.unpack_embedding(actual_blob),
+                storage.unpack_embedding(expected_blob),
                 rtol=0.0,
                 atol=vector_atol,
             )

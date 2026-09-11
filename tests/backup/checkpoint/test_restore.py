@@ -1,8 +1,8 @@
 """Offline restore replaces canonical state or rolls the whole home back."""
 from __future__ import annotations
 
-import shutil
 import hashlib
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace

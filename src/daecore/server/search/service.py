@@ -51,6 +51,7 @@ class RetrievalExecution:
     rerank_degradation: object | None = None
     sealed_excluded_count: int = 0
     elapsed_ms: float = 0.0
+    stages: dict[str, Any] | None = None
 
 
 def _rerank_requested() -> bool:
@@ -568,6 +569,7 @@ def execute_search(
         rerank_degradation=rerank_degradation,
         sealed_excluded_count=sealed_excluded_count,
         elapsed_ms=(time.perf_counter() - started) * 1000,
+        stages=dict(getattr(corpus_results, 'stages', None) or {}),
     )
 
 

@@ -3,7 +3,8 @@ import sqlite3
 import unittest
 
 from daecore import storage
-from daecore.storage.search_atoms import init_search_schema
+from daecore.storage.lexical import connection_factory
+from daecore.storage.search_atoms import code_table_ddl, init_search_schema
 
 
 def _current_chunks_ddl() -> str:
@@ -39,7 +40,7 @@ class ChunkIdTests(unittest.TestCase):
 
 class CountAndMetaTests(unittest.TestCase):
     def setUp(self):
-        self.conn = sqlite3.connect(':memory:')
+        self.conn = sqlite3.connect(':memory:', check_same_thread=False, factory=connection_factory(sqlite3))
         self.conn.row_factory = sqlite3.Row
 
     def tearDown(self):
@@ -81,28 +82,24 @@ class VerifySchemaTests(unittest.TestCase):
     Fixtures isolate read-only validation from vector execution.
     """
 
-    def _build_minimal_schema(self, version: str = None, *, with_fts: bool = True):
-        """Hand-built fake of init_schema — chunks + vec_chunks + meta + (optional) FTS5.
-
-        `with_fts=False` lets a test exercise the chunks_fts presence check
-        in `verify_schema` (NF-4). Default is `True` so the rest of the
-        suite has a complete fixture.
-        """
+    def _build_minimal_schema(self, version: str = None, *, with_lexical: bool = True):
+        """Current layout, optionally missing the keyword catalog for validation."""
         if version is None:
             version = str(storage.SCHEMA_VERSION)
         self.conn.executescript(f'''
             {_current_chunks_ddl()};
-            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=3072));
+            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=772));
+            {'; '.join(code_table_ddl(768))};
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         init_search_schema(self.conn)
-        if not with_fts:
-            self.conn.execute('DROP TABLE chunks_fts')
+        if not with_lexical:
+            self.conn.execute('DROP TABLE lexical_documents')
         storage.set_meta(self.conn, 'schema_version', version)
         self.conn.commit()
 
     def setUp(self):
-        self.conn = sqlite3.connect(':memory:')
+        self.conn = sqlite3.connect(':memory:', check_same_thread=False, factory=connection_factory(sqlite3))
         self.conn.row_factory = sqlite3.Row
 
     def tearDown(self):
@@ -175,15 +172,13 @@ class VerifySchemaTests(unittest.TestCase):
         # Don't write embedder_dim.
         storage.verify_schema(self.conn, embed_dim=768)
 
-    def test_missing_chunks_fts_raises(self):
-        """NF-4: a chunks/vec_chunks-only index must surface, not silently
-        downgrade BM25 to dense-only at query time."""
-        self._build_minimal_schema(with_fts=False)
+    def test_missing_lexical_documents_raises(self):
+        """A strict schema check must report a missing keyword catalog."""
+        self._build_minimal_schema(with_lexical=False)
         storage.set_meta(self.conn, 'embedder_dim', '768')
         with self.assertRaises(storage.SchemaMismatchError) as ctx:
             storage.verify_schema(self.conn, embed_dim=768)
-        self.assertIn('chunks_fts', str(ctx.exception))
-        self.assertIn('BM25', str(ctx.exception))
+        self.assertIn('lexical_documents', str(ctx.exception))
 
 
 class EmbedderMismatchTests(unittest.TestCase):
@@ -194,11 +189,12 @@ class EmbedderMismatchTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.conn = sqlite3.connect(':memory:')
+        self.conn = sqlite3.connect(':memory:', check_same_thread=False, factory=connection_factory(sqlite3))
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(f'''
             {_current_chunks_ddl()};
-            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=3072));
+            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=772));
+            {'; '.join(code_table_ddl(768))};
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         init_search_schema(self.conn)
@@ -229,11 +225,12 @@ class EmbedderMismatchTests(unittest.TestCase):
         # Older indexes that didn't record embedder_model must not fail
         # the new check — only fail when both sides are populated and
         # disagree.
-        c2 = sqlite3.connect(':memory:')
+        c2 = sqlite3.connect(':memory:', check_same_thread=False, factory=connection_factory(sqlite3))
         c2.row_factory = sqlite3.Row
         c2.executescript(f'''
             {_current_chunks_ddl()};
-            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=3072));
+            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=772));
+            {'; '.join(code_table_ddl(768))};
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         init_search_schema(c2)
@@ -327,9 +324,11 @@ class InsertChunkFullRebuildFlagTests(unittest.TestCase):
         self.assertEqual(first, second)
         for table in ('chunks', 'search_atoms', 'vec_chunks'):
             self.assertEqual(self.conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 1)
-        self.assertEqual(self.conn.execute(
-            "SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'test'",
-        ).fetchone()[0], 1)
+        from daecore.retrieval.lexical import retrieve
+        from daecore.retrieval.selection import ChunkSelection
+
+        self.conn.commit()
+        self.assertEqual(len(retrieve(lambda: self.conn, None, ['test'], ChunkSelection())[0]), 1)
 
     def test_unprojected_chunk_is_refused(self):
         """The current writer refuses a chunk missing its projection identity."""

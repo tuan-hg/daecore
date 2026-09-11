@@ -6,6 +6,38 @@ from daecore.storage.chunk_projection import vector_schema_matches
 from daecore.storage.search_atoms import init_vector_view
 
 
+@pytest.mark.parametrize('peak', [float('nan'), float('inf'), -float('inf'), -1.0])
+def test_packed_vector_reuse_rejects_invalid_peaks(peak):
+    import struct
+
+    for wrap in (bytes, bytearray, memoryview):
+        with pytest.raises(ValueError, match='invalid peak'):
+            storage.pack_embedding(wrap(struct.pack('<f', peak) + bytes(3)))
+
+
+def test_packed_vector_reuse_preserves_its_bytes():
+    for values in ([1., -0.0001, 0.5], [0., 0., 0.]):
+        packed = storage.pack_embedding(values)
+        assert storage.pack_embedding(packed) == packed
+
+
+def test_batch_decoder_checks_the_callers_width_even_within_one_code_padding_group():
+    packed = storage.pack_embedding([1.] * 768)
+    assert storage.unpack_embeddings([packed], 768).shape == (1, 768)
+    with pytest.raises(ValueError, match='dimensions differ'):
+        storage.unpack_embeddings([packed], 720)
+
+
+def test_missing_code_retirement_index_is_refused(native_text_searcher):
+    from daecore.storage.search_atoms import code_schema_matches
+
+    conn = native_text_searcher.conn
+    assert code_schema_matches(conn, 3)
+    conn.execute('DROP INDEX search_scope_code_atom')
+    assert not code_schema_matches(conn, 3)
+    assert not storage.check_version_drift(conn, embed_dim=3).dense_usable
+
+
 @pytest.mark.parametrize('readonly', [False, True])
 def test_old_vector_storage_refuses_writes_but_keeps_upgrade_metadata_readable(tmp_path, readonly):
     path = tmp_path / 'index.db'
@@ -49,14 +81,19 @@ def test_missing_width_constraint_is_refused_by_both_read_guards(native_text_sea
 
 
 def test_ragged_vector_bytes_fail_with_a_typed_storage_error(native_text_searcher):
-    from daecore.retrieval.dense import _load_block
+    from daecore.retrieval.dense import retrieve
+    from daecore.retrieval.selection import ChunkSelection
     from tests.retrieval.test_unique_text_ranking import _put
 
     searcher = native_text_searcher
     _put(searcher, 'a.md', 'valid width')
     _put(searcher, 'b.md', 'corrupt width')
     searcher.conn.execute('PRAGMA ignore_check_constraints=ON')
+    # A raw byte replacement bypasses the writers, so its code is retained
+    # only by suppressing the constraint too; the accurate read still refuses.
     searcher.conn.execute('UPDATE vec_chunks SET embedding=? WHERE rowid=(SELECT max(rowid) FROM vec_chunks)',
                           (b'bad',))
+    searcher.conn.execute('INSERT OR REPLACE INTO vec_codes(rowid, code) VALUES ((SELECT max(rowid) FROM vec_chunks), ?)',
+                          (bytes(8),))
     with pytest.raises(storage.SchemaMismatchError, match='malformed vector'):
-        _load_block(searcher.conn, 0)
+        retrieve(searcher.conn, None, [[1., 0., 0.]], 2, ChunkSelection.corpus())

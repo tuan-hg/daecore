@@ -326,17 +326,19 @@ class ReembedOnlyTests(unittest.TestCase):
                     (mem['memory_id'], mem['correction_revision_identity']),
                     (mem_ref('1'), 'rev-1'),
                 )
-                fts_n = conn.execute('SELECT COUNT(*) FROM chunks_fts').fetchone()[0]
+                fts_n = conn.execute('SELECT COUNT(*) FROM lexical_documents').fetchone()[0]
                 self.assertEqual(fts_n, 5)
                 # Verify every output against its text, independently of batch order.
                 import numpy as np
+
+                from daecore.storage.vector_encoding import unpack_embedding
                 vec_rows = conn.execute(
                     'SELECT a.content, v.embedding FROM search_atoms a '
                     'JOIN vec_chunks v ON v.rowid=a.atom_id'
                 ).fetchall()
                 self.assertEqual(len(vec_rows), 5)
                 for text, blob in vec_rows:
-                    actual = np.frombuffer(blob, dtype='<f4')
+                    actual = unpack_embedding(blob)
                     expected = np.zeros(768, dtype=np.float32)
                     expected[0] = fake.seen.index(text) + 1
                     np.testing.assert_array_equal(actual, expected)

@@ -2,6 +2,9 @@
 from contextlib import contextmanager
 from threading import Lock
 
+READ_POOL_CAPACITY = 8
+READ_PAGE_CACHE_KIB = 2 * 1024
+
 
 class ReadPoolUnavailable(RuntimeError):
     """A retired or fully occupied reader pool cannot admit another request."""
@@ -10,7 +13,7 @@ class ReadPoolUnavailable(RuntimeError):
 class ReadPool:
     """Reuse validated handles; never share an active transaction or close it early."""
 
-    def __init__(self, factory, *, capacity=8):
+    def __init__(self, factory, *, capacity=READ_POOL_CAPACITY):
         if type(capacity) is not int or capacity < 1:
             raise ValueError('reader capacity must be a positive integer')
         self._factory = factory

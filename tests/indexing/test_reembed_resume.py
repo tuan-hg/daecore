@@ -9,7 +9,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-import sqlcipher3
+from daecore_core import sqlcipher
 
 from daecore import storage
 from daecore.retrieval import indexer
@@ -106,7 +106,7 @@ def test_resume_embeds_only_missing_texts_and_preserves_occurrences(operation, m
     )], source_name='lessons')[0]
     storage.stage_chunk(conn, chunk=duplicate, now_epoch=0)
     conn.commit()
-    tables = ('chunks', 'chunk_parents', 'chunk_search_atoms', 'search_atoms', 'chunks_fts')
+    tables = ('chunks', 'chunk_parents', 'chunk_search_atoms', 'search_atoms', 'lexical_documents', 'lexical_terms', 'lexical_files', 'lexical_pages')
     before = {name: [tuple(row) for row in conn.execute(f'SELECT * FROM {name} ORDER BY 1')]
               for name in tables}
     conn.close()
@@ -140,8 +140,10 @@ def test_resume_embeds_only_missing_texts_and_preserves_occurrences(operation, m
     assert not list(base.parent.glob('*.quarantined-*'))
     final = _vectors(base)
     assert final.keys() == set(texts)
+    from daecore.storage.vector_encoding import unpack_embedding
+
     for text, blob in final.items():
-        np.testing.assert_array_equal(np.frombuffer(blob, dtype='<f4'),
+        np.testing.assert_array_equal(unpack_embedding(blob),
                                       np.full(768, int(text.rsplit(' ', 1)[-1]) + 1))
     conn = storage.open_db_readonly(base)
     try:
@@ -266,7 +268,7 @@ def test_invalid_batch_saves_no_partial_vectors(operation, monkeypatch, bad_outp
 
     monkeypatch.setattr(indexer, 'make_embedder', lambda **_: InvalidEmbedder())
     # Vector width is enforced by the table; count and finite values by the builder.
-    expected_error = sqlcipher3.IntegrityError if bad_output == 'dimension' else BuildStateIntegrityError
+    expected_error = sqlcipher.IntegrityError if bad_output == 'dimension' else BuildStateIntegrityError
     with pytest.raises(expected_error):
         indexer.reembed_index(config)
     assert len(_vectors(gens.generation_path(base, 1))) == 2

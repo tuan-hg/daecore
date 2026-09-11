@@ -5,6 +5,7 @@ import pytest
 
 from daecore.memory.schema import MemoryEvent, MemoryEventType
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.retrieval import candidate_cache
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.search import recent_context as activity
 from tests._helpers.records import commit_test_records, make_record
@@ -15,7 +16,8 @@ BASE = datetime(2026, 9, 1, tzinfo=UTC)
 
 
 @pytest.fixture
-def recent(native_text_searcher, tmp_path):
+def recent(native_text_searcher, tmp_path, monkeypatch):
+    monkeypatch.setattr(candidate_cache, "ACTIVITY_BODIES", type(candidate_cache.ACTIVITY_BODIES)(candidate_cache.ACTIVITY_BODIES.capacity))
     backend = SqlcipherBackend(tmp_path / 'activity-memory', b'a' * 32)
     policy = {'consent': {}, 'workspaces': ['a']}
 
@@ -243,3 +245,85 @@ def test_concurrent_activity_changes_are_refused_but_maintenance_is_ignored(rece
     else:
         with pytest.raises(activity.ActivityChanged):
             snapshot()
+
+
+def test_snapshot_bodies_are_reused_until_a_watermark_moves(recent):
+    searcher, backend, _, snapshot = recent
+    _source(searcher, 'guide.md', 'source body reused', BASE)
+    commit_test_records(backend, [_record('memory body reused', BASE + timedelta(hours=1))])
+    first = snapshot()
+    before = candidate_cache.ACTIVITY_BODIES.snapshot()
+    second = snapshot()
+    assert second == first
+    assert candidate_cache.ACTIVITY_BODIES.snapshot()['hits'] == before['hits'] + 1
+    second['items'][0]['excerpt'] = 'mutated by a caller'
+    assert snapshot() == first
+    commit_test_records(backend, [_record('new memory activity', BASE + timedelta(hours=2))])
+    third = snapshot()
+    assert third != first and third['items'][0]['excerpt'] == 'new memory activity'
+    assert candidate_cache.ACTIVITY_BODIES.snapshot()['misses'] == before['misses'], 'memory activity never invalidates the corpus page'
+    _source(searcher, 'later.md', 'source moved the watermark', BASE + timedelta(hours=3))
+    fourth = snapshot()
+    assert fourth['items'][0]['source_path'] == 'later.md'
+    assert candidate_cache.ACTIVITY_BODIES.snapshot()['misses'] >= before['misses'] + 1
+
+
+def test_an_unreadable_record_is_reported_on_every_read_beside_the_cached_corpus_page(recent):
+    searcher, backend, _, snapshot = recent
+    _source(searcher, 'healthy.md', 'healthy source', BASE)
+    malformed = _record('malformed body stays hidden', BASE)
+    commit_test_records(backend, [malformed])
+    writer = backend._connection()
+    writer.execute("UPDATE records SET payload='{}' WHERE id=?", (malformed.id,))
+    writer.commit()
+    assert snapshot()['degradations'] == ['memory_record_unreadable']
+    assert snapshot()['degradations'] == ['memory_record_unreadable']
+    assert candidate_cache.ACTIVITY_BODIES.snapshot()['entries'] == 1, 'only the corpus page is cached'
+
+
+def test_a_record_that_becomes_unreadable_after_a_cached_read_is_reported(recent):
+    searcher, backend, _, snapshot = recent
+    _source(searcher, 'healthy.md', 'healthy source', BASE)
+    record = _record('readable at first', BASE + timedelta(hours=1))
+    commit_test_records(backend, [record])
+    healthy = snapshot()
+    assert healthy['degradations'] == [] and healthy['items'][0]['excerpt'] == 'readable at first'
+    writer = backend._connection()
+    writer.execute("UPDATE records SET payload='{}' WHERE id=?", (record.id,))
+    writer.commit()
+    result = snapshot()
+    assert result['degradations'] == ['memory_record_unreadable']
+    assert [item['source_path'] for item in result['items']] == ['healthy.md']
+
+
+def test_body_cache_keys_include_the_workspace_scope(recent):
+    searcher, backend, _, snapshot = recent
+    _source(searcher, 'a.md', 'workspace a activity', BASE)
+    _source(searcher, 'b.md', 'workspace b activity', BASE + timedelta(hours=1), workspace='b')
+    scoped_a = snapshot(CorpusWorkspaceSelection.pinned('a'))
+    scoped_b = snapshot(CorpusWorkspaceSelection.pinned('b'))
+    assert [item['source_path'] for item in scoped_a['items']] == ['a.md']
+    assert [item['source_path'] for item in scoped_b['items']] == ['b.md']
+    assert snapshot(CorpusWorkspaceSelection.pinned('a')) == scoped_a
+
+
+def test_memory_policy_is_checked_without_invalidating_the_corpus_cache(recent):
+    searcher, backend, policy, snapshot = recent
+    _source(searcher, 'a.md', 'first', BASE)
+    snapshot()
+    snapshot()
+    assert candidate_cache.ACTIVITY_BODIES.snapshot()['entries'] == 1
+    hits = candidate_cache.ACTIVITY_BODIES.snapshot()['hits']
+    policy['workspaces'] = ['a', 'b']
+    snapshot()
+    after = candidate_cache.ACTIVITY_BODIES.snapshot()
+    assert after['entries'] == 1 and after['hits'] == hits + 1, 'canonical policy cannot change a corpus page at the same scope and watermark'
+
+
+def test_closing_searcher_retires_cached_activity(recent):
+    searcher, _, _, snapshot = recent
+    _source(searcher, 'a.md', 'body owned by this searcher', BASE)
+    snapshot()
+    assert candidate_cache.ACTIVITY_BODIES.snapshot()['entries'] == 1
+    searcher.close()
+    assert candidate_cache.ACTIVITY_BODIES.snapshot()['entries'] == 0

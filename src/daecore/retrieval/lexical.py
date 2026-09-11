@@ -1,0 +1,86 @@
+"""Exact keyword scoring and complete membership over the native posting store."""
+from __future__ import annotations
+
+import json
+import re
+
+import numpy as np
+
+from daecore.retrieval.channel_fusion import RERANK_MAX
+from daecore.retrieval.dense import DENSE_CACHE, _eligibility_mask
+from daecore.storage import lexical as storage
+
+MAX_TERMS = 32
+
+
+def ranking_policy():
+    return json.loads(storage._native().ranking_policy())
+
+
+def _terms(conn, queries, *, chronology=False):
+    words = storage.tokenizer(conn)
+    result = []
+    for text in queries:
+        parts = [text] if chronology else dict.fromkeys(re.findall(r'\w{2,}', text))
+        terms = list(dict.fromkeys(word for part in parts for word, _, _ in words.tokens(part)))
+        if chronology and len(terms) > MAX_TERMS:
+            raise ValueError('keyword queries accept at most 32 distinct terms')
+        result.append(terms[:MAX_TERMS])
+    return result
+
+
+def _reader(connection, owner):
+    conn = connection()
+    revision, count, length = storage.read_state(conn)
+
+    def load():
+        try:
+            return storage._native().Reader(storage.Directory(connection), count)
+        except storage._native().LexicalIndexError as exc:
+            raise storage.SchemaMismatchError('Index keyword components are unreadable; run `daecore refresh --all`.') from exc
+
+    reader = load() if owner is None else DENSE_CACHE.get(
+        (owner, 'lexical-reader', 0, revision), load,
+        lambda value: value.resident_bytes + storage.PAGE_CACHE_BYTES + 8192)
+    return reader, count, length
+
+
+def retrieve(connection, owner, queries, selection, *, eligibility_revision=None, stats=None, watched=()):
+    """Score each keyword head and its dense-nominated peers at the cutoff tie."""
+    conn = connection()
+    reader, count, length = _reader(connection, owner)
+    terms = _terms(conn, queries)
+    unique = list(dict.fromkeys(term for form in terms for term in form))
+    frequencies = dict(conn.execute('SELECT term,documents FROM lexical_terms '
+                                   'WHERE term IN (SELECT value FROM json_each(?))', (json.dumps(unique),)))
+    forms = [[(term, frequencies.get(term, 0)) for term in form] for form in terms]
+    masks = []
+    mask_bytes = 0
+    for (block,) in conn.execute('SELECT block FROM lexical_blocks ORDER BY block'):
+        def load(block=block):
+            return _eligibility_mask(conn, selection, block)
+
+        mask = load() if owner is None or eligibility_revision is None else DENSE_CACHE.get(
+            (owner, selection, block, *eligibility_revision), load, lambda value: value.nbytes + 256)
+        mask_bytes += mask.nbytes + 256
+        if mask.any():
+            masks.append((block, np.packbits(mask, bitorder='little').tobytes()))
+    ranked = reader.rank(forms, length / count if count else 0, masks, storage.BLOCK_ROWS, RERANK_MAX, list(watched))
+    if stats is not None:
+        stats.update(reader_bytes=reader.resident_bytes + storage.PAGE_CACHE_BYTES + 8192,
+                     peak_reader_bytes=reader.peak_bytes + storage.PAGE_CACHE_BYTES + 8192, mask_bytes=mask_bytes)
+    return ranked
+
+
+def matching(connection, queries, *, owner=None):
+    """All matching identities as compact blocks, for chronology and diagnostics."""
+    terms = list(dict.fromkeys(term for form in _terms(connection(), queries, chronology=True) for term in form))
+    if len(terms) > MAX_TERMS:
+        raise ValueError('keyword queries accept at most 32 distinct terms')
+    reader, _, _ = _reader(connection, owner)
+    return reader.matching(terms, storage.BLOCK_ROWS)
+
+
+def match_parameter(masks):
+    """Bind compact match bits to the read-only native SQL membership table."""
+    return b''.join(int(block).to_bytes(8, 'little') + bytes(bits) for block, bits in masks)

@@ -72,6 +72,16 @@ ROOMY_SNAPSHOT = MemorySnapshot(
 
 
 @pytest.fixture(autouse=True)
+def _isolated_rolling_windows(monkeypatch):
+    """No test inherits process-wide calls or faults recorded by another."""
+    from daecore.observability import rolling
+
+    for name in ('MCP_CALLS', 'RECALLS', 'RERANK_ATTEMPTS'):
+        monkeypatch.setattr(rolling, name, rolling.RollingWindow())
+    monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
+
+
+@pytest.fixture(autouse=True)
 def _allow_deterministic_test_key(monkeypatch):
     """Keep encrypted-storage tests independent of the host's key providers.
 

@@ -153,12 +153,13 @@ def test_finalized_receipt_rejects_changed_vector_bytes(tmp_path: Path) -> None:
     assert "vectors" in assessment.reason
 
 
-def test_finalized_receipt_rejects_changed_fts_payload(tmp_path: Path) -> None:
+def test_finalized_receipt_rejects_changed_keyword_payload(tmp_path: Path) -> None:
     path = tmp_path / "candidate.db"
-    _parent_id, rowid = _finalized_candidate(path)
+    _finalized_candidate(path)
     conn = storage.open_db(path)
     try:
-        conn.execute("DELETE FROM chunks_fts WHERE rowid = ?", (rowid,))
+        conn.execute("UPDATE lexical_pages SET data=zeroblob(length(data)) WHERE name LIKE '%.term'")
+        assert conn.execute('SELECT changes()').fetchone()[0] > 0
         conn.commit()
     finally:
         conn.close()
@@ -166,4 +167,4 @@ def test_finalized_receipt_rejects_changed_fts_payload(tmp_path: Path) -> None:
     assessment = _assessment(path)
 
     assert assessment.compatibility is CandidateCompatibility.REJECT
-    assert "FTS" in assessment.reason
+    assert "keyword" in assessment.reason

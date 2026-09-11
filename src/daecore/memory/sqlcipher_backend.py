@@ -84,7 +84,6 @@ from daecore.storage.encrypted_schema import (
     init_encrypted_schema,
     validate_encrypted_schema,
 )
-
 from daecore.storage.query_projection import write_event_activity, write_record_query
 
 _RECORD_INSERT_SQL = (
@@ -520,9 +519,11 @@ class SqlcipherBackend:
                         self._conn = None
 
     def _open_query_reader(self):
+        from daecore.storage.read_pool import READ_PAGE_CACHE_KIB
+
         reader = type(self)(self.memory_dir, self._key, mode='recovery-ro')
         try:
-            reader._connection()
+            reader._connection().execute(f'PRAGMA cache_size=-{READ_PAGE_CACHE_KIB}')
         except BaseException:
             reader.close()
             raise
@@ -579,6 +580,9 @@ class SqlcipherBackend:
             connection.execute('BEGIN')
             try:
                 before = observe_revision()
+                # The exact revision this snapshot observed, for callers that
+                # bind cached work to it without a second revision read.
+                reader.snapshot_revision = before
                 yield reader
             except MemoryQueryChanged as exc:
                 changed = exc
@@ -600,6 +604,7 @@ class SqlcipherBackend:
         """
         from daecore.memory.backend_errors import MemoryQueryChanged
         from daecore.storage.encrypted import _format_key_pragma
+        from daecore.storage.read_pool import READ_PAGE_CACHE_KIB
 
         if (
             self._mode != 'recovery-ro'
@@ -612,6 +617,7 @@ class SqlcipherBackend:
             'ATTACH DATABASE ? AS canonical_memory KEY ?',
             (self.store_path.resolve().as_uri() + '?mode=ro', _format_key_pragma(self._key)),
         )
+        connection.execute(f'PRAGMA canonical_memory.cache_size=-{READ_PAGE_CACHE_KIB}')
         row = connection.execute(
             'SELECT value FROM canonical_memory.runtime_state WHERE key=?', (_QUERY_REVISION_KEY,),
         ).fetchone()

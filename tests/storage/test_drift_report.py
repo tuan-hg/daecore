@@ -5,6 +5,7 @@ import sqlite3
 import unittest
 
 from daecore import storage
+from daecore.storage.lexical import connection_factory
 from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
 from tests._helpers.execution_profile import stamp_active_embedding_execution
 
@@ -35,7 +36,7 @@ _PARENT_GEOMETRY_COLUMNS = frozenset({
 
 class CheckVersionDriftTests(unittest.TestCase):
     def setUp(self):
-        self.conn = sqlite3.connect(':memory:')
+        self.conn = sqlite3.connect(':memory:', check_same_thread=False, factory=connection_factory(sqlite3))
         self.conn.row_factory = sqlite3.Row
 
     def tearDown(self):
@@ -44,7 +45,7 @@ class CheckVersionDriftTests(unittest.TestCase):
     # `omit_columns` in `_build` drops any of the module-level _ALL_COLUMNS
     # to simulate a partial current-token layout.
 
-    def _build(self, *, version=None, with_vec=True, with_fts=True,
+    def _build(self, *, version=None, with_vec=True, with_lexical=True,
                with_parents=True, with_geometry_meta=True,
                embedder_dim=str(_DIM), embedder_model=_MODEL, omit_columns=(),
                extra_columns=()):
@@ -60,14 +61,14 @@ class CheckVersionDriftTests(unittest.TestCase):
             self.conn.execute(f'CREATE TABLE chunk_parents ({col_defs})')
         self.conn.execute(
             'CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, '
-            "embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=3072))"
+            "embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=772))"
         )
-        from daecore.storage.search_atoms import init_search_schema
+        from daecore.storage.search_atoms import code_table_ddl, init_search_schema
+        for statement in code_table_ddl(_DIM):
+            self.conn.execute(statement)
         init_search_schema(self.conn)
         if not with_vec:
             self.conn.execute('DROP TABLE vec_chunks')
-        if not with_fts:
-            self.conn.execute('DROP TABLE chunks_fts')
         storage.set_meta(self.conn, 'schema_version', version)
         if embedder_dim is not None:
             storage.set_meta(self.conn, 'embedder_dim', embedder_dim)
@@ -77,6 +78,11 @@ class CheckVersionDriftTests(unittest.TestCase):
             stamp_geometry_meta(self.conn, character_geometry())
         stamp_active_embedding_execution(self.conn)
         self.conn.commit()
+        if not with_lexical:
+            # Keep the current layout but damage keyword coverage. A missing
+            # table is a schema fault; payload loss permits visible dense-only service.
+            self.conn.execute('UPDATE lexical_state SET documents=documents+1')
+            self.conn.commit()
 
     def _report(self):
         return storage.check_version_drift(
@@ -166,26 +172,26 @@ class CheckVersionDriftTests(unittest.TestCase):
         self.assertEqual((r.kind, r.severity), ('schema-version', 'fail'))
         self.assertTrue(r.refuse)
 
-    def test_missing_fts_with_dim_mismatch_is_unusable(self):
-        # Regression: the old missing-fts branch returned dense_usable=True
+    def test_missing_lexical_with_dim_mismatch_is_unusable(self):
+        # Regression: the old missing-lexical branch returned dense_usable=True
         # unconditionally, without ever checking dim/model — serving dense
         # over wrong-shape vectors. The lane flags must reflect the COMPLETE
         # predicate set, so this compound drift serves neither lane.
-        self._build(with_fts=False, embedder_dim='512')
+        self._build(with_lexical=False, embedder_dim='512')
         r = self._report()
         self.assertEqual((r.kind, r.severity), ('unusable', 'fail'))
         self.assertFalse(r.dense_usable or r.bm25_usable)
         self.assertTrue(r.refuse)
 
-    def test_unexpected_column_with_missing_fts_refuses(self):
-        self._build(extra_columns=('obsolete_field',), with_fts=False)
+    def test_unexpected_column_with_missing_lexical_refuses(self):
+        self._build(extra_columns=('obsolete_field',), with_lexical=False)
         r = self._report()
         self.assertEqual((r.kind, r.severity), ('schema-columns', 'fail'))
         self.assertFalse(r.dense_usable or r.bm25_usable)
         self.assertTrue(r.refuse)
 
-    def test_missing_vec_with_missing_fts_is_unusable(self):
-        self._build(with_vec=False, with_fts=False)
+    def test_missing_vec_with_missing_lexical_is_unusable(self):
+        self._build(with_vec=False, with_lexical=False)
         r = self._report()
         self.assertEqual((r.kind, r.severity), ('unusable', 'fail'))
         self.assertFalse(r.dense_usable or r.bm25_usable)
@@ -209,10 +215,18 @@ class CheckVersionDriftTests(unittest.TestCase):
         self.assertEqual(r.kind, 'missing-vec')
         self.assertEqual((r.dense_usable, r.bm25_usable), (False, True))
 
-    def test_missing_fts_serves_dense_only(self):
-        self._build(with_fts=False)
+    def test_a_vector_without_a_searchable_occurrence_needs_no_codes(self):
+        self._build()
+        self.conn.execute('INSERT INTO vec_chunks (rowid, embedding) VALUES (1, ?)', (bytes(772),))
+        self.conn.commit()
         r = self._report()
-        self.assertEqual(r.kind, 'missing-fts')
+        self.assertNotEqual(r.kind, 'missing-codes')
+        self.assertTrue(r.dense_usable)
+
+    def test_missing_lexical_serves_dense_only(self):
+        self._build(with_lexical=False)
+        r = self._report()
+        self.assertEqual(r.kind, 'missing-lexical')
         self.assertEqual((r.dense_usable, r.bm25_usable), (True, False))
 
     def test_embedder_dim_mismatch_suppresses_dense(self):
@@ -235,3 +249,52 @@ class CheckVersionDriftTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def _drift(searcher):
+    # The native fixture stamps no geometry or execution metadata; the drift
+    # check needs both before it reaches the lane verdicts.
+    stamp_geometry_meta(searcher.conn, character_geometry())
+    stamp_active_embedding_execution(searcher.conn)
+    searcher.conn.commit()
+    return storage.check_version_drift(searcher.conn, embed_dim=3)
+
+
+def test_searchable_vectors_without_any_scope_code_serve_bm25_only(native_text_searcher):
+    from tests.retrieval.test_unique_text_ranking import _put
+
+    _put(native_text_searcher, 'live.md', 'live text needs its partition row')
+    native_text_searcher.conn.execute('DELETE FROM search_scope_codes')
+    native_text_searcher.conn.commit()
+    report = _drift(native_text_searcher)
+    assert report.kind == 'missing-codes'
+    assert (report.dense_usable, report.bm25_usable) == (False, True)
+
+
+def test_vectors_of_sealed_copies_alone_are_not_missing_codes(native_text_searcher):
+    from tests.retrieval.test_unique_text_ranking import _put
+
+    _put(native_text_searcher, 'sealed.md', 'sealed text has no partition row', state='sealed')
+    assert native_text_searcher.conn.execute('SELECT count(*) FROM search_scope_codes').fetchone()[0] == 0
+    report = _drift(native_text_searcher)
+    assert report.kind != 'missing-codes'
+    assert report.dense_usable
+
+
+def test_one_healthy_partition_does_not_conceal_another_missing_partition(native_text_searcher):
+    from tests.retrieval.test_unique_text_ranking import _put
+
+    _put(native_text_searcher, 'a.md', 'first scope', workspace='a')
+    _put(native_text_searcher, 'b.md', 'second scope', workspace='b')
+    native_text_searcher.conn.execute("DELETE FROM search_scope_codes WHERE scope='corpus:b'")
+    report = _drift(native_text_searcher)
+    assert report.kind == 'missing-codes' and not report.dense_usable
+
+
+def test_codes_without_a_discovery_directory_are_unusable(native_text_searcher):
+    from tests.retrieval.test_unique_text_ranking import _put
+
+    _put(native_text_searcher, 'a.md', 'an undiscoverable partition')
+    native_text_searcher.conn.execute("DELETE FROM search_scope_revisions WHERE scope GLOB 'codes:*'")
+    report = _drift(native_text_searcher)
+    assert report.kind == 'missing-codes' and not report.dense_usable

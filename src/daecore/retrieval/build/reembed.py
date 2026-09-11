@@ -54,14 +54,16 @@ def read_checkpoint(conn, identity: dict) -> bool | None:
 
 
 def verify_coverage(conn) -> int:
-    """Every exact text, including memory-only text, must have one vector."""
+    """Every exact text, including memory-only text, must have one vector and its sign code."""
     count = int(conn.execute('SELECT count(*) FROM search_atoms').fetchone()[0])
     vectors = int(conn.execute('SELECT count(*) FROM vec_chunks').fetchone()[0])
+    codes = int(conn.execute('SELECT count(*) FROM vec_codes').fetchone()[0])
     missing = conn.execute(
         'SELECT 1 FROM search_atoms a LEFT JOIN vec_chunks v ON v.rowid=a.atom_id '
-        'WHERE v.rowid IS NULL LIMIT 1',
+        'LEFT JOIN vec_codes c ON c.rowid=a.atom_id '
+        'WHERE v.rowid IS NULL OR c.rowid IS NULL LIMIT 1',
     ).fetchone()
-    if vectors != count or missing is not None:
+    if vectors != count or codes != count or missing is not None:
         raise BuildStateIntegrityError('re-embed did not cover every search text')
     return count
 

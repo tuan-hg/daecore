@@ -135,7 +135,7 @@ def test_failed_fresh_provisioning_rolls_back_all_managed_tables(
     tmp_path,
     monkeypatch,
 ) -> None:
-    import sqlcipher3
+    from daecore_core import sqlcipher
 
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -155,7 +155,7 @@ def test_failed_fresh_provisioning_rolls_back_all_managed_tables(
             authority=Authority.CANONICAL_STORE,
             effect=Effect.MUTATE,
         ):
-            with pytest.raises(sqlcipher3.dbapi2.OperationalError, match="syntax error"):
+            with pytest.raises(sqlcipher.OperationalError, match="syntax error"):
                 schema.init_encrypted_meta_schema(connection)
 
         managed = {

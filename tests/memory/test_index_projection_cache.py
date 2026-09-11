@@ -79,10 +79,14 @@ class ProjectAllRecordsCacheTests(unittest.TestCase):
         self.assertEqual(calls["n"], 0, "fully-cached projection must not call the embedder")
 
     def test_cached_vector_is_the_one_persisted(self) -> None:
+        from daecore.storage.vector_encoding import pack_embedding, unpack_embedding
+
         r1 = _rec("alpha note")
+        cached = np.zeros(_DIM, dtype=np.float32)
+        cached[1], cached[7] = 0.1, -0.05
         index_projection.project_all_records(
             self.conn, [r1], lambda t: [_vec(0.9) for _ in t],
-            embedding_cache={"alpha note": _vec(0.1)},
+            embedding_cache={"alpha note": cached},
         )
         self.conn.commit()
         row = self.conn.execute(
@@ -90,11 +94,10 @@ class ProjectAllRecordsCacheTests(unittest.TestCase):
             "JOIN chunk_vectors ON chunks.rowid = chunk_vectors.rowid "
             "WHERE chunks.id = ?", (storage.memory_chunk_id(r1.id),),
         ).fetchone()
-        got = np.frombuffer(row["embedding"], dtype=np.float32).tolist()
-        # float32 round-trip: compare approximately. The cached 0.1 — not the
-        # fresh-embed 0.9 — must be what landed.
-        self.assertAlmostEqual(got[0], 0.1, places=5)
-        self.assertNotAlmostEqual(got[0], 0.9, places=5)
+        self.assertEqual(bytes(row['embedding']), pack_embedding(cached))
+        decoded = unpack_embedding(row['embedding'])
+        assert np.flatnonzero(decoded).tolist() == [1, 7]
+        np.testing.assert_allclose(decoded[[1, 7]], cached[[1, 7]], atol=0.1 / 127)
 
     def test_embed_miss_is_packed_without_materializing_a_python_float_list(self) -> None:
         class _NoListArray(np.ndarray):
@@ -117,7 +120,7 @@ class ProjectAllRecordsCacheTests(unittest.TestCase):
             "WHERE chunks.id = ?",
             (storage.memory_chunk_id(record.id),),
         ).fetchone()
-        self.assertEqual(bytes(row["embedding"]), storage.pack_float32(vector))
+        self.assertEqual(bytes(row["embedding"]), storage.pack_embedding(vector))
 
 
     def test_every_current_projected_row_is_index_eligible(self) -> None:

@@ -47,15 +47,12 @@ def _verify_completed_stages(conn) -> None:
                 ordered_unique=True,
             )
             try:
-                conn.execute(
-                    "INSERT INTO chunks_fts(chunks_fts, rank) "
-                    "VALUES('integrity-check', 1)"
-                )
-            except Exception as exc:
-                if not storage.is_database_error(exc):
-                    raise
+                from daecore.storage.lexical import verify_integrity
+
+                verify_integrity(conn)
+            except storage.SchemaMismatchError as exc:
                 raise BuildStateIntegrityError(
-                    "completed row stage does not match the FTS membership"
+                    "completed row stage does not match keyword membership"
                 ) from exc
         elif stage.stage == "facets":
             # The facet pass seals full corpus membership; per-row facet

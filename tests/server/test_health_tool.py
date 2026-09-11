@@ -36,6 +36,20 @@ def _health_surfaces(result) -> tuple[str, dict]:
 
 
 class HealthToolTests(unittest.TestCase):
+    def test_index_statistics_failure_uses_the_current_response_contract(self):
+        from daecore import storage
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'index.db'
+            server, _ = _load_server_with_config(_BASIC_TOML + f'\n[index]\npath = "{path.as_posix()}"\n')
+            with mock.patch.object(storage, 'read_index_profile', side_effect=OSError('index is unreadable')):
+                result = json.loads(server.resource_index_stats())
+            self.assertEqual(result['schema_version'], 2)
+            self.assertIsNone(result['capacity'])
+            self.assertEqual(result['error'], 'OSError: index is unreadable')
+            self.assertNotIn('scale_status', result)
+            self.assertNotIn('scale_notice', result)
+
     def test_health_names_a_rejected_calibration(self):
         from daecore import storage
 
@@ -129,7 +143,6 @@ class HealthToolTests(unittest.TestCase):
     @pytest.mark.usefixtures('generation_publication_authority')
     def test_health_and_index_resource_pin_the_resolved_generation(self):
         from daecore import storage
-        from daecore.retrieval import strategy
         from daecore.storage.index_generations import begin_generation, commit_generation
 
         tmp = tempfile.TemporaryDirectory()
@@ -149,6 +162,12 @@ class HealthToolTests(unittest.TestCase):
 
         toml = _BASIC_TOML + f'\n[index]\npath = "{index_base.as_posix()}"\n'
         server, _ = _load_server_with_config(toml)
+        # The packaged gate is evidence-bound data; the rendering under test is
+        # the state above every passed gate, so the gate is unbound explicitly.
+        from daecore.retrieval import capacity
+        gate = mock.patch.object(capacity, 'VERIFIED_MAX_CHUNKS', None)
+        gate.start()
+        self.addCleanup(gate.stop)
         previous_timeout = os.environ.get('DAECORE_MCP_TOOL_TIMEOUT_SEC')
         os.environ['DAECORE_MCP_TOOL_TIMEOUT_SEC'] = '0'
         old_memory_health_block = server._memory_health_block
@@ -156,9 +175,8 @@ class HealthToolTests(unittest.TestCase):
             '  memory_path:   test'
         )
         try:
-            with mock.patch.object(strategy, 'TIER1_SCALE_PROBE_CHUNKS', 0):
-                health, _readiness = _health_surfaces(server.health())
-                resource = json.loads(server.resource_index_stats())
+            health, _readiness = _health_surfaces(server.health())
+            resource = json.loads(server.resource_index_stats())
         finally:
             server._memory_health_block = old_memory_health_block
             if previous_timeout is None:
@@ -169,13 +187,13 @@ class HealthToolTests(unittest.TestCase):
         self.assertIn(f'index_path:    {generation}', health)
         self.assertIn('generation:    1', health)
         self.assertIn('index_config_hash: build-config-abc123', health)
-        self.assertIn('scale_status:  evidence_required', health)
-        self.assertIn('Exact scan latency and space are not validated', health)
+        self.assertIn('capacity:      capacity_unverified', health)
+        self.assertIn('dense_strategy: sign-code-coarse-rescore', health)
         self.assertEqual(resource['index_path'], str(index_base))
         self.assertEqual(resource['resolved_index_path'], str(generation))
         self.assertEqual(resource['generation'], 1)
         self.assertEqual(resource['index_config_hash'], 'build-config-abc123')
-        self.assertEqual(resource['scale_status'], 'evidence_required')
-        self.assertIn('not validated', resource['scale_notice'])
+        self.assertEqual(resource['capacity']['state'], 'capacity_unverified')
+        self.assertEqual(resource['capacity']['strategy'], 'sign-code-coarse-rescore')
         self.assertEqual(resource['reranker_model'], server._get_config().reranker_model)
         self.assertEqual(resource['fusion'], {'mode': 'rrf', 'rrf_k': 60})

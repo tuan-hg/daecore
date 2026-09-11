@@ -28,6 +28,58 @@ def _project(native_text_searcher, record, vector=(1.0, 0.0, 0.0)):
     native_text_searcher.conn.commit()
 
 
+def test_query_cache_budget_includes_both_canonical_read_handles(native_text_searcher, backend):
+    from daecore.retrieval.resource_budget import search_cache_budget
+
+    commit_test_records(backend, [make_record('initialize the canonical store')])
+    with native_text_searcher.read_snapshot(), backend.query_snapshot() as reader:
+        index = native_text_searcher.conn
+        reader.attach_query_snapshot(index)
+        count = native_text_searcher._query_readers._capacity
+        budget = search_cache_budget()['components']
+        assert count == backend._query_readers._capacity
+        assert -int(index.execute('PRAGMA main.cache_size').fetchone()[0]) * 1024 * count == budget['index_readers']
+        assert -int(index.execute('PRAGMA canonical_memory.cache_size').fetchone()[0]) * 1024 * count == budget['canonical_attachments']
+        assert -int(reader._connection().execute('PRAGMA cache_size').fetchone()[0]) * 1024 * count == budget['canonical_readers']
+
+
+def test_unknown_memory_revision_recomputes_both_lanes(native_text_searcher, backend, monkeypatch):
+    from contextlib import contextmanager
+
+    from daecore.retrieval import dense, lexical
+
+    record = make_record('anchor current memory')
+    commit_test_records(backend, [record])
+    _project(native_text_searcher, record)
+    _put(native_text_searcher, 'a.md', 'anchor corpus')
+    original_snapshot = backend.query_snapshot
+    original_mask = dense._eligibility_mask
+    reads = []
+
+    @contextmanager
+    def unknown_revision():
+        with original_snapshot() as reader:
+            del reader.snapshot_revision
+            yield reader
+
+    def counted(*args):
+        reads.append(1)
+        return original_mask(*args)
+
+    monkeypatch.setattr(backend, 'query_snapshot', unknown_revision)
+    monkeypatch.setattr(dense, '_eligibility_mask', counted)
+    monkeypatch.setattr(lexical, '_eligibility_mask', counted)
+    first = native_text_searcher.hybrid_search('anchor', [1., 0., 0.], memory_backend=backend, rerank=False)
+    first_reads = len(reads)
+    assert first_reads >= 2 and {row['text'] for row in first} == {record.content, 'anchor corpus'}
+    record.invalid_at = utc_now() + timedelta(seconds=1)
+    commit_test_records(backend, [record])
+    second = native_text_searcher.hybrid_search('anchor', [1., 0., 0.], memory_backend=backend, rerank=False)
+    assert len(reads) > first_reads, 'neither lane may reuse an eligibility mask without its canonical revision'
+    assert [row['text'] for row in second] == ['anchor corpus']
+    assert not first.stages.get('first_stage_cached') and not second.stages.get('first_stage_cached')
+
+
 def test_retired_projection_rows_cannot_fill_the_memory_candidate_window(native_text_searcher, backend):
     records = [make_record(f'anchor retired {number}') for number in range(60)]
     for record in records:
@@ -48,9 +100,14 @@ def test_memory_projection_repairs_the_vector_shared_with_corpus(native_text_sea
     record = make_record('anchor repaired shared text')
     commit_test_records(backend, [record])
     _put(native_text_searcher, 'a.md', record.content)
-    _project(native_text_searcher, record, vector=(float('nan'), 0.0, 0.0))
+    _project(native_text_searcher, record)
+    import struct
+
+    native_text_searcher.conn.execute('UPDATE vec_chunks SET embedding=?',
+                                     (struct.pack('<f', float('nan')) + bytes(3),))
+    native_text_searcher.conn.commit()
     _project(native_text_searcher, record, vector=(0.0, 1.0, 0.0))
-    expected = storage.pack_float32([0.0, 1.0, 0.0])
+    expected = storage.pack_embedding([0.0, 1.0, 0.0])
     assert [bytes(row[0]) for row in native_text_searcher.conn.execute('SELECT embedding FROM chunk_vectors')] == [expected] * 2
     results = native_text_searcher.hybrid_search('anchor', [0.0, 1.0, 0.0], memory_backend=backend)
     assert len(results) == 1

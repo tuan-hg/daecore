@@ -440,7 +440,7 @@ def test_expected_generation_busy_does_not_age_the_obligation(tmp_path) -> None:
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-@pytest.mark.parametrize('lane', ['chunks_fts', 'vec_chunks'])
+@pytest.mark.parametrize('lane', ['lexical_terms', 'vec_chunks'])
 def test_missing_native_index_lane_keeps_the_record_and_retries_after_rebuild(tmp_path, lane):
     from daecore import storage
     from daecore.memory.index_projection import project_record

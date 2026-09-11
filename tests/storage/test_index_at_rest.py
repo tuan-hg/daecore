@@ -384,7 +384,10 @@ def test_snapshot_index_copy_preserves_shared_text_eligibility(tmp_path, monkeyp
         assert search_integrity_faults(copied) == []
         assert [tuple(row) for row in copied.execute('SELECT * FROM search_occurrences ORDER BY id')] == before
         assert [tuple(row) for row in copied.execute('SELECT rowid,embedding FROM vec_chunks ORDER BY rowid')] == vectors
-        assert len(copied.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH 'anchor'").fetchall()) == 2
+        from daecore.retrieval.lexical import retrieve
+        from daecore.retrieval.selection import ChunkSelection
+
+        assert len(retrieve(lambda: copied, None, ['anchor'], ChunkSelection())[0]) == 2
     finally:
         copied.close()
 

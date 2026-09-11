@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from daecore import storage
 from daecore.retrieval.build.candidate import (
     CandidateCompatibility,
@@ -168,7 +166,7 @@ def test_candidate_assessment_rejects_completed_row_stage_with_missing_row(
     assert "stage 'rows' membership" in assessment.reason
 
 
-def test_candidate_assessment_rejects_completed_rows_with_missing_fts_entry(
+def test_candidate_assessment_rejects_completed_rows_with_missing_keyword_entry(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "index.db.gen-0001"
@@ -176,14 +174,15 @@ def test_candidate_assessment_rejects_completed_rows_with_missing_fts_entry(
     conn = storage.open_db(path)
     try:
         chunk = _staged_chunk()
-        rowid = storage.stage_chunk(conn, chunk=chunk, now_epoch=1)
+        storage.stage_chunk(conn, chunk=chunk, now_epoch=1)
         complete_stage(
             conn,
             stage="rows",
             item_ids=corpus_membership(conn),
             completed_at="2026-07-18T12:01:00Z",
         )
-        conn.execute("DELETE FROM chunks_fts WHERE rowid = ?", (rowid,))
+        conn.commit()
+        conn.execute('DELETE FROM lexical_documents')
         conn.commit()
     finally:
         conn.close()
@@ -195,14 +194,14 @@ def test_candidate_assessment_rejects_completed_rows_with_missing_fts_entry(
     )
 
     assert assessment.compatibility is CandidateCompatibility.REJECT
-    assert "FTS membership" in assessment.reason
+    assert "keyword membership" in assessment.reason
 
 
 def test_candidate_assessment_rejects_sqlcipher_driver_corruption(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
-    sqlcipher = pytest.importorskip("sqlcipher3.dbapi2")
+    from daecore_core import sqlcipher
 
     class _CorruptConnection:
         def execute(self, statement):

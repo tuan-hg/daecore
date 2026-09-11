@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from daecore import storage
+from daecore.storage.lexical import connection_factory
 
 
 def _chunk() -> dict:
@@ -26,17 +27,46 @@ def _chunk() -> dict:
     return project_chunks([chunk], source_name="docs")[0]
 
 
-def test_pack_float32_uses_little_endian_float32_for_arrays_and_lists() -> None:
+def test_compact_vectors_keep_peak_sign_and_bound_rounding_error() -> None:
     vector = np.array([0.25, -0.5, 1.0], dtype=np.float32)
 
-    assert storage.pack_float32(vector) == struct.pack('<3f', 0.25, -0.5, 1.0)
-    assert storage.pack_float32(vector.tolist()) == storage.pack_float32(vector)
+    packed = storage.pack_embedding(vector)
+    assert len(packed) == 4 + len(vector)
+    assert struct.unpack('<f', packed[:4]) == (1.0,)
+    restored = storage.unpack_embedding(packed)
+    assert restored.dtype == np.dtype('<f4')
+    assert np.sign(restored).tolist() == np.sign(vector).tolist()
+    assert restored == pytest.approx(vector, abs=1 / 127)
+    assert storage.pack_embedding(vector.tolist()) == storage.pack_embedding(vector)
 
 
-def test_pack_float32_preserves_already_packed_bytes() -> None:
-    packed = struct.pack("<3f", 0.25, -0.5, 1.0)
+def test_pack_embedding_preserves_already_packed_bytes() -> None:
+    packed = storage.pack_embedding([0.25, -0.5, 1.0])
 
-    assert storage.pack_float32(packed) == packed
+    assert storage.pack_embedding(packed) == packed
+
+
+def test_tiny_components_keep_the_discovery_bits_after_copying():
+    from daecore.storage.search_atoms import sign_codes
+
+    vector = np.array([1., 0., 1.e-8, -1.e-8, -1.], dtype='<f4')
+    packed = storage.pack_embedding(vector)
+    restored = storage.unpack_embedding(storage.pack_embedding(packed))
+    assert sign_codes(restored, len(vector)).tobytes() == sign_codes(vector, len(vector)).tobytes()
+
+
+@pytest.mark.parametrize('vector', [[float('nan')], [float('inf')], [-float('inf')], [], [[1.]]])
+def test_invalid_model_outputs_cannot_become_packed_vectors(vector):
+    with pytest.raises(ValueError):
+        storage.pack_embedding(vector)
+
+
+def test_batch_decode_preserves_zero_and_non_finite_persisted_rows():
+    corrupt = struct.pack('<f', float('nan')) + bytes(3)
+    rows = storage.unpack_embeddings(iter([storage.pack_embedding([0., 0., 0.]), corrupt]), 3)
+    assert rows.shape == (2, 3)
+    assert rows[0].tolist() == [0., 0., 0.]
+    assert not np.isfinite(rows[1]).any()
 
 
 @pytest.mark.parametrize('invalid', [None, '[1, 2, 3]', b'', bytes(8), bytes(16)])
@@ -44,7 +74,7 @@ def test_vector_table_enforces_blob_shape_without_an_extension(invalid) -> None:
     conn = sqlite3.connect(':memory:')
     conn.row_factory = sqlite3.Row
     storage.init_schema(conn, embed_dim=3)
-    packed = struct.pack('<3f', 0.25, -0.5, 1.0)
+    packed = storage.pack_embedding([0.25, -0.5, 1.0])
     conn.execute('INSERT INTO vec_chunks VALUES (1, ?)', (packed,))
     conn.commit()
     try:
@@ -57,17 +87,18 @@ def test_vector_table_enforces_blob_shape_without_an_extension(invalid) -> None:
 
 
 def test_stage_chunk_and_vector_batch_preserve_existing_row_shape() -> None:
-    conn = sqlite3.connect(":memory:")
+    conn = sqlite3.connect(":memory:", check_same_thread=False, factory=connection_factory(sqlite3))
     conn.row_factory = sqlite3.Row
     storage.init_schema(conn, embed_dim=3)
     try:
         rowid = storage.stage_chunk(conn, chunk=_chunk(), now_epoch=100)
+        conn.commit()
 
         assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 1
-        assert conn.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM lexical_documents").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM vec_chunks").fetchone()[0] == 0
 
-        packed = storage.pack_float32([0.25, -0.5, 1.0])
+        packed = storage.pack_embedding([0.25, -0.5, 1.0])
         storage.insert_vector_batch(conn, [(rowid, packed)])
 
         vector_row = conn.execute(
@@ -80,7 +111,7 @@ def test_stage_chunk_and_vector_batch_preserve_existing_row_shape() -> None:
 
 
 def test_insert_chunk_uses_the_same_packed_vector_representation() -> None:
-    conn = sqlite3.connect(":memory:")
+    conn = sqlite3.connect(":memory:", check_same_thread=False, factory=connection_factory(sqlite3))
     conn.row_factory = sqlite3.Row
     storage.init_schema(conn, embed_dim=3)
     try:
@@ -95,18 +126,19 @@ def test_insert_chunk_uses_the_same_packed_vector_representation() -> None:
         stored = conn.execute(
             "SELECT embedding FROM vec_chunks WHERE rowid = ?", (rowid,)
         ).fetchone()[0]
-        assert bytes(stored) == storage.pack_float32(vector)
+        assert bytes(stored) == storage.pack_embedding(vector)
     finally:
         conn.close()
 
 
 def test_single_vector_insert_accepts_already_packed_bytes() -> None:
-    conn = sqlite3.connect(":memory:")
+    conn = sqlite3.connect(":memory:", check_same_thread=False, factory=connection_factory(sqlite3))
     conn.row_factory = sqlite3.Row
     storage.init_schema(conn, embed_dim=3)
     try:
         rowid = storage.stage_chunk(conn, chunk=_chunk(), now_epoch=100)
-        packed = storage.pack_float32([0.25, -0.5, 1.0])
+        conn.commit()
+        packed = storage.pack_embedding([0.25, -0.5, 1.0])
 
         storage.insert_chunk_vector(conn, rowid, packed)
 

@@ -114,7 +114,7 @@ def test_warm_reuse_counts_shared_vectors_and_physical_bytes(tmp_path):
 
         result = reuse_serving_vectors(candidate, serving, batch_size=7)
         assert result.reused == 1
-        assert result.bytes_copied == 12
+        assert result.bytes_copied == 7
         assert candidate.execute('SELECT count(*) FROM vec_chunks').fetchone()[0] == 1
         assert candidate.execute('SELECT count(*) FROM chunk_vectors').fetchone()[0] == 80
         assert reuse_serving_vectors(candidate, serving).reused == 0
@@ -142,13 +142,13 @@ def test_reuse_serving_vectors_copies_packed_blobs_without_decoding(tmp_path: Pa
         copied = reuse_serving_vectors(candidate, serving, batch_size=1)
 
         assert copied.reused == 1
-        assert copied.bytes_copied == len(storage.pack_float32([1.0, 2.0, 3.0]))
+        assert copied.bytes_copied == len(storage.pack_embedding([1.0, 2.0, 3.0]))
         row = candidate.execute(
             "SELECT embedding FROM chunk_vectors "
             "JOIN chunks ON chunks.rowid = chunk_vectors.rowid "
             "WHERE chunks.content = 'same'"
         ).fetchone()
-        assert bytes(row[0]) == storage.pack_float32([1.0, 2.0, 3.0])
+        assert bytes(row[0]) == storage.pack_embedding([1.0, 2.0, 3.0])
     finally:
         serving.close()
         candidate.close()

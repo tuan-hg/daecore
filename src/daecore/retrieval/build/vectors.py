@@ -63,7 +63,7 @@ def reuse_serving_vectors(
         if checkpoint_cadence is not None:
             checkpoint_cadence.after_batch(candidate)
         copied += written
-        # The vector table enforces one float32 width. Duplicate
+        # The vector table enforces one encoded width. Duplicate
         # occurrences share an entry and must not inflate copied-byte metrics.
         bytes_copied += written * len(inserts[0][1])
 
@@ -225,11 +225,10 @@ def embed_missing_texts(
                 raise BuildStateIntegrityError(
                     "embedder returned a different number of vectors than inputs"
                 )
-            packed = [storage.pack_float32(output) for output in outputs]
-            import numpy as np
-
-            if any(not np.isfinite(np.frombuffer(value, dtype='<f4')).all() for value in packed):
-                raise BuildStateIntegrityError('embedder returned a non-finite vector')
+            try:
+                packed = [storage.pack_embedding(output) for output in outputs]
+            except ValueError as exc:
+                raise BuildStateIntegrityError(f'embedder returned an invalid vector: {exc}') from exc
             candidate.execute("BEGIN")
             try:
                 storage.insert_vector_batch(

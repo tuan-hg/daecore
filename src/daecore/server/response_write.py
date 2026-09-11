@@ -236,9 +236,9 @@ class _WrittenStdout:
 async def serve_stdio(server, *, stdin=None, stdout=None):
     """Use the SDK's descriptor isolation and observe its successful stdout flush."""
     from mcp.server.stdio import (
-        _UnownedTextWrapper,
         _claim_fd,
         _open_stdout_diversion,
+        _UnownedTextWrapper,
         stdio_server,
     )
 

@@ -2821,6 +2821,9 @@ def _reembed_layout_drift(db_path: str) -> str | None:
                 embed_dim=int(stored_dim),
                 embedder_model=stored_model,
             )
+            from daecore.storage.lexical import require_coverage
+
+            require_coverage(conn)
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 - uncertainty requires a full rebuild
@@ -3209,7 +3212,7 @@ def delta_update_for_file(
                 ),
                 strict=True,
             ):
-                new_embeddings[cid] = storage.pack_float32(emb)
+                new_embeddings[cid] = storage.pack_embedding(emb)
 
         # Single transaction: apply all deletes + inserts atomically.
         cur = conn.cursor()
@@ -5865,7 +5868,7 @@ def _build_workspace_rows_into(
                     for off, emb in enumerate(
                         embedder.embed(wtexts, batch_size=bs, parallel=None)
                     ):
-                        new_emb[ded_ids[window[off]]] = storage.pack_float32(emb)
+                        new_emb[ded_ids[window[off]]] = storage.pack_embedding(emb)
                         done_embed_units += embed_progress_units.get(window[off], 1)
                         ingest.update(classify_progress_total + done_embed_units)
                     pos += len(window)

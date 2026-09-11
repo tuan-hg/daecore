@@ -71,7 +71,7 @@ def test_memory_projection_reuses_packed_serving_vectors_in_bounded_batches(tmp_
         "WHERE chunks.memory_id IS NOT NULL ORDER BY chunks.memory_id"
     ).fetchall()
     assert all(str(row[1]) == str(row[2]) for row in rows)
-    values = {str(row[0]): float(np.frombuffer(row[3], dtype=np.float32)[0]) for row in rows}
+    values = {str(row[0]): float(storage.unpack_embedding(row[3])[0]) for row in rows}
     assert values[cached.id] == np.float32(0.2)
     assert values[missed.id] == np.float32(0.8)
 

@@ -1,0 +1,79 @@
+"""Compact search vectors with float32 accumulation at the retrieval boundary.
+
+Each payload stores its float32 peak magnitude followed by one signed byte per
+dimension. Nonzero components keep their sign, so the discovery code and the
+accurate rescore describe the same vector across copies and repairs. The index
+schema owns this format; predecessor formats are rebuilt, never guessed here.
+"""
+from __future__ import annotations
+
+import math
+import struct
+
+PEAK_BYTES = 4
+
+
+def encoded_vector_size(dimension: int) -> int:
+    if type(dimension) is not int or dimension < 1:
+        raise ValueError('embedding dimension must be a positive integer')
+    return PEAK_BYTES + dimension
+
+
+def pack_embedding(values) -> bytes:
+    """Encode numeric values once, or preserve an already encoded payload.
+
+    Packed bytes come from this index format, including vector reuse during a
+    build. Returning those bytes unchanged prevents repeated quantization.
+    """
+    if isinstance(values, bytes | bytearray | memoryview):
+        packed = bytes(values)
+        if len(packed) <= PEAK_BYTES:
+            raise ValueError('packed embedding has no dimensions')
+        peak = struct.unpack_from('<f', packed)[0]
+        if not math.isfinite(peak) or peak < 0:
+            raise ValueError('packed embedding has an invalid peak magnitude')
+        return packed
+
+    import numpy as np
+
+    vector = np.asarray(values, dtype='<f4')
+    if vector.ndim != 1 or not vector.size:
+        raise ValueError('embedding must be a nonempty one-dimensional vector')
+    if not np.isfinite(vector).all():
+        raise ValueError('embedding contains non-finite values')
+    peak = float(np.max(np.abs(vector)))
+    if peak == 0:
+        encoded = np.zeros(vector.size, dtype='i1')
+    else:
+        scaled = np.rint(vector / peak * 127)
+        scaled[(scaled == 0) & (vector > 0)] = 1
+        scaled[(scaled == 0) & (vector < 0)] = -1
+        encoded = scaled.astype('i1')
+    return struct.pack('<f', peak) + encoded.tobytes()
+
+
+def unpack_embeddings(payloads, dimension: int):
+    """Decode a bounded batch into one contiguous float32 matrix.
+
+    Non-finite persisted peaks remain non-finite: callers can exclude or repair
+    a malformed row without mistaking it for a healthy embedding.
+    """
+    import numpy as np
+
+    width = encoded_vector_size(dimension)
+    payloads = tuple(payloads)
+    if any(len(payload) != width for payload in payloads):
+        raise ValueError('query and index vector dimensions differ')
+    rows = np.frombuffer(b''.join(payloads), dtype=np.dtype([
+        ('peak', '<f4'), ('values', 'i1', (dimension,)),
+    ]))
+    matrix = rows['values'].astype('<f4')
+    matrix /= 127
+    with np.errstate(invalid='ignore', over='ignore'):
+        matrix *= rows['peak'][:, None]
+    return matrix
+
+
+def unpack_embedding(payload: bytes):
+    """Decode one payload; use ``unpack_embeddings`` to enforce a known width."""
+    return unpack_embeddings([payload], len(payload) - PEAK_BYTES)[0]

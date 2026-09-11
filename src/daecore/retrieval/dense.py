@@ -1,124 +1,284 @@
-"""Exact cosine search: bounded encrypted reads, one block for all query forms."""
+"""Dense discovery: a sign-code scan per search scope, then a bounded rescore.
+
+Every eligible partition is scanned as packed 1-bit codes held in a bounded
+process cache (one byte per eight dimensions per occurrence, plus identity).
+Only the coarse head is decoded into float32 rows, so accurate-vector reads
+stay proportional to the head rather than the corpus. Each query form scores
+every block once; ties and clamping follow the exact cosine contract.
+"""
 from __future__ import annotations
 
+import json
 from collections import OrderedDict
 from concurrent.futures import Future
 from dataclasses import dataclass
-from itertools import groupby
 from threading import Lock
 
 import numpy as np
 
-from daecore.storage.search_atoms import DENSE_BLOCK_ROWS
+from daecore.retrieval.resource_budget import DENSE_CACHE_BYTES
+from daecore.retrieval.selection import scope_matches
+from daecore.storage.read_pool import ReadPoolUnavailable
+from daecore.storage.search_atoms import CODE_BLOCK_ROWS, DENSE_BLOCK_ROWS, code_bytes, sign_codes
+from daecore.storage.vector_encoding import encoded_vector_size, unpack_embeddings
+
+# Frozen resource budgets: steady decrypted search state stays under the
+# 1.5 GiB process cap of the scalability contract. Codes for ten million
+# 768-dimensional occurrences need about 0.97 GiB including identities.
+STRATEGY_ID = 'sign-code-coarse-rescore'
+
+# Coarse head per query form, chosen from the scanned population. Measured on
+# the frozen Gemma panel with real-manifold distractors: the head grows
+# sublinearly while accurate reads stay bounded. Candidate quality has been
+# measured through 6,400 on the full panel and through 16,384 on a separate
+# 96-query crowded sample. Neither is a claim of lossless nearest neighbors.
+_HEAD_LADDER = ((250_000, 3200), (2_500_000, 6400), (25_000_000, 12800))
+HEAD_MAX = 16384
+LOAD_WAIT_SECONDS = 5.0
+_LOAD_FAILED = object()
 
 
-@dataclass(frozen=True)
-class _Block:
-    ids: np.ndarray
-    hashes: np.ndarray
-    vectors: np.ndarray
-    norms: np.ndarray
-
-    @property
-    def nbytes(self):
-        return sum(value.nbytes for value in (self.ids, self.hashes, self.vectors, self.norms)) + 512
+def ranking_policy() -> dict:
+    """Candidate semantics that a relevance calibration must qualify together."""
+    return {
+        'strategy': STRATEGY_ID, 'code': 'positive-sign-bits',
+        'head_ladder': _HEAD_LADDER, 'maximum_head': HEAD_MAX,
+        'eligibility': 'before-coarse-limit', 'deduplication': 'exact-text-before-coarse-limit',
+        'cutoff_ties': 'text-sha256', 'rescore': 'sign-preserved-int8-float32-cosine',
+    }
 
 
-class _BlockCache:
+def coarse_head(population: int) -> int:
+    """Rows rescored per query form for a scanned population of this size."""
+    for bound, head in _HEAD_LADDER:
+        if population < bound:
+            return head
+    return HEAD_MAX
+
+
+class _ByteCache:
     """Process-wide byte bound with one loader per key and no cached failures.
 
-    Retains at most 1 GiB of plaintext vectors, norms and identity hashes.
-    SQLite page caches, active blocks and scoring buffers use additional RAM.
-    Scans larger than this LRU capacity can reload every block on every query.
     Owners retire their entries on close; a late load cannot republish them.
+    Counters are content-free and read by health.
     """
 
-    def __init__(self, capacity=1 << 30):
+    def __init__(self, capacity):
         self.capacity = capacity
         self._lock = Lock()
         self._entries = OrderedDict()
         self._latest = {}
         self._pending = {}
         self.bytes = 0
+        self.hits = self.misses = self.coalesced = self.evictions = 0
 
-    def get(self, key, loader):
+    def _evict_locked(self, key):
+        self.bytes -= self._entries.pop(key)[1]
+        del self._latest[key[:-2]]
+
+    def _store_locked(self, key, value, size):
+        # A key is (owner, identity..., epoch, revision). A replaced revision
+        # retires its predecessor at once; a late older load never displaces
+        # the newer entry or repopulates a retired owner.
+        identity, version = key[:-2], key[-2:]
+        current = self._latest.get(identity)
+        if key[0].retired or size > self.capacity or key in self._entries:
+            return
+        if current is not None:
+            if current[-2:] > version:
+                return
+            self._evict_locked(current)
+        while self.bytes + size > self.capacity:
+            self._evict_locked(next(iter(self._entries)))
+            self.evictions += 1
+        self._entries[key] = (value, size)
+        self._latest[identity] = key
+        self.bytes += size
+
+    def get(self, key, loader, size_of):
+        """One value per key; concurrent readers share the first load."""
         with self._lock:
             if key in self._entries:
                 self._entries.move_to_end(key)
-                return self._entries[key]
+                self.hits += 1
+                return self._entries[key][0]
             future = self._pending.get(key)
             loading = future is None
             if loading:
+                self.misses += 1
                 future = self._pending[key] = Future()
+            else:
+                self.coalesced += 1
         if not loading:
-            return future.result()
+            try:
+                shared = future.result(timeout=LOAD_WAIT_SECONDS)
+            except TimeoutError as exc:
+                raise ReadPoolUnavailable('a shared search read is still busy; retry the request') from exc
+            if shared is not _LOAD_FAILED:
+                return shared
+            # The failed loader belongs to another connection/snapshot. Try
+            # this request's reader once; never inherit its peer's DB error.
+            value = loader()
+            self.store(((key, value, size_of(value)),))
+            return value
         try:
-            block = loader()
-        except BaseException as exc:
+            value = loader()
+            size = size_of(value)
             with self._lock:
                 if self._pending.get(key) is future:
                     del self._pending[key]
-            future.set_exception(exc)
+                    self._store_locked(key, value, size)
+        except BaseException:
+            with self._lock:
+                if self._pending.get(key) is future:
+                    del self._pending[key]
+            future.set_result(_LOAD_FAILED)
             raise
+        future.set_result(value)
+        return value
+
+    def lookup(self, keys):
+        """Batch read without loading; misses are the caller's to load and store."""
+        found = {}
         with self._lock:
-            if self._pending.get(key) is future:
-                del self._pending[key]
-                old = self._latest.get(key[:2])
-                newer = old is not None and old[2:] > key[2:]
-                # A replaced block no longer needs an idle plaintext copy.
-                if old is not None and not newer:
-                    self.bytes -= self._entries.pop(old).nbytes
-                    del self._latest[key[:2]]
-                if not key[0].retired and not newer and block.nbytes <= self.capacity:
-                    while self.bytes + block.nbytes > self.capacity:
-                        evicted, value = self._entries.popitem(last=False)
-                        self.bytes -= value.nbytes
-                        del self._latest[evicted[:2]]
-                    self._entries[key] = block
-                    self._latest[key[:2]] = key
-                    self.bytes += block.nbytes
-        future.set_result(block)
-        return block
+            for key in keys:
+                entry = self._entries.get(key)
+                if entry is None:
+                    self.misses += 1
+                    continue
+                self._entries.move_to_end(key)
+                self.hits += 1
+                found[key] = entry[0]
+        return found
+
+    def store(self, items):
+        with self._lock:
+            for key, value, size in items:
+                self._store_locked(key, value, size)
 
     def discard(self, owner):
         with self._lock:
             for key in tuple(self._entries):
                 if key[0] is owner:
-                    self.bytes -= self._entries.pop(key).nbytes
-                    del self._latest[key[:2]]
+                    self._evict_locked(key)
             for key in tuple(self._pending):
                 if key[0] is owner:
                     del self._pending[key]
 
+    def snapshot(self):
+        with self._lock:
+            return {'hits': self.hits, 'misses': self.misses, 'coalesced': self.coalesced,
+                    'evictions': self.evictions, 'bytes': self.bytes, 'entries': len(self._entries),
+                    'capacity_bytes': self.capacity}
 
-BLOCK_CACHE = _BlockCache()
+
+# Codes, encoded rows and eligibility share one LRU. Small indexes can retain
+# accurate rows using space that their codes do not need; large indexes keep
+# the same total ceiling. Their key identities are disjoint: scope/block,
+# numeric atom, and ChunkSelection/block respectively.
+DENSE_CACHE = _ByteCache(DENSE_CACHE_BYTES)
+
+_capacity_lock = Lock()
 
 
-def _load_block(conn, block_id):
+def capacity_snapshot(owner=None) -> dict:
+    """The latest scanned working set against the live budget; blocked is observed, not inferred."""
+    with _capacity_lock:
+        observed = None if getattr(owner, 'retired', False) else getattr(owner, 'capacity', None)
+        return {'blocked': None, 'working_set_bytes': None, 'peak_working_set_bytes': None, 'budget_misses': None,
+                **(observed if isinstance(observed, dict) else {}), 'capacity_bytes': DENSE_CACHE.capacity}
+
+
+def _observe_working_set(owner, touched_bytes: int, codes_epoch: int) -> None:
+    """Record one query's scanned working set.
+
+    ``blocked`` follows the latest scan: one oversized scan (every partition
+    for one request) must not report every later query as reloading. The peak
+    and the miss count within the code epoch keep that history; a full
+    replacement resets them.
+    """
+    with _capacity_lock:
+        if owner.retired or owner.capacity.get('codes_epoch', -1) > codes_epoch:
+            return
+        _capacity = owner.capacity
+        if _capacity.get('codes_epoch') != codes_epoch:
+            _capacity.update(codes_epoch=codes_epoch, working_set_bytes=0, peak_working_set_bytes=0,
+                             budget_misses=0, blocked=False)
+        blocked = touched_bytes > DENSE_CACHE.capacity
+        _capacity['working_set_bytes'] = touched_bytes
+        _capacity['peak_working_set_bytes'] = max(_capacity['peak_working_set_bytes'], touched_bytes)
+        _capacity['budget_misses'] += int(blocked)
+        _capacity['blocked'] = blocked
+
+
+@dataclass(frozen=True)
+class _CodeBlock:
+    start: int
+    offsets: np.ndarray
+    codes: np.ndarray
+    prefixes: np.ndarray
+
+    @property
+    def ids(self):
+        # Local offsets fit uint16 even when SQLite identities approach int64.
+        return self.offsets.astype(np.int64) + self.start
+
+    @property
+    def nbytes(self):
+        return self.offsets.nbytes + self.codes.nbytes + self.prefixes.nbytes + 256
+
+
+def _load_code_block(conn, scope, block, width):
+    start = block * CODE_BLOCK_ROWS
     rows = conn.execute(
-        'SELECT a.atom_id, a.text_sha256, v.embedding '
-        'FROM search_atoms a INDEXED BY search_atom_hash_lookup '
-        'JOIN vec_chunks v ON v.rowid=a.atom_id '
-        'WHERE a.atom_id>=? AND a.atom_id<? ORDER BY a.atom_id',
-        (block_id * DENSE_BLOCK_ROWS, (block_id + 1) * DENSE_BLOCK_ROWS),
+        'SELECT c.atom_id, c.code, substr(a.text_sha256,1,4) FROM search_scope_codes c '
+        'LEFT JOIN search_atoms a INDEXED BY search_atom_hash_lookup ON a.atom_id=c.atom_id '
+        'WHERE c.scope=? AND c.atom_id>=? AND c.atom_id<=? ORDER BY c.atom_id',
+        (scope, start, start + CODE_BLOCK_ROWS - 1),
     ).fetchall()
     if not rows:
-        return _Block(np.empty(0, dtype=np.int64), np.empty(0, dtype='S32'),
-                      np.empty((0, 0), dtype=np.float32), np.empty(0, dtype=np.float32))
-    width = len(rows[0][2]) if isinstance(rows[0][2], bytes) else 0
-    if not width or width % 4 or any(not isinstance(row[2], bytes) or len(row[2]) != width for row in rows):
+        return _CodeBlock(start, np.empty(0, dtype=np.uint16),
+                          np.empty((0, width // 8), dtype='<u8'), np.empty(0, dtype=np.uint16))
+    widths = {len(row[1]) for row in rows if isinstance(row[1], bytes)}
+    if len(widths) != 1 or any(not isinstance(row[1], bytes) for row in rows):
+        from daecore.storage.profiles import SchemaMismatchError
+
+        raise SchemaMismatchError('Index contains malformed sign codes. Run `daecore refresh --all` to rebuild.')
+    if widths != {width}:
+        # A consistent stored width that differs from the query's is a geometry
+        # mismatch between query and index, not damage to the index.
+        raise ValueError('query and index vector dimensions differ')
+    try:
+        prefixes = np.array([int(row[2], 16) for row in rows], dtype=np.uint16)
+    except (TypeError, ValueError) as exc:
+        from daecore.storage.profiles import SchemaMismatchError
+
+        raise SchemaMismatchError('Index contains sign codes without valid text identities. Run `daecore refresh --all` to rebuild.') from exc
+    offsets = np.array([int(row[0]) - start for row in rows], dtype=np.uint16)
+    codes = np.frombuffer(b''.join(row[1] for row in rows), dtype='<u8').reshape(len(rows), width // 8)
+    for value in (offsets, codes, prefixes):
+        value.flags.writeable = False
+    return _CodeBlock(start, offsets, codes, prefixes)
+
+
+def _load_rows(conn, atom_ids, dimension):
+    """Encoded vectors with their exact-text identity, read once per atom."""
+    found = {}
+    rows = conn.execute(
+        'SELECT v.rowid, v.embedding, a.text_sha256 FROM vec_chunks v '
+        'JOIN search_atoms a INDEXED BY search_atom_hash_lookup ON a.atom_id=v.rowid '
+        'WHERE v.rowid IN (SELECT value FROM json_each(?))', (json.dumps([int(atom) for atom in atom_ids]),),
+    ).fetchall()
+    widths = {len(payload) for _, payload, _ in rows if isinstance(payload, bytes)}
+    if len(widths) > 1 or any(not isinstance(payload, bytes) for _, payload, _ in rows):
         from daecore.storage.profiles import SchemaMismatchError
 
         raise SchemaMismatchError('Index contains malformed vector bytes. Run `daecore refresh --all` to rebuild.')
-    dimension = width // 4
-    vectors = np.frombuffer(b''.join(row[2] for row in rows), dtype='<f4').reshape(len(rows), dimension)
-    with np.errstate(invalid='ignore', over='ignore'):
-        norms = np.linalg.norm(vectors, axis=1)
-    block = _Block(np.array([row[0] for row in rows], dtype=np.int64),
-                   np.array([bytes.fromhex(row[1]) for row in rows], dtype='S32'), vectors, norms)
-    for value in (block.ids, block.hashes, block.vectors, block.norms):
-        value.flags.writeable = False
-    return block
+    if widths and widths != {encoded_vector_size(dimension)}:
+        raise ValueError('query and index vector dimensions differ')
+    for atom_id, payload, digest in rows:
+        found[int(atom_id)] = (payload, bytes.fromhex(digest))
+    return found
 
 
 def _top(scores, hashes, limit):
@@ -133,14 +293,90 @@ def _top(scores, hashes, limit):
     return positions[np.lexsort((hashes[positions], -scores[positions]))]
 
 
-def retrieve(conn, owner, query_embeddings, limit, selection):
+def _nearest(conn, distances, ids, limit, *, prefixes, hashes):
+    """Smallest Hamming distances, with exact-text ties at the cutoff.
+
+    Thousands of rows can share the cutoff distance in a large partition and
+    the codes cannot tell them apart. Text hashes keep the choice independent
+    of insertion order and duplicate occurrences, including after a rebuild.
+    A cached two-byte hash prefix resolves almost every tie. Full hashes are
+    read only when an equal prefix straddles the cutoff; hash collisions never
+    change the choice. Offsets plus prefixes cost the same as 32-bit identities.
+    """
+    if len(distances) <= limit:
+        return np.arange(len(distances))
+    cutoff = np.partition(distances, limit - 1)[limit - 1]
+    better = np.flatnonzero(distances < cutoff)
+    tied = np.flatnonzero(distances == cutoff)
+    remaining = limit - len(better)
+    values = prefixes[tied]
+    prefix_cutoff = np.partition(values, remaining - 1)[remaining - 1]
+    earlier = tied[values < prefix_cutoff]
+    peers = tied[values == prefix_cutoff]
+    needed = remaining - len(earlier)
+    if len(peers) == needed:
+        return np.concatenate((better, earlier, peers))
+    missing = [int(atom) for atom in ids[peers] if int(atom) not in hashes]
+    if missing:
+        hashes.update(conn.execute(
+            'SELECT atom_id, text_sha256 FROM search_atoms INDEXED BY search_atom_hash_lookup '
+            'WHERE atom_id IN (SELECT value FROM json_each(?))',
+            (json.dumps(missing),),
+        ).fetchall())
+    if any(int(atom) not in hashes for atom in ids[peers]):
+        from daecore.storage.profiles import SchemaMismatchError
+
+        raise SchemaMismatchError('Index contains orphan sign codes. Run `daecore refresh --all` to rebuild.')
+    order = np.argsort(np.array([hashes[int(atom)] for atom in ids[peers]], dtype='S64'))
+    return np.concatenate((better, earlier, peers[order[:needed]]))
+
+
+def _directory(conn):
+    """Read every partition revision in one statement: epochs and scope -> {block: revision}."""
+    epochs = {'vectors': 0, 'codes': 0}
+    blocks = {}
+    for scope, revision in conn.execute(
+        "SELECT scope, revision FROM search_scope_revisions WHERE scope IN ('vectors', 'codes') OR scope GLOB 'codes:*'",
+    ):
+        if scope in epochs:
+            epochs[scope] = int(revision)
+            continue
+        try:
+            name, block = scope[len('codes:'):].rsplit(':', 1)
+            if (name != 'memory' and not name.startswith('corpus:')) or not block.isdecimal():
+                raise ValueError('invalid scope or block')
+            blocks.setdefault(name, {})[int(block)] = int(revision)
+        except (TypeError, ValueError) as exc:
+            from daecore.storage.profiles import SchemaMismatchError
+
+            raise SchemaMismatchError('Index sign-code directory is malformed. Run `daecore refresh --all` to rebuild.') from exc
+    return epochs, blocks
+
+
+def _eligibility_mask(conn, selection, block):
+    start = block * CODE_BLOCK_ROWS
+    mask = np.zeros(CODE_BLOCK_ROWS, dtype=bool)
+    for (atom,) in conn.execute(
+        'SELECT DISTINCT c.atom_id FROM search_occurrences c '
+        f'WHERE c.atom_id>=? AND c.atom_id<=? AND ({selection.sql})',
+        (start, start + CODE_BLOCK_ROWS - 1, *selection.parameters),
+    ):
+        mask[int(atom) - start] = True
+    mask.flags.writeable = False
+    return mask
+
+
+def retrieve(conn, owner, query_embeddings, limit, selection, *, stats=None, eligibility_revision=None,
+             observe_capacity=True):
     """Score only eligible unique texts, retaining at most k candidates per form.
 
-    The caller holds the index and canonical eligibility snapshots. Membership
-    streams from SQL once, in atom order; neither vectors nor eligible IDs are
+    ``stats``, when given, receives the scanned population and the coarse head.
+
+    The caller holds the index and canonical eligibility snapshots. Partitions
+    stream from SQL in atom order; neither accurate vectors nor eligible IDs are
     materialized for the whole corpus. Cache keys bind the reader owner, block
-    mutation and full-vector replacement, never a timeout or an index mtime.
-    An owner of ``None`` performs an uncached verification read.
+    revisions and full replacements, never a timeout or an index mtime. An owner
+    of ``None`` performs an uncached verification read.
     """
     results = [[] for _ in query_embeddings]
     forms = [(i, np.asarray(value, dtype=np.float32)) for i, value in enumerate(query_embeddings)
@@ -157,42 +393,152 @@ def retrieve(conn, owner, query_embeddings, limit, selection):
     if not forms:
         return results
     queries, query_norms = queries[valid], query_norms[valid]
-    revisions = dict(conn.execute(
-        "SELECT scope, revision FROM search_scope_revisions WHERE scope='vectors' OR scope GLOB 'dense-block:*'",
-    ))
-    epoch = int(revisions.get('vectors', 0))
-    cursor = conn.execute(
-        'SELECT DISTINCT c.atom_id FROM search_occurrences c '
-        f'WHERE ({selection.sql}) ORDER BY c.atom_id', selection.parameters,
-    )
-    heads = [[] for _ in forms]
-    try:
-        for block_id, members in groupby(cursor, lambda row: int(row[0]) // DENSE_BLOCK_ROWS):
-            eligible = np.fromiter((row[0] for row in members), dtype=np.int64)
-            key = (owner, block_id, epoch, int(revisions.get('dense-block:' + str(block_id), 0)))
-            block = (_load_block(conn, block_id) if owner is None else
-                     BLOCK_CACHE.get(key, lambda block_id=block_id: _load_block(conn, block_id)))
-            if not len(block.ids):
+    dimension = int(queries.shape[1])
+    # Exact dimensions cannot be inferred from padded sign-code width. Read
+    # the table contract, which also works for an empty or damaged generation.
+    from daecore.storage.chunk_projection import vector_schema_matches
+
+    if not vector_schema_matches(conn, dimension):
+        raise ValueError('query and index vector dimensions differ')
+    width = code_bytes(dimension)
+    query_codes = sign_codes(queries, dimension).view('<u8').reshape(len(queries), width // 8)
+    epochs, directory = _directory(conn)
+    scopes = sorted(name for name in directory if scope_matches(name, selection.scopes))
+    # The running head is kept at the largest possible depth while blocks
+    # stream; the population is known only after the last block.
+    heads = [None] * len(forms)
+    tie_hashes = {}
+    population = examined = 0
+    touched_bytes = 0
+    mask_bytes = 0
+    blocks = sorted({block for scope in scopes for block in directory[scope]})
+    for block in blocks:
+        # One bounded eligibility mask serves every scope and query form.
+        # The SQL predicate applies to the same occurrence, before any head
+        # is limited. A bitmap also collapses cross-scope copies immediately.
+        start = block * CODE_BLOCK_ROWS
+        if owner is None or eligibility_revision is None:
+            mask = _eligibility_mask(conn, selection, block)
+        else:
+            mask = DENSE_CACHE.get(
+                (owner, selection, block, *eligibility_revision),
+                lambda block=block: _eligibility_mask(conn, selection, block),
+                lambda value: value.nbytes + 256,
+            )
+        mask_bytes += mask.nbytes + 256
+        touched_bytes += mask.nbytes + 256
+        eligible = mask.copy()
+        if not eligible.any():
+            continue
+        block_ids = []
+        block_codes = []
+        block_prefixes = []
+        for scope in scopes:
+            if block not in directory[scope]:
                 continue
-            if block.vectors.shape[1] != queries.shape[1]:
-                raise ValueError('query and index vector dimensions differ')
-            positions = np.flatnonzero(np.isin(block.ids, eligible) & np.isfinite(block.norms) & (block.norms > 0))
-            if not len(positions):
+            if owner is None:
+                codes = _load_code_block(conn, scope, block, width)
+            else:
+                codes = DENSE_CACHE.get(
+                    (owner, scope, block, epochs['codes'], directory[scope][block]),
+                    lambda scope=scope, block=block: _load_code_block(conn, scope, block, width),
+                    lambda value: value.nbytes,
+                )
+            touched_bytes += codes.nbytes
+            if not len(codes.offsets):
                 continue
-            # einsum avoids changing process-wide BLAS thread settings while
-            # ORT and concurrent queries share the host. All forms use this
-            # single bounded vector read and FP32 accumulation.
-            with np.errstate(invalid='ignore', divide='ignore', over='ignore'):
-                scores = np.einsum('ij,kj->ik', block.vectors[positions], queries, optimize=False)
-                scores /= block.norms[positions, None] * query_norms[None, :]
-            hashes = block.hashes[positions]
-            for form, head in enumerate(heads):
-                selected = _top(scores[:, form], hashes, limit)
-                head.extend((float(scores[p, form]), bytes(hashes[p]), int(block.ids[positions[p]])) for p in selected)
-                head.sort(key=lambda row: (-row[0], row[1]))
-                del head[limit:]
-    finally:
-        cursor.close()
-    for (index, _), head in zip(forms, heads, strict=True):
-        results[index] = [(atom_id, max(-1., min(1., score))) for score, _, atom_id in head]
+            examined += len(codes.offsets)
+            accepted = eligible[codes.offsets]
+            ids = codes.ids[accepted]
+            if not len(ids):
+                continue
+            eligible[ids - start] = False
+            population += len(ids)
+            block_ids.append(ids)
+            block_codes.append(codes.codes[accepted])
+            block_prefixes.append(codes.prefixes[accepted])
+        if not block_ids:
+            continue
+        # Deduplication above bounds this union to one block. Prune once per
+        # block, not once per workspace inside it: the same total ordering
+        # produces the same head without repeating encrypted tie-hash reads.
+        ids = np.concatenate(block_ids)
+        matrix = np.concatenate(block_codes)
+        prefixes = np.concatenate(block_prefixes)
+        for form in range(len(forms)):
+            distances = np.bitwise_count(matrix ^ query_codes[form]).sum(axis=1)
+            candidates = ids
+            candidate_prefixes = prefixes
+            if heads[form] is not None:
+                distances = np.concatenate((heads[form][0], distances))
+                candidates = np.concatenate((heads[form][1], candidates))
+                candidate_prefixes = np.concatenate((heads[form][2], candidate_prefixes))
+            keep = _nearest(conn, distances, candidates, HEAD_MAX,
+                            prefixes=candidate_prefixes, hashes=tie_hashes)
+            heads[form] = (distances[keep], candidates[keep], candidate_prefixes[keep])
+        if len(tie_hashes) > len(forms) * HEAD_MAX:
+            retained = {int(atom) for _, candidates, _ in heads for atom in candidates}
+            tie_hashes = {atom: digest for atom, digest in tie_hashes.items() if atom in retained}
+    head = coarse_head(population)
+    if stats is not None:
+        stats.update(population=examined, eligible_texts=population, head=min(population, head),
+                     working_set_bytes=touched_bytes, mask_bytes=mask_bytes, codes_epoch=epochs['codes'])
+    if population == 0:
+        if owner is not None and observe_capacity:
+            _observe_working_set(owner, touched_bytes, epochs['codes'])
+        return results
+    atoms_by_form = [ids[_nearest(conn, distances, ids, head, prefixes=prefixes, hashes=tie_hashes)].tolist()
+                     for distances, ids, prefixes in heads]
+    wanted = sorted({atom for atoms in atoms_by_form for atom in atoms})
+    rows = _accurate_rows(conn, owner, wanted, dimension, epochs['vectors'])
+    if len(rows) != len(wanted):
+        from daecore.storage.profiles import SchemaMismatchError
+
+        raise SchemaMismatchError('Index contains sign codes without matching vectors. Run `daecore refresh --all` to rebuild.')
+    touched_bytes += sum(_row_size(value) for value in rows.values())
+    if stats is not None:
+        stats['working_set_bytes'] = touched_bytes
+    if owner is not None and observe_capacity:
+        _observe_working_set(owner, touched_bytes, epochs['codes'])
+    # One materialization of the accurate rows serves every form. einsum keeps
+    # the rescore off BLAS: it must not change process-wide thread settings
+    # while ORT and concurrent queries share the host, and the head is small
+    # enough that FP32 accumulation without BLAS is not the bottleneck.
+    matrix = unpack_embeddings([rows[atom][0] for atom in wanted], dimension)
+    hashes = np.array([rows[atom][1] for atom in wanted], dtype='S32')
+    position = {atom: index for index, atom in enumerate(wanted)}
+    with np.errstate(invalid='ignore', divide='ignore', over='ignore'):
+        norms = np.linalg.norm(matrix, axis=1)
+        scores = np.einsum('ij,kj->ik', matrix, queries, optimize=False) / (norms[:, None] * query_norms[None, :])
+    scores[~(np.isfinite(norms) & (norms > 0)), :] = np.nan
+    for form, (index, _) in enumerate(forms):
+        positions = np.array([position[atom] for atom in atoms_by_form[form]], dtype=np.int64)
+        form_scores = scores[positions, form]
+        selected = _top(form_scores, hashes[positions], limit)
+        results[index] = [(wanted[positions[p]], max(-1., min(1., float(form_scores[p])))) for p in selected]
     return results
+
+
+def _row_size(value):
+    return len(value[0]) + len(value[1]) + 160
+
+
+def _accurate_rows(conn, owner, atom_ids, dimension, vector_epoch):
+    """Return {atom_id: (encoded vector, text hash)} through the bounded row cache."""
+    if owner is None:
+        return _load_rows(conn, atom_ids, dimension)
+    blocks = sorted({atom // DENSE_BLOCK_ROWS for atom in atom_ids})
+    revisions = dict(conn.execute(
+        'SELECT scope, revision FROM search_scope_revisions WHERE scope IN (SELECT value FROM json_each(?))',
+        (json.dumps(['dense-block:' + str(block) for block in blocks]),),
+    ))
+    keys = {atom: (owner, atom, vector_epoch, int(revisions.get('dense-block:' + str(atom // DENSE_BLOCK_ROWS), 0)))
+            for atom in atom_ids}
+    cached = DENSE_CACHE.lookup(keys.values())
+    found = {atom: cached[key] for atom, key in keys.items() if key in cached}
+    missing = [atom for atom in atom_ids if atom not in found]
+    if missing:
+        loaded = _load_rows(conn, missing, dimension)
+        DENSE_CACHE.store((keys[atom], value, _row_size(value)) for atom, value in loaded.items())
+        found.update(loaded)
+    return found

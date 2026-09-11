@@ -41,9 +41,14 @@ def _date_bound(value: str | None, *, upper=False) -> str | None:
 
 
 def _terms(text: str) -> frozenset[str]:
-    # Both lanes use the same native word tokenizer as lexical recall.
-    # Timeline retains single-character words and has no relevance-term cap.
-    return frozenset(re.findall(r'[^\W_]+', text.lower()))
+    from daecore.retrieval.lexical import MAX_TERMS
+
+    # Preserve single-character chronology keywords; refuse an oversized
+    # request instead of silently omitting part of the matching population.
+    terms = frozenset(re.findall(r'[^\W_]+', text.lower()))
+    if len(terms) > MAX_TERMS:
+        raise TimelineError('invalid_request', f'query must contain at most {MAX_TERMS} distinct keywords')
+    return terms
 
 
 def _keyword_query(terms) -> str:
@@ -96,7 +101,12 @@ def _window_sql(timestamp, identity, lower, upper, after, direction):
     return ' AND '.join(clauses), params
 
 
-def _corpus_page(conn, selection, terms, lower, upper, after, direction):
+def _corpus_page(searcher, selection, terms, lower, upper, after, direction):
+    from daecore.retrieval.lexical import match_parameter, matching
+
+    conn = searcher.conn
+    local = searcher._query_connections
+    matched = match_parameter(matching(lambda: local.connection, [' '.join(sorted(terms))], owner=local.dense_owner))
     order = 'ASC' if direction == 'oldest_first' else 'DESC'
     timestamp = 'c.timeline_at'
     window, params = _window_sql(timestamp, 'c.id', lower, upper, after, direction)
@@ -105,13 +115,13 @@ def _corpus_page(conn, selection, terms, lower, upper, after, direction):
     # Only the selected page reads passage bodies and file provenance.
     rows = conn.execute(
         f'WITH page AS MATERIALIZED (SELECT c.id, {timestamp} AS timeline_at '
-        'FROM chunks_fts CROSS JOIN search_occurrences c ON c.atom_id=chunks_fts.rowid '
-        f'WHERE chunks_fts MATCH ? AND ({allowed.sql}) AND ({window}) '
+        'FROM daecore_matches(?) m CROSS JOIN search_occurrences c ON c.atom_id=m.atom_id '
+        f'WHERE ({allowed.sql}) AND ({window}) '
         f'ORDER BY timeline_at {order}, c.id {order} LIMIT ?) '
         'SELECT c.id, c.content, c.source_path, c.section_path, c.workspace_id, page.timeline_at '
         'FROM page JOIN chunks c ON c.id=page.id '
         f'ORDER BY page.timeline_at {order}, page.id {order}',
-        (_keyword_query(terms), *allowed.parameters, *params, PAGE_SIZE + 1),
+        (matched, *allowed.parameters, *params, PAGE_SIZE + 1),
     ).fetchall()
     return [{'reference': row['id'], 'text': row['content'], 'kind': 'source_projection',
              'source_path': row['source_path'], 'section_path': row['section_path'],
@@ -208,7 +218,7 @@ def timeline_page(query, *, searcher, memory_backend, selection, policy_snapshot
             if page and page['state'] != state:
                 raise TimelineError('cursor_stale', 'timeline data or access changed; restart without a cursor')
             after = page['after'] if page else None
-            corpus = (_corpus_page(searcher.conn, selection, terms, lower, upper, after, direction)
+            corpus = (_corpus_page(searcher, selection, terms, lower, upper, after, direction)
                       if searcher is not None else [])
             memory, unreadable = (_memory_page(reader, policy['consent'], terms, lower, upper, after, direction)
                                   if reader else ([], False))

@@ -33,6 +33,18 @@ def _dated(searcher, path, text, day, *, workspace='a'):
     return rowid
 
 
+def test_timeline_rejects_excess_terms_without_silently_dropping_keywords(timeline):
+    searcher, backend, policy, _ = timeline
+    _dated(searcher, 'single.md', 'x marks this source', '2026-09-01')
+    kwargs = dict(searcher=searcher, memory_backend=backend,
+                  selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: dict(policy))
+    with pytest.raises(TimelineError, match='32') as error:
+        timeline_page(' '.join(f'term{i}' for i in range(33)), **kwargs)
+    assert error.value.code == 'invalid_request'
+    result = timeline_page(' '.join(['x'] * 40), **kwargs)
+    assert len(result['items']) == 1
+
+
 def test_every_match_is_pageable_in_both_directions_without_model_calls(timeline):
     searcher, backend, _, page = timeline
     for i in range(61):
@@ -141,7 +153,7 @@ def test_unrelated_workspace_writes_and_vector_work_do_not_stale_timeline(timeli
     _dated(searcher, 'other.md', 'anchor other workspace', '2026-09-01', workspace='b')
     from daecore.storage.search_atoms import replace_chunk_vector
 
-    replace_chunk_vector(searcher.conn, rowid, storage.pack_float32([0., 1., 0.]))
+    replace_chunk_vector(searcher.conn, rowid, storage.pack_embedding([0., 1., 0.]))
     searcher.conn.commit()
     assert page(cursor=first['cursor']) == continuation
 

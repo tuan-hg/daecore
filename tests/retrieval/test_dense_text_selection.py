@@ -1,5 +1,6 @@
 """Exact scoped dense search retains finite hits without a global depth ceiling."""
 import math
+import struct
 
 import pytest
 
@@ -9,7 +10,7 @@ from tests.retrieval.test_unique_text_ranking import _put
 
 def test_scoped_member_past_4096_global_neighbors_is_still_retrieved(native_text_searcher):
     for number in range(4100):
-        _put(native_text_searcher, f'other-{number}.md', f'other text {number}', workspace='b')
+        _put(native_text_searcher, f'other-{number}.md', f'other text {number}', workspace='b', commit=False)
     _put(native_text_searcher, 'wanted.md', 'wanted passage', vector=(0.5, 0.5, 0.0))
     selection = ChunkSelection.workspaces(('a',))
     dense = native_text_searcher._dense_retrieve([1.0, 0.0, 0.0], top_n=1, selection=selection)
@@ -18,9 +19,18 @@ def test_scoped_member_past_4096_global_neighbors_is_still_retrieved(native_text
     assert native_text_searcher._fetch_rows([dense[0][0]], selection=selection)[0]['content'] == 'wanted passage'
 
 
-@pytest.mark.parametrize('invalid', [(0.0, 0.0, 0.0), (float('nan'), 1.0, 0.0), (float('inf'), 1.0, 0.0)])
-def test_nonfinite_distance_never_consumes_a_dense_candidate(native_text_searcher, invalid):
-    _put(native_text_searcher, 'invalid.md', 'invalid vector', vector=invalid)
+@pytest.mark.parametrize('peak', [0.0, float('nan'), float('inf')])
+def test_nonfinite_distance_never_consumes_a_dense_candidate(native_text_searcher, peak):
+    malformed = struct.pack('<f', peak) + bytes([127, 0, 0])
+    rowid = _put(native_text_searcher, 'invalid.md', 'invalid vector')
+    # Normal writes reject malformed payloads. Corrupt the stored row to
+    # exercise the independent read-side exclusion without weakening that guard.
+    native_text_searcher.conn.execute(
+        'UPDATE vec_chunks SET embedding=? WHERE rowid=('
+        'SELECT atom_id FROM chunk_search_atoms WHERE chunk_id='
+        '(SELECT id FROM chunks WHERE rowid=?))', (malformed, rowid),
+    )
+    native_text_searcher.conn.commit()
     _put(native_text_searcher, 'valid.md', 'finite vector')
     dense = native_text_searcher._dense_retrieve([1.0, 0.0, 0.0], top_n=1)
     assert len(dense) == 1
@@ -33,3 +43,9 @@ def test_missing_scope_returns_empty_without_widening(native_text_searcher):
     assert native_text_searcher._dense_retrieve(
         [1.0, 0.0, 0.0], top_n=1, selection=ChunkSelection.none(),
     ) == []
+
+
+def test_workspace_scope_admits_no_memory_occurrence():
+    selection = ChunkSelection.workspaces(('a',))
+    assert selection.scopes == frozenset({'corpus:a'})
+    assert 'c.memory_id IS NULL' in selection.sql, 'the predicate matches what the declared scopes read'

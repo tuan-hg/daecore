@@ -3,15 +3,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from contextlib import ExitStack
 
 from daecore.memory.backend_errors import MemoryQueryChanged, MemoryStoreIntegrityError
 from daecore.memory.policy import canonical_selection_sql, memory_context_filter_reason
+from daecore.retrieval import candidate_cache
 from daecore.retrieval.searcher import RetrievalStateChanged
 from daecore.retrieval.selection import ChunkSelection
 
 ACTIVITY_LIMIT = 10
 EXCERPT_CHARS = 800
+# Only corpus pages are cached. Canonical memory and its access policy are
+# checked on every call. The searcher owns and retires all cached excerpts.
 
 
 class ActivityChanged(RuntimeError):
@@ -142,7 +146,7 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
         degradations.append('corpus_index_unavailable')
     try:
         with ExitStack() as stack:
-            index_state, memory_state = None, None
+            index_state, memory_state, reader = None, None, None
             corpus, memory = [], []
             if searcher is not None and selection.workspace_ids:
                 index_revision = stack.enter_context(searcher.read_snapshot(
@@ -150,10 +154,24 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
                 ))
                 index_state = [searcher.resolved_db_path,
                                storage.get_meta(searcher.conn, 'rebuild_nonce'), index_revision]
-                corpus = _corpus_activity(searcher.conn, selection.workspace_ids)
             if present:
                 reader = stack.enter_context(memory_backend.query_snapshot(include_activity=True))
                 memory_state = reader.activity_revision()
+            # The corpus page is the costly read (a per-workspace scan of the
+            # newest occurrences) and its watermark is read inside the snapshot,
+            # so a cached page is exactly the page that snapshot would produce.
+            # Memory bodies are a bounded read of the newest records and are
+            # never cached: a record that became unreadable must surface.
+            if index_state is not None:
+                owner = searcher._query_connections.dense_owner
+                key = (owner, tuple(sorted(selection.workspace_ids)), index_revision, 0)
+
+                def load():
+                    return json.dumps(_corpus_activity(searcher.conn, selection.workspace_ids),
+                                      separators=(',', ':')).encode('ascii')
+
+                corpus = json.loads(candidate_cache.ACTIVITY_BODIES.get(key, load, lambda value: sys.getsizeof(value) + 256))
+            if reader is not None:
                 memory, unreadable = _memory_activity(reader, policy['consent'])
                 if unreadable:
                     degradations.append('memory_record_unreadable')
@@ -161,7 +179,8 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
                 raise ActivityChanged('activity access changed; retry the request')
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise ActivityChanged('activity changed; retry the request') from exc
-    items = sorted(corpus + memory, key=lambda item: (item['activity_at'], item['reference']), reverse=True)[:ACTIVITY_LIMIT]
+    items = sorted([dict(item) for item in corpus] + memory,
+                   key=lambda item: (item['activity_at'], item['reference']), reverse=True)[:ACTIVITY_LIMIT]
     identity = json.dumps([index_state, memory_state, policy, items, degradations], sort_keys=True, separators=(',', ':'))
     return {'items': items, 'activity_snapshot_id': hashlib.sha256(identity.encode()).hexdigest(),
             'degradations': degradations}

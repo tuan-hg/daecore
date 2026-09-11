@@ -6,7 +6,7 @@ import sqlite3
 from types import SimpleNamespace
 
 import pytest
-import sqlcipher3
+from daecore_core import sqlcipher
 
 
 def _install_key(monkeypatch, home) -> None:
@@ -57,7 +57,7 @@ def test_open_db_readonly_preserves_bytes_mtime_mode_and_sidecars(
     try:
         assert probe.execute('SELECT value FROM evidence').fetchone()[0] == 'settled'
         assert probe.execute('PRAGMA journal_mode').fetchone()[0] == 'delete'
-        with pytest.raises(sqlcipher3.dbapi2.OperationalError):
+        with pytest.raises(sqlcipher.OperationalError):
             probe.execute('INSERT INTO evidence VALUES (?)', ('mutation',))
     finally:
         probe.close()
@@ -103,7 +103,7 @@ def test_open_db_readonly_can_include_committed_wal_for_live_telemetry(
         assert probe.execute('SELECT value FROM evidence').fetchone()[0] == (
             'committed-in-wal'
         )
-        with pytest.raises(sqlcipher3.dbapi2.OperationalError):
+        with pytest.raises(sqlcipher.OperationalError):
             probe.execute('INSERT INTO evidence VALUES (?)', ('mutation',))
     finally:
         probe.close()
