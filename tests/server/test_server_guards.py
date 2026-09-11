@@ -27,6 +27,8 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
         from daecore.retrieval.indexer import EmptyRebuildError
         from daecore.storage import index_generations
         with (
+            # Model provisioning is outside this fake build's publication test.
+            patch('daecore.inference.model.registry.register_embed_model'),
             patch.object(
                 indexer,
                 '_build_global_index_leased',
@@ -52,6 +54,7 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
         os.environ['DAECORE_ALLOW_EMPTY_REBUILD'] = '1'
         try:
             with (
+                patch('daecore.inference.model.registry.register_embed_model'),
                 patch.object(
                     indexer, '_build_global_index_leased',
                     return_value={'chunk_count': 0},
@@ -81,6 +84,7 @@ class BackgroundRebuildKeyUnavailableTests(unittest.TestCase):
 
             stderr = io.StringIO()
             with (
+                patch('daecore.inference.model.registry.register_embed_model'),
                 patch.object(
                     indexer,
                     '_build_global_index_leased',

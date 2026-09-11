@@ -756,11 +756,14 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 display_name='declared-rejected',
                 root_path=str(root),
             )
-            config = indexer._resolve_workspace_config(
-                entry,
-                embedder_model=storage.EMBED_MODEL,
-                embed_for_admission=True,
-            )
+            # Run the admission/snapshot path with deterministic vectors. This
+            # test proves byte custody, not the released model's relevance.
+            with mock.patch.object(indexer, 'make_admission_embedder', return_value=_RecordingEmbedder(3)):
+                config = indexer._resolve_workspace_config(
+                    entry,
+                    embedder_model=storage.EMBED_MODEL,
+                    embed_for_admission=True,
+                )
             self.assertIsNotNone(config)
 
             real_collect = indexer._collect_source_chunks
