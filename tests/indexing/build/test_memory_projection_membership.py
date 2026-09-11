@@ -15,6 +15,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
+import pytest
 
 from daecore import storage
 from daecore.memory.coordinates import Attention
@@ -23,6 +24,16 @@ from daecore.retrieval.build.memory import _projectable, project_memory_records
 
 DIM = 8
 TEST_NOW = datetime(2026, 7, 2, tzinfo=UTC)
+
+
+@pytest.fixture
+def candidate_db(tmp_path):
+    conn = storage.open_db(tmp_path / 'progress-candidate.db')
+    storage.init_schema(conn, embed_dim=DIM)
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 
 def _record(content: str, attention: Attention, *, current: bool = True) -> MemoryRecord:
@@ -60,6 +71,33 @@ def _indexed_memory_ids(conn) -> set[str]:
             "SELECT memory_id FROM chunks WHERE memory_id IS NOT NULL"
         ).fetchall()
     }
+
+
+def test_memory_progress_advances_during_embedding(candidate_db):
+    records = [_record(f'progress note {i}', Attention.ACTIVE) for i in range(64)]
+    observed = []
+    result = project_memory_records(
+        candidate_db, serving=None, record_batches=[records], embedder=_Embedder(),
+        embed_batch_size=8, now_epoch=1, on_progress=observed.append,
+    )
+    assert observed[0].embedded == 32
+    assert observed[0].projected == 0, 'the first signal must precede row insertion'
+    assert observed[-1] == result
+    assert result.projected == result.embedded == 64
+    assert len(_indexed_memory_ids(candidate_db)) == 64
+
+
+def test_memory_progress_failure_does_not_change_the_projection(candidate_db):
+    def broken_display(_counts):
+        raise OSError('terminal disconnected')
+
+    record = _record('durable despite display failure', Attention.ACTIVE)
+    result = project_memory_records(
+        candidate_db, serving=None, record_batches=[[record]], embedder=_Embedder(),
+        embed_batch_size=8, now_epoch=1, on_progress=broken_display,
+    )
+    assert result.projected == 1
+    assert _indexed_memory_ids(candidate_db) == {record.id}
 
 
 def test_projectable_admits_dormant_and_marker_text_excluding_only_retired():

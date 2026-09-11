@@ -1,0 +1,118 @@
+"""The update worker exposes progress before it exits; receipts own outcomes."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+def test_worker_output_arrives_before_completion(tmp_path):
+    # A real grandchild waits for the test to acknowledge its output. Capturing
+    # that output in dispatch would deadlock until the child's bounded timeout.
+    child = r'''
+import json, sys, time
+from pathlib import Path
+directory = Path(sys.argv[1])
+print('worker-progress-before-exit', flush=True)
+print('worker-diagnostic-before-exit', file=sys.stderr, flush=True)
+deadline = time.monotonic() + 15
+while not (directory / 'ack').exists():
+    if time.monotonic() > deadline:
+        raise RuntimeError('parent hid progress until completion')
+    time.sleep(.01)
+(directory / 'result.json').write_text(json.dumps({
+    'id': 'test', 'request_sha256': sys.argv[2], 'status': 'committed',
+    'detail': 'verified', 'daemon_restarted': False,
+}))
+'''
+    parent = r'''
+import contextlib, json, subprocess, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from daecore.daemon import update_transaction as tx
+directory = Path(sys.argv[1])
+request = {'id': 'test', 'candidate': str(directory), 'home': str(directory)}
+run = subprocess.run
+def worker(command, **kwargs):
+    assert '-u' in command
+    return run([sys.executable, '-u', '-c', sys.argv[2], str(directory), tx._sha(request)], **kwargs)
+with patch.object(tx, '_read_request', return_value=(request, directory)), \
+     patch('daecore.daemon.activation.update_lock_path', return_value=directory/'update.lock'), \
+     patch('daecore.daemon.activation._candidate_exe', return_value=sys.executable), \
+     patch('daecore.operations.runtime.yield_operation_admission', contextlib.nullcontext), \
+     patch.object(tx.subprocess, 'run', worker):
+    result = tx.dispatch(update_lock=SimpleNamespace(is_held=True, path=directory/'update.lock'))
+    assert result.status == 'committed', result
+print('parent-receipt-verified', flush=True)
+'''
+    env = dict(os.environ)
+    env['PYTHONPATH'] = os.pathsep.join((
+        str(Path(__file__).resolve().parents[2] / 'src'), env.get('PYTHONPATH', ''),
+    ))
+    with subprocess.Popen(
+        [sys.executable, '-u', '-c', parent, str(tmp_path), child],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding='utf-8',
+    ) as process:
+        try:
+            assert process.stdout is not None
+            first = process.stdout.readline()
+            if first.strip() != 'worker-progress-before-exit':
+                tail, _ = process.communicate(timeout=20)
+                raise AssertionError(first + tail)
+            second = process.stdout.readline()
+            assert second.strip() == 'worker-diagnostic-before-exit', second
+            assert not (tmp_path / 'result.json').exists()
+            (tmp_path / 'ack').touch()
+            tail, _ = process.communicate(timeout=20)
+            assert process.returncode == 0, tail
+            assert 'parent-receipt-verified' in tail
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+
+
+def test_update_stage_is_visible_without_terminal_controls(capsys):
+    from daecore.daemon.update_transaction import _progress_stage
+
+    _progress_stage('Backing up memories and settings')
+    out = capsys.readouterr().out
+    assert 'Backing up memories and settings' in out
+    assert '\x1b' not in out and '\r' not in out
+
+
+@pytest.mark.parametrize('interactive', [False, True])
+def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeypatch, interactive):
+    import contextlib
+    from types import SimpleNamespace
+
+    from daecore.daemon import activation
+    from daecore.daemon import update_transaction as tx
+    from daecore.operations import runtime
+
+    request = {'id': 'test', 'candidate': str(tmp_path), 'home': str(tmp_path)}
+    monkeypatch.setattr(tx, '_read_request', lambda _: (request, tmp_path))
+    monkeypatch.setattr(activation, 'update_lock_path', lambda: tmp_path/'update.lock')
+    monkeypatch.setattr(activation, '_candidate_exe', lambda *args: sys.executable)
+    monkeypatch.setattr(runtime, 'yield_operation_admission', contextlib.nullcontext)
+    monkeypatch.setattr(sys.stdout, 'isatty', lambda: interactive)
+    monkeypatch.setattr(sys.stderr, 'isatty', lambda: False)
+    calls = []
+
+    def execute(*args, **kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(tx.subprocess, 'run', execute)
+    outcome = tx.dispatch(update_lock=SimpleNamespace(is_held=True, path=tmp_path/'update.lock'))
+    assert outcome.status == 'restoration-failed'
+    assert calls[0]['stdout'] is sys.stdout and calls[0]['stderr'] is sys.stderr
+    if interactive:
+        assert 'creationflags' not in calls[0], 'CREATE_NO_WINDOW hides Windows console output'
+    elif sys.platform == 'win32':
+        assert calls[0]['creationflags'] == subprocess.CREATE_NO_WINDOW

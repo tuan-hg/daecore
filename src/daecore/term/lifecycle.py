@@ -544,7 +544,7 @@ class ChildFlow:
             return
         label, detail = state
         description = label + (f' {glyph("—", self._s)} {detail}' if detail else '')
-        description = _truncate(description, max(12, _term_width(self._s) - 6))
+        description = _truncate(description, max(1, _term_width(self._s) - _LIVE_ROW_CHROME))
         if self._rich is None:
             if not _acquire_live(self._s):
                 self._live = False

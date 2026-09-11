@@ -251,32 +251,37 @@ def _project_memories(
         # A fresh installation with no owned memory contributes an empty
         # projection and must not create store.enc as a side effect of refresh.
         store = MemoryStore(root_config, create=False)
-        return project_memory_records(
-            conn,
-            serving=cache_source,
-            # `include_inactive=True` hands the projector EVERY record and lets
-            # `_projectable` decide — it admits exactly `is_current`, which is
-            # the index's membership contract.
-            # The reader's default drops DORMANT records, and dormancy is an
-            # attention state, not a liveness one: recall exposes dormant rows
-            # through `include_dormant=True`, so filtering them out here left
-            # that flag pointing at rows the index no longer carried. Retired
-            # revisions are still excluded — by `_projectable`, one layer down.
-            record_batches=_erasure_admitted_batches(
-                root_config,
-                store,
-                store.iter_record_batches(
-                    include_inactive=True, batch_size=256,
+        with task("Updating memory search", stream=sys.stderr) as progress:
+            return project_memory_records(
+                conn,
+                serving=cache_source,
+                # `include_inactive=True` hands the projector EVERY record and lets
+                # `_projectable` decide — it admits exactly `is_current`, which is
+                # the index's membership contract.
+                # The reader's default drops DORMANT records, and dormancy is an
+                # attention state, not a liveness one: recall exposes dormant rows
+                # through `include_dormant=True`, so filtering them out here left
+                # that flag pointing at rows the index no longer carried. Retired
+                # revisions are still excluded — by `_projectable`, one layer down.
+                record_batches=_erasure_admitted_batches(
+                    root_config,
+                    store,
+                    store.iter_record_batches(
+                        include_inactive=True, batch_size=256,
+                    ),
                 ),
-            ),
-            embedder=embedder,
-            embedder_factory=lambda: ix.make_embedder(
-                providers=ix._embedder_providers(),
-                model_id=contract.embedder_model,
-            ),
-            embed_batch_size=ix.EMBED_BATCH_SIZE,
-            now_epoch=now_epoch,
-        )
+                embedder=embedder,
+                embedder_factory=lambda: ix.make_embedder(
+                    providers=ix._embedder_providers(),
+                    model_id=contract.embedder_model,
+                ),
+                embed_batch_size=ix.EMBED_BATCH_SIZE,
+                now_epoch=now_epoch,
+                on_progress=lambda counts: progress.set_note(
+                    f'{counts.projected:,} processed · {counts.embedded:,} embedded'
+                    f' · {counts.reused:,} reused'
+                ),
+            )
     except StoreNotProvisionedError:
         clear_projected_memory_rows(conn)
         return MemoryProjectionMetrics(projected=0, reused=0, embedded=0)
@@ -912,17 +917,16 @@ def run_candidate_pipeline(
         from daecore.testing.crashpoints import crashpoint
 
         crashpoint("build-corpus-complete")
-        with task("Projecting memory", stream=sys.stderr):
-            with metrics.measure("memory"):
-                memory_metrics = _project_memories(
-                    conn,
-                    serving=serving,
-                    root_config=root_config,
-                    contract=contract,
-                    embedder=embedder,
-                    now_epoch=started_epoch,
-                    reuse_inference_artifacts=reuse_inference_artifacts,
-                )
+        with metrics.measure("memory"):
+            memory_metrics = _project_memories(
+                conn,
+                serving=serving,
+                root_config=root_config,
+                contract=contract,
+                embedder=embedder,
+                now_epoch=started_epoch,
+                reuse_inference_artifacts=reuse_inference_artifacts,
+            )
         crashpoint("build-memory-projection-committed")
         metrics.memory_vectors_reused += memory_metrics.reused
         metrics.memory_vectors_embedded += memory_metrics.embedded

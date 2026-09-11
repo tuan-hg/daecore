@@ -483,7 +483,7 @@ def test_only_supported_optional_model_degradation_can_commit(
         for name in ("embedder", "reranker", "classifier")
     )
     monkeypatch.setattr(
-        "daecore.inference.model.prepare.prepare_models", lambda config: PrepareResult(outcomes)
+        "daecore.inference.model.prepare.prepare_models", lambda config, **kwargs: PrepareResult(outcomes)
     )
     transaction._execute(item.payload, item.directory)
     assert json.loads((item.directory / "result.json").read_text())["status"] == expected

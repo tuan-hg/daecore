@@ -39,6 +39,33 @@ def test_source_build_hash_is_hidden_from_the_human_receipt() -> None:
     assert rendered.count('Daecore is updated') == 1
 
 
+def test_model_preparation_names_the_work_after_download(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    from daecore.cli.models_commands import _staging_note
+    from daecore.inference.model import assets
+
+    class OneTick:
+        def __init__(self):
+            self.calls = 0
+
+        def wait(self, _seconds):
+            self.calls += 1
+            return self.calls > 1
+
+        def is_set(self):
+            return False
+
+    notes = []
+    bundle = SimpleNamespace(artifacts=(), dir=lambda: 'unused')
+    monkeypatch.setattr(assets, 'expected_download_bytes', lambda _: 100)
+    monkeypatch.setattr(assets, 'bundle_staging_dir', lambda _: 'unused')
+    monkeypatch.setattr(assets, 'bundle_staging_bytes', lambda _: 100)
+    _staging_note(SimpleNamespace(set_note=notes.append), bundle, OneTick(), threading.Lock())
+    assert notes == ['Checking files and running a model test']
+
+
 def test_disabled_update_receipt_names_the_enable_boundary() -> None:
     with mock.patch.object(update.term, 'panel') as panel, mock.patch.object(
         update.term, 'summary',

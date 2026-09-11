@@ -1746,7 +1746,7 @@ def run_update_transition(
                     raise RuntimeError('candidate provenance does not match its installed payload')
                 update_transaction.verify_protocol(candidate)
 
-            notify('stage', 'Installing the candidate runtime', 'side-by-side staging before maintenance')
+            notify('stage', 'Installing the updated runtime', 'the current installation stays available')
             staged = resolved.install(
                 target_version=request.target_version, requirement_version=request.requirement_version,
                 runtime_root=request.runtime_root, pip_install=request.pip_install, validate=validate,
@@ -1756,7 +1756,7 @@ def run_update_transition(
             journal_id = update_transaction.prepare_request(
                 request, staged.target_dir, explicit_accelerator=request.explicit_accelerator,
             )
-        notify('stage', 'Updating runtime and stored data', 'one candidate-owned maintenance transaction')
+        notify('stage', 'Starting the update', 'progress follows below')
         outcome = update_transaction.dispatch(update_lock=lock, journal_id=journal_id)
         return replace(outcome, reused_existing=staged.reused_existing, recovered_at_start=recovered)
     except Exception as exc:

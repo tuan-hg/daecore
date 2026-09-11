@@ -8,6 +8,7 @@ any maintenance authority. No operation context crosses the process boundary.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -250,8 +251,17 @@ def verify_protocol(candidate: Path) -> None:
         raise RuntimeError("candidate does not support the required normal-update protocol")
 
 
+def _progress_stage(label: str) -> None:
+    """Name actual work, preserving sparse stage records in redirected output."""
+    from daecore import term
+
+    with contextlib.suppress(OSError, ValueError):
+        term.step("info", label, stream=sys.stdout, persistent=not sys.stdout.isatty())
+
+
 def dispatch(*, update_lock, journal_id: str | None = None, restart_service: bool = True):
     """Run the selected candidate once; custody and execution use real locks."""
+    from daecore import term
     from daecore.daemon.activation import ActivationOutcome, _candidate_exe, update_lock_path
     from daecore.daemon.lifecycle_gate import process_start_identity
     from daecore.operations.runtime import yield_operation_admission
@@ -260,11 +270,16 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
     if not update_lock.is_held or update_lock.path.resolve() != update_lock_path().resolve():
         raise RuntimeError("update continuation requires the actual held update lock")
     request, directory = _read_request(journal_id)
-    with yield_operation_admission():
+    # The worker owns the terminal until it returns. Capturing its output hides
+    # real model/index progress and accumulates an unbounded transcript in RAM.
+    # Suspension transfers the existing live row; the durable result still owns
+    # success, failure and recovery, never terminal output.
+    with yield_operation_admission(), term.suspend_live_output(stream=sys.stdout):
         completed = subprocess.run(
             [
                 _candidate_exe(Path(request["candidate"]), "python"),
                 "-I",
+                "-u",
                 "-m",
                 __name__,
                 request["id"],
@@ -275,11 +290,12 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
             env=_child_environment(),
             cwd=request["home"],
             check=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **no_window_kwargs(),
+            stdout=sys.stdout,
+            stderr=sys.stderr,
+            # CREATE_NO_WINDOW discards an inherited Windows console even
+            # with explicit output handles. Foreground work shares that console;
+            # redirected/background recovery must still avoid opening a window.
+            **(no_window_kwargs() if not (sys.stdout.isatty() or sys.stderr.isatty()) else {}),
         )
         _write(
             directory / "child-exit.json",
@@ -289,11 +305,6 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
                 "returncode": completed.returncode,
             },
         )
-        if completed.returncode != 0:
-            from daecore import term
-
-            with term.suspend_live_output(stream=sys.stdout):
-                print((completed.stderr or completed.stdout)[-4000:], file=sys.stderr)
     # A crash cannot be converted into success by an older receipt.
     result_path = directory / "result.json"
     if completed.returncode != 0 or not result_path.is_file():
@@ -372,17 +383,20 @@ def _capture_preimage(config, request, directory, state, fence) -> None:
     from daecore.testing.crashpoints import crashpoint
 
     if state.get("preimage_sha256"):
+        _progress_stage("Checking the saved recovery copy")
         if _FAMILY.snapshot_sha256(directory / "preimage") != state["preimage_sha256"]:
             raise RuntimeError("update predecessor snapshot changed")
         return
     # Only the exclusive fence reaches this branch; no candidate mutation is
     # permitted before both the verified checkpoint and sealed preimage exist.
     _capture_predecessor(directory, state, fence)
+    _progress_stage("Backing up memories and settings")
     crashpoint("update-before-checkpoint")
     key = resolve_master(config=config).key if encrypted_artifacts_present() else None
     checkpoint = CanonicalCheckpointEngine(paths.home(), key).ensure_pre_mutation()
     if checkpoint is None:
         raise RuntimeError("update did not produce a canonical checkpoint")
+    _progress_stage("Saving the previous index for recovery")
     staging = directory / ".preimage-stage"
     if staging.exists():
         shutil.rmtree(staging)
@@ -400,6 +414,7 @@ def _capture_preimage(config, request, directory, state, fence) -> None:
 
 
 def _converge_data(config, fence) -> dict:
+    from daecore import term
     from daecore.cli.retrieval_commands.refresh import _run_offline_rebuild
     from daecore.memory import reclassification as restamp
     from daecore.memory.index_projection import converge_projection
@@ -411,6 +426,7 @@ def _converge_data(config, fence) -> dict:
     # needs governed publication. Malformed activated pointers raise; they are
     # never interpreted as an unactivated base file.
     if index_exists(config.index_path) and read_pointer(config.index_path) is None:
+        _progress_stage("Rebuilding the search index")
         _run_offline_rebuild(config, fence, reembed_only=False)
     seen = set()
     while rules := plan_current(config, verify_stamps=True):
@@ -420,19 +436,27 @@ def _converge_data(config, fence) -> dict:
         seen.add(signature)
         command = tuple(rules[0].command)
         if command == ("refresh", "--all"):
+            _progress_stage("Rebuilding the search index")
             _run_offline_rebuild(config, fence, reembed_only=False)
         elif command == ("memory", "reclassify"):
+            _progress_stage("Updating memory and document classifications")
             transition = restamp._owed_classifier_transition(config)
             if transition is None:
                 raise RuntimeError("classifier drift has no applicable transition")
-            result = restamp.execute_classifier_transition(
-                config,
-                transition=transition,
-                operation_type=OPERATION,
-                flow=restamp._RecoveryFlow(),
-                stream=sys.stdout,
-                fence=fence,
+            flow_context = (
+                term.ChildFlow(stream=sys.stdout)
+                if sys.stdout.isatty() and term.use_color(sys.stdout) and term.use_unicode(sys.stdout)
+                else contextlib.nullcontext(restamp._RecoveryFlow())
             )
+            with flow_context as flow:
+                result = restamp.execute_classifier_transition(
+                    config,
+                    transition=transition,
+                    operation_type=OPERATION,
+                    flow=flow,
+                    stream=sys.stdout,
+                    fence=fence,
+                )
             if result != restamp.ClassifierTransitionStatus.COMPLETED:
                 raise RuntimeError("classifier transition did not complete")
         else:
@@ -444,6 +468,7 @@ def _converge_data(config, fence) -> dict:
             and store is not None
             and store.list_records(include_inactive=True)
         ):
+            _progress_stage("Building the memory search index")
             _run_offline_rebuild(config, fence, reembed_only=False)
         embedder = None
 
@@ -453,7 +478,13 @@ def _converge_data(config, fence) -> dict:
                 embedder = make_embedder(model_id=config.embedder_model)
             return embedder.embed(texts)
 
-        result = converge_projection(config, store, fence=fence, embed_fn=embed)
+        _progress_stage("Updating searchable memories")
+        with term.task("Updating searchable memories", stream=sys.stdout) as progress:
+            result = converge_projection(
+                config, store, fence=fence, embed_fn=embed,
+                on_progress=lambda done: progress.set_note(f"{done:,} changes applied"),
+            )
+        _progress_stage("Checking the rebuilt data")
         if plan_current(config, verify_stamps=True):
             raise RuntimeError("data drift remains after projection convergence")
         return result
@@ -463,6 +494,7 @@ def _converge_data(config, fence) -> dict:
 
 
 def _converge(config, request, directory, state, fence) -> None:
+    from daecore.cli.models_commands import _render_observer
     from daecore.daemon import runtime, update
     from daecore.daemon.maintenance.manifest import MaintenancePhase
     from daecore.inference import profile
@@ -474,6 +506,7 @@ def _converge(config, request, directory, state, fence) -> None:
     if fence.manifest.phase is MaintenancePhase.FENCED:
         fence.mark_cutover()
     if "new_profile" not in state:
+        _progress_stage("Checking hardware and preparing acceleration support")
         selected, mode, source, reason = _select_profile(request)
         record = profile.build_activation_record(
             requested_mode=mode,
@@ -514,7 +547,8 @@ def _converge(config, request, directory, state, fence) -> None:
     _detected, gpu_detail = detect_gpu_hardware()
     term.step("info", "model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu_detail), stream=sys.stdout)
     if not request["skip_models"]:
-        prepared = prepare_models(config)
+        _progress_stage("Preparing and checking the models")
+        prepared = prepare_models(config, observe=_render_observer(config))
         if (
             len(prepared.roles) != 3
             or {r.role for r in prepared.roles} != {"embedder", "reranker", "classifier"}
@@ -531,6 +565,7 @@ def _converge(config, request, directory, state, fence) -> None:
         _write(directory / "state.json", state)
     state["projection"] = _converge_data(config, fence)
     crashpoint("update-projection-converged")
+    _progress_stage("Activating the updated runtime")
     update.refresh_stable_relay(Path(request["candidate"]))
     if runtime.current_target() != Path(request["candidate"]):
         runtime.flip_to(Path(request["candidate"]))
@@ -538,6 +573,7 @@ def _converge(config, request, directory, state, fence) -> None:
     profile.restore_record(record)
     update.write_update_state(update.update_state_from_payload(request["new_update_state"]))
     update.clear_pending_update_state()
+    _progress_stage("Verifying runtime, models and stored data")
     _verify_candidate(config, request, state)
     state["data_verified"] = True
     _write(directory / "state.json", state)
@@ -582,6 +618,7 @@ def _verify_candidate(config, request, state, *, check_data: bool = True) -> Non
 
 
 def _rollback(config, request, directory, state, fence) -> None:
+    _progress_stage("Restoring the previous runtime and data")
     from daecore.backup import core
     from daecore.daemon import runtime, update
     from daecore.daemon.maintenance.manifest import MaintenancePhase
@@ -807,6 +844,7 @@ def _execute(request, directory, *, restart_service: bool = True):
         active_path().unlink()
         return
     if status.active:
+        _progress_stage("Recovering the interrupted update")
         if not state.get("decided") and not state.get("preimage_sha256"):
             state.update(
                 decision="rollback",
@@ -837,6 +875,7 @@ def _execute(request, directory, *, restart_service: bool = True):
             _write(directory / "state.json", state)
             return _execute(request, directory, restart_service=restart_service)
     elif not state.get("decided"):
+        _progress_stage("Pausing Daecore and waiting for active work to finish")
         with operation_scope(OPERATION, initiator=Initiator.INTERNAL) as operation:
             fence = enter_offline_maintenance(
                 config,
@@ -864,6 +903,7 @@ def _execute(request, directory, *, restart_service: bool = True):
                     if state["decision"] == "rollback"
                     else fence.verify_current_and_reopen
                 )
+                _progress_stage("Checking that Daecore can reopen safely")
                 verify(
                     evidence={"update": request["id"], "decision": state["decision"]},
                 )
@@ -898,6 +938,7 @@ def _execute(request, directory, *, restart_service: bool = True):
     profile_id = expected_profile["active_profile"] if expected_profile else None
     service_error = None
     try:
+        _progress_stage("Finishing recovery records and cleanup")
         _cleanup_committed(request, directory, state)
     except Exception as exc:
         service_error = f"update data is decided, but cleanup failed: {type(exc).__name__}: {exc}"
@@ -907,6 +948,7 @@ def _execute(request, directory, *, restart_service: bool = True):
         and state.get("daemon_was_running")
         and user_disabled_spawn_refusal() is None
     ):
+        _progress_stage("Restarting Daecore and checking readiness")
         exe = _candidate_exe(target)
         restarted = restart_runtime_daemon(exe) and verify_activated_daemon(exe, profile_id)
         if not restarted:
@@ -937,6 +979,7 @@ def _execute(request, directory, *, restart_service: bool = True):
 
 
 def main(argv=None) -> int:
+    from daecore import term
     from daecore.daemon.activation import update_lock_path
     from daecore.daemon.filelock import acquire_held_lock
     from daecore.daemon.lifecycle_gate import process_start_identity
@@ -970,7 +1013,16 @@ def main(argv=None) -> int:
         raise RuntimeError("the update candidate is already executing")
     with executor:
         request, directory = _read_request(journal_id, executing=True)
-        _execute(request, directory, restart_service=restart_service)
+        # Indexing writes to stderr, while model preparation writes to stdout.
+        # This dedicated CLI worker has no stdout data protocol: its result is
+        # journaled. Give both existing renderers one stream and one child row.
+        flow = (
+            term.ChildFlow(stream=sys.stderr)
+            if sys.stderr.isatty() and term.use_color(sys.stderr) and term.use_unicode(sys.stderr)
+            else contextlib.nullcontext()
+        )
+        with contextlib.redirect_stdout(sys.stderr), flow:
+            _execute(request, directory, restart_service=restart_service)
     return 0
 
 

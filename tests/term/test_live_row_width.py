@@ -8,6 +8,7 @@ the screen instead of animating in place.
 """
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -29,6 +30,33 @@ DETAIL = 'side-by-side install + atomic current-pointer flip'
 
 
 class LiveRowWidthTests(unittest.TestCase):
+
+    def test_child_flow_reserves_chrome_and_returns_the_row_after_a_bar(self):
+        # Import before patching the facade: this module binds its width seam
+        # at import, so importing it under a mock would leak that width later.
+        from daecore.term import _console
+
+        for width in (24, 60, 91):
+            with self.subTest(width=width):
+                stream = ColorTTY()
+                with mock.patch.object(term, 'term_width', return_value=width), mock.patch.object(
+                    _console, 'term_width', return_value=width,
+                ), mock.patch.dict(
+                    os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''},
+                ):
+                    with term.ChildFlow(stream=stream) as flow:
+                        flow.stage('apply', LABEL, detail=DETAIL)
+                        progress, task_id = flow._rich
+                        description = progress.tasks[task_id].description
+                        chrome = 5 + len(term._fmt_secs(12 * 60 + 34)) + 1
+                        self.assertLessEqual(len(description) + chrome, width)
+                        with term.Progress('Embedding', 100, stream=stream) as bar:
+                            bar.update(40)
+                            self.assertIsNotNone(bar._rich)
+                            self.assertIsNone(flow._rich)
+                        flow.stage('verify', 'Checking stored data')
+                        self.assertIsNotNone(flow._rich)
+                self.assertNotIn('Success!', strip_ansi(stream.getvalue()))
 
     def _render(self, width: int) -> list[str]:
         s = ColorTTY()

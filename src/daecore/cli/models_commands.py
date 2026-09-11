@@ -67,7 +67,10 @@ def _staging_note(
             with note_lock:
                 if stop.is_set():
                     return
-                task.set_note(f'≤ {_fmt_bytes(remaining)} remaining')
+                task.set_note(
+                    f'≤ {_fmt_bytes(remaining)} remaining'
+                    if remaining else 'Checking files and running a model test'
+                )
         except Exception:  # noqa: BLE001 — progress is cosmetic; a note fault
             continue       # must never spray a traceback into live output
 
@@ -107,7 +110,7 @@ def _render_observer(config):
 
     @contextlib.contextmanager
     def observe(role: str, detail: str):
-        label = f'Preparing {role}' if role == detail else f'Preparing {role} {detail}'
+        label = 'Preparing embedding model' if role == 'embedder' else f'Preparing {role}'
         with term.task(label, stream=sys.stdout) as task:
             try:
                 bundle = _tracked_bundle(role, config)

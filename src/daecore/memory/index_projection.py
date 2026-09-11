@@ -169,7 +169,10 @@ def _projection_matches(record: MemoryRecord, row: dict | None, *, dimensions: i
     return True
 
 
-def converge_projection(config, store, *, fence, embed_fn: Callable[[list[str]], Any]) -> dict:
+def converge_projection(
+    config, store, *, fence, embed_fn: Callable[[list[str]], Any],
+    on_progress: Callable[[int], None] | None = None,
+) -> dict:
     """Finish and verify canonical memory projection under a containing fence.
 
     The existing outbox owns replay and acknowledgement. This explicit update
@@ -291,6 +294,11 @@ def converge_projection(config, store, *, fence, embed_fn: Callable[[list[str]],
     while store.backend.pending_projection(limit=1) or withdrawals.pending(limit=1):
         step = drainer.drain_once(max_attempts=None)
         completed += step
+        if on_progress is not None and step:
+            try:
+                on_progress(completed)
+            except Exception:  # noqa: BLE001 - a display error cannot abort recovery
+                pass
         if step == 0:
             pending = store.backend.pending_projection(limit=1)
             detail = pending[0].last_error if pending else 'query withdrawal remains pending'

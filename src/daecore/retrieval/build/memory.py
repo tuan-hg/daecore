@@ -1,6 +1,7 @@
 """Bounded projection of canonical memory records into a candidate index."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from daecore import storage
@@ -89,6 +90,7 @@ def project_memory_records(
     embed_batch_size: int,
     delete_batch_size: int = 256,
     now_epoch: int,
+    on_progress: Callable[[MemoryProjectionMetrics], None] | None = None,
 ) -> MemoryProjectionMetrics:
     """Replace memory rows using bounded record windows and packed vectors.
 
@@ -98,6 +100,14 @@ def project_memory_records(
     projected = 0
     reused = 0
     embedded = 0
+
+    def report() -> None:
+        if on_progress is not None:
+            try:
+                on_progress(MemoryProjectionMetrics(projected, reused, embedded))
+            except Exception:  # noqa: BLE001 - display failure must not abort data work
+                pass
+
     conn.execute("BEGIN")
     try:
         _delete_projected_memory_rows(conn, batch_size=delete_batch_size)
@@ -128,7 +138,9 @@ def project_memory_records(
                 )
                 for record, vector in zip(misses, iterator, strict=True):
                     miss_vectors[record.id] = storage.pack_embedding(vector)
-                embedded += len(misses)
+                    embedded += 1
+                    if embedded % 32 == 0:
+                        report()
             for record in live:
                 cached_item = cached.get(record.id)
                 if cached_item is not None and cached_item[0] == record.content:
@@ -143,6 +155,7 @@ def project_memory_records(
                     now_epoch=now_epoch,
                 )
                 projected += 1
+            report()
         conn.commit()
     except BaseException:
         conn.rollback()
