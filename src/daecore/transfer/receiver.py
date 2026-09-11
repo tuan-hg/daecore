@@ -638,8 +638,8 @@ def _exchange(session: _Session, tls: ssl.SSLSocket) -> None:
     session.session_fingerprint = fingerprint
     session.report(
         'manifest',
-        f'{manifest.counts["records"]} record(s), {manifest.counts["events"]} event(s), '
-        f'{manifest.counts["edges"]} edge(s) in {manifest.chunk_count} chunk(s), '
+        f'{manifest.counts["records"]} record(s), {manifest.counts["events"]} event(s) '
+        f'in {manifest.chunk_count} chunk(s), '
         f'{manifest.total_bytes} byte(s)',
     )
     approved = session.approve_transfer(

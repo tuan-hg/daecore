@@ -755,7 +755,6 @@ class InspectionPayload(TypedDict, total=False):
     record: dict[str, Any]
     occurrence: dict[str, Any]
     events: dict[str, Any]
-    edges: list[dict[str, Any]]
     lifecycle: dict[str, Any] | None
     delivered_queries: dict[str, Any] | None
     lineage: dict[str, Any] | None

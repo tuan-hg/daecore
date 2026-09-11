@@ -45,7 +45,7 @@ def test_fresh_schema_is_exact_and_idempotent() -> None:
     assert EXPECTED_ENCRYPTED_TABLES <= _names(conn, "table")
     assert EXPECTED_ENCRYPTED_INDEXES <= _names(conn, "index")
     assert "edges" not in _names(conn, "table")
-    assert "coactivation_edges" in _names(conn, "table")
+    assert "coactivation_edges" not in _names(conn, "table")
     assert set(conn.iterdump()) == before
     validate_encrypted_schema(conn)
 
@@ -85,7 +85,7 @@ def test_fresh_schema_writes_current_versions_and_disabled_future_seams() -> Non
     assert runtime == {}
 
 
-@pytest.mark.parametrize("damage", ["old_version", "missing_table", "wrong_records"])
+@pytest.mark.parametrize("damage", ["old_version", "missing_table", "wrong_records", "retired_table"])
 def test_existing_noncurrent_store_is_refused_without_self_migration(damage: str) -> None:
     conn = _connection()
     init_encrypted_schema(conn)
@@ -94,7 +94,9 @@ def test_existing_noncurrent_store_is_refused_without_self_migration(damage: str
             "UPDATE daecore_meta SET value = '3' WHERE key = 'encrypted_schema_version'"
         )
     elif damage == "missing_table":
-        conn.execute("DROP TABLE coactivation_edges")
+        conn.execute("DROP TABLE conversations")
+    elif damage == "retired_table":
+        conn.execute("CREATE TABLE coactivation_edges (edge_id TEXT PRIMARY KEY)")
     else:
         conn.execute("ALTER TABLE records RENAME TO records_current")
         conn.execute("CREATE TABLE records (id TEXT PRIMARY KEY)")
@@ -132,23 +134,6 @@ CREATE TABLE events (
 )
 """
 
-_UNCONSTRAINED_EDGES_DDL = """
-CREATE TABLE coactivation_edges (
-    edge_id               TEXT PRIMARY KEY,
-    source_id             TEXT NOT NULL,
-    target_id             TEXT NOT NULL,
-    edge_type             TEXT NOT NULL CHECK (edge_type = 'coactivated'),
-    weight                REAL NOT NULL CHECK (weight >= 0.0),
-    activation_count      INTEGER NOT NULL CHECK (activation_count >= 0),
-    created_at            TEXT NOT NULL,
-    updated_at            TEXT NOT NULL,
-    last_activated_at     TEXT,
-    schema_version        INTEGER NOT NULL,
-    payload               TEXT NOT NULL
-)
-"""
-
-
 @pytest.mark.parametrize(
     ("table", "legacy_ddl", "indexes"),
     [
@@ -158,16 +143,6 @@ CREATE TABLE coactivation_edges (
             (
                 "CREATE INDEX idx_events_record_id ON events(record_id)",
                 "CREATE INDEX idx_events_created_at ON events(created_at)",
-            ),
-        ),
-        (
-            "coactivation_edges",
-            _UNCONSTRAINED_EDGES_DDL,
-            (
-                "CREATE INDEX idx_coactivation_edges_source "
-                "ON coactivation_edges(source_id)",
-                "CREATE INDEX idx_coactivation_edges_target "
-                "ON coactivation_edges(target_id)",
             ),
         ),
     ],

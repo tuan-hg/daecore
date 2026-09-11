@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 
-from daecore.memory.schema import MemoryEdge, MemoryEvent, MemoryRecord
+from daecore.memory.schema import MemoryEvent, MemoryRecord
 from tests._helpers.operation_authority import offline_store_operation
 
 
@@ -102,7 +102,6 @@ def seed_exact_state(
     records: Iterable[MemoryRecord],
     *,
     events: Sequence[MemoryEvent] = (),
-    edges: Iterable[MemoryEdge] = (),
 ) -> None:
     """Replace ``store``'s complete owned state with exactly what is given.
 
@@ -113,7 +112,6 @@ def seed_exact_state(
     ``set_exact_record_state`` when pending obligations must remain intact.
     """
     by_id = {record.id: record for record in records}
-    edge_map = {edge.id: edge for edge in edges}
     backend = store.backend
     with _store_replacement_authority(), store._locked():
         conn = backend._connection()
@@ -125,7 +123,6 @@ def seed_exact_state(
             }
             _replace_records_for_fixture(backend, conn, by_id)
             _replace_events_for_fixture(backend, conn, events)
-            backend._write_edges_core(conn, edge_map)
             remaining_ids = {
                 str(row['id'])
                 for row in conn.execute('SELECT id FROM records').fetchall()
@@ -196,7 +193,6 @@ def append_historical_events(
         store,
         store.list_records(include_inactive=True),
         events=[*store.list_events(), *events],
-        edges=store.list_edges(),
     )
 
 

@@ -1,4 +1,4 @@
-"""Lifecycle engine: writes, typed lifecycle events, stamps, and edges.
+"""Lifecycle engine: writes, typed lifecycle events, and stamps.
 
 The Engine operates on a MemoryStore owner for locking and a backend adapter
 for file I/O. All locking is acquired via ``store._locked()`` so that tests
@@ -305,9 +305,7 @@ class Engine:
         extra: list[MemoryEvent] | None = None,
     ) -> list[MemoryEvent]:
         """This revision's own committed events plus any not-yet-committed ones."""
-        # Subject-only, so this is index-served. The coactivation-inclusive
-        # read would scan the whole events table and every extra row it
-        # returned would be discarded by the membership filter below.
+        # Read this subject through its index before selecting the revision.
         events = [
             event
             for event in self._b.subject_events_for_record(record_id)

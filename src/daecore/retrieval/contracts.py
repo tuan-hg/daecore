@@ -396,8 +396,6 @@ def _validate_inspection(inspection: dict[str, Any]) -> None:
             raise RetrievalContractError('inspection record must be an object')
         if not isinstance(inspection.get('events'), dict):
             raise RetrievalContractError('inspection events must be an object')
-        if not isinstance(inspection.get('edges'), list):
-            raise RetrievalContractError('inspection edges must be an array')
 
 
 def _optional_text(value: object, *, field: str) -> str | None:

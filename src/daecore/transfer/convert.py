@@ -14,8 +14,7 @@ Because owned identity is content-derived, several native records -- and
 sometimes an owned record the source already had -- collapse onto one target.
 This module owns the deterministic rules for that collapse: which body is
 canonical, how provenance and the established bounded note/wording FIFOs
-combine, which events remain true afterwards, and how the relationship graph
-is re-keyed.
+combine, and which events remain true afterwards.
 Every rule here is a pure function of the source snapshot and receive-request
 identity. Retrying one request therefore reproduces its manifest while a later
 transfer remains a distinct lifecycle occurrence.
@@ -641,70 +640,6 @@ def absorbed_native_event(
     ).to_dict()
 
 
-# ---------------------------------------------------------------------------
-# Relationships
-# ---------------------------------------------------------------------------
-
-
-def combine_edges(group: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
-    """Fold relationships whose endpoints collapsed onto one identity.
-
-    Endpoint collapse can turn several distinct relationships into one. The
-    combination is a pure function of the group, ordered by each relationship's
-    own source identity, so staging order never chooses the winner.
-    """
-    from daecore.memory.schema import MemoryEdge
-    from daecore.time_utils import format_time, parse_time
-
-    subject = str(group[0][0]) if group else '<missing>'
-    try:
-        ordered = [
-            payload
-            for _source_key, payload in sorted(group, key=lambda item: item[0])
-        ]
-        base = dict(ordered[0])
-        weight = max(float(item.get('weight') or 0.0) for item in ordered)
-        activations = sum(
-            max(0, int(item.get('activation_count') or 0)) for item in ordered
-        )
-        created_values = [parse_time(item['created_at']) for item in ordered]
-        updated_values = [parse_time(item['updated_at']) for item in ordered]
-        if any(value is None for value in (*created_values, *updated_values)):
-            raise ValueError('relationship timestamps must be canonical')
-        created = min(created_values)
-        updated = max(updated_values)
-        last_activated = [
-            parsed
-            for item in ordered
-            if item.get('last_activated_at')
-            for parsed in [parse_time(item['last_activated_at'])]
-        ]
-        if any(value is None for value in last_activated):
-            raise ValueError('relationship activation timestamp must be canonical')
-        metadata: dict[str, Any] = {}
-        for item in ordered:
-            for key, value in sorted((item.get('metadata') or {}).items()):
-                metadata.setdefault(key, value)
-        base.update({
-            'weight': weight,
-            'activation_count': activations,
-            'created_at': format_time(created),
-            'updated_at': format_time(updated),
-            'last_activated_at': (
-                format_time(max(last_activated)) if last_activated else None
-            ),
-            'metadata': metadata,
-        })
-        return MemoryEdge.from_dict(base).to_dict()
-    except (KeyError, TypeError, ValueError, OverflowError, IndexError) as exc:
-        raise TransferRefusal(
-            'source_state_inconsistent',
-            f'relationship {subject} cannot be combined under the current contract: '
-            f'{type(exc).__name__}',
-            repair='daecore doctor --verbose',
-        ) from exc
-
-
 __all__ = [
     'ABSORBED_NATIVE_DOMAIN',
     'CONVERTED_CREATION_DOMAIN',
@@ -716,7 +651,6 @@ __all__ = [
     'absorbed_native_event_id',
     'build_converted_record',
     'classify_native_event',
-    'combine_edges',
     'converted_creation_event',
     'converted_creation_event_id',
     'merge_native_into_owned',

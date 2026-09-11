@@ -15,7 +15,7 @@ Two correction shapes share one mutation definition:
 * **correct-with-new**  — supersede the target in favour of a freshly authored record
 
 Mirrored origins are refused because their content re-syncs from an external
-source. Authored and derived records are owned here and may be corrected.
+source. Authored records are owned here and may be corrected.
 
 The field-mutation core (:func:`apply_supersession_fields`) is shared by every
 correction shape so there is exactly one definition of "mark this record

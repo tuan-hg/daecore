@@ -98,7 +98,6 @@ class ForgetExecutionResult:
     request_id: str
     records_erased: int
     events_deleted: int
-    edges_deleted: int
 
 
 def _utc_now() -> datetime:
@@ -601,7 +600,6 @@ def execute_due_forgets(
                             request_id=request.request_id,
                             records_erased=request.record_count,
                             events_deleted=counts.events_deleted,
-                            edges_deleted=counts.edges_deleted,
                         )
                     )
         if first_error is not None:

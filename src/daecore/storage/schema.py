@@ -311,7 +311,7 @@ CREATE TABLE {existence}{table} (
     correction_revision_identity TEXT,
     workspace_id                 TEXT,
     origin                       TEXT NOT NULL CHECK (
-        origin IN ('declared', 'discovered', 'authored', 'imported', 'derived')
+        origin IN ('declared', 'discovered', 'authored', 'imported')
     ),
     origin_subtype               TEXT,
     corpus_state                 TEXT CHECK (corpus_state IN ('live', 'sealed')),
@@ -343,7 +343,6 @@ CREATE TABLE {existence}{table} (
     CHECK (
         (origin = 'declared' AND origin_subtype IS NULL)
         OR (origin = 'discovered' AND origin_subtype IN ('cascade', 'convention'))
-        OR (origin = 'derived' AND origin_subtype = 'coactivation')
         OR (
             origin IN ('authored', 'imported')
             AND origin_subtype IS NOT NULL

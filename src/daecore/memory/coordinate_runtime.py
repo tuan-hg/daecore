@@ -49,7 +49,7 @@ def correction_rights(*, origin: str) -> tuple[bool, bool, bool]:
     resolved = Origin(origin)
     if resolved is Origin.IMPORTED:
         return False, False, True
-    if resolved in {Origin.AUTHORED, Origin.DERIVED}:
+    if resolved is Origin.AUTHORED:
         return True, True, True
     return False, False, False
 

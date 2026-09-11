@@ -16,7 +16,6 @@ from pathlib import Path
 from unittest import mock
 
 from daecore.memory.store import MemoryStore
-from tests._helpers.records import seed_coactivation_edges
 
 
 def _config(root: Path):
@@ -115,12 +114,8 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
 
             # Seed N records.
             N = 10
-            record_ids: list[str] = []
             for i in range(N):
-                rec = store.remember(
-                    f"re-entrancy-probe-{i}",
-                ).record
-                record_ids.append(rec.id)
+                store.remember(f"re-entrancy-probe-{i}")
 
             observed_depths: list[int] = []
 
@@ -144,19 +139,17 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
             import types as _types
             store._locked = _types.MethodType(patched_locked, store)
 
-            # Hold the outer lock so the real assessment must re-enter it.
+            # An ordinary write must re-enter the already held store lock.
             with store._locked():
-                seed_coactivation_edges(store, record_ids[0], record_ids[1:])
+                for i in range(N):
+                    store.remember(f"re-entrancy-probe-{i}")
 
-            self.assertTrue(
-                len(observed_depths) > 0,
-                "No lock-depth observations recorded — patch did not fire",
-            )
+            self.assertIn(2, observed_depths)
             max_depth = max(observed_depths)
             self.assertLessEqual(
                 max_depth,
                 2,
-                f"_lock_depth exceeded 2 during assessment: max observed = "
+                f"_lock_depth exceeded 2 during writes: max observed = "
                 f"{max_depth}. Depths: {observed_depths}",
             )
 
@@ -183,8 +176,8 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
             def run():
                 try:
                     with store._locked():
-                        seed_coactivation_edges(store, record_ids[0], record_ids[1:])
-                        result.extend(store.list_edges())
+                        for i in range(5):
+                            result.append(store.remember(f"deadlock-probe-{i}").record.id)
                 except Exception as exc:  # noqa: BLE001
                     exc_holder.append(exc)
 
@@ -197,8 +190,4 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                 "a batch write deadlocked (thread still alive after 10s)",
             )
             self.assertFalse(exc_holder, f"batch write raised: {exc_holder}")
-            # Five records fully connected -> one edge per unordered pair.
-            self.assertEqual(len(result), 10, f"Expected 10 edges, got {len(result)}")
-
-    # (The former Test 4 exercised merge_from atomicity; the cross-store merge
-    # primitive was retired with the legacy per-repo memory migration.)
+            self.assertEqual(result, record_ids)

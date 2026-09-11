@@ -446,7 +446,6 @@ def build_memory_snapshot(
     activity_days: int = 30,
 ) -> dict[str, Any]:
     """Build content-free continuity arithmetic in one store snapshot."""
-    from daecore.memory.graph import memory_graph_summary
     from daecore.observability.query_log import summarize_retrieval_activity
     from daecore.sync.consent import filter_consent_eligible_records
     from daecore.time_utils import utc_now
@@ -456,22 +455,15 @@ def build_memory_snapshot(
         records = []
         held_count = 0
         records_requiring_hold = 0
-        edges = []
         event_count = 0
     else:
         preview = store.backend.preview_record_population()
         records = list(preview.records)
         held_count = int(preview.held_count)
         records_requiring_hold = int(preview.records_requiring_hold)
-        edges = store.list_edges()
         event_count = store.backend.event_count()
     visible = filter_consent_eligible_records(records)
     visible_ids = {record.id for record in visible}
-    visible_edges = [
-        edge
-        for edge in edges
-        if edge.source_id in visible_ids and edge.target_id in visible_ids
-    ]
     facts = _memory_record_facts(
         records,
         visible_ids=visible_ids,
@@ -482,7 +474,6 @@ def build_memory_snapshot(
         index_path,
         projectable_ids=facts['projectable_ids'],
     )
-    graph = memory_graph_summary(visible, visible_edges)
     return {
         'owned': facts['owned'],
         'imported': facts['imported'],
@@ -491,9 +482,6 @@ def build_memory_snapshot(
         'history': {
             'events': event_count,
             **facts['history'],
-        },
-        'relationships': {
-            **graph,
         },
         'activity': summarize_retrieval_activity(window_days=activity_days),
         'storage': facts['storage'],

@@ -172,24 +172,6 @@ def test_a_full_owned_metadata_fifo_accepts_one_more_native_copy() -> None:
     assert merged['metadata'][ANNOTATIONS_KEY] == old_notes
 
 
-def test_combined_relationship_corruption_is_a_typed_source_refusal() -> None:
-    from daecore.transfer.contracts import TransferRefusal
-    from daecore.transfer.convert import combine_edges
-
-    malformed = {
-        'created_at': None,
-        'updated_at': '2026-09-01T00:00:00Z',
-        'weight': 1.0,
-        'activation_count': 1,
-        'metadata': {},
-    }
-    with pytest.raises(TransferRefusal) as refused:
-        combine_edges([('edge_' + 'a' * 64, malformed), ('edge_' + 'b' * 64, malformed)])
-
-    assert refused.value.code == 'source_state_inconsistent'
-    assert refused.value.repair == 'daecore doctor --verbose'
-
-
 def test_manifest_conversion_split_is_proved_by_request_bound_events() -> None:
     """Coordinated understatement cannot preserve the old arithmetic loophole."""
     from daecore.memory.schema import memory_id
@@ -239,7 +221,6 @@ def test_manifest_conversion_split_is_proved_by_request_bound_events() -> None:
             'converted_native_records': 2,
             'combined_native_duplicates': 1,
             'events': 1,
-            'edges': 0,
         })
 
 
@@ -508,43 +489,6 @@ def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> 
     annotation = linker.metadata['annotations'][0]
     assert annotation['content'] == note
     assert annotation['evidence_refs'] == [target]
-
-
-def test_relationship_endpoints_collapse_without_duplicates_or_self_edges(homes) -> None:
-    from daecore.memory.schema import memory_edge_id, memory_id
-
-    seeded = homes.seed_source()
-    first, second = homes.add_native_records(
-        [DECIMAL_NOTE, DECIMAL_REWORDED], seeded=seeded,
-    )
-    owned = seeded['owned_ids'][0]
-    # Two edges whose endpoints collapse onto the same pair, plus one whose
-    # endpoints collapse onto each other.
-    edge_ids = homes.add_source_edges(
-        [(first, owned), (second, owned), (first, second)],
-    )
-    collapsed_edge = edge_ids[-1]
-    homes.set_source_evidence(owned, {
-        'relationship': collapsed_edge,
-        'description': f'The retired relationship was {collapsed_edge}.',
-    })
-    homes.prepare_destination()
-
-    outcome, sent = homes.receive()
-    assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
-
-    target = memory_id(DECIMAL_NOTE)
-    destination = homes.read_store(homes.destination, DESTINATION_USER)
-    assert destination['edges'] == seeded['edges'] + 1
-    edges = homes.destination_edges()
-    combined = edges[memory_edge_id(target, owned)]
-    assert combined.activation_count == 2
-    assert all(edge.source_id != edge.target_id for edge in edges.values())
-    moved_owned = destination['records'][owned]
-    assert 'relationship' not in moved_owned.evidence
-    assert collapsed_edge not in moved_owned.evidence['description']
-    assert '[unavailable-evidence-reference]' in moved_owned.evidence['description']
 
 
 # ---------------------------------------------------------------------------

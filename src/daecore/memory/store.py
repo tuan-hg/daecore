@@ -31,7 +31,6 @@ from daecore.memory.location import (
 )
 from daecore.memory.remember import RememberWriteResult
 from daecore.memory.schema import (
-    MemoryEdge,
     MemoryEvent,
     MemoryRecord,
 )
@@ -432,9 +431,6 @@ class MemoryStore:
     def list_events(self) -> list[MemoryEvent]:
         return self._backend.list_events()
 
-    def list_edges(self) -> list[MemoryEdge]:
-        return self._backend.list_edges()
-
     def subject_events_for_record(self, record_id: str) -> list[MemoryEvent]:
         """Index-served read of the events this record is the SUBJECT of."""
         return self._backend.subject_events_for_record(record_id)
@@ -444,10 +440,6 @@ class MemoryStore:
     ) -> dict[str, list[MemoryEvent]]:
         """One index-served read of the events each record is the SUBJECT of."""
         return self._backend.subject_events_for_records(record_ids)
-
-    def edges_for_record(self, record_id: str) -> list[MemoryEdge]:
-        """Indexed read of retained topology touching one record."""
-        return self._backend.edges_for_record(record_id)
 
     def pending_projection_records(self, *, limit: int | None = None) -> list[MemoryRecord]:
         """Pending-upsert records for the composed-recall canonical union.

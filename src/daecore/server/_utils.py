@@ -105,7 +105,6 @@ def _memory_health_block(config: Config) -> MemoryHealth:
         store = _server._get_memory_store()
         records = store.list_records(include_inactive=True)
         events = len(store.list_events())
-        edges = len(store.list_edges())
         from daecore.memory.projection_outbox import (
             MAX_PROJECTION_ATTEMPTS,
             summarize_pending,
@@ -132,7 +131,7 @@ def _memory_health_block(config: Config) -> MemoryHealth:
                 f"  memory_path:   {store.memory_dir}\n"
                 f"  memories:      {len(records)} records ({current} current, "
                 f"{active} active), "
-                f"{events} events, {edges} edges\n"
+                f"{events} events\n"
                 f"  attention:     {attention_summary or '-'}\n"
                 f"  memory_tiers:  {tier_summary or '-'}\n"
                 f"  outbox_pending: {backlog.count} "

@@ -27,12 +27,10 @@ def test_records_the_destination_erased_are_withheld_and_their_references_scrubb
     assert sent['offered_counts']['records'] == len(seeded['record_ids'])
     assert sent['counts']['records'] == len(seeded['record_ids']) - 1
     assert outcome.counts['records'] == len(seeded['record_ids']) - 1
-    assert outcome.counts['edges'] == 0
 
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert erased.id not in destination['records']
     assert survivor.id in destination['records']
-    assert destination['edges'] == 0
     assert destination['events'] == seeded['events'] - 1
     reinforced = [
         event for event in destination['event_list']

@@ -49,7 +49,6 @@ class EvidenceKind(Enum):
     CORPUS = "corp"
     EVENT = "evt"
     CORRECTION = "corr"
-    RELATION_EDGE = "edge"
 
     @property
     def prefix(self) -> str:
@@ -66,7 +65,6 @@ _KIND_LABELS: dict[EvidenceKind, str] = {
     EvidenceKind.CORPUS: "corpus evidence",
     EvidenceKind.EVENT: "memory lifecycle event",
     EvidenceKind.CORRECTION: "correction operation",
-    EvidenceKind.RELATION_EDGE: "derived memory relationship",
 }
 
 OWNED_MEMORY_KINDS = frozenset({EvidenceKind.MEMORY})
@@ -219,8 +217,6 @@ def _redirect(kind: EvidenceKind) -> str:
         return "A lifecycle event records what happened; it is not a target."
     if kind is EvidenceKind.CORRECTION:
         return "A correction reference names one reversible operation."
-    if kind is EvidenceKind.RELATION_EDGE:
-        return "A relationship is derived from its endpoints."
     return "Use the exact owned-memory reference instead."
 
 

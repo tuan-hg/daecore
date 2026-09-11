@@ -218,14 +218,6 @@ def inspect_memory_connection(
                     correction_faults += 1
                 seen_annotation_events.add(event_id)
 
-    dangling_edges = int(
-        connection.execute(
-            "SELECT COUNT(*) FROM coactivation_edges e "
-            "LEFT JOIN records s ON s.id=e.source_id "
-            "LEFT JOIN records t ON t.id=e.target_id "
-            "WHERE s.id IS NULL OR t.id IS NULL"
-        ).fetchone()[0]
-    )
     dangling_bindings = int(
         connection.execute(
             "SELECT COUNT(*) FROM memory_source_bindings b "
@@ -284,7 +276,6 @@ def inspect_memory_connection(
     )
     reference_faults = sum(
         (
-            dangling_edges,
             dangling_bindings,
             dangling_result_links,
             unrecorded_response_occurrences,
@@ -335,14 +326,6 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
     try:
         identity = backend.read_identity_snapshot()
         connection = backend._connection()  # provider owns this read-only backend
-        dangling_edges = int(
-            connection.execute(
-                "SELECT COUNT(*) FROM coactivation_edges e "
-                "LEFT JOIN records s ON s.id=e.source_id "
-                "LEFT JOIN records t ON t.id=e.target_id "
-                "WHERE s.id IS NULL OR t.id IS NULL"
-            ).fetchone()[0]
-        )
         missing_superseders = int(
             connection.execute(
                 "SELECT COUNT(*) FROM records r "
@@ -354,7 +337,7 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
             present=True,
             record_count=int(identity["record_count"]),
             projection_outbox_count=int(identity["projection_outbox_count"]),
-            consistency_faults=(dangling_edges + missing_superseders),
+            consistency_faults=missing_superseders,
         )
     finally:
         backend.close()

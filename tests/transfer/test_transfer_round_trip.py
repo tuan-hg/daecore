@@ -53,7 +53,6 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
         'records': len(seeded['record_ids']),
         'converted_records': 1,
         'events': seeded['events'],
-        'edges': seeded['edges'],
     }
     assert outcome.offered_counts == {
         'records': len(seeded['record_ids']),
@@ -61,7 +60,6 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
         'converted_native_records': 1,
         'combined_native_duplicates': 0,
         'events': seeded['events'],
-        'edges': seeded['edges'],
     }
     assert outcome.verified is True
     assert outcome.request_consumed is True
@@ -75,7 +73,6 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert sorted(destination['records']) == homes.destination_record_ids(seeded)
     assert destination['events'] == seeded['events']
-    assert destination['edges'] == seeded['edges']
 
     native_body = seeded['native_contents'][0]
     converted = destination['records'][homes.converted_id(native_body)]

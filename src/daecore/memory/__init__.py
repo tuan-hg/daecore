@@ -15,8 +15,6 @@ from __future__ import annotations
 from daecore.memory.coordinates import Attention, Origin, TierMode
 from daecore.memory.lifecycle import LifecycleState, derive_lifecycle
 from daecore.memory.schema import (
-    MemoryEdge,
-    MemoryEdgeType,
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
@@ -28,8 +26,6 @@ __all__ = [
     'Attention',
     'LifecycleState',
     'MemoryEvent',
-    'MemoryEdge',
-    'MemoryEdgeType',
     'MemoryEventType',
     'MemoryRecord',
     'MemorySearchHit',

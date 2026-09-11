@@ -33,7 +33,7 @@ from daecore.evidence_identity import (
 )
 from daecore.memory.correction import new_correction_id
 from daecore.memory.native_import.mapping import _native_record_id
-from daecore.memory.schema import memory_edge_id, memory_event_id, memory_id
+from daecore.memory.schema import memory_event_id, memory_id
 from tests._helpers.evidence_ids import colliding_refs
 
 CANONICAL = {kind: f"{kind.prefix}{'a' * CANONICAL_BODY_LENGTH}" for kind in EvidenceKind}
@@ -68,6 +68,7 @@ def test_every_kind_round_trips_through_the_grammar() -> None:
         "mem",
         "mem_",
         "memory_" + "a" * CANONICAL_BODY_LENGTH,
+        "edge_" + "a" * CANONICAL_BODY_LENGTH,
         "mem_" + "A" * CANONICAL_BODY_LENGTH,
         "mem_" + "z" * CANONICAL_BODY_LENGTH,
         "a" * CANONICAL_BODY_LENGTH,
@@ -161,25 +162,6 @@ def test_occurrence_kinds_do_not_collide_across_namespaces() -> None:
     assert not (
         bodies_by_kind[EvidenceKind.EVENT] & bodies_by_kind[EvidenceKind.CORRECTION]
     )
-
-
-def test_edge_identity_derives_from_its_endpoints() -> None:
-    left, right = memory_id("left"), memory_id("right")
-    assert memory_edge_id(left, right) == memory_edge_id(right, left)
-    assert memory_edge_id(left, right) != memory_edge_id(left, memory_id("other"))
-    assert parse_lookup(memory_edge_id(left, right)).kind is EvidenceKind.RELATION_EDGE
-
-
-def test_relationship_storage_refuses_an_id_unrelated_to_its_endpoints() -> None:
-    from daecore.memory.schema import MemoryEdge
-
-    left, right = memory_id("left"), memory_id("right")
-    with pytest.raises(ValueError, match="exact endpoints"):
-        MemoryEdge(
-            id=derive(EvidenceKind.RELATION_EDGE, "unrelated"),
-            source_id=left,
-            target_id=right,
-        )
 
 
 def test_imported_identity_stays_imported() -> None:
@@ -418,7 +400,6 @@ def test_the_index_still_refuses_a_non_memory_projection_reference() -> None:
     for rejected in (
         CANONICAL[EvidenceKind.EVENT],
         CANONICAL[EvidenceKind.CORRECTION],
-        CANONICAL[EvidenceKind.RELATION_EDGE],
     ):
         with pytest.raises(EvidenceKindMismatch):
             memory_chunk_id(rejected)

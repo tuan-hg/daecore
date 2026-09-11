@@ -9,8 +9,8 @@ described by one deterministic manifest. Nothing plaintext touches disk and the
 source store is never mutated.
 
 Both passes are ordered scans, not per-record lookups: pass one stages every
-row with the key it will be ordered by, one bulk update rewrites the record and
-relationship group keys, and pass two streams each member kind once, grouping
+row with the key it will be ordered by, one bulk update rewrites the record
+group keys, and pass two streams each member kind once, grouping
 consecutive rows that share a published identity.
 """
 from __future__ import annotations
@@ -37,7 +37,6 @@ from daecore.transfer.convert import (
     absorbed_native_event,
     build_converted_record,
     classify_native_event,
-    combine_edges,
     converted_creation_event,
     merge_native_into_owned,
     native_event_metadata,
@@ -46,7 +45,6 @@ from daecore.transfer.convert import (
     sort_key,
 )
 from daecore.transfer.members import (
-    MEMBER_EDGE,
     MEMBER_EVENT,
     MEMBER_RECORD,
     REPAIR_DOCTOR,
@@ -57,10 +55,6 @@ from daecore.transfer.members import (
     encode_member,
     rewrite_event_references,
     rewrite_record_references,
-    rewrite_references,
-    scrub_converted_references,
-    scrub_event_converted_references,
-    scrub_record_converted_references,
 )
 
 _STAGING_DDL = (
@@ -142,16 +136,6 @@ class SenderStaging:
             ') WHERE kind = ? AND target_id IN ('
             '  SELECT target_id FROM members WHERE kind = ? AND source_key != target_id)',
             (MEMBER_RECORD, MEMBER_RECORD),
-        )
-
-    def align_edge_groups(self) -> None:
-        """Give every relationship that collapsed onto one identity its earliest key."""
-        self._conn.execute(
-            'UPDATE members SET sort_key = ('
-            '  SELECT MIN(peer.sort_key) FROM members AS peer '
-            '  WHERE peer.kind = members.kind AND peer.target_id = members.target_id'
-            ') WHERE kind = ?',
-            (MEMBER_EDGE,),
         )
 
     def iter_owned_target_ids(self) -> Iterator[str]:
@@ -279,7 +263,7 @@ def expected_publication_after_withholding(
         for index, record_id in enumerate(offered_ids)
         if withheld_record_bitmap[index // 8] & (1 << (index % 8))
     }
-    counts = {'records': 0, 'converted_records': 0, 'events': 0, 'edges': 0}
+    counts = {'records': 0, 'converted_records': 0, 'events': 0}
     record_ids: list[str] = []
     chunks = (body for _index, body in snapshot.staging.iter_chunks())
     for line in iter_member_lines(chunks):
@@ -295,11 +279,6 @@ def expected_publication_after_withholding(
         elif kind == MEMBER_EVENT:
             if str(data.get('record_id') or '') not in withheld:
                 counts['events'] += 1
-        elif (
-            str(data.get('source_id') or '') not in withheld
-            and str(data.get('target_id') or '') not in withheld
-        ):
-            counts['edges'] += 1
     return counts, record_ids
 
 
@@ -315,7 +294,6 @@ class _Conversion:
     mapping: dict[str, str]
     natives: dict[str, NativeTarget]
     withheld: set[str]
-    unavailable_references: set[str]
 
     def _offered(self) -> Iterator[NativeTarget]:
         return (
@@ -463,7 +441,6 @@ def capture_source_snapshot(
                 store.close()
         if conversion.natives:
             staging.align_record_groups()
-            staging.align_edge_groups()
         staging.commit()
 
         validator = MemberValidator(request_id=request.request_id)
@@ -510,7 +487,6 @@ def capture_source_snapshot(
                 'converted_native_records': converted,
                 'combined_native_duplicates': converted - minted,
                 'events': counts['events'],
-                'edges': counts['edges'],
             },
             chunks=tuple(chunks),
             payload_sha256=payload_hash.hexdigest(),
@@ -653,12 +629,10 @@ def _stage_body_members(
     admission: Any,
 ) -> _Conversion:
     from daecore.memory.coordinates import Origin
-    from daecore.memory.schema import MemoryEdge, memory_edge_id
 
     mapping: dict[str, str] = {}
     natives: dict[str, NativeTarget] = {}
     withheld: set[str] = set()
-    unavailable_references: set[str] = set()
     admission_finalized = False
 
     def _finalize_native_admission() -> None:
@@ -679,7 +653,7 @@ def _stage_body_members(
         if kind == 'meta':
             continue
         if kind != 'record':
-            # The backend emits all records before their events and edges.
+            # The backend emits all records before their events.
             # Resolve the owned/native overlap and erasure fence before an
             # event is interpreted, because a withheld native's event does not
             # need (and must not be allowed) to veto the rest of the transfer.
@@ -725,50 +699,11 @@ def _stage_body_members(
                 key=sort_key(item.created_at, item.event_id),
                 line=encode_member(MEMBER_EVENT, data),
             )
-        elif kind == 'edge':
-            source_id = mapping.get(item.source_id, item.source_id)
-            destination_id = mapping.get(item.target_id, item.target_id)
-            if (
-                source_id == destination_id
-                or source_id in withheld
-                or destination_id in withheld
-            ):
-                # Both endpoints collapsed onto one memory. A relationship
-                # between a memory and itself carries no coactivation meaning,
-                # and an edge incident to withheld memory has no surviving
-                # closure. Record the retired edge identity so any structural
-                # reference to it is scrubbed from members that do survive.
-                unavailable_references.add(item.id)
-                continue
-            edge_id = memory_edge_id(source_id, destination_id, item.edge_type)
-            if edge_id != item.id:
-                mapping[item.id] = edge_id
-            rekeyed = MemoryEdge(
-                id=edge_id,
-                source_id=source_id,
-                target_id=destination_id,
-                edge_type=item.edge_type,
-                weight=item.weight,
-                activation_count=item.activation_count,
-                created_at=item.created_at,
-                updated_at=item.updated_at,
-                last_activated_at=item.last_activated_at,
-                metadata=dict(item.metadata),
-            )
-            staging.append_member(
-                MEMBER_EDGE,
-                target_id=edge_id,
-                source_key=item.id,
-                key=sort_key(item.created_at, edge_id),
-                line=encode_member(MEMBER_EDGE, rekeyed.to_dict()),
-            )
-
     _finalize_native_admission()
     return _Conversion(
         mapping=mapping,
         natives=natives,
         withheld=withheld,
-        unavailable_references=unavailable_references,
     )
 
 
@@ -812,7 +747,6 @@ def _published_members(
     mapping = conversion.mapping
     natives = conversion.natives
     withheld = conversion.withheld
-    unavailable_references = conversion.unavailable_references
 
     for group in staging.iter_groups(MEMBER_RECORD):
         source_key, payload = group[0]
@@ -842,10 +776,6 @@ def _published_members(
                     request_id=request.request_id,
                 )
         published = rewrite_record_references(published, mapping)
-        published = scrub_record_converted_references(
-            published,
-            unavailable_references,
-        )
         if withheld:
             published, _changed = scrub_record_references(published, withheld)
         published['linked_memory_ids'] = normalize_links(
@@ -881,30 +811,11 @@ def _published_members(
                 continue
             payload['record_id'] = record_id
             payload = rewrite_event_references(payload, mapping)
-            payload = scrub_event_converted_references(
-                payload,
-                unavailable_references,
-            )
             if withheld:
                 event = MemoryEvent.from_dict(payload)
                 if scrub_event_fields(event, withheld):
                     payload = event.to_dict()
             yield (MEMBER_EVENT, payload)
-
-    for group in staging.iter_groups(MEMBER_EDGE):
-        payloads = [payload for _source_key, payload in group]
-        combined = payloads[0] if len(payloads) == 1 else combine_edges(group)
-        combined = rewrite_references(combined, mapping)
-        combined = scrub_converted_references(combined, unavailable_references)
-        if not isinstance(combined, dict):
-            raise TransferRefusal(
-                'source_state_inconsistent',
-                'relationship reference scrubbing did not retain an object',
-                repair=REPAIR_DOCTOR,
-            )
-        if combined['source_id'] in withheld or combined['target_id'] in withheld:
-            continue
-        yield (MEMBER_EDGE, combined)
 
 
 def _owned_payload(

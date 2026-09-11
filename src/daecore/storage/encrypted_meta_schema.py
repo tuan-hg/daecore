@@ -4,8 +4,8 @@ Owns the installation-wide assurance ledger, its projections, and the
 cryptographic proof tables that cannot live in a project store.
 
 Kept distinct from :mod:`daecore.storage.encrypted_schema` (the per-project
-schema) so the meta-store can evolve independently of the records/events/
-edges tables that ``store.enc`` carries.
+schema) so the meta-store can evolve independently of the records and events
+that ``store.enc`` carries.
 
 The DDL is idempotent — every CREATE uses ``IF NOT EXISTS`` so callers can
 re-run :func:`init_encrypted_meta_schema` on every connection open without

@@ -91,7 +91,7 @@ CREATE TABLE {existence}{table} (
     ),
     content                      TEXT NOT NULL,
     origin                       TEXT NOT NULL CHECK (
-        origin IN ('authored', 'imported', 'derived')
+        origin IN ('authored', 'imported')
     ),
     origin_subtype               TEXT,
     created_at                   TEXT NOT NULL,
@@ -128,27 +128,23 @@ CREATE TABLE {existence}{table} (
     ),
     payload                      TEXT NOT NULL,
     CHECK (
-        (origin = 'derived' AND origin_subtype = 'coactivation')
-        OR (
-            origin IN ('authored', 'imported')
-            AND origin_subtype IS NOT NULL
-            AND length(origin_subtype) BETWEEN 1 AND 64
-            AND origin_subtype NOT GLOB '*[^a-z0-9_-]*'
-            AND substr(origin_subtype, 1, 1) GLOB '[a-z]'
-        )
+        origin_subtype IS NOT NULL
+        AND length(origin_subtype) BETWEEN 1 AND 64
+        AND origin_subtype NOT GLOB '*[^a-z0-9_-]*'
+        AND substr(origin_subtype, 1, 1) GLOB '[a-z]'
     ),
     CHECK (
-        (origin IN ('authored', 'derived') AND substr(id, 1, 4) = 'mem_')
+        (origin = 'authored' AND substr(id, 1, 4) = 'mem_')
         OR (origin = 'imported' AND substr(id, 1, 4) = 'imp_')
     ),
     CHECK (
         (
-            origin IN ('authored', 'derived')
+            origin = 'authored'
             AND tier_mode IS NOT NULL
             AND dormant_at IS NOT NULL
         )
         OR (
-            origin NOT IN ('authored', 'derived')
+            origin != 'authored'
             AND tier_mode IS NULL
             AND dormant_at IS NULL
             AND auto_long_until IS NULL
@@ -295,38 +291,6 @@ CREATE TABLE {existence}{table} (
     last_checked_at         TEXT NOT NULL
 )
 """
-
-def coactivation_edges_ddl(
-    table: str = "coactivation_edges", *, if_not_exists: bool = True
-) -> str:
-    """Render the checked current edges table for a validated identifier."""
-
-    table = _table_name(table)
-    existence = "IF NOT EXISTS " if if_not_exists else ""
-    return f"""
-CREATE TABLE {existence}{table} (
-    edge_id               TEXT PRIMARY KEY CHECK (
-        {sql_reference_check("edge_id", EvidenceKind.RELATION_EDGE)}
-    ),
-    source_id             TEXT NOT NULL CHECK (
-        {sql_reference_check("source_id", _MEMORY_KINDS)}
-    ),
-    target_id             TEXT NOT NULL CHECK (
-        {sql_reference_check("target_id", _MEMORY_KINDS)}
-    ),
-    edge_type             TEXT NOT NULL CHECK (edge_type = 'coactivated'),
-    weight                REAL NOT NULL CHECK (weight >= 0.0),
-    activation_count      INTEGER NOT NULL CHECK (activation_count >= 0),
-    created_at            TEXT NOT NULL,
-    updated_at            TEXT NOT NULL,
-    last_activated_at     TEXT,
-    schema_version        INTEGER NOT NULL,
-    payload               TEXT NOT NULL
-)
-"""
-
-
-COACTIVATION_EDGES_DDL = coactivation_edges_ddl()
 
 # Response-write ledger: one row per committed completion. The
 # uniqueness constraint makes duplicate completion a successful
@@ -480,7 +444,6 @@ CURRENT_DDL = (
     PROJECTION_OUTBOX_DDL,
     STAMP_LEDGER_DDL,
     RECORD_HOLDS_DDL,
-    COACTIVATION_EDGES_DDL,
     RESPONSE_WRITES_DDL,
     QUERY_OCCURRENCES_DDL,
     QUERY_RESULT_LINKS_DDL,
@@ -496,10 +459,6 @@ INDEX_DDL = (
     "CREATE INDEX IF NOT EXISTS idx_records_superseded_by ON records(superseded_by)",
     "CREATE INDEX IF NOT EXISTS idx_events_record_id ON events(record_id)",
     "CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at)",
-    "CREATE INDEX IF NOT EXISTS idx_coactivation_edges_source "
-    "ON coactivation_edges(source_id)",
-    "CREATE INDEX IF NOT EXISTS idx_coactivation_edges_target "
-    "ON coactivation_edges(target_id)",
     "CREATE INDEX IF NOT EXISTS idx_bindings_record_id ON memory_source_bindings(record_id)",
     "CREATE INDEX IF NOT EXISTS idx_bindings_source_path ON memory_source_bindings(source_path)",
     "CREATE INDEX IF NOT EXISTS idx_projection_outbox_enqueued ON projection_outbox(enqueued_at, seq)",
@@ -522,7 +481,6 @@ EXPECTED_ENCRYPTED_TABLES = frozenset(
         "projection_outbox",
         "stamp_ledger",
         "record_holds",
-        "coactivation_edges",
         "response_writes",
         "query_occurrences",
         "query_result_links",
@@ -685,7 +643,6 @@ def validate_encrypted_schema(conn: Any) -> None:
         ("projection_outbox", projection_outbox_ddl(if_not_exists=False)),
         ("stamp_ledger", stamp_ledger_ddl(if_not_exists=False)),
         ("record_holds", record_holds_ddl(if_not_exists=False)),
-        ("coactivation_edges", coactivation_edges_ddl(if_not_exists=False)),
         ("query_result_links", query_result_links_ddl(if_not_exists=False)),
         (
             "mirror_reconcile_state",
@@ -780,7 +737,6 @@ def init_encrypted_schema(conn: Any) -> None:
 __all__ = [
     "BINDINGS_DDL",
     "CONVERSATIONS_DDL",
-    "COACTIVATION_EDGES_DDL",
     "CURRENT_DDL",
     "RESPONSE_WRITES_DDL",
     "DURABLE_REFERENCE_INDEX_DDL",
@@ -802,7 +758,6 @@ __all__ = [
     "STAMP_LEDGER_DDL",
     "bindings_ddl",
     "durable_reference_index_ddl",
-    "coactivation_edges_ddl",
     "events_ddl",
     "init_encrypted_schema",
     "mirror_reconcile_state_ddl",

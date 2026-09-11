@@ -34,7 +34,6 @@ class Origin(str, Enum):
     DISCOVERED = "discovered"
     AUTHORED = "authored"
     IMPORTED = "imported"
-    DERIVED = "derived"
 
 
 class Governance(str, Enum):
@@ -52,7 +51,6 @@ class CorpusState(str, Enum):
 
 
 _DISCOVERED_SUBTYPES = frozenset({"cascade", "convention"})
-_DERIVED_SUBTYPES = frozenset({"coactivation"})
 _OPEN_SUBTYPE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _RESERVED_OPEN_SUBTYPES = frozenset({"system"})
 
@@ -119,10 +117,6 @@ def normalize_origin_subtype(
         if normalized not in _DISCOVERED_SUBTYPES:
             raise ValueError(f"unknown discovered subtype: {normalized!r}")
         return normalized
-    if resolved is Origin.DERIVED:
-        if normalized not in _DERIVED_SUBTYPES:
-            raise ValueError(f"unknown derived subtype: {normalized!r}")
-        return normalized
     if not _OPEN_SUBTYPE_RE.fullmatch(normalized):
         raise ValueError(f"invalid open origin subtype: {normalized!r}")
     if normalized in _CLOSED_TOKENS:
@@ -136,7 +130,7 @@ def governance(origin: Origin | str) -> Governance:
     """Return whether the external source or Daecore owns the record."""
 
     resolved = Origin(origin)
-    if resolved in {Origin.AUTHORED, Origin.DERIVED}:
+    if resolved is Origin.AUTHORED:
         return Governance.OWNED
     return Governance.MIRRORED
 

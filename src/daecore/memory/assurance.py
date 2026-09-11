@@ -46,7 +46,6 @@ def assurance_declarations() -> FeatureDeclarations:
             "mcp:supersede_memory",
         ),
         persisted_authority_refs=(
-            "authority:store:coactivation_edges",
             "authority:store:conversations",
             "authority:store:response_writes",
             "authority:store:durable_reference_index",

@@ -184,7 +184,7 @@ def test_source_finishes_snapshot_before_opening_the_network(monkeypatch, tmp_pa
         counts={
             'records': 0, 'preserved_records': 0,
             'converted_native_records': 0, 'combined_native_duplicates': 0,
-            'events': 0, 'edges': 0,
+            'events': 0,
         },
         chunks=(),
         payload_sha256=sha256_hex(b''),
@@ -242,7 +242,7 @@ def test_manifest_limits_are_enforced_before_any_chunk_is_read(monkeypatch) -> N
         'counts': {
             'records': 0, 'preserved_records': 0,
             'converted_native_records': 0, 'combined_native_duplicates': 0,
-            'events': 0, 'edges': 0,
+            'events': 0,
         },
         'chunks': [],
         'payload_sha256': sha256_hex(b''),
@@ -312,7 +312,7 @@ def test_a_manifest_must_name_this_runtime_payload_and_store_schemas() -> None:
         counts={
             'records': 0, 'preserved_records': 0,
             'converted_native_records': 0, 'combined_native_duplicates': 0,
-            'events': 0, 'edges': 0,
+            'events': 0,
         },
         chunks=(),
         payload_sha256=sha256_hex(b''),
@@ -569,7 +569,6 @@ def test_wire_receipt_requires_exact_verified_publication_identity() -> None:
         'records': 1,
         'converted_records': 0,
         'events': 1,
-        'edges': 0,
     }
     identity = {
         'schema_version': PUBLICATION_RECEIPT_SCHEMA_VERSION,
@@ -579,7 +578,6 @@ def test_wire_receipt_requires_exact_verified_publication_identity() -> None:
         'current_ids_sha256': 'b' * 64,
         'record_payloads_sha256': 'c' * 64,
         'event_payloads_sha256': 'd' * 64,
-        'edge_payloads_sha256': 'e' * 64,
         'index_memory_count': 1,
         'index_memory_ids_sha256': 'b' * 64,
     }
@@ -624,8 +622,18 @@ def test_wire_receipt_requires_exact_verified_publication_identity() -> None:
             )
 
 
+def test_retired_relationship_member_is_refused_on_read_and_write() -> None:
+    from daecore.transfer.contracts import TransferRefusal
+    from daecore.transfer.members import decode_member, encode_member
+
+    with pytest.raises(TransferRefusal, match='unknown member kind'):
+        encode_member('edge', {})
+    with pytest.raises(TransferRefusal, match='unknown member kind'):
+        decode_member(b'{"member":"edge","edge":{}}\n')
+
+
 def test_source_rejects_a_receipt_that_underpublishes_after_erasure(monkeypatch) -> None:
-    """One withheld record cannot excuse missing unrelated events or edges."""
+    """One withheld record cannot excuse missing unrelated events."""
 
     from daecore.transfer.contracts import TransferRefusal
     from daecore.transfer.receipt import identity_sha256
@@ -637,7 +645,6 @@ def test_source_rejects_a_receipt_that_underpublishes_after_erasure(monkeypatch)
         'records': 1,
         'converted_records': 1,
         'events': 3,
-        'edges': 1,
     }
     monkeypatch.setattr(
         'daecore.transfer.sender.expected_publication_after_withholding',
@@ -647,7 +654,7 @@ def test_source_rejects_a_receipt_that_underpublishes_after_erasure(monkeypatch)
         withheld_record_bitmap=b'\x01',
         receipt=SimpleNamespace(
             erasure_withheld=1,
-            counts={**expected, 'events': 0, 'edges': 0},
+            counts={**expected, 'events': 0},
             publication_identity={
                 'record_ids_sha256': identity_sha256([survivor]),
             },
@@ -672,14 +679,12 @@ def test_erasure_bitmap_exists_only_on_the_live_wire_receipt() -> None:
             'records': 0,
             'converted_records': 0,
             'events': 0,
-            'edges': 0,
         },
         'current_count': 0,
         'record_ids_sha256': 'a' * 64,
         'current_ids_sha256': 'b' * 64,
         'record_payloads_sha256': 'c' * 64,
         'event_payloads_sha256': 'd' * 64,
-        'edge_payloads_sha256': 'e' * 64,
         'index_memory_count': 0,
         'index_memory_ids_sha256': 'b' * 64,
     }

@@ -217,7 +217,6 @@ TRANSFER_COUNT_KEYS = (
     'converted_native_records',
     'combined_native_duplicates',
     'events',
-    'edges',
 )
 """What one snapshot offers.
 
@@ -233,7 +232,6 @@ PUBLICATION_COUNT_KEYS = (
     'records',
     'converted_records',
     'events',
-    'edges',
 )
 """What the destination published and can read back from its own store."""
 
@@ -341,7 +339,6 @@ class TransferManifest:
         validation_facts = (
             counts['records'] * 2
             + counts['events']
-            + counts['edges'] * 3
         )
         if validation_facts > MAX_VALIDATION_FACTS:
             raise TransferRefusal(

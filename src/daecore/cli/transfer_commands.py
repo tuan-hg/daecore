@@ -301,7 +301,7 @@ def cmd_import(args) -> int:
                 f'{counts["combined_native_duplicates"]} duplicate native record(s) '
                 'folded onto another converted record or memory the source already '
                 'owned, adding only bounded provenance, notes, and wordings), '
-                f'{counts["events"]} event(s), {counts["edges"]} edge(s), '
+                f'{counts["events"]} event(s), '
                 f'{presentation.total_bytes} byte(s) in {presentation.chunk_count} chunk(s)'
             ),
             persistent=True, stream=chrome,

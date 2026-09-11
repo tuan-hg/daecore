@@ -214,7 +214,7 @@ def _send_approved(
             'snapshot',
             f'{manifest.counts["records"]} record(s) '
             f'({manifest.counts["converted_native_records"]} native memory converted), '
-            f'{manifest.counts["events"]} event(s), {manifest.counts["edges"]} edge(s) '
+            f'{manifest.counts["events"]} event(s) '
             f'in {manifest.chunk_count} chunk(s)'
             + (
                 f'; {withheld_natives} native record(s) withheld as forgotten memory'

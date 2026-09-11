@@ -191,7 +191,7 @@ def test_json_renders_the_typed_outcome_on_stdout_only(monkeypatch, capsys) -> N
         receive_file='receive.json',
         counts={
             'records': 3, 'preserved_records': 2, 'converted_native_records': 2,
-            'combined_native_duplicates': 1, 'events': 3, 'edges': 0,
+            'combined_native_duplicates': 1, 'events': 3,
         },
         verified=True,
         request_consumed=True,
@@ -231,13 +231,11 @@ def test_second_hop_does_not_report_historical_conversions_as_new(capsys) -> Non
             'converted_native_records': 0,
             'combined_native_duplicates': 0,
             'events': 4,
-            'edges': 0,
         },
         counts={
             'records': 3,
             'converted_records': 2,
             'events': 4,
-            'edges': 0,
         },
     )
 
@@ -269,13 +267,11 @@ def test_source_completion_does_not_claim_its_own_memory_was_converted(capsys) -
             'converted_native_records': 1,
             'combined_native_duplicates': 0,
             'events': 2,
-            'edges': 0,
         },
         counts={
             'records': 2,
             'converted_records': 1,
             'events': 2,
-            'edges': 0,
         },
     )
 

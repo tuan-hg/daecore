@@ -61,7 +61,7 @@ RECORD_QUERIES_DDL = """CREATE TABLE IF NOT EXISTS record_queries (
     ),
     source_consent_key TEXT,
     source_path TEXT,
-    origin TEXT NOT NULL CHECK (origin IN ('authored', 'imported', 'derived')),
+    origin TEXT NOT NULL CHECK (origin IN ('authored', 'imported')),
     invalid_at TEXT,
     superseded_by TEXT,
     superseded_at TEXT

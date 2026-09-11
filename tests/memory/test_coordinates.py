@@ -17,10 +17,14 @@ def test_closed_coordinate_vocabularies_are_globally_unique() -> None:
 
 def test_governance_is_owned_only_for_daecore_owned_origins() -> None:
     assert governance(Origin.AUTHORED) is Governance.OWNED
-    assert governance(Origin.DERIVED) is Governance.OWNED
     assert governance(Origin.DECLARED) is Governance.MIRRORED
     assert governance(Origin.DISCOVERED) is Governance.MIRRORED
     assert governance(Origin.IMPORTED) is Governance.MIRRORED
+
+
+def test_retired_derived_origin_is_refused() -> None:
+    with pytest.raises(ValueError):
+        normalize_origin_subtype('derived', 'coactivation')
 
 
 def test_open_subtype_normalization_rejects_reserved_and_closed_tokens() -> None:

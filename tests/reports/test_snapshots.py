@@ -7,8 +7,6 @@ import pytest
 
 from daecore import storage
 from daecore.memory.coordinates import Origin
-from daecore.memory.graph import memory_graph_summary
-from daecore.memory.schema import MemoryEdge, memory_edge_id
 from daecore.reports import (
     ReportError,
     build_memory_snapshot,
@@ -261,7 +259,6 @@ def test_memory_snapshot_contains_counts_but_no_record_content(tmp_path, monkeyp
             ),
             event_count=lambda: 1,
         ),
-        list_edges=lambda: [],
     )
     monkeypatch.setattr(
         'daecore.observability.query_log.summarize_retrieval_activity',
@@ -281,6 +278,7 @@ def test_memory_snapshot_contains_counts_but_no_record_content(tmp_path, monkeyp
 
     assert payload['owned']['current'] == 1
     assert payload['history']['events'] == 1
+    assert 'relationships' not in payload
     assert 'private durable sentence' not in repr(payload)
 
 
@@ -327,7 +325,6 @@ def test_memory_snapshot_counts_only_its_published_facts_in_one_pass(
             ),
             event_count=lambda: 7,
         ),
-        list_edges=lambda: [],
     )
     monkeypatch.setattr('daecore.time_utils.utc_now', lambda: now)
     monkeypatch.setattr(
@@ -381,37 +378,6 @@ def test_memory_snapshot_counts_only_its_published_facts_in_one_pass(
         'records_requiring_hold': 1,
     }
     assert payload['storage'] == {'name': 'store.enc', 'bytes': 3}
-
-
-def test_memory_graph_summary_counts_only_current_connected_records() -> None:
-    first = make_record('first graph record')
-    second = make_record('second graph record')
-    third = make_record('third graph record')
-    retired = make_record(
-        'retired graph record',
-        superseded_by=first.id,
-        superseded_at=datetime(2026, 8, 30, tzinfo=UTC),
-    )
-
-    def edge(left, right, *, count=1):
-        return MemoryEdge(
-            id=memory_edge_id(left.id, right.id),
-            source_id=left.id,
-            target_id=right.id,
-            activation_count=count,
-        )
-
-    summary = memory_graph_summary(
-        (first, second, third, retired),
-        (
-            edge(first, second, count=2),
-            edge(second, third),
-            edge(first, retired, count=3),
-        ),
-        min_count=2,
-    )
-
-    assert summary == {'edges': 2, 'clusters': 1, 'largest_cluster': 2}
 
 
 def test_memory_projection_facts_compare_identities_in_the_committed_wal(

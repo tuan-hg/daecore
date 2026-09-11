@@ -64,25 +64,6 @@ def _make_event(record_id: str, idx: int):
     )
 
 
-def _make_edge(src: str, tgt: str):
-    from daecore.memory.schema import (
-        MemoryEdge,
-        MemoryEdgeType,
-        memory_edge_id,
-    )
-    return MemoryEdge(
-        id=memory_edge_id(src, tgt, MemoryEdgeType.COACTIVATED),
-        source_id=src,
-        target_id=tgt,
-        edge_type=MemoryEdgeType.COACTIVATED,
-        weight=1.5,
-        activation_count=2,
-        created_at=datetime(2026, 5, 26, 14, 0, 0, tzinfo=UTC),
-        updated_at=datetime(2026, 5, 26, 14, 5, 0, tzinfo=UTC),
-        metadata={'note': 'edge-roundtrip'},
-    )
-
-
 class SqlcipherBackendTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
@@ -201,25 +182,6 @@ class SqlcipherBackendTests(unittest.TestCase):
                 self.assertEqual(got.record_id, orig.record_id)
                 self.assertEqual(got.event_type, orig.event_type)
                 self.assertEqual(got.reason, orig.reason)
-                self.assertEqual(got.metadata, orig.metadata)
-        finally:
-            backend.close()
-
-    def test_round_trip_edges_preserves_metadata(self) -> None:
-        backend = self._backend()
-        try:
-            edges = {}
-            for i in range(3):
-                e = _make_edge(mem_ref(f'a_{i}'), mem_ref(f'b_{i}'))
-                edges[e.id] = e
-            commit_test_records(backend, [_make_record(0)], edges=edges)
-            loaded = backend.read_edges()
-            self.assertEqual(set(loaded.keys()), set(edges.keys()))
-            for eid, orig in edges.items():
-                got = loaded[eid]
-                self.assertEqual(got.source_id, orig.source_id)
-                self.assertEqual(got.target_id, orig.target_id)
-                self.assertEqual(got.weight, orig.weight)
                 self.assertEqual(got.metadata, orig.metadata)
         finally:
             backend.close()
@@ -654,14 +616,13 @@ class SqlcipherBackendTests(unittest.TestCase):
         finally:
             backend.close()
 
-    def test_transfer_snapshot_refuses_event_and_edge_column_payload_mismatch(self) -> None:
+    def test_transfer_snapshot_refuses_event_column_payload_mismatch(self) -> None:
         from daecore.memory.backend_errors import MemoryStoreIntegrityError
 
         records = [_make_record(0), _make_record(1)]
-        edge = _make_edge(records[0].id, records[1].id)
         backend = self._backend()
         try:
-            commit_test_records(backend, records, edges={edge.id: edge})
+            commit_test_records(backend, records)
             conn = backend._connection()
             conn.execute(
                 'UPDATE events SET event_id = ? WHERE rowid = '
@@ -677,24 +638,6 @@ class SqlcipherBackendTests(unittest.TestCase):
             conn.execute(
                 'UPDATE events SET record_id = ?',
                 (records[1].id,),
-            )
-            conn.commit()
-            with self.assertRaisesRegex(MemoryStoreIntegrityError, 'payload disagrees with its indexed identity'):
-                list(backend.iter_transfer_snapshot())
-            conn.execute(
-                "UPDATE events SET record_id = json_extract(payload, '$.record_id')"
-            )
-            conn.execute(
-                'UPDATE coactivation_edges SET edge_id = ?',
-                ('edge_' + 'b' * 64,),
-            )
-            conn.commit()
-            with self.assertRaisesRegex(MemoryStoreIntegrityError, 'payload disagrees with its indexed identity'):
-                list(backend.iter_transfer_snapshot())
-            conn.execute(
-                "UPDATE coactivation_edges SET edge_id = json_extract(payload, '$.id'), "
-                'source_id = ?',
-                (edge.target_id,),
             )
             conn.commit()
             with self.assertRaisesRegex(MemoryStoreIntegrityError, 'payload disagrees with its indexed identity'):

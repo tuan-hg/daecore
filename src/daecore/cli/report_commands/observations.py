@@ -232,7 +232,6 @@ def cmd_memory(args) -> int:
         'corpus',
         'projection',
         'history',
-        'relationships',
         'safety',
     ):
         term.panel(

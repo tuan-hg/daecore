@@ -1,4 +1,4 @@
-"""The retired synthesis path cannot be activated by product code."""
+"""Coactivation has no producer, storage, transfer, or output surface."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -17,6 +17,7 @@ _SRC = Path(__file__).resolve().parents[2] / 'src' / 'daecore'
 
 def test_no_product_activation_surface_remains() -> None:
     assert not (_SRC / 'memory' / 'synthesis.py').exists()
+    assert not (_SRC / 'memory' / 'graph.py').exists()
     assert not hasattr(MaintenanceConfig, 'synthesis_enabled')
     assert not hasattr(MaintenanceConfig, 'interval_sec')
     assert 'coactivation-synthesis' not in BACKGROUND_ENTRYPOINT_OPERATION_TYPES
@@ -30,6 +31,10 @@ def test_no_product_activation_surface_remains() -> None:
                 'synthesis_enabled',
                 'synthesize_coactivations',
                 'coactivation-synthesis',
+                'coactivation_edges',
+                'MemoryEdge',
+                'RELATION_EDGE',
+                'Origin.DERIVED',
             )
         ):
             offenders.append(path.relative_to(_SRC).as_posix())

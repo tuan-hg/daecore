@@ -8,7 +8,7 @@ Defect classes covered:
      cancel-after-executed guard (the state-machine "stays executed"
      invariant not covered by existing tests).
   3. SCHEMA VERSION  — MEMORY_SCHEMA_VERSION is the sole accepted token on
-     Record, Edge, and Event readers and writers.
+     Record and Event readers and writers.
 """
 from __future__ import annotations
 
@@ -54,14 +54,6 @@ def _config(root: Path) -> SimpleNamespace:
         repo_root=root / 'project',
         memory_root=root / 'home' / 'memory',
     )
-
-
-def _edge_coordinates() -> tuple[str, str, str]:
-    from daecore.memory.schema import memory_edge_id
-
-    source = mem_ref('src0000000000000001')
-    target = mem_ref('tgt0000000000000002')
-    return memory_edge_id(source, target), source, target
 
 
 def _minimal_record_dict(
@@ -329,7 +321,7 @@ class LifecycleDerivationRobustnessTests(unittest.TestCase):
 
 @pytest.mark.contract
 class SchemaVersionStampingTests(unittest.TestCase):
-    """MEMORY_SCHEMA_VERSION is stamped onto Record, Edge, and Event dicts."""
+    """MEMORY_SCHEMA_VERSION is stamped onto Record and Event dicts."""
 
     def test_record_to_dict_stamps_schema_version(self) -> None:
         from daecore.memory.schema import (
@@ -343,18 +335,6 @@ class SchemaVersionStampingTests(unittest.TestCase):
             tier_mode=TierMode.AUTO,
         )
         d = rec.to_dict()
-        self.assertEqual(d['schema_version'], MEMORY_SCHEMA_VERSION)
-
-    def test_edge_to_dict_stamps_schema_version(self) -> None:
-        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEdge, MemoryEdgeType
-        edge_id, source_id, target_id = _edge_coordinates()
-        edge = MemoryEdge(
-            id=edge_id,
-            source_id=source_id,
-            target_id=target_id,
-            edge_type=MemoryEdgeType.COACTIVATED,
-        )
-        d = edge.to_dict()
         self.assertEqual(d['schema_version'], MEMORY_SCHEMA_VERSION)
 
     def test_event_to_dict_stamps_schema_version(self) -> None:
@@ -374,21 +354,6 @@ class SchemaVersionStampingTests(unittest.TestCase):
         d = _minimal_record_dict()
         rec = MemoryRecord.from_dict(d)
         self.assertEqual(rec.schema_version, MEMORY_SCHEMA_VERSION)
-
-    def test_edge_from_dict_round_trips_schema_version(self) -> None:
-        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEdge
-        edge_id, source_id, target_id = _edge_coordinates()
-        d = {
-            'schema_version': MEMORY_SCHEMA_VERSION,
-            'id': edge_id,
-            'source_id': source_id,
-            'target_id': target_id,
-            'edge_type': 'coactivated',
-            'weight': 1.0,
-            'activation_count': 1,
-        }
-        edge = MemoryEdge.from_dict(d)
-        self.assertEqual(edge.schema_version, MEMORY_SCHEMA_VERSION)
 
     def test_event_from_dict_round_trips_schema_version(self) -> None:
         from daecore.memory.schema import (
@@ -416,53 +381,15 @@ class SchemaVersionStampingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             MemoryRecord.from_dict(d)
 
-    def test_edge_from_dict_rejects_future_schema_version(self) -> None:
-        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEdge
-        edge_id, source_id, target_id = _edge_coordinates()
-        d = {
-            'schema_version': MEMORY_SCHEMA_VERSION + 1,
-            'id': edge_id,
-            'source_id': source_id,
-            'target_id': target_id,
-            'edge_type': 'coactivated',
-        }
-        with self.assertRaises(ValueError):
-            MemoryEdge.from_dict(d)
-
-    def test_edge_from_dict_rejects_retired_schema_version(self) -> None:
-        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEdge
-        edge_id, source_id, target_id = _edge_coordinates()
-        d = {
-            'schema_version': MEMORY_SCHEMA_VERSION - 1,
-            'id': edge_id,
-            'source_id': source_id,
-            'target_id': target_id,
-            'edge_type': 'coactivated',
-        }
-        with self.assertRaises(ValueError):
-            MemoryEdge.from_dict(d)
-
     def test_all_readers_require_exact_integer_schema_token(self) -> None:
         from daecore.memory.schema import (
             MEMORY_SCHEMA_VERSION,
-            MemoryEdge,
             MemoryEvent,
             MemoryRecord,
         )
 
-        edge_id, source_id, target_id = _edge_coordinates()
         payloads = (
             (MemoryRecord.from_dict, _minimal_record_dict()),
-            (
-                MemoryEdge.from_dict,
-                {
-                    'schema_version': MEMORY_SCHEMA_VERSION,
-                    'id': edge_id,
-                    'source_id': source_id,
-                    'target_id': target_id,
-                    'edge_type': 'coactivated',
-                },
-            ),
             (
                 MemoryEvent.from_dict,
                 {
@@ -495,25 +422,17 @@ class SchemaVersionStampingTests(unittest.TestCase):
     def test_all_writers_refuse_noncurrent_schema_tokens(self) -> None:
         from daecore.memory.schema import (
             MEMORY_SCHEMA_VERSION,
-            MemoryEdge,
             MemoryEvent,
             MemoryEventType,
             MemoryRecord,
             TierMode,
         )
 
-        edge_id, source_id, target_id = _edge_coordinates()
         constructors = (
             lambda token: MemoryRecord(
                 id=mem_ref('aabbccddeeff00112233'),
                 content='test',
                 tier_mode=TierMode.AUTO,
-                schema_version=token,
-            ),
-            lambda token: MemoryEdge(
-                id=edge_id,
-                source_id=source_id,
-                target_id=target_id,
                 schema_version=token,
             ),
             lambda token: MemoryEvent(

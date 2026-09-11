@@ -7,7 +7,7 @@ import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Any, ClassVar
+from typing import Any
 
 from daecore.evidence_identity import (
     EvidenceKind,
@@ -402,10 +402,6 @@ ACTIVITY_EVENT_TYPES = (
 )
 
 
-class MemoryEdgeType(str, Enum):
-    COACTIVATED = 'coactivated'
-
-
 # Canonical generated-memory bodies are exact once accepted. This is a hard
 # safety ceiling, not a tier-dependent truncation budget. Its value coincides
 # with the native-memory source intake boundary so a parser fallback can still
@@ -504,22 +500,6 @@ def correction_revision_identity(record_id: str, content: str) -> str:
     return hashlib.sha256(payload.encode('utf-8')).hexdigest()
 
 
-def memory_edge_id(source_id: str, target_id: str, edge_type: MemoryEdgeType | str = MemoryEdgeType.COACTIVATED) -> str:
-    for endpoint in (source_id, target_id):
-        require_canonical_kind(
-            endpoint,
-            (EvidenceKind.MEMORY, EvidenceKind.IMPORTED),
-            operation='relationship identity',
-        )
-    edge_type = MemoryEdgeType(edge_type)
-    if edge_type in MemoryEdge.SYMMETRIC_TYPES:
-        left, right = sorted([source_id, target_id])
-    else:
-        left, right = source_id, target_id
-    key = f'{edge_type.value}\n{left}\n{right}'
-    return derive(EvidenceKind.RELATION_EDGE, key)
-
-
 @dataclass(frozen=True)
 class ProjectionObligation:
     """One pending write→retrieval-index projection unit of work.
@@ -535,85 +515,6 @@ class ProjectionObligation:
     enqueued_at: str
     attempts: int
     last_error: str | None
-
-
-@dataclass
-class MemoryEdge:
-    SYMMETRIC_TYPES: ClassVar[set[MemoryEdgeType]] = {MemoryEdgeType.COACTIVATED}
-
-    id: str
-    source_id: str
-    target_id: str
-    edge_type: MemoryEdgeType = MemoryEdgeType.COACTIVATED
-    weight: float = 1.0
-    activation_count: int = 1
-    created_at: datetime = field(default_factory=utc_now)
-    updated_at: datetime = field(default_factory=utc_now)
-    last_activated_at: datetime | None = None
-    metadata: dict[str, Any] = field(default_factory=dict)
-    schema_version: int = MEMORY_SCHEMA_VERSION
-
-    def __post_init__(self) -> None:
-        self.schema_version = _require_current_schema_value(
-            self.schema_version,
-            kind='edge',
-        )
-        self.edge_type = MemoryEdgeType(self.edge_type)
-        require_canonical_kind(
-            self.id,
-            EvidenceKind.RELATION_EDGE,
-            operation='durable relationship storage',
-        )
-        for endpoint in (self.source_id, self.target_id):
-            require_canonical_kind(
-                endpoint,
-                (EvidenceKind.MEMORY, EvidenceKind.IMPORTED),
-                operation='durable relationship storage',
-            )
-        if self.edge_type in self.SYMMETRIC_TYPES and self.source_id > self.target_id:
-            self.source_id, self.target_id = self.target_id, self.source_id
-        if self.id != memory_edge_id(
-            self.source_id,
-            self.target_id,
-            self.edge_type,
-        ):
-            raise ValueError(
-                'relationship identity must derive from its exact endpoints and type'
-            )
-        self.weight = max(0.0, float(self.weight))
-        self.activation_count = max(0, int(self.activation_count))
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            'schema_version': self.schema_version,
-            'id': self.id,
-            'source_id': self.source_id,
-            'target_id': self.target_id,
-            'edge_type': self.edge_type.value,
-            'weight': self.weight,
-            'activation_count': self.activation_count,
-            'created_at': format_time(self.created_at),
-            'updated_at': format_time(self.updated_at),
-            'last_activated_at': format_time(self.last_activated_at) if self.last_activated_at else None,
-            'metadata': dict(self.metadata),
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> MemoryEdge:
-        schema_version = _require_current_payload_schema(data, kind='edge')
-        return cls(
-            id=data['id'],
-            source_id=data['source_id'],
-            target_id=data['target_id'],
-            edge_type=MemoryEdgeType(data.get('edge_type', MemoryEdgeType.COACTIVATED.value)),
-            weight=float(data.get('weight', 1.0)),
-            activation_count=int(data.get('activation_count', 1)),
-            created_at=parse_time(data.get('created_at')),
-            updated_at=parse_time(data.get('updated_at')),
-            last_activated_at=parse_time(data.get('last_activated_at')) if data.get('last_activated_at') else None,
-            metadata=dict(data.get('metadata') or {}),
-            schema_version=schema_version,
-        )
 
 
 @dataclass

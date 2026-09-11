@@ -34,7 +34,6 @@ _SUBTYPE_FOR = {
     Origin.DECLARED: None,
     Origin.DISCOVERED: 'cascade',
     Origin.AUTHORED: 'agent',
-    Origin.DERIVED: 'coactivation',
 }
 _MIRRORED = (Origin.IMPORTED,)
 
@@ -78,7 +77,7 @@ def _bare(origin: Origin) -> MemoryRecord:
 
 
 def test_lifecycle_eligibility_follows_governance_not_origin_spelling():
-    for origin in (Origin.IMPORTED, Origin.AUTHORED, Origin.DERIVED):
+    for origin in (Origin.IMPORTED, Origin.AUTHORED):
         record = _bare(origin)
         expected = governance(origin) is not Governance.MIRRORED
         assert record.is_owned is expected, origin
@@ -112,10 +111,9 @@ def test_a_mirrored_record_derives_neither_tier_nor_attention():
 
 
 def test_an_owned_record_does_derive_both_axes():
-    for origin in (Origin.AUTHORED, Origin.DERIVED):
-        record = _bare(origin)
-        assert record.effective_tier(NOW) is MemoryTier.SHORT, origin
-        assert record.attention_state(NOW) is not None, origin
+    record = _bare(Origin.AUTHORED)
+    assert record.effective_tier(NOW) is MemoryTier.SHORT
+    assert record.attention_state(NOW) is not None
 
 
 def test_materialization_leaves_a_mirrored_record_untouched():

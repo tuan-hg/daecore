@@ -1,7 +1,7 @@
 """Regression tests for defects surfaced by the higher-tier memory pass.
 
 Bug 1: ``MemoryEvent.from_dict`` silently accepted a schema_version from the
-future, unlike its ``MemoryRecord`` / ``MemoryEdge`` siblings (fail-open).
+future, unlike its ``MemoryRecord`` sibling (fail-open).
 Also covers read-tolerance for a record whose content_type was retired by a
 later schema.
 """

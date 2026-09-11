@@ -87,7 +87,7 @@ class HealthToolTests(unittest.TestCase):
         old_memory_health_block = server._memory_health_block
         server._memory_health_block = lambda _config: _memory_health(
             '  memory_path:   test-memory\n'
-            '  memories:      0 records (0 active), 0 events, 0 edges'
+            '  memories:      0 records (0 active), 0 events'
         )
         try:
             text, readiness = _health_surfaces(server.health())

@@ -14,7 +14,7 @@ from daecore.memory.evidence_inspection import (
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._helpers.memory_state import append_historical_events, set_exact_record_state
-from tests._helpers.records import make_record, seed_coactivation_edges
+from tests._helpers.records import make_record
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
@@ -80,7 +80,6 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
         linked_memory_ids=[linked.id],
     )
     record = store.set_tier_mode(record.id, 'pinned_long')
-    seed_coactivation_edges(store, record.id, [linked.id])
     payload = inspect_memory(record.id, store=store)
 
     assert payload['lane'] == 'owned_memory'
@@ -111,8 +110,7 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
     assert any(
         event['event_type'] == 'created' for event in payload['events']['rows']
     )
-    edge = payload['edges'][0]
-    assert {edge['source_id'], edge['target_id']} == {record.id, linked.id}
+    assert 'edges' not in payload
 
 
 def test_dormant_inspection_reports_no_open_promotion_period(tmp_path):

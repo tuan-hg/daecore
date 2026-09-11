@@ -49,7 +49,6 @@ _EVENTS_PAGE_DEFAULT = 50
 _SIBLING_LIMIT = 8
 _CONTEXT_EXCERPT_CHARS = 400
 _PARENT_EXCERPT_CHARS = 1200
-_EDGES_LIMIT = 32
 _CHAIN_DEPTH_MAX = 256
 _PREDECESSOR_LIMIT = 32
 _QUERY_OCCURRENCE_LIMIT = 50
@@ -347,12 +346,6 @@ def _delivered_queries_payload(store, memory_id: str) -> dict[str, Any]:
     }
 
 
-def _edges_payload(store, memory_id: str) -> list[dict[str, Any]]:
-    edges = list(store.edges_for_record(memory_id))
-    edges.sort(key=lambda edge: edge.id)
-    return [edge.to_dict() for edge in edges[:_EDGES_LIMIT]]
-
-
 def _inspect_store_record(
     store,
     record: MemoryRecord,
@@ -380,7 +373,6 @@ def _inspect_store_record(
         'events': _events_payload(
             events, record.id, limit=events_limit, offset=events_offset,
         ),
-        'edges': _edges_payload(store, record.id),
     }
     if owned:
         payload['lifecycle'] = _lifecycle_payload(record, now=now, state=state)

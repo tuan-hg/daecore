@@ -153,12 +153,9 @@ class TransferHomes:
         """Populate the source with owned memory, history, and imported memory."""
         from daecore.config import load_config
         from daecore.memory.schema import (
-            MemoryEdge,
-            MemoryEdgeType,
             MemoryEvent,
             MemoryEventType,
             TierMode,
-            memory_edge_id,
         )
         from daecore.memory.store import MemoryStore
         from tests._helpers.records import make_created_event, make_record
@@ -184,7 +181,6 @@ class TransferHomes:
                 for index, content in enumerate(contents)
             ]
             events = [make_created_event(record.id, at=record.created_at) for record in records]
-            edges: dict[str, MemoryEdge] = {}
             if len(records) >= 2:
                 events.append(
                     MemoryEvent(
@@ -195,23 +191,11 @@ class TransferHomes:
                         metadata={'peer': records[1].id},
                     )
                 )
-                edge = MemoryEdge(
-                    id=memory_edge_id(records[0].id, records[1].id, MemoryEdgeType.COACTIVATED),
-                    source_id=records[0].id,
-                    target_id=records[1].id,
-                    edge_type=MemoryEdgeType.COACTIVATED,
-                    weight=1.0,
-                    activation_count=1,
-                    created_at=base + timedelta(hours=2),
-                    updated_at=base + timedelta(hours=2),
-                    metadata={},
-                )
-                edges[edge.id] = edge
             config = load_config()
             store = MemoryStore(config)
             try:
                 with canonical_mutation():
-                    store.backend.commit_record_events(records, events, edges=edges or None)
+                    store.backend.commit_record_events(records, events)
             finally:
                 store.close()
             imported_ids: list[str] = []
@@ -223,7 +207,6 @@ class TransferHomes:
             'imported_ids': sorted(imported_ids),
             'record_ids': sorted([record.id for record in records] + imported_ids),
             'events': len(events) + len(imported_ids),
-            'edges': len(edges),
             'records': records,
             'native_contents': sorted(
                 source_records[record_id].content for record_id in imported_ids
@@ -637,43 +620,6 @@ class TransferHomes:
         seeded['events'] += 1
         return record.id
 
-    def add_source_edges(self, pairs: list[tuple[str, str]]) -> list[str]:
-        """Add coactivation relationships between exact source identities."""
-        from daecore.config import load_config
-        from daecore.memory.schema import MemoryEdge, MemoryEdgeType, memory_edge_id
-        from daecore.memory.store import MemoryStore
-
-        base = datetime(2026, 8, 30, 18, 0, tzinfo=UTC)
-        created: list[str] = []
-        with self.as_source():
-            edges: dict[str, Any] = {}
-            for index, (left, right) in enumerate(pairs):
-                edge_id = memory_edge_id(left, right, MemoryEdgeType.COACTIVATED)
-                edges[edge_id] = MemoryEdge(
-                    id=edge_id,
-                    source_id=left,
-                    target_id=right,
-                    edge_type=MemoryEdgeType.COACTIVATED,
-                    weight=1.0,
-                    activation_count=1,
-                    created_at=base + timedelta(minutes=index),
-                    updated_at=base + timedelta(minutes=index),
-                    metadata={},
-                )
-                created.append(edge_id)
-            store = MemoryStore(load_config())
-            try:
-                with canonical_mutation():
-                    existing = store.backend.read_edges()
-                    existing.update(edges)
-                    conn = store.backend._connection()
-                    conn.execute('BEGIN IMMEDIATE')
-                    store.backend._write_edges_core(conn, existing)
-                    conn.commit()
-            finally:
-                store.close()
-        return created
-
     def set_source_evidence(self, record_id: str, evidence: dict[str, Any]) -> None:
         """Persist structured evidence on one owned source record."""
 
@@ -724,21 +670,6 @@ class TransferHomes:
             outcome = _run_restore(config, engine, plan)
         assert outcome.ok, outcome.detail
         return outcome
-
-    def destination_edges(self) -> dict[str, Any]:
-        from daecore.config import load_config
-        from daecore.memory.store import MemoryStore
-
-        with mock.patch.dict(os.environ, self.env_for(self.destination, DESTINATION_USER)):
-            store = MemoryStore(load_config(), create=False, recovery_ro=True)
-            try:
-                return {
-                    item.id: item
-                    for kind, item in store.backend.iter_transfer_snapshot()
-                    if kind == 'edge'
-                }
-            finally:
-                store.close()
 
     def converted_id(self, content: str) -> str:
         """The owned identity one native body becomes on the destination."""
@@ -1207,7 +1138,7 @@ class TransferHomes:
             try:
                 store = MemoryStore(load_config(), create=False, recovery_ro=True)
             except StoreNotProvisionedError:
-                return {'provisioned': False, 'records': {}, 'events': 0, 'edges': 0}
+                return {'provisioned': False, 'records': {}, 'events': 0}
             records: dict[str, Any] = {}
             events: list[Any] = []
             meta: dict[str, Any] = {}
@@ -1226,7 +1157,6 @@ class TransferHomes:
             'records': records,
             'event_list': events,
             'events': meta.get('event_count'),
-            'edges': meta.get('edge_count'),
         }
 
     def ledger_bytes(self, home: Path) -> bytes | None:

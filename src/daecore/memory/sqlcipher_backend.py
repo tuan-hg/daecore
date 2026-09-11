@@ -3,9 +3,9 @@
 Public API matches the public surface used by :class:`MemoryStore` and
 the final-erasure engine:
 
-  - ``read_records()`` / ``read_events()`` / ``read_edges()``
-  - ``commit_record_events(records, events, edges=None)`` — the one ordinary
-    lifecycle mutation: records, their typed events, optional topology, and
+  - ``read_records()`` / ``read_events()``
+  - ``commit_record_events(records, events)`` — the one ordinary
+    lifecycle mutation: records, their typed events and
     projection obligations in a single transaction
   - ``commit_lifecycle_state(record, event=None)`` — an event-free repair or
     audited tier change whose fields do not enter the retrieval projection
@@ -13,9 +13,9 @@ the final-erasure engine:
     return recording, mirror reconciliation, native-mirror removal, permanent erasure,
     continuity-transfer publication), each of which touches additional tables
     or carries its own idempotency and recovery contract
-  - ``list_events()`` / ``list_edges()`` / ``last_observed_at()``
+  - ``list_events()`` / ``last_observed_at()``
 
-There is no general whole-table record, event, or edge writer: a semantic
+There is no general whole-table record or event writer: a semantic
 record change commits its lifecycle event in the same transaction. The sole
 event-free exception repairs stale materialized lifecycle fields from history
 that is already durable.
@@ -63,7 +63,6 @@ from daecore.memory.reference_cleanup import (
 )
 from daecore.memory.schema import (
     ACTIVITY_EVENT_TYPES,
-    MemoryEdge,
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
@@ -120,7 +119,6 @@ class ErasureCommitCounts:
 
     records_deleted: int = 0
     events_deleted: int = 0
-    edges_deleted: int = 0
 
 
 @dataclass(frozen=True)
@@ -1175,13 +1173,11 @@ class SqlcipherBackend:
         self,
         records: list[MemoryRecord],
         events: list[MemoryEvent],
-        *,
-        edges: dict[str, MemoryEdge] | None = None,
     ) -> None:
         """Commit record changes and their typed lifecycle events together.
 
         The one ordinary-mutation transaction: every changed record, its
-        typed events, an optional replacement topology, and one coalesced
+        typed events, and one coalesced
         projection obligation per changed record land in a single
         ``BEGIN IMMEDIATE`` or none of them do. The caller supplies
         already-validated domain objects; row encoding, statement order,
@@ -1193,7 +1189,7 @@ class SqlcipherBackend:
         - every changed record carries at least one typed event; and
         - every event names a record in the same batch.
 
-        ``edges=None`` means the topology is unchanged. A held record raises
+        A held record raises
         rather than being silently skipped, matching :meth:`commit_remember`.
         """
 
@@ -1220,8 +1216,6 @@ class SqlcipherBackend:
             for record in records:
                 self._upsert_record_core(conn, record, force_projection=True)
             self._insert_events_core(conn, events)
-            if edges is not None:
-                self._write_edges_core(conn, edges)
             conn.commit()
         except BaseException:
             conn.rollback()
@@ -1407,11 +1401,6 @@ class SqlcipherBackend:
                     f'DELETE FROM "{table}" WHERE record_id IN ({placeholders})',
                     ordered,
                 )
-            conn.execute(
-                f'DELETE FROM coactivation_edges WHERE source_id IN ({placeholders}) '
-                f'OR target_id IN ({placeholders})',
-                (*ordered, *ordered),
-            )
             # Consent revocation removes delivered-query links and any
             # occurrence made unreachable by those exact removals.  The
             # response-write ledger deliberately survives.
@@ -1611,12 +1600,6 @@ class SqlcipherBackend:
                     )
                     if table == 'events':
                         counts.events_deleted += max(0, cursor.rowcount)
-                cursor = conn.execute(
-                    f'DELETE FROM coactivation_edges WHERE source_id IN ({placeholders}) '
-                    f'OR target_id IN ({placeholders})',
-                    (*batch, *batch),
-                )
-                counts.edges_deleted += max(0, cursor.rowcount)
                 if event_ids:
                     event_placeholders = ','.join('?' for _ in event_ids)
                     conn.execute(
@@ -2160,18 +2143,6 @@ class SqlcipherBackend:
         """Events whose SUBJECT is ``record_id`` — fully index-served."""
         return self.subject_events_for_records([record_id])[record_id]
 
-    def edges_for_record(self, record_id: str) -> list[MemoryEdge]:
-        """Coactivation edges touching ``record_id`` — fully index-served."""
-        conn = self._connection()
-        return [
-            MemoryEdge.from_dict(json.loads(row['payload']))
-            for row in conn.execute(
-                'SELECT payload FROM coactivation_edges '
-                'WHERE source_id = ? OR target_id = ?',
-                (record_id, record_id),
-            ).fetchall()
-        ]
-
     def _recent_events(self, *, max_bytes: int | None = None) -> list[MemoryEvent]:
         """Return recent events for the engine's intake-pressure check.
 
@@ -2276,39 +2247,6 @@ class SqlcipherBackend:
         return boundary_count + (int(interior[0]) if interior is not None else 0)
 
     # ------------------------------------------------------------------
-    # Public API — edges
-    # ------------------------------------------------------------------
-
-    def read_edges(self) -> dict[str, MemoryEdge]:
-        return self._read_edges()
-
-    def _read_edges(self) -> dict[str, MemoryEdge]:
-        conn = self._connection()
-        out: dict[str, MemoryEdge] = {}
-        for row in conn.execute(
-            'SELECT payload FROM coactivation_edges'
-        ).fetchall():
-            edge = MemoryEdge.from_dict(json.loads(row['payload']))
-            out[edge.id] = edge
-        return out
-
-    def _write_edges_core(self, conn: Any, edges: dict[str, MemoryEdge]) -> None:
-        """Replace retained historical topology inside a larger transaction."""
-        ordered = sorted(edges.values(), key=lambda e: (e.created_at, e.id))
-        conn.execute('DELETE FROM coactivation_edges')
-        conn.executemany(
-            'INSERT INTO coactivation_edges ('
-            'edge_id, source_id, target_id, edge_type, weight, '
-            'activation_count, created_at, updated_at, last_activated_at, '
-            'schema_version, payload'
-            ') VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-            [_edge_row(edge) for edge in ordered],
-        )
-
-    def list_edges(self) -> list[MemoryEdge]:
-        return list(self._read_edges().values())
-
-    # ------------------------------------------------------------------
     # Continuity transfer: one coherent read-only snapshot, one empty-store publication.
     # ------------------------------------------------------------------
 
@@ -2319,7 +2257,7 @@ class SqlcipherBackend:
     # record, so they do not make the destination non-empty. Result links are
     # allowed only when they name corpus evidence.
     _TRANSFER_EMPTY_TABLES = (
-        'records', 'events', 'coactivation_edges', 'record_holds',
+        'records', 'events', 'record_holds',
         'projection_outbox', 'durable_reference_index',
         'conversations', 'memory_source_bindings',
         'stamp_ledger', 'mirror_reconcile_state',
@@ -2348,8 +2286,7 @@ class SqlcipherBackend:
         refuses the whole read, and a malformed row raises rather than being
         quarantined: transfer opens the source read-only and never mutates it.
         Yields ``('meta', dict)`` first, then ``('record', MemoryRecord)`` in
-        ``(created_at, id)`` order, ``('event', MemoryEvent)`` in stored order,
-        and ``('edge', MemoryEdge)`` in ``(created_at, id)`` order.
+        ``(created_at, id)`` order, then ``('event', MemoryEvent)`` in stored order.
         """
         conn = self._connection()
         conn.execute('BEGIN')
@@ -2364,12 +2301,11 @@ class SqlcipherBackend:
                 )
             counts = {
                 table: int(conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0])
-                for table in ('records', 'events', 'coactivation_edges')
+                for table in ('records', 'events')
             }
             yield ('meta', {
                 'record_count': counts['records'],
                 'event_count': counts['events'],
-                'edge_count': counts['coactivation_edges'],
             })
             for row in conn.execute(
                 'SELECT id, payload FROM records ORDER BY created_at, id'
@@ -2396,23 +2332,6 @@ class SqlcipherBackend:
                         f'event {row["event_id"]!r} payload disagrees with its indexed identity'
                     )
                 yield ('event', event)
-            for row in conn.execute(
-                'SELECT edge_id, source_id, target_id, edge_type, payload '
-                'FROM coactivation_edges ORDER BY created_at, edge_id'
-            ):
-                edge = _decode_transfer_member(
-                    'edge', row['edge_id'], row['payload'], MemoryEdge.from_dict,
-                )
-                if (
-                    edge.id != row['edge_id']
-                    or edge.source_id != row['source_id']
-                    or edge.target_id != row['target_id']
-                    or edge.edge_type.value != row['edge_type']
-                ):
-                    raise MemoryStoreIntegrityError(
-                        f'edge {row["edge_id"]!r} payload disagrees with its indexed identity'
-                    )
-                yield ('edge', edge)
         finally:
             if conn.in_transaction:
                 conn.rollback()
@@ -2454,7 +2373,7 @@ class SqlcipherBackend:
                     'destination store is not empty: query_result_links holds '
                     f'{memory_links} memory-valued row(s)'
                 )
-            counts = {'records': 0, 'events': 0, 'edges': 0}
+            counts = {'records': 0, 'events': 0}
             for kind, item in members:
                 if kind == 'record':
                     validate_record(item)
@@ -2476,16 +2395,6 @@ class SqlcipherBackend:
                 elif kind == 'event':
                     self._insert_event_core(conn, item)
                     counts['events'] += 1
-                elif kind == 'edge':
-                    conn.execute(
-                        'INSERT INTO coactivation_edges ('
-                        'edge_id, source_id, target_id, edge_type, weight, '
-                        'activation_count, created_at, updated_at, last_activated_at, '
-                        'schema_version, payload'
-                        ') VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-                        _edge_row(item),
-                    )
-                    counts['edges'] += 1
                 else:
                     raise ValueError(f'unknown transfer member kind {kind!r}')
             self._advance_record_revision_core(conn)
@@ -2631,23 +2540,6 @@ def _event_row(
         d['event_type'],
         d['created_at'],
         d.get('reason'),
-        int(d['schema_version']),
-        json.dumps(d, sort_keys=True),
-    )
-
-
-def _edge_row(edge: MemoryEdge) -> tuple:
-    d = edge.to_dict()
-    return (
-        d['id'],
-        d['source_id'],
-        d['target_id'],
-        d['edge_type'],
-        float(d['weight']),
-        int(d['activation_count']),
-        d['created_at'],
-        d['updated_at'],
-        d.get('last_activated_at'),
         int(d['schema_version']),
         json.dumps(d, sort_keys=True),
     )

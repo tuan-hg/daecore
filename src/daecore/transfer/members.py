@@ -1,7 +1,7 @@
 """Member serialization, chunk packing, and payload validation.
 
-One snapshot is an ordered JSON-lines stream of members -- records, events,
-then edges -- packed into chunks that never split a line. Everything on the
+One snapshot is an ordered JSON-lines stream of members -- records, then events --
+packed into chunks that never split a line. Everything on the
 wire is Daecore-owned memory: the source converts its native mirrors before
 hashing, so a member naming imported source-owned evidence is refused rather
 than published into an installation that has no source for it.
@@ -33,8 +33,7 @@ from daecore.transfer.contracts import (
 
 MEMBER_RECORD = 'record'
 MEMBER_EVENT = 'event'
-MEMBER_EDGE = 'edge'
-MEMBER_ORDER = (MEMBER_RECORD, MEMBER_EVENT, MEMBER_EDGE)
+MEMBER_ORDER = (MEMBER_RECORD, MEMBER_EVENT)
 
 # Reserved native-import metadata about the old machine. Common domain names
 # such as ``source_path`` are intentionally absent: an owned record may use
@@ -64,16 +63,10 @@ HOST_FIELDS = frozenset({
 REPAIR_DOCTOR = 'daecore doctor --verbose'
 REPAIR_SYNC_STATUS = 'daecore sync status'
 
-# Identities that change when native memory becomes owned memory: the source
-# record and every relationship whose endpoints moved with it.
-CONVERTED_REFERENCE = re.compile(
-    r'(?<![A-Za-z0-9_])(?:imp_|edge_)[0-9a-f]{64}(?![0-9a-f])'
-)
+# Only imported identities change when native memory becomes owned memory.
 _IMPORTED_REFERENCE = re.compile(
     r'(?<![A-Za-z0-9_])imp_[0-9a-f]{64}(?![0-9a-f])'
 )
-_DROP_CONVERTED_REFERENCE = object()
-_UNAVAILABLE_REFERENCE_TEXT = '[unavailable-evidence-reference]'
 
 
 def member_line(kind: str, data: dict[str, Any]) -> bytes:
@@ -131,7 +124,7 @@ def rewrite_references(value: Any, mapping: dict[str, str]) -> Any:
     if isinstance(value, str):
         if value in mapping:
             return mapping[value]
-        return CONVERTED_REFERENCE.sub(
+        return _IMPORTED_REFERENCE.sub(
             lambda match: mapping.get(match.group(0), match.group(0)),
             value,
         )
@@ -194,103 +187,6 @@ def rewrite_event_references(
             payload.get('event_type'),
             metadata,
             lambda value: rewrite_references(value, mapping),
-        )
-    return rewritten
-
-
-def scrub_converted_references(value: Any, unavailable: set[str]) -> Any:
-    """Remove transfer-rekeyable references whose referent no longer exists."""
-
-    if not unavailable:
-        return value
-    if isinstance(value, str):
-        if value in unavailable:
-            return _DROP_CONVERTED_REFERENCE
-        return CONVERTED_REFERENCE.sub(
-            lambda match: (
-                _UNAVAILABLE_REFERENCE_TEXT
-                if match.group(0) in unavailable
-                else match.group(0)
-            ),
-            value,
-        )
-    if isinstance(value, list):
-        out: list[Any] = []
-        for item in value:
-            rewritten = scrub_converted_references(item, unavailable)
-            if rewritten is not _DROP_CONVERTED_REFERENCE:
-                out.append(rewritten)
-        return out
-    if isinstance(value, tuple):
-        return tuple(scrub_converted_references(list(value), unavailable))
-    if isinstance(value, dict):
-        out: dict[Any, Any] = {}
-        for key, item in value.items():
-            rewritten_key = (
-                scrub_converted_references(key, unavailable)
-                if isinstance(key, str)
-                else key
-            )
-            if rewritten_key is _DROP_CONVERTED_REFERENCE:
-                continue
-            rewritten = scrub_converted_references(item, unavailable)
-            if rewritten is not _DROP_CONVERTED_REFERENCE:
-                if rewritten_key in out and rewritten_key != key:
-                    raise TransferRefusal(
-                        'source_state_inconsistent',
-                        'reference removal would collapse two structured fields',
-                        repair=REPAIR_DOCTOR,
-                    )
-                out[rewritten_key] = rewritten
-        return out
-    return value
-
-
-def scrub_record_converted_references(
-    payload: dict[str, Any],
-    unavailable: set[str],
-) -> dict[str, Any]:
-    """Scrub unavailable converted refs without touching record bodies."""
-
-    if not unavailable:
-        return payload
-    structural = dict(payload)
-    has_content = 'content' in structural
-    content = structural.pop('content', None)
-    has_metadata = 'metadata' in structural
-    metadata = structural.pop('metadata', None)
-    rewritten = scrub_converted_references(structural, unavailable)
-    if not isinstance(rewritten, dict):
-        raise TransferRefusal('payload_invalid', 'record reference scrubbing lost its object')
-    if has_content:
-        rewritten['content'] = content
-    if has_metadata:
-        rewritten['metadata'] = map_record_metadata_references(
-            metadata,
-            lambda value: scrub_converted_references(value, unavailable),
-        )
-    return rewritten
-
-
-def scrub_event_converted_references(
-    payload: dict[str, Any],
-    unavailable: set[str],
-) -> dict[str, Any]:
-    """Scrub unavailable converted refs without touching an annotation body."""
-
-    if not unavailable:
-        return payload
-    structural = dict(payload)
-    has_metadata = 'metadata' in structural
-    metadata = structural.pop('metadata', None)
-    rewritten = scrub_converted_references(structural, unavailable)
-    if not isinstance(rewritten, dict):
-        raise TransferRefusal('payload_invalid', 'event reference scrubbing lost its object')
-    if has_metadata:
-        rewritten['metadata'] = map_event_metadata_references(
-            payload.get('event_type'),
-            metadata,
-            lambda value: scrub_converted_references(value, unavailable),
         )
     return rewritten
 
@@ -440,8 +336,6 @@ class MemberValidator:
         self._request_conversion_targets: set[str] = set()
         self.event_ids: set[str] = set()
         self.event_count = 0
-        self.edge_ids: set[str] = set()
-        self.edge_count = 0
         self._pending_owned_refs: dict[str, set[str]] = {}
         self._pending_typed_refs: list[tuple[str, str, str]] = []
         self._pending_event_refs: list[tuple[str, str, str]] = []
@@ -465,9 +359,7 @@ class MemberValidator:
         self._stage = stage
         if kind == MEMBER_RECORD:
             return self._observe_record(data)
-        if kind == MEMBER_EVENT:
-            return self._observe_event(data)
-        return self._observe_edge(data)
+        return self._observe_event(data)
 
     def _observe_record(self, data: dict[str, Any]) -> Any:
         from daecore.evidence_identity import EvidenceIdentityError
@@ -639,46 +531,6 @@ class MemberValidator:
         self.native_records_this_request += raw_count
         self.combined_native_duplicates_this_request += combined
 
-    def _observe_edge(self, data: dict[str, Any]) -> Any:
-        from daecore.evidence_identity import EvidenceIdentityError
-        from daecore.memory.schema import MemoryEdge
-
-        try:
-            edge = MemoryEdge.from_dict(data)
-        except (
-            EvidenceIdentityError,
-            KeyError,
-            TypeError,
-            ValueError,
-            OverflowError,
-            RecursionError,
-        ) as exc:
-            raise TransferRefusal(
-                'payload_invalid',
-                f'an edge does not validate: {type(exc).__name__}',
-                repair=REPAIR_DOCTOR,
-            ) from exc
-        _refuse_imported_residue(data, kind=MEMBER_EDGE)
-        if edge.source_id == edge.target_id:
-            raise TransferRefusal(
-                'payload_invalid',
-                'a relationship cannot name one memory as both of its endpoints',
-                repair=REPAIR_DOCTOR,
-            )
-        if edge.id in self.edge_ids:
-            raise TransferRefusal('payload_invalid', 'duplicate relationship identity')
-        self.edge_ids.add(edge.id)
-        self.edge_count += 1
-        self._add_facts(3)
-        for endpoint in (edge.source_id, edge.target_id):
-            if endpoint not in self.record_ids:
-                raise TransferRefusal(
-                    'source_state_inconsistent',
-                    'an edge names a record that is not part of the snapshot',
-                    repair=REPAIR_DOCTOR,
-                )
-        return edge
-
     # -- closure -------------------------------------------------------------
 
     def finish(self) -> None:
@@ -720,7 +572,6 @@ class MemberValidator:
             'records': self.record_count,
             'converted_records': self.converted_count,
             'events': self.event_count,
-            'edges': self.edge_count,
         }
 
     def require_counts(self, manifest_counts: dict[str, int]) -> None:
@@ -733,7 +584,7 @@ class MemberValidator:
         """
         observed = self.published_counts()
         offered = {
-            key: int(manifest_counts[key]) for key in ('records', 'events', 'edges')
+            key: int(manifest_counts[key]) for key in ('records', 'events')
         }
         if {key: observed[key] for key in offered} != offered:
             raise TransferRefusal(
@@ -754,9 +605,7 @@ class MemberValidator:
 
 
 __all__ = [
-    'CONVERTED_REFERENCE',
     'HOST_FIELDS',
-    'MEMBER_EDGE',
     'MEMBER_EVENT',
     'MEMBER_ORDER',
     'MEMBER_RECORD',
@@ -772,7 +621,4 @@ __all__ = [
     'rewrite_event_references',
     'rewrite_record_references',
     'rewrite_references',
-    'scrub_converted_references',
-    'scrub_event_converted_references',
-    'scrub_record_converted_references',
 ]

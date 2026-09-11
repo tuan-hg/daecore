@@ -89,7 +89,7 @@ def validate_record(record: MemoryRecord) -> None:
         raise RecordValidationError(
             'correction_revision_identity must be a SHA-256 hex digest'
         )
-    if origin in {Origin.AUTHORED, Origin.DERIVED}:
+    if origin is Origin.AUTHORED:
         expected_kind = EvidenceKind.MEMORY
     elif origin is Origin.IMPORTED:
         expected_kind = EvidenceKind.IMPORTED
@@ -106,7 +106,7 @@ def validate_record(record: MemoryRecord) -> None:
         )
     except EvidenceIdentityError as exc:
         raise RecordValidationError(str(exc)) from exc
-    if origin in {Origin.AUTHORED, Origin.DERIVED}:
+    if origin is Origin.AUTHORED:
         expected_id = memory_id(record.content)
     else:
         source_uid = record.metadata.get(IMPORTED_SOURCE_UID_KEY)

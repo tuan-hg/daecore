@@ -466,7 +466,6 @@ def resource_memory_stats() -> str:
         'current_records': 0,
         'active_records': 0,
         'events': 0,
-        'edges': 0,
         'attention': {},
         'tiers': {},
         'error': None,
@@ -493,7 +492,6 @@ def resource_memory_stats() -> str:
                 for record in records
             ),
             'events': len(store.list_events()),
-            'edges': len(store.list_edges()),
             'attention': attention,
             'tiers': tiers,
         })

@@ -15,13 +15,10 @@ from daecore.evidence_identity import EvidenceKind, derive
 from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.coordinates import Origin
 from daecore.memory.schema import (
-    MemoryEdge,
-    MemoryEdgeType,
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
     TierMode,
-    memory_edge_id,
     memory_id,
 )
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
@@ -731,31 +728,17 @@ def test_transfer_publication_commits_every_family_and_its_obligations_once(tmp_
     backend = _backend(tmp_path)
     first = _record('first transferred body')
     second = _record('second transferred body')
-    edge = MemoryEdge(
-        id=memory_edge_id(first.id, second.id, MemoryEdgeType.COACTIVATED),
-        source_id=first.id,
-        target_id=second.id,
-        edge_type=MemoryEdgeType.COACTIVATED,
-        weight=1.0,
-        activation_count=1,
-        created_at=first.created_at,
-        updated_at=first.created_at,
-        metadata={},
-    )
-
     counts = backend.publish_transfer(
         [
             ('record', first), ('record', second),
             ('event', _event(first)), ('event', _event(second)),
-            ('edge', edge),
         ],
         erasure_generation=3,
     )
 
-    assert counts == {'records': 2, 'events': 2, 'edges': 1}
+    assert counts == {'records': 2, 'events': 2}
     assert backend.get_record(first.id).content == first.content
     assert [event.record_id for event in backend.list_events()] == [first.id, second.id]
-    assert set(backend.read_edges()) == {edge.id}
     assert [(item.record_id, item.op) for item in backend.pending_projection()] == [
         (first.id, 'upsert'),
         (second.id, 'upsert'),

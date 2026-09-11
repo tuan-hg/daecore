@@ -1,6 +1,6 @@
 """Owned-memory lifecycle: one pure, event-derived tier/attention model.
 
-Only Daecore-owned memory (authored, derived) has lifecycle state. Every owned
+Only authored memory has lifecycle state. Every owned
 revision carries two orthogonal axes: ``tier_mode`` (whether policy or an
 explicit pin owns the tier) and an attention state derived from typed
 lifecycle events and exact deadlines. Nothing here is a score: strength,

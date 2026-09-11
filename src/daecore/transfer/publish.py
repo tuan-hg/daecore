@@ -31,7 +31,6 @@ from daecore.transfer.contracts import (
     TransferRefusal,
 )
 from daecore.transfer.members import (
-    MEMBER_EDGE,
     MEMBER_EVENT,
     MEMBER_RECORD,
     REPAIR_DOCTOR,
@@ -292,21 +291,18 @@ class _Published:
     converted: int = 0
     _record_digest: Any = field(default_factory=hashlib.sha256, repr=False)
     _event_digest: Any = field(default_factory=hashlib.sha256, repr=False)
-    _edge_digest: Any = field(default_factory=hashlib.sha256, repr=False)
 
     def observe(self, kind: str, payload: dict[str, Any]) -> None:
         digest = {
             'record': self._record_digest,
             'event': self._event_digest,
-            'edge': self._edge_digest,
         }[kind]
         update_json_digest(digest, payload)
 
-    def payload_digests(self) -> tuple[str, str, str]:
+    def payload_digests(self) -> tuple[str, str]:
         return (
             self._record_digest.hexdigest(),
             self._event_digest.hexdigest(),
-            self._edge_digest.hexdigest(),
         )
 
 
@@ -317,7 +313,7 @@ def _admitted_members(
 ) -> Iterator[tuple[str, Any]]:
     from daecore.memory.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
     from daecore.memory.reference_cleanup import scrub_event_fields, scrub_record_fields
-    from daecore.memory.schema import MemoryEdge, MemoryEvent, MemoryRecord
+    from daecore.memory.schema import MemoryEvent, MemoryRecord
 
     unavailable = admission.unavailable
     for kind, data in _staged_members(state):
@@ -342,12 +338,6 @@ def _admitted_members(
                 scrub_event_fields(event, unavailable)
             published.observe('event', event.to_dict())
             yield ('event', event)
-        elif kind == MEMBER_EDGE:
-            edge = MemoryEdge.from_dict(data)
-            if edge.source_id in unavailable or edge.target_id in unavailable:
-                continue
-            published.observe('edge', edge.to_dict())
-            yield ('edge', edge)
 
 
 # ---------------------------------------------------------------------------
@@ -564,7 +554,7 @@ def _publish_fenced(
                 report('indexed', f'{index_chunk_count} chunk(s) in the rebuilt index')
                 crashpoint('transfer-indexed-pre-verify')
 
-                record_payloads, event_payloads, edge_payloads = published.payload_digests()
+                record_payloads, event_payloads = published.payload_digests()
                 identity = {
                     'schema_version': PUBLICATION_RECEIPT_SCHEMA_VERSION,
                     'counts': dict(published.counts),
@@ -573,7 +563,6 @@ def _publish_fenced(
                     'current_ids_sha256': identity_sha256(published.current_ids),
                     'record_payloads_sha256': record_payloads,
                     'event_payloads_sha256': event_payloads,
-                    'edge_payloads_sha256': edge_payloads,
                     'index_memory_count': len(published.current_ids),
                     'index_memory_ids_sha256': identity_sha256(published.current_ids),
                 }
@@ -684,7 +673,6 @@ def _publish_store(
             'records': counts['records'],
             'converted_records': published.converted,
             'events': counts['events'],
-            'edges': counts['edges'],
         }
         return published, admission
     finally:
