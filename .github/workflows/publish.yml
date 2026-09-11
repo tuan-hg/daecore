@@ -30,6 +30,7 @@ permissions:
 
 jobs:
   build:
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -70,6 +71,15 @@ jobs:
           else
             python scripts/build_release.py
           fi
+
+      - name: Verify the published native dependency
+        if: github.event_name == 'release'
+        # A release must install from the public index without a compiler or
+        # a private wheel directory. Publish the checked companion first.
+        run: |
+          python -m pip install --index-url https://pypi.org/simple --only-binary=daecore-core dist/packages/*.whl
+          python -m pip check
+          python native/smoke.py
 
       - name: Upload release custody bundle
         # The publishing job re-verifies these exact bytes against the

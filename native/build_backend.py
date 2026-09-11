@@ -1,0 +1,293 @@
+"""Build one precompiled storage dependency from checksum-bound upstream sources.
+
+The driver and Rust module use the same CPython/platform wheel tag. Only source
+builders need Rust, a C compiler and the build requirements; ordinary installs
+consume the finished wheel. No upstream patches or compatibility drivers run
+inside an installation.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import sysconfig
+import tarfile
+import time
+import urllib.request
+from contextlib import chdir
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import maturin
+from maturin import get_requires_for_build_wheel as get_requires_for_build_wheel
+from maturin import prepare_metadata_for_build_wheel as prepare_metadata_for_build_wheel
+
+ROOT = Path(__file__).resolve().parent
+WRAPPER = (
+    'https://files.pythonhosted.org/packages/ae/c1/414003d77549c444bafd636149ab3ace6f4e2cb4666c9955d54ad62096cb/sqlcipher3-0.6.2.tar.gz',
+    'a2b675289ba8889f389625a21f3a01f1ff159a551b5b88fba8fd92da0e02380a',
+)
+CIPHER = (
+    'https://codeload.github.com/sqlcipher/sqlcipher/tar.gz/810db22f575ee7cf94ea96a3e91622b5fcece3dc',
+    '0263d97b99b679d1c538c5ed07397979627bef67441bc0a384729e645d882a65',
+)
+OPENSSL = 'openssl/3.5.8#19f279813c32a9d544795e4a7853cf09'
+
+
+def _run(command, *, cwd=None, capture=False):
+    return subprocess.run(command, cwd=cwd or ROOT, check=True, text=True,
+                          stdout=subprocess.PIPE if capture else None).stdout
+
+
+def _source(root, label, declaration):
+    url, digest = declaration
+    archive = root / f'{label}-{digest[:16]}.tar.gz'
+    if not archive.exists():
+        partial = archive.with_suffix('.download')
+        with urllib.request.urlopen(url, timeout=120) as response, partial.open('wb') as output:
+            shutil.copyfileobj(response, output)
+        with partial.open('rb') as handle:
+            if hashlib.file_digest(handle, 'sha256').hexdigest() != digest:
+                raise RuntimeError(f'{label} download checksum differs from its declared source')
+        partial.replace(archive)
+    with archive.open('rb') as handle:
+        if hashlib.file_digest(handle, 'sha256').hexdigest() != digest:
+            raise RuntimeError(f'{label} cached source checksum differs from its declaration')
+    destination = root / f'{label}-{digest[:16]}'
+    if not destination.exists():
+        # A cancelled extraction must never become a reusable source tree.
+        with TemporaryDirectory(prefix=f'{label}-extract-', dir=root) as temporary:
+            with tarfile.open(archive) as source:
+                source.extractall(temporary, filter='data')
+            for attempt in range(7):
+                try:
+                    Path(temporary).rename(destination)
+                    break
+                except PermissionError:
+                    if attempt == 6:
+                        raise
+                    # Windows scanners can briefly retain the extracted directory.
+                    time.sleep(0.1 * 2**attempt)
+    children = list(destination.iterdir())
+    if len(children) != 1 or not children[0].is_dir():
+        raise RuntimeError(f'{label} source has an unexpected archive root')
+    return children[0]
+
+
+def _compiler_environment():
+    if sys.platform == 'win32':
+        installer = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
+        if not installer.is_file():
+            raise RuntimeError('Building daecore-core requires the Visual Studio C++ Build Tools.')
+        installation = _run([
+            str(installer), '-latest', '-products', '*',
+            '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+            '-property', 'installationPath',
+        ], capture=True).strip()
+        setup = Path(installation) / 'VC/Auxiliary/Build/vcvarsall.bat'
+        if not installation or not setup.is_file():
+            raise RuntimeError('Building daecore-core requires the Visual Studio C++ workload.')
+        target = 'x86_arm64' if platform.machine().lower() == 'arm64' else 'x86_amd64'
+        # cmd's quoting rules differ from the C argument quoting used by
+        # subprocess for a list. Pass its command text through the shell once.
+        environment = subprocess.run(
+            f'call "{setup}" {target} >nul && set', shell=True, cwd=ROOT,
+            check=True, text=True, stdout=subprocess.PIPE,
+        ).stdout
+        for line in environment.splitlines():
+            name, separator, value = line.partition('=')
+            if separator and name:
+                os.environ[name.upper()] = value
+
+
+def _crypto(root):
+    # Build caches are local to this build unless an operator supplied one.
+    os.environ.setdefault('CONAN_HOME', str(root / 'conan'))
+    conan = [sys.executable, '-c', 'import sys; from conan.cli.cli import main; sys.exit(main(sys.argv[1:]))']
+    _run([*conan, 'profile', 'detect', '--exist-ok'])
+    output = root / 'crypto'
+    graph = json.loads(_run([
+        *conan, 'install', f'--requires={OPENSSL}', '--build=missing', '--format=json',
+        '--options=openssl/*:shared=False', '--options=openssl/*:no_zlib=True',
+        '--output-folder', str(output),
+    ], capture=True))
+    packages = [Path(node['package_folder']) for node in graph['graph']['nodes'].values()
+                if node.get('name') == 'openssl' and node.get('package_folder')]
+    if len(packages) != 1:
+        raise RuntimeError('the build did not resolve exactly one OpenSSL package')
+    return packages[0]
+
+
+def _amalgamation(root, source):
+    output = root / 'amalgamation'
+    output.mkdir(exist_ok=True)
+    if not (output / 'sqlite3.c').exists():
+        if sys.platform == 'win32':
+            _run(['nmake', '/nologo', '/f', str(source / 'Makefile.msc'), f'TOP={source}', 'sqlite3.c'], cwd=output)
+        else:
+            _run(['sh', str(source / 'configure'), '--disable-tcl'], cwd=output)
+            _run(['make', '-j2', 'sqlite3.c'], cwd=output)
+    return output
+
+
+def _driver(root, wrapper, amalgamation, crypto, package):
+    from setuptools import Distribution, Extension
+    from setuptools.command.build_ext import build_ext
+
+    destination = package / 'sqlcipher'
+    destination.mkdir(exist_ok=True)
+    for name in ('__init__.py', 'dbapi2.py'):
+        text = (wrapper / 'sqlcipher3' / name).read_bytes()
+        text = text.replace(b'from sqlcipher3.', b'from daecore_core.sqlcipher.')
+        text += b'\n# Imports relocated by Daecore; upstream behavior is unchanged.\n'
+        (destination / name).write_bytes(text)
+    sources = root / 'driver'
+    (sources / 'src').mkdir(parents=True, exist_ok=True)
+    (sources / 'vendor').mkdir(exist_ok=True)
+    for path in (wrapper / 'src').iterdir():
+        if path.suffix in ('.c', '.h'):
+            shutil.copy2(path, sources / 'src' / path.name)
+    for name in ('sqlite3.c', 'sqlite3.h'):
+        shutil.copy2(amalgamation / name, sources / 'vendor' / name)
+    macros = [(name, '1') for name in (
+        'SQLITE_ENABLE_FTS3', 'SQLITE_ENABLE_FTS3_PARENTHESIS', 'SQLITE_ENABLE_FTS4', 'SQLITE_ENABLE_FTS5',
+        'SQLITE_ENABLE_DBSTAT_VTAB', 'SQLITE_ENABLE_JSON1', 'SQLITE_ENABLE_LOAD_EXTENSION',
+        'SQLITE_ENABLE_RTREE', 'SQLITE_ENABLE_STAT4', 'SQLITE_ENABLE_UPDATE_DELETE_LIMIT',
+        'SQLITE_SOUNDEX', 'SQLITE_USE_URI', 'SQLITE_HAS_CODEC', 'SQLITE_THREADSAFE', 'HAVE_STDINT_H',
+    )]
+    macros.extend([
+        ('MODULE_NAME', '"daecore_core.sqlcipher.dbapi2"'), ('SQLITE_TEMP_STORE', '2'),
+        ('SQLITE_EXTRA_INIT', 'sqlcipher_extra_init'), ('SQLITE_EXTRA_SHUTDOWN', 'sqlcipher_extra_shutdown'),
+        ('SQLITE_MAX_VARIABLE_NUMBER', '250000'), ('SQLITE_DEFAULT_PAGE_SIZE', '4096'),
+        ('SQLITE_DEFAULT_CACHE_SIZE', '-8000'), ('inline', '__inline'),
+    ])
+    libraries = (['libcrypto', 'WS2_32', 'GDI32', 'ADVAPI32', 'CRYPT32', 'USER32']
+                 if sys.platform == 'win32' else ['crypto', 'm'])
+    module = Extension(
+        'daecore_core.sqlcipher._sqlite3',
+        # Relative source paths keep MSVC's object paths bounded; setuptools
+        # otherwise repeats the entire absolute source path beneath build_temp.
+        sources=[str(path.relative_to(sources)) for path in sorted((sources / 'src').glob('*.c'))]
+                + ['vendor/sqlite3.c'],
+        define_macros=macros, libraries=libraries,
+        include_dirs=['src', 'vendor', str(crypto / 'include')],
+        library_dirs=[str(crypto / 'lib')],
+    )
+    distribution = Distribution({'ext_modules': [module]})
+    command = build_ext(distribution)
+    command.build_lib = str(package.parent)
+    command.build_temp = str(root / 'objects')
+    command.force = True
+    command.ensure_finalized()
+    with chdir(sources):
+        command.run()
+    native = Path(command.get_ext_fullpath(module.name))
+    if not native.is_file() or native.parent.resolve() != destination.resolve():
+        raise RuntimeError('the driver was not built into its declared package')
+    return native
+
+
+def _licenses(wrapper, cipher, crypto, package):
+    destination = package / 'licenses'
+    destination.mkdir(exist_ok=True)
+    sources = [('sqlcipher3', wrapper), ('sqlcipher', cipher), ('openssl', crypto / 'licenses')]
+    metadata = json.loads(_run(['cargo', 'metadata', '--locked', '--format-version', '1'],
+                               cwd=package.parents[1], capture=True))
+    packages = {f"{item['name']}-{item['version']}": item for item in metadata['packages'] if item.get('source')}
+    sources.extend((f"{package['name']}-{package['version']}", Path(package['manifest_path']).parent)
+                   for package in metadata['packages'] if package.get('source'))
+    def notices(directory):
+        return [path for path in directory.iterdir() if path.is_file()
+                and path.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING', 'COPYRIGHT', 'NOTICE', 'AUTHORS'))]
+
+    repository_notices = {}
+    for item in packages.values():
+        files = notices(Path(item['manifest_path']).parent)
+        if item.get('repository') and any(path.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING')) for path in files):
+            repository_notices.setdefault((item['repository'], item.get('license')), files)
+    attribution = []
+    for name, directory in sources:
+        files = notices(directory)
+        item = packages.get(name, {})
+        if not any(path.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING')) for path in files):
+            # Workspace subcrates often omit their repository-level license.
+            # Use the same pinned repository's supplied notices when present.
+            inherited = repository_notices.get((item.get('repository'), item.get('license')))
+            if inherited:
+                files.extend(path for path in inherited if path not in files)
+            elif 'Apache-2.0' in (item.get('license') or ''):
+                # The crate explicitly grants this license. Include its full
+                # standard text and retain the crate's attribution below.
+                files.append(ROOT / 'LICENSE')
+            else:
+                raise RuntimeError(f'license text is missing for linked dependency {name}')
+        for path in files:
+            (destination / f'{name}-{path.name}').write_bytes(path.read_bytes())
+        attribution.append({'package': name, 'license': item.get('license'), 'repository': item.get('repository'),
+                            'authors': item.get('authors', []), 'files': [f'{name}-{path.name}' for path in files]})
+    (destination / 'attribution.json').write_text(json.dumps(attribution, indent=2) + '\n', encoding='utf-8')
+
+
+def _prepare():
+    names = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'pyproject.toml', 'build_backend.py', 'LICENSE', 'NOTICE', 'README.md',
+             'python/daecore_core/__init__.py']
+    names.extend(path.relative_to(ROOT).as_posix() for path in (ROOT / 'src').rglob('*') if path.is_file())
+    inputs = [(name, (ROOT / name).read_bytes()) for name in sorted(names)]
+    digest = hashlib.sha256()
+    for name, body in inputs:
+        digest.update(name.encode() + b'\0' + hashlib.sha256(body).digest())
+    identity = digest.hexdigest()[:16]
+    root = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve() / 'storage-build'
+    root = root / f'{sys.implementation.cache_tag}-{platform.machine()}-{identity}'
+    root.mkdir(parents=True, exist_ok=True)
+    stage = root / 'package'
+    stage.mkdir(exist_ok=True)
+    # Each interpreter builds in its own staging tree. Wheels can never pick
+    # up a sibling interpreter's extension or a stale in-place build.
+    for name, body in inputs:
+        target = stage / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+    package = stage / 'python' / 'daecore_core'
+    package.mkdir(parents=True, exist_ok=True)
+    wrapper, cipher = _source(root, 'wrapper', WRAPPER), _source(root, 'cipher', CIPHER)
+    _compiler_environment()
+    crypto = _crypto(root)
+    native = _driver(root, wrapper, _amalgamation(root, cipher), crypto, package)
+    _licenses(wrapper, cipher, crypto, package)
+    env = dict(os.environ, PYTHONPATH=str(stage / 'python'))
+    probe = (
+        'from daecore_core import sqlcipher; '
+        'c=sqlcipher.connect(":memory:"); '
+        'assert c.execute("PRAGMA cipher_version").fetchone()[0].startswith("4.17.0"), "unexpected SQLCipher"; '
+        'assert sqlcipher.Connection.__module__.startswith("daecore_core.sqlcipher"); c.close()'
+    )
+    subprocess.run([sys.executable, '-c', probe], cwd=root, env=env, check=True)
+    with native.open('rb') as handle:
+        digest = hashlib.file_digest(handle, 'sha256').hexdigest()
+    print(f'Qualified storage driver for {sysconfig.get_platform()}: {digest}', flush=True)
+    return stage
+
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    stage = _prepare()
+    previous = os.environ.get('CARGO_TARGET_DIR')
+    # Cargo can reuse a same-named crate's artifact from a different staging
+    # path. Bind its output directory to these exact inputs and interpreter.
+    os.environ['CARGO_TARGET_DIR'] = str(stage.parent / 'rust-target')
+    try:
+        with chdir(stage):
+            return maturin.build_wheel(wheel_directory, config_settings, metadata_directory)
+    finally:
+        if previous is None:
+            os.environ.pop('CARGO_TARGET_DIR', None)
+        else:
+            os.environ['CARGO_TARGET_DIR'] = previous
+
+
+def build_sdist(sdist_directory, config_settings=None):
+    return maturin.build_sdist(sdist_directory, config_settings)

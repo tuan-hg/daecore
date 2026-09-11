@@ -1,0 +1,20 @@
+Daecore native storage
+Copyright 2026 Daecore contributors
+
+This package combines Tantivy keyword search with SQLCipher encrypted storage.
+The SQLCipher Python wrapper comes from Charles Leifer's sqlcipher3 project,
+which includes Gerhard Haring's pysqlite work. Its imports and extension module
+namespace are changed to daecore_core.sqlcipher. The upstream C sources are
+otherwise unchanged. SQLCipher comes from Zetetic, LLC and its contributors;
+SQLite is in the public domain. OpenSSL supplies the cryptographic primitives.
+
+Tantivy, PyO3 and their linked Rust dependencies retain their original licenses.
+The complete third-party license texts accompany the binary in
+daecore_core/licenses. Source URLs and checksums are fixed in the build backend
+and Cargo.lock; the package version is defined once in Cargo.toml.
+
+Apache DataSketches Rust
+Copyright 2025 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).

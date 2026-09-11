@@ -53,6 +53,11 @@ def publish_workflow() -> dict:
     return _load(PUBLISH_WORKFLOW)
 
 
+@pytest.fixture(scope='module')
+def all_workflows():
+    return [(_load(path), path.stem) for path in sorted(WORKFLOWS.glob('*.yml'))]
+
+
 def _steps(workflow: dict):
     for job_name, job in workflow.get('jobs', {}).items():
         for step in job.get('steps', []) or []:
@@ -60,7 +65,7 @@ def _steps(workflow: dict):
 
 
 def test_no_step_converts_a_product_failure_into_success(
-    test_workflow, publish_workflow
+    all_workflows,
 ) -> None:
     """`|| true` and `continue-on-error` make a red run green.
 
@@ -69,7 +74,7 @@ def test_no_step_converts_a_product_failure_into_success(
     by reading the workflow.
     """
     offenders = []
-    for workflow, label in ((test_workflow, 'test'), (publish_workflow, 'publish')):
+    for workflow, label in all_workflows:
         for job_name, job in workflow.get('jobs', {}).items():
             if job.get('continue-on-error'):
                 offenders.append(f'{label}:{job_name} sets continue-on-error')
@@ -87,32 +92,59 @@ def test_no_step_converts_a_product_failure_into_success(
     assert not offenders, offenders
 
 
-def test_every_action_is_pinned_to_a_commit(test_workflow, publish_workflow) -> None:
+def test_every_action_is_pinned_to_a_commit(all_workflows) -> None:
     unpinned = [
         f'{label}:{job_name}: {step["uses"]}'
-        for workflow, label in ((test_workflow, 'test'), (publish_workflow, 'publish'))
+        for workflow, label in all_workflows
         for job_name, step in _steps(workflow)
         if 'uses' in step and not _SHA_PIN.match(str(step['uses']).strip())
     ]
+    for workflow, label in all_workflows:
+        for name, job in workflow.get('jobs', {}).items():
+            if 'uses' not in job:
+                continue
+            target = str(job['uses'])
+            if target.startswith('./.github/workflows/'):
+                assert (WORKFLOWS / target.removeprefix('./.github/workflows/')).is_file()
+            elif not _SHA_PIN.match(target):
+                unpinned.append(f'{label}:{name}: {target}')
     assert not unpinned, unpinned
+
+
+def test_every_workflow_limits_publishing_authority_to_a_release(all_workflows):
+    for workflow, label in all_workflows:
+        assert workflow.get('permissions') == {'contents': 'read'}, label
+        for name, job in workflow.get('jobs', {}).items():
+            publishes = any('pypi-publish' in str(step.get('uses', '')) for step in job.get('steps', []))
+            privileged = bool(job.get('environment')) or any(
+                value == 'write' for value in job.get('permissions', {}).values()
+            )
+            if not (publishes or privileged):
+                continue
+            assert publishes and privileged, (label, name)
+            assert job['permissions'] == {'contents': 'read', 'id-token': 'write'}, (label, name)
+            assert 'release' in workflow['on'], (label, name)
+            if set(workflow['on']) != {'release'}:
+                assert job.get('if') == "github.event_name == 'release'", (label, name)
 
 
 def test_verification_jobs_are_independent_of_each_other(test_workflow) -> None:
     """One failure must not suppress every other piece of evidence.
 
-    Only the aggregator may depend on the verification jobs, and only the wheel
-    job may depend on the builder — that one is a genuine data dependency,
-    since it exercises the exact artifact custody attested to rather than
-    rebuilding an unbound substitute.
+    Source and installed tests consume the native wheels from this candidate;
+    wheel checks also consume the attested main package. Other checks remain
+    independent so a lint failure cannot suppress runtime evidence.
     """
-    allowed = {'ci-gate', 'wheel-smoke'}
+    allowed = {'ci-gate', 'wheel-smoke', 'source-suite', 'architecture'}
     coupled = {
         name: job['needs']
         for name, job in test_workflow['jobs'].items()
         if job.get('needs') and name not in allowed
     }
     assert not coupled, coupled
-    assert test_workflow['jobs']['wheel-smoke']['needs'] == 'package'
+    assert set(test_workflow['jobs']['wheel-smoke']['needs']) == {'package', 'native'}
+    for name in ('source-suite', 'architecture'):
+        assert test_workflow['jobs'][name]['needs'] == 'native'
 
 
 def test_a_single_stable_aggregator_reports_the_verdict(test_workflow) -> None:
@@ -170,13 +202,32 @@ def test_the_full_source_suite_installs_its_collection_dependencies(
         )
 
 
-def test_every_job_bounds_its_own_runtime(test_workflow) -> None:
+def test_every_job_bounds_its_own_runtime() -> None:
     """A hung job must time out rather than occupy a runner until the cap."""
-    unbounded = [
-        name for name, job in test_workflow['jobs'].items()
-        if 'timeout-minutes' not in job
-    ]
-    assert not unbounded, unbounded
+    paths = tuple(WORKFLOWS.glob('*.yml'))
+    for path in paths:
+        for name, job in _load(path)['jobs'].items():
+            if 'uses' in job:
+                target = job['uses'].removeprefix('./.github/workflows/')
+                assert WORKFLOWS / target in paths, f'{path.name}:{name} calls an unchecked workflow'
+            else:
+                assert job.get('timeout-minutes', 0) > 0, f'{path.name}:{name} has no runtime bound'
+
+
+def test_other_platform_build_failures_do_not_skip_available_runtime_checks(test_workflow):
+    for name in ('source-suite', 'architecture'):
+        assert test_workflow['jobs'][name]['if'] == '${{ !cancelled() }}'
+    assert test_workflow['jobs']['wheel-smoke']['if'] == "${{ !cancelled() && needs.package.result == 'success' }}"
+
+
+def test_main_release_requires_a_public_native_wheel(publish_workflow):
+    steps = publish_workflow['jobs']['build']['steps']
+    gate = next(i for i, step in enumerate(steps) if '--only-binary=daecore-core' in step.get('run', ''))
+    upload = next(i for i, step in enumerate(steps) if 'upload-artifact' in step.get('uses', ''))
+    assert gate < upload
+    assert steps[gate]['if'] == "github.event_name == 'release'"
+    assert '--index-url https://pypi.org/simple' in steps[gate]['run']
+    assert 'native/smoke.py' in steps[gate]['run']
 
 
 def test_verification_never_requests_write_or_publishing_permission(

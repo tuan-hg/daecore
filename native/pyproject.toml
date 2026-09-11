@@ -1,0 +1,37 @@
+[build-system]
+requires = ["maturin>=1.9,<2", "setuptools>=77", "conan>=2.12,<3"]
+build-backend = "build_backend"
+backend-path = ["."]
+
+[project]
+name = "daecore-core"
+dynamic = ["version"]
+description = "Daecore's encrypted storage and native keyword search"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "daecore_core._native"
+features = ["pyo3/extension-module"]
+locked = true
+include = [
+    { path = "build_backend.py", format = "sdist" },
+    { path = "rust-toolchain.toml", format = "sdist" },
+    { path = "smoke.py", format = "sdist" },
+    { path = "python/daecore_core/sqlcipher/**", format = "wheel" },
+    { path = "python/daecore_core/licenses/**", format = "wheel" },
+]
+exclude = ["**/__pycache__/**", "**/*.pyc"]
+
+[tool.cibuildwheel]
+build = ["cp312-*", "cp313-*"]
+skip = ["*-musllinux_*", "*-win32", "*-manylinux_i686"]
+test-command = "python {project}/smoke.py"
+
+[tool.cibuildwheel.linux]
+manylinux-x86_64-image = "manylinux_2_28"
+before-all = "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none"
+environment = { PATH = "$HOME/.cargo/bin:$PATH" }

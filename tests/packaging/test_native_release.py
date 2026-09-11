@@ -1,0 +1,124 @@
+"""The companion release refuses incomplete or mismatched platform artifacts."""
+from __future__ import annotations
+
+import importlib.util
+import io
+import tarfile
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2] / 'native'
+
+
+@pytest.fixture
+def release(tmp_path):
+    spec = importlib.util.spec_from_file_location('native_release', ROOT / 'check_release.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    for python in ('cp312', 'cp313'):
+        for platform in ('manylinux_2_28_x86_64', 'win_amd64', 'macosx_10_13_x86_64', 'macosx_11_0_arm64'):
+            wheel = tmp_path / f'daecore_core-0.1.0-{python}-{python}-{platform}.whl'
+            suffix = 'pyd' if platform == 'win_amd64' else 'so'
+            with ZipFile(wheel, 'w') as archive:
+                archive.writestr('daecore_core-0.1.0.dist-info/METADATA', 'Name: daecore-core\nVersion: 0.1.0\n')
+                archive.writestr('daecore_core-0.1.0.dist-info/WHEEL', f'Wheel-Version: 1.0\nTag: {python}-{python}-{platform}\n')
+                archive.writestr('daecore_core-0.1.0.dist-info/licenses/NOTICE', 'notices')
+                archive.writestr(f'daecore_core/_native.{suffix}', b'component')
+                archive.writestr(f'daecore_core/sqlcipher/_sqlite3.{suffix}', b'component')
+                archive.writestr('daecore_core/sqlcipher/dbapi2.py', b'wrapper')
+                archive.writestr('daecore_core/licenses/attribution.json', '[]')
+    paths = [ROOT / name for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'pyproject.toml', 'LICENSE', 'NOTICE', 'README.md')]
+    paths.extend(ROOT.glob('*.py'))
+    paths.extend((ROOT / 'src').rglob('*.rs'))
+    paths.extend((ROOT / 'python').rglob('*.py'))
+    with tarfile.open(tmp_path / 'daecore_core-0.1.0.tar.gz', 'w:gz') as archive:
+        for path in paths:
+            body = path.read_bytes()
+            info = tarfile.TarInfo('daecore_core-0.1.0/' + path.relative_to(ROOT).as_posix())
+            info.size = len(body)
+            archive.addfile(info, io.BytesIO(body))
+    return module, tmp_path
+
+
+def test_release_requires_every_platform_and_both_native_components(release):
+    module, directory = release
+    module.check(directory, '0.1.0')
+    wheel = next(directory.glob('*-win_amd64.whl'))
+    wheel.unlink()
+    with pytest.raises(ValueError, match='all eight'):
+        module.check(directory, '0.1.0')
+
+
+def test_release_refuses_a_platform_wheel_with_no_encryption_driver(release):
+    module, directory = release
+    path = next(directory.glob('*.whl'))
+    with ZipFile(path) as archive:
+        files = {name: archive.read(name) for name in archive.namelist() if '/_sqlite3.' not in name}
+    with ZipFile(path, 'w') as archive:
+        for name, body in files.items():
+            archive.writestr(name, body)
+    with pytest.raises(ValueError, match='two native components'):
+        module.check(directory, '0.1.0')
+
+
+def test_release_refuses_a_renamed_wheel_with_different_tags(release):
+    module, directory = release
+    path = next(directory.glob('*-win_amd64.whl'))
+    path.rename(path.with_name(path.name.replace('win_amd64', 'win_arm64')))
+    with pytest.raises(ValueError, match='tags differ'):
+        module.check(directory, '0.1.0')
+
+
+def test_release_refuses_an_unsupported_macos_architecture(release):
+    module, directory = release
+    path = next(directory.glob('*macosx_10_13_x86_64.whl'))
+    with ZipFile(path) as archive:
+        files = {name: archive.read(name) for name in archive.namelist()}
+    wheel = next(name for name in files if name.endswith('/WHEEL'))
+    files[wheel] = files[wheel].replace(b'x86_64', b'universal2')
+    changed = path.with_name(path.name.replace('x86_64', 'universal2'))
+    with ZipFile(changed, 'w') as archive:
+        for name, body in files.items():
+            archive.writestr(name, body)
+    path.unlink()
+    with pytest.raises(ValueError, match='unexpected or repeated'):
+        module.check(directory, '0.1.0')
+
+
+@pytest.mark.parametrize('damage', ['missing', 'symlink', 'changed'])
+def test_release_checks_actual_source_members(release, damage):
+    module, directory = release
+    path = next(directory.glob('*.tar.gz'))
+    target = 'daecore_core-0.1.0/src/scoring.rs'
+    with tarfile.open(path) as archive:
+        entries = [(member, archive.extractfile(member).read()) for member in archive.getmembers()]
+    with tarfile.open(path, 'w:gz') as archive:
+        for member, body in entries:
+            if member.name == target:
+                if damage == 'missing':
+                    continue
+                if damage == 'symlink':
+                    member.type = tarfile.SYMTYPE
+                    member.linkname = 'index.rs'
+                    member.size = 0
+                    body = b''
+                else:
+                    body += b'// changed after the release\n'
+                    member.size = len(body)
+            archive.addfile(member, io.BytesIO(body))
+    with pytest.raises(ValueError, match='source archive'):
+        module.check(directory, '0.1.0')
+
+
+def test_native_ci_builds_the_same_wheels_consumed_by_source_ci():
+    import yaml
+
+    workflow = yaml.safe_load((ROOT.parent / '.github/workflows/core-build.yml').read_text())
+    assert set(workflow['jobs']['wheels']['strategy']['matrix']['os']) == {
+        'ubuntu-latest', 'windows-latest', 'macos-latest', 'macos-15-intel',
+    }
+    for job in workflow['jobs'].values():
+        assert 'environment' not in job and 'permissions' not in job
+        assert not job.get('continue-on-error')

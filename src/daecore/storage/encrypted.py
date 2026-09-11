@@ -1,6 +1,6 @@
 """SQLCipher integration for Daecore encrypted canonical storage.
 
-Public helpers wrap the ``sqlcipher3`` driver with the PRAGMA chain
+Public helpers wrap the bundled SQLCipher driver with the PRAGMA chain
 required by the storage layer (composition with the concurrency spec):
 
   PRAGMA key = "x'<hex>'"          -- 256-bit raw key
@@ -12,9 +12,7 @@ required by the storage layer (composition with the concurrency spec):
 Failure modes (F-encstore-*) surface as
 :class:`EncryptedDbUnavailable` so callers can map to operator-visible
 remediation. The driver-specific exceptions
-(``sqlcipher3.DatabaseError``, ``sqlcipher3.OperationalError``) are
-wrapped at the boundary; callers should not need to import
-``sqlcipher3`` directly.
+are wrapped at the boundary; callers use this module's exception groups.
 
 Higher layers choose durability by role: the canonical generated-memory store
 uses ``FULL`` so an acknowledged write survives abrupt process or power loss;
@@ -28,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 try:
-    import sqlcipher3 as _sqlcipher
+    from daecore_core import sqlcipher as _sqlcipher
 except ImportError as _exc:  # pragma: no cover — exercised via test_encrypted_open
     _sqlcipher = None
     _sqlcipher_import_error: ImportError | None = _exc
@@ -39,7 +37,7 @@ else:
 # Unified DB-error classes for SQLCipher serving connections and the narrow
 # stdlib sqlite probes used to prove that encrypted artifacts are unreadable
 # without a key. This is an exception boundary, not a plaintext serving path:
-# sqlcipher3's hierarchy does NOT subclass stdlib sqlite3.Error.
+# SQLCipher's hierarchy does NOT subclass stdlib sqlite3.Error.
 DB_ERRORS: tuple[type[BaseException], ...] = (
     (sqlite3.Error, _sqlcipher.Error) if _sqlcipher is not None else (sqlite3.Error,)
 )
@@ -63,8 +61,8 @@ class EncryptedDbUnavailable(RuntimeError):
 def _ensure_driver_loaded() -> None:
     if _sqlcipher is None:
         raise EncryptedDbUnavailable(
-            'sqlcipher3 driver is not installed; cannot open encrypted store. '
-            'Reinstall daecore with the sqlcipher extra or check the venv at '
+            'Daecore storage driver is not available; cannot open encrypted store. '
+            'Reinstall Daecore and its required storage dependency; import failed with '
             f'{_sqlcipher_import_error!r}.'
         )
 
@@ -160,6 +158,7 @@ def open_encrypted_db(
     *,
     mode: str = 'active',
     durability: str = 'normal',
+    connection_factory=None,
 ) -> Any:
     """Open a SQLCipher database at ``path`` with the given key and access mode.
 
@@ -198,14 +197,16 @@ def open_encrypted_db(
     else:
         connect_target = path.resolve().as_uri() + '?mode=ro'
         connect_kwargs = {'check_same_thread': False, 'uri': True}
+    if connection_factory is not None:
+        connect_kwargs['factory'] = connection_factory
     try:
         conn = _sqlcipher.connect(connect_target, **connect_kwargs)
     except _sqlcipher.OperationalError as exc:
         raise EncryptedDbUnavailable(
             f'cannot open encrypted database at {path}: {exc}'
         ) from exc
-    # sqlcipher3 ships its own Row class; sqlite3.Row is not compatible
-    # with sqlcipher3.dbapi2 cursors and raises TypeError on coercion.
+    # The bundled driver has its own Row class; sqlite3.Row is incompatible
+    # with its cursors and raises TypeError on coercion.
     conn.row_factory = _sqlcipher.Row
     try:
         _apply_pragma_chain(

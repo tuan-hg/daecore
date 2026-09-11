@@ -1,0 +1,56 @@
+# Daecore native storage
+
+`daecore-core` supplies Tantivy keyword search and SQLCipher in one Python wheel.
+Daecore pins this dependency. Supported platform wheels require no compiler on the
+user's computer. There is no separate search service or plaintext search directory:
+Daecore stores the keyword components inside its encrypted database transaction.
+
+The package version has one owner, `Cargo.toml`. `Cargo.lock` fixes Rust dependencies;
+`build_backend.py` fixes the SQLCipher source, its Python wrapper, and the OpenSSL
+recipe. The wrapper is installed under `daecore_core.sqlcipher`, so Daecore loads
+one encryption driver. SQLCipher's existing encrypted-file format is unchanged.
+An index-layout change is governed by Daecore's index schema, not a second native
+format counter.
+
+## Development
+
+Native source builds require Rust, a C compiler, make, and Perl. Windows also needs
+the Visual Studio C++ build tools. Python build requirements are installed by pip;
+Conan builds or fetches the pinned static OpenSSL dependency.
+
+From the repository root, with the development interpreter:
+
+```text
+python -m pip wheel ./native --no-deps --wheel-dir core-wheels
+python -m pip install --no-index --find-links core-wheels daecore-core
+python native/smoke.py
+```
+
+Build artifacts go under `CARGO_TARGET_DIR`, or `native/target` if unset. Downloaded
+sources are checksum checked before reuse. Set `CONAN_HOME` to select a build cache;
+otherwise the backend uses a cache inside its build directory. No build tools or
+downloaded source trees are shipped in the wheel. License notices accompany both
+native components and their dependencies.
+
+Run storage and retrieval tests from the Daecore source tree after installing the
+wheel. The companion smoke checks encryption, keyed reopen, refusal without a key,
+and the keyword tokenizer. It does not replace Daecore's transaction, recovery,
+ranking, or scale checks.
+
+## Release
+
+`core-build.yml` builds and tests CPython 3.12 and 3.13 wheels on Windows x64,
+Linux x64, and both macOS architectures. The same workflow supplies candidate
+wheels to Daecore's source and installed-package CI jobs. Linux wheels use the
+manylinux 2.28 baseline. A source archive remains available to source builders.
+Package metadata limits installation to these two Python minors.
+
+Publish a companion release with a `core-v<version>` tag after reviewing its
+platform results. `core-publish.yml` checks the tag, all eight wheels, their
+metadata, required components, notices, and source archive before publication.
+Configure the PyPI project `daecore-core` with that workflow as its trusted
+publisher and the protected `core-release` GitHub environment. Publish this
+dependency before releasing a Daecore package that requires it. Main-package tags
+remain `v<version>`.
+The main release gate installs its wheel from PyPI with a binary-only native
+dependency and runs the native smoke check before publishing.

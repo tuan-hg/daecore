@@ -98,7 +98,7 @@ def test_relay_module_source_has_no_daecore_or_thirdparty_import():
         "pydantic_core",
         "rpds",
         "watchfiles",
-        "sqlcipher3",
+        "daecore_core",
         "onnxruntime",
     }
     tree = ast.parse(RELAY_FILE.read_text(encoding="utf-8"))

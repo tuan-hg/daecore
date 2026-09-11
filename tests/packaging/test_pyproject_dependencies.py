@@ -68,15 +68,14 @@ def test_rich_is_declared_as_base_runtime_dependency() -> None:
     assert any(dep.startswith('rich>=') for dep in deps)
 
 
-def test_sqlcipher_driver_is_declared_as_base_runtime_dependency() -> None:
-    """SQLCipher is a base dep — the memory authority, backup, and transfer
-    paths import it unconditionally; a default install needs it
-    reachable without an extras dance.
-    """
+def test_native_storage_is_one_pinned_runtime_dependency() -> None:
+    """Encryption and keyword search ship together, with no alternate driver."""
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 
-    deps = data['project']['dependencies']
-    assert any(dep.startswith('sqlcipher3>=') for dep in deps)
+    deps = {Requirement(raw).name: Requirement(raw) for raw in data['project']['dependencies']}
+    native = tomllib.loads((ROOT / 'native' / 'Cargo.toml').read_text(encoding='utf-8'))
+    assert str(deps['daecore-core'].specifier) == f"=={native['package']['version']}"
+    assert {'sqlcipher3', 'sqlcipher3-wheels', 'tantivy'}.isdisjoint(deps)
 
 
 def test_uv_is_declared_as_base_runtime_dependency() -> None:

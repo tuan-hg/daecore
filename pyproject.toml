@@ -13,7 +13,7 @@ name = "daecore"
 dynamic = ["version"]
 description = "Local memory infrastructure for AI agents. Semantic recall over markdown corpora via MCP — hybrid BM25 + dense + cross-encoder rerank."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.14"
 license = "Apache-2.0"
 # NOTICE attributes the model artifacts fetched at runtime and their licenses.
 license-files = ["LICENSE", "NOTICE"]
@@ -39,6 +39,8 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
 dependencies = [
+    # One prebuilt package supplies keyword search and encrypted storage.
+    "daecore-core==0.1.0",
     # Runtime/update replacement compares release and prerelease identities
     # with PEP 440 semantics before allowing a daemon drain.
     "packaging>=24",
@@ -73,9 +75,10 @@ dependencies = [
     "tokenizers>=0.20,<1",
     # numpy upper bound deliberately unpinned: fastembed 0.8.0 requires
     # numpy>=2.1 on Python 3.13 while the broader ecosystem has settled
-    # past the 1.x→2.x ABI break. The 1.24 floor is the API surface this
-    # codebase relies on.
-    "numpy>=1.24",
+    # past the 1.x→2.x ABI break. The 2.0 floor is the API surface this
+    # codebase relies on: the coarse dense stage scans sign codes with
+    # `numpy.bitwise_count`, which 1.x does not provide.
+    "numpy>=2.0",
     # Human-facing terminal surfaces (status and Doctor tables plus
     # install/refresh progress) use Rich. MCP tools and hooks must keep
     # stdout plain JSON/text and import Rich only on human CLI paths.
@@ -105,11 +108,6 @@ dependencies = [
     # meaningful idle cost; keeping it in the base runtime also ensures the
     # side-by-side updater cannot silently drop live reindex.
     "watchdog>=4.0",
-    # SQLCipher driver for encrypted canonical storage. It is a base
-    # dependency because the memory authority, retrieval index, backup, and
-    # continuity-transfer paths all require encrypted storage
-    # support reachable without an extras dance.
-    "sqlcipher3>=0.6.2",
     # uv ships as a base dependency so `daecore update`'s incremental dep-sync
     # always has the fast installer available, even when the operator has no uv
     # on PATH. uv hardlinks from a shared wheel cache instead of pip's
@@ -135,9 +133,8 @@ dependencies = [
 # builds a fresh runtime, installs the fixed base then the provider overlay,
 # and proves the realized provider before activation.
 #
-# BM25 lives in SQLite FTS5 (no `bm25s` dep needed); scipy is only used
-# by the eval harness (bootstrap CIs), so it lives in the [eval] extras
-# instead of the wheel's runtime deps.
+# Keyword search ships in daecore-core. Scipy is used only by evaluation
+# and belongs in the [eval] extras.
 
 [project.optional-dependencies]
 # Query-time deps for loading a custom-trained embedder/reranker configured in
@@ -225,12 +222,15 @@ path = "src/daecore/_version.py"
 
 [tool.hatch.build]
 # Excludes apply to BOTH wheel and sdist.
+# Do not walk private evidence or compiler caches merely to exclude each file.
+skip-excluded-dirs = true
 exclude = [
     "**/__pycache__",
     "**/*.pyc",
     "**/.DS_Store",
     "tests/**",
     "eval/**",
+    "native/**",
     ".github/**",
     ".venv/**",
     "attic/**",
