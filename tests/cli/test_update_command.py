@@ -231,7 +231,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                     side_effect=lambda: promoted_target[0],
                 ))
                 patches.enter_context(mock.patch.object(
-                    up, '_build_wheel_once', return_value=None,
+                    up, '_build_source_wheels', return_value=contextlib.nullcontext(None),
                 ))
                 patches.enter_context(mock.patch(
                     'daecore.daemon.update.poll_pypi_latest',
@@ -474,7 +474,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertTrue(str(request.predecessor_exe).endswith('daecore.exe')
                         or str(request.predecessor_exe).endswith('daecore'))
 
-    def test_source_build_wheel_once_feeds_a_pip_install_closure(self):
+    def test_source_wheels_feed_a_pip_install_closure(self):
         # A local --source tree builds its wheel exactly once and hands the
         # transition owner a REAL pip_install closure (not None) — the
         # `_runtime_pip_install` seam wires up. Distinct from the published
@@ -501,8 +501,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
                      side_effect=_committed_transition(requests, promoted),
                  ), \
                  mock.patch.object(
-                     up, '_build_wheel_once',
-                     return_value=('C:/fake/daecore-9.9.9-py3-none-any.whl', '9.9.9'),
+                     up, '_build_source_wheels',
+                     return_value=contextlib.nullcontext((('C:/fake/daecore-9.9.9-py3-none-any.whl',), '9.9.9')),
                  ) as build_once, \
                  mock.patch(
                      'daecore.inference.accelerator.detect_runtime_mode',
@@ -519,7 +519,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
     def test_published_spec_never_builds_a_wheel_and_passes_no_pip_install_override(self):
         # No --source, no recorded source receipt -> the published `daecore`
-        # spec: `_build_wheel_once` is still called (unconditionally) but its
+        # spec: `_build_source_wheels` is still called (unconditionally) but its
         # own `os.path.isdir` guard makes it a real no-op (no wheel built, no
         # subprocess spawned) -- left UNMOCKED here on purpose so that guard is
         # exercised for real. The owner must get pip_install=None so its OWN

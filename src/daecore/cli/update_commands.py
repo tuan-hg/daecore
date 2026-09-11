@@ -38,7 +38,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterable
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -201,8 +201,9 @@ def source_tree_hash(install_spec: str) -> str | None:
     template- or asset-only fix share a fingerprint with the
     installed build, so the no-op fast path would wrongly skip shipping it. Build
     noise (``__pycache__``/``*.pyc``/``.DS_Store``) is excluded so the hash is
-    deterministic. ``pyproject.toml`` is folded in (it drives the build itself).
-    Each file's repo-relative path is hashed too, so a rename alone changes it.
+    deterministic. Native source and package metadata inputs are included; the
+    native compiler's target directory is not. Each file's repo-relative path
+    is hashed too, so a rename alone changes it.
 
     A published install carries no inspectable tree → None → never short-circuits.
     """
@@ -214,17 +215,23 @@ def source_tree_hash(install_spec: str) -> str | None:
     if not src.is_dir():
         return None
     files: list[Path] = []
-    for path in src.rglob('*'):
-        if not path.is_file():
-            continue
-        if _HASH_SKIP_DIRS.intersection(path.parts):
-            continue
-        if path.suffix in _HASH_SKIP_SUFFIXES or path.name in _HASH_SKIP_NAMES:
-            continue
-        files.append(path)
-    pyproject = root / 'pyproject.toml'
-    if pyproject.exists():
-        files.append(pyproject)
+    native = root / 'native'
+    for directory in (src, native):
+        for current, directories, names in os.walk(directory):
+            # Do not traverse compiler output just to discard its individual files.
+            directories[:] = [
+                name for name in directories
+                if name not in _HASH_SKIP_DIRS and name != '.git'
+                and not (Path(current) == native and name == 'target')
+            ]
+            files.extend(
+                Path(current) / name for name in names
+                if Path(name).suffix not in _HASH_SKIP_SUFFIXES and name not in _HASH_SKIP_NAMES
+            )
+    files.extend(
+        root / name for name in ('pyproject.toml', 'README.md', 'LICENSE', 'NOTICE')
+        if (root / name).is_file()
+    )
     files.sort()
     digest = hashlib.sha256()
     for path in files:
@@ -625,35 +632,50 @@ def _uv_exe(venv_root: Path | None = None) -> str | None:
     return str(candidate) if candidate.exists() else None
 
 
-def _build_wheel_once(install_spec: str) -> tuple[str, str] | None:
-    """Build the daecore wheel from a LOCAL tree once; return (wheel_path, version).
+@contextmanager
+def _build_source_wheels(install_spec: str):
+    """Keep locally built distributions alive through installation, then clean up.
 
-    ``None`` when ``install_spec`` is a published package name — there is no local
-    tree to build and the default PyPI install seam handles it. Fail-loud on a
-    local tree that will not build: a ``--source`` update must never silently
-    fall back to the published ``daecore`` package (which is on no registry
-    pre-public and would fail with a confusing resolver error).
+    A checkout includes the compiled companion; a standalone Daecore source
+    archive does not. Build every local package present, without substituting a
+    registry version when its build fails. Published installs have no local work.
     """
     if not os.path.isdir(install_spec):
-        return None
-    import tempfile
-    wheel_dir = tempfile.mkdtemp(prefix='daecore-wheel-')
-    rc = _run(
-        [sys.executable, '-m', 'pip', 'wheel', '--no-deps', '-w', wheel_dir, install_spec],
-        check=False, quiet=True,
-    )
-    wheels = [n for n in os.listdir(wheel_dir) if n.endswith('.whl')] if rc == 0 else []
-    if not wheels:
-        raise RuntimeError(f'failed to build a daecore wheel from {install_spec}')
-    wheel = os.path.join(wheel_dir, wheels[0])
-    # daecore-<version>-py3-none-any.whl -> version is the second '-'-split field.
-    version = wheels[0].split('-')[1]
-    return wheel, version
+        yield None
+        return
+    from tempfile import TemporaryDirectory
+
+    from packaging.utils import parse_wheel_filename
+
+    source = Path(install_spec).resolve()
+    projects = [('daecore', source, 'Building the Python package')]
+    native = source / 'native'
+    if native.exists():
+        if not (native / 'pyproject.toml').is_file():
+            raise RuntimeError(f'compiled source is incomplete: {native / "pyproject.toml"} is missing')
+        projects.insert(0, ('daecore-core', native, 'Building the compiled core'))
+    with TemporaryDirectory(prefix='daecore-wheel-') as wheel_dir:
+        for name, project, label in projects:
+            with term.task(label, stream=sys.stdout):
+                rc = _run(
+                    [sys.executable, '-m', 'pip', 'wheel', '--no-deps', '-w', wheel_dir, str(project)],
+                    check=False, quiet=True,
+                )
+            if rc != 0:
+                raise RuntimeError(f'failed to build {name} from {project}; see the build error above')
+        wheels = sorted(Path(wheel_dir).glob('*.whl'))
+        try:
+            identities = [parse_wheel_filename(path.name) for path in wheels]
+        except ValueError as exc:
+            raise RuntimeError('source build produced an invalid wheel filename') from exc
+        if sorted(item[0] for item in identities) != sorted(name for name, _, _ in projects):
+            raise RuntimeError('source build did not produce exactly the requested local packages')
+        version = next(str(item[1]) for item in identities if item[0] == 'daecore')
+        yield tuple(str(path) for path in wheels), version
 
 
-def _runtime_pip_install(artifact: str):
-    """An ``install_side_by_side`` ``pip_install`` seam that installs a prebuilt
-    wheel (WITH its dependencies) into the fresh runtime venv.
+def _runtime_pip_install(artifacts: tuple[str, ...]):
+    """Install local wheels together, resolving their third-party dependencies.
 
     uv when available — it hardlinks from a shared cache instead of pip's
     copy+unpack, so a full fresh-venv dependency install stays fast (and avoids
@@ -666,9 +688,9 @@ def _runtime_pip_install(artifact: str):
         venv_python = str(_exe(venv_dir, 'python'))
         uv = _uv_exe()
         if uv:
-            _run([uv, 'pip', 'install', '--python', venv_python, artifact], quiet=True)
+            _run([uv, 'pip', 'install', '--python', venv_python, *artifacts], quiet=True)
         else:
-            _run([str(_venv_pip_executable(venv_dir)), 'install', artifact], quiet=True)
+            _run([str(_venv_pip_executable(venv_dir)), 'install', *artifacts], quiet=True)
     return _install
 
 
@@ -1044,9 +1066,11 @@ def cmd_update(args) -> int:
         if recovered is not None and recovered.status not in {'committed', 'failed-restored'}:
             term.step('fail', 'update recovery', detail=recovered.detail, stream=sys.stderr)
             return exit_codes.FAILED
-        rc = _cmd_update(
-            args, activate_flow=_activate_flow, update_lock=update_lock,
-        )
+        with ExitStack() as build_resources:
+            rc = _cmd_update(
+                args, activate_flow=_activate_flow, update_lock=update_lock,
+                build_resources=build_resources,
+            )
         if rail is not None and not rail.finished:
             rail.finish(
                 'complete' if rc == exit_codes.OK else 'failed',
@@ -1106,7 +1130,7 @@ def _select_target_profile(accelerator, profile_record, pre_python):
     )
 
 
-def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
+def _cmd_update(args, *, activate_flow=None, update_lock, build_resources: ExitStack) -> int:
     """Explicitly update Daecore side-by-side, then converge host templates.
 
     Side-by-side, never in place: the update runs FROM the current
@@ -1520,7 +1544,9 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
             detail='building the local source or selecting the newest stable release',
         )
     try:
-        built = _build_wheel_once(plan.install_spec)
+        built = build_resources.enter_context(_build_source_wheels(plan.install_spec))
+        if built is not None and source_tree_hash(plan.install_spec) != source_hash:
+            raise RuntimeError('source files changed during the build; retry from a stable checkout')
     except RuntimeError as e:
         term.step(
             'fail', 'could not build the update',
@@ -1528,13 +1554,13 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         )
         return exit_codes.FAILED
     if built is not None:
-        artifact, base_version = built
+        artifacts, base_version = built
         candidate_version = base_version
         # A same-version rebuild of a local tree (changed source, unchanged
         # version) must still land in a fresh runtime dir rather than no-op on
         # the version match, so disambiguate the dir by a source-content hash.
         target_version = f'{base_version}+src{source_hash}' if source_hash else base_version
-        pip_install = _runtime_pip_install(artifact)
+        pip_install = _runtime_pip_install(artifacts)
     else:
         if published_target_version is None:
             term.step(

@@ -7,6 +7,7 @@ lifecycle verdict each non-committed outcome earns.
 """
 from __future__ import annotations
 
+import contextlib
 import io
 import unittest
 from pathlib import Path
@@ -54,7 +55,7 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
              mock.patch.object(up, 'source_tree_hash', return_value=None), \
              mock.patch.object(up, '_published_code_current', return_value=False), \
              mock.patch.object(up, '_index_embedding_identity', **identity), \
-             mock.patch.object(up, '_build_wheel_once', return_value=None), \
+             mock.patch.object(up, '_build_source_wheels', return_value=contextlib.nullcontext(None)), \
              mock.patch.object(up, '_installed_version', return_value='9.9.8'), \
              mock.patch('daecore.daemon.runtime.current_target', return_value=None), \
              mock.patch('daecore.daemon.update.detect_seed_drift', return_value=None), \

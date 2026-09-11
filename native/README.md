@@ -37,6 +37,16 @@ wheel. The companion smoke checks encryption, keyed reopen, refusal without a ke
 and the keyword tokenizer. It does not replace Daecore's transaction, recovery,
 ranking, or scale checks.
 
+`daecore update --source <checkout>` builds both local packages and installs their
+wheels together. It does not need a published `daecore-core` when its source is
+present under `native/`. The same source-build tools listed above must be available.
+Third-party dependencies still resolve normally. Compiler caches remain reusable;
+temporary wheels are removed when the update finishes or fails. Native source
+changes affect update currency; generated files under `native/target/` do not.
+
+The standalone Daecore source archive contains only the Python package; updating
+from that archive resolves the separately distributed core dependency normally.
+
 ## Release
 
 `core-build.yml` builds and tests CPython 3.12 and 3.13 wheels on Windows x64,
