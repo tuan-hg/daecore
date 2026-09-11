@@ -18,7 +18,6 @@ from __future__ import annotations
 import errno
 import json
 import os
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -79,26 +78,12 @@ class HeldFileLock:
     def is_held(self) -> bool:
         return not self._released
 
-    def touch(self) -> None:
-        """Refresh the lock mtime as a non-authoritative progress hint."""
-        if self._released:
-            return
-        try:
-            os.utime(self.path, None)
-        except OSError:
-            pass
-
     def release(self) -> None:
         if self._released:
             return
         try:
             try:
                 _write_state(self._handle, {'pid': None, 'state': 'idle'})
-            except OSError:
-                pass
-            try:
-                stale = time.time() - 3600
-                os.utime(self.path, (stale, stale))
             except OSError:
                 pass
         finally:

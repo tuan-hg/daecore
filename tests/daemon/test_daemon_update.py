@@ -349,6 +349,31 @@ class SeedLauncherTests:
 
         assert (seed_site / "_daecore_entry.py").read_text(encoding="utf-8") == old
 
+    def test_update_refreshes_target_protocol_even_when_predecessor_is_current(
+        self, tmp_path, monkeypatch,
+    ):
+        from daecore.cli.update_commands import _refresh_stable_launcher
+
+        seed, target = tmp_path / "seed", tmp_path / "target"
+        seed_entry = self._site(seed) / "_daecore_entry.py"
+        target_entry = self._site(target) / "_daecore_entry.py"
+        protocol = update._expected_launcher_protocol()
+        seed_entry.write_text(f"LAUNCHER_PROTOCOL_VERSION = {protocol}\n", encoding="utf-8")
+        target_entry.write_text(f"LAUNCHER_PROTOCOL_VERSION = {protocol + 1}\n", encoding="utf-8")
+        launcher = seed / "Scripts" / "daecore.exe"
+        launcher.parent.mkdir()
+        launcher.write_bytes(
+            b"binary-prefix#!" + str(seed / "Scripts" / "python.exe").encode()
+            + b"\nPK\x03\x04from _daecore_entry import main\n"
+        )
+        monkeypatch.setenv(update.SEED_ENV_VAR, str(seed))
+        assert update.inspect_seed_launcher().current
+
+        assert _refresh_stable_launcher(target) is None
+
+        assert seed_entry.read_bytes() == target_entry.read_bytes()
+        assert update.inspect_seed_launcher(expected_protocol=protocol + 1).current
+
     def test_inspection_uses_the_recorded_seed_not_ambient_path(
         self, tmp_path, monkeypatch,
     ):
@@ -554,6 +579,7 @@ class UpdateLockTests:
         lock = update.acquire_update_lock(tmp_path / "update.lock")
         assert lock is not None
         try:
+            os.utime(lock.path, (1, 1))
             assert update.update_in_progress() is True
         finally:
             lock.release()

@@ -525,8 +525,6 @@ def _refresh_stable_launcher(target_runtime: Path) -> str | None:
     if status.launcher_executable is None:
         # Direct venv/source invocations have no pipx handoff to maintain.
         return None
-    if status.current:
-        return None
     try:
         update.refresh_seed_launcher(target_runtime)
     except RuntimeError as exc:
