@@ -172,7 +172,7 @@ def test_health_snapshot_renders_and_never_raises(profile_home, monkeypatch):
     snapshot = transport._execution_profile_health()
 
     assert snapshot["active_profile"] == "dml.r2"
-    assert snapshot["roles"]["reranking"]["served"] is False
+    assert snapshot["roles"]["reranking"]["served"] is True
 
     monkeypatch.setattr(
         "daecore.inference.profile.status_snapshot",
