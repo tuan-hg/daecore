@@ -388,9 +388,11 @@ def test_renewable_lease_holds_past_grace_and_reconnect_cancels_shutdown(tmp_pat
 
 
 def test_shipped_stdio_relay_holds_until_its_pipe_closes(tmp_path):
+    import json
+
     result = _run(tmp_path, 'relay_holds', timeout=180.0)
     _assert_boundary(result)
-    assert result['relay_attached'] is True, result
+    assert result['relay_attached'] is True, json.dumps(result, indent=2)
     assert result['alive_while_stdio_open'] is True, result
     assert result['relay_exit_code'] == 0, result
     assert result['daemon_exited_after_stdio_close'] is True, result

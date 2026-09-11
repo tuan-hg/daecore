@@ -110,6 +110,40 @@ def test_embedding_change_cannot_hide_lost_corpus_content(defect):
     assert not scenarios._update_pipelines_match(before, after)
 
 
+def test_pipeline_probe_retries_only_generation_contention(monkeypatch):
+    from installation_verifier import update_probe
+
+    from daecore.storage.index_generations import GenerationLeaseHeldError
+
+    attempts = []
+
+    def read(**kwargs):
+        attempts.append(kwargs)
+        if len(attempts) == 1:
+            raise GenerationLeaseHeldError('daemon startup owns the generation')
+        return complete_pipeline()
+
+    monkeypatch.setattr(update_probe, '_snapshot', read)
+    monkeypatch.setattr(update_probe.time, 'sleep', lambda _seconds: None)
+    assert update_probe.snapshot() == complete_pipeline()
+    assert len(attempts) == 2
+    def invalid(**_kwargs):
+        raise ValueError('invalid evidence')
+
+    monkeypatch.setattr(update_probe, '_snapshot', invalid)
+    with pytest.raises(ValueError, match='invalid evidence'):
+        update_probe.snapshot()
+
+    def busy(**_kwargs):
+        raise GenerationLeaseHeldError('still owned')
+
+    clock = iter((0, 31))
+    monkeypatch.setattr(update_probe.time, 'monotonic', lambda: next(clock))
+    monkeypatch.setattr(update_probe, '_snapshot', busy)
+    with pytest.raises(GenerationLeaseHeldError, match='still owned'):
+        update_probe.snapshot()
+
+
 @pytest.mark.parametrize('layout', ['single', 'overflow_parent_only', 'overflow_with_passages'])
 def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path, monkeypatch, layout):
     import hashlib
@@ -149,8 +183,25 @@ def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path
     assert evidence['corpus_parents'] == int(overflow)
     assert evidence['corpus_atoms_sha256'] != hashlib.sha256(b'[]').hexdigest()
     assert evidence['valid_corpus_vectors'] == evidence['corpus_chunks']
+    # Baseline readback must not import a decoder introduced by the candidate.
+    # It records an explicit unchecked count, never a success-shaped zero.
+    import builtins
+
+    original_import = builtins.__import__
+
+    def without_candidate_decoder(name, *args, **kwargs):
+        if name == 'daecore.storage.vector_encoding':
+            raise ModuleNotFoundError(name)
+        return original_import(name, *args, **kwargs)
+
+    with monkeypatch.context() as context:
+        context.setattr(builtins, '__import__', without_candidate_decoder)
+        baseline = update_probe.snapshot(verify_vectors=False)
+    assert baseline['valid_corpus_vectors'] is None
+    assert baseline['corpus_atoms_sha256'] == evidence['corpus_atoms_sha256']
+    assert baseline['corpus_vectors_sha256'] == evidence['corpus_vectors_sha256']
     if evidence['corpus_chunks']:
-        import numpy as np
+        import struct
 
         conn = storage.open_db(config.index_path)
         try:
@@ -159,9 +210,8 @@ def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path
             conn.execute('DELETE FROM vec_chunks WHERE rowid=?', (rowid,))
             conn.commit()
             assert update_probe.snapshot()['valid_corpus_vectors'] == evidence['corpus_chunks'] - 1
-            poisoned = np.frombuffer(vector, dtype=np.float32).copy()
-            poisoned[0] = np.nan
-            conn.execute('INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?)', (rowid, poisoned.tobytes()))
+            poisoned = struct.pack('<f', float('nan')) + vector[4:]
+            conn.execute('INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?)', (rowid, poisoned))
             conn.commit()
             assert update_probe.snapshot()['valid_corpus_vectors'] == evidence['corpus_chunks'] - 1
         finally:

@@ -215,6 +215,10 @@ def main(argv: list[str] | None = None) -> int:
         help='Custody manifest emitted by scripts/build_release.py.',
     )
     parser.add_argument(
+        '--dependency-wheel', type=Path, action='append', default=[],
+        help='Exact unpublished dependency wheel to use throughout this sandbox; repeat for distinct packages.',
+    )
+    parser.add_argument(
         '--pipx-python',
         type=Path,
         help='Optional interpreter that owns pipx. By default the verifier '
@@ -385,6 +389,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cacheable = False
     try:
+        drive.bind_dependency_wheels(args.dependency_wheel)
         pipx_runtime = tooling.ensure_pipx(tooling_root, args.pipx_python)
         leaked = sandbox.assert_no_ambient_leak()
         receipt.environment_policy(
@@ -1234,16 +1239,21 @@ def _exercise_custody(drive: runner.Runner) -> bool:
         # The write committed the record and its projection obligation; the
         # daemon projects it next, so the readback waits for that projection
         # and reports how long it took.
-        projected, waited = scenarios.poll_until_named(
-            lambda: drive.run('search', 'quolvane', '--type', 'memory'),
-            'quolvane',
+        projected, projected_ok, projected_evidence = (
+            scenarios.memory_search_readback(drive, token='quolvane')
         )
-        drive.assert_names(
+        if not projected_ok:
+            drive.retain_for_diagnosis(projected)
+        drive.record(
             'post_checkpoint_memory_is_live',
-            projected,
-            'quolvane',
-            why='the memory written after the checkpoint is not in the live home',
-            data=waited,
+            status=STATUS_PASSED if projected_ok else STATUS_FAILED,
+            detail=(
+                'the memory written after the checkpoint is readable in the live home'
+                if projected_ok
+                else 'the memory written after the checkpoint is not in the live home'
+            ),
+            data=projected_evidence,
+            duration_ms=projected_evidence['waited_ms'],
         )
     else:
         # The write itself failed. Asserting the memory live anyway would

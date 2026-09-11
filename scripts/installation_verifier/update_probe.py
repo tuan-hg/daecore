@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 
 
 def _digest(value):
@@ -12,9 +13,22 @@ def _digest(value):
     ).hexdigest()
 
 
-def snapshot(*, probe_models=False):
-    import numpy as np
+def snapshot(*, probe_models=False, verify_vectors=True):
+    from daecore.storage.index_generations import GenerationLeaseHeldError
 
+    # Update starts the daemon before returning. Its initial maintenance can
+    # briefly own the generation lease; retry that contention, not other faults.
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            return _snapshot(probe_models=probe_models, verify_vectors=verify_vectors)
+        except GenerationLeaseHeldError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.2)
+
+
+def _snapshot(*, probe_models, verify_vectors):
     from daecore import storage
     from daecore.config.loader import load_config
     from daecore.daemon.maintenance.status import read_maintenance_status
@@ -25,7 +39,13 @@ def snapshot(*, probe_models=False):
     from daecore.memory.reclassification import _existing_transition_store
     from daecore.reconcile import plan_current, stored_fingerprints_for
     from daecore.storage.index_generations import index_exists
-    from daecore.storage.vector_encoding import encoded_vector_size, unpack_embedding
+
+    # The predecessor supplies content and identity evidence. Only the candidate
+    # is checked against the current vector format; keep no old decoder here.
+    if verify_vectors:
+        import numpy as np
+
+        from daecore.storage.vector_encoding import encoded_vector_size, unpack_embedding
 
     config = load_config()
     dimensions = storage.infer_embed_dim(config.embedder_model)
@@ -35,7 +55,7 @@ def snapshot(*, probe_models=False):
         pending = len(store.backend.pending_projection(limit=1000000)) if store else 0
         corpus = []
         corpus_atoms = []
-        valid_corpus_vectors = 0
+        valid_corpus_vectors = 0 if verify_vectors else None
         memory_rows = {}
         embedding = {}
         if index_exists(config.index_path):
@@ -63,11 +83,12 @@ def snapshot(*, probe_models=False):
                     if row["memory_id"] is not None:
                         memory_rows[row["memory_id"]] = row
                     else:
-                        vector = row["_embedding"]
-                        valid_corpus_vectors += int(
-                            vector is not None and len(vector) == encoded_vector_size(dimensions)
-                            and np.isfinite(unpack_embedding(vector)).all()
-                        )
+                        if verify_vectors:
+                            vector = row["_embedding"]
+                            valid_corpus_vectors += int(
+                                vector is not None and len(vector) == encoded_vector_size(dimensions)
+                                and np.isfinite(unpack_embedding(vector)).all()
+                            )
                         if row["parent_id"] is None or row["parent_id"] == row["id"]:
                             corpus_atoms.append([row["source_uid"], _digest(row["content"])])
                         corpus.append(

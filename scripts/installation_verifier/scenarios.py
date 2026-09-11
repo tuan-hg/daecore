@@ -52,35 +52,40 @@ _SWEEP_MCP_REFUSALS = sum(
 
 # A memory write commits the canonical record and its projection obligation;
 # the daemon's outbox drainer projects it into the served index afterwards,
-# which on a processor-only host costs one embedding. A search issued in
-# that window is not a lost record, so the readback polls for the marker
-# within the cost of that projection and reports what it waited.
-PROJECTION_POLL_DEADLINE_SEC = 20.0
+# which costs one embedding. When no daemon is running, the first search
+# also spawns the demand-lived daemon (16 to 19 seconds on the reference
+# host) and is answered while that drainer is still working: the record then
+# sits in the answer's ``pending`` sidecar, not in its items. A search issued
+# in that window is not a lost record, so a readback polls until a delivered
+# item names the marker and reports what it waited.
+PROJECTION_POLL_DEADLINE_SEC = 60.0
 PROJECTION_POLL_INTERVAL_SEC = 0.5
 
 
-def poll_until_named(
+def poll_until(
     run,
-    token: str,
+    found,
     *,
     deadline_sec: float = PROJECTION_POLL_DEADLINE_SEC,
     interval_sec: float = PROJECTION_POLL_INTERVAL_SEC,
     clock=time.monotonic,
     sleep=time.sleep,
 ) -> tuple[runner.Outcome, dict[str, object]]:
-    """Repeat ``run()`` until its output names ``token`` or the deadline passes.
+    """Repeat ``run()`` until ``found(outcome)`` holds or the deadline passes.
 
-    Returns the last outcome with ``{attempts, waited_ms}``; the caller's
-    ``assert_names`` decides the step from that outcome, so a marker that
-    never appears still fails with the last output retained.
+    Returns the last outcome with ``{attempts, waited_ms}``; the caller
+    decides the step from that outcome, so a marker that never appears still
+    fails with the last output retained. ``found`` must read the structured
+    answer rather than the raw text: a search echoes its own query and lists
+    an acknowledged but unprojected write in its ``pending`` sidecar, so the
+    marker's presence somewhere in the output proves nothing.
     """
     started = clock()
     attempts = 0
     while True:
         attempts += 1
         outcome = run()
-        text = (outcome.stdout + outcome.stderr).lower()
-        if not outcome.accepted or token.lower() in text:
+        if not outcome.accepted or found(outcome):
             break
         if clock() - started >= deadline_sec:
             break
@@ -200,23 +205,22 @@ def _record_host_setup(
     return passed
 
 
-def _memory_search_readback(
-    drive: runner.Runner,
-    *,
-    token: str,
-) -> tuple[runner.Outcome, bool, dict[str, object]]:
-    """Read one exact memory body through the retained public search surface."""
-    outcome = drive.run(
-        "search", token, "--type", "memory", "--json", timeout=120,
-    )
+def _search_payload(outcome: runner.Outcome) -> dict | None:
+    """The parsed ``search --json`` answer, or None when there is none."""
     try:
         payload = json.loads(outcome.stdout)
     except (TypeError, ValueError):
-        payload = None
-    items = payload.get("items") if isinstance(payload, dict) else None
-    matched = bool(
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _names_memory(outcome: runner.Outcome, token: str) -> bool:
+    """Whether a delivered memory item of the answer carries the marker."""
+    payload = _search_payload(outcome)
+    items = payload.get("items") if payload is not None else None
+    return bool(
         outcome.accepted
-        and isinstance(payload, dict)
+        and payload is not None
         and payload.get("ok") is True
         and isinstance(items, list)
         and any(
@@ -226,10 +230,41 @@ def _memory_search_readback(
             if isinstance(item, dict)
         )
     )
-    return outcome, matched, {
+
+
+def memory_search_readback(
+    drive: runner.Runner,
+    *,
+    token: str,
+    deadline_sec: float = PROJECTION_POLL_DEADLINE_SEC,
+    interval_sec: float = PROJECTION_POLL_INTERVAL_SEC,
+    clock=time.monotonic,
+    sleep=time.sleep,
+) -> tuple[runner.Outcome, bool, dict[str, object]]:
+    """Read one exact memory body through the retained public search surface.
+
+    The read polls until a delivered memory item names the marker, so an
+    answer given while the daemon's outbox drainer is still projecting the
+    write, or while the demand-lived daemon the search spawned is still
+    booting, keeps asking instead of failing on the ``pending`` sidecar.
+    """
+    outcome, waited = poll_until(
+        lambda: drive.run(
+            "search", token, "--type", "memory", "--json", timeout=120,
+        ),
+        lambda answer: _names_memory(answer, token),
+        deadline_sec=deadline_sec,
+        interval_sec=interval_sec,
+        clock=clock,
+        sleep=sleep,
+    )
+    payload = _search_payload(outcome)
+    items = payload.get("items") if payload is not None else None
+    return outcome, _names_memory(outcome, token), {
         **outcome.receipt_evidence(operation="search"),
-        "response_ok": payload.get("ok") if isinstance(payload, dict) else None,
+        "response_ok": payload.get("ok") if payload is not None else None,
         "returned_items": len(items) if isinstance(items, list) else None,
+        **waited,
     }
 
 
@@ -924,7 +959,7 @@ def _seed_update_baseline(
     # A partial absorb can leave daemon demand-start behind an offline-
     # maintenance barrier. The direct remember write above does not need the
     # daemon; this daemon-backed read waits until refresh converges the barrier.
-    memory, memory_ok, memory_evidence = _memory_search_readback(
+    memory, memory_ok, memory_evidence = memory_search_readback(
         drive, token=token,
     )
     if not memory_ok:
@@ -938,7 +973,7 @@ def _seed_update_baseline(
             else "the synthetic memory was not readable from the baseline"
         ),
         data=memory_evidence,
-        duration_ms=memory.duration_ms,
+        duration_ms=memory_evidence["waited_ms"],
     )
     if not memory_ok:
         return False
@@ -1013,18 +1048,27 @@ def exercise_quick(drive: runner.Runner) -> bool:
         return False
     routes_refused = record_unauthenticated_route_sweep(drive, payload)
 
-    remembered = drive.run(
-        "remember",
-        "The quoralis marker proves durable installed-runtime readback.",
-    )
+    content = "The quoralis marker proves durable installed-runtime readback."
+    remembered = drive.run("remember", content, "--json")
     drive.step(
         "durable_memory_write",
         remembered,
         proof="synthetic memory was accepted by the installed runtime",
     )
-    memory, memory_found, memory_evidence = _memory_search_readback(
-        drive, token="quoralis",
-    )
+    written = _search_payload(remembered) or {}
+    reference = written.get('memory_id')
+    # Quick deliberately has no models or index. Exact inspection proves
+    # canonical durability through the daemon; release/update still prove
+    # indexed retrieval through memory_search_readback after projection.
+    memory = (drive.run('search', '--inspect', reference, '--json')
+              if isinstance(reference, str) and reference else remembered)
+    payload = _search_payload(memory) or {}
+    inspection = payload.get('inspection') or {}
+    record = inspection.get('record') or {}
+    memory_found = (payload.get('ok') is True and inspection.get('reference') == reference
+                    and record.get('memory_id') == reference and record.get('content') == content)
+    memory_evidence = {**memory.receipt_evidence(operation='search --inspect'),
+                       'response_ok': payload.get('ok'), 'exact_body_returned': memory_found}
     memory_ok = remembered.ok and memory_found
     if not memory_ok:
         drive.retain_for_diagnosis(memory)
@@ -1032,9 +1076,9 @@ def exercise_quick(drive: runner.Runner) -> bool:
         "durable_memory_readback",
         status=STATUS_PASSED if memory_ok else STATUS_FAILED,
         detail=(
-            "the daemon-backed memory search returned the exact synthetic body"
+            "daemon-backed inspection returned the exact synthetic body"
             if memory_ok
-            else "the synthetic memory was not returned by daemon-backed search"
+            else "the synthetic memory was not returned by daemon-backed inspection"
         ),
         data=memory_evidence,
         duration_ms=memory.duration_ms,
@@ -1057,8 +1101,11 @@ def exercise_quick(drive: runner.Runner) -> bool:
     return exact and routes_refused and memory_ok and deep_completed
 
 
-def _update_pipeline_readback(drive, *, python=None, probe_models=False):
-    script = _UPDATE_PROBE.read_text(encoding='utf-8') + '\nprint(json.dumps(snapshot(probe_models=' + repr(probe_models) + '), sort_keys=True))\n'
+def _update_pipeline_readback(drive, *, python=None, probe_models=False, verify_vectors=True):
+    script = _UPDATE_PROBE.read_text(encoding='utf-8') + (
+        f'\nprint(json.dumps(snapshot(probe_models={probe_models!r}, '
+        f'verify_vectors={verify_vectors!r}), sort_keys=True))\n'
+    )
     outcome = drive.probe_python(script, python=python, timeout=300)
     try:
         payload = json.loads(outcome.stdout) if outcome.ok else None
@@ -1158,7 +1205,7 @@ def exercise_update(
         )
         return False
 
-    before_probe, before_state = _update_pipeline_readback(drive)
+    before_probe, before_state = _update_pipeline_readback(drive, verify_vectors=False)
     baseline_complete = bool(
         before_state
         and before_state['memory_records'] > 0
@@ -1401,7 +1448,7 @@ def exercise_update(
     if not no_op:
         return False
 
-    memory, memory_ok, memory_evidence = _memory_search_readback(
+    memory, memory_ok, memory_evidence = memory_search_readback(
         drive, token="promotaris",
     )
     if not memory_ok:
@@ -1415,7 +1462,7 @@ def exercise_update(
             else "candidate promotion lost the baseline memory"
         ),
         data=memory_evidence,
-        duration_ms=memory.duration_ms,
+        duration_ms=memory_evidence["waited_ms"],
     )
 
     deep, deep_completed, deep_evidence = _deep_doctor_readback(

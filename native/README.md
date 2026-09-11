@@ -54,3 +54,13 @@ dependency before releasing a Daecore package that requires it. Main-package tag
 remain `v<version>`.
 The main release gate installs its wheel from PyPI with a binary-only native
 dependency and runs the native smoke check before publishing.
+
+An unpublished wheel can be qualified through the ordinary sandbox verifier:
+
+```text
+python scripts/verify_installation.py --manifest dist/release-custody.json --dependency-wheel core-wheels/<platform-wheel>.whl
+```
+
+The verifier copies and hashes each supplied dependency inside its sandbox. Both
+pip and uv use the same captured bytes throughout installation and subsequent
+updates. Ordinary public installs resolve the released dependency from PyPI.

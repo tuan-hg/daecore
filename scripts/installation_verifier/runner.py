@@ -21,11 +21,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from email.parser import BytesParser
 from pathlib import Path
+from zipfile import ZipFile
 
 from installation_verifier import equivalence, sandbox
 from installation_verifier.receipt import (
@@ -170,6 +174,7 @@ class Runner:
         self.box = box
         self.receipt = receipt
         self.allow_weak_encryption = allow_weak_encryption
+        self._dependency_constraint: Path | None = None
         # Every child that did not exit zero, kept whole. The receipt records
         # a failure as a digest because it is meant to be publishable, which
         # leaves an operator holding proof that something broke and no way to
@@ -180,6 +185,50 @@ class Runner:
         # They live in the sandbox, which is removed at teardown, so the
         # transcript is the only chance to keep what they said.
         self.attachments: list[tuple[str, str]] = []
+
+    def bind_dependency_wheels(self, wheels: list[Path]) -> None:
+        """Use the same exact dependency bytes for install and every update child."""
+        if not wheels:
+            return
+        declarations = []
+        names = set()
+        for path in wheels:
+            path = path.resolve(strict=True)
+            if path.suffix != '.whl':
+                raise ValueError(f'dependency is not a wheel: {path.name}')
+            with ZipFile(path) as archive:
+                members = [name for name in archive.namelist() if name.endswith('.dist-info/METADATA')]
+                if len(members) != 1:
+                    raise ValueError(f'dependency has ambiguous package metadata: {path.name}')
+                metadata = BytesParser().parsebytes(archive.read(members[0]))
+            name, version = metadata.get('Name', ''), metadata.get('Version', '')
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', name):
+                raise ValueError(f'dependency has an invalid package name: {path.name}')
+            name = re.sub(r'[-_.]+', '-', name).lower()
+            pieces = path.name.split('-')
+            if len(pieces) < 5 or re.sub(r'[-_.]+', '-', pieces[0]).lower() != name or pieces[1] != version:
+                raise ValueError(f'dependency filename differs from its metadata: {path.name}')
+            if name == 'daecore' or name in names:
+                raise ValueError(f'duplicate or main-package dependency override: {name}')
+            names.add(name)
+            with path.open('rb') as handle:
+                digest = hashlib.file_digest(handle, 'sha256').hexdigest()
+            declarations.append((path, name, version, digest))
+        target = self.box.root / 'dependencies'
+        target.mkdir()
+        constraints, facts = [], []
+        for path, name, version, digest in declarations:
+            copied = target / path.name
+            shutil.copyfile(path, copied)
+            with copied.open('rb') as handle:
+                if hashlib.file_digest(handle, 'sha256').hexdigest() != digest:
+                    raise ValueError(f'dependency changed during capture: {path.name}')
+            constraints.append(f'{name} @ {copied.as_uri()}#sha256={digest}')
+            facts.append({'name': name, 'version': version, 'wheel': path.name, 'sha256': digest})
+        constraint = target / 'constraints.txt'
+        constraint.write_text('\n'.join(constraints) + '\n', encoding='utf-8')
+        self.receipt.artifact(dependency_wheels=facts)
+        self._dependency_constraint = constraint
 
     # -- child execution ---------------------------------------------------
 
@@ -204,6 +253,10 @@ class Runner:
             self.box,
             allow_weak_encryption=self.allow_weak_encryption,
         )
+        if self._dependency_constraint is not None:
+            # File URLs preserve paths containing spaces in both installers.
+            constraint = self._dependency_constraint.as_uri()
+            env.update(PIP_CONSTRAINT=constraint, UV_CONSTRAINT=constraint)
         if crash_at is not None:
             # The installed package's own fault-injection seam. Killing the
             # child at a named boundary is the only way to observe an

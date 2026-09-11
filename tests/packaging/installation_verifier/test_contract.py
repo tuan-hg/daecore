@@ -18,6 +18,7 @@ import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
 from installation_verifier import (
@@ -49,6 +50,43 @@ def box(tmp_path, monkeypatch):
 
 def _members() -> dict[str, str]:
     return {'daecore/__init__.py': 'a' * 64, '_daecore_entry.py': 'b' * 64}
+
+
+def test_dependency_wheels_are_captured_and_bound_for_both_installers(box, tmp_path, monkeypatch):
+    wheel = tmp_path / 'daecore_core-0.1.0-py3-none-any.whl'
+    with ZipFile(wheel, 'w') as archive:
+        archive.writestr('daecore_core-0.1.0.dist-info/METADATA', 'Name: daecore-core\nVersion: 0.1.0\n')
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    book = _receipt(tmp_path, roles=box.roles())
+    drive = runner.Runner(box, book)
+    drive.bind_dependency_wheels([wheel])
+    wheel.write_bytes(b'changed external source')
+    observed = []
+
+    def child(command, **kwargs):
+        observed.append(kwargs['env'])
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    monkeypatch.setattr(runner.subprocess, 'run', child)
+    drive.run('update')
+    constraint = box.root / 'dependencies' / 'constraints.txt'
+    assert observed[0]['PIP_CONSTRAINT'] == observed[0]['UV_CONSTRAINT'] == constraint.as_uri()
+    captured = box.root / 'dependencies' / wheel.name
+    assert hashlib.sha256(captured.read_bytes()).hexdigest() == digest
+    assert constraint.read_text().strip() == f'daecore-core @ {captured.as_uri()}#sha256={digest}'
+    book.close()
+
+
+@pytest.mark.parametrize('name,metadata_name', [('daecore', 'daecore'), ('example', 'unrelated')])
+def test_dependency_override_cannot_replace_main_artifact_or_lie_about_identity(box, tmp_path, name, metadata_name):
+    wheel = tmp_path / f'{name}-1.0-py3-none-any.whl'
+    with ZipFile(wheel, 'w') as archive:
+        archive.writestr(f'{name}-1.0.dist-info/METADATA', f'Name: {metadata_name}\nVersion: 1.0\n')
+    book = _receipt(tmp_path, roles=box.roles())
+    with pytest.raises(ValueError):
+        runner.Runner(box, book).bind_dependency_wheels([wheel])
+    assert not (box.root / 'dependencies').exists()
+    book.close()
 
 
 def test_identical_inventories_compare_equal() -> None:
@@ -1372,12 +1410,12 @@ def _outcome(stdout: str, accepted: bool = True) -> SimpleNamespace:
     return SimpleNamespace(stdout=stdout, stderr='', accepted=accepted)
 
 
-def test_the_poll_returns_as_soon_as_the_marker_is_projected() -> None:
+def test_the_poll_returns_as_soon_as_the_answer_satisfies_the_reader() -> None:
     answers = iter([_outcome(''), _outcome(''), _outcome('1. quolvane ledger')])
     clock = iter([0.0, 0.4, 0.8, 1.2, 1.2])
     slept: list[float] = []
-    outcome, waited = scenarios.poll_until_named(
-        lambda: next(answers), 'quolvane',
+    outcome, waited = scenarios.poll_until(
+        lambda: next(answers), lambda answer: 'quolvane' in answer.stdout,
         deadline_sec=20.0, interval_sec=0.5,
         clock=lambda: next(clock), sleep=slept.append,
     )
@@ -1388,8 +1426,8 @@ def test_the_poll_returns_as_soon_as_the_marker_is_projected() -> None:
 
 def test_the_poll_gives_up_at_the_deadline_with_the_last_output() -> None:
     clock = iter([0.0, 5.0, 25.0, 25.0])
-    outcome, waited = scenarios.poll_until_named(
-        lambda: _outcome('nothing yet'), 'quolvane',
+    outcome, waited = scenarios.poll_until(
+        lambda: _outcome('nothing yet'), lambda answer: 'quolvane' in answer.stdout,
         deadline_sec=20.0, interval_sec=0.5,
         clock=lambda: next(clock), sleep=lambda _s: None,
     )
@@ -1405,8 +1443,66 @@ def test_the_poll_stops_on_a_command_that_did_not_run() -> None:
         calls.append(1)
         return _outcome('', accepted=False)
 
-    outcome, waited = scenarios.poll_until_named(
-        _run, 'quolvane', clock=lambda: 0.0, sleep=lambda _s: None,
+    outcome, waited = scenarios.poll_until(
+        _run, lambda _answer: True, clock=lambda: 0.0, sleep=lambda _s: None,
     )
     assert outcome.accepted is False
     assert waited['attempts'] == 1 and len(calls) == 1
+
+
+_MARKER = 'The promotaris marker must survive installed-runtime promotion.'
+
+
+def _search_answer(*, items=(), pending=()) -> str:
+    """A ``search --json`` body: the query echo and the pending sidecar both name the marker."""
+    return json.dumps({
+        'ok': True,
+        'items': list(items),
+        'pending': [{'excerpt': text, 'reference': 'mem_pending'} for text in pending],
+        'request': {'query': 'promotaris', 'mode': 'search', 'result_type': 'memory'},
+    })
+
+
+def test_the_memory_readback_keeps_asking_while_the_write_is_only_pending() -> None:
+    answers = iter([
+        _search_answer(pending=[_MARKER]),
+        _search_answer(pending=[_MARKER]),
+        _search_answer(items=[{'channel': 'memory', 'excerpt': _MARKER}]),
+    ])
+    calls: list[tuple[str, ...]] = []
+
+    class FakeDrive:
+        def run(self, *args, **_kwargs):
+            calls.append(args)
+            return runner.Outcome(('daecore', *args), 0, next(answers), '', 1.0)
+
+    clock = iter([0.0, 0.5, 1.0, 1.5])
+    outcome, found, evidence = scenarios.memory_search_readback(
+        FakeDrive(), token='promotaris',
+        deadline_sec=20.0, interval_sec=0.5,
+        clock=lambda: next(clock), sleep=lambda _s: None,
+    )
+    assert found is True
+    assert calls == [('search', 'promotaris', '--type', 'memory', '--json')] * 3
+    assert evidence['attempts'] == 3
+    assert evidence['waited_ms'] == 1500.0
+    assert evidence['returned_items'] == 1 and evidence['response_ok'] is True
+    assert 'promotaris' in outcome.stdout
+
+
+def test_the_memory_readback_gives_up_with_the_pending_write_on_record() -> None:
+    class FakeDrive:
+        def run(self, *args, **_kwargs):
+            return runner.Outcome(
+                ('daecore', *args), 0, _search_answer(pending=[_MARKER]), '', 1.0,
+            )
+
+    clock = iter([0.0, 30.0, 30.0])
+    _outcome_, found, evidence = scenarios.memory_search_readback(
+        FakeDrive(), token='promotaris',
+        deadline_sec=20.0, interval_sec=0.5,
+        clock=lambda: next(clock), sleep=lambda _s: None,
+    )
+    assert found is False
+    assert evidence['attempts'] == 1 and evidence['waited_ms'] == 30000.0
+    assert evidence['returned_items'] == 0 and evidence['response_ok'] is True

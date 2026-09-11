@@ -49,3 +49,21 @@ def test_current_source_tree_has_no_doc_lint_findings() -> None:
     doc_lint = _load_doc_lint()
 
     assert doc_lint.lint_tree(ROOT) == []
+
+
+def test_doc_lint_never_walks_private_or_build_trees(tmp_path, monkeypatch) -> None:
+    doc_lint = _load_doc_lint()
+    (tmp_path / 'native').mkdir()
+    (tmp_path / 'native' / 'README.md').write_text('current native package', encoding='utf-8')
+    excluded = [tmp_path / 'eval' / 'private', tmp_path / 'native' / 'target',
+                tmp_path / 'docs' / 'master-design']
+    for path in excluded:
+        path.mkdir(parents=True)
+    scan = doc_lint.os.scandir
+
+    def guarded(path):
+        assert not any(Path(path).is_relative_to(root) for root in excluded)
+        return scan(path)
+
+    monkeypatch.setattr(doc_lint.os, 'scandir', guarded)
+    assert doc_lint._candidate_files(tmp_path) == [tmp_path / 'native' / 'README.md']

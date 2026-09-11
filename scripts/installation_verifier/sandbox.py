@@ -100,6 +100,14 @@ _ALLOWED_AMBIENT = (
     'NUMBER_OF_PROCESSORS',
     'PROCESSOR_ARCHITECTURE',
     'OS',
+    # NVML locates the driver's management library under the program-files
+    # root; without these two, ``nvidia-smi`` exits 255 ("Failed to initialize
+    # NVML"), the residency probe reads free accelerator memory as unknown, and
+    # a resource-heavy build (a candidate update that must re-embed) escalates
+    # to the offline path on any host below 16 GiB of VRAM. They name OS
+    # locations, never operator state, so they do not widen the sandbox.
+    'ProgramFiles',
+    'ProgramW6432',
 )
 
 

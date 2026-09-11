@@ -91,6 +91,27 @@ def test_pythonpath_never_reaches_a_child(box, monkeypatch) -> None:
     assert 'PYTHONPATH' not in sandbox.child_env(box)
 
 
+def test_the_program_files_roots_reach_a_child_for_the_driver_probe(
+    box, monkeypatch
+) -> None:
+    """NVML resolves the driver's management library under the program-files root.
+
+    Without it ``nvidia-smi`` exits 255, the residency probe reads free
+    accelerator memory as unknown, and a candidate update that must re-embed
+    escalates to the offline path on every host below 16 GiB of VRAM, which is
+    how a whole update rehearsal failed on 2026-09-10. The variables name
+    operating-system locations, never operator state, so passing them keeps
+    the allow-list honest rather than widening it.
+    """
+    monkeypatch.setenv('ProgramFiles', 'C:/Program Files')
+    monkeypatch.setenv('ProgramW6432', 'C:/Program Files')
+
+    env = sandbox.child_env(box)
+
+    assert env['ProgramFiles'] == 'C:/Program Files'
+    assert env['ProgramW6432'] == 'C:/Program Files'
+
+
 def test_release_children_block_the_operator_keychain_and_weak_fallback(box) -> None:
     release_env = sandbox.child_env(box, allow_weak_encryption=False)
     quick_env = sandbox.child_env(box, allow_weak_encryption=True)

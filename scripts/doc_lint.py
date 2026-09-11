@@ -8,6 +8,7 @@ by prose punctuation.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -23,7 +24,7 @@ SCAN_SUFFIXES = {
     '.tmpl', '.txt', '.yaml', '.yml',
 }
 ROOT_FILES = {'README.md', 'CHANGELOG.md', 'LIMITATIONS.md', 'pyproject.toml'}
-SCAN_DIRS = {'docs', 'scripts', 'src'}
+SCAN_DIRS = {'docs', 'scripts', 'src', 'native'}
 SKIP_PARTS = {
     '.git',
     '.mypy_cache',
@@ -33,6 +34,7 @@ SKIP_PARTS = {
     'archive',
     'dist',
     'node_modules',
+    'target',
 }
 SKIP_PATH_FRAGMENTS = (
     'scripts/doc_lint.py',
@@ -88,19 +90,22 @@ def _is_skipped_path(rel: str) -> bool:
 
 def _candidate_files(root: Path) -> list[Path]:
     paths: list[Path] = []
-    for path in root.rglob('*'):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(root).as_posix()
-        if _is_skipped_path(rel):
-            continue
-        top = rel.split('/', 1)[0]
-        if path.name not in ROOT_FILES and top not in SCAN_DIRS:
-            continue
-        suffix = path.suffix.lower()
-        if suffix in BINARY_SUFFIXES or suffix not in SCAN_SUFFIXES:
-            continue
-        paths.append(path)
+    for directory, children, files in os.walk(root):
+        parent = Path(directory)
+        # Prune before descending: ignored evidence and native build caches
+        # can contain millions of paths, none of which this linter owns.
+        children[:] = [name for name in children
+                       if (parent != root or name in SCAN_DIRS)
+                       and not _is_skipped_path((parent / name).relative_to(root).as_posix() + '/')]
+        for name in files:
+            if parent == root and name not in ROOT_FILES:
+                continue
+            path = parent / name
+            if _is_skipped_path(path.relative_to(root).as_posix()):
+                continue
+            suffix = path.suffix.lower()
+            if suffix not in BINARY_SUFFIXES and suffix in SCAN_SUFFIXES:
+                paths.append(path)
     return sorted(paths)
 
 

@@ -1480,19 +1480,26 @@ class _QuickDrive:
         return _transport_contract()
 
     def run(self, *args, **_kwargs):
+        from daecore.memory.evidence_inspection import _record_payload
+        from daecore.memory.schema import MemoryRecord
+        from tests._helpers.evidence_ids import mem_ref
+
+        memory = MemoryRecord(
+            id=mem_ref('verifier-fixture'), content='The quoralis marker proves durable installed-runtime readback.',
+        )
         outputs = {
             (
                 "install", "--yes", "--host", "codex",
                 "--skip", "models", "--skip", "absorb",
                 "--skip", "refresh", "--skip", "doctor",
             ): "partial installation configured",
-            ("remember", "The quoralis marker proves durable installed-runtime readback."): "remembered",
-            ("search", "quoralis", "--type", "memory", "--json"): json.dumps({
-                "ok": True,
-                "items": [{
-                    "channel": "memory",
-                    "excerpt": "The quoralis marker proves durable readback.",
-                }],
+            ("remember", "The quoralis marker proves durable installed-runtime readback.", "--json"): json.dumps({
+                'ok': True, 'memory_id': memory.id,
+            }),
+            ("search", "--inspect", memory.id, "--json"): json.dumps({
+                "ok": True, 'inspection': {
+                    'reference': memory.id, 'record': _record_payload(memory),
+                },
             }),
             ("doctor", "--deep", "--json"): json.dumps(_deep_doctor_payload()),
         }
