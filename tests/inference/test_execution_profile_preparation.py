@@ -43,7 +43,7 @@ def test_accelerated_classifier_also_probes_the_cpu_write_path(
 
 
 def test_prepare_embedder_probes_cpu_floor(model_home, monkeypatch):
-    from daecore.inference import directml_worker
+    from daecore.inference import embedding
     from daecore.inference.model import registry
 
     calls = []
@@ -58,7 +58,7 @@ def test_prepare_embedder_probes_cpu_floor(model_home, monkeypatch):
         calls.append((model_id, tuple(providers), specific_model_path))
         return _Embedder()
 
-    monkeypatch.setattr(directml_worker, 'create_embedder', create)
+    monkeypatch.setattr(embedding, 'create_embedder', create)
     monkeypatch.setattr(registry, 'register_embed_model', lambda _model: 'managed')
     monkeypatch.setattr(
         registry, 'get_embed_spec',
@@ -74,7 +74,7 @@ def test_prepare_embedder_probes_cpu_floor(model_home, monkeypatch):
 def test_prepare_embedder_probes_both_contract_realizations(
     model_home, monkeypatch,
 ):
-    from daecore.inference import directml_worker, providers
+    from daecore.inference import embedding, providers
     from daecore.inference.model import registry
 
     constructed = []
@@ -89,7 +89,7 @@ def test_prepare_embedder_probes_both_contract_realizations(
         constructed.append(tuple(providers))
         return _Embedder()
 
-    monkeypatch.setattr(directml_worker, 'create_embedder', create)
+    monkeypatch.setattr(embedding, 'create_embedder', create)
     monkeypatch.setattr(registry, 'register_embed_model', lambda _model: 'managed')
     monkeypatch.setattr(
         registry, 'get_embed_spec',
@@ -117,7 +117,7 @@ def test_prepare_embedder_probes_both_contract_realizations(
 
 
 def test_prepare_embedder_rejects_a_wrong_dimension(model_home, monkeypatch):
-    from daecore.inference import directml_worker
+    from daecore.inference import embedding
     from daecore.inference.model import registry
 
     class _Embedder:
@@ -130,7 +130,7 @@ def test_prepare_embedder_rejects_a_wrong_dimension(model_home, monkeypatch):
         assert specific_model_path == 'managed'
         return _Embedder()
 
-    monkeypatch.setattr(directml_worker, 'create_embedder', create)
+    monkeypatch.setattr(embedding, 'create_embedder', create)
     monkeypatch.setattr(registry, 'register_embed_model', lambda _model: 'managed')
     monkeypatch.setattr(
         registry, 'get_embed_spec',

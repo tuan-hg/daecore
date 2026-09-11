@@ -11,24 +11,16 @@ Tokenization uses the lightweight Rust `tokenizers` library directly. An
 registered profile bounds query and passage content independently before
 applying the tokenizer's pair template.
 """
-# This path serves ONNX cross-encoders torch-free, and it is the DEFAULT
-# reranker path: ``storage.DEFAULT_RERANKER_MODEL = daecore/gte-reranker-modernbert``
-# ships active, staged on first use from a pinned, checksum-verified HF revision
-# (``RERANK_BUNDLE_SPECS``). The registered default has release-fixed CUDA
-# FP16 and DirectML FP32 realizations. When neither provider is available the
-# searcher serves fusion order. No user-selected graph or unqualified CPU
-# fallback participates in this interface.
+
 from __future__ import annotations
 
-# The direct-constructor fallback is legacy test/evaluation plumbing only;
-# production always passes a verified managed directory.
+import copy
 import hashlib as _hashlib
 import json as _json
 import sys as _sys
 import threading as _threading
 import time as _time
-from dataclasses import dataclass
-from dataclasses import replace as _dc_replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from daecore import envconf
@@ -36,8 +28,15 @@ from daecore._atomic_file import _replace_with_retry
 from daecore.inference._locked_session import LockedSession
 from daecore.inference.accelerator import (
     CUDA_RUNTIME_REQUIREMENT,
-    DML_RUNTIME_REQUIREMENT,
 )
+from daecore.inference.batch_geometry import (
+    RealizationGeometry,
+    SessionGeometry,
+    is_out_of_memory,
+    padded_length,
+    plan_batches,
+)
+from daecore.inference.device_memory import device_memory
 from daecore.inference.directml_worker import create_resident_session
 from daecore.inference.model.assets import (
     ArtifactFile,
@@ -66,18 +65,8 @@ from daecore.inference.sequence_budget import (
     tokenizer_identity_fingerprints,
     tokenizer_post_processor_fingerprint,
 )
+from daecore.model_ids import RERANKER_MODEL_ID
 from daecore.observability import profile_io as _profile_io
-from daecore.paths import models_home
-
-_DML_LATENCY_WINDOW = 50
-_DML_LATENCY_LIMIT_SECONDS = 3.0
-_DML_SLOW_STREAK_TO_WARN = 3
-# Reranking is optional serving work. A native-provider restart must never
-# consume the MCP call's full 30-second deadline: fail this one stage within a
-# generous multiple of the normal full-window target and let retrieval return
-# the already-computed fusion order. Bulk embedding and classification retain
-# their one crash retry because they do not sit on the interactive recall path.
-_DML_OPERATION_TIMEOUT_SECONDS = 10.0
 
 
 def _emit_init(stage: str, dt_ms: float | None = None) -> None:
@@ -93,13 +82,8 @@ def _emit_init(stage: str, dt_ms: float | None = None) -> None:
     else:
         line = f"daecore profile: rerank_init.{stage} {dt_ms:.1f}ms"
     _profile_io.profile_write(line)
-    if bool(envconf.get('DAECORE_PROFILE_WARMUP')):
+    if bool(envconf.get("DAECORE_PROFILE_WARMUP")):
         print(line, file=_sys.stderr)
-
-
-def _resolve_default_onnx_dir() -> Path:
-    """Legacy direct-constructor fallback; production always passes a managed dir."""
-    return models_home() / "gte-reranker-modernbert"
 
 
 class RerankerProviderUnavailable(RuntimeError):
@@ -116,152 +100,130 @@ class LoraOnnxReranker:
     # of architecture or tokenizer compatibility.
     def __init__(
         self,
-        onnx_dir: str | Path | None = None,
+        onnx_dir: str | Path,
         providers=None,
         max_length: int = 512,
         *,
         sequence_profile: RerankSequenceProfile | None = None,
         expected_content_tokenizer_sha256: str | None = None,
-        weights_name: str | None = None,
+        weights_name: str = "model.onnx",
         required_provider: str | None = None,
         include_cpu_control_provider: bool = False,
         batch_size: int = 16,
         length_sort: bool = False,
+        geometry: RealizationGeometry | None = None,
     ):
         # Production callers pass a directory produced by the exact managed
         # manifest. Direct construction remains an internal evaluation seam.
         requested_providers = list(providers or ["CPUExecutionProvider"])
         if required_provider is not None and required_provider not in requested_providers:
             raise RerankerProviderUnavailable(
-                f"{required_provider} is unavailable; the registered reranker "
-                "will be skipped"
+                f"{required_provider} is unavailable; the registered reranker will be skipped"
             )
         if batch_size < 1:
-            raise ValueError('reranker batch size must be positive')
+            raise ValueError("reranker batch size must be positive")
 
         t = _time.perf_counter()
         from tokenizers import Tokenizer
-        _emit_init('lora.imports', (_time.perf_counter() - t) * 1000)
 
-        self.onnx_dir = str(
-            Path(onnx_dir) if onnx_dir else _resolve_default_onnx_dir()
-        )
+        _emit_init("lora.imports", (_time.perf_counter() - t) * 1000)
+
+        self.onnx_dir = str(Path(onnx_dir))
         t = _time.perf_counter()
         # Padding ids remain bundle-owned. Registered profiles disable the
         # tokenizer.json's pair-wide truncation and perform both input bounds
         # explicitly before applying its post-processor.
         tokenizer_json = f"{self.onnx_dir}/tokenizer.json"
         self.tokenizer = Tokenizer.from_file(tokenizer_json)
-        with open(tokenizer_json, encoding='utf-8') as f:
+        with open(tokenizer_json, encoding="utf-8") as f:
             tj = _json.load(f)
-        padding_meta = tj.get('padding') or {}
-        self._pad_id = padding_meta.get('pad_id', 0)
-        self._pad_token = padding_meta.get('pad_token', '[PAD]')
-        self._pad_type_id = padding_meta.get('pad_type_id', 0)
+        padding_meta = tj.get("padding") or {}
+        self._pad_id = padding_meta.get("pad_id", 0)
+        self._pad_token = padding_meta.get("pad_token", "[PAD]")
+        self._pad_type_id = padding_meta.get("pad_type_id", 0)
         self.sequence_profile = sequence_profile
         self.batch_size = int(batch_size)
         self.length_sort = bool(length_sort)
+        self._batch_lock = _threading.Lock()
+        self._provider = requested_providers[0]
+        self._geometry = SessionGeometry(geometry, device_memory(self._provider)) if geometry is not None else None
+        if geometry is not None:
+            self.batch_size = min(self.batch_size, geometry.max_rows)
+            self.length_sort = True
         self.required_provider = required_provider
         self.include_cpu_control_provider = bool(include_cpu_control_provider)
-        self._slow_full_window_streak = 0
-        self._slow_warning_emitted = False
         if expected_content_tokenizer_sha256 is not None:
             observed = content_tokenizer_fingerprint(tokenizer_json)
             if observed != expected_content_tokenizer_sha256:
                 raise RuntimeError(
-                    'reranker content tokenizer does not match the '
-                    'registered bundle identity'
+                    "reranker content tokenizer does not match the registered bundle identity"
                 )
         if sequence_profile is None:
             self.tokenizer.enable_truncation(max_length=max_length)
-            self.tokenizer.enable_padding(
-                pad_id=self._pad_id,
-                pad_token=self._pad_token,
-                pad_type_id=self._pad_type_id,
-            )
+            self.tokenizer.no_padding()
         else:
             self.tokenizer.no_truncation()
             self.tokenizer.no_padding()
-            measured_single = len(self.tokenizer.encode('').ids)
-            measured_pair = len(self.tokenizer.encode('', '').ids)
+            measured_single = len(self.tokenizer.encode("").ids)
+            measured_pair = len(self.tokenizer.encode("", "").ids)
             if (
                 measured_single != sequence_profile.single_template_tokens
                 or measured_pair != sequence_profile.pair_template_tokens
             ):
                 raise RuntimeError(
-                    'reranker tokenizer template costs do not match the '
-                    'registered sequence profile'
+                    "reranker tokenizer template costs do not match the registered sequence profile"
                 )
-            config_path = Path(self.onnx_dir) / 'config.json'
-            config = _json.loads(config_path.read_text(encoding='utf-8'))
-            model_limit = config.get('max_position_embeddings')
-            if (
-                not isinstance(model_limit, int)
-                or sequence_profile.pair_total_tokens > model_limit
-            ):
-                raise RuntimeError(
-                    'registered reranker pair envelope exceeds the model limit'
-                )
-        _emit_init('lora.tokenizer', (_time.perf_counter() - t) * 1000)
-        if weights_name is not None:
-            weights_path = Path(self.onnx_dir) / weights_name
-        else:
-            # Unregistered and BYO bundles retain their existing lookup order.
-            int8_path = Path(self.onnx_dir) / "model_int8.onnx"
-            fp32_path = Path(self.onnx_dir) / "model.onnx"
-            weights_path = int8_path if int8_path.exists() else fp32_path
-        self.weights_path = str(weights_path)
+            config_path = Path(self.onnx_dir) / "config.json"
+            config = _json.loads(config_path.read_text(encoding="utf-8"))
+            model_limit = config.get("max_position_embeddings")
+            if not isinstance(model_limit, int) or sequence_profile.pair_total_tokens > model_limit:
+                raise RuntimeError("registered reranker pair envelope exceeds the model limit")
+        _emit_init("lora.tokenizer", (_time.perf_counter() - t) * 1000)
+        self.weights_path = str(Path(self.onnx_dir) / weights_name)
         t = _time.perf_counter()
         if required_provider is not None:
             requested_providers = [required_provider]
             if include_cpu_control_provider:
-                if 'CPUExecutionProvider' not in list(providers or []):
+                if "CPUExecutionProvider" not in list(providers or []):
                     raise RerankerProviderUnavailable(
-                        'the registered provider chain requires CPUExecutionProvider'
+                        "the registered provider chain requires CPUExecutionProvider"
                     )
-                requested_providers.append('CPUExecutionProvider')
+                requested_providers.append("CPUExecutionProvider")
         try:
             session = create_resident_session(
                 self.weights_path,
                 providers=requested_providers,
                 disable_cpu_fallback=(
-                    required_provider is not None
-                    and not include_cpu_control_provider
+                    required_provider is not None and not include_cpu_control_provider
                 ),
-                retry_on_crash=(required_provider != 'DmlExecutionProvider'),
-                operation_timeout_sec=(
-                    _DML_OPERATION_TIMEOUT_SECONDS
-                    if required_provider == 'DmlExecutionProvider'
-                    else None
-                ),
+                cuda_memory_limit_bytes=self._geometry.memory_limit_bytes() if self._geometry is not None else None,
             )
         except Exception as exc:
             if required_provider is None:
                 raise
             raise RerankerProviderUnavailable(
-                f"{required_provider} could not create the registered "
-                f"reranker session: {exc}"
+                f"{required_provider} could not create the registered reranker session: {exc}"
             ) from exc
         self.session = LockedSession(session)
-        _emit_init('lora.session_create', (_time.perf_counter() - t) * 1000)
+        if self._geometry is not None:
+            self._geometry.session_started()
+        _emit_init("lora.session_create", (_time.perf_counter() - t) * 1000)
         self.input_names = {i.name for i in self.session.get_inputs()}
         self.max_length = (
-            sequence_profile.pair_total_tokens
-            if sequence_profile is not None
-            else max_length
+            sequence_profile.pair_total_tokens if sequence_profile is not None else max_length
         )
 
     def _encode_query(self, query: str):
         """Encode and enforce the registered query-content envelope."""
 
         if self.sequence_profile is None:
-            raise RuntimeError('independent query encoding requires a sequence profile')
+            raise RuntimeError("independent query encoding requires a sequence profile")
         encoding = self.tokenizer.encode(query, add_special_tokens=False)
         limit = self.sequence_profile.query_content_tokens
         if len(encoding.ids) <= limit:
             return encoding
         action = self.sequence_profile.query_overflow_action
-        if action == 'truncate-query':
+        if action == "truncate-query":
             encoding.truncate(limit)
             return encoding
         raise RerankQueryOverflow(
@@ -274,7 +236,7 @@ class LoraOnnxReranker:
         """Assemble one pair without allowing query tokens to consume passage."""
 
         if self.sequence_profile is None:
-            raise RuntimeError('independent pair encoding requires a sequence profile')
+            raise RuntimeError("independent pair encoding requires a sequence profile")
         passage_encoding = self.tokenizer.encode(
             passage,
             add_special_tokens=False,
@@ -286,18 +248,13 @@ class LoraOnnxReranker:
             add_special_tokens=True,
         )
         if len(pair.ids) > self.sequence_profile.pair_total_tokens:
-            raise RuntimeError('reranker emitted an over-budget pair')
+            raise RuntimeError("reranker emitted an over-budget pair")
         return pair
 
-    def _encode_registered_batch(self, query: str, passages: list[str]):
-        query_encoding = self._encode_query(query)
-        encodings = [
-            self._encode_pair(query_encoding, passage)
-            for passage in passages
-        ]
-        return self._pad_encodings(encodings)
-
     def _pad_encodings(self, encodings):
+        # An allocation retry can regroup these rows at a shorter length.
+        # Keep their original token lengths intact for every subsequent plan.
+        encodings = [copy.deepcopy(encoding) for encoding in encodings]
         padded_length = max(len(encoding.ids) for encoding in encodings)
         for encoding in encodings:
             encoding.pad(
@@ -313,7 +270,8 @@ class LoraOnnxReranker:
 
         input_ids = np.array([e.ids for e in encodings], dtype=np.int64)
         attention_mask = np.array(
-            [e.attention_mask for e in encodings], dtype=np.int64,
+            [e.attention_mask for e in encodings],
+            dtype=np.int64,
         )
         feeds = {
             "input_ids": input_ids,
@@ -321,7 +279,8 @@ class LoraOnnxReranker:
         }
         if "token_type_ids" in self.input_names:
             feeds["token_type_ids"] = np.array(
-                [e.type_ids for e in encodings], dtype=np.int64,
+                [e.type_ids for e in encodings],
+                dtype=np.int64,
             )
         outputs = self.session.run(None, feeds)
         try:
@@ -342,10 +301,10 @@ class LoraOnnxReranker:
         batch_size = self.batch_size if batch_size is None else int(batch_size)
 
         if self.sequence_profile is None:
-            query = 'warmup retrieval query'
-            passage = 'Warmup context passage for local retrieval inference.'
+            query = "warmup retrieval query"
+            passage = "Warmup context passage for local retrieval inference."
         else:
-            candidates = (' context', ' passage', ' retrieval', ' data', ' a')
+            candidates = (" context", " passage", " retrieval", " data", " a")
             fill = next(
                 (
                     value
@@ -355,12 +314,13 @@ class LoraOnnxReranker:
                             value,
                             add_special_tokens=False,
                         ).ids
-                    ) == 1
+                    )
+                    == 1
                 ),
                 None,
             )
             if fill is None:
-                raise RuntimeError('registered tokenizer has no warmup fill token')
+                raise RuntimeError("registered tokenizer has no warmup fill token")
             query = fill * self.sequence_profile.query_content_tokens
             passage = fill * self.sequence_profile.passage_content_tokens
         return query, [passage for _ in range(batch_size)]
@@ -372,68 +332,50 @@ class LoraOnnxReranker:
             return
         batch_size = self.batch_size if batch_size is None else int(batch_size)
         if batch_size < 1:
-            raise ValueError('reranker batch size must be positive')
-        track_dml_latency = (
-            self.required_provider == 'DmlExecutionProvider'
-            and len(passages) == _DML_LATENCY_WINDOW
-            and not self._slow_warning_emitted
-        )
-        started_at = _time.perf_counter() if track_dml_latency else 0.0
-
-        if self.sequence_profile is not None and self.length_sort:
+            raise ValueError("reranker batch size must be positive")
+        if self.sequence_profile is not None:
             query_encoding = self._encode_query(query)
-            indexed = [
-                (index, self._encode_pair(query_encoding, passage))
-                for index, passage in enumerate(passages)
-            ]
-            indexed.sort(key=lambda item: (len(item[1].ids), item[0]))
-            restored: list[float | None] = [None] * len(passages)
-            for i in range(0, len(indexed), batch_size):
-                batch = indexed[i:i + batch_size]
-                encodings = self._pad_encodings([item[1] for item in batch])
-                scores = self._score_encodings(encodings)
-                for (original_index, _encoding), score in zip(
-                    batch, scores, strict=True,
-                ):
-                    restored[original_index] = score
-            if any(score is None for score in restored):
-                raise RuntimeError('reranker failed to restore every score')
-            if track_dml_latency:
-                elapsed = _time.perf_counter() - started_at
-                if elapsed > _DML_LATENCY_LIMIT_SECONDS:
-                    self._slow_full_window_streak += 1
+            encodings = [self._encode_pair(query_encoding, passage) for passage in passages]
+        else:
+            encodings = self.tokenizer.encode_batch([(query, passage) for passage in passages])
+        lengths = [sum(encoding.attention_mask) for encoding in encodings]
+        pending = list(range(len(passages)))
+        restored: list[float | None] = [None] * len(passages)
+        while pending:
+            # Serialize one bounded GPU batch, not an entire rerank request.
+            # Concurrent requests cannot each spend the same session budget.
+            with self._batch_lock:
+                plan = self._geometry
+                if plan is not None:
+                    plan.observe_budget(device_memory(self._provider))
+                if self.length_sort:
+                    group = plan_batches(
+                        [lengths[index] for index in pending],
+                        rows_for=lambda tokens, plan=plan: min(batch_size, plan.rows_for(tokens)) if plan is not None else batch_size,
+                    )[0]
+                    indices = [pending[index] for index in group]
                 else:
-                    self._slow_full_window_streak = 0
-                if self._slow_full_window_streak >= _DML_SLOW_STREAK_TO_WARN:
-                    print(
-                        'daecore: DirectML reranking is consistently slow '
-                        f'(more than {_DML_LATENCY_LIMIT_SECONDS:.1f}s for '
-                        f'{_DML_SLOW_STREAK_TO_WARN} consecutive '
-                        f'{_DML_LATENCY_WINDOW}-candidate calls). DirectML '
-                        'remains active; on NVIDIA hardware, switch with '
-                        '`daecore update --accelerator cuda` if lower latency '
-                        'is required.',
-                        file=_sys.stderr,
-                    )
-                    self._slow_warning_emitted = True
-            for score in restored:
-                yield float(score)
-            return
-
-        for i in range(0, len(passages), batch_size):
-            batch = passages[i:i + batch_size]
-            # Pair-mode encoding: list of (query, passage) tuples. The
-            # tokenizer's post-processor template (`A [SEP] B [SEP]` for
-            # BERT, `<s> A </s></s> B </s>` for RoBERTa) lives inside
-            # `tokenizer.json` and applies automatically.
-            encs = (
-                self._encode_registered_batch(query, batch)
-                if self.sequence_profile is not None
-                else self.tokenizer.encode_batch(
-                    list(zip([query] * len(batch), batch, strict=False)),
-                )
-            )
-            yield from self._score_encodings(encs)
+                    indices = pending[:batch_size]
+                tokens = padded_length(max(lengths[index] for index in indices))
+                tick = _time.perf_counter()
+                try:
+                    scores = self._score_encodings(self._pad_encodings([encodings[index] for index in indices]))
+                except Exception as exc:
+                    if plan is None or not is_out_of_memory(exc) or plan.note_overflow(len(indices), tokens) is None:
+                        raise
+                    continue
+                if plan is not None:
+                    elapsed = getattr(self.session, 'last_run_seconds', None)
+                    seconds = elapsed if isinstance(elapsed, float) else _time.perf_counter() - tick
+                    if plan.ran_like_overflow(len(indices), tokens, seconds):
+                        plan.note_overflow(len(indices), tokens)
+                    plan.note_completed_batch(len(indices), tokens)
+                for index, score in zip(indices, scores, strict=True):
+                    restored[index] = score
+                done = set(indices)
+                pending = [index for index in pending if index not in done]
+        # Nothing is published if a later batch failed.
+        yield from restored
 
 
 def _gpu_dispatch_available(providers) -> bool:
@@ -463,7 +405,7 @@ class RerankBundleSpec:
     bundle_id: str
     hf_repo: str
     onnx_file: str  # path within the HF repo; flattened to its basename
-    revision: str   # immutable HF commit pin — never stage from a mutable `main`
+    revision: str  # immutable HF commit pin — never stage from a mutable `main`
     # Complete registered manifest for THIS realization (graph + tokenizer +
     # config files) with exact byte counts and digests. Realizations that
     # select different graphs therefore have different manifests, and the
@@ -479,9 +421,7 @@ class RerankBundleSpec:
     required_provider: str | None = None
     include_cpu_control_provider: bool = False
     runtime_requirement: str | None = None
-    batch_size: int = 16
-    length_sort: bool = False
-    serving_realizations: tuple[RerankBundleSpec, ...] = ()
+    geometry: RealizationGeometry | None = None
 
     @property
     def local_onnx_file(self) -> str:
@@ -520,23 +460,24 @@ class RerankBundleSpec:
         )
 
     def serving_identity(self) -> dict[str, object]:
-        return _identity_with_sha256({
-            "schema": "daecore.rerank-serving-realization.v2",
-            "artifact_sha256": self.artifact_sha256,
-            "include_cpu_control_provider": self.include_cpu_control_provider,
-            "batch_size": self.batch_size,
-            "length_sort": self.length_sort,
-            "onnx_file": self.onnx_file,
-            "precision": self.precision,
-            "required_provider": self.required_provider,
-            "runtime_requirement": self.runtime_requirement,
-        })
+        return _identity_with_sha256(
+            {
+                "schema": "daecore.rerank-serving-realization.v2",
+                "artifact_sha256": self.artifact_sha256,
+                "include_cpu_control_provider": self.include_cpu_control_provider,
+                "batch_geometry": asdict(self.geometry) if self.geometry is not None else None,
+                "onnx_file": self.onnx_file,
+                "precision": self.precision,
+                "required_provider": self.required_provider,
+                "runtime_requirement": self.runtime_requirement,
+            }
+        )
 
     def ranking_contract_identity(self) -> dict[str, object] | None:
         if self.sequence_profile is None:
             return None
         if not self.content_tokenizer_sha256 or not self.pair_template_sha256:
-            raise ValueError('registered reranker sequence profile is incomplete')
+            raise ValueError("registered reranker sequence profile is incomplete")
         return rerank_contract_identity(
             profile=self.sequence_profile,
             reranker_model=self.hf_repo,
@@ -561,91 +502,65 @@ class RerankBundleSpec:
             }
         )
 
-# Release reranker realizations staged on first use (download-on-demand keeps
-# the wheel small). The historical class/module name remains until the wider
-# repository-structure refactor, but no private LoRA or unregistered model
-# path reaches it in the supported runtime.
-#
-# Companion files every realization of the default reranker shares. The graph
-# artifact differs per realization, so each realization's complete manifest —
-# and therefore its managed bundle directory — is distinct.
-_GTE_RERANKER_COMPANIONS: tuple[ArtifactFile, ...] = (
-    ArtifactFile(
-        "config.json", "config.json",
-        "c9316ff715158502dad782f35454eee18de984160618dc30afe7508feb46b7ce",
-        1_333,
-    ),
-    ArtifactFile(
-        "tokenizer.json", "tokenizer.json",
-        "2aea6ff4701d063e7e029b6be695a1659f2caaa2ae4fb0e8b18285818271becd",
-        3_583_499,
-    ),
-    ArtifactFile(
-        "tokenizer_config.json", "tokenizer_config.json",
-        "626c86908d7c711f93b0feffd8657b782cc2727b391f9be190240e8cafb626d5",
-        21_031,
-    ),
-    ArtifactFile(
-        "special_tokens_map.json", "special_tokens_map.json",
-        "ea97ecdbcc73713039d8d64dbb05e3689495c96657fbd9a18f5bed381be81049",
-        694,
-    ),
-)
-
-_GTE_RERANKER_CUDA = RerankBundleSpec(
-    bundle_id="daecore/gte-reranker-modernbert",
-    hf_repo="Alibaba-NLP/gte-reranker-modernbert-base",
-    onnx_file="onnx/model_fp16.onnx",
-    revision="f7481e6055501a30fb19d090657df9ec1f79ab2c",
-    artifacts=(
-        ArtifactFile(
-            "onnx/model_fp16.onnx", "model_fp16.onnx",
-            "18acede2913b05211687cfd627d8b3d85bbb91ad36b44252263322760eb68d7b",
-            299_592_530,
-        ),
-        *_GTE_RERANKER_COMPANIONS,
-    ),
-    max_seq_len=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
-    sequence_profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
-    content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
-    pair_template_sha256=MODERNBERT_PAIR_TEMPLATE_SHA256,
-    precision="fp16",
-    required_provider="CUDAExecutionProvider",
-    # ONNX Runtime keeps this graph's shape-assembly and mask nodes on CPU
-    # under CUDA (Concat/Gather/Unsqueeze/Equal/Where over tiny int64
-    # values) and refuses a provider-only session outright. The CPU entry
-    # is the same shape/control allowance DirectML declares; candidate
-    # preparation profiles the graph to prove substantive work stays on CUDA.
-    include_cpu_control_provider=True,
-    runtime_requirement=CUDA_RUNTIME_REQUIREMENT,
-    batch_size=4,
-    length_sort=True,
-)
-
-_GTE_RERANKER_DIRECTML = _dc_replace(
-    _GTE_RERANKER_CUDA,
-    onnx_file="onnx/model.onnx",
-    artifacts=(
-        ArtifactFile(
-            "onnx/model.onnx", "model.onnx",
-            "c6d3226502addbcd4d2cf273802957ebf8a2a6bf94037dcb9b1d95bfc01e5d93",
-            598_803_940,
-        ),
-        *_GTE_RERANKER_COMPANIONS,
-    ),
-    precision="fp32",
-    required_provider="DmlExecutionProvider",
-    include_cpu_control_provider=True,
-    runtime_requirement=DML_RUNTIME_REQUIREMENT,
-    batch_size=8,
-)
-_GTE_RERANKER_CUDA = _dc_replace(
-    _GTE_RERANKER_CUDA,
-    serving_realizations=(_GTE_RERANKER_DIRECTML,),
-)
 
 RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
-    "daecore/gte-reranker-modernbert": _GTE_RERANKER_CUDA,
+    RERANKER_MODEL_ID: RerankBundleSpec(
+        bundle_id=RERANKER_MODEL_ID,
+        hf_repo="Daecore/ettin-150m-memory-reranker-ft-v1",
+        onnx_file="model.onnx",
+        revision="bc82ea21969c97d7b84dce96bc26e1bdb915f200",
+        artifacts=(
+            ArtifactFile(
+                source_path="model.onnx",
+                local_path="model.onnx",
+                source_sha256="7df4a3b3cd89d216c016abd7d169f0fd215e9f79c06a2ffed57bac1abf556073",
+                download_bytes=2231565,
+            ),
+            ArtifactFile(
+                source_path="model.onnx.data",
+                local_path="model.onnx.data",
+                source_sha256="78ddab681c2f506d62bbcd475fec5c10c62d867ed60d97a0170828efaff5bdde",
+                download_bytes=299270144,
+            ),
+            ArtifactFile(
+                source_path="config.json",
+                local_path="config.json",
+                source_sha256="a897acffc99f97238bb5bc0e1bccd6b7fe8fdfebe1450d4db3a9ab026cce6795",
+                download_bytes=2020,
+            ),
+            ArtifactFile(
+                source_path="serving.json",
+                local_path="serving.json",
+                source_sha256="381c2fba69bd65cd1e90eac10b4048f1bcaac35f77bac358709194e05432f742",
+                download_bytes=704,
+            ),
+            ArtifactFile(
+                source_path="tokenizer.json",
+                local_path="tokenizer.json",
+                source_sha256="6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30",
+                download_bytes=3583228,
+            ),
+            ArtifactFile(
+                source_path="tokenizer_config.json",
+                local_path="tokenizer_config.json",
+                source_sha256="49f7e9eb9f8224fb11a34784684bfff2dd896f5f7941be3b56f5be54b194685d",
+                download_bytes=488,
+            ),
+        ),
+        max_seq_len=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
+        sequence_profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
+        content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
+        pair_template_sha256=MODERNBERT_PAIR_TEMPLATE_SHA256,
+        precision="fp16",
+        required_provider="CUDAExecutionProvider",
+        include_cpu_control_provider=True,
+        runtime_requirement=CUDA_RUNTIME_REQUIREMENT,
+        geometry=RealizationGeometry(
+            max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=16,
+            session_bytes=768 << 20, bytes_per_row_token=256 << 10,
+            reference_ms_per_row=47,
+        ),
+    ),
 }
 
 # In-process memo for tokenizer identity checks: chunk-geometry paths may
@@ -722,10 +637,9 @@ def resolve_staged_reranker_tokenizer(model_id: str) -> Path | None:
     spec = RERANK_BUNDLE_SPECS.get(model_id)
     if spec is None:
         return None
-    for realization in (spec, *spec.serving_realizations):
-        dest = realization.managed_bundle().dir()
-        if _registered_tokenizer_staged_ok(dest, realization):
-            return dest / "tokenizer.json"
+    dest = spec.managed_bundle().dir()
+    if _registered_tokenizer_staged_ok(dest, spec):
+        return dest / "tokenizer.json"
     return None
 
 
@@ -789,9 +703,7 @@ def stage_reranker_tokenizer(model_id: str) -> Path | None:
                 content_sha256 != spec.content_tokenizer_sha256
                 or template_sha256 != spec.pair_template_sha256
             ):
-                raise RuntimeError(
-                    f"staging reranker {model_id}: tokenizer identity mismatch"
-                )
+                raise RuntimeError(f"staging reranker {model_id}: tokenizer identity mismatch")
         except Exception:
             fetched.unlink(missing_ok=True)
             raise
@@ -803,9 +715,7 @@ def stage_reranker_tokenizer(model_id: str) -> Path | None:
         _replace_with_retry(fetched, target)
         verified = resolve_staged_reranker_tokenizer(model_id)
         if verified is None:
-            raise RuntimeError(
-                f"staging reranker {model_id}: tokenizer verification failed"
-            )
+            raise RuntimeError(f"staging reranker {model_id}: tokenizer verification failed")
         # This sibling is shared with the full realization stage. It may hold
         # a complete graph downloaded just before an interrupted publication,
         # not only a `*.incomplete` transfer. Tokenizer-only preparation never
@@ -826,19 +736,13 @@ def _verify_reranker_tokenizer_identity(spec: RerankBundleSpec, dest: Path) -> N
     """Registered tokenizer fingerprints, checked after byte verification."""
     tokenizer_path = dest / "tokenizer.json"
     if spec.content_tokenizer_sha256 is not None:
-        if (
-            content_tokenizer_fingerprint(tokenizer_path)
-            != spec.content_tokenizer_sha256
-        ):
+        if content_tokenizer_fingerprint(tokenizer_path) != spec.content_tokenizer_sha256:
             raise RuntimeError(
                 f"staging reranker {spec.bundle_id}: content tokenizer "
                 "does not match the registered profile"
             )
     if spec.pair_template_sha256 is not None:
-        if (
-            tokenizer_post_processor_fingerprint(tokenizer_path)
-            != spec.pair_template_sha256
-        ):
+        if tokenizer_post_processor_fingerprint(tokenizer_path) != spec.pair_template_sha256:
             raise RuntimeError(
                 f"staging reranker {spec.bundle_id}: pair template "
                 "does not match the registered profile"
@@ -850,9 +754,6 @@ def _stage_rerank_bundle(spec: RerankBundleSpec, *, wait: bool = True) -> Path:
     managed layer: pinned immutable revision, exact per-file verification,
     cross-process locking, resumable staging, sentinel-last publication.
 
-    Each realization owns a distinct managed bundle directory, so staging the
-    CUDA graph never disturbs a staged DirectML bundle (or vice versa) and a
-    provider switch that returns later still finds its bytes on disk.
     Stays quiet even on an attached terminal: the reranker stages on serving
     paths whose progress rendering the caller owns."""
     return stage_managed_bundle(
@@ -873,12 +774,8 @@ def _select_serving_realization(
     requested = list(providers or [])
     if primary.required_provider is None or primary.required_provider in requested:
         return primary
-    for realization in primary.serving_realizations:
-        if realization.required_provider in requested:
-            return realization
     raise RerankerProviderUnavailable(
-        f"{primary.required_provider} is unavailable; the registered "
-        "reranker will be skipped"
+        f"{primary.required_provider} is unavailable; the registered reranker will be skipped"
     )
 
 
@@ -925,6 +822,7 @@ def _construct_registered(
         # One process-wide, lock-protected preload path owns CUDA DLL setup.
         # Session construction below remains the authoritative failure surface.
         from daecore.inference.providers import _ensure_cuda_ready
+
         _ensure_cuda_ready(["CUDAExecutionProvider"])
     onnx_dir = _stage_rerank_bundle(spec, wait=wait)
     # Claim immediately after staging releases its lock. If collection wins
@@ -942,8 +840,7 @@ def _construct_registered(
         weights_name=spec.local_onnx_file,
         required_provider=spec.required_provider,
         include_cpu_control_provider=spec.include_cpu_control_provider,
-        batch_size=spec.batch_size,
-        length_sort=spec.length_sort,
+        geometry=spec.geometry,
     )
     required = spec.required_provider
     realized = list(result.session.get_providers())
@@ -975,17 +872,16 @@ def make_reranker(
     call. Preparation and build callers retain the waiting default.
     """
     t_total = _time.perf_counter()
-    _emit_init('entry')
+    _emit_init("entry")
     from daecore import storage
+
     effective = model_id or storage.RERANKER_MODEL
     t = _time.perf_counter()
-    storage._check_model_allowed(effective, storage.ALLOWED_RERANKER_MODELS, 'reranker')
-    _emit_init('provider_check', (_time.perf_counter() - t) * 1000)
+    storage._check_model_allowed(effective, storage.ALLOWED_RERANKER_MODELS, "reranker")
+    _emit_init("provider_check", (_time.perf_counter() - t) * 1000)
     primary = RERANK_BUNDLE_SPECS.get(effective)
     if primary is None:
-        raise ValueError(
-            f"reranker model {effective!r} is not registered by this Daecore release"
-        )
+        raise ValueError(f"reranker model {effective!r} is not registered by this Daecore release")
     bundle_spec = _select_serving_realization(primary, providers)
 
     # State line so traces grep cleanly: which branch + provider list.
@@ -999,6 +895,6 @@ def make_reranker(
     # enters the custom adaptive-routing path or accepts an unpinned CPU graph.
     t = _time.perf_counter()
     result = _construct_registered(effective, bundle_spec, providers, wait=wait)
-    _emit_init('factory_call', (_time.perf_counter() - t) * 1000)
-    _emit_init('total', (_time.perf_counter() - t_total) * 1000)
+    _emit_init("factory_call", (_time.perf_counter() - t) * 1000)
+    _emit_init("total", (_time.perf_counter() - t_total) * 1000)
     return result

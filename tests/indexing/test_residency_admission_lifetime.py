@@ -12,6 +12,8 @@ from tests.indexing.test_residency_build import (
     _StubEmbedder,
 )
 
+pytestmark = pytest.mark.usefixtures('controlled_embedder_assets')
+
 
 @pytest.fixture(autouse=True)
 def _authority(index_and_store_write_authority):
@@ -44,7 +46,7 @@ def _run_with_forced_admission_embed(cfg, monkeypatch, *, snapshot):
         "release_admission",
         _record_admission_release,
     )
-    monkeypatch.setattr(indexer, "_embedder_providers", lambda: ["DmlExecutionProvider"])
+    monkeypatch.setattr(indexer, "_embedder_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
     monkeypatch.setattr(indexer, "probe_memory_snapshot", lambda **_key: snapshot)
     monkeypatch.setattr(
         indexer,
@@ -87,5 +89,5 @@ def test_admission_session_is_released_before_dense_session(
 
     assert constructs == [
         ("CPUExecutionProvider",),
-        ("DmlExecutionProvider",),
+        ("CUDAExecutionProvider", "CPUExecutionProvider"),
     ]

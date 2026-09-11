@@ -42,7 +42,7 @@ markdown corpus (per authority workspace stanza)
 
 `daecore.inference.profile` is the one authority for where the three
 release-fixed model roles execute. Each installation runs exactly one
-release-registered profile — CPU, DirectML, or the CUDA hybrid — recorded in
+release-registered profile — CPU, DirectML, or CUDA — recorded in
 a content-free `~/.daecore/execution-profile.json` written atomically by
 install/update. Product code never infers placement from
 `onnxruntime.get_available_providers()` or install order: the record is the
@@ -50,29 +50,32 @@ authority, and a missing or unreadable record serves a deterministic CPU
 floor with the corruption and its repair command visible in status, health,
 and Doctor.
 
-A profile places five roles separately: corpus/document embedding, query
-embedding, reranking, bulk-ingest classification, and asynchronous write
-classification. Under DirectML, corpus documents (including watched-file
-delta chunks) embed on DirectML while the query vector stays on CPU — an
-explicit release-owned embedding-compatibility contract, recorded in the
-build contract and served generation and re-verified on the query and delta
-paths, so no future provider or graph pairing inherits compatibility merely
-by sharing a model name. Under the CUDA hybrid, reranking (FP16) and both
-classifier placements run on CUDA while corpus embedding stays on CPU: the
-embedder graph has no qualified CUDA realization in this release. The write
-classifier runs on CUDA only there — DirectML's worker is thread-affine, so
-the DirectML and CPU profiles keep it on CPU — and no CPU rerank
-realization exists: the CPU profile serves fusion order and reports it.
+A profile places five roles separately: corpus embedding, query embedding,
+reranking, bulk classification, and asynchronous write classification. CUDA
+serves all five roles on the GPU, with CPU limited to qualified shape/control
+work and the classifier's explicit fault fallback. DirectML accelerates bulk
+Gemma embedding and classification; query embedding and write classification
+use CPU. Ettin runs only on CUDA. Other profiles preserve fusion order and
+expose that state in the result packet.
 
-DirectML's native sessions run in one serialized child process owned by the
-calling daemon or CLI. The child is a fault boundary, not another service: it
-has no durable authority or listener, opens only published model bundles, and
-exits with its parent. If ONNX Runtime terminates that process, the caller sees
-a typed failure. Background embedding and bulk classification recreate one
-pure-inference operation; interactive reranking instead has a fixed native
-operation ceiling and immediately returns the already-computed fusion order,
-so worker recovery cannot consume the MCP tool deadline. CPU and CUDA sessions
-remain in-process.
+The managed embedding and reranking adapters share the classifier's resource
+planner. Model-owned memory costs and row ceilings bound each batch; current
+memory readings can lower that bound, and refused allocations lower the affected
+length bucket. CPU embedding uses available RAM. CPU classification and admission
+retain their qualified one-row ceilings.
+
+The native-session wrapper owns accelerator scheduling for one batch at a time.
+CUDA returns unused arena regions after each call; those released allocations
+cannot count as reusable memory in the next plan. Timings used to detect paging
+exclude queue wait and belong to the calling thread. CPU native calls remain
+concurrent. Input order is restored after grouping, and a failed window cannot
+publish duplicated partial results.
+
+DirectML sessions live in one child process owned by their caller. The worker
+has no durable authority or listener and exits with its parent. Embedding and
+classification can rebuild after a native failure within their bounded retry
+policy. The same sequential execution and memory settings apply to serving and
+placement proofs. CPU and CUDA sessions stay in the caller process.
 
 Profile transitions separate staging from activation: the candidate runtime
 is built side-by-side, provider-verified with a real execution check, and
@@ -115,7 +118,7 @@ dependencies.
 
 ```
 root leaves   relay · paths · envconf · document_formats · filesystem_walk
-              · json_records · evidence_identity · health_readiness
+              · json_records · evidence_identity · health_readiness · model_ids
               · sqlite_identity · time_utils · term · _version · _branding
               · schema_versions · subprocesses · _atomic_file · _exclusive_lock
               (import zero daecore code; freely importable by anyone.

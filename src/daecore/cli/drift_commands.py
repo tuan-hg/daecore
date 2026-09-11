@@ -35,12 +35,6 @@ def cmd_drift_plan(args) -> int:
         active = profile.active_profile()
         if active.provenance == 'corrupt':
             raise profile.ProfileError(active.detail)
-        if not profile.is_selectable(active.profile.profile_id):
-            successor = profile.successor_for(active.profile)
-            raise profile.ProfileError(
-                f'execution profile {active.profile.profile_id} requires '
-                f'update to {successor.profile_id}; run `daecore update`'
-            )
         plan = plan_current(load_config(), verify_stamps=True)
     except Exception as exc:  # noqa: BLE001 - internal machine boundary
         from daecore.cli import machine

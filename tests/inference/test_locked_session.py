@@ -1,11 +1,4 @@
-"""LockedSession serializes ONNX run() only for non-concurrent-safe providers.
-
-DirectML drives one D3D12 command queue per InferenceSession and is not safe
-for concurrent Run() (corrupts the native heap). CPU/CUDA are concurrency-safe,
-so those sessions must NOT be serialized (the interactive query embedder is CPU
-and is hit by every concurrent recall). Unknown providers serialize
-conservatively. All non-run attributes delegate to the wrapped session.
-"""
+"""Accelerator batches share a memory boundary; CPU calls remain concurrent."""
 from __future__ import annotations
 
 import sys
@@ -81,10 +74,11 @@ def test_cpu_session_runs_concurrently():
     assert sess._peak > 1, f"CPU run() must not serialize, saw peak={sess._peak}"
 
 
-def test_cuda_session_runs_concurrently():
+def test_cuda_session_returns_unused_working_memory_after_the_run():
     sess = _FakeSession(['CUDAExecutionProvider', 'CPUExecutionProvider'])
     wrapped = LockedSession(sess)
-    assert wrapped._run_lock is None
+    assert wrapped._run_lock is not None
+    assert wrapped._run_options.get_run_config_entry('memory.enable_memory_arena_shrinkage') == 'gpu:0'
 
 
 def test_unknown_provider_is_serialized_conservatively():
@@ -117,13 +111,14 @@ class _SharedMeterSession:
         return ['ok']
 
 
-def test_two_dml_sessions_are_serialized_cross_session():
+@pytest.mark.parametrize('provider', ['DmlExecutionProvider', 'CUDAExecutionProvider'])
+def test_two_accelerator_sessions_are_serialized_cross_session(provider):
     # DML is unsafe across DIFFERENT sessions on one device, so two distinct
     # DML LockedSessions must share ONE lock and never overlap. A per-session
     # lock would let them run concurrently (combined peak 2) and crash the GPU.
     meter = {'active': 0, 'peak': 0, 'lock': threading.Lock()}
-    a = LockedSession(_SharedMeterSession(['DmlExecutionProvider', 'CPUExecutionProvider'], meter))
-    b = LockedSession(_SharedMeterSession(['DmlExecutionProvider', 'CPUExecutionProvider'], meter))
+    a = LockedSession(_SharedMeterSession([provider, 'CPUExecutionProvider'], meter))
+    b = LockedSession(_SharedMeterSession([provider, 'CPUExecutionProvider'], meter))
     assert a._run_lock is b._run_lock is not None  # same shared device lock
 
     barrier = threading.Barrier(8)
@@ -138,6 +133,46 @@ def test_two_dml_sessions_are_serialized_cross_session():
     for t in ts:
         t.join()
     assert meter['peak'] == 1, f"cross-session DML must serialize, saw peak={meter['peak']}"
+
+
+def test_native_timing_excludes_waiting_for_the_shared_gate(monkeypatch):
+    from daecore.inference import _locked_session as module
+
+    waiting = threading.Event()
+    mutex = threading.Lock()
+    clock = [0.0]
+
+    class Gate:
+        def __enter__(self):
+            waiting.set()
+            mutex.acquire()
+
+        def __exit__(self, *_args):
+            mutex.release()
+
+    class Session(_FakeSession):
+        def run(self, *_args, **_kwargs):
+            clock[0] += 1
+            return ['ok']
+
+    monkeypatch.setattr(module, '_ACCELERATOR_RUN_LOCK', Gate())
+    monkeypatch.setattr(module.time, 'perf_counter', lambda: clock[0])
+    wrapped = LockedSession(Session(['CUDAExecutionProvider']))
+    elapsed = []
+
+    def run():
+        wrapped.run(None, {})
+        elapsed.append(wrapped.last_run_seconds)
+
+    with mutex:
+        thread = threading.Thread(target=run)
+        thread.start()
+        assert waiting.wait(2)
+        clock[0] += 100  # Time in the queue is not time executing the model.
+    thread.join(2)
+    assert not thread.is_alive()
+    assert elapsed == [1.0]
+    assert wrapped.last_run_seconds is None  # Timing belongs to the calling thread.
 
 
 def test_cpu_sessions_do_not_share_the_device_lock():

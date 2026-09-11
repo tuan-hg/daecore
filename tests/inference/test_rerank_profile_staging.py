@@ -45,10 +45,10 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
             DENSE_SEQUENCE_BUDGET,
         )
         self.assertEqual(PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, 1153)
-        self.assertEqual(spec.onnx_file, "onnx/model_fp16.onnx")
+        self.assertEqual(spec.onnx_file, "model.onnx")
         self.assertEqual(
             spec.artifact_sha256,
-            "18acede2913b05211687cfd627d8b3d85bbb91ad36b44252263322760eb68d7b",
+            "7df4a3b3cd89d216c016abd7d169f0fd215e9f79c06a2ffed57bac1abf556073",
         )
         self.assertEqual(spec.precision, "fp16")
         self.assertEqual(spec.required_provider, "CUDAExecutionProvider")
@@ -56,8 +56,8 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
             spec.runtime_requirement,
             "onnxruntime-gpu[cuda,cudnn]==1.24.4",
         )
-        self.assertEqual(spec.batch_size, 4)
-        self.assertTrue(spec.length_sort)
+        self.assertEqual(spec.geometry.max_rows, 16)
+        self.assertEqual(spec.geometry.max_tokens, spec.max_seq_len)
 
     def test_production_profile_aligns_passage_with_embedder(self):
         embed_len = model_registry.EMBED_MODEL_SPECS[
@@ -78,8 +78,7 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
             precision="fp32",
             required_provider="OpenVINOExecutionProvider",
             runtime_requirement="onnxruntime-openvino==1.24.0",
-            batch_size=1,
-            length_sort=False,
+            geometry=dataclasses.replace(spec.geometry, max_rows=1),
         )
 
         self.assertEqual(
@@ -89,26 +88,4 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
         self.assertNotEqual(
             spec.serving_identity()["sha256"],
             alternate.serving_identity()["sha256"],
-        )
-
-    def test_realizations_address_distinct_managed_bundles(self):
-        # The realization discriminator is structural: a different graph means
-        # a different manifest, and the sentinel payload binds bundle name,
-        # pinned revision, and that manifest — so realizations can never
-        # overwrite one another and both retain their exact identity on disk.
-        spec = reranker.RERANK_BUNDLE_SPECS[storage.DEFAULT_RERANKER_MODEL]
-        directml = spec.serving_realizations[0]
-        cuda_bundle = spec.managed_bundle()
-        dml_bundle = directml.managed_bundle()
-        self.assertNotEqual(cuda_bundle.dir(), dml_bundle.dir())
-        self.assertEqual(spec.realization, "cuda-fp16")
-        self.assertEqual(directml.realization, "dml-fp32")
-        for bundle in (cuda_bundle, dml_bundle):
-            payload = bundle.sentinel_payload()
-            self.assertEqual(payload["schema"], "daecore.model-bundle.v2")
-            self.assertTrue(payload["artifacts"])
-            self.assertEqual(payload["revision"], spec.revision)
-            self.assertEqual(payload["manifest_sha256"], bundle.manifest_sha256)
-        self.assertNotEqual(
-            cuda_bundle.manifest_sha256, dml_bundle.manifest_sha256,
         )

@@ -501,8 +501,10 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
     ignore_exists, ignore_hash, _ignore_payload = _read_path_preimage(ignore_path)
     declared_config = None
     from daecore.admission.cascade import classify_workspace
+    from daecore.admission.prototypes import admission_bands
     from daecore.cli.absorb_commands import _prospective_workspace_policy
     from daecore.config.loader import _load_authority_for_install
+    from daecore.storage.model_policy import EMBED_MODEL
 
     try:
         policy = _prospective_workspace_policy(
@@ -514,6 +516,7 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
         )
         report = classify_workspace(
             root,
+            bands=admission_bands(EMBED_MODEL),
             embed_fn=None,
             ignore_rules=policy.ignore_rules,
             policy_hash=policy.policy_hash,

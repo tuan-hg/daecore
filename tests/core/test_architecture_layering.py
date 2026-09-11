@@ -34,6 +34,7 @@ ROOT_LEAVES = {
     "evidence_identity",
     "filesystem_walk",
     "health_readiness", "json_records",
+    "model_ids",
     "paths",
     "relay",
     "schema_versions",

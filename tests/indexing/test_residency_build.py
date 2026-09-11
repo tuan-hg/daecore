@@ -45,22 +45,10 @@ def _authority(index_and_store_write_authority):
 
 
 @pytest.fixture(autouse=True)
-def _accelerated_embedder(monkeypatch, tmp_path):
-    from daecore.retrieval.build import identity
-    from tests._helpers.chunk_geometry import character_geometry
-
-    # Keep the real residency and classifier-loading paths; replace only model I/O.
-    bundle = tmp_path / 'bundle'
-    bundle.mkdir()
-    (bundle / 'model.onnx').write_bytes(b'controlled residency model')
-    for name in ('stage_embedder_bundle', 'resolve_staged_embedder_bundle'):
-        monkeypatch.setattr(
-            identity, name, lambda *_a, **_k: bundle,
-        )
-    monkeypatch.setattr(identity, 'passage_geometry_for_config', lambda *_a, **_k: character_geometry())
+def _accelerated_embedder(monkeypatch, controlled_embedder_assets):
     monkeypatch.setattr(
         indexer, "_embedder_providers",
-        lambda: ["DmlExecutionProvider", "CPUExecutionProvider"],
+        lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
     )
 
 
@@ -407,12 +395,12 @@ def test_cpu_classifier_mode_pins_cpu_providers(tmp_path, monkeypatch):
     cfg = _register_one(tmp_path)
     captured: list = []
     from daecore.inference.profile import ModelRole
-    from daecore.inference.profile.registry import CUDA_C1
+    from daecore.inference.profile.registry import CUDA_PROFILE
 
     # A write placement is CUDA in this real profile; it cannot stand in for
     # the build's explicitly selected CPU-classifier residency.
-    monkeypatch.setattr('daecore.inference.providers.placement', CUDA_C1.placement)
-    assert CUDA_C1.placement(ModelRole.WRITE_CLASSIFICATION).provider_chain[0] == 'CUDAExecutionProvider'
+    monkeypatch.setattr('daecore.inference.providers.placement', CUDA_PROFILE.placement)
+    assert CUDA_PROFILE.placement(ModelRole.WRITE_CLASSIFICATION).provider_chain[0] == 'CUDAExecutionProvider'
 
     def _fake_load_default(providers=None):
         captured.append(providers)

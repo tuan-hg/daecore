@@ -258,17 +258,16 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
         return captured["kwargs"]
 
     def test_known_modernbert_bundle_receives_registered_serving_contract(self):
-        kwargs = self._captured_kwargs("daecore/gte-reranker-modernbert")
+        kwargs = self._captured_kwargs("daecore/ettin-150m-memory-reranker-ft-v1")
         self.assertEqual(
             kwargs.get("max_length"),
             PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
         )
         self.assertIsNotNone(kwargs.get("sequence_profile"))
         self.assertIsNotNone(kwargs.get("expected_content_tokenizer_sha256"))
-        self.assertEqual(kwargs.get("weights_name"), "model_fp16.onnx")
+        self.assertEqual(kwargs.get("weights_name"), "model.onnx")
         self.assertEqual(kwargs.get("required_provider"), "CUDAExecutionProvider")
-        self.assertEqual(kwargs.get("batch_size"), 4)
-        self.assertTrue(kwargs.get("length_sort"))
+        self.assertEqual(kwargs["geometry"].max_rows, 16)
 
     def test_registered_bundle_refuses_cpu_before_staging(self):
         with mock.patch.object(L, "_stage_rerank_bundle") as staged:
@@ -278,7 +277,7 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
             ):
                 L.make_reranker(
                     providers=["CPUExecutionProvider"],
-                    model_id="daecore/gte-reranker-modernbert",
+                    model_id="daecore/ettin-150m-memory-reranker-ft-v1",
                 )
         staged.assert_not_called()
 
@@ -312,7 +311,7 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
              mock.patch.object(L, "_stage_rerank_bundle", side_effect=_stage):
             L.make_reranker(
                 providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
-                model_id="daecore/gte-reranker-modernbert",
+                model_id="daecore/ettin-150m-memory-reranker-ft-v1",
             )
 
         self.assertEqual(events[:2], ["preload", "stage"])
@@ -342,7 +341,7 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
             ):
                 L.make_reranker(
                     providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
-                    model_id="daecore/gte-reranker-modernbert",
+                    model_id="daecore/ettin-150m-memory-reranker-ft-v1",
                 )
 
 class _FakeTTY:

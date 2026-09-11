@@ -42,9 +42,9 @@ Knowledge-shaped fixtures under test and protected evaluation subtrees are
 excluded by walker provenance rules before Stage 1. Human-readable evaluation
 findings remain eligible because a directory name is not evidence of junk.
 
-The three-band decision thresholds (`ADMIT_HI` / `EXCL_LO` /
-`JUNK_SUPPORT_MIN`, in `prototypes`) are held constant unless governed evidence
-justifies a change. Structural sniff cutoffs remain conservative and tested.
+The three-band decision thresholds (`AdmissionBands`, in `prototypes`) are
+qualified per embedder and held constant unless governed evidence justifies a
+change; the bands of the configured embedder enter the policy identity. Structural sniff cutoffs remain conservative and tested.
 """
 from __future__ import annotations
 
@@ -68,10 +68,8 @@ from daecore.admission.decision_cache import (
 )
 from daecore.admission.prototypes import (
     ADMISSION_SAMPLE_MAX_CHARS,
-    ADMIT_HI,
     DEFAULT_SCORING_MODE,
-    EXCL_LO,
-    JUNK_SUPPORT_MIN,
+    AdmissionBands,
     ProtoScorer,
     prototype_fingerprint,
 )
@@ -1158,6 +1156,7 @@ def _score_prototypes(
     embed_fn: EmbedFn,
     embedder_fingerprint: str,
     cache_dir: Path | None,
+    bands: AdmissionBands,
 ) -> tuple[list[FileVerdict], list[FileVerdict]]:
     """Score every UNSURE file's sample against the in-wheel prototypes and band
     it. Returns (all_verdicts, flagged) where `flagged` is the uncertain-band
@@ -1204,21 +1203,22 @@ def _score_prototypes(
             embedder_fingerprint=embedder_fingerprint,
             mode=DEFAULT_SCORING_MODE,
             cache_dir=cache_dir,
+            bands=bands,
         )
         scores = scorer.score_batch(samples)
         for c, s in zip(scoreable, scores, strict=True):
             if s.band == 'admit':
                 v = FileVerdict(
                     c.rel_path, 'admit', 'stage3',
-                    f'prototype margin {s.margin:.3f} >= admit_hi {ADMIT_HI:.2f}',
+                    f'prototype margin {s.margin:.3f} >= admit_hi {bands.admit_hi:.2f}',
                     confidence=s.margin,
                 )
             elif s.band == 'exclude':
                 v = FileVerdict(
                     c.rel_path, 'reject', 'stage3',
-                    f'prototype margin {s.margin:.3f} <= excl_lo {EXCL_LO:.2f}; '
+                    f'prototype margin {s.margin:.3f} <= excl_lo {bands.excl_lo:.2f}; '
                     f'junk similarity {s.junk_sim:.3f} >= support_min '
-                    f'{JUNK_SUPPORT_MIN:.2f}',
+                    f'{bands.junk_support_min:.2f}',
                     confidence=s.margin,
                 )
             else:  # uncertain -> admit + FLAG (fail-open)
@@ -1226,7 +1226,7 @@ def _score_prototypes(
                     c.rel_path, 'admit', 'stage3',
                     f'uncertain: prototype margin {s.margin:.3f}; junk '
                     f'similarity {s.junk_sim:.3f}; reject requires margin <= '
-                    f'{EXCL_LO:.2f} and junk support >= {JUNK_SUPPORT_MIN:.2f} '
+                    f'{bands.excl_lo:.2f} and junk support >= {bands.junk_support_min:.2f} '
                     '-> fail-open admit+flag',
                     confidence=s.margin,
                 )
@@ -1241,6 +1241,7 @@ def stage3_admit_unsure(
     embed_fn: EmbedFn,
     *,
     embedder_fingerprint: str | None = None,
+    bands: AdmissionBands,
 ) -> tuple[list[FileVerdict], list[FileVerdict]]:
     """Score each Stage-2 abstention against the two-class in-wheel prototype
     set (`ProtoScorer`, nearest-exemplar) and band it three ways:
@@ -1266,10 +1267,10 @@ def stage3_admit_unsure(
     if embedder_fingerprint is None:
         with tempfile.TemporaryDirectory(prefix='daecore-protocache-') as tmp:
             return _score_prototypes(
-                unsure_candidates, embed_fn, _UNVERIFIED_EMBEDDER_FP, Path(tmp),
+                unsure_candidates, embed_fn, _UNVERIFIED_EMBEDDER_FP, Path(tmp), bands,
             )
     return _score_prototypes(
-        unsure_candidates, embed_fn, embedder_fingerprint, None,
+        unsure_candidates, embed_fn, embedder_fingerprint, None, bands,
     )
 
 
@@ -1295,9 +1296,14 @@ def classify_workspace(
     capture_content_snapshot: bool = False,
     ignore_rules: Sequence[tuple[bool, str]] | None = None,
     policy_hash: str | None = None,
+    bands: AdmissionBands,
     _single_path: Path | None = None,
 ) -> AdmissionReport:
     """Run the full cascade over `root`, returning an operator-reviewable report.
+
+    ``bands`` are the Stage-3 thresholds qualified for the embedder behind
+    ``embed_fn``. Every caller supplies its configured embedder's bands,
+    including planning paths that do not load the model.
 
     `embed_fn` is the lazy index-time teacher's `.embed`-style callable. The
     dependency-free Stage-2 student still runs when it is absent; only Stage-2
@@ -1396,9 +1402,9 @@ def classify_workspace(
             embedder_fingerprint=embedder_fingerprint,
             sample_geometry=ADMISSION_SEMANTIC_SAMPLE_GEOMETRY,
             stage3_scoring_mode=DEFAULT_SCORING_MODE,
-            admit_hi=ADMIT_HI,
-            excl_lo=EXCL_LO,
-            junk_support_min=JUNK_SUPPORT_MIN,
+            admit_hi=bands.admit_hi,
+            excl_lo=bands.excl_lo,
+            junk_support_min=bands.junk_support_min,
         )
         cache_backend = decision_cache or AdmissionDecisionCache()
     routed_policy_by_path = {
@@ -1497,6 +1503,7 @@ def classify_workspace(
                 stage3_candidates,
                 embed_fn,
                 embedder_fingerprint=embedder_fingerprint,
+                bands=bands,
             )
         except Exception as exc:  # noqa: BLE001
             stage3_verdicts = [
@@ -1586,6 +1593,7 @@ def classify_discovery_file(
     decision_cache: AdmissionDecisionCache | None = None,
     ignore_rules: Sequence[tuple[bool, str]] | None = None,
     policy_hash: str | None = None,
+    bands: AdmissionBands,
 ) -> AdmissionReport:
     """Run the production admission policy for one filesystem event.
 
@@ -1603,6 +1611,7 @@ def classify_discovery_file(
         student_model=student_model,
         reuse_decisions=reuse_decisions,
         decision_cache=decision_cache,
+        bands=bands,
         capture_content_snapshot=False,
         ignore_rules=ignore_rules,
         policy_hash=policy_hash,

@@ -15,7 +15,10 @@ checksum before use. Their licenses accompany them in their repositories.
   microsoft/deberta-v3-base (MIT License): fine-tuned, exported to ONNX, and
   INT8-quantized on its token-embedding table by the Daecore maintainers.
   Neither upstream author endorses the derivative.
-- Alibaba-NLP/gte-modernbert-base (Apache License 2.0), the embedding model,
-  served from its published INT8 ONNX graph unmodified.
-- Alibaba-NLP/gte-reranker-modernbert-base (Apache License 2.0), the
-  cross-encoder reranker, served from its published ONNX graphs unmodified.
+- Daecore/embeddinggemma-300m-memory-ft-v1 (Gemma Terms of Use), the embedding
+  model, fine-tuned from google/embeddinggemma-300m and exported to ONNX.
+  Its published bundle carries the Gemma Terms, use policy, and modification notice.
+- Daecore/ettin-150m-memory-reranker-ft-v1 (Apache License 2.0), the
+  cross-encoder reranker, fine-tuned from cross-encoder/ettin-reranker-150m-v1
+  (Apache License 2.0), built on jhu-clsp/ettin-encoder-150m (MIT License),
+  and exported to FP16 ONNX.

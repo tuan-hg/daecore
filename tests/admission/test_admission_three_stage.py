@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import daecore.admission.cascade as cascade
-from daecore.admission.prototypes import ProtoScore
+from daecore.admission.prototypes import RELEASE_BANDS, ProtoScore
 from daecore.admission.student import StudentScore
 
 
@@ -60,7 +60,7 @@ def test_stage2_confident_admit_skips_the_semantic_embedder(tmp_path):
     report = cascade.classify_workspace(
         tmp_path,
         student_model=_Student("admit"),
-        embed_fn=unexpected_embed,
+        embed_fn=unexpected_embed, bands=RELEASE_BANDS,
     )
 
     assert report.admitted[0].stage == "stage2"
@@ -77,7 +77,7 @@ def test_stage2_abstention_falls_through_to_stage3(tmp_path, monkeypatch):
         tmp_path,
         student_model=_Student("abstain"),
         embed_fn=lambda texts: [[1.0, 0.0] for _text in texts],
-        embedder_fingerprint="embedder-test",
+        embedder_fingerprint="embedder-test", bands=RELEASE_BANDS,
     )
 
     assert report.rejected[0].stage == "stage3"
@@ -91,7 +91,7 @@ def test_student_failure_degrades_to_stage3_not_fail_open(tmp_path, monkeypatch)
         tmp_path,
         student_model=_Student(raises=True),
         embed_fn=lambda texts: [[1.0, 0.0] for _text in texts],
-        embedder_fingerprint="embedder-test",
+        embedder_fingerprint="embedder-test", bands=RELEASE_BANDS,
     )
 
     assert report.admitted[0].stage == "stage3"

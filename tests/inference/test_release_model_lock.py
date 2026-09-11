@@ -39,8 +39,8 @@ def test_configuration_cannot_select_model_bytes(tmp_path, body) -> None:
 @pytest.mark.parametrize(
     'table',
     (
-        '[embedder]\nmodel = "Alibaba-NLP/gte-modernbert-base"',
-        '[reranker]\nmodel = "daecore/gte-reranker-modernbert"',
+        '[embedder]\nmodel = "daecore/embeddinggemma-300m-memory-ft-v1"',
+        '[reranker]\nmodel = "daecore/ettin-150m-memory-reranker-ft-v1"',
     ),
 )
 def test_live_authority_rejects_even_inert_model_residue(table) -> None:

@@ -392,7 +392,9 @@ def _verify_student_provenance(
     metrics = stage2.get("metrics")
     if not isinstance(gates, Mapping) or not isinstance(metrics, Mapping):
         return False
-    from daecore.admission.prototypes import JUNK_SUPPORT_MIN
+    # The packaged student was qualified beside the incumbent embedder's
+    # Stage-3 bands; its provenance records that support minimum, so the
+    # receipt check binds to that training constant, not to serving thresholds.
 
     try:
         coverage = float(metrics["shortcut_coverage"])
@@ -445,7 +447,7 @@ def _verify_student_provenance(
         and bypassed == 0
         and false_exclusions == 0
         and stage3.get("adopted") is True
-        and math.isclose(support_min, JUNK_SUPPORT_MIN)
+        and math.isclose(support_min, 0.70)
         and known_rows > 0
         and stage3_false_exclusions == 0
         and junk_rows > 0

@@ -5,6 +5,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from daecore.model_ids import (
+    EMBEDDER_MODEL_ID,
+    RERANKER_MODEL_ID,
+)
+
+DEFAULT_EMBED_MODEL = EMBEDDER_MODEL_ID
+DEFAULT_RERANKER_MODEL = RERANKER_MODEL_ID
+
 # Shape token for normalized source payloads used by one-time repository
 # intake and generation-pinned source manifests. This is deliberately not the
 # live configuration-authority schema, which is owned by
@@ -15,8 +23,6 @@ SOURCE_CONFIG_SCHEMA_VERSION = 1
 # at ``~/.daecore/index.db``; rows carry workspace provenance and the active
 # pointer selects one immutable generation. ``[index].path`` in the
 # configuration authority can explicitly relocate that logical base.
-DEFAULT_EMBED_MODEL = "Alibaba-NLP/gte-modernbert-base"
-DEFAULT_RERANKER_MODEL = "daecore/gte-reranker-modernbert"
 
 
 class ConfigError(ValueError):

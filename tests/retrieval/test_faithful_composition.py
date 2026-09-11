@@ -70,6 +70,23 @@ def test_overflow_preserves_every_identity_with_equal_word_allowance(monkeypatch
     assert 'Inspect ' in text
 
 
+@pytest.mark.parametrize('focus', FOCUS_VALUES)
+def test_default_budget_preserves_twenty_long_passages_and_their_framing(focus):
+    items = [_item(index, f'Evidence {index}. ' + 'alpha beta & <gamma>\n' * 220) for index in range(20)]
+    for index, item in enumerate(items):
+        item['source_path'] = f'docs/{"long-source-name-" * 7}{index}.md'
+        item['provenance'] = [{'id': corp_ref(f'other-{index}'), 'source_path': 'notes/source.md'}]
+    bundle = _compose(items, focus=focus)
+    assert bundle == _compose(items, focus=focus)
+    assert bundle['budget']['evidence_chars_used'] <= composer.CONTEXT_BUDGET_CHARS
+    assert bundle['budget']['shortened_atoms'] > 0
+    assert [item['memory_id'] for item in bundle['items']] == [item['memory_id'] for item in items]
+    for source, packed in zip(items, bundle['items'], strict=True):
+        assert packed['excerpt'] and source['text'].startswith(packed['excerpt'])
+        assert packed['provenance'] == source['provenance']
+    assert composer.render_context_bundle(bundle).count('<evidence ') == 20
+
+
 def test_focus_only_changes_cues_and_every_selected_identity_remains():
     items = [_item(0, 'first'), _item(1, 'second')]
     baseline = None
@@ -132,7 +149,10 @@ def test_twenty_shared_passages_keep_text_and_citations_within_the_packet_budget
     assert all(f'docs/file-{i}.md' in rendered for i in range(20))
 
 
-def test_twenty_memory_passages_do_not_overflow_from_repeated_framing():
+def test_twenty_memory_passages_do_not_overflow_from_repeated_framing(monkeypatch):
+    # Force the overflow path so repeated owned-memory framing is charged
+    # before the equal text allowance is divided.
+    monkeypatch.setattr(composer, 'CONTEXT_BUDGET_CHARS', 12_000)
     items = [_item(i, f'Useful evidence {i}. ' * 20) for i in range(20)]
     for i, item in enumerate(items):
         item.update(memory_id=mem_ref(f'primary-{i}'), channel='generated_memory',

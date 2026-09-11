@@ -35,6 +35,8 @@ from daecore.workspace.registry import (
 
 _DIM = 768
 
+pytestmark = pytest.mark.usefixtures('controlled_embedder_assets')
+
 
 class _FakeEmbedder:
     def embed(self, texts, batch_size=None, parallel=None):

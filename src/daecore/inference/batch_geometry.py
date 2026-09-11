@@ -38,6 +38,7 @@ _OUT_OF_MEMORY_MARKERS = (
     'e_outofmemory',
     'failed to allocate memory',
     'cudaerrormemoryallocation',
+    'cuda_error_out_of_memory',
     'cudnn_status_alloc_failed',
     'cublas_status_alloc_failed',
     'bad allocation',
@@ -153,10 +154,13 @@ class SessionGeometry:
             if reading.observed_at_ns >= self._high_water_completed_at_ns:
                 self._credited_high_water_bytes = self._high_water_bytes
             resident_observed = self._session_resident and reading.observed_at_ns >= self._resident_since_ns
+            # Only DirectML retains working allocations between batches. CPU
+            # scratch may be freed, and CUDA explicitly shrinks its arena.
+            arena_credit = self._credited_high_water_bytes if reading.provider == 'DmlExecutionProvider' else 0
             capacity = reading.capacity_bytes(
                 session_bytes=geometry.session_bytes,
                 headroom_bytes=geometry.headroom(reading.total_bytes),
-                own_bytes=(geometry.session_bytes + self._credited_high_water_bytes) if resident_observed else 0,
+                own_bytes=(geometry.session_bytes + arena_credit) if resident_observed else 0,
             )
             if capacity is None:
                 return False
@@ -173,6 +177,15 @@ class SessionGeometry:
         with self._lock:
             self._session_resident = True
             self._resident_since_ns = time.perf_counter_ns()
+            # A rebuilt session has no reusable arena or compiled shapes yet.
+            # Keep learned safe ceilings, but never credit retired allocations.
+            self._high_water_bytes = 0
+            self._high_water_completed_at_ns = 0
+            self._credited_high_water_bytes = 0
+            self._capacity_bytes = None
+            self._last_observation = None
+            self._planned_rows.clear()
+            self._seen_shapes.clear()
 
     def note_completed_batch(self, rows: int, padded_tokens: int) -> None:
         """Credit only memory attributable to work this session actually ran."""

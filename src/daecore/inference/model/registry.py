@@ -1,23 +1,9 @@
-"""Production embedder registry — register and stage non-native ONNX encoders.
+"""Register and stage the release-pinned ONNX embedder for FastEmbed.
 
-fastembed serves its own native models by id, but daecore's default embedder is
-a standard ONNX encoder that fastembed does not ship in its registry
-(`gte-modernbert-base`). Such a model needs two things before
-`TextEmbedding(id)` can load it:
-
-  1. Registration via ``add_custom_model`` (pooling / normalization / ONNX file
-     / HF source) so fastembed knows how to build it.
-  2. A local copy whose tokenizer carries a *finite* truncation length.
-     ModernBERT ships ``model_max_length`` = HF's "very large integer" sentinel
-     (~1e30) and no ``max_length`` key; fastembed feeds that straight into the
-     Rust tokenizer's ``enable_truncation`` and it overflows. fastembed exposes
-     no length override, so the files are staged to a local directory with the
-     sentinel clamped, and loaded via ``specific_model_path``.
-
-The production registry contains exactly the release-fixed Daecore embedder.
-Candidate-model evaluation uses its own harnesses; the runtime never falls
-through from an unknown id to an ambient fastembed download.
+The registry owns the graph, tokenizer, input prefixes, and qualified
+providers. Unknown model ids never fall through to an ambient download.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -27,6 +13,7 @@ from functools import cache
 from importlib import metadata
 from pathlib import Path
 
+from daecore.inference.batch_geometry import RealizationGeometry
 from daecore.inference.model.assets import (
     ArtifactFile,
     ManagedBundle,
@@ -35,15 +22,9 @@ from daecore.inference.model.assets import (
     stage_managed_bundle,
 )
 from daecore.inference.sequence_budget import (
-    DENSE_SEQUENCE_BUDGET,
-    MODERNBERT_CONTENT_TOKENIZER_SHA256,
     content_tokenizer_fingerprint,
 )
-
-# The registered int8 graph changes sample vectors with batch cardinality and
-# neighbours, even when sequence lengths match. Admission is a hard per-file
-# decision boundary, so the teacher runs one sample per forward pass.
-ADMISSION_CPU_BATCH_CAP = 1
+from daecore.model_ids import EMBEDDER_MODEL_ID, EMBEDDING_DIMENSION
 
 
 @dataclass(frozen=True)
@@ -75,92 +56,106 @@ class EmbedModelSpec:
     # cannot know this (they see hardware, not the graph), so the spec that
     # pins the graph also pins its provider exclusions.
     unsupported_providers: tuple[str, ...] = ()
+    batch_geometry: tuple[tuple[str, RealizationGeometry], ...] = ()
 
     def __post_init__(self) -> None:
+        providers = [provider for provider, _ in self.batch_geometry]
+        if len(providers) != len(set(providers)):
+            raise ValueError('embedding providers must have one batch geometry each')
+        if any(geometry.max_tokens != self.max_seq_len for _, geometry in self.batch_geometry):
+            raise ValueError('embedding batch geometry must match the passage token limit')
         if not isinstance(self.query_prefix, str) or not isinstance(self.document_prefix, str):
-            raise ValueError('embedding prefixes must be strings')
-        if (self.query_max_seq_len is not None and
-                (isinstance(self.query_max_seq_len, bool) or not isinstance(self.query_max_seq_len, int)
-                 or not 1 <= self.query_max_seq_len <= self.max_seq_len)):
-            raise ValueError('query token budget must fit the model sequence limit')
+            raise ValueError("embedding prefixes must be strings")
+        if self.query_max_seq_len is not None and (
+            isinstance(self.query_max_seq_len, bool)
+            or not isinstance(self.query_max_seq_len, int)
+            or not 1 <= self.query_max_seq_len <= self.max_seq_len
+        ):
+            raise ValueError("query token budget must fit the model sequence limit")
 
 
-# The installed identity pinned for tokenizer_config.json below is the digest
-# of `_clamp_tokenizer_max_length`'s output with model_max_length clamped to
-# THIS value. `max_seq_len` (= DENSE_SEQUENCE_BUDGET) feeds that clamp at
-# staging time and the result is verified against the pinned identity, so a
-# budget change without a recomputed pin would make the default embedder
-# unstageable for every user with a hard verification error. A drift-guard
-# test ties the three values together; to change the budget, re-download the
-# pinned revision's tokenizer_config.json, re-clamp, re-hash, and update
-# installed_sha256/installed_bytes together with this constant.
-_PINNED_TOKENIZER_CLAMP = 1024
-
-# The one ONNX encoder the production runtime serves. Dim here MUST match
-# ``storage._DIM_BY_MODEL_PREFIX`` (drift-guarded by tests).
 EMBED_MODEL_SPECS: dict[str, EmbedModelSpec] = {
-    # Universal default embedder: ModernBERT CLS encoder, prefix-free, 768-dim.
-    # int8 keeps the per-user first-run download ~150 MB (vs ~596 MB fp32);
-    # the int8↔fp32 retrieval parity is gated before shipping.
-    "Alibaba-NLP/gte-modernbert-base": EmbedModelSpec(
-        model_id="Alibaba-NLP/gte-modernbert-base",
-        dim=768,
-        hf_repo="Alibaba-NLP/gte-modernbert-base",
-        onnx_file="onnx/model_int8.onnx",
-        revision="e7f32e3c00f91d699e8c43b53106206bcc72bb22",
-        content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
+    EMBEDDER_MODEL_ID: EmbedModelSpec(
+        model_id=EMBEDDER_MODEL_ID,
+        dim=EMBEDDING_DIMENSION,
+        hf_repo="Daecore/embeddinggemma-300m-memory-ft-v1",
+        onnx_file="model.onnx",
+        revision="d4b3438923217e05c2ff7b85de77e74ea99be4f6",
+        content_tokenizer_sha256="fd0ed01e5ece1180b4ab14645493e7df6b18906717ace3075fafa53b35928b76",
         artifacts=(
             ArtifactFile(
-                "onnx/model_int8.onnx", "onnx/model_int8.onnx",
-                "bae96b276d342bf86eeee07c1bdbc0c75bb82bf4033941aab7fabc1e33ee3b44",
-                150_218_016,
+                "model.onnx",
+                "model.onnx",
+                "7713c7cb1f350f2dc599988705e0c7bc0ef981466737378c44130e0d40b149d9",
+                4392186,
             ),
             ArtifactFile(
-                "config.json", "config.json",
-                "8ba54dc3d35d7194f5178a4194b649f146753e02dabd22bdca5c5cbac15069ed",
-                1_184,
+                "model.onnx.data",
+                "model.onnx.data",
+                "4b85e2e4939fed463e7e80ca06cb6da1aaf6a7e7650eda0cf403b765e5825601",
+                1230372864,
             ),
             ArtifactFile(
-                "tokenizer.json", "tokenizer.json",
-                "6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30",
-                3_583_228,
-            ),
-            # Daecore clamps the upstream overflow sentinel before serving, so
-            # this artifact carries BOTH identities: the bytes the pinned
-            # revision serves and the exact clamped bytes the bundle keeps.
-            ArtifactFile(
-                "tokenizer_config.json", "tokenizer_config.json",
-                "9654072f7c873161814043cf08cb5ed72f71d0b935abcd4e267935cb34352c21",
-                20_867,
-                installed_sha256=(
-                    "ea3d6eea76b4b90fe5b93da8843b4459681d41509b0e07a45e8cc34c4069d2ff"
-                ),
-                installed_bytes=15_463,
+                "config.json",
+                "config.json",
+                "2e7a9b20dbb222f797fecfe0ff9309e94d00003202b0432d8a5f98b678e6e964",
+                1484,
             ),
             ArtifactFile(
-                "special_tokens_map.json", "special_tokens_map.json",
-                "ea97ecdbcc73713039d8d64dbb05e3689495c96657fbd9a18f5bed381be81049",
-                694,
+                "serving.json",
+                "serving.json",
+                "8d90eb8497a8eb443496b34fc65a9778968389b685616231f7f71a8f666e2367",
+                768,
+            ),
+            ArtifactFile(
+                "tokenizer.json",
+                "tokenizer.json",
+                "216e2a79606fe879c9f17c529c71cd241338407fd5646b595ffd3c4b9ea1d503",
+                33385262,
+            ),
+            ArtifactFile(
+                "tokenizer_config.json",
+                "tokenizer_config.json",
+                "5cf4fdd1d8d40f8107f3fb5e3e92449c039c835d9c32e578443347a2183bc338",
+                861682,
+            ),
+            ArtifactFile(
+                "special_tokens_map.json",
+                "special_tokens_map.json",
+                "2f7b0adf4fb469770bb1490e3e35df87b1dc578246c5e7e6fc76ecf33213a397",
+                662,
+            ),
+            ArtifactFile(
+                "added_tokens.json",
+                "added_tokens.json",
+                "50b2f405ba56a26d4913fd772089992252d7f942123cc0a034d96424221ba946",
+                35,
             ),
         ),
-        pooling="CLS",
-        normalize=True,
-        # EXPLICIT opt-in (never the dataclass default -- see
-        # EmbedModelSpec.max_seq_len): ModernBERT's rotary position
-        # embeddings generalize past 512, so this is the one spec allowed
-        # to use the larger dense-passage budget. The registered reranker
-        # independently bounds the query while preserving this same passage
-        # envelope.
-        max_seq_len=DENSE_SEQUENCE_BUDGET,
-        query_prefix="",
-        license="Apache-2.0",
-        # The int8 QDQ operators have no CUDA kernels: ONNX Runtime
-        # partitions this graph into hundreds of CPU<->GPU fragments (264
-        # Memcpy nodes observed), most compute lands on the CPU anyway, and
-        # one full-batch boundary tensor can exhaust the CUDA arena outright
-        # (an unrecoverable build failure on 8 GB cards). CPU and DirectML
-        # are the measured serving realizations for this file.
-        unsupported_providers=("CUDAExecutionProvider",),
+        pooling="DISABLED",
+        normalize=False,
+        max_seq_len=1024,
+        query_max_seq_len=128,
+        query_prefix="task: search result | query: ",
+        document_prefix="title: none | text: ",
+        license="gemma",
+        batch_geometry=(
+            ("CPUExecutionProvider", RealizationGeometry(
+                max_tokens=1024, floor_rows=1, max_rows=4,
+                session_bytes=1280 << 20, bytes_per_row_token=256 << 10,
+                reference_ms_per_row=1100,
+            )),
+            ("CUDAExecutionProvider", RealizationGeometry(
+                max_tokens=1024, floor_rows=1, max_rows=32,
+                session_bytes=1536 << 20, bytes_per_row_token=256 << 10,
+                reference_ms_per_row=60,
+            )),
+            ("DmlExecutionProvider", RealizationGeometry(
+                max_tokens=1024, floor_rows=1, max_rows=8,
+                session_bytes=1280 << 20, bytes_per_row_token=160 << 10,
+                reference_ms_per_row=80,
+            )),
+        ),
     ),
 }
 
@@ -192,21 +187,15 @@ def get_embed_spec(model_id: str) -> EmbedModelSpec | None:
 
 
 def staged_embed_onnx_path(model_id: str) -> Path | None:
-    """The staged registered graph for ``model_id`` when present on disk.
-
-    Read-only: never stages or downloads. Returns the spec's ``onnx_file``
-    inside the verified staged bundle, or ``None`` when there is no spec or
-    the bundle has not passed staging verification (unverified bytes are not
-    trustworthy enough to probe against).
-    """
+    """Return the verified staged graph for assurance without downloading it."""
     spec = get_embed_spec(model_id)
     bundle = embed_bundle(model_id)
-    if spec is None or bundle is None:
-        return None
-    if not bundle_ready(bundle):
+    if spec is None or bundle is None or not bundle_ready(bundle):
         return None
     path = bundle.dir() / spec.onnx_file
     return path if path.is_file() else None
+
+
 
 
 def filter_embed_providers(model_id: str, providers) -> list[str]:
@@ -323,21 +312,9 @@ def admission_embedder_fingerprint(
     )
 
 
-def _clamp_tokenizer_max_length(tc_path: Path, cap: int) -> None:
-    """Rewrite ``tokenizer_config.json`` so fastembed reads a finite truncation
-    length. No-op when the existing value is already a finite number ≤ cap
-    (int OR float — some tokenizers ship e.g. 512.0; only an overflow sentinel
-    or an over-cap value gets clamped, never a legitimate smaller length)."""
-    tc = json.loads(tc_path.read_text(encoding="utf-8"))
-    cur = tc.get("model_max_length")
-    if not isinstance(cur, int | float) or isinstance(cur, bool) or cur > cap:
-        tc["model_max_length"] = cap
-        tc_path.write_text(json.dumps(tc), encoding="utf-8")
-
-
 def _stage_model(spec: EmbedModelSpec, *, wait: bool = True) -> Path:
     """Deliver the spec's registered artifacts through the shared managed
-    layer, clamping the tokenizer truncation sentinel before publication.
+    layer, verifying the tokenizer before publication.
     Idempotent, resumable, and concurrency-safe across threads AND processes.
 
     ``wait=False`` refuses to queue behind a stage already running: it raises
@@ -351,15 +328,8 @@ def _stage_model(spec: EmbedModelSpec, *, wait: bool = True) -> Path:
         artifacts=spec.artifacts,
     )
 
-    def _transform(item: ArtifactFile, path: Path) -> None:
-        if item.local_path == "tokenizer_config.json":
-            _clamp_tokenizer_max_length(path, spec.max_seq_len)
-
     def _verify_tokenizer(dest: Path) -> None:
-        if (
-            content_tokenizer_fingerprint(dest / "tokenizer.json")
-            != spec.content_tokenizer_sha256
-        ):
+        if content_tokenizer_fingerprint(dest / "tokenizer.json") != spec.content_tokenizer_sha256:
             raise RuntimeError(
                 f"staging {spec.model_id}: content tokenizer does not match "
                 "the registered model identity"
@@ -369,7 +339,6 @@ def _stage_model(spec: EmbedModelSpec, *, wait: bool = True) -> Path:
         return stage_managed_bundle(
             bundle,
             wait=wait,
-            transform=_transform,
             verify_extra=_verify_tokenizer,
             label=spec.model_id,
         )
@@ -414,9 +383,7 @@ def register_embed_model(model_id: str, *, wait: bool = True) -> str:
     """
     spec = get_embed_spec(model_id)
     if spec is None:
-        raise ValueError(
-            f"embedder model {model_id!r} is not registered by this Daecore release"
-        )
+        raise ValueError(f"embedder model {model_id!r} is not registered by this Daecore release")
     _register_custom(spec)
     staged = _stage_model(spec, wait=wait)
     bundle = embed_bundle(model_id)
@@ -441,9 +408,7 @@ def open_registered_embed_model(model_id: str) -> str:
     spec = get_embed_spec(model_id)
     bundle = embed_bundle(model_id)
     if spec is None or bundle is None:
-        raise ValueError(
-            f"embedder model {model_id!r} is not registered by this Daecore release"
-        )
+        raise ValueError(f"embedder model {model_id!r} is not registered by this Daecore release")
     if not bundle_ready(bundle):
         raise FileNotFoundError(
             f"registered embedder bundle is missing or incomplete: {bundle.dir()}"

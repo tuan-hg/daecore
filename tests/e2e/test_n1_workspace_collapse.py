@@ -11,10 +11,8 @@ contracts of the N=1 workspace model:
      path through the SOLE global build core).
 
 Isolation: `DAECORE_HOME` is pointed at a per-test temp dir so the operator's
-real `~/.daecore/{config.toml,index.db}` is never read or written. The fixture
-clears `DAECORE_CLASSIFIER_DIR` so the build never loads the comprehension
-classifier (whose ONNX kernel crashes natively on this Windows box — orthogonal
-to the N=1 workspace model itself). First intake uses convention discovery;
+real installation is never read or written. Model inputs are controlled;
+workspace intake, encrypted indexing and publication run normally. First intake uses convention discovery;
 leftover repository-local `daecore.toml` is refused.
 """
 from __future__ import annotations
@@ -31,7 +29,7 @@ from daecore.workspace.registry import load_registry, registry_path
 
 
 @pytest.fixture(autouse=True)
-def _isolated_home(tmp_path, monkeypatch):
+def _isolated_home(tmp_path, monkeypatch, controlled_embedder):
     """Airtight DAECORE_HOME isolation (belt-and-suspenders over conftest)."""
     home = tmp_path / "daecore-home"
     home.mkdir(parents=True, exist_ok=True)

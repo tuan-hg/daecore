@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 import daecore.admission.cascade as admission
+from daecore.admission.prototypes import RELEASE_BANDS
 from daecore.config.authority import AuthorityConfigError
 from daecore.retrieval import indexer, workspace_resolution
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
@@ -47,7 +48,7 @@ def test_workspace_resolution_propagates_invalid_authority(
     (home / "daecore.toml").write_bytes(b"\xff")
 
     with pytest.raises(AuthorityConfigError):
-        indexer._resolve_workspace_config(entry, embedder_model="embedder")
+        indexer._resolve_workspace_config(entry, embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
 
 
 def test_policy_revision_drift_between_hybrid_lanes_aborts_resolution(
@@ -74,7 +75,7 @@ def test_policy_revision_drift_between_hybrid_lanes_aborts_resolution(
         workspace_resolution, "_discovery_lane_report", _stale_policy_report
     )
     with pytest.raises(indexer.DiscoveryInputsChangedError, match="changed"):
-        indexer._resolve_workspace_config(entry, embedder_model="embedder")
+        indexer._resolve_workspace_config(entry, embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
 
 
 def test_repo_daecoreignore_directory_is_inert(tmp_path):
@@ -82,7 +83,7 @@ def test_repo_daecoreignore_directory_is_inert(tmp_path):
     # never stats repository policy paths, so the snapshot stays complete.
     (tmp_path / ".daecoreignore").mkdir()
 
-    report = admission.classify_workspace(tmp_path, embed_fn=None)
+    report = admission.classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
 
     assert report.discovery_inventory is not None
     assert report.discovery_inventory.complete is True
@@ -100,6 +101,6 @@ def test_repo_daecoreignore_invalid_bytes_are_inert(tmp_path):
         encoding="utf-8",
     )
 
-    report = admission.classify_workspace(tmp_path, embed_fn=None)
+    report = admission.classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
 
     assert "docs/a.md" in {v.rel_path for v in report.admitted}

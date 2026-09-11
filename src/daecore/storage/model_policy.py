@@ -7,21 +7,18 @@ bundles.  Official model changes therefore arrive as versioned Daecore
 releases with new immutable manifests and an ordinary rollback target.
 """
 
-# Single source of truth for the embedder.
-#
-# Default ships a fastembed-servable model so a fresh checkout works without
-# any local bundle: `Alibaba-NLP/gte-modernbert-base` (768-dim, Apache-2.0,
-# prefix-free CLS encoder; registered + staged by `inference.model.registry`).
-#
-DEFAULT_EMBED_MODEL = 'Alibaba-NLP/gte-modernbert-base'
+from daecore.model_ids import (
+    EMBEDDER_MODEL_ID as DEFAULT_EMBED_MODEL,
+)
+from daecore.model_ids import (
+    EMBEDDING_DIMENSION,
+)
+from daecore.model_ids import (
+    RERANKER_MODEL_ID as DEFAULT_RERANKER_MODEL,
+)
+
 EMBED_MODEL = DEFAULT_EMBED_MODEL
-
-
-# The map remains explicit because stored index geometry reads this value, but
-# the supported production set is intentionally a singleton.
-_DIM_BY_MODEL_PREFIX = {
-    'Alibaba-NLP/gte-modernbert-base': 768,
-}
+_DIM_BY_MODEL_PREFIX = {DEFAULT_EMBED_MODEL: EMBEDDING_DIMENSION}
 
 
 def infer_embed_dim(model: str) -> int:
@@ -37,18 +34,11 @@ def infer_embed_dim(model: str) -> int:
     # Internal evaluation fixtures may carry a synthetic identity while
     # exercising index mechanics. Production loading is separately locked by
     # ``_check_model_allowed``; this geometry helper grants no model access.
-    return 768
+    return EMBEDDING_DIMENSION
 
 
 EMBED_DIM = infer_embed_dim(EMBED_MODEL)
 
-# Cross-encoder reranker.
-#
-# Default ships the gte-reranker-modernbert base (FP16 ONNX, torch-free),
-# staged on first use from a pinned, checksum-verified HF revision and served
-# on CUDA or DirectML. Search retains fused order when no supported accelerator
-# is available.
-DEFAULT_RERANKER_MODEL = 'daecore/gte-reranker-modernbert'
 RERANKER_MODEL = DEFAULT_RERANKER_MODEL
 
 # The names are kept for callers that share one validation seam.  They are not

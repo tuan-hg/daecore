@@ -134,7 +134,7 @@ def test_manifest_reuse_requires_the_current_policy_hash(tmp_path, monkeypatch):
 
     config = indexer._resolve_workspace_config(
         entry,
-        embedder_model="Alibaba-NLP/gte-modernbert-base",
+        embedder_model="daecore/embeddinggemma-300m-memory-ft-v1",
         manifest_index_path=index_path,
     )
 
@@ -293,7 +293,7 @@ def test_manifest_only_resolution_returns_the_build_pinned_source_set(
 
     config = indexer._resolve_workspace_config(
         entry,
-        embedder_model="Alibaba-NLP/gte-modernbert-base",
+        embedder_model="daecore/embeddinggemma-300m-memory-ft-v1",
         manifest_index_path=index_path,
         manifest_only=True,
     )
@@ -319,7 +319,7 @@ def test_manifest_only_resolution_refuses_to_walk_on_a_manifest_miss(
 
     assert indexer._resolve_workspace_config(
         entry,
-        embedder_model="Alibaba-NLP/gte-modernbert-base",
+        embedder_model="daecore/embeddinggemma-300m-memory-ft-v1",
         manifest_index_path=index_path,
         manifest_only=True,
     ) is None

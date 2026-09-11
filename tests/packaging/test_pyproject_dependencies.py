@@ -157,6 +157,7 @@ def test_readme_documents_canonical_install_and_language_limit() -> None:
     assert 'pipx install daecore' not in text
     assert 'daecore update' in text
     assert 'daecore install --host detected --yes' in text
-    assert 'Language note: v1 defaults are English-focused' in text
-    assert 'Alibaba-NLP/gte-modernbert-base' in text
-    assert 'daecore/gte-reranker-modernbert' in text
+    assert 'Language note: the release uses the fine-tuned Gemma embedder and Ettin' in text
+    assert 'English-focused' in text
+    assert 'daecore/embeddinggemma-300m-memory-ft-v1' in text
+    assert 'daecore/ettin-150m-memory-reranker-ft-v1' in text

@@ -1,0 +1,126 @@
+"""Memory-planned embedding preserves input order and bounded work."""
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.inference import embedding
+from daecore.inference.batch_geometry import RealizationGeometry
+from daecore.inference.device_memory import DeviceMemory
+from daecore.inference.model.registry import EMBED_MODEL_SPECS
+
+
+@pytest.fixture(params=['DmlExecutionProvider', 'CUDAExecutionProvider', 'CPUExecutionProvider'])
+def planned(monkeypatch, request):
+    class Encoder:
+        calls = []
+        reads = 0
+        rebuilds = 0
+        closed = 0
+        fail_over = None
+        crashes = 0
+        fault = None
+        memory_used = 0
+
+        def __init__(self, *_args, **_kwargs):
+            self.model = self
+
+        def device_memory(self, **_kwargs):
+            self.reads += 1
+            return DeviceMemory(request.param, 'test', 8 << 30, None, 7 << 30, self.memory_used, ('test',))
+
+        def tokenize(self, texts, **_kwargs):
+            return [SimpleNamespace(attention_mask=[1] * (int(text) % 100 + 1)) for text in texts]
+
+        def embed(self, texts, *, batch_size, **_kwargs):
+            self.calls.append(tuple(texts))
+            if self.fault is not None:
+                raise self.fault
+            if self.crashes:
+                self.crashes -= 1
+                raise embedding.DirectMLWorkerCrashed(exit_code=97, operation='run_session')
+            if self.fail_over is not None and len(texts) > self.fail_over:
+                raise RuntimeError('out of memory')
+            return iter(int(text) for text in texts)
+
+        def close(self):
+            self.closed += 1
+
+        def load_onnx_model(self):
+            self.rebuilds += 1
+
+    monkeypatch.setattr(embedding, '_RoleEncoder', Encoder)
+    monkeypatch.setattr(embedding, 'device_memory', lambda *_args: None)
+    spec = replace(next(iter(EMBED_MODEL_SPECS.values())), batch_geometry=((request.param, RealizationGeometry(
+        max_tokens=1024, floor_rows=1, max_rows=4, session_bytes=1280 << 20,
+        bytes_per_row_token=160 << 10, reference_ms_per_row=80,
+    )),))
+    result = embedding.ManagedTextEmbedding(spec, providers=[request.param], threads=1, specific_model_path='fixture')
+    monkeypatch.setattr(embedding, 'device_memory', lambda *_args: result.model.device_memory())
+    return result
+
+
+def test_planned_embedding_is_bounded_and_restores_input_order(planned):
+    consumed = []
+
+    def texts():
+        for value in range(25):
+            consumed.append(value)
+            yield str(value)
+
+    result = planned.embed(texts(), batch_size=64)
+    assert next(result) == 0
+    assert len(consumed) == 4
+    assert list(result) == list(range(1, 25))
+    assert planned.model.calls[0] == ('3', '2', '1', '0')
+    assert max(map(len, planned.model.calls)) == 4
+    assert planned.model.reads == 1
+
+
+def test_oom_rebuilds_before_retrying_smaller_batches_without_duplicate_rows(planned):
+    planned.model.fail_over = 2
+    assert list(planned.embed(['1', '2', '3', '4', '5', '6'])) == [1, 2, 3, 4, 5, 6]
+    assert planned.model.rebuilds == planned.model.closed == int(planned._provider == 'DmlExecutionProvider')
+    assert len(planned.model.calls[0]) == 4
+    assert all(len(call) <= 2 for call in planned.model.calls[1:])
+
+
+def test_single_row_failure_propagates_and_never_emits_partial_window(planned):
+    planned.model.fail_over = 0
+    values = planned.embed(['1', '2'], batch_size=2)
+    with pytest.raises(RuntimeError, match='out of memory.*Free'):
+        next(values)
+    assert planned.model.rebuilds == int(planned._provider == 'DmlExecutionProvider')
+
+
+def test_provider_requires_measured_batch_geometry():
+    spec = replace(next(iter(EMBED_MODEL_SPECS.values())), batch_geometry=())
+    with pytest.raises(ValueError, match='qualified batch geometry'):
+        embedding.ManagedTextEmbedding(spec, providers=['DmlExecutionProvider'], threads=1, specific_model_path='absent')
+
+
+@pytest.mark.parametrize('planned', ['DmlExecutionProvider'], indirect=True)
+def test_worker_crash_rebuilds_once_and_a_repeat_failure_escapes(planned):
+    planned.model.crashes = 1
+    assert list(planned.embed(['1', '2', '3'])) == [1, 2, 3]
+    assert planned.model.rebuilds == 1
+    planned.model.crashes = 2
+    with pytest.raises(embedding.DirectMLWorkerCrashed):
+        list(planned.embed(['4', '5']))
+    assert planned.model.rebuilds == 2
+
+
+def test_foreign_error_is_not_retried(planned):
+    planned.model.fault = ValueError('tokenizer failed')
+    with pytest.raises(ValueError, match='tokenizer failed'):
+        list(planned.embed(['1', '2']))
+    assert planned.model.rebuilds == 0
+    assert len(planned.model.calls) == 1
+
+
+def test_live_pressure_reduces_the_next_window_before_allocating(planned):
+    assert list(planned.embed(['1', '2', '3', '4'])) == [1, 2, 3, 4]
+    planned.model.memory_used = 7 << 30
+    planned._budget_observed_at = 0
+    assert list(planned.embed(['5', '6', '7', '8'])) == [5, 6, 7, 8]
+    assert [len(batch) for batch in planned.model.calls] == [4, 1, 1, 1, 1]

@@ -1,4 +1,4 @@
-"""Release-fixed DirectML reranker behavior."""
+"""Release-fixed reranker provider and output contracts."""
 
 from __future__ import annotations
 
@@ -12,39 +12,18 @@ from daecore import storage
 from daecore.inference import lora_reranker as reranker
 
 
-def _directml_spec():
-    primary = reranker.RERANK_BUNDLE_SPECS[storage.DEFAULT_RERANKER_MODEL]
-    return reranker._select_serving_realization(
-        primary,
-        ["DmlExecutionProvider", "CPUExecutionProvider"],
-    )
-
-
 def _cuda_spec():
     return reranker.RERANK_BUNDLE_SPECS[storage.DEFAULT_RERANKER_MODEL]
 
 
-def test_directml_selects_the_correct_release_profile() -> None:
-    spec = _directml_spec()
-
-    assert spec.onnx_file == "onnx/model.onnx"
-    assert spec.artifact_sha256 == (
-        "c6d3226502addbcd4d2cf273802957ebf8a2a6bf94037dcb9b1d95bfc01e5d93"
-    )
-    assert spec.precision == "fp32"
-    assert spec.required_provider == "DmlExecutionProvider"
-    assert spec.include_cpu_control_provider is True
-    assert spec.runtime_requirement == "onnxruntime-directml==1.24.4"
-    assert spec.batch_size == 8
-    assert spec.length_sort is True
 
 
 def test_cuda_selects_the_correct_release_profile() -> None:
     spec = _cuda_spec()
 
-    assert spec.onnx_file == "onnx/model_fp16.onnx"
+    assert spec.onnx_file == "model.onnx"
     assert spec.artifact_sha256 == (
-        "18acede2913b05211687cfd627d8b3d85bbb91ad36b44252263322760eb68d7b"
+        "7df4a3b3cd89d216c016abd7d169f0fd215e9f79c06a2ffed57bac1abf556073"
     )
     assert spec.precision == "fp16"
     assert spec.required_provider == "CUDAExecutionProvider"
@@ -52,15 +31,14 @@ def test_cuda_selects_the_correct_release_profile() -> None:
     # control provider is the declared allowance, proved at preparation.
     assert spec.include_cpu_control_provider is True
     assert spec.runtime_requirement == "onnxruntime-gpu[cuda,cudnn]==1.24.4"
-    assert spec.batch_size == 4
-    assert spec.length_sort is True
+    assert spec.geometry.max_rows == 16
+    assert spec.geometry.floor_rows == 1
 
 
 @pytest.mark.parametrize(
     ("spec_factory", "providers", "repair_mode"),
     (
         (_cuda_spec, ["CUDAExecutionProvider", "CPUExecutionProvider"], "cuda"),
-        (_directml_spec, ["DmlExecutionProvider", "CPUExecutionProvider"], "dml"),
     ),
 )
 def test_unsupported_registered_runtime_refuses_before_staging(
@@ -108,7 +86,7 @@ def test_registered_session_creation_failure_is_optional_degradation(
         def enable_truncation(self, **_kwargs):
             pass
 
-        def enable_padding(self, **_kwargs):
+        def no_padding(self):
             pass
 
     def _refuse_session(*_args, **_kwargs):
@@ -123,98 +101,14 @@ def test_registered_session_creation_failure_is_optional_degradation(
     ):
         reranker.LoraOnnxReranker(
             onnx_dir=tmp_path,
-            providers=["DmlExecutionProvider", "CPUExecutionProvider"],
+            providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
             weights_name="model.onnx",
-            required_provider="DmlExecutionProvider",
+            required_provider="CUDAExecutionProvider",
         )
 
 
-def test_registered_directml_session_uses_explicit_control_node_cpu_fallback(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    (tmp_path / "tokenizer.json").write_text("{}", encoding="utf-8")
-    (tmp_path / "model.onnx").write_bytes(b"graph")
-    captured = {}
-
-    class _Tokenizer:
-        @classmethod
-        def from_file(cls, _path):
-            return cls()
-
-        def enable_truncation(self, **_kwargs):
-            pass
-
-        def enable_padding(self, **_kwargs):
-            pass
-
-    class _Session:
-        def get_providers(self):
-            return ["DmlExecutionProvider"]
-
-        def get_inputs(self):
-            return []
-
-    def _session(_path, **kwargs):
-        captured.update(kwargs)
-        return _Session()
-
-    monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=_Tokenizer))
-    monkeypatch.setattr(reranker, "create_resident_session", _session)
-
-    reranker.LoraOnnxReranker(
-        onnx_dir=tmp_path,
-        providers=["DmlExecutionProvider", "CPUExecutionProvider"],
-        weights_name="model.onnx",
-        required_provider="DmlExecutionProvider",
-        include_cpu_control_provider=True,
-    )
-
-    assert captured["providers"] == [
-        "DmlExecutionProvider",
-        "CPUExecutionProvider",
-    ]
-    assert captured["disable_cpu_fallback"] is False
-    assert captured["retry_on_crash"] is False
-    assert captured["operation_timeout_sec"] == 10.0
 
 
-def test_registered_constructor_passes_the_directml_provider_chain_policy(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured = {}
-
-    class _Session:
-        @staticmethod
-        def get_providers():
-            return ["DmlExecutionProvider", "CPUExecutionProvider"]
-
-    class _Reranker:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-            self.session = _Session()
-
-    monkeypatch.setitem(
-        sys.modules,
-        "onnxruntime",
-        SimpleNamespace(__version__="1.24.4"),
-    )
-    monkeypatch.setattr(reranker, "LoraOnnxReranker", _Reranker)
-    monkeypatch.setattr(
-        reranker,
-        "_stage_rerank_bundle",
-        lambda _spec, **_kwargs: tmp_path,
-    )
-    monkeypatch.setattr("daecore.inference.model.cache.record_runtime_bundle", lambda _b, **_k: None)
-    reranker._construct_registered(
-        storage.DEFAULT_RERANKER_MODEL,
-        _directml_spec(),
-        ["DmlExecutionProvider", "CPUExecutionProvider"],
-    )
-
-    assert captured["required_provider"] == "DmlExecutionProvider"
-    assert captured["include_cpu_control_provider"] is True
 
 
 def test_registered_cuda_session_carries_the_cpu_control_provider(
@@ -233,7 +127,7 @@ def test_registered_cuda_session_carries_the_cpu_control_provider(
         def enable_truncation(self, **_kwargs):
             pass
 
-        def enable_padding(self, **_kwargs):
+        def no_padding(self):
             pass
 
     class _Session:
@@ -262,36 +156,8 @@ def test_registered_cuda_session_carries_the_cpu_control_provider(
         "CUDAExecutionProvider", "CPUExecutionProvider",
     ]
     assert captured["disable_cpu_fallback"] is False
-    assert captured["retry_on_crash"] is True
-    assert captured["operation_timeout_sec"] is None
 
 
-def test_sustained_slow_directml_warns_once_during_normal_calls(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    instance = object.__new__(reranker.LoraOnnxReranker)
-    instance.sequence_profile = object()
-    instance.length_sort = True
-    instance.batch_size = 8
-    instance.required_provider = "DmlExecutionProvider"
-    instance._slow_full_window_streak = 0
-    instance._slow_warning_emitted = False
-    instance._encode_query = lambda _query: object()
-    instance._encode_pair = lambda _query, _passage: SimpleNamespace(ids=[1])
-    instance._pad_encodings = lambda encodings: encodings
-    instance._score_encodings = lambda encodings: [0.0] * len(encodings)
-    clock = iter((0.0, 3.2, 4.0, 7.3, 8.0, 11.4, 12.0, 15.5))
-    monkeypatch.setattr(reranker._time, "perf_counter", lambda: next(clock))
-
-    passages = [f"passage {index}" for index in range(50)]
-    for _ in range(4):
-        assert len(list(instance.rerank("query", passages))) == 50
-
-    stderr = capsys.readouterr().err
-    assert stderr.count("DirectML reranking is consistently slow") == 1
-    assert "DirectML remains active" in stderr
-    assert "daecore update --accelerator cuda" in stderr
 
 
 @pytest.mark.parametrize(

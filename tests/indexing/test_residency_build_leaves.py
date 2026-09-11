@@ -7,118 +7,16 @@ is host-independent (no probe, no GPU, no real model) and pins one fault model.
 """
 from __future__ import annotations
 
-from unittest import mock
-
-from daecore.inference import residency as _res
 from daecore.retrieval import indexer
-
 
 # --------------------------------------------------------------------------
 # _auto_dml_embed_cap_free: free-reading shrinks the VRAM-tier cap, never raises
 # --------------------------------------------------------------------------
-class TestAutoDmlEmbedCapFree:
-    def test_idle_8gib_seq512_reproduces_the_anchor_cap_16(self):
-        # Behavior: a fully idle 8 GiB card at the seq-512 calibration must
-        # reproduce the measured anchor cap 16 exactly. Defect caught: a
-        # mis-calibrated k or an off-by-one headroom term. Why missed: the old
-        # tier cap had no free-reading input, so nothing pinned the anchor once
-        # a free term was introduced. Killing mutation: change the calibration
-        # divisor -> anchor != 16.
-        cap = indexer._auto_dml_embed_cap_free(
-            8.0 * 1024.0, _res.DEFAULT_VRAM_RESERVE_MB, 512,
-        )
-        assert cap == 16
-
-    def test_free_derived_cap_only_ever_shrinks_the_total_tier(self):
-        # Property: for any free <= total the free-derived cap never exceeds the
-        # pure total-tier cap. Killing mutation: drop the min() / invert it ->
-        # a busy card gets a bigger batch than the tier proves safe (OOM class).
-        for total_gb in (8.0, 12.0, 16.0, 24.0, 48.0):
-            tier = indexer._auto_dml_embed_cap(total_gb, 512)
-            for free_mb in (256.0, 1200.0, 2048.0, 4096.0, total_gb * 1024.0):
-                if free_mb > total_gb * 1024.0:
-                    continue
-                got = indexer._auto_dml_embed_cap_free(
-                    free_mb, _res.DEFAULT_VRAM_RESERVE_MB, 512,
-                )
-                assert got <= tier, (total_gb, free_mb, got, tier)
-                assert got >= 1
-
-    def test_cap_is_monotonic_nondecreasing_in_free(self):
-        # More free memory never yields a smaller batch. Killing mutation: a
-        # sign flip in the headroom division reverses the ordering.
-        prev = 0
-        for free_mb in (600.0, 1200.0, 2048.0, 4096.0, 8192.0, 16384.0):
-            got = indexer._auto_dml_embed_cap_free(
-                free_mb, _res.DEFAULT_VRAM_RESERVE_MB, 512,
-            )
-            assert got >= prev, (free_mb, got, prev)
-            prev = got
-
-    def test_longer_sequence_shrinks_the_free_cap(self):
-        # Attention memory grows with sequence length, so a longer window must
-        # not raise the batch. Killing mutation: forgetting the seq scale.
-        at_512 = indexer._auto_dml_embed_cap_free(6000.0, _res.DEFAULT_VRAM_RESERVE_MB, 512)
-        at_1024 = indexer._auto_dml_embed_cap_free(6000.0, _res.DEFAULT_VRAM_RESERVE_MB, 1024)
-        assert at_1024 <= at_512
-
-    def test_low_free_floors_at_one_never_zero(self):
-        # A nearly-exhausted card must still return a runnable batch (>=1), not
-        # 0 (which downstream reads as 'no cap'). Killing mutation: drop max(1,...).
-        assert indexer._auto_dml_embed_cap_free(200.0, 1024.0, 512) == 1
 
 
 # --------------------------------------------------------------------------
 # _resolve_dml_embed_cap: pin/disable stay probe-free; auto folds in the free read
 # --------------------------------------------------------------------------
-class TestResolveDmlEmbedCapWiring:
-    def test_explicit_pin_wins_without_any_probe(self, monkeypatch):
-        monkeypatch.setenv("DAECORE_DML_EMBED_BATCH", "40")
-        vram = mock.Mock(side_effect=AssertionError("VRAM total probed under pin"))
-        snap = mock.Mock(side_effect=AssertionError("free probed under pin"))
-        monkeypatch.setattr(
-            "daecore.inference.accelerator.detect_gpu_vram_gb", vram,
-        )
-        monkeypatch.setattr(indexer, "probe_memory_snapshot", snap)
-        assert indexer._resolve_dml_embed_cap() == 40
-
-    def test_disabled_returns_zero_without_any_probe(self, monkeypatch):
-        monkeypatch.setenv("DAECORE_DML_EMBED_BATCH", "-1")
-        vram = mock.Mock(side_effect=AssertionError("VRAM total probed under disable"))
-        snap = mock.Mock(side_effect=AssertionError("free probed under disable"))
-        monkeypatch.setattr(
-            "daecore.inference.accelerator.detect_gpu_vram_gb", vram,
-        )
-        monkeypatch.setattr(indexer, "probe_memory_snapshot", snap)
-        assert indexer._resolve_dml_embed_cap() == 0
-
-    def test_auto_unknown_free_is_the_pure_total_tier(self, monkeypatch):
-        # Free unknown -> no shrink; the tier cap stands (8GB tier floor 16 at
-        # seq 512). Killing mutation: applying a free-cap when free is None.
-        monkeypatch.setenv("DAECORE_DML_EMBED_BATCH", "0")
-        monkeypatch.setattr(
-            "daecore.inference.accelerator.detect_gpu_vram_gb", lambda: 8.0,
-        )
-        monkeypatch.setattr(
-            indexer, "probe_memory_snapshot",
-            lambda **_k: _res.MemorySnapshot(8192.0, None, "registry-total-only", None, None, "none"),
-        )
-        assert indexer._resolve_dml_embed_cap(512) == 16
-
-    def test_auto_known_free_shrinks_below_the_total_tier(self, monkeypatch):
-        # A 24 GB card (tier 48) with only ~2 GiB free must shrink well below 48.
-        # Killing mutation: ignoring the free reading in auto mode -> stays 48.
-        monkeypatch.setenv("DAECORE_DML_EMBED_BATCH", "0")
-        monkeypatch.setattr(
-            "daecore.inference.accelerator.detect_gpu_vram_gb", lambda: 24.0,
-        )
-        monkeypatch.setattr(
-            indexer, "probe_memory_snapshot",
-            lambda **_k: _res.MemorySnapshot(24576.0, 2048.0, "pynvml", 32000.0, 20000.0, "psutil"),
-        )
-        got = indexer._resolve_dml_embed_cap(512)
-        assert got < 48
-        assert got >= 1
 
 
 # --------------------------------------------------------------------------

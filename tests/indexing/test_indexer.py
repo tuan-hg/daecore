@@ -5,7 +5,6 @@ are exercised independently of the full embed-and-write pipeline so the suite
 runs with deterministic embedding doubles and real vector storage.
 """
 import json
-import os
 import tempfile
 import types
 import unittest
@@ -17,6 +16,7 @@ import pytest
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
 
+from daecore import storage  # noqa: E402
 from daecore.retrieval import indexer  # noqa: E402
 from daecore.storage import index_generations as gens  # noqa: E402
 from tests._helpers.evidence_ids import mem_ref  # noqa: E402
@@ -206,7 +206,7 @@ class ReembedOnlyTests(unittest.TestCase):
         self.addCleanup(bundle_patch.stop)
 
     def _build_minimal_config(self, repo_root: Path, db_path: Path,
-                              model: str = 'Alibaba-NLP/gte-modernbert-base'):
+                              model: str = 'daecore/embeddinggemma-300m-memory-ft-v1'):
         from daecore.config import DEFAULT_RERANKER_MODEL, Config
         return Config(
             repo_root=repo_root,
@@ -344,7 +344,7 @@ class ReembedOnlyTests(unittest.TestCase):
                     np.testing.assert_array_equal(actual, expected)
                 # Embedder meta now reflects the swap.
                 self.assertEqual(storage.get_meta(conn, 'embedder_model'),
-                                 'Alibaba-NLP/gte-modernbert-base')
+                                 'daecore/embeddinggemma-300m-memory-ft-v1')
                 self.assertEqual(storage.get_meta(conn, 'embedder_dim'), '768')
                 fingerprint = storage.get_meta(
                     conn,
@@ -562,117 +562,6 @@ class ManagedRerankerTokenizerTests(unittest.TestCase):
         self.assertNotIn('import transformers', src)
         self.assertIn('from tokenizers import Tokenizer', src)
 
-class DmlBatchCapTests(unittest.TestCase):
-    """The VRAM-tiered DirectML embed-batch cap: `_auto_dml_embed_cap`,
-    `_resolve_dml_embed_cap`, `_maybe_cap_dml_batch`, `_DmlBatchCapEmbedder`.
-
-    Invariants pinned here: the cap wraps ONLY on DirectML; the expensive VRAM
-    probe is reached ONLY in auto mode (env 0) AND only on DML — never on the
-    CPU query path (the /health hot-path trap); unknown VRAM falls to the
-    measured-safe floor (16), never a guess-high.
-    """
-
-    _PROBE = 'daecore.inference.accelerator.detect_gpu_vram_gb'
-
-    def test_auto_cap_unknown_vram_uses_floor(self):
-        self.assertEqual(indexer._auto_dml_embed_cap(None), 16)
-
-    def test_auto_cap_tiers_and_boundaries(self):
-        cases = [
-            (6.0, 16), (8.0, 16), (11.9, 16),   # <12GB and the 8GB anchor
-            (12.0, 24), (15.0, 24),             # 12-16GB tier (boundary inclusive)
-            (16.0, 32), (23.9, 32),             # 16-24GB tier
-            (24.0, 48), (48.0, 48), (80.0, 48),  # >=24GB tier, no runaway
-        ]
-        for vram, expected in cases:
-            with self.subTest(vram_gb=vram):
-                self.assertEqual(indexer._auto_dml_embed_cap(vram), expected)
-
-    def test_resolve_explicit_positive_wins_without_probing(self):
-        with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '40'}), \
-                mock.patch(self._PROBE) as probe:
-            self.assertEqual(indexer._resolve_dml_embed_cap(), 40)
-        probe.assert_not_called()  # an explicit cap must not pay the VRAM probe
-
-    def test_resolve_negative_disables_without_probing(self):
-        with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '-1'}), \
-                mock.patch(self._PROBE) as probe:
-            self.assertEqual(indexer._resolve_dml_embed_cap(), 0)  # 0 == no cap
-        probe.assert_not_called()
-
-    def test_resolve_zero_is_auto_from_detected_vram(self):
-        # Free unknown -> the pure total-VRAM tier stands. A live free reading
-        # only ever SHRINKS this tier (its own behavior is pinned in
-        # test_residency_build_leaves); here we hold it unknown to isolate tiers.
-        with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '0'}), \
-                mock.patch(self._PROBE, return_value=24.0), \
-                mock.patch.object(
-                    indexer, 'probe_memory_snapshot',
-                    return_value=types.SimpleNamespace(vram_free_mb=None)):
-            self.assertEqual(indexer._resolve_dml_embed_cap(), 48)
-
-    def test_cpu_path_never_wraps_or_probes(self):
-        sentinel = _RecordingEmbedder(dim=4)
-        with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '0'}), \
-                mock.patch(self._PROBE) as probe:
-            out = indexer._maybe_cap_dml_batch(sentinel, ['CPUExecutionProvider'])
-        self.assertIs(out, sentinel)   # identity: unwrapped off DML
-        probe.assert_not_called()      # hot-path safety: no VRAM probe off DML
-
-    def test_dml_auto_wraps_with_window_scaled_tier_cap(self):
-        # The auto cap is the VRAM tier SCALED for the default embedder's
-        # sequence window (8GB tier 16 at the seq-512 calibration -> 8 at the
-        # shipping seq-1024 default). A plain recording embedder exposes no
-        # tokenizer to shape-quantize, so the wrapper stays in fixed mode.
-        #
-        # Expected cap (8) is hand-derived from the constants in
-        # `_auto_dml_embed_cap` -- NOT by calling that function, which was
-        # the prior oracle and let a broken tier/scaling formula move both
-        # sides of the assertion together:
-        #   base tier for 8.0 GB: below all three `_DML_EMBED_CAP_TIERS`
-        #     thresholds (12/16/24 GB), so it falls through to
-        #     `_DML_EMBED_CAP_FLOOR` = 16.
-        #   seq_len = 1024 (gte-modernbert-base's `max_seq_len`, i.e.
-        #     `DENSE_SEQUENCE_BUDGET`) > `_DML_CAP_CALIB_SEQ` (512), so the
-        #     base is scaled down: (16 * 512) // 1024 == 8.
-        inner = _RecordingEmbedder(dim=4)
-        with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '0'}), \
-                mock.patch(self._PROBE, return_value=8.0), \
-                mock.patch.object(
-                    indexer, 'probe_memory_snapshot',
-                    return_value=types.SimpleNamespace(vram_free_mb=None)):
-            out = indexer._maybe_cap_dml_batch(
-                inner, ['DmlExecutionProvider', 'CPUExecutionProvider'])
-        self.assertIsInstance(out, indexer._DmlBatchCapEmbedder)
-        self.assertEqual(out._cap, 8)
-        self.assertIsNone(out._cap_for_seq)  # no tokenizer -> fixed mode
-
-    def test_dml_disabled_does_not_wrap(self):
-        inner = _RecordingEmbedder(dim=4)
-        with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '-1'}):
-            out = indexer._maybe_cap_dml_batch(inner, ['DmlExecutionProvider'])
-        self.assertIs(out, inner)  # disabled -> no wrap even on DML
-
-    def test_wrapper_clamps_batch_size_then_delegates(self):
-        recorded = {}
-
-        class _Spy:
-            def embed(self, texts, batch_size=None, parallel=None, *, input_role='passage'):
-                recorded['batch_size'] = batch_size
-                recorded['input_role'] = input_role
-                return iter(())
-
-        capped = indexer._DmlBatchCapEmbedder(_Spy(), cap=16)
-        list(capped.embed(['a'], batch_size=64, input_role='query'))
-        self.assertEqual(recorded['batch_size'], 16)  # 64 clamped down to cap
-        self.assertEqual(recorded['input_role'], 'query')
-        list(capped.embed(['a'], batch_size=8))
-        self.assertEqual(recorded['batch_size'], 8)   # below cap: passed through
-        self.assertEqual(recorded['input_role'], 'passage')
-
-    def test_wrapper_delegates_unknown_attributes(self):
-        capped = indexer._DmlBatchCapEmbedder(_RecordingEmbedder(dim=7), cap=16)
-        self.assertEqual(capped.dim, 7)  # __getattr__ delegates to the inner embedder
 
 
 class RefreshScopeLabelTests(unittest.TestCase):
@@ -732,6 +621,20 @@ class RefreshScopeLabelTests(unittest.TestCase):
                 side_effect=AssertionError('retired-key config must not fall back'),
             ), self.assertRaisesRegex(ConfigError, 'delete live_reindex.enabled'):
                 indexer._resolve_workspace_config(entry, embedder_model='m')
+
+
+class DiscoveredAdmissionBandTests(unittest.TestCase):
+    """An embedder without qualified Stage-3 bands is a configuration fault, not a retry."""
+
+    def test_unqualified_embedder_is_not_relabelled_as_a_transient_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = types.SimpleNamespace(
+                repo_root=Path(tmp),
+                embedder_model='unqualified/embedder',
+                admission_report=types.SimpleNamespace(discovery_inventory=object()),
+            )
+            with self.assertRaisesRegex(ValueError, 'no qualified Stage-3 admission bands'):
+                indexer._reconcile_discovered_admission(config, 'docs/a.md', present=True)
 
 
 class DiscoveryInventoryPublicationTests(unittest.TestCase):
@@ -855,7 +758,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             )
             config = indexer._resolve_workspace_config(
                 entry,
-                embedder_model='test-model',
+                embedder_model=storage.EMBED_MODEL,
                 embed_for_admission=True,
             )
             self.assertIsNotNone(config)
@@ -957,7 +860,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             )
             config = indexer._resolve_workspace_config(
                 entry,
-                embedder_model='test-model',
+                embedder_model=storage.EMBED_MODEL,
                 embed_for_admission=True,
             )
             self.assertIsNotNone(config)
@@ -1007,7 +910,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             )
             config = indexer._resolve_workspace_config(
                 entry,
-                embedder_model='test-model',
+                embedder_model=storage.EMBED_MODEL,
                 embed_for_admission=True,
             )
             self.assertIsNotNone(config)
@@ -1084,93 +987,17 @@ class ConcurrentWriterSafetyTests(unittest.TestCase):
             )
 
 
-class _OomThenRecoverEmbedder:
-    """Fake inner embedder: any batch larger than `ceiling` raises the ORT
-    arena-failure shape; smaller batches embed (returning the texts)."""
-
-    def __init__(self, ceiling: int):
-        self.ceiling = ceiling
-        self.calls: list[int] = []
-        self.input_roles = []
-
-    def embed(self, texts, batch_size: int = 64, parallel=None, *, input_role='passage'):
-        self.calls.append(len(texts))
-        self.input_roles.append(input_role)
-        if len(texts) > self.ceiling:
-            raise RuntimeError(
-                '[ONNXRuntimeError] : 6 : RUNTIME_EXCEPTION : Non-zero status '
-                'code returned while running MemcpyToHost node. BFCArena '
-                'Failed to allocate memory for requested buffer of size 301989888'
-            )
-        yield from texts
-
-
-class CudaOomBackoffTests(unittest.TestCase):
-    """`_CudaOomBackoffEmbedder` — run-time recovery for CUDA arena failures."""
-
-    def test_halves_batch_and_preserves_order(self):
-        from daecore.retrieval import indexer as ix
-
-        inner = _OomThenRecoverEmbedder(ceiling=16)
-        wrapped = ix._CudaOomBackoffEmbedder(inner)
-        texts = [f't{i}' for i in range(40)]
-        out = list(wrapped.embed(texts, batch_size=64, input_role='query'))
-        self.assertEqual(out, texts)
-        self.assertEqual(inner.input_roles, ['query'] * len(inner.calls))
-        # The configured size halves 64->32->16: the 40-text group fails,
-        # the 32-slice fails, then every group runs at or under the ceiling
-        # and the shrunken size persists for the rest of the pass.
-        self.assertEqual(inner.calls[:2], [40, 32])
-        self.assertTrue(all(size <= 16 for size in inner.calls[2:]))
-
-    def test_foreign_error_propagates_unchanged(self):
-        from daecore.retrieval import indexer as ix
-
-        class _Broken:
-            def embed(self, texts, batch_size: int = 64, parallel=None, *, input_role='passage'):
-                raise ValueError('tokenizer exploded')
-                yield  # pragma: no cover - makes this a generator function
-
-        wrapped = ix._CudaOomBackoffEmbedder(_Broken())
-        with self.assertRaises(ValueError):
-            list(wrapped.embed(['a', 'b'], batch_size=2))
-
-    def test_batch_one_failure_raises_with_remediation(self):
-        from daecore.retrieval import indexer as ix
-
-        inner = _OomThenRecoverEmbedder(ceiling=0)  # every batch fails
-        wrapped = ix._CudaOomBackoffEmbedder(inner)
-        with self.assertRaises(RuntimeError) as caught:
-            list(wrapped.embed(['only'], batch_size=1))
-        self.assertIn('accelerator', str(caught.exception))
-
-    def test_wrapper_applies_only_on_cuda_head(self):
-        from daecore.retrieval import indexer as ix
-
-        sentinel = object()
-        self.assertIs(
-            ix._maybe_wrap_cuda_oom_backoff(
-                sentinel, ['DmlExecutionProvider', 'CPUExecutionProvider'],
-            ),
-            sentinel,
-        )
-        wrapped = ix._maybe_wrap_cuda_oom_backoff(
-            sentinel, ['CUDAExecutionProvider', 'CPUExecutionProvider'],
-        )
-        self.assertIsInstance(wrapped, ix._CudaOomBackoffEmbedder)
-
-
 class EmbedProviderFilterTests(unittest.TestCase):
     """`_embed_providers_for_model` — registry exclusions on the embed path."""
 
-    def test_registered_model_demotes_cuda_to_cpu(self):
+    def test_registered_model_keeps_qualified_cuda(self):
         from daecore.retrieval import indexer as ix
 
         filtered = ix._embed_providers_for_model(
-            'Alibaba-NLP/gte-modernbert-base',
+            'daecore/embeddinggemma-300m-memory-ft-v1',
             ['CUDAExecutionProvider', 'CPUExecutionProvider'],
         )
-        self.assertEqual(filtered, ['CPUExecutionProvider'])
+        self.assertEqual(filtered, ['CUDAExecutionProvider', 'CPUExecutionProvider'])
 
     def test_unspecced_model_keeps_cuda(self):
         from daecore.retrieval import indexer as ix

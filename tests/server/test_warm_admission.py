@@ -318,7 +318,7 @@ class StagingAdmissionTests(unittest.TestCase):
             # Stand in for the preparation thread mid-download: it holds the
             # per-bundle stage lock (keyed under the patched home) with the
             # staging sibling it creates on disk. Must return, never queue.
-            bundle = embed_bundle('Alibaba-NLP/gte-modernbert-base')
+            bundle = embed_bundle('daecore/embeddinggemma-300m-memory-ft-v1')
             assets.bundle_staging_dir(bundle.dir()).mkdir(parents=True)
             lock = assets._thread_lock(bundle.dir())
             self.assertTrue(lock.acquire(blocking=False))
@@ -392,11 +392,11 @@ class ModelGetterStagingTests(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix='daecore-getter-stage-'))
         self.addCleanup(shutil.rmtree, tmp, True)
         with patch('daecore.paths.home', return_value=tmp):
-            bundle = model_registry.embed_bundle('Alibaba-NLP/gte-modernbert-base')
+            bundle = model_registry.embed_bundle('daecore/embeddinggemma-300m-memory-ft-v1')
             lock = assets._thread_lock(bundle.dir())
             self.assertTrue(lock.acquire(blocking=False))
             try:
-                cfg = type('C', (), {'embedder_model': 'Alibaba-NLP/gte-modernbert-base'})()
+                cfg = type('C', (), {'embedder_model': 'daecore/embeddinggemma-300m-memory-ft-v1'})()
                 with patch.object(_state, '_model', None), patch(
                     'daecore.server.lifecycle._get_config', return_value=cfg,
                 ), patch('daecore.server.lifecycle.make_embedder') as make:

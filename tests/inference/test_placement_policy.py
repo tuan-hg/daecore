@@ -138,7 +138,7 @@ def _fake_ort(monkeypatch, tmp_path, *, realized, events):
     options = _FakeOptions()
     constructed = []
     monkeypatch.setattr(
-        'daecore.inference.providers.resident_session_options', lambda: options,
+        'daecore.inference.providers.resident_session_options', lambda **_kwargs: options,
     )
     monkeypatch.setattr(
         'daecore.inference.providers._ensure_cuda_ready', lambda chain: chain,
@@ -243,6 +243,8 @@ def test_deep_inspection_carries_each_failing_role_with_its_reason(
 class _Instance:
     def __init__(self, required: str | None, *, cpu_allowance: bool):
         self.batch_size = 2
+        self._geometry = None
+        self._batch_lock = __import__("threading").Lock()
         self.required_provider = required
         self.include_cpu_control_provider = cpu_allowance
         self.weights_path = 'managed/model.onnx'
@@ -288,7 +290,7 @@ def test_prepare_reranker_proves_the_declared_chain_on_the_served_graph(
 
     probes = _serve(monkeypatch, required)
 
-    prepare.prepare_reranker('daecore/gte-reranker-modernbert')
+    prepare.prepare_reranker('daecore/ettin-150m-memory-reranker-ft-v1')
 
     assert probes == [(Path('managed/model.onnx'), (required, CPU), True)]
 
@@ -299,7 +301,7 @@ def test_prepare_reranker_proves_a_strict_realization_without_cpu(monkeypatch):
 
     probes = _serve(monkeypatch, CUDA, cpu_allowance=False)
 
-    prepare.prepare_reranker('daecore/gte-reranker-modernbert')
+    prepare.prepare_reranker('daecore/ettin-150m-memory-reranker-ft-v1')
 
     assert probes == [(Path('managed/model.onnx'), (CUDA,), True)]
 
@@ -309,7 +311,7 @@ def test_prepare_reranker_skips_the_proof_for_a_cpu_only_realization(monkeypatch
 
     probes = _serve(monkeypatch, None)
 
-    prepare.prepare_reranker('daecore/gte-reranker-modernbert')
+    prepare.prepare_reranker('daecore/ettin-150m-memory-reranker-ft-v1')
 
     assert probes == []
 
@@ -328,4 +330,4 @@ def test_prepare_reranker_refuses_with_the_probe_reason(
         RuntimeError,
         match=f'reranker {label} placement probe: Softmax ran on CPU over model',
     ):
-        prepare.prepare_reranker('daecore/gte-reranker-modernbert')
+        prepare.prepare_reranker('daecore/ettin-150m-memory-reranker-ft-v1')

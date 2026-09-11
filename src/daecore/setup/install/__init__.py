@@ -1335,8 +1335,7 @@ def _print_banner(opts: InstallOptions) -> None:
     term.step(
         'info',
         'language: English-focused retrieval by default',
-        detail='Alibaba-NLP/gte-modernbert-base + daecore/gte-reranker-modernbert · '
-               'set a multilingual model config for non-English corpora',
+        detail='Gemma embeddings + Ettin reranking; retrieval quality is qualified on English',
         stream=sys.stdout,
     )
 

@@ -150,6 +150,7 @@ def _classify_discovery_workspace(
     cache identity, snapshots, and policy inputs must stay identical here.
     """
     import daecore.admission.cascade as _admission
+    from daecore.admission.prototypes import admission_bands
     from daecore.inference.model.registry import admission_embedder_fingerprint
     from daecore.retrieval import indexer as _ix
 
@@ -182,6 +183,7 @@ def _classify_discovery_workspace(
         )
 
     kwargs = {
+        'bands': admission_bands(effective_model),
         'embedder_fingerprint': fingerprint,
         'reuse_decisions': reuse_admission_decisions,
         'ignore_rules': ignore_rules,
@@ -235,6 +237,7 @@ def _autodetect_workspace_config(
     no chunks rather than aborting the whole global build). A workspace that
     legitimately admits zero docs returns a Config with an empty source list.
     """
+    from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
     from daecore.config import loader as _loader
     from daecore.retrieval import indexer as _ix
 
@@ -279,6 +282,11 @@ def _autodetect_workspace_config(
     except _ix.DiscoveryInputsChangedError:
         # A build resolved under a superseded authority revision must stop;
         # publishing its partial source plan would violate the pinned policy.
+        raise
+    except UnqualifiedAdmissionEmbedder:
+        # A configuration fault, not one bad workspace: under an embedder
+        # without qualified bands every workspace would silently contribute
+        # nothing, so the build stops and names it.
         raise
     except Exception as e:  # noqa: BLE001 — one bad workspace must not kill the build
         print(
@@ -614,6 +622,9 @@ def _discovery_lane_report(
     Admission itself is owned by ``_classify_discovery_workspace`` so both
     convention and additive discovery use identical model/cache semantics.
     """
+    from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
+    from daecore.retrieval import indexer as _ix
+
     try:
         return _classify_discovery_workspace(
             root,
@@ -629,6 +640,8 @@ def _discovery_lane_report(
             ignore_rules=ignore_rules,
             policy_hash=policy_hash,
         )
+    except (UnqualifiedAdmissionEmbedder, _ix.DiscoveryInputsChangedError):
+        raise
     except Exception as e:  # noqa: BLE001 -- discovery lane is additive; a
         # bug or a walk failure here must never break the declared lane.
         print(
@@ -677,6 +690,7 @@ def _merge_discovery_lane(
         return cfg
 
     import daecore.admission.ignore_policy as _ignore_policy
+    from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
     from daecore.retrieval import indexer as _ix
 
     if not cfg.discovery.cascade:
@@ -774,7 +788,7 @@ def _merge_discovery_lane(
             reserved_names=tuple(source.name for source in cfg.sources),
         )
         return dataclasses.replace(cfg, sources=cfg.sources + discovered_sources)
-    except _ix.DiscoveryInputsChangedError:
+    except (UnqualifiedAdmissionEmbedder, _ix.DiscoveryInputsChangedError):
         raise
     except Exception as e:  # noqa: BLE001 -- this whole lane is additive; any
         # bug here must fail open to the declared (sovereign) config, never

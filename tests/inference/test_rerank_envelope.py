@@ -28,8 +28,7 @@ from daecore.inference.sequence_budget import (
 def _registered_tokenizer_path() -> Path:
     return (
         Path(__file__).resolve().parents[2]
-        / "models"
-        / "gte-reranker-modernbert"
+        / "eval/private/retrieval/selected/ettin-150m-memory-reranker-ft-v1/onnx-export-v2"
         / "tokenizer.json"
     )
 
@@ -38,7 +37,7 @@ def _envelope_only_reranker():
     tokenizers = pytest.importorskip("tokenizers")
     tokenizer_path = _registered_tokenizer_path()
     if not tokenizer_path.is_file():
-        pytest.skip("registered GTE reranker tokenizer is not installed")
+        pytest.skip("published Ettin tokenizer fixture is unavailable")
     instance = reranker_module.LoraOnnxReranker.__new__(
         reranker_module.LoraOnnxReranker
     )
@@ -118,7 +117,7 @@ def test_query_overflow_is_typed_before_pair_assembly() -> None:
 def test_training_pair_ids_match_registered_serving_assembly() -> None:
     tokenizer_path = _registered_tokenizer_path()
     if not tokenizer_path.is_file():
-        pytest.skip("registered GTE reranker tokenizer is not installed")
+        pytest.skip("published Ettin tokenizer fixture is unavailable")
 
     from tokenizers import Tokenizer
 
@@ -158,7 +157,7 @@ def test_tokenizer_identity_separates_content_from_pair_template(
 ) -> None:
     tokenizer_path = _registered_tokenizer_path()
     if not tokenizer_path.is_file():
-        pytest.skip("registered GTE reranker tokenizer is not installed")
+        pytest.skip("published Ettin tokenizer fixture is unavailable")
     original = json.loads(tokenizer_path.read_text(encoding="utf-8"))
     changed_geometry = {**original, "padding": None, "truncation": None}
     changed_content = {
@@ -259,6 +258,8 @@ def test_registered_reranker_sorts_by_exact_length_and_restores_input_order() ->
     )
     instance.sequence_profile = PRODUCTION_RERANK_SEQUENCE_PROFILE
     instance.batch_size = 2
+    instance._geometry = None
+    instance._batch_lock = __import__("threading").Lock()
     instance.length_sort = True
     instance.required_provider = None
     instance.input_names = {"input_ids", "attention_mask"}
@@ -299,4 +300,4 @@ def test_registered_reranker_sorts_by_exact_length_and_restores_input_order() ->
         12.0,
         13.0,
     ]
-    assert observed_batches == [((2, 3), [11, 13]), ((2, 5), [12, 10])]
+    assert observed_batches == [((2, 5), [10, 12]), ((2, 3), [13, 11])]

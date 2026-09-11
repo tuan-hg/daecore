@@ -43,6 +43,7 @@ from daecore.admission.cascade import (
     classify_workspace,
 )
 from daecore.admission.ignore_policy import _compile_ignore, _is_ignored
+from daecore.admission.prototypes import RELEASE_BANDS
 from tests.admission._support import (
     _JUNK,
     _KNOW,
@@ -66,7 +67,7 @@ def test_stage1_rejects_uniform_line_length_dump(tmp_path):
     body = "\n".join(f"row{i:04d},value,2026-06-20,active" for i in range(40))
     _write(tmp_path, "table.txt", body)
     report = classify_workspace(
-        tmp_path, embed_fn=None, student_model=_AbstainingStudent(),
+        tmp_path, embed_fn=None, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
     )
     assert "table.txt" in {v.rel_path for v in report.rejected}
 
@@ -84,7 +85,7 @@ def test_stage1_admits_prose_under_knowledge_root(tmp_path):
     )
     _write(tmp_path, "docs/retry.md", body)
     report = classify_workspace(
-        tmp_path, embed_fn=None, student_model=_AbstainingStudent(),
+        tmp_path, embed_fn=None, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
     )
     admitted = {v.rel_path for v in report.admitted}
     assert "docs/retry.md" in admitted
@@ -106,7 +107,7 @@ def test_knowledge_shaped_fixture_under_eval_rejected_by_path(tmp_path):
     _write(tmp_path, "tests/data/lessons.md", lesson_body)
     _write(tmp_path, "docs/lessons.md", lesson_body)
 
-    report = classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
     all_seen = (
         {v.rel_path for v in report.admitted}
         | {v.rel_path for v in report.rejected}
@@ -141,7 +142,7 @@ def test_multi_ext_discovery_md_txt_jsonl(tmp_path):
         "\n".join(f'{{"k": {i}, "v": "x"}}' for i in range(30)),
     )
     report = classify_workspace(
-        tmp_path, embed_fn=None, student_model=_AbstainingStudent(),
+        tmp_path, embed_fn=None, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
     )
     admitted = {v.rel_path for v in report.admitted}
     assert "docs/notes.txt" in admitted
@@ -182,7 +183,7 @@ def test_stage1_admits_aligned_markdown_table_under_knowledge_root(tmp_path):
     )
     body = f"# Compatibility Matrix\n\n{header}\n{sep}\n{rows}\n"
     _write(tmp_path, "docs/compat-matrix.md", body)
-    report = classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
     assert "docs/compat-matrix.md" not in {v.rel_path for v in report.rejected}
     assert "docs/compat-matrix.md" in {v.rel_path for v in report.admitted}
 
@@ -207,7 +208,7 @@ def test_stage1_markdown_uniformity_signal_routes_to_semantic_review(
     _write(tmp_path, root, "irrelevant; the sniff is stubbed\n" * 10)
 
     report = classify_workspace(
-        tmp_path, embed_fn=None, student_model=_AbstainingStudent(),
+        tmp_path, embed_fn=None, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
     )
 
     assert nested not in {v.rel_path for v in report.rejected}
@@ -287,7 +288,7 @@ def test_ignore_policy_rejects_matching_file_under_knowledge_root(tmp_path):
     )
     report = classify_workspace(
         tmp_path, embed_fn=None,
-        ignore_rules=compile_pattern_layers(("docs/scratch/wip.md",)),
+        ignore_rules=compile_pattern_layers(("docs/scratch/wip.md",)), bands=RELEASE_BANDS,
     )
     assert "docs/real.md" in {v.rel_path for v in report.admitted}
     rejected = {v.rel_path: v for v in report.rejected}
@@ -313,7 +314,7 @@ def test_ignored_directory_is_pruned_before_admission(tmp_path):
     )
     report = classify_workspace(
         tmp_path, embed_fn=None,
-        ignore_rules=compile_pattern_layers(("docs/scratch/",)),
+        ignore_rules=compile_pattern_layers(("docs/scratch/",)), bands=RELEASE_BANDS,
     )
     assert "docs/real.md" in {v.rel_path for v in report.admitted}
     seen = {v.rel_path for v in report.admitted} | {v.rel_path for v in report.rejected}
@@ -334,7 +335,7 @@ def test_repo_daecoreignore_is_inert(tmp_path):
         "# A\n\nKnowledge prose admitted normally; the repo-local ignore file\n"
         "is inert so nothing extra is excluded.\n",
     )
-    report = classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
     assert "docs/a.md" in {v.rel_path for v in report.admitted}
 
 
@@ -376,7 +377,7 @@ def test_stage3_prototype_admits_knowledge_leaning_sample(tmp_path, monkeypatch)
         {"KNOWMARK": _KNOW, "JUNKMARK": _JUNK, "ADMIT_SAMPLE": _KNOW}, default=_JUNK,
     )
     report = classify_workspace(
-        tmp_path, embed_fn=embedder, student_model=_AbstainingStudent(),
+        tmp_path, embed_fn=embedder, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
     )
     admitted = {v.rel_path: v for v in report.admitted}
     assert "NOTES.md" in admitted
@@ -394,7 +395,7 @@ def test_stage3_prototype_excludes_junk_leaning_sample(tmp_path, monkeypatch):
         {"KNOWMARK": _KNOW, "JUNKMARK": _JUNK, "EXCLUDE_SAMPLE": _JUNK}, default=_KNOW,
     )
     report = classify_workspace(
-        tmp_path, embed_fn=embedder, student_model=_AbstainingStudent(),
+        tmp_path, embed_fn=embedder, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
     )
     rejected = {v.rel_path: v for v in report.rejected}
     assert "NOTES.md" in rejected, "confident-junk margin must exclude (this is the one sanctioned drop)"
@@ -405,10 +406,9 @@ def test_stage3_prototype_excludes_junk_leaning_sample(tmp_path, monkeypatch):
 
 
 def test_stage3_prototype_uncertain_admits_and_flags(tmp_path, monkeypatch):
-    from daecore.admission.prototypes import ADMIT_HI, EXCL_LO
 
     _inject_stub_prototypes(monkeypatch)
-    midpoint = (ADMIT_HI + EXCL_LO) / 2.0
+    midpoint = (RELEASE_BANDS.admit_hi + RELEASE_BANDS.excl_lo) / 2.0
     uncertain_vec = _vec_for_margin(midpoint)
     _write(tmp_path, "NOTES.md", _unsure_note("UNCERTAIN_SAMPLE"))
     embedder = _MarkerEmbedder(
@@ -416,7 +416,7 @@ def test_stage3_prototype_uncertain_admits_and_flags(tmp_path, monkeypatch):
         default=_KNOW,
     )
     report = classify_workspace(
-        tmp_path, embed_fn=embedder, student_model=_AbstainingStudent(),
+        tmp_path, embed_fn=embedder, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
     )
     admitted = {v.rel_path: v for v in report.admitted}
     # FAIL-OPEN: the uncertain band ADMITS (never silently drops)...
@@ -442,7 +442,7 @@ def test_no_embedder_admits_all_unsure(tmp_path):
         "it must be admitted, never dropped for lack of a model.\n",
     )
     report = classify_workspace(
-        tmp_path, embed_fn=None, student_model=_AbstainingStudent(),
+        tmp_path, embed_fn=None, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
     )
     admitted = {v.rel_path: v for v in report.admitted}
     assert "STRAY.md" in admitted
@@ -468,7 +468,7 @@ def test_embedder_failure_fails_open(tmp_path):
         raise RuntimeError("embedder OOM")
 
     report = classify_workspace(
-        tmp_path, embed_fn=_boom, student_model=_AbstainingStudent(),
+        tmp_path, embed_fn=_boom, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
     )
     admitted = {v.rel_path: v for v in report.admitted}
     assert "STRAY.md" in admitted, "an embed exception must fail OPEN (admit), never drop"
@@ -497,7 +497,7 @@ def test_stage3_whitespace_only_sample_admits_and_flags_without_embedding(tmp_pa
     # UNSURE (not a knowledge root), so Stage 3 actually runs on it.
     _write(tmp_path, "BLANK.md", "   \n\t\n   \n")
     embedder = _MarkerEmbedder({"KNOWMARK": _KNOW, "JUNKMARK": _JUNK}, default=_JUNK)
-    report = classify_workspace(tmp_path, embed_fn=embedder)
+    report = classify_workspace(tmp_path, embed_fn=embedder, bands=RELEASE_BANDS)
     admitted = {v.rel_path: v for v in report.admitted}
     assert "BLANK.md" in admitted, (
         "an empty/whitespace Stage-3 sample must fail-open admit, never reject"
@@ -526,7 +526,7 @@ def test_stage3_none_sample_admits_and_flags_without_embedding(tmp_path, monkeyp
     embedder = _MarkerEmbedder(
         {"KNOWMARK": _KNOW, "JUNKMARK": _JUNK, "RACY_SAMPLE": _JUNK}, default=_JUNK,
     )
-    report = classify_workspace(tmp_path, embed_fn=embedder)
+    report = classify_workspace(tmp_path, embed_fn=embedder, bands=RELEASE_BANDS)
     admitted = {v.rel_path: v for v in report.admitted}
     assert "RACY.md" in admitted, "a None Stage-2 sample must fail-open admit, never reject"
     assert admitted["RACY.md"].confidence is None
@@ -590,7 +590,7 @@ _DOC = (
 
 def test_discovery_admission_is_stamped_as_cascade(tmp_path):
     _write(tmp_path, "docs/guide.md", _DOC)
-    report = classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
     v = next(v for v in report.admitted if v.rel_path == "docs/guide.md")
     assert v.discovered_by == "cascade"
 
@@ -630,11 +630,11 @@ def test_prototype_cache_fingerprint_includes_embed_budget(tmp_path):
     embedder = _MarkerEmbedder({"KNOWMARK": _KNOW, "JUNKMARK": _JUNK}, default=_KNOW)
     fp512 = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint="m", embed_budget=512,
-        prototypes=protos, cache_dir=tmp_path / "c",
+        prototypes=protos, cache_dir=tmp_path / "c", bands=RELEASE_BANDS,
     ).fingerprint
     fp1024 = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint="m", embed_budget=1024,
-        prototypes=protos, cache_dir=tmp_path / "c",
+        prototypes=protos, cache_dir=tmp_path / "c", bands=RELEASE_BANDS,
     ).fingerprint
     assert "maxseq=512" in fp512
     assert fp512 != fp1024, "a geometry (embed-budget) change must change the cache key"
@@ -650,7 +650,7 @@ def test_prototype_cache_busts_on_embed_budget_change(tmp_path):
 
     ProtoScorer(
         embed_fn=rec, embedder_fingerprint="m", embed_budget=512,
-        prototypes=protos, cache_dir=cache,
+        prototypes=protos, cache_dir=cache, bands=RELEASE_BANDS,
     ).score("a KNOWMARK sample")
     n1 = len(rec.calls)
     assert proto_texts in rec.calls, "first scorer embeds the prototype set once"
@@ -659,7 +659,7 @@ def test_prototype_cache_busts_on_embed_budget_change(tmp_path):
     # (512-embedded) cache must NOT be reused -- the 1024 run has to re-embed.
     ProtoScorer(
         embed_fn=rec, embedder_fingerprint="m", embed_budget=1024,
-        prototypes=protos, cache_dir=cache,
+        prototypes=protos, cache_dir=cache, bands=RELEASE_BANDS,
     ).score("a KNOWMARK sample")
     assert len(rec.calls) > n1, "a budget change must bust the prototype-vector cache"
     assert proto_texts in rec.calls[n1:]
@@ -731,7 +731,7 @@ def test_classify_report_fingerprints_the_exact_walker_candidates(tmp_path):
     guide = docs / "guide.md"
     guide.write_text("# Guide\n\nOperator-authored knowledge.\n", encoding="utf-8")
 
-    report = classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
 
     assert report.discovery_inventory is not None
     assert report.discovery_inventory.complete is True
@@ -771,7 +771,7 @@ def test_admission_evaluates_the_same_bytes_recorded_in_its_inventory(
 
     monkeypatch.setattr(cascade, '_snapshot_admission_inputs', snapshot_then_rewrite)
 
-    report = classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
     guide.write_text(original, encoding='utf-8')
 
     assert 'docs/guide.jsonl' in report.admitted_paths
@@ -986,7 +986,7 @@ def _entry(wsid: str, root: Path, name: str):
     )
 
 
-def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path):
+def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path, controlled_embedder_assets):
     """The run_auto_init-deletion footgun guard.
 
     A registered workspace with NO daecore.toml must still index its knowledge
@@ -1066,7 +1066,7 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path):
     assert "fixture.md" not in joined
 
 
-def test_declared_stanza_sources_win_over_admission(tmp_path):
+def test_declared_stanza_sources_win_over_admission(tmp_path, controlled_embedder_assets):
     """Declared stanza sources are sovereign: they index without admission."""
     from daecore.config import load_config
     from daecore.workspace.registry import load_registry, register_workspace
@@ -1137,6 +1137,7 @@ def test_autodetect_loads_embedder_once_for_stage3(tmp_path):
         calls["n"] += 1
         return _FakeEmbedder()
 
+
     with (
         mock.patch.object(indexer, "make_embedder", side_effect=_factory),
         mock.patch.object(
@@ -1149,7 +1150,7 @@ def test_autodetect_loads_embedder_once_for_stage3(tmp_path):
         # BUILD path; the signature-fold / recall / watcher callers resolve
         # without it. This test pins the model memoization ON that opt-in path.
         cfg = indexer._autodetect_workspace_config(
-            repo, embedder_model="daecore/x", embed_for_admission=True,
+            repo, embedder_model="daecore/embeddinggemma-300m-memory-ft-v1", embed_for_admission=True,
         )
 
     assert cfg is not None, "autodetect must build a config for a toml-less repo"
@@ -1196,7 +1197,7 @@ def test_autodetect_default_does_not_load_embedder(tmp_path):
 
     with mock.patch.object(indexer, "make_embedder", side_effect=_factory):
         # Default path (embed_for_admission omitted) -- the hot-path callers.
-        cfg = indexer._autodetect_workspace_config(repo, embedder_model="daecore/x")
+        cfg = indexer._autodetect_workspace_config(repo, embedder_model="daecore/embeddinggemma-300m-memory-ft-v1")
 
     assert cfg is not None, "autodetect must still build a config (fail-open admit)"
     assert calls["n"] == 0, (
@@ -1215,3 +1216,14 @@ def _ambient_operation_authority(index_and_store_write_authority):
     write capability; index builds and store seeding reach guarded
     writers that refuse without an admitted operation."""
     yield
+
+
+def test_an_unqualified_embedder_stops_the_build_instead_of_skipping_the_workspace(tmp_path):
+    from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
+    from daecore.retrieval import indexer
+
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / 'README.md').write_text('# Note\n\nRoot-level prose left UNSURE by Stage-1.\n', encoding='utf-8')
+    with pytest.raises(UnqualifiedAdmissionEmbedder):
+        indexer._autodetect_workspace_config(repo, embedder_model='daecore/unqualified', embed_for_admission=True)

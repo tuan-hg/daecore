@@ -206,12 +206,12 @@ def test_daemon_verification_requires_the_candidate_runtime_fingerprint(
                 'alive': True,
                 'health_error': None,
                 'runtime_fingerprint': 'different-runtime',
-                'execution_profile': {'active_profile': 'cpu.v1'},
+                'execution_profile': {'active_profile': 'cpu.r2'},
             }),
         ),
     )
 
-    assert activation.verify_activated_daemon(str(exe), 'cpu.v1') is False
+    assert activation.verify_activated_daemon(str(exe), 'cpu.r2') is False
 
 
 def test_daemon_verification_reads_the_candidate_internal_snapshot(
@@ -232,12 +232,12 @@ def test_daemon_verification_reads_the_candidate_internal_snapshot(
             'health_error': None,
             'drain_state': 'active',
             'runtime_fingerprint': 'candidate-fingerprint',
-            'execution_profile': {'active_profile': 'cpu.v1'},
+            'execution_profile': {'active_profile': 'cpu.r2'},
         }),
     ))
     monkeypatch.setattr(activation.subprocess, 'run', run)
 
-    assert activation.verify_activated_daemon(str(exe), 'cpu.v1') is True
+    assert activation.verify_activated_daemon(str(exe), 'cpu.r2') is True
 
     command = run.call_args.args[0]
     assert command[0] == str(candidate / 'Scripts' / 'python.exe')

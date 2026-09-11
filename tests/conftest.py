@@ -770,3 +770,25 @@ def native_text_searcher(tmp_path):
     instance._init_reranker = lambda: None
     yield instance
     instance.close()
+
+@pytest.fixture
+def controlled_embedder_assets(tmp_path, monkeypatch):
+    """Controlled model inputs for builds that supply their own embedding double.
+
+    Publication and residency still run normally. Real asset staging and passage
+    geometry have separate integration coverage.
+    """
+    from tests._helpers.build_contract import install_controlled_embedder_assets
+
+    return install_controlled_embedder_assets(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def controlled_embedder(controlled_embedder_assets, monkeypatch):
+    """Real build and publication plumbing with deterministic model inputs."""
+    from daecore.retrieval import indexer
+    from tests._helpers.embedders import FakeEmbedder
+
+    embedder = FakeEmbedder(dim=768)
+    monkeypatch.setattr(indexer, 'make_embedder', lambda *_args, **_kwargs: embedder)
+    return embedder

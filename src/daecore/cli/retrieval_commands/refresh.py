@@ -422,8 +422,7 @@ def _render_refresh_preflight(
         # find nothing to repair here.
         label = raw_selected.replace("ExecutionProvider", "")
         compute = (
-            f"CPU — {embedder_model} has no {label} realization; "
-            f"{label} stays active for reranking"
+            f"CPU — {embedder_model} is not qualified on {label}"
         )
     elif device:
         compute = (

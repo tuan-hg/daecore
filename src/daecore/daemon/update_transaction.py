@@ -508,6 +508,11 @@ def _converge(config, request, directory, state, fence) -> None:
             selection_reason=record.selection_reason,
             onnx_runtime_version=runtime_install_plan(selected.mode).runtime_version,
         )
+    from daecore import term
+    from daecore.inference.accelerator import detect_gpu_hardware, model_runtime_notice
+
+    _detected, gpu_detail = detect_gpu_hardware()
+    term.step("info", "model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu_detail), stream=sys.stdout)
     if not request["skip_models"]:
         prepared = prepare_models(config)
         if (

@@ -6,6 +6,7 @@ import json
 import pytest
 
 from daecore.admission.cascade import classify_workspace
+from daecore.admission.prototypes import RELEASE_BANDS
 from tests.admission._support import (
     _JUNK,
     _KNOW,
@@ -33,7 +34,7 @@ def test_jsonl_telemetry_requires_semantic_stage2_evidence(tmp_path, monkeypatch
     )
 
     report = classify_workspace(
-        tmp_path, embed_fn=embedder, student_model=_AbstainingStudent(),
+        tmp_path, embed_fn=embedder, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
     )
 
     rejected = {verdict.rel_path: verdict for verdict in report.rejected}
@@ -61,7 +62,7 @@ def test_valid_knowledge_jsonl_density_routes_to_stage2(tmp_path, monkeypatch):
     )
 
     report = classify_workspace(
-        tmp_path, embed_fn=embedder, student_model=_AbstainingStudent(),
+        tmp_path, embed_fn=embedder, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
     )
 
     verdict = {item.rel_path: item for item in report.admitted}[
@@ -78,7 +79,7 @@ def test_json_object_density_remains_a_dump_signal_for_plain_text(tmp_path):
     )
     _write(tmp_path, "records.txt", body)
 
-    report = classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
 
     verdict = {item.rel_path: item for item in report.rejected}["records.txt"]
     assert verdict.stage == "stage1"
@@ -102,7 +103,7 @@ def test_ignore_policy_precedes_dense_jsonl_stage2_routing(tmp_path):
 
     report = classify_workspace(
         tmp_path, embed_fn=unexpected_embed,
-        ignore_rules=compile_pattern_layers(("docs/ignored.jsonl",)),
+        ignore_rules=compile_pattern_layers(("docs/ignored.jsonl",)), bands=RELEASE_BANDS,
     )
 
     verdict = {item.rel_path: item for item in report.rejected}[

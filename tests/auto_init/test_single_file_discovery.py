@@ -3,6 +3,7 @@ from __future__ import annotations
 from unittest import mock
 
 import daecore.admission.cascade as admission
+from daecore.admission.prototypes import RELEASE_BANDS
 from daecore.auto_init.walker import consider_discovery_file
 
 
@@ -53,7 +54,7 @@ def test_single_file_admission_does_not_enumerate_the_workspace(tmp_path):
         "daecore.admission.cascade.discover_candidates_with_report",
         side_effect=AssertionError("single-file admission enumerated the workspace"),
     ):
-        report = admission.classify_discovery_file(tmp_path, document)
+        report = admission.classify_discovery_file(tmp_path, document, bands=RELEASE_BANDS)
 
     assert report.admitted_paths == ("docs/guide.md",)
     assert report.discovery_inventory is not None

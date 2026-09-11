@@ -43,13 +43,11 @@ from daecore.inference.profile.contracts import (
 from daecore.inference.profile.registry import (
     COMPATIBILITY_CONTRACTS,
     FLOOR_PROFILE,
-    SELECTABLE_PROFILES,
+    PROFILES,
     SUPPORTED_MODES,
     get_compatibility_contract,
     get_profile,
-    is_selectable,
     profile_for_mode,
-    successor_for,
 )
 from daecore.inference.profile.resolve import (
     classify_gpu_vendor,
@@ -171,7 +169,7 @@ __all__ = [
     "DML_PROVIDER",
     "COMPATIBILITY_CONTRACTS",
     "FLOOR_PROFILE",
-    "SELECTABLE_PROFILES",
+    "PROFILES",
     "PROFILE_STATE_REPAIR",
     "SUPPORTED_MODES",
     "ActiveProfile",
@@ -199,7 +197,6 @@ __all__ = [
     "get_compatibility_contract",
     "get_profile",
     "invalidate_cache",
-    "is_selectable",
     "load_state",
     "load_state_strict",
     "placement",
@@ -214,7 +211,6 @@ __all__ = [
     "roles_payload",
     "state_path",
     "status_snapshot",
-    "successor_for",
     "supported_modes",
     "write_activation",
 ]

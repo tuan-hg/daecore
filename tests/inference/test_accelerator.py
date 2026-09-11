@@ -156,10 +156,10 @@ def test_directml_plan_names_the_managed_recovery_command():
     assert "daecore update --accelerator dml" in notice
     assert "pip install" not in notice
     assert "Indexing will use CPU" in notice
-    assert "reranker will preserve fusion order" in notice
+    assert "Reranking is off in the CPU runtime" in notice
 
 
-def test_directml_on_nvidia_is_reported_ready_without_cuda_advice():
+def test_directml_on_nvidia_reports_placements_and_recommends_cuda():
     from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
 
     notice = accelerator_notice(AcceleratorStatus(
@@ -170,8 +170,12 @@ def test_directml_on_nvidia_is_reported_ready_without_cuda_advice():
     ))
 
     assert notice is not None
-    assert notice == "GPU acceleration ready (DirectML)"
-    assert "CUDA" not in notice
+    assert "GPU acceleration ready (DirectML)" in notice
+    assert "Embedding: DirectML" in notice
+    assert "Classification: DirectML for bulk, CPU for writes" in notice
+    assert "Reranking: off" in notice
+    assert "CUDA is recommended on this NVIDIA GPU" in notice
+    assert "daecore update --accelerator cuda" in notice
 
 
 def test_missing_cpu_runtime_notice_names_the_managed_repair():
@@ -209,11 +213,8 @@ def test_windows_hardware_probe_does_not_allocate_a_console(monkeypatch):
     assert calls[0][1]["creationflags"] == subprocess.CREATE_NO_WINDOW
 
 
-def test_gpu_ready_notice_names_embedder_demotion_on_cuda():
-    # CUDA can be loaded and healthy while the registered int8 embedder
-    # graph has no CUDA realization: "GPU ready" alone would promise GPU
-    # embedding that the registry demotes at build time. The notice must
-    # carry the demotion and, on Windows, the supported switch.
+def test_gpu_ready_notice_reports_cuda_embedding():
+    # The registered Gemma graph is qualified on CUDA.
     from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
 
     notice = accelerator_notice(AcceleratorStatus(
@@ -224,21 +225,27 @@ def test_gpu_ready_notice_names_embedder_demotion_on_cuda():
     ))
 
     assert notice is not None
-    assert notice.startswith("GPU acceleration ready (CUDA)")
-    assert "the registered embedder has no CUDA realization" in notice
-    assert "daecore update --accelerator dml" in notice
+    assert "GPU acceleration ready (CUDA)" in notice
+    assert "Embedding: CUDA. Classification: CUDA. Reranking: CUDA." in notice
+    assert "Admission: CPU" in notice
+    assert "recommended" not in notice
 
 
-def test_gpu_ready_notice_stays_plain_on_directml():
-    # DirectML is a supported realization of the registered graph; the
-    # ready notice must not carry a demotion clause there.
-    from daecore.inference.accelerator import AcceleratorStatus, accelerator_notice
+def test_model_notice_does_not_recommend_cuda_on_amd_or_unknown_hardware():
+    from daecore.inference.accelerator import model_runtime_notice
 
-    notice = accelerator_notice(AcceleratorStatus(
-        providers=("DmlExecutionProvider", "CPUExecutionProvider"),
-        gpu_hardware_detected=True,
-        gpu_hardware_detail="NVIDIA GeForce RTX 3060 Ti",
-        platform="win32",
-    ))
+    for hardware in ("AMD Radeon RX 7800 XT", None):
+        notice = model_runtime_notice("dml", gpu_detail=hardware)
+        assert "Embedding: DirectML" in notice
+        assert "Reranking: off" in notice
+        assert "CUDA" not in notice
 
-    assert notice == "GPU acceleration ready (DirectML)"
+
+def test_cpu_notice_explains_the_nvidia_recommendation_without_changing_selection():
+    from daecore.inference.accelerator import model_runtime_notice
+    from daecore.inference.profile.registry import profile_for_mode
+
+    notice = model_runtime_notice("cpu", gpu_detail="NVIDIA GeForce RTX 3060 Ti")
+    assert "Embedding: CPU. Classification: CPU. Reranking: off." in notice
+    assert "CUDA is recommended" in notice
+    assert profile_for_mode("cpu").mode == "cpu"

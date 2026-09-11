@@ -39,6 +39,27 @@ def test_native_constructor_refuses_silent_provider_substitution(identity_model)
             )
 
 
+def test_native_directml_metadata_round_trips_through_the_worker(identity_model):
+    import numpy as np
+    import onnxruntime as ort
+
+    if 'DmlExecutionProvider' not in ort.get_available_providers():
+        pytest.skip('requires the DirectML runtime')
+    session = worker.create_resident_session(
+        identity_model, providers=['DmlExecutionProvider', 'CPUExecutionProvider'],
+    )
+    try:
+        options = session.get_provider_options()
+        assert set(options) == set(session.get_providers())
+        options.clear()
+        assert session.get_provider_options()  # callers cannot mutate stored metadata
+        result = session.run(None, {'input': np.array([7], dtype=np.float32)})
+        np.testing.assert_array_equal(result[0], [7])
+    finally:
+        session.close()
+        worker.reset_directml_worker_for_tests()
+
+
 def test_native_execution_failure_reaches_the_recovery_owner(identity_model, monkeypatch):
     import numpy as np
     from onnxruntime.capi.onnxruntime_pybind11_state import EPFail
@@ -79,7 +100,7 @@ def test_worker_rejects_cpu_session_before_registering_it(tmp_path, monkeypatch)
             {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'create_session', 'session_id': 's',
              'model_path': str(model.resolve()), 'providers': ['DmlExecutionProvider', 'CPUExecutionProvider'],
              'options': {}},
-            sessions=sessions, embedders={},
+            sessions=sessions,
         )
     assert session.fallback_disabled
     assert sessions == {}
@@ -127,7 +148,7 @@ def _memory_after_ready(connection) -> None:
         message = connection.recv()
         if message.get('operation') == 'shutdown':
             return
-        result = worker._handle_worker_request(message, sessions={'s': object()}, embedders={})
+        result = worker._handle_worker_request(message, sessions={'s': object()})
         connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'], 'ok': True, 'result': result})
 
 
@@ -263,21 +284,22 @@ def test_directml_session_options_are_sequential_and_disable_memory_patterns(
     monkeypatch.setitem(
         sys.modules,
         'onnxruntime',
-        SimpleNamespace(ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL='sequential')),
-    )
-    monkeypatch.setattr(
-        'daecore.inference.providers.resident_session_options',
-        lambda **_kwargs: _Options(),
+        SimpleNamespace(SessionOptions=_Options, ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL='sequential')),
     )
 
     options = worker._build_session_options({
         "disable_cpu_fallback": True,
         "log_severity_level": 3,
+        "intra_op_threads": 2,
     })
 
     assert options.enable_mem_pattern is False
     assert options.execution_mode == 'sequential'
-    assert options.entries == {"session.disable_cpu_ep_fallback": "1"}
+    assert options.entries == {
+        "session.disable_cpu_ep_fallback": "1",
+        "session.intra_op.allow_spinning": "0",
+        "session.inter_op.allow_spinning": "0",
+    }
 
 
 def test_directml_constructor_selects_the_isolated_proxy(monkeypatch) -> None:
@@ -326,6 +348,7 @@ def test_first_session_run_recreates_once_after_a_worker_crash(monkeypatch) -> N
                 self.generation += 1
                 return ({
                     "providers": ["DmlExecutionProvider"],
+                    "provider_options": {"DmlExecutionProvider": {}},
                     "inputs": [],
                     "outputs": [],
                 }, self.generation)
@@ -377,6 +400,7 @@ def test_fail_fast_session_surfaces_a_worker_crash_without_recreating(
             if operation == "create_session":
                 return ({
                     "providers": ["DmlExecutionProvider"],
+                    "provider_options": {"DmlExecutionProvider": {}},
                     "inputs": [],
                     "outputs": [],
                 }, self.generation)
@@ -419,5 +443,5 @@ def test_protocol_rejects_unknown_fields_before_native_execution() -> None:
                 "surprise": True,
             },
             sessions={"session": object()},
-            embedders={},
+
         )

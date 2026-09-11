@@ -139,11 +139,7 @@ def reranker_applicable(model_id: str) -> bool:
         available = set(str(value) for value in rerank_providers())
     except Exception:  # provider applicability must fail closed when unknown
         return True
-    return any(
-        realization.required_provider is None
-        or realization.required_provider in available
-        for realization in (spec, *spec.serving_realizations)
-    )
+    return spec.required_provider is None or spec.required_provider in available
 
 
 def selected_reranker_realization(model_id: str):
@@ -322,14 +318,7 @@ def _quick_reranker_state(model_id: str) -> RoleServingState:
         primary = RERANK_BUNDLE_SPECS.get(model_id)
         if primary is None:
             return RoleServingState("reranker", "unknown")
-        realization = next(
-            (
-                candidate
-                for candidate in (primary, *primary.serving_realizations)
-                if candidate.realization == placement.realization
-            ),
-            None,
-        )
+        realization = primary if primary.realization == placement.realization else None
     except Exception:  # noqa: BLE001 — a quick probe reports, never raises
         return RoleServingState("reranker", "unknown")
     if realization is None:
@@ -417,11 +406,10 @@ def models_staging_in_progress() -> bool:
 
     bundles = [embed_bundle(model_id) for model_id in EMBED_MODEL_SPECS]
     for spec in RERANK_BUNDLE_SPECS.values():
-        for realization in (spec, *spec.serving_realizations):
-            try:
-                bundles.append(realization.managed_bundle())
-            except ValueError:
-                continue
+        try:
+            bundles.append(spec.managed_bundle())
+        except ValueError:
+            continue
     try:
         bundles.append(CLASSIFIER_BUNDLE.managed_bundle())
     except ValueError:

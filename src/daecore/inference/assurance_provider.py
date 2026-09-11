@@ -242,7 +242,7 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
         profile_dir = tempfile.TemporaryDirectory(
             prefix='daecore-placement-', ignore_cleanup_errors=True,
         )
-        options = resident_session_options()
+        options = resident_session_options(providers=chain)
         options.enable_profiling = True
         options.profile_file_prefix = str(
             Path(profile_dir.name) / 'onnxruntime-profile'

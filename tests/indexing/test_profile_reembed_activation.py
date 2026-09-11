@@ -19,14 +19,14 @@ def test_corpus_realization_changes_vector_reuse_identity():
     from tests._helpers.build_contract import make_build_semantic_contract
 
     cpu = make_build_semantic_contract()
-    dml = make_build_semantic_contract(
-        corpus_embed_provider='DmlExecutionProvider',
-        corpus_embed_realization='int8-dml',
-        execution_profile='dml.v1',
+    cuda = make_build_semantic_contract(
+        corpus_embed_provider='CUDAExecutionProvider',
+        corpus_embed_realization='fp32-cuda',
+        execution_profile='cuda-hybrid.r2',
     )
 
-    assert cpu.embed_compat_contract == dml.embed_compat_contract
-    assert cpu.embedding_sha256 != dml.embedding_sha256
+    assert cpu.embed_compat_contract == cuda.embed_compat_contract
+    assert cpu.embedding_sha256 != cuda.embedding_sha256
 
 
 def test_reembed_uses_pair_activator_and_stamps_corpus_execution():
@@ -81,7 +81,7 @@ def test_reembed_uses_pair_activator_and_stamps_corpus_execution():
                 ) == 'CPUExecutionProvider'
                 assert storage.get_meta(
                     connection, 'corpus_embed_realization',
-                ) == 'int8-cpu'
+                ) == 'fp32-cpu'
             finally:
                 connection.close()
     finally:

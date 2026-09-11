@@ -4,7 +4,7 @@ from unittest import mock
 
 from daecore.inference.model import registry as model_registry
 
-MODEL_ID = "Alibaba-NLP/gte-modernbert-base"
+MODEL_ID = "daecore/embeddinggemma-300m-memory-ft-v1"
 
 
 def test_admission_identity_binds_the_fixed_teacher_batch_geometry():

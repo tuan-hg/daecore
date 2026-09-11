@@ -618,17 +618,15 @@ def test_revision_replacement_stages_beside_the_previous_bundle(
     assert old.dir() != new.dir()
 
 
-def test_realizations_with_different_graphs_never_share_a_directory(
+def test_different_graph_manifests_never_share_a_directory(
     model_home, monkeypatch,
 ) -> None:
     from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
 
-    primary = RERANK_BUNDLE_SPECS['daecore/gte-reranker-modernbert']
-    directml = primary.serving_realizations[0]
-    assert primary.managed_bundle().dir() != directml.managed_bundle().dir()
+    primary = RERANK_BUNDLE_SPECS['daecore/ettin-150m-memory-reranker-ft-v1']
     # Staging one realization leaves the other's verified bundle untouched.
     cuda = ManagedBundle(
-        bundle='gte-reranker-modernbert', hf_repo=primary.hf_repo,
+        bundle='test-reranker', hf_repo=primary.hf_repo,
         revision=primary.revision,
         artifacts=tuple(
             _artifact(item.source_path, b'x' * 8, local=item.local_path)
@@ -636,11 +634,11 @@ def test_realizations_with_different_graphs_never_share_a_directory(
         ),
     )
     dml = ManagedBundle(
-        bundle='gte-reranker-modernbert', hf_repo=primary.hf_repo,
+        bundle='test-reranker', hf_repo=primary.hf_repo,
         revision=primary.revision,
         artifacts=tuple(
             _artifact(item.source_path, b'y' * 8, local=item.local_path)
-            for item in directml.artifacts
+            for item in primary.artifacts
         ),
     )
     monkeypatch.setattr(
@@ -834,7 +832,6 @@ def test_production_specs_carry_complete_public_artifact_manifests() -> None:
     specs = (
         EMBED_MODEL_SPECS[DEFAULT_EMBED_MODEL],
         reranker,
-        *reranker.serving_realizations,
         CLASSIFIER_BUNDLE,
     )
     for spec in specs:
@@ -847,24 +844,17 @@ def test_production_specs_carry_complete_public_artifact_manifests() -> None:
     # artifact — identity reporting and staging both key on that exact name.
     embed = EMBED_MODEL_SPECS[DEFAULT_EMBED_MODEL]
     assert any(i.local_path == embed.onnx_file for i in embed.artifacts)
-    for spec in (reranker, *reranker.serving_realizations):
-        assert any(i.local_path == spec.local_onnx_file for i in spec.artifacts)
+    assert any(i.local_path == reranker.local_onnx_file for i in reranker.artifacts)
     assert any(
         i.local_path == CLASSIFIER_BUNDLE.onnx_file
         for i in CLASSIFIER_BUNDLE.artifacts
     )
 
 
-def test_production_embedder_records_the_transform_identity_honestly() -> None:
+def test_production_embedder_stages_the_published_bytes_unchanged() -> None:
     from daecore.config.schema import DEFAULT_EMBED_MODEL
     from daecore.inference.model.registry import EMBED_MODEL_SPECS
 
-    spec = EMBED_MODEL_SPECS[DEFAULT_EMBED_MODEL]
-    by_name = {item.local_path: item for item in spec.artifacts}
-    clamped = by_name['tokenizer_config.json']
-    assert clamped.installed_sha256 is not None
-    assert clamped.installed_sha256 != clamped.source_sha256
-    assert clamped.installed_bytes != clamped.download_bytes
-    for name, item in by_name.items():
-        if name != 'tokenizer_config.json':
-            assert item.installed_sha256 is None
+    for item in EMBED_MODEL_SPECS[DEFAULT_EMBED_MODEL].artifacts:
+        assert item.installed_sha256 is None and item.installed_bytes is None
+        assert item.source_path == item.local_path

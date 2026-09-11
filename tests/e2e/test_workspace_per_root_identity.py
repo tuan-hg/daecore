@@ -5,9 +5,8 @@ claim is about what a person gets when they register two checkouts of one
 repository: two workspaces, two corpora, and a refusal rather than a guess when
 their names collide.
 
-The fixture clears `DAECORE_CLASSIFIER_DIR` so the build never loads the
-comprehension classifier; the workspace model is what is under test, not
-inference. First intake uses convention discovery only.
+Model inputs are controlled; workspace intake, encrypted indexing and
+publication run normally. First intake uses convention discovery only.
 """
 from __future__ import annotations
 
@@ -31,7 +30,7 @@ def _ambient_operation_authority(index_and_store_write_authority):
 
 
 @pytest.fixture(autouse=True)
-def _isolated_home(tmp_path, monkeypatch):
+def _isolated_home(tmp_path, monkeypatch, controlled_embedder):
     home = tmp_path / "daecore-home"
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("DAECORE_HOME", str(home))

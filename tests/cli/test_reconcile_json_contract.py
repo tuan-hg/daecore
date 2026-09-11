@@ -67,8 +67,8 @@ def test_no_drift_envelope_and_exit_zero():
     assert obj['runtime_version'] == runtime_version
 
 
-@pytest.mark.parametrize('profile_id', ['cpu.v1', 'dml.v1', 'cuda-hybrid.v1', 'cuda-hybrid.c1'])
-def test_clean_data_cannot_hide_an_unfinished_profile_update(profile_id):
+@pytest.mark.parametrize('profile_id', ['cpu.r2', 'dml.r2', 'cuda-hybrid.r2'])
+def test_clean_data_and_current_profile_need_no_update(profile_id):
     from daecore.inference import profile
 
     selected = profile.get_profile(profile_id)
@@ -78,15 +78,22 @@ def test_clean_data_cannot_hide_an_unfinished_profile_update(profile_id):
         selection_reason='explicit selection', verification_detail='models prepared',
     )
     code, obj = _run_json(_args(), plan=[])
-    if profile.is_selectable(profile_id):
-        assert code == exit_codes.OK
-        assert obj['planned'] == []
-    else:
-        assert code == exit_codes.FAILED
-        assert obj['ok'] is False
-        assert profile_id in obj['error']
-        assert 'daecore update' in obj['error']
-        assert 'planned' not in obj
+    assert code == exit_codes.OK
+    assert obj['planned'] == []
+
+
+def test_clean_data_cannot_hide_an_unknown_profile():
+    from dataclasses import replace
+
+    from daecore.inference import profile
+    from tests._helpers.execution_profile import write_execution_profile
+
+    profile.restore_record(replace(write_execution_profile('cuda'), active_profile='retired-profile'))
+    code, obj = _run_json(_args(), plan=[])
+    assert code == exit_codes.FAILED
+    assert obj['ok'] is False
+    assert 'daecore update' in obj['error']
+    assert 'planned' not in obj
 
 
 def test_clean_data_cannot_hide_a_corrupt_profile():

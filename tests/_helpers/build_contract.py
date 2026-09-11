@@ -1,9 +1,26 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from daecore import storage
 from daecore.retrieval.build.contract import BUILD_STATE_VERSION, BuildSemanticContract
+
+
+def install_controlled_embedder_assets(root: Path, monkeypatch) -> Path:
+    """Keep model I/O out of builds that supply their own embedding double."""
+    from daecore.retrieval.build import identity
+    from tests._helpers.chunk_geometry import character_geometry
+
+    bundle = root / 'bundle'
+    bundle.mkdir(parents=True, exist_ok=True)
+    (bundle / 'model.onnx').write_bytes(b'controlled build model')
+    for name in ('stage_embedder_bundle', 'resolve_staged_embedder_bundle'):
+        monkeypatch.setattr(identity, name, lambda *_args, **_kwargs: bundle)
+    monkeypatch.setattr(
+        identity, 'passage_geometry_for_config', lambda *_args, **_kwargs: character_geometry(),
+    )
+    return bundle
 
 
 def make_build_semantic_contract(**overrides: Any) -> BuildSemanticContract:
@@ -28,11 +45,11 @@ def make_build_semantic_contract(**overrides: Any) -> BuildSemanticContract:
         "tau_version": None,
         "precision": "float32-le",
         "encrypted_index": False,
-        "embed_compat_contract": "gte-modernbert-int8.query-cpu.v1",
+        "embed_compat_contract": "test-embedding-compatibility",
         "corpus_embed_provider": "CPUExecutionProvider",
         "corpus_embed_realization": "int8-cpu",
         "query_embed_realization": "int8-cpu",
-        "execution_profile": "cpu.v1",
+        "execution_profile": "cpu.r2",
     }
     values.update(overrides)
     return BuildSemanticContract(**values)

@@ -24,10 +24,13 @@ from daecore.memory.store import MemoryStore
 from daecore.retrieval.presentation import DEFAULT_FOCUS, FOCUS_PROFILES, FOCUS_VALUES
 
 CONTEXT_SCHEMA_VERSION = 6
-# This budget remains provisional until the frozen calibration packet measure
-# proves 99% whole-passage coverage. It cannot qualify a promotion by itself.
+# Measured on the finalized selector's 970 candidate packets (complete
+# passages plus mandatory framing): 63,000 characters is the smallest
+# thousand-rounded budget that keeps at least 99% of healthy recalls whole
+# (p50 9,035; p99 62,866; maximum 73,750). Overflow beyond it shortens every
+# selected passage deterministically and never drops an identity.
 CONTEXT_BUDGET_POLICY_ID = 'whole-passage-equal-overflow'
-CONTEXT_BUDGET_CHARS = 12_000
+CONTEXT_BUDGET_CHARS = 63_000
 PRESENTATION_BUDGET_CHARS = 3_000
 PRESENTATION_QUERY_CHARS = 500
 PENDING_BUDGET_CHARS = 800

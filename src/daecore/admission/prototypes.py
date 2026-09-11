@@ -37,6 +37,7 @@ from typing import Literal
 import numpy as np
 
 from daecore._atomic_file import atomic_write_bytes
+from daecore.model_ids import EMBEDDER_MODEL_ID
 from daecore.paths import home
 
 Label = Literal['knowledge', 'junk']
@@ -82,9 +83,44 @@ _RESOURCE_NAME = 'data/admission_prototypes.jsonl'
 # similarities while retaining useful junk exclusions. Every other low-margin
 # result remains a fail-open admit that is flagged for review. Any future mode,
 # exemplar, budget, or decision-rule change requires new governed evidence.
-ADMIT_HI: float = 0.00
-EXCL_LO: float = -0.12
-JUNK_SUPPORT_MIN: float = 0.70
+@dataclass(frozen=True)
+class AdmissionBands:
+    """The three-band Stage-3 thresholds qualified for one embedder.
+
+    Margins are cosine differences, so the bands are provider- and
+    model-sensitive: an embedder replacement requalifies them on the routed
+    admission panel against the incumbent control before it may serve.
+    """
+
+    admit_hi: float
+    excl_lo: float
+    junk_support_min: float
+
+    def __post_init__(self) -> None:
+        if not self.excl_lo < self.admit_hi:
+            raise ValueError('admission bands must keep a non-empty uncertain band')
+        if not 0.0 <= self.junk_support_min <= 1.0:
+            raise ValueError('junk support minimum must be a cosine similarity')
+
+
+# Qualified with the release embedder on the routed admission panel.
+RELEASE_BANDS = AdmissionBands(admit_hi=-0.15, excl_lo=-0.200, junk_support_min=0.56)
+ADMISSION_BANDS: dict[str, AdmissionBands] = {EMBEDDER_MODEL_ID: RELEASE_BANDS}
+
+
+class UnqualifiedAdmissionEmbedder(ValueError):
+    """The embedder has no qualified Stage-3 bands; scoring with it would borrow another model's thresholds."""
+
+
+def admission_bands(model_id: str) -> AdmissionBands:
+    """The qualified bands of one embedder; an unqualified embedder is refused."""
+    try:
+        return ADMISSION_BANDS[model_id]
+    except KeyError:
+        raise UnqualifiedAdmissionEmbedder(
+            f'no qualified Stage-3 admission bands for embedder {model_id!r}; '
+            f'qualified models: {", ".join(sorted(ADMISSION_BANDS))}'
+        ) from None
 
 
 @dataclass(frozen=True)
@@ -305,10 +341,12 @@ class ProtoScorer:
         embed_budget: int = ADMISSION_SAMPLE_MAX_TOKENS,
         prototypes: list[Prototype] | None = None,
         cache_dir: Path | None = None,
+        bands: AdmissionBands,
     ) -> None:
         self._embed_fn = embed_fn
         self._embedder_fingerprint = embedder_fingerprint
         self._mode = mode
+        self._bands = bands
         # The exact token clamp used for prototype vectors is part of the cache
         # key (`fingerprint`) so a geometry change re-derives them.
         self._embed_budget = embed_budget
@@ -503,7 +541,7 @@ class ProtoScorer:
                 band=(
                     'uncertain'
                     if is_degenerate
-                    else _band_for_score(float(m), float(j))
+                    else _band_for_score(float(m), float(j), self._bands)
                 ),
             )
             for k, j, m, is_degenerate in zip(know_sims, junk_sims, margins, degenerate, strict=True)
@@ -524,24 +562,26 @@ class ProtoScorer:
         return self.score_batch([sample_text], mode=mode)[0]
 
 
-def _band_for_score(margin: float, junk_similarity: float) -> Band:
-    if margin >= ADMIT_HI:
+def _band_for_score(margin: float, junk_similarity: float, bands: AdmissionBands) -> Band:
+    if margin >= bands.admit_hi:
         return 'admit'
-    if margin <= EXCL_LO and junk_similarity >= JUNK_SUPPORT_MIN:
+    if margin <= bands.excl_lo and junk_similarity >= bands.junk_support_min:
         return 'exclude'
     return 'uncertain'
 
 
 __all__ = [
     'ADMISSION_SAMPLE_MAX_CHARS',
+    'ADMISSION_BANDS',
     'ADMISSION_SAMPLE_MAX_TOKENS',
-    'ADMIT_HI',
+    'AdmissionBands',
+    'RELEASE_BANDS',
     'DEFAULT_SCORING_MODE',
-    'EXCL_LO',
-    'JUNK_SUPPORT_MIN',
     'EmbedFn',
     'ProtoScore',
     'ProtoScorer',
+    'UnqualifiedAdmissionEmbedder',
+    'admission_bands',
     'Prototype',
     'ScoringMode',
     'load_prototypes',

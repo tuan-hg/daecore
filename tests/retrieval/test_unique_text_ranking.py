@@ -26,6 +26,35 @@ def _search(native_text_searcher, selection=None):
     return native_text_searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], selection=selection)
 
 
+def test_release_ranking_resolves_its_packaged_calibration(native_text_searcher):
+    from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
+    from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
+    from daecore.retrieval.prefix_selection import registered_calibration, select_prefix
+
+    spec = RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID]
+
+    class Reranker:
+        model_manifest_sha256 = spec.managed_bundle().manifest_sha256
+        serving_realization_sha256 = spec.serving_identity()['sha256']
+        ranking_contract_sha256 = spec.ranking_contract_identity()['sha256']
+
+        def rerank(self, _query, passages):
+            return [20.0 - rank for rank in range(len(passages))]
+
+    for number in range(4):
+        _put(native_text_searcher, f'{number}.md', f'anchor evidence {number}')
+    native_text_searcher._embedder_model = EMBEDDER_MODEL_ID
+    native_text_searcher._reranker = Reranker()
+    ranked = _search(native_text_searcher)
+    calibration = registered_calibration(ranked.calibration_binding)
+    assert calibration is not None, 'release ranking has no matching packaged score mapping'
+    selected = select_prefix(
+        ranked, calibration=calibration, binding=ranked.calibration_binding, healthy=True,
+    )
+    assert selected.confident and len(selected.items) == 4
+    assert [row['search_text_id'] for row in selected.items] == [row['search_text_id'] for row in ranked]
+
+
 def test_copies_do_not_change_candidates_scores_or_order(native_text_searcher):
     _put(native_text_searcher, 'a.md', 'anchor first')
     _put(native_text_searcher, 'b.md', 'anchor second', vector=(0.8, 0.2, 0.0))

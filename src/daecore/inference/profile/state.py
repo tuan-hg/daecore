@@ -21,6 +21,9 @@ from daecore import paths
 from daecore._atomic_file import atomic_write_bytes
 from daecore._exclusive_lock import LockHeldError, acquire_exclusive
 from daecore.inference.profile.contracts import (
+    CPU_PROVIDER,
+    CUDA_PROVIDER,
+    DML_PROVIDER,
     PROFILE_STATE_REPAIR,
     ExecutionProfile,
     ModelRole,
@@ -112,6 +115,14 @@ class ProfileRecord:
     pending: dict | None
     suspect: dict | None
     updated_at: str
+
+    @property
+    def mode(self) -> str:
+        """The recorded runtime choice, independent of this release's models."""
+        return next(
+            mode for mode, distribution in _DISTRIBUTION_BY_MODE.items()
+            if distribution == self.active_runtime["distribution"]
+        )
 
     def payload(self) -> dict:
         return {
@@ -209,22 +220,28 @@ def _validate(payload: object) -> ProfileRecord:
     for role, entry in roles.items():
         if not isinstance(entry, dict) or set(entry) != {"provider", "realization"}:
             raise ValueError(f"roles[{role}] must carry provider and realization")
+        provider, realization = entry["provider"], entry["realization"]
+        if provider is None:
+            if role != ModelRole.RERANKING.value or realization is not None:
+                raise ValueError(f"roles[{role}] cannot be unserved")
+        elif (
+            provider not in (CPU_PROVIDER, CUDA_PROVIDER, DML_PROVIDER)
+            or not isinstance(realization, str) or not realization
+        ):
+            raise ValueError(f"roles[{role}] has an invalid provider or realization")
+    # Reading update metadata does not register the models of another release.
+    # Exact current placements are checked here when known and again at the
+    # serving boundary; an unknown identity can only be updated or restored.
     registered = get_profile(payload["active_profile"])
-    if registered is None:
-        raise ValueError(
-            f"active_profile is not registered: {payload['active_profile']!r}"
-        )
-    if roles != roles_payload(registered):
-        raise ValueError("roles do not match the registered active profile")
-    if (
-        payload["embedding_compatibility"]
-        != registered.embedding_compatibility.contract_id
-    ):
-        raise ValueError(
-            "embedding_compatibility does not match the registered active profile"
-        )
-    if runtime.get("distribution") != distribution_for_mode(registered.mode):
-        raise ValueError("active_runtime distribution does not match the active profile")
+    if registered is not None:
+        if roles != roles_payload(registered):
+            raise ValueError("roles do not match the registered active profile")
+        if payload["embedding_compatibility"] != registered.embedding_compatibility.contract_id:
+            raise ValueError("embedding_compatibility does not match the registered active profile")
+        if runtime.get("distribution") != distribution_for_mode(registered.mode):
+            raise ValueError("active_runtime distribution does not match the active profile")
+    if runtime.get("distribution") not in _DISTRIBUTION_BY_MODE.values():
+        raise ValueError("active_runtime distribution is invalid")
     if not isinstance(runtime.get("onnx_runtime_version"), str) or not runtime.get(
         "onnx_runtime_version"
     ):
@@ -268,18 +285,15 @@ def _validate(payload: object) -> ProfileRecord:
                 for field in _UNFINISHED_KEYS
             ):
                 raise ValueError("acceleration_unfinished fields must be non-empty")
-            if get_profile(str(value.get("profile"))) is None:
-                raise ValueError("acceleration_unfinished profile is not registered")
         if key == "pending":
             pending_profile = get_profile(str(value.get("profile") or ""))
-            if pending_profile is None:
-                raise ValueError("pending profile is not registered")
             if not isinstance(value.get("runtime_target"), str) or not value.get(
                 "runtime_target"
             ):
                 raise ValueError("pending runtime_target must be non-empty")
             if (
-                value.get("embedding_compatibility")
+                pending_profile is not None
+                and value.get("embedding_compatibility")
                 != pending_profile.embedding_compatibility.contract_id
             ):
                 raise ValueError(
@@ -291,7 +305,7 @@ def _validate(payload: object) -> ProfileRecord:
                 raise ValueError("pending requested_source is invalid")
             if not all(
                 isinstance(value.get(field), str) and value.get(field)
-                for field in ("reason", "selection_reason", "recorded_at")
+                for field in ("profile", "embedding_compatibility", "reason", "selection_reason", "recorded_at")
             ):
                 raise ValueError("pending descriptive fields must be non-empty")
             if not isinstance(value.get("onnx_runtime_version"), str) or not value.get(
@@ -327,8 +341,8 @@ def _validate(payload: object) -> ProfileRecord:
         raise ValueError(
             "verification result does not match acceleration_unfinished"
         )
-    if not isinstance(payload["embedding_compatibility"], str):
-        raise ValueError("embedding_compatibility must be a string")
+    if not isinstance(payload["embedding_compatibility"], str) or not payload["embedding_compatibility"]:
+        raise ValueError("embedding_compatibility must be a non-empty string")
     return ProfileRecord(
         requested_mode=payload["requested_mode"],
         requested_source=payload["requested_source"],
@@ -456,18 +470,24 @@ def active_profile(home: Path | None = None) -> ActiveProfile:
         # placements while every other process keeps the authoritative old
         # pair. No environment variable or flag can select this.
         pending_profile = get_profile(str(pending.get("profile") or ""))
-        assert pending_profile is not None
+        if pending_profile is not None:
+            return ActiveProfile(
+                profile=pending_profile,
+                provenance="pending-candidate",
+                record=record,
+                detail="this process runs inside the staged runtime; serving its pending profile",
+            )
+        unknown = pending["profile"]
+    else:
+        unknown = record.active_profile
+    profile = get_profile(unknown)
+    if profile is None:
         return ActiveProfile(
-            profile=pending_profile,
-            provenance="pending-candidate",
+            profile=FLOOR_PROFILE,
+            provenance="corrupt",
             record=record,
-            detail=(
-                "this process runs inside the staged candidate runtime; "
-                "serving its pending profile"
-            ),
+            detail=f"profile {unknown!r} is not served by this release; run `daecore update`",
         )
-    profile = get_profile(record.active_profile)
-    assert profile is not None
     return ActiveProfile(
         profile=profile, provenance="record", record=record, detail=None,
     )
@@ -572,6 +592,8 @@ def build_activation_record(
         raise ValueError(f"unsupported accelerator mode: {requested_mode}")
     if requested_source not in _SOURCES:
         raise ValueError(f"unsupported request source: {requested_source}")
+    if get_profile(profile.profile_id) != profile:
+        raise ValueError("activation must use a current release profile")
     if acceleration_unfinished is not None:
         _check_keys(
             acceleration_unfinished, _UNFINISHED_KEYS, "acceleration_unfinished",

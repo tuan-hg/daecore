@@ -20,6 +20,7 @@ from unittest import mock
 import numpy as np
 import pytest
 
+from daecore.admission.prototypes import RELEASE_BANDS
 from tests._helpers.model_stubs import model_free_release_stack
 
 _SRC = str(Path(__file__).resolve().parents[2] / "src")
@@ -42,8 +43,8 @@ from daecore.retrieval.indexer import (  # noqa: E402
 from daecore.storage.index_generations import index_exists  # noqa: E402
 from daecore.workspace.registry import Registry, WorkspaceEntry  # noqa: E402
 
-# Default model is Alibaba-NLP/gte-modernbert-base → 768d
-_MODEL = "Alibaba-NLP/gte-modernbert-base"
+# Default model is daecore/embeddinggemma-300m-memory-ft-v1 → 768d
+_MODEL = "daecore/embeddinggemma-300m-memory-ft-v1"
 _DIM = storage.infer_embed_dim(_MODEL)
 
 
@@ -318,7 +319,7 @@ class TestManifestWritten:
         admission_report = classify_workspace(
             root_toml_less,
             embed_fn=None,
-            capture_content_snapshot=True,
+            capture_content_snapshot=True, bands=RELEASE_BANDS,
         )
         from daecore.retrieval.workspace_resolution import (
             _sources_from_admission_report,

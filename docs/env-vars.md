@@ -57,7 +57,6 @@ applies.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `DAECORE_DML_EMBED_BATCH` | int | `0` | Max embed batch on DirectML, where the gte-modernbert seq-512 attention (batch x seq x seq) can terminate the isolated native worker on a small GPU; replaying the same unsafe batch would fail again, so this cap avoids the OOM rather than relying on crash recovery. 0 (default) = auto: derive the cap from detected VRAM (8GB-class -> 16, the measured-safe max where batch 24 already spills ~7x slower; larger GPUs scale up conservatively). >0 = pin the cap explicitly (per-machine tuning). <0 = disable the cap (advanced/non-OOM hardware). CPU/CUDA ignore it. |
 | `DAECORE_EMBED_BATCH_SIZE` | int | `64` | Embedder batch size |
 | `DAECORE_INGEST_MAX_RAM_PCT` | int | `95` | System-RAM percent at/above which ingest slows down — a last-resort guard against a 100%-RAM freeze, NOT a comfort margin. Below it the build runs at full batch (GPU fully utilized); at/above it the embed batch shrinks to claw back headroom. 0 or 100+ disables (also a no-op without psutil). |
 | `DAECORE_ORT_INTRA_OP_THREADS` | int | `0` | Intra-op thread cap for resident ONNX sessions; 0 = auto (min(4, cpu_count)) |

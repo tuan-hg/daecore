@@ -107,7 +107,7 @@ def prepare_embedder(model_id: str) -> None:
     machine before the installation reports ready.
     """
     quiet_hub_download()
-    from daecore.inference.directml_worker import create_embedder
+    from daecore.inference.embedding import create_embedder
     from daecore.inference.model.registry import (
         filter_embed_providers,
         get_embed_spec,
@@ -447,19 +447,15 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
             bundle = embed_bundle(embedder)
             if bundle is not None:
                 bundles.append(bundle)
-        # The provider selected by this short-lived process need not be the
-        # realization an already-running daemon has loaded. Lease every ready
-        # realization registered for this release so a transient provider
-        # change cannot make the collector delete currently served bytes.
+        # Keep the release bundle leased while any resident role may use it.
         from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
         from daecore.inference.model.assets import bundle_ready
 
         spec = RERANK_BUNDLE_SPECS.get(reranker)
         if spec is not None:
-            for candidate in (spec, *spec.serving_realizations):
-                bundle = candidate.managed_bundle()
-                if bundle_ready(bundle):
-                    bundles.append(bundle)
+            bundle = spec.managed_bundle()
+            if bundle_ready(bundle):
+                bundles.append(bundle)
         from daecore.inference.classifier import CLASSIFIER_BUNDLE
 
         classifier_bundle = CLASSIFIER_BUNDLE.managed_bundle()

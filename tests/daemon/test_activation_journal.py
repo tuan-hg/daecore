@@ -50,7 +50,7 @@ def _runtime_pair(tmp_path):
 
 def _seed_predecessor(tmp_path, old):
     """Persist the record a transition finds in place before it starts."""
-    previous = _record('cpu.v1', str(old))
+    previous = _record('cpu.r2', str(old))
     profile.restore_record(previous, tmp_path)
     return previous
 
@@ -72,7 +72,7 @@ def _journal(
         daemon_was_running=fields.pop('daemon_was_running', False),
         old_runtime_target=str(old) if old is not None else None,
         new_runtime_target=str(new),
-        new_record=fields.pop('new_record', _record('dml.v1', str(new)).payload()),
+        new_record=fields.pop('new_record', _record('dml.r2', str(new)).payload()),
         previous_record=previous.payload() if previous is not None else None,
         **fields,
     )
@@ -167,7 +167,7 @@ def test_journal_round_trips_with_its_schema_and_activating_status(
     assert read.phase == 'runtime-flip'
     assert read.status == 'activating'
     assert read.new_runtime_target == str(new)
-    assert profile.record_from_payload(read.new_record).active_profile == 'dml.v1'
+    assert profile.record_from_payload(read.new_record).active_profile == 'dml.r2'
 
     synced = []
     monkeypatch.setattr(activation, '_fsync_parent', synced.append)
@@ -182,7 +182,7 @@ def test_writing_refuses_a_status_outside_the_transition_vocabulary(tmp_path):
     with pytest.raises(activation.ActivationError, match='unknown transition status'):
         _journal(
             tmp_path, old=old, new=new,
-            previous=_record('cpu.v1', str(old)), status='paused',
+            previous=_record('cpu.r2', str(old)), status='paused',
         )
 
     assert not activation.journal_path(tmp_path).exists()
@@ -190,7 +190,7 @@ def test_writing_refuses_a_status_outside_the_transition_vocabulary(tmp_path):
 
 def test_writing_refuses_a_record_payload_that_cannot_round_trip(tmp_path):
     old, new = _runtime_pair(tmp_path)
-    broken = _record('dml.v1', str(new)).payload()
+    broken = _record('dml.r2', str(new)).payload()
     broken.pop('requested_mode')
 
     with pytest.raises(activation.ActivationError):
@@ -206,8 +206,8 @@ def test_writing_refuses_a_new_record_that_names_another_runtime(tmp_path):
     with pytest.raises(activation.ActivationError, match='does not name the new runtime'):
         _journal(
             tmp_path, old=old, new=new,
-            previous=_record('cpu.v1', str(old)),
-            new_record=_record('dml.v1', str(unrelated)).payload(),
+            previous=_record('cpu.r2', str(old)),
+            new_record=_record('dml.r2', str(unrelated)).payload(),
         )
 
     assert not activation.journal_path(tmp_path).exists()
@@ -233,7 +233,7 @@ def test_broken_pointer_recovery_uses_the_recorded_fallback_runtime_for_relay(
     fallback = tmp_path / 'seed' / 'Scripts' / 'daecore.exe'
     fallback.parent.mkdir(parents=True)
     fallback.touch()
-    previous = _record('cpu.v1', str(missing))
+    previous = _record('cpu.r2', str(missing))
     profile.restore_record(previous, tmp_path)
     _journal(
         tmp_path, old=missing, new=new, previous=previous,
@@ -267,7 +267,7 @@ def test_ambient_recovery_records_the_restoration_event(tmp_path, monkeypatch):
     new = tmp_path / 'runtime' / 'daecore-1.0'
     old.mkdir(parents=True)
     new.mkdir()
-    previous = _record('cpu.v1', str(old))
+    previous = _record('cpu.r2', str(old))
     profile.restore_record(previous, tmp_path)
     _journal(tmp_path, old=old, new=new, previous=previous)
     current = {'target': new}
@@ -309,7 +309,7 @@ def test_writing_refuses_a_pair_journal_without_a_true_generation_pair(
     tmp_path, mutate, message,
 ):
     old, new = _runtime_pair(tmp_path)
-    fields = {'old': old, 'new': new, 'previous': _record('cpu.v1', str(old))}
+    fields = {'old': old, 'new': new, 'previous': _record('cpu.r2', str(old))}
     fields.update(mutate(tmp_path))
 
     with pytest.raises(activation.ActivationError, match=message):
@@ -331,7 +331,7 @@ def test_reading_refuses_a_journal_written_outside_the_contract(
     old, new = _runtime_pair(tmp_path)
     payload = _journal(
         tmp_path, old=old, new=new,
-        previous=_record('cpu.v1', str(old)), write=False,
+        previous=_record('cpu.r2', str(old)), write=False,
     ).payload()
     mutate(payload)
     _store_payload(tmp_path, payload)
@@ -350,7 +350,7 @@ def test_recovery_refuses_while_the_update_lock_is_held(tmp_path):
     _seed_predecessor(tmp_path, old)
     _journal(
         tmp_path, old=old, new=new,
-        previous=_record('cpu.v1', str(old)), owner_pid=4242,
+        previous=_record('cpu.r2', str(old)), owner_pid=4242,
     )
     # A held OS lock IS the live owner; a recycled owner pid can never wedge
     # this refusal because a dead owner's lock is released by the OS.
@@ -365,7 +365,7 @@ def test_recovery_refuses_while_the_update_lock_is_held(tmp_path):
         lock.release()
 
     assert activation.read_transition_journal(tmp_path) is not None
-    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.v1'
+    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.r2'
 
 
 def test_recovery_rereads_the_journal_after_acquiring_the_lock(
@@ -409,7 +409,7 @@ def test_recovery_converges_after_its_recorded_owner_pid_is_recycled(tmp_path):
     _seed_predecessor(tmp_path, old)
     _journal(
         tmp_path, old=old, new=new,
-        previous=_record('cpu.v1', str(old)), owner_pid=os.getpid(),
+        previous=_record('cpu.r2', str(old)), owner_pid=os.getpid(),
         status='restoring',
     )
 
@@ -430,7 +430,7 @@ def test_crash_before_the_flip_abandons_the_journal_and_its_transient_pending(
     profile.write_activation(
         requested_mode='auto',
         requested_source='auto',
-        profile=profile.get_profile('cpu.v1'),
+        profile=profile.get_profile('cpu.r2'),
         runtime_target=str(old),
         onnx_runtime_version='1.24.4',
         selection_reason='test',
@@ -440,13 +440,13 @@ def test_crash_before_the_flip_abandons_the_journal_and_its_transient_pending(
     # The dead candidate's own subprocesses realized this marker; leaving it
     # would report a rebuild-gated transition that no longer exists.
     profile.record_pending(
-        profile=profile.get_profile('dml.v1'),
+        profile=profile.get_profile('dml.r2'),
         runtime_target=str(new),
         reason='corpus-execution-change',
         served_generation=None,
         home=tmp_path,
     )
-    _journal(tmp_path, old=old, new=new, previous=_record('cpu.v1', str(old)))
+    _journal(tmp_path, old=old, new=new, previous=_record('cpu.r2', str(old)))
 
     outcome = activation.recover_incomplete_transition(
         tmp_path,
@@ -457,7 +457,7 @@ def test_crash_before_the_flip_abandons_the_journal_and_its_transient_pending(
     assert outcome == 'abandoned'
     assert activation.read_transition_journal(tmp_path) is None
     active = profile.active_profile(tmp_path)
-    assert active.profile.profile_id == 'cpu.v1'
+    assert active.profile.profile_id == 'cpu.r2'
     assert active.record.pending is None
 
 
@@ -467,7 +467,7 @@ def test_crash_before_a_pair_flip_abandons_with_both_pointers_at_the_old_pair(
     old, new = _runtime_pair(tmp_path)
     _seed_predecessor(tmp_path, old)
     profile.record_pending(
-        profile=profile.get_profile('dml.v1'), runtime_target=str(new),
+        profile=profile.get_profile('dml.r2'), runtime_target=str(new),
         reason='corpus-execution-change', served_generation=1, home=tmp_path,
     )
     staged = profile.load_state_strict(tmp_path)
@@ -488,7 +488,7 @@ def test_crash_before_a_pair_flip_abandons_with_both_pointers_at_the_old_pair(
     assert outcome == 'abandoned-pair'
     assert moves == []
     assert not activation.journal_path(tmp_path).exists()
-    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.v1'
+    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.r2'
     restored = profile.load_state_strict(tmp_path)
     assert restored is not None and restored.pending is not None
     assert Path(restored.pending['runtime_target']) == new
@@ -502,8 +502,8 @@ def test_crash_after_the_flip_restores_the_predecessor_instead_of_completing(
     old, new = _runtime_pair(tmp_path)
     # The owner had already persisted the candidate's record when it crashed;
     # recovery must actively rewrite it back, not adopt it.
-    profile.restore_record(_record('dml.v1', str(new)), tmp_path)
-    _journal(tmp_path, old=old, new=new, previous=_record('cpu.v1', str(old)))
+    profile.restore_record(_record('dml.r2', str(new)), tmp_path)
+    _journal(tmp_path, old=old, new=new, previous=_record('cpu.r2', str(old)))
     restores = []
     pointer = [new]
 
@@ -521,7 +521,7 @@ def test_crash_after_the_flip_restores_the_predecessor_instead_of_completing(
     assert restores == [old]
     assert activation.read_transition_journal(tmp_path) is None
     active = profile.active_profile(tmp_path)
-    assert active.profile.profile_id == 'cpu.v1'
+    assert active.profile.profile_id == 'cpu.r2'
     assert active.record.active_runtime['runtime_target'] == str(old)
 
 
@@ -562,7 +562,7 @@ def test_a_half_moved_pair_restores_the_predecessor_pair(
     assert index_restores == (
         [(tmp_path / 'index.db', old_index)] if index_side == 'new' else []
     )
-    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.v1'
+    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.r2'
 
 
 def test_a_fully_moved_pair_is_restored_index_first_rather_than_completed(
@@ -573,7 +573,7 @@ def test_a_fully_moved_pair_is_restored_index_first_rather_than_completed(
     _pair_journal(
         tmp_path, old=old, new=new, previous=_seed_predecessor(tmp_path, old),
     )
-    profile.restore_record(_record('dml.v1', str(new)), tmp_path)
+    profile.restore_record(_record('dml.r2', str(new)), tmp_path)
     moves = []
     runtime_pointer = [new]
     index_pointer = [tmp_path / 'index.db.gen-0002']
@@ -599,14 +599,14 @@ def test_a_fully_moved_pair_is_restored_index_first_rather_than_completed(
     # still leaves a served index the named runtime can read.
     assert moves == [('index', old_index), ('runtime', old)]
     active = profile.active_profile(tmp_path)
-    assert active.profile.profile_id == 'cpu.v1'
+    assert active.profile.profile_id == 'cpu.r2'
     assert active.record.active_runtime['runtime_target'] == str(old)
 
 
 def test_a_failed_restoration_durably_marks_the_journal_and_resumes(tmp_path):
     old, new = _runtime_pair(tmp_path)
-    profile.restore_record(_record('dml.v1', str(new)), tmp_path)
-    _journal(tmp_path, old=old, new=new, previous=_record('cpu.v1', str(old)))
+    profile.restore_record(_record('dml.r2', str(new)), tmp_path)
+    _journal(tmp_path, old=old, new=new, previous=_record('cpu.r2', str(old)))
 
     def _refuse(_target):
         raise RuntimeError('the runtime pointer is unwritable')
@@ -633,15 +633,15 @@ def test_a_failed_restoration_durably_marks_the_journal_and_resumes(tmp_path):
 
     assert (outcome, restores) == ('restored', [old])
     assert activation.read_transition_journal(tmp_path) is None
-    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.v1'
+    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.r2'
 
 
 def test_a_restoring_journal_resumes_without_moving_a_settled_pointer(tmp_path):
     old, new = _runtime_pair(tmp_path)
-    profile.restore_record(_record('dml.v1', str(new)), tmp_path)
+    profile.restore_record(_record('dml.r2', str(new)), tmp_path)
     _journal(
         tmp_path, old=old, new=new,
-        previous=_record('cpu.v1', str(old)), status='restoring',
+        previous=_record('cpu.r2', str(old)), status='restoring',
     )
     restores = []
 
@@ -653,7 +653,7 @@ def test_a_restoring_journal_resumes_without_moving_a_settled_pointer(tmp_path):
     # back, so only the record and the journal remain to converge.
     assert (outcome, restores) == ('restored', [])
     assert activation.read_transition_journal(tmp_path) is None
-    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.v1'
+    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.r2'
 
 
 def test_repeating_recovery_after_it_converged_changes_nothing(tmp_path):
@@ -675,7 +675,7 @@ def test_repeating_recovery_after_it_converged_changes_nothing(tmp_path):
 
     assert (first, second) == ('restored', None)
     assert pointer[0] == old
-    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.v1'
+    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.r2'
 
 
 def test_recovery_keeps_the_journal_when_a_restore_silently_does_nothing(tmp_path):
@@ -764,7 +764,7 @@ def test_restoration_without_a_predecessor_record_removes_the_profile_state(
     tmp_path,
 ):
     _old, new = _runtime_pair(tmp_path)
-    profile.restore_record(_record('dml.v1', str(new)), tmp_path)
+    profile.restore_record(_record('dml.r2', str(new)), tmp_path)
     _journal(tmp_path, old=None, new=new)
     restores = []
     pointer = [new]
@@ -787,7 +787,7 @@ def test_restoration_without_a_predecessor_record_removes_the_profile_state(
 def test_an_unrelated_runtime_target_preserves_the_journal(tmp_path):
     old, new = _runtime_pair(tmp_path)
     _seed_predecessor(tmp_path, old)
-    _journal(tmp_path, old=old, new=new, previous=_record('cpu.v1', str(old)))
+    _journal(tmp_path, old=old, new=new, previous=_record('cpu.r2', str(old)))
 
     with pytest.raises(activation.ActivationError, match='unrelated runtime target'):
         activation.recover_incomplete_transition(
@@ -795,7 +795,7 @@ def test_an_unrelated_runtime_target_preserves_the_journal(tmp_path):
         )
 
     assert activation.journal_path(tmp_path).exists()
-    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.v1'
+    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.r2'
 
 
 def test_an_unrelated_index_target_preserves_the_journal(tmp_path):
@@ -812,7 +812,7 @@ def test_an_unrelated_index_target_preserves_the_journal(tmp_path):
         )
 
     assert activation.journal_path(tmp_path).exists()
-    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.v1'
+    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.r2'
 
 
 def test_a_malformed_journal_refuses_recovery_without_touching_state(tmp_path):
@@ -826,14 +826,14 @@ def test_a_malformed_journal_refuses_recovery_without_touching_state(tmp_path):
         )
 
     assert activation.journal_path(tmp_path).exists()
-    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.v1'
+    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.r2'
 
 
 def test_an_unreadable_runtime_pointer_refuses_recovery(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     old, new = _runtime_pair(tmp_path)
     _seed_predecessor(tmp_path, old)
-    _journal(tmp_path, old=old, new=new, previous=_record('cpu.v1', str(old)))
+    _journal(tmp_path, old=old, new=new, previous=_record('cpu.r2', str(old)))
     # A pointer artifact that exists but resolves to nothing must not read as
     # "no runtime pointer at all" — that would abandon a moved runtime.
     (tmp_path / 'runtime' / 'current').mkdir()
@@ -844,7 +844,7 @@ def test_an_unreadable_runtime_pointer_refuses_recovery(tmp_path, monkeypatch):
         activation.recover_incomplete_transition(tmp_path)
 
     assert activation.journal_path(tmp_path).exists()
-    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.v1'
+    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.r2'
 
 
 # === Boot-time convergence policy ============================================
@@ -864,7 +864,7 @@ def test_daemon_boot_defers_to_a_live_transition_owner(tmp_path, monkeypatch):
     _seed_predecessor(tmp_path, old)
     _journal(
         tmp_path, old=old, new=new,
-        previous=_record('cpu.v1', str(old)), owner_pid=4242,
+        previous=_record('cpu.r2', str(old)), owner_pid=4242,
     )
     _point_runtime_at(tmp_path, old)
     from daecore.daemon.update import acquire_update_lock
@@ -888,7 +888,7 @@ def test_daemon_boot_defers_when_the_pointer_names_the_uncommitted_candidate(
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     old, new = _runtime_pair(tmp_path)
     _seed_predecessor(tmp_path, old)
-    _journal(tmp_path, old=old, new=new, previous=_record('cpu.v1', str(old)))
+    _journal(tmp_path, old=old, new=new, previous=_record('cpu.r2', str(old)))
     _point_runtime_at(tmp_path, new)
 
     action, deferred = activation.recover_at_daemon_boot()
@@ -904,7 +904,7 @@ def test_daemon_boot_abandons_a_transition_that_never_moved(tmp_path, monkeypatc
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     old, new = _runtime_pair(tmp_path)
     _seed_predecessor(tmp_path, old)
-    _journal(tmp_path, old=old, new=new, previous=_record('cpu.v1', str(old)))
+    _journal(tmp_path, old=old, new=new, previous=_record('cpu.r2', str(old)))
     _point_runtime_at(tmp_path, old)
     monkeypatch.setattr(
         'daecore.daemon.update.refresh_stable_relay', lambda _target: None,
@@ -912,7 +912,7 @@ def test_daemon_boot_abandons_a_transition_that_never_moved(tmp_path, monkeypatc
 
     assert activation.recover_at_daemon_boot() == ('abandoned', None)
     assert not activation.journal_path(tmp_path).exists()
-    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.v1'
+    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.r2'
 
 
 def test_daemon_boot_resumes_a_restoring_journal_from_the_old_pointer(
@@ -920,10 +920,10 @@ def test_daemon_boot_resumes_a_restoring_journal_from_the_old_pointer(
 ):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     old, new = _runtime_pair(tmp_path)
-    profile.restore_record(_record('dml.v1', str(new)), tmp_path)
+    profile.restore_record(_record('dml.r2', str(new)), tmp_path)
     _journal(
         tmp_path, old=old, new=new,
-        previous=_record('cpu.v1', str(old)), status='restoring',
+        previous=_record('cpu.r2', str(old)), status='restoring',
     )
     _point_runtime_at(tmp_path, old)
     monkeypatch.setattr(
@@ -932,7 +932,7 @@ def test_daemon_boot_resumes_a_restoring_journal_from_the_old_pointer(
 
     assert activation.recover_at_daemon_boot() == ('restored', None)
     assert not activation.journal_path(tmp_path).exists()
-    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.v1'
+    assert profile.active_profile(tmp_path).profile.profile_id == 'cpu.r2'
 
 
 def test_daemon_boot_defers_an_unreadable_journal_to_the_doctor(
@@ -974,7 +974,7 @@ class TestPendingCompletionPlan:
         candidate.mkdir(parents=True)
         self._floor_activation(tmp_path)
         profile.record_pending(
-            profile=profile.get_profile('dml.v1'),
+            profile=profile.get_profile('dml.r2'),
             runtime_target=str(candidate),
             reason='corpus-execution-change',
             served_generation=None,
@@ -992,13 +992,13 @@ class TestPendingCompletionPlan:
 
         assert plan.candidate == candidate
         assert plan.candidate_version == '1.1.0'
-        assert plan.profile_id == 'dml.v1'
+        assert plan.profile_id == 'dml.r2'
         assert plan.mode == 'dml'
 
     def test_a_missing_candidate_names_the_restaging_repair(self, tmp_path):
         self._floor_activation(tmp_path)
         profile.record_pending(
-            profile=profile.get_profile('dml.v1'),
+            profile=profile.get_profile('dml.r2'),
             runtime_target=str(tmp_path / 'runtime' / 'gone'),
             reason='corpus-execution-change',
             served_generation=None,
@@ -1013,7 +1013,7 @@ class TestPendingCompletionPlan:
         candidate.mkdir(parents=True)
         self._floor_activation(tmp_path)
         profile.record_pending(
-            profile=profile.get_profile('dml.v1'),
+            profile=profile.get_profile('dml.r2'),
             runtime_target=str(candidate), reason='corpus-execution-change',
             served_generation=None, home=tmp_path,
         )

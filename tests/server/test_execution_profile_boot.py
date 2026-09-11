@@ -7,6 +7,8 @@ marker on mismatch and clearing a stale one on match.
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from daecore.inference import profile as execution_profile
@@ -41,7 +43,7 @@ def _providers(monkeypatch, values):
 
 
 def test_unrealized_recorded_mode_is_marked_suspect(profile_home, monkeypatch):
-    _record("dml.v1")
+    _record("dml.r2")
     _providers(monkeypatch, ["CPUExecutionProvider"])
 
     transport._reassert_execution_profile()
@@ -54,7 +56,7 @@ def test_unrealized_recorded_mode_is_marked_suspect(profile_home, monkeypatch):
 
 
 def test_realized_mode_clears_a_stale_boot_suspect(profile_home, monkeypatch):
-    _record("cpu.c1")
+    _record("cpu.r2")
     execution_profile.record_suspect("profile", "stale marker from a prior boot")
     _providers(monkeypatch, ["CPUExecutionProvider"])
 
@@ -63,26 +65,30 @@ def test_realized_mode_clears_a_stale_boot_suspect(profile_home, monkeypatch):
     assert execution_profile.load_state().record.suspect is None
 
 
-def test_a_retained_profile_whose_classifier_this_runtime_cannot_serve_is_suspect(profile_home, monkeypatch):
-    """A B0 record on the C1 runtime names the interim classifier realization,
-    which the pinned bundle no longer serves; boot says so and names the
-    successor an ordinary update converges to."""
-    _record("cpu.v1")
+def test_unknown_release_profile_is_reported_without_rewriting_update_metadata(profile_home, monkeypatch):
+    _record("cpu.r2")
+    path = execution_profile.state_path()
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    payload['active_profile'] = 'earlier-release'
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    before = path.read_bytes()
+    execution_profile.invalidate_cache()
     _providers(monkeypatch, ["CPUExecutionProvider"])
 
     transport._reassert_execution_profile()
 
-    marker = execution_profile.load_state().record.suspect["profile"]
-    assert "fp32-cpu" in marker["reason"]
-    assert "cpu.c1" in marker["reason"]
-    assert execution_profile.PROFILE_STATE_REPAIR in marker["reason"]
+    assert path.read_bytes() == before
+    active = execution_profile.active_profile()
+    assert active.provenance == 'corrupt' and active.profile.mode == 'cpu'
+    assert 'not served by this release' in active.detail
+    assert 'run `daecore update`' in active.detail
 
 
 def test_role_scoped_suspect_survives_a_clean_boot(profile_home, monkeypatch):
     # Only the boot-scoped profile-wide marker clears on realization: a
     # steady-state role degradation (a retired reranker session) is not
     # disproven by the provider list existing.
-    _record("cpu.v1")
+    _record("cpu.r2")
     execution_profile.record_suspect(ModelRole.RERANKING, "device removed")
     _providers(monkeypatch, ["CPUExecutionProvider"])
 
@@ -98,7 +104,7 @@ def test_cpu_profile_refuses_an_accelerated_runtime_overlay(
 ):
     # Runtime flavor is part of profile identity. Merely passing an explicit
     # CPU chain would hide a DirectML overlay installed in the wrong order.
-    _record("cpu.v1")
+    _record("cpu.r2")
     _providers(
         monkeypatch,
         ["DmlExecutionProvider", "AzureExecutionProvider",
@@ -116,7 +122,7 @@ def test_two_degraded_scopes_coexist_and_clear_independently(
 ):
     from daecore.inference.profile import circuit
 
-    _record("dml.v1")
+    _record("dml.r2")
     execution_profile.record_suspect(ModelRole.RERANKING, "device removed")
     execution_profile.record_suspect(
         ModelRole.CORPUS_EMBEDDING, "allocator exhausted",
@@ -133,7 +139,7 @@ def test_two_degraded_scopes_coexist_and_clear_independently(
 
 
 def test_uninspectable_runtime_is_itself_suspect(profile_home, monkeypatch):
-    _record("dml.v1")
+    _record("dml.r2")
 
     def explode():
         raise RuntimeError("DLL load failed")
@@ -161,12 +167,12 @@ def test_unconfigured_installation_boots_without_writing_state(
 
 
 def test_health_snapshot_renders_and_never_raises(profile_home, monkeypatch):
-    _record("dml.v1")
+    _record("dml.r2")
 
     snapshot = transport._execution_profile_health()
 
-    assert snapshot["active_profile"] == "dml.v1"
-    assert snapshot["roles"]["reranking"]["served"] is True
+    assert snapshot["active_profile"] == "dml.r2"
+    assert snapshot["roles"]["reranking"]["served"] is False
 
     monkeypatch.setattr(
         "daecore.inference.profile.status_snapshot",

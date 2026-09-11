@@ -75,7 +75,10 @@ class EmbeddingCompatibilityContract:
     file), so a future provider or graph never inherits compatibility merely
     by sharing the public model name: a new graph or a new approved pairing
     requires a new contract identity, and an index stamped with an unknown
-    contract reads as incompatible.
+    contract reads as incompatible. A contract approves more than one query
+    realization only when their vectors were measured interchangeable
+    against the same corpus vectors (the fp32 Gemma graph on CUDA and CPU);
+    other graph executions do not inherit that approval.
     """
 
     contract_id: str
@@ -83,13 +86,13 @@ class EmbeddingCompatibilityContract:
     revision: str
     onnx_file: str
     approved_corpus_realizations: tuple[str, ...]
-    approved_query_realization: str
+    approved_query_realizations: tuple[str, ...]
 
     def approves_corpus(self, realization: str | None) -> bool:
         return realization in self.approved_corpus_realizations
 
     def approves_query(self, realization: str | None) -> bool:
-        return realization == self.approved_query_realization
+        return realization in self.approved_query_realizations
 
 
 @dataclass(frozen=True)

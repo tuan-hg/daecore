@@ -136,8 +136,8 @@ def test_prepare_marks_a_supported_degradation_as_lease_preserving(
     from daecore.inference.lora_reranker import RerankerProviderUnavailable
 
     config = SimpleNamespace(
-        embedder_model="Alibaba-NLP/gte-modernbert-base",
-        reranker_model="daecore/gte-reranker-modernbert",
+        embedder_model="daecore/embeddinggemma-300m-memory-ft-v1",
+        reranker_model="daecore/ettin-150m-memory-reranker-ft-v1",
     )
     monkeypatch.setattr(prepare_mod, "prepare_embedder", lambda _model: None)
     monkeypatch.setattr(

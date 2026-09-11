@@ -1684,29 +1684,6 @@ def _reassert_execution_profile() -> None:
             f'realizes {realized_lead or "no supported provider"}, expected '
             f'{expected_lead}'
         )
-    # A recorded profile from a superseded milestone may name classifier
-    # realizations the pinned bundle no longer serves; that is the
-    # classifier analogue of a stale corpus realization and is repaired by
-    # an ordinary update, which converges the mode to its successor.
-    if not execution_profile.is_selectable(active.profile.profile_id):
-        from daecore.inference.classifier import CLASSIFIER_BUNDLE
-
-        served = {entry.key for entry in CLASSIFIER_BUNDLE.realizations}
-        stale = sorted({
-            str(active.profile.placement(role).realization)
-            for role in (
-                execution_profile.ModelRole.BULK_CLASSIFICATION,
-                execution_profile.ModelRole.WRITE_CLASSIFICATION,
-            )
-            if active.profile.placement(role).realization not in served
-        })
-        if stale:
-            successor = execution_profile.successor_for(active.profile)
-            mismatches.append(
-                f'recorded profile {active.profile.profile_id} names classifier '
-                f'realizations this runtime does not serve ({", ".join(stale)}); '
-                f'its mode now maps to {successor.profile_id}'
-            )
     if mismatches:
         reason = '; '.join(mismatches) + (
             f'; repair: {execution_profile.PROFILE_STATE_REPAIR}'

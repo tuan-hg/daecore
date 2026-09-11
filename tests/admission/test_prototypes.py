@@ -18,16 +18,19 @@ import numpy as np
 import pytest
 
 from daecore.admission.prototypes import (
+    ADMISSION_BANDS,
     ADMISSION_SAMPLE_MAX_CHARS,
-    ADMIT_HI,
     DEFAULT_SCORING_MODE,
-    EXCL_LO,
-    JUNK_SUPPORT_MIN,
+    RELEASE_BANDS,
+    AdmissionBands,
     ProtoScorer,
     Prototype,
     _band_for_score,
+    admission_bands,
     load_prototypes,
 )
+
+ADMIT_HI, EXCL_LO, JUNK_SUPPORT_MIN = RELEASE_BANDS.admit_hi, RELEASE_BANDS.excl_lo, RELEASE_BANDS.junk_support_min
 
 # ---------------------------------------------------------------------------
 # load_prototypes() -- the real in-wheel package data (no stubbing)
@@ -105,35 +108,44 @@ def test_shipped_prototypes_have_no_external_source_dependency():
 # Three-band decision logic (pure function, exact boundaries)
 # ---------------------------------------------------------------------------
 
-def test_band_admits_at_and_above_admit_hi():
-    assert _band_for_score(ADMIT_HI, 0.0) == 'admit'
-    assert _band_for_score(ADMIT_HI + 1.0, 0.0) == 'admit'
+@pytest.mark.parametrize('bands', list(ADMISSION_BANDS.values()), ids=list(ADMISSION_BANDS))
+def test_band_admits_at_and_above_admit_hi(bands):
+    assert _band_for_score(bands.admit_hi, 0.0, bands) == 'admit'
+    assert _band_for_score(bands.admit_hi + 1.0, 0.0, bands) == 'admit'
 
 
-def test_band_excludes_at_and_below_excl_lo():
-    assert _band_for_score(EXCL_LO, JUNK_SUPPORT_MIN) == 'exclude'
-    assert _band_for_score(EXCL_LO - 1.0, JUNK_SUPPORT_MIN + 0.1) == 'exclude'
+@pytest.mark.parametrize('bands', list(ADMISSION_BANDS.values()), ids=list(ADMISSION_BANDS))
+def test_band_excludes_at_and_below_excl_lo(bands):
+    assert _band_for_score(bands.excl_lo, bands.junk_support_min, bands) == 'exclude'
+    assert _band_for_score(bands.excl_lo - 1.0, bands.junk_support_min + 0.1, bands) == 'exclude'
 
 
-def test_low_margin_without_direct_junk_support_is_uncertain():
-    assert _band_for_score(EXCL_LO - 1.0, JUNK_SUPPORT_MIN - 0.01) == 'uncertain'
+@pytest.mark.parametrize('bands', list(ADMISSION_BANDS.values()), ids=list(ADMISSION_BANDS))
+def test_low_margin_without_direct_junk_support_is_uncertain(bands):
+    assert _band_for_score(bands.excl_lo - 1.0, bands.junk_support_min - 0.01, bands) == 'uncertain'
 
 
-def test_band_uncertain_strictly_between_thresholds():
-    assert EXCL_LO < ADMIT_HI, 'thresholds must define a non-empty uncertain band'
-    midpoint = (ADMIT_HI + EXCL_LO) / 2.0
-    assert _band_for_score(midpoint, 1.0) == 'uncertain'
+@pytest.mark.parametrize('bands', list(ADMISSION_BANDS.values()), ids=list(ADMISSION_BANDS))
+def test_band_uncertain_strictly_between_thresholds(bands):
+    assert bands.excl_lo < bands.admit_hi, 'thresholds must define a non-empty uncertain band'
+    midpoint = (bands.admit_hi + bands.excl_lo) / 2.0
+    assert _band_for_score(midpoint, 1.0, bands) == 'uncertain'
     # Just inside each edge.
-    epsilon = (ADMIT_HI - EXCL_LO) / 1000.0
-    assert _band_for_score(ADMIT_HI - epsilon, 1.0) == 'uncertain'
-    assert _band_for_score(EXCL_LO + epsilon, 1.0) == 'uncertain'
+    epsilon = (bands.admit_hi - bands.excl_lo) / 1000.0
+    assert _band_for_score(bands.admit_hi - epsilon, 1.0, bands) == 'uncertain'
+    assert _band_for_score(bands.excl_lo + epsilon, 1.0, bands) == 'uncertain'
 
 
-def test_shipped_thresholds_match_routed_evaluation_contract():
-    """The support guard is bound to the governed aggregate evidence."""
-    assert ADMIT_HI == pytest.approx(0.0)
-    assert EXCL_LO == pytest.approx(-0.12)
-    assert JUNK_SUPPORT_MIN == pytest.approx(0.70)
+def test_shipped_thresholds_match_routed_evaluation_contracts():
+    """Each embedder's support guard is bound to its governed aggregate evidence."""
+    assert RELEASE_BANDS == AdmissionBands(-0.15, -0.200, 0.56)
+    assert admission_bands('daecore/embeddinggemma-300m-memory-ft-v1') is RELEASE_BANDS
+    with pytest.raises(ValueError):
+        admission_bands('Alibaba-NLP/gte-modernbert-base')
+    with pytest.raises(ValueError):
+        admission_bands('unqualified/embedder')
+    with pytest.raises(ValueError):
+        AdmissionBands(0.0, 0.1, 0.5)
 
 
 # ---------------------------------------------------------------------------
@@ -201,7 +213,7 @@ def test_knowledge_leaning_sample_is_admitted(tmp_path):
     embedder = _DirectionEmbedder({'NORTH': _NORTH, 'SOUTH': _SOUTH}, default=_SOUTH)
     scorer = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-model-v1',
-        prototypes=_stub_prototypes(), cache_dir=tmp_path / 'cache',
+        prototypes=_stub_prototypes(), cache_dir=tmp_path / 'cache', bands=RELEASE_BANDS,
     )
     result = scorer.score('a sample reading purely NORTH')
     assert result.band == 'admit'
@@ -214,7 +226,7 @@ def test_junk_leaning_sample_is_excluded(tmp_path):
     embedder = _DirectionEmbedder({'NORTH': _NORTH, 'SOUTH': _SOUTH}, default=_NORTH)
     scorer = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-model-v1',
-        prototypes=_stub_prototypes(), cache_dir=tmp_path / 'cache',
+        prototypes=_stub_prototypes(), cache_dir=tmp_path / 'cache', bands=RELEASE_BANDS,
     )
     result = scorer.score('a sample reading purely SOUTH')
     assert result.band == 'exclude'
@@ -229,7 +241,7 @@ def test_sample_between_thresholds_is_uncertain(tmp_path):
     )
     scorer = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-model-v1',
-        prototypes=_stub_prototypes(), cache_dir=tmp_path / 'cache',
+        prototypes=_stub_prototypes(), cache_dir=tmp_path / 'cache', bands=RELEASE_BANDS,
     )
     result = scorer.score('a sample with no direction marker')
     assert result.band == 'uncertain'
@@ -239,22 +251,20 @@ def test_sample_between_thresholds_is_uncertain(tmp_path):
 def test_band_decision_uses_margin_not_raw_knowledge_similarity(tmp_path):
     """Regression guard for the margin-vs-raw-sim judgment call (see module
     docstring): a sample can have a HIGH raw knowledge_sim and still be
-    excluded, if junk_sim is even higher. Banding must key off the margin."""
-    # A direction with equal-but-opposite-signed components against both
-    # centroids after normalization: raw (0.9, 0.95) -> knowledge_sim > 0.6
-    # (nominally "positive"), but junk_sim is higher still, so margin < 0.
+    uncertain when junk_sim is higher. Banding must key off the margin."""
+    margin = (RELEASE_BANDS.admit_hi + RELEASE_BANDS.excl_lo) / 2
     embedder = _DirectionEmbedder(
-        {'NORTH': _NORTH, 'SOUTH': _SOUTH}, default=[0.9, 0.95],
+        {'NORTH': _NORTH, 'SOUTH': _SOUTH}, default=_vec_for_margin(margin),
     )
     scorer = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-model-v1',
-        prototypes=_stub_prototypes(), cache_dir=tmp_path / 'cache',
+        prototypes=_stub_prototypes(), cache_dir=tmp_path / 'cache', bands=RELEASE_BANDS,
     )
     result = scorer.score('an ambiguous sample')
     assert result.knowledge_sim > 0.6, 'raw knowledge similarity should read as nominally positive'
     assert result.junk_sim > result.knowledge_sim
-    assert result.margin < 0
-    assert result.band != 'admit'
+    assert result.margin == pytest.approx(margin)
+    assert result.band == 'uncertain'
 
 
 # ---------------------------------------------------------------------------
@@ -271,7 +281,7 @@ def test_cache_hit_on_second_instance_never_reembeds_prototypes(tmp_path):
 
     scorer1 = ProtoScorer(
         embed_fn=warm_embedder, embedder_fingerprint='stub-model-v1',
-        prototypes=protos, cache_dir=cache_dir,
+        prototypes=protos, cache_dir=cache_dir, bands=RELEASE_BANDS,
     )
     scorer1.score('a NORTH sample')
     proto_texts = [p.content for p in protos]
@@ -288,7 +298,7 @@ def test_cache_hit_on_second_instance_never_reembeds_prototypes(tmp_path):
 
     scorer2 = ProtoScorer(
         embed_fn=_boom_on_prototypes, embedder_fingerprint='stub-model-v1',
-        prototypes=protos, cache_dir=cache_dir,
+        prototypes=protos, cache_dir=cache_dir, bands=RELEASE_BANDS,
     )
     result = scorer2.score('a NORTH sample')
     assert result.band == 'admit'
@@ -305,7 +315,7 @@ def test_tampered_vector_cache_is_rebuilt_before_scoring(tmp_path):
         embed_fn=embedder,
         embedder_fingerprint="stub-model-v1",
         prototypes=protos,
-        cache_dir=cache_dir,
+        cache_dir=cache_dir, bands=RELEASE_BANDS,
     )
     first.score("x")
     cached = json.loads(first._cache_path().read_text(encoding="utf-8"))
@@ -317,7 +327,7 @@ def test_tampered_vector_cache_is_rebuilt_before_scoring(tmp_path):
         embed_fn=embedder,
         embedder_fingerprint="stub-model-v1",
         prototypes=protos,
-        cache_dir=cache_dir,
+        cache_dir=cache_dir, bands=RELEASE_BANDS,
     )
     second.score("x")
 
@@ -334,7 +344,7 @@ def test_fingerprint_change_invalidates_cache(tmp_path):
 
     scorer1 = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-model-v1',
-        prototypes=protos, cache_dir=cache_dir,
+        prototypes=protos, cache_dir=cache_dir, bands=RELEASE_BANDS,
     )
     scorer1.score('x')
     calls_after_v1 = len(embedder.calls)
@@ -342,7 +352,7 @@ def test_fingerprint_change_invalidates_cache(tmp_path):
 
     scorer2 = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-model-v2',
-        prototypes=protos, cache_dir=cache_dir,
+        prototypes=protos, cache_dir=cache_dir, bands=RELEASE_BANDS,
     )
     scorer2.score('x')
     assert len(embedder.calls) > calls_after_v1, (
@@ -359,7 +369,7 @@ def test_prototype_content_edit_invalidates_cache_even_with_same_fingerprint(tmp
 
     scorer1 = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='same-model',
-        prototypes=original, cache_dir=cache_dir,
+        prototypes=original, cache_dir=cache_dir, bands=RELEASE_BANDS,
     )
     scorer1.score('x')
     calls_after_v1 = len(embedder.calls)
@@ -372,7 +382,7 @@ def test_prototype_content_edit_invalidates_cache_even_with_same_fingerprint(tmp
     ]
     scorer2 = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='same-model',
-        prototypes=edited, cache_dir=cache_dir,
+        prototypes=edited, cache_dir=cache_dir, bands=RELEASE_BANDS,
     )
     scorer2.score('x')
     assert len(embedder.calls) > calls_after_v1, (
@@ -390,7 +400,7 @@ def test_batch_scoring_embeds_samples_in_one_call(tmp_path):
     embedder = _DirectionEmbedder({'NORTH': _NORTH, 'SOUTH': _SOUTH}, default=_NORTH)
     scorer = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-model-v1',
-        prototypes=_stub_prototypes(), cache_dir=tmp_path / 'cache',
+        prototypes=_stub_prototypes(), cache_dir=tmp_path / 'cache', bands=RELEASE_BANDS,
     )
     scorer.score_batch(['x'])  # warm the prototype cache first
     calls_before = len(embedder.calls)
@@ -429,7 +439,7 @@ def test_custom_prototype_is_bounded_by_the_character_envelope(tmp_path):
         embed_fn=_embed,
         embedder_fingerprint="m",
         prototypes=protos,
-        cache_dir=tmp_path / "cache",
+        cache_dir=tmp_path / "cache", bands=RELEASE_BANDS,
     )
     scorer.score_vectors(np.asarray([1.0, 0.0]), mode="nearest")
 
@@ -444,7 +454,7 @@ def test_prototype_set_without_both_labels_raises(tmp_path):
     embedder = _DirectionEmbedder({'NORTH': _NORTH}, default=_NORTH)
     scorer = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-model-v1',
-        prototypes=only_knowledge, cache_dir=tmp_path / 'cache',
+        prototypes=only_knowledge, cache_dir=tmp_path / 'cache', bands=RELEASE_BANDS,
     )
     with pytest.raises(ValueError, match='knowledge AND'):
         scorer.score('x')
@@ -460,7 +470,7 @@ def test_embed_fn_exception_propagates_to_caller(tmp_path):
 
     scorer = ProtoScorer(
         embed_fn=_boom, embedder_fingerprint='stub-model-v1',
-        prototypes=_stub_prototypes(), cache_dir=tmp_path / 'cache',
+        prototypes=_stub_prototypes(), cache_dir=tmp_path / 'cache', bands=RELEASE_BANDS,
     )
     with pytest.raises(RuntimeError, match='embedder OOM'):
         scorer.score('x')
@@ -531,7 +541,7 @@ def test_scoring_modes_diverge_on_heterogeneous_prototypes(tmp_path):
     embedder = _DirectionEmbedder(_DISTINCT_MAP, default=_D4)
     scorer = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-distinct',
-        prototypes=_distinct_prototypes(), cache_dir=tmp_path / 'cache',
+        prototypes=_distinct_prototypes(), cache_dir=tmp_path / 'cache', bands=RELEASE_BANDS,
     )
     sample = 'a file reading SAMPLE_D1'
     s_near = scorer.score(sample, mode='nearest')
@@ -554,7 +564,7 @@ def test_default_mode_matches_explicit_nearest(tmp_path):
     embedder = _DirectionEmbedder(_DISTINCT_MAP, default=_D4)
     scorer = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-distinct',
-        prototypes=_distinct_prototypes(), cache_dir=tmp_path / 'cache',
+        prototypes=_distinct_prototypes(), cache_dir=tmp_path / 'cache', bands=RELEASE_BANDS,
     )
     sample = 'a file reading SAMPLE_D1'
     default = scorer.score(sample)
@@ -570,7 +580,7 @@ def test_constructor_mode_sets_the_default(tmp_path):
     scorer = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-distinct',
         mode='centroid',
-        prototypes=_distinct_prototypes(), cache_dir=tmp_path / 'cache',
+        prototypes=_distinct_prototypes(), cache_dir=tmp_path / 'cache', bands=RELEASE_BANDS,
     )
     result = scorer.score('a file reading SAMPLE_D1')  # no per-call mode
     assert result.knowledge_sim == pytest.approx(2.0 / math.sqrt(6), abs=1e-6)
@@ -596,7 +606,7 @@ def test_mean_top3_falls_back_to_mean_of_all_when_class_has_fewer_than_three(tmp
     embedder = _DirectionEmbedder(mapping, default=_D1)
     scorer = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-fallback',
-        prototypes=protos, cache_dir=tmp_path / 'cache',
+        prototypes=protos, cache_dir=tmp_path / 'cache', bands=RELEASE_BANDS,
     )
     result = scorer.score('a SAMP sample', mode='mean_top3')
     # nearest junk would be max(cos(D3), cos(D4)) = sqrt(0.5) ~ 0.707; mean of
@@ -613,7 +623,7 @@ def test_score_vectors_scores_pre_embedded_samples_without_reembedding(tmp_path)
     embedder = _DirectionEmbedder(_DISTINCT_MAP, default=_D4)
     scorer = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-distinct',
-        prototypes=_distinct_prototypes(), cache_dir=tmp_path / 'cache',
+        prototypes=_distinct_prototypes(), cache_dir=tmp_path / 'cache', bands=RELEASE_BANDS,
     )
     scorer.score('warm SAMPLE_D1')  # warm prototype cache
     calls_before = len(embedder.calls)
@@ -631,7 +641,7 @@ def test_score_vectors_accepts_single_1d_vector(tmp_path):
     embedder = _DirectionEmbedder(_DISTINCT_MAP, default=_D4)
     scorer = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-distinct',
-        prototypes=_distinct_prototypes(), cache_dir=tmp_path / 'cache',
+        prototypes=_distinct_prototypes(), cache_dir=tmp_path / 'cache', bands=RELEASE_BANDS,
     )
     results = scorer.score_vectors(np.asarray(_D1, dtype=np.float64), mode='nearest')
     assert len(results) == 1
@@ -649,7 +659,7 @@ def test_zero_norm_sample_vector_is_uncertain_not_confident_admit(tmp_path):
     embedder = _DirectionEmbedder({'NORTH': _NORTH, 'SOUTH': _SOUTH}, default=_NORTH)
     scorer = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-model-v1',
-        prototypes=_stub_prototypes(), cache_dir=tmp_path / 'cache',
+        prototypes=_stub_prototypes(), cache_dir=tmp_path / 'cache', bands=RELEASE_BANDS,
     )
     zero_vec = np.zeros(2, dtype=np.float64)
     result = scorer.score_vectors(zero_vec)[0]
@@ -663,7 +673,7 @@ def test_unknown_mode_raises(tmp_path):
     embedder = _DirectionEmbedder(_DISTINCT_MAP, default=_D4)
     scorer = ProtoScorer(
         embed_fn=embedder, embedder_fingerprint='stub-distinct',
-        prototypes=_distinct_prototypes(), cache_dir=tmp_path / 'cache',
+        prototypes=_distinct_prototypes(), cache_dir=tmp_path / 'cache', bands=RELEASE_BANDS,
     )
     with pytest.raises(ValueError, match='unknown scoring mode'):
         scorer.score('a SAMPLE_D1 file', mode='bogus')  # type: ignore[arg-type]

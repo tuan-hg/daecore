@@ -26,12 +26,11 @@ def test_every_runtime_model_repository_is_attributed_with_a_license():
         CLASSIFIER_BUNDLE.hf_repo,
         EMBED_MODEL_SPECS[DEFAULT_EMBED_MODEL].hf_repo,
         reranker.hf_repo,
-        *(spec.hf_repo for spec in reranker.serving_realizations),
     }
     for repository in repositories:
         line = next((line for line in notice.splitlines() if repository in line), None)
         assert line is not None, f'NOTICE does not attribute {repository}'
-        assert re.search(r'\((Apache License 2\.0|MIT License)\)', line), f'NOTICE names no license for {repository}'
+        assert re.search(r'\((Apache License 2\.0|MIT License|Gemma Terms of Use)\)', line), f'NOTICE names no license for {repository}'
 
 
 def test_the_classifier_notice_names_its_upstream_lineage():

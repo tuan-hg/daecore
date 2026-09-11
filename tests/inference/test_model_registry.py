@@ -1,9 +1,9 @@
-"""Embedder registry — spec consistency, tokenizer clamp, staging, routing.
+"""Embedder registry — spec consistency, exact staging, and routing.
 
 Staging runs through the shared managed-artifact layer with
 ``hf_hub_download`` monkeypatched to drop fixture bytes into the engine's
 staging directory. The fixture spec's artifact digests are computed from the
-fixture bytes (including the post-clamp installed identity), so verification
+fixture bytes (including the tokenizer identity), so verification
 passes or fails exactly as registered.
 """
 from __future__ import annotations
@@ -27,46 +27,32 @@ if str(SRC) not in sys.path:
 from daecore.inference.model import assets as ma  # noqa: E402
 from daecore.inference.model import registry as mr  # noqa: E402
 
-GTE = "Alibaba-NLP/gte-modernbert-base"
+MODEL = "daecore/embeddinggemma-300m-memory-ft-v1"
 
-_RAW_TC = json.dumps({"model_max_length": 10 ** 30, "pad_token": "[PAD]"}).encode("utf-8")
+_RAW_TC = json.dumps({"model_max_length": 512, "pad_token": "[PAD]"}).encode("utf-8")
 
 
-def _clamped_tc(cap: int) -> bytes:
-    with tempfile.TemporaryDirectory() as td:
-        path = Path(td) / "tokenizer_config.json"
-        path.write_bytes(_RAW_TC)
-        mr._clamp_tokenizer_max_length(path, cap)
-        return path.read_bytes()
 
 
 def _fixture_spec(*, max_seq_len: int = 512) -> tuple[mr.EmbedModelSpec, dict[str, bytes]]:
     """A small registered spec whose manifest matches its fixture bytes."""
     contents = {
-        "onnx/model_int8.onnx": b"tiny-int8-graph",
+        "model.onnx": b"tiny-graph",
         "config.json": b"{}",
         "tokenizer.json": b'{"model": {}}',
-        "tokenizer_config.json": _RAW_TC,
+        "tokenizer_config.json": json.dumps({"model_max_length": max_seq_len, "pad_token": "[PAD]"}).encode(),
         "special_tokens_map.json": b"{}",
     }
-    clamped = _clamped_tc(max_seq_len)
 
     def artifact(source: str) -> ma.ArtifactFile:
         raw = contents[source]
-        if source == "tokenizer_config.json":
-            return ma.ArtifactFile(
-                source, source,
-                hashlib.sha256(raw).hexdigest(), len(raw),
-                installed_sha256=hashlib.sha256(clamped).hexdigest(),
-                installed_bytes=len(clamped),
-            )
         return ma.ArtifactFile(source, source, hashlib.sha256(raw).hexdigest(), len(raw))
 
     spec = mr.EmbedModelSpec(
-        model_id=GTE,
+        model_id=MODEL,
         dim=768,
         hf_repo="example/embedder",
-        onnx_file="onnx/model_int8.onnx",
+        onnx_file="model.onnx",
         revision="e" * 40,
         content_tokenizer_sha256="f" * 64,
         artifacts=tuple(artifact(name) for name in contents),
@@ -108,72 +94,24 @@ class _ModelHome:
         return False
 
 
-class ClampTokenizerTests(unittest.TestCase):
-    def _write(self, payload: dict) -> Path:
-        d = Path(tempfile.mkdtemp())
-        p = d / "tokenizer_config.json"
-        p.write_text(json.dumps(payload), encoding="utf-8")
-        return p
-
-    def test_overflow_sentinel_clamped_to_cap(self):
-        p = self._write({"model_max_length": 10 ** 30, "pad_token": "[PAD]"})
-        mr._clamp_tokenizer_max_length(p, 512)
-        tc = json.loads(p.read_text(encoding="utf-8"))
-        self.assertEqual(tc["model_max_length"], 512)
-        self.assertEqual(tc["pad_token"], "[PAD]")  # other keys preserved
-
-    def test_already_finite_value_under_cap_untouched(self):
-        p = self._write({"model_max_length": 256})
-        mr._clamp_tokenizer_max_length(p, 512)
-        self.assertEqual(json.loads(p.read_text())["model_max_length"], 256)
-
-    def test_missing_field_is_set_to_cap(self):
-        p = self._write({"pad_token": "[PAD]"})
-        mr._clamp_tokenizer_max_length(p, 512)
-        self.assertEqual(json.loads(p.read_text())["model_max_length"], 512)
-
-    def test_finite_float_under_cap_is_left_alone(self):
-        # A legitimate float length <= cap must NOT be forced up to the cap.
-        p = self._write({"model_max_length": 256.0})
-        mr._clamp_tokenizer_max_length(p, 512)
-        self.assertEqual(json.loads(p.read_text())["model_max_length"], 256.0)
-
-    def test_float_overflow_sentinel_is_clamped(self):
-        p = self._write({"model_max_length": 1e30})
-        mr._clamp_tokenizer_max_length(p, 512)
-        self.assertEqual(json.loads(p.read_text())["model_max_length"], 512)
-
-    def test_pinned_installed_identity_tracks_the_clamp_budget(self):
-        # The production spec's installed tokenizer_config identity is a
-        # digest of the clamp's output under _PINNED_TOKENIZER_CLAMP. The
-        # clamp cap is DENSE_SEQUENCE_BUDGET, so changing the budget stales
-        # the pin and staging would hard-fail for every user. This trips
-        # loudly instead: re-download the pinned revision's
-        # tokenizer_config.json, re-clamp, re-hash, and update the pinned
-        # installed identity together with the constant.
-        from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET
-
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        self.assertEqual(spec.max_seq_len, DENSE_SEQUENCE_BUDGET)
-        self.assertEqual(DENSE_SEQUENCE_BUDGET, mr._PINNED_TOKENIZER_CLAMP)
 
 
 class StageModelTests(unittest.TestCase):
     def test_bundle_dir_lives_in_the_shared_managed_cache(self):
         spec, _ = _fixture_spec()
         with _ModelHome() as home:
-            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {GTE: spec}):
-                resolved = mr.embed_bundle(GTE)
+            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: spec}):
+                resolved = mr.embed_bundle(MODEL)
             self.assertIsNotNone(resolved)
             expected_root = home.resolve() / "models" / "managed"
             self.assertEqual(resolved.dir().parents[1], expected_root)
-            self.assertEqual(resolved.dir().parent.name, GTE.replace("/", "--"))
+            self.assertEqual(resolved.dir().parent.name, MODEL.replace("/", "--"))
             # The explicit model-home override relocates the whole cache.
             override = home / "shared-models"
             with mock.patch.dict(
                 "os.environ", {"DAECORE_MODELS_HOME": str(override)}, clear=False,
-            ), mock.patch.dict(mr.EMBED_MODEL_SPECS, {GTE: spec}):
-                relocated = mr.embed_bundle(GTE).dir()
+            ), mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: spec}):
+                relocated = mr.embed_bundle(MODEL).dir()
             self.assertEqual(relocated.parents[1], override.resolve() / "managed")
 
     def test_read_only_model_home_refuses_missing_bundle_before_network(self):
@@ -186,7 +124,7 @@ class StageModelTests(unittest.TestCase):
                     mr._stage_model(spec)
                 download.assert_not_called()
 
-    def test_stage_downloads_clamps_verifies_and_writes_sentinel(self):
+    def test_stage_downloads_verifies_and_writes_sentinel(self):
         spec, contents = _fixture_spec()
         calls: list[str] = []
         with _ModelHome():
@@ -230,8 +168,8 @@ class StageModelTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(RuntimeError, "content tokenizer"):
                     mr._stage_model(spec)
-            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {GTE: spec}):
-                self.assertIsNone(mr.staged_embed_onnx_path(GTE))
+            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: spec}):
+                self.assertIsNone(mr.staged_embed_onnx_path(MODEL))
 
     def test_changed_registered_geometry_stages_beside_the_old_bundle(self):
         # A max_seq_len change flows into the clamped installed identity, so
@@ -263,8 +201,8 @@ class StageModelTests(unittest.TestCase):
     def test_staged_embed_onnx_path_requires_full_verification(self):
         spec, contents = _fixture_spec()
         with _ModelHome():
-            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {GTE: spec}):
-                self.assertIsNone(mr.staged_embed_onnx_path(GTE))
+            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: spec}):
+                self.assertIsNone(mr.staged_embed_onnx_path(MODEL))
                 with mock.patch(
                     "huggingface_hub.hf_hub_download",
                     side_effect=_fake_download(contents),
@@ -273,14 +211,14 @@ class StageModelTests(unittest.TestCase):
                     return_value=spec.content_tokenizer_sha256,
                 ):
                     dest = mr._stage_model(spec)
-                resolved = mr.staged_embed_onnx_path(GTE)
+                resolved = mr.staged_embed_onnx_path(MODEL)
                 self.assertEqual(resolved, dest / spec.onnx_file)
                 # Same-sized corruption after readiness: exact verification
                 # (not the sentinel, not timestamps) is what gates serving.
                 graph = dest / spec.onnx_file
                 graph.write_bytes(b"tiny-int8-grapX")
                 ma._VERIFIED_MEMO.clear()
-                self.assertIsNone(mr.staged_embed_onnx_path(GTE))
+                self.assertIsNone(mr.staged_embed_onnx_path(MODEL))
 
 
 class StagingConcurrencyTests(unittest.TestCase):
@@ -314,9 +252,9 @@ class StagingConcurrencyTests(unittest.TestCase):
 
         spec, _ = _fixture_spec()
         with _ModelHome():
-            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {GTE: spec}):
+            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: spec}):
                 self.assertFalse(models_staging_in_progress())
-                dest = mr.embed_bundle(GTE).dir()
+                dest = mr.embed_bundle(MODEL).dir()
                 release, thread = self._hold_bundle_lock(dest)
                 try:
                     self.assertTrue(models_staging_in_progress())
@@ -330,8 +268,8 @@ class StagingConcurrencyTests(unittest.TestCase):
     def test_wait_false_refuses_instead_of_queueing(self):
         spec, _ = _fixture_spec()
         with _ModelHome():
-            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {GTE: spec}):
-                dest = mr.embed_bundle(GTE).dir()
+            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: spec}):
+                dest = mr.embed_bundle(MODEL).dir()
                 release, thread = self._hold_bundle_lock(dest)
                 try:
                     with mock.patch("huggingface_hub.hf_hub_download") as dl:
@@ -373,7 +311,7 @@ class StagingConcurrencyTests(unittest.TestCase):
         tampered = dict(contents)
         tampered["tokenizer.json"] = b'{"model": "tampered"}'
         with _ModelHome():
-            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {GTE: spec}):
+            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: spec}):
                 with mock.patch(
                     "huggingface_hub.hf_hub_download",
                     side_effect=_fake_download(tampered),
@@ -479,9 +417,9 @@ class RegisterRoutingTests(unittest.TestCase):
         with mock.patch.object(mr, "_register_custom") as reg, \
              mock.patch.object(mr, "_stage_model", return_value=Path("X")) as stg, \
             mock.patch("daecore.inference.model.cache.record_runtime_bundle") as own:
-            out = mr.register_embed_model(GTE)
+            out = mr.register_embed_model(MODEL)
             self.assertEqual((out, reg.call_count, stg.call_count), (str(Path("X")), 1, 1))
-            own.assert_called_once_with(mr.embed_bundle(GTE), wait=True)
+            own.assert_called_once_with(mr.embed_bundle(MODEL), wait=True)
 
     def test_serving_open_never_stages_or_records_ownership(self):
         bundle = mock.Mock()
@@ -491,10 +429,10 @@ class RegisterRoutingTests(unittest.TestCase):
              mock.patch.object(mr, "_register_custom") as register, \
              mock.patch.object(mr, "_stage_model") as stage, \
              mock.patch("daecore.inference.model.cache.record_runtime_bundle") as own:
-            out = mr.open_registered_embed_model(GTE)
+            out = mr.open_registered_embed_model(MODEL)
 
         self.assertEqual(out, str(Path("X")))
-        register.assert_called_once_with(mr.get_embed_spec(GTE))
+        register.assert_called_once_with(mr.get_embed_spec(MODEL))
         stage.assert_not_called()
         own.assert_not_called()
 
@@ -505,28 +443,28 @@ class RegisterRoutingTests(unittest.TestCase):
              mock.patch.object(mr, "bundle_ready", return_value=False), \
              mock.patch.object(mr, "_register_custom") as register:
             with self.assertRaisesRegex(FileNotFoundError, "missing or incomplete"):
-                mr.open_registered_embed_model(GTE)
+                mr.open_registered_embed_model(MODEL)
         register.assert_not_called()
 
 
 class RegisterCustomTests(unittest.TestCase):
     def test_add_custom_model_called_when_not_yet_known(self):
         import fastembed
-        spec = mr.EMBED_MODEL_SPECS[GTE]
+        spec = mr.EMBED_MODEL_SPECS[MODEL]
         with mock.patch.object(fastembed.TextEmbedding, "list_supported_models", return_value=[]), \
              mock.patch.object(fastembed.TextEmbedding, "add_custom_model") as add:
             mr._register_custom(spec)
             add.assert_called_once()
             kwargs = add.call_args.kwargs
-            self.assertEqual(kwargs["model"], GTE)
+            self.assertEqual(kwargs["model"], MODEL)
             self.assertEqual(kwargs["dim"], 768)
-            self.assertEqual(kwargs["model_file"], "onnx/model_int8.onnx")
+            self.assertEqual(kwargs["model_file"], "model.onnx")
 
     def test_add_custom_model_skipped_when_already_registered(self):
         import fastembed
-        spec = mr.EMBED_MODEL_SPECS[GTE]
+        spec = mr.EMBED_MODEL_SPECS[MODEL]
         with mock.patch.object(fastembed.TextEmbedding, "list_supported_models",
-                               return_value=[{"model": GTE}]), \
+                               return_value=[{"model": MODEL}]), \
              mock.patch.object(fastembed.TextEmbedding, "add_custom_model") as add:
             mr._register_custom(spec)
             add.assert_not_called()
@@ -551,56 +489,55 @@ class PrepareEmbedderWiringTests(unittest.TestCase):
         return captured
 
     def test_specific_model_path_passed_for_staged_model(self):
-        cap = self._run(GTE, "/staged/gte")
-        self.assertEqual(cap["model"], GTE)
+        cap = self._run(MODEL, "/staged/gte")
+        self.assertEqual(cap["model"], MODEL)
         self.assertEqual(cap["kwargs"].get("specific_model_path"), "/staged/gte")
 
 class ProviderFilterTests(unittest.TestCase):
     """`filter_embed_providers` — the registered graph's provider exclusions."""
 
-    def test_registered_int8_graph_drops_cuda_keeps_cpu(self):
-        filtered = mr.filter_embed_providers(
-            GTE, ["CUDAExecutionProvider", "CPUExecutionProvider"],
-        )
-        self.assertEqual(filtered, ["CPUExecutionProvider"])
-
     def test_registered_graph_keeps_directml(self):
         filtered = mr.filter_embed_providers(
-            GTE, ["DmlExecutionProvider", "CPUExecutionProvider"],
+            MODEL, ["DmlExecutionProvider", "CPUExecutionProvider"],
+        )
+        self.assertEqual(filtered, ["DmlExecutionProvider", "CPUExecutionProvider"])
+
+    def test_registered_graph_keeps_cuda(self):
+        filtered = mr.filter_embed_providers(
+            MODEL, ["CUDAExecutionProvider", "CPUExecutionProvider"],
         )
         self.assertEqual(
-            filtered, ["DmlExecutionProvider", "CPUExecutionProvider"],
+            filtered, ["CUDAExecutionProvider", "CPUExecutionProvider"],
         )
 
     def test_unknown_model_passes_through_unchanged(self):
-        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        providers = ["DmlExecutionProvider", "CPUExecutionProvider"]
         self.assertEqual(
             mr.filter_embed_providers("BAAI/bge-small-en-v1.5", providers),
             providers,
         )
 
     def test_filtering_never_returns_empty(self):
+        from dataclasses import replace
+
         # Every provider excluded -> CPU floor, never an empty list (an
         # empty providers list would make ORT pick its own default).
+        spec = replace(mr.get_embed_spec(MODEL), unsupported_providers=("DmlExecutionProvider",))
+        with mock.patch.dict(mr.EMBED_MODEL_SPECS, {MODEL: spec}):
+            self.assertEqual(
+                mr.filter_embed_providers(MODEL, ["DmlExecutionProvider"]),
+                ["CPUExecutionProvider"],
+            )
+
+    def test_release_spec_has_measured_geometry_for_each_qualified_provider(self):
+        spec = mr.get_embed_spec(MODEL)
+        self.assertEqual(spec.unsupported_providers, ())
         self.assertEqual(
-            mr.filter_embed_providers(GTE, ["CUDAExecutionProvider"]),
-            ["CPUExecutionProvider"],
+            {provider for provider, _ in spec.batch_geometry},
+            {"CPUExecutionProvider", "CUDAExecutionProvider", "DmlExecutionProvider"},
         )
 
-    def test_gte_spec_declares_cuda_exclusion(self):
-        # The int8 QDQ graph has no CUDA kernels: ONNX Runtime partitions it
-        # into hundreds of CPU<->GPU fragments and one full-batch boundary
-        # tensor can exhaust the CUDA arena (observed fatal on 8 GB). This
-        # pin keeps the exclusion from being dropped without a measurement.
-        spec = mr.get_embed_spec(GTE)
-        self.assertIn("CUDAExecutionProvider", spec.unsupported_providers)
 
-    def test_staged_path_none_for_unknown_model(self):
-        self.assertIsNone(mr.staged_embed_onnx_path("no/such-model"))
-
-    def test_staged_path_none_when_bundle_not_staged(self):
-        with _ModelHome():
-            self.assertIsNone(mr.staged_embed_onnx_path(GTE))
 
 
 if __name__ == "__main__":

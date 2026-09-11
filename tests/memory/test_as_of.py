@@ -89,7 +89,7 @@ def test_long_chain_does_not_cut_off_old_history_or_decode_every_payload(backend
     assert decoded == [records[-1].id, records[0].id]
 
 
-def test_merge_versions_share_one_inherited_slot_and_never_publish_hidden_full_bodies(backend):
+def test_merge_versions_share_one_inherited_slot_and_never_publish_hidden_full_bodies(backend, monkeypatch):
     head = make_record('merged current conclusion', created_at=T2)
     left = make_record('first branch ' * 900, created_at=T0, superseded_by=head.id, superseded_at=T2)
     right = make_record('second branch ' * 900, created_at=T0, superseded_by=head.id, superseded_at=T2)
@@ -97,8 +97,9 @@ def test_merge_versions_share_one_inherited_slot_and_never_publish_hidden_full_b
     items, outside = _resolve([_selected(head)], T1, backend)
     assert outside == [] and len(items) == 1
     assert {v['memory_id'] for v in items[0]['historical_versions']} == {left.id, right.id}
+    monkeypatch.setattr('daecore.retrieval.context_composer.CONTEXT_BUDGET_CHARS', 12_000)
     bundle = compose_context_bundle('query', items, selection={'status': 'historical', 'depth': 1})
-    assert bundle['budget']['evidence_chars_used'] <= 12000
+    assert bundle['budget']['evidence_chars_used'] <= bundle['budget']['context_chars']
     assert 'text' not in bundle['items'][0] and 'content' not in bundle['items'][0]
     for version in bundle['items'][0]['historical_versions']:
         assert 'text' not in version and 'content' not in version

@@ -26,7 +26,7 @@ def test_explicit_cpu_profile_replaces_a_directml_runtime(tmp_path, monkeypatch)
     profile.invalidate_cache()
     profile.write_activation(
         requested_mode='cpu', requested_source='explicit',
-        profile=profile.get_profile('cpu.v1'), runtime_target=None,
+        profile=profile.get_profile('cpu.r2'), runtime_target=None,
         onnx_runtime_version='1.24.4', selection_reason='test',
         verification_detail='test',
     )
@@ -50,16 +50,13 @@ def test_cuda_profile_placements_route_through_the_preload(monkeypatch):
         SimpleNamespace(preload_dlls=lambda directory=None: calls.append(directory)),
     )
     monkeypatch.setattr(providers, "_cuda_dlls_preloaded", False)
-    cuda = profile.get_profile("cuda-hybrid.v1")
+    cuda = profile.get_profile("cuda-hybrid.r2")
     monkeypatch.setattr(providers, "placement", cuda.placement)
 
-    assert providers.rerank_providers()[0] == "CUDAExecutionProvider"
-    assert providers.bulk_classifier_providers() == ["CPUExecutionProvider"]
-    assert providers.write_classifier_providers() == ["CPUExecutionProvider"]
-    assert providers._embedder_providers() == ["CPUExecutionProvider"]
-    assert cuda.placement(profile.ModelRole.QUERY_EMBEDDING).provider_chain == (
-        "CPUExecutionProvider",
-    )
+    for resolver in (providers.rerank_providers, providers.bulk_classifier_providers,
+                     providers.write_classifier_providers, providers._embedder_providers,
+                     providers.query_path_providers):
+        assert resolver() == ["CUDAExecutionProvider", "CPUExecutionProvider"]
     assert len(calls) == 1
 
 

@@ -228,19 +228,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_EMBED_BATCH_SIZE', int, 64,
         'Embedder batch size', OwnerCategory.SEARCH,
     ),
-    'DAECORE_DML_EMBED_BATCH': EnvVar(
-        'DAECORE_DML_EMBED_BATCH', int, 0,
-        'Max embed batch on DirectML, where the gte-modernbert seq-512 attention '
-        '(batch x seq x seq) can terminate the isolated native worker on a small '
-        'GPU; replaying the same unsafe batch would fail again, so this cap avoids '
-        'the OOM rather than relying on crash recovery. 0 (default) '
-        '= auto: derive the cap from detected VRAM (8GB-class -> 16, the '
-        'measured-safe max where batch 24 already spills ~7x slower; larger GPUs '
-        'scale up conservatively). >0 = pin the cap explicitly (per-machine '
-        'tuning). <0 = disable the cap (advanced/non-OOM hardware). CPU/CUDA '
-        'ignore it.',
-        OwnerCategory.SEARCH,
-    ),
     'DAECORE_REFRESH_PRIORITY_WAIT_SEC': EnvVar(
         'DAECORE_REFRESH_PRIORITY_WAIT_SEC', int, 180,
         'How long a manual refresh waits for an automatic build to yield the '

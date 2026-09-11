@@ -20,6 +20,7 @@ def embedding(tmp_path, request):
     from onnx import TensorProto, helper
     from tokenizers import Tokenizer, models, pre_tokenizers, processors
 
+    from daecore.inference.batch_geometry import RealizationGeometry
     from daecore.inference.embedding import ManagedTextEmbedding
 
     tokenizer = Tokenizer(models.WordLevel({'[UNK]': 0, '[CLS]': 1, '[SEP]': 2,
@@ -48,7 +49,11 @@ def embedding(tmp_path, request):
     spec = EmbedModelSpec(model_id='daecore-test/input-roles', hf_repo='daecore-test/input-roles', dim=1,
                           onnx_file='model.onnx', revision='test', content_tokenizer_sha256='test', artifacts=(),
                           pooling='DISABLED', normalize=False, max_seq_len=passage_limit, query_max_seq_len=query_limit,
-                          query_prefix='query ', document_prefix='passage ')
+                          query_prefix='query ', document_prefix='passage ',
+                          batch_geometry=(('CPUExecutionProvider', RealizationGeometry(
+                              max_tokens=passage_limit, floor_rows=1, max_rows=4,
+                              session_bytes=1 << 20, bytes_per_row_token=1024, reference_ms_per_row=1,
+                          )),))
     _register_custom(spec)
     return ManagedTextEmbedding(spec, providers=['CPUExecutionProvider'], threads=1, specific_model_path=str(tmp_path))
 
@@ -75,18 +80,6 @@ def test_concurrent_query_and_passage_calls_share_session_without_tokenizer_muta
     assert embedding.model.tokenizer.truncation['max_length'] == 9
 
 
-@pytest.mark.parametrize('embedding', [(128, 64)], indirect=True)
-def test_directml_padding_covers_both_native_role_tokenizers(embedding):
-    from daecore.inference.directml_worker import quantize_embedder_padding
-
-    assert quantize_embedder_padding(embedding)
-    for role, maximum in (('query', 64), ('passage', 128)):
-        tokens = embedding.model.tokenize(['x', 'x ' * 200], input_role=role)
-        assert {len(value.ids) for value in tokens} == {maximum}
-        assert sum(tokens[0].attention_mask) == 4
-        assert sum(tokens[1].attention_mask) == maximum
-    assert embedding.model.tokenizer.padding['pad_to_multiple_of'] == 64
-    assert embedding.model._query_tokenizer.padding['pad_to_multiple_of'] == 64
 
 
 def test_admission_preserves_its_window_after_adding_the_document_prefix(embedding):
@@ -113,7 +106,7 @@ def test_invalid_input_geometry_is_refused(embedding, kwargs):
 def test_role_contract_changes_invalidate_embeddings(monkeypatch):
     model_id, spec = next(iter(EMBED_MODEL_SPECS.items()))
     original = embed_model_fingerprint(model_id)
-    for changes in ({'document_prefix': 'passage '}, {'query_max_seq_len': 128}, {'query_prefix': 'query '}):
+    for changes in ({'document_prefix': 'passage '}, {'query_max_seq_len': 64}, {'query_prefix': 'query '}):
         monkeypatch.setitem(EMBED_MODEL_SPECS, model_id, replace(spec, **changes))
         assert embed_model_fingerprint(model_id) != original
 

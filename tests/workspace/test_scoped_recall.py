@@ -323,7 +323,7 @@ class TestNoProjectIdAxis:
         import inspect
 
         from daecore.retrieval import searcher as searcher_mod
-        for name in ("_rank_snapshot", "_fetch_rows", "_dense_retrieve", "_bm25_retrieve_scored"):
+        for name in ("_rank_snapshot", "_fetch_rows", "_dense_retrieve", "_lexical_retrieve_many"):
             src = inspect.getsource(getattr(searcher_mod.SemanticSearcher, name))
             # Strip comments + docstrings: the boundary note above legitimately
             # NAMES project_id to declare the axis is untouched. The contract is

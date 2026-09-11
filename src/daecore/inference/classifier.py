@@ -1755,7 +1755,8 @@ class FacetClassifier:
                     if not self._fall_through(reason):
                         raise
                     raise _SessionReplaced from exc
-                seconds = time.perf_counter() - started
+                elapsed = getattr(self._session, 'last_run_seconds', None)
+                seconds = elapsed if isinstance(elapsed, float) else time.perf_counter() - started
                 from daecore._exclusive_lock import LockHeldError
 
                 try:

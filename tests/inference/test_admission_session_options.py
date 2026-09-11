@@ -89,16 +89,13 @@ def test_admission_gets_bulk_threads_and_pinned_batch_geometry() -> None:
             return_value=12,
         ),
         mock.patch.object(indexer.storage, "_check_model_allowed"),
-        mock.patch.object(
-            indexer,
-            "_maybe_cap_dml_batch",
-            side_effect=lambda value, *_args, **_kwargs: value,
-        ),
+        mock.patch.object(indexer, "query_path_providers", side_effect=AssertionError("admission must not use the query GPU route")),
     ):
         result = indexer.make_admission_embedder(
-            model_id="Alibaba-NLP/gte-modernbert-base",
+            model_id="daecore/embeddinggemma-300m-memory-ft-v1",
         )
 
+    assert captured["providers"] == ["CPUExecutionProvider"]
     assert captured["threads"] == 12
-    assert result._inner._cap == 1
+    assert captured["batch_limit"] == 1
     assert result.model.tokenizer.truncation == {"max_length": 512}

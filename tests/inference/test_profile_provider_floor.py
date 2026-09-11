@@ -38,7 +38,7 @@ class FailSafeFloorTests(_IsolatedHome):
         self.assertEqual(active.repair, "daecore update --accelerator auto")
 
     def test_unknown_recorded_profile_is_corrupt_and_serves_the_floor(self):
-        self._activate("cpu.v1")
+        self._activate("cpu.r2")
         payload = execution_profile.load_state().record.payload()
         payload["active_profile"] = "coreml.v9"
         execution_profile.state_path().write_text(json.dumps(payload), encoding="utf-8")

@@ -120,62 +120,6 @@ class TestBoundedDeltaBatches:
         assert embedder.batches == [4, 4, 2]
         assert len(out) == 10
 
-    def test_serialized_provider_takes_the_device_lock_per_batch(
-        self, monkeypatch,
-    ):
-        from daecore.inference import _locked_session
-
-        monkeypatch.setattr(indexer, 'EMBED_BATCH_SIZE', 3)
-        monkeypatch.setattr(
-            indexer, '_embedder_providers',
-            lambda: ['DmlExecutionProvider', 'CPUExecutionProvider'],
-        )
-        acquisitions = []
-
-        class _CountingLock:
-            def __enter__(self):
-                acquisitions.append('enter')
-
-            def __exit__(self, *exc):
-                acquisitions.append('exit')
-                return False
-
-        monkeypatch.setattr(
-            _locked_session, '_NONCONCURRENT_RUN_LOCK', _CountingLock(),
-        )
-        indexer._embed_delta_texts(
-            [f'chunk {i}' for i in range(7)],
-            document_embedder=_RecordingEmbedder(),
-            model_id='release/embedder',
-        )
-        # Three bounded batches, each acquiring AND releasing the device lock
-        # so interactive reranking interleaves between them.
-        assert acquisitions == ['enter', 'exit'] * 3
-
-    def test_concurrent_safe_providers_never_touch_the_device_lock(
-        self, monkeypatch,
-    ):
-        import contextlib
-
-        from daecore.inference._locked_session import device_serialization
-
-        assert isinstance(
-            device_serialization(['CPUExecutionProvider']),
-            contextlib.nullcontext,
-        )
-        assert isinstance(
-            device_serialization(
-                ['CUDAExecutionProvider', 'CPUExecutionProvider'],
-            ),
-            contextlib.nullcontext,
-        )
-        assert not isinstance(
-            device_serialization(
-                ['DmlExecutionProvider', 'CPUExecutionProvider'],
-            ),
-            contextlib.nullcontext,
-        )
-
     def test_empty_texts_never_touch_a_session_or_the_breaker(
         self, monkeypatch,
     ):

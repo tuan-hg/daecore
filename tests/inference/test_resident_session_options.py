@@ -40,6 +40,13 @@ class ResidentIntraOpThreadsTests(unittest.TestCase):
             self.assertLessEqual(n, 4)
 
 class ResidentSessionOptionsTests(unittest.TestCase):
+    def test_directml_options_match_proof_and_serving_requirements(self):
+        import onnxruntime as ort
+
+        options = resident_session_options(providers=['DmlExecutionProvider', 'CPUExecutionProvider'])
+        self.assertFalse(options.enable_mem_pattern)
+        self.assertEqual(options.execution_mode, ort.ExecutionMode.ORT_SEQUENTIAL)
+
     def test_caps_pools_and_disables_spinning(self) -> None:
         so = resident_session_options()
         self.assertEqual(so.intra_op_num_threads, resident_intra_op_threads())
@@ -82,28 +89,18 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
                 return_value=3,
             ),
             mock.patch.object(indexer.storage, '_check_model_allowed'),
-            mock.patch.object(
-                indexer,
-                '_maybe_cap_dml_batch',
-                side_effect=lambda value, *_args, **_kwargs: value,
-            ),
-            mock.patch.object(
-                indexer,
-                '_maybe_cap_cpu_batch',
-                side_effect=lambda value, *_args, **_kwargs: value,
-            ),
         ):
             result = indexer.make_embedder(
                 providers=['CPUExecutionProvider'],
-                model_id='Alibaba-NLP/gte-modernbert-base',
+                model_id='daecore/embeddinggemma-300m-memory-ft-v1',
             )
 
         self.assertIs(result, sentinel)
         self.assertEqual(captured['threads'], 3)
         self.assertEqual(captured['specific_model_path'], 'managed-bundle')
 
-    def test_fastembed_directml_uses_the_isolated_constructor(self) -> None:
-        from daecore.inference import directml_worker
+    def test_qualified_directml_embedder_keeps_its_provider_chain(self) -> None:
+        from daecore.inference import embedding
         from daecore.retrieval import indexer
 
         captured = {}
@@ -120,32 +117,19 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
                 return_value='managed-bundle',
             ),
             mock.patch.object(
-                directml_worker,
+                embedding,
                 'create_embedder',
                 side_effect=create,
             ),
             mock.patch.object(indexer.storage, '_check_model_allowed'),
-            mock.patch.object(
-                indexer,
-                '_maybe_cap_dml_batch',
-                side_effect=lambda value, *_args, **_kwargs: value,
-            ),
-            mock.patch.object(
-                indexer,
-                '_maybe_cap_cpu_batch',
-                side_effect=lambda value, *_args, **_kwargs: value,
-            ),
         ):
             result = indexer.make_embedder(
                 providers=['DmlExecutionProvider', 'CPUExecutionProvider'],
-                model_id='Alibaba-NLP/gte-modernbert-base',
+                model_id='daecore/embeddinggemma-300m-memory-ft-v1',
             )
 
         self.assertIs(result, sentinel)
-        self.assertEqual(captured['providers'], [
-            'DmlExecutionProvider',
-            'CPUExecutionProvider',
-        ])
+        self.assertEqual(captured['providers'], ['DmlExecutionProvider', 'CPUExecutionProvider'])
         self.assertEqual(captured['specific_model_path'], 'managed-bundle')
 
     def test_no_bare_session_options_remain_in_inference(self) -> None:
@@ -158,7 +142,7 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
             # accelerator.py contains two isolated, short-lived subprocess
             # probes. Resident in-process sessions must still use the shared
             # bounded options helper.
-            expected = 2 if path.name == 'accelerator.py' else 0
+            expected = 1 if path.name == 'accelerator.py' else 0
             if text.count('SessionOptions()') != expected:
                 offenders.append(path.name)
         self.assertEqual(offenders, [])

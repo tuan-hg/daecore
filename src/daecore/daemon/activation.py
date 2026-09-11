@@ -1700,7 +1700,6 @@ def run_update_transition(
     request: UpdateActivationRequest,
     *,
     notify: Callable[[str, str, str | None], None] | None = None,
-    on_candidate_ready: Callable[[Path], None] | None = None,
     seams: ActivationSeams | None = None,
     update_lock=None,
 ) -> ActivationOutcome:
@@ -1746,8 +1745,6 @@ def run_update_transition(
                 if not _paths_match(provenance.runtime_target, candidate) or not _same_public_version(provenance.installed_version, version):
                     raise RuntimeError('candidate provenance does not match its installed payload')
                 update_transaction.verify_protocol(candidate)
-                if on_candidate_ready:
-                    on_candidate_ready(candidate)
 
             notify('stage', 'Installing the candidate runtime', 'side-by-side staging before maintenance')
             staged = resolved.install(

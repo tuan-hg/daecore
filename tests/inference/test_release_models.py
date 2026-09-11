@@ -1,0 +1,84 @@
+"""One production model per role, bound to the published bytes and providers."""
+import json
+from pathlib import Path
+
+import pytest
+
+from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
+from daecore.inference.model.registry import EMBED_MODEL_SPECS, embed_bundle
+from daecore.inference.profile import registry
+from daecore.inference.profile.contracts import CPU_PROVIDER, CUDA_PROVIDER, DML_PROVIDER, ModelRole
+from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
+from daecore.storage.model_policy import ALLOWED_EMBEDDER_MODELS, ALLOWED_RERANKER_MODELS
+
+REGISTRY = Path(__file__).resolve().parents[2] / 'eval/retrieval/model_registry'
+
+
+@pytest.mark.parametrize('model_id', [EMBEDDER_MODEL_ID, RERANKER_MODEL_ID])
+def test_production_manifests_match_the_published_artifacts(model_id):
+    name = model_id.split('/')[-1]
+    bundle = embed_bundle(model_id) if model_id == EMBEDDER_MODEL_ID else RERANK_BUNDLE_SPECS[model_id].managed_bundle()
+    publication = json.loads((REGISTRY / 'packaging' / name / 'publication-manifest.json').read_text())
+    upload = json.loads((REGISTRY / 'packaging' / name / 'publication-upload.json').read_text())
+    record = json.loads((REGISTRY / f'{name}.json').read_text())
+    assert bundle.hf_repo == publication['public_repo'] == upload['public_repo']
+    assert bundle.revision == upload['revision'] == record['published_revision']
+    assert model_id == record['published_id'].lower()
+    for artifact in bundle.artifacts:
+        expected = publication['files'][artifact.local_path]
+        assert (artifact.source_sha256, artifact.download_bytes) == (expected['sha256'], expected['size'])
+    exported = {name for name, entry in publication['files'].items() if entry['binding'].startswith('export receipt')}
+    assert {artifact.local_path for artifact in bundle.artifacts} == exported
+
+
+def test_every_production_entry_and_allowlist_names_only_the_release_models():
+    assert set(EMBED_MODEL_SPECS) == ALLOWED_EMBEDDER_MODELS == {EMBEDDER_MODEL_ID}
+    assert set(RERANK_BUNDLE_SPECS) == ALLOWED_RERANKER_MODELS == {RERANKER_MODEL_ID}
+    bundle = json.loads((REGISTRY / 'memory-retrieval-bundle-v1.json').read_text())
+    assert bundle['retriever']['published_id'].lower() == EMBEDDER_MODEL_ID
+    assert bundle['reranker']['published_id'].lower() == RERANKER_MODEL_ID
+    assert sorted(p.mode for p in registry.PROFILES.values()) == ['cpu', 'cuda', 'dml']
+    assert set(registry.COMPATIBILITY_CONTRACTS) == {registry.GEMMA_FP32_QUERY_FP32_V1.contract_id}
+
+
+@pytest.mark.parametrize('profile', registry.PROFILES.values(), ids=lambda p: p.mode)
+def test_profile_roles_bind_the_registered_graphs_and_qualified_providers(profile):
+    embedder = EMBED_MODEL_SPECS[EMBEDDER_MODEL_ID]
+    contract = profile.embedding_compatibility
+    assert (contract.model_id, contract.revision, contract.onnx_file) == (embedder.model_id, embedder.revision, embedder.onnx_file)
+    assert set(contract.approved_corpus_realizations) == {'fp32-cpu', 'fp32-cuda', 'fp32-dml'}
+    assert set(contract.approved_query_realizations) == {'fp32-cpu', 'fp32-cuda'}
+    for role in (ModelRole.CORPUS_EMBEDDING, ModelRole.QUERY_EMBEDDING):
+        placement = profile.placement(role)
+        assert placement.model_id == EMBEDDER_MODEL_ID
+        assert placement.provider not in embedder.unsupported_providers
+        assert placement.provider_chain[0] == placement.provider
+        assert placement.provider_chain[-1] == CPU_PROVIDER
+    assert profile.placement(ModelRole.RERANKING).model_id == RERANKER_MODEL_ID
+    assert registry.profile_for_mode(profile.mode) is registry.get_profile(profile.profile_id)
+
+
+def test_cuda_accelerates_all_five_roles_without_a_second_runtime():
+    for placement in registry.CUDA_PROFILE.placements:
+        assert placement.provider == CUDA_PROVIDER
+        assert placement.provider_chain == (CUDA_PROVIDER, CPU_PROVIDER)
+    assert registry.CUDA_PROFILE.placement(ModelRole.RERANKING).realization == RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID].realization
+    for role in (ModelRole.BULK_CLASSIFICATION, ModelRole.WRITE_CLASSIFICATION):
+        assert registry.CUDA_PROFILE.placement(role).fallback_realizations == (registry.CLASSIFY_GLICLASS_CPU,)
+
+
+@pytest.mark.parametrize('profile', [registry.CPU_PROFILE, registry.DML_PROFILE], ids=lambda p: p.mode)
+def test_cpu_and_directml_profiles_use_cpu_queries_and_skip_reranking(profile):
+    placement = profile.placement(ModelRole.QUERY_EMBEDDING)
+    assert (placement.provider, placement.realization, placement.provider_chain) == (CPU_PROVIDER, 'fp32-cpu', (CPU_PROVIDER,))
+    rerank = profile.placement(ModelRole.RERANKING)
+    assert not rerank.served and rerank.realization is None and rerank.provider_chain == ()
+    assert 'fusion order' in rerank.detail
+
+
+def test_directml_accelerates_bulk_embedding_and_classification():
+    embed = registry.DML_PROFILE.placement(ModelRole.CORPUS_EMBEDDING)
+    assert (embed.provider, embed.realization, embed.provider_chain) == (DML_PROVIDER, 'fp32-dml', (DML_PROVIDER, CPU_PROVIDER))
+    bulk = registry.DML_PROFILE.placement(ModelRole.BULK_CLASSIFICATION)
+    assert bulk.provider == DML_PROVIDER and bulk.fallback_realizations == (registry.CLASSIFY_GLICLASS_CPU,)
+    assert registry.DML_PROFILE.placement(ModelRole.WRITE_CLASSIFICATION).provider == CPU_PROVIDER

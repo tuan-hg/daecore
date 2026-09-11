@@ -6,7 +6,7 @@ import threading
 import pytest
 
 from daecore.inference.profile import circuit
-from daecore.inference.profile.registry import DML_V1
+from daecore.inference.profile.registry import CUDA_PROFILE
 from daecore.retrieval.searcher import SemanticSearcher
 
 
@@ -25,18 +25,18 @@ def test_recall_initializes_the_reranker_without_waiting(monkeypatch) -> None:
     searcher._reranker_warmed = False
     searcher._reranker_init_attempted = False
     searcher._reranker_failed_at = None
-    searcher._effective_reranker_model = lambda: "daecore/gte-reranker-modernbert"
+    searcher._effective_reranker_model = lambda: "daecore/ettin-150m-memory-reranker-ft-v1"
     calls = []
     sentinel = object()
     # The active profile must SERVE reranking for construction to happen at
-    # all; the DirectML profile's placement is the served case under test.
+    # all; CUDA is the release's qualified reranker placement.
     monkeypatch.setattr(
         "daecore.inference.profile.placement",
-        lambda role: DML_V1.placement(role),
+        CUDA_PROFILE.placement,
     )
     monkeypatch.setattr(
         "daecore.inference.providers.rerank_providers",
-        lambda: ["DmlExecutionProvider", "CPUExecutionProvider"],
+        lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
     )
     monkeypatch.setattr(
         "daecore.inference.lora_reranker.make_reranker",

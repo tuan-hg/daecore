@@ -868,7 +868,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         execution_profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=execution_profile.get_profile('cpu.c1'),
+            profile=execution_profile.get_profile('cpu.r2'),
             runtime_target=str(active),
             onnx_runtime_version='1.24.4',
             selection_reason='seeded for the noop case',

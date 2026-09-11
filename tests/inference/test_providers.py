@@ -55,14 +55,14 @@ class _IsolatedHome(unittest.TestCase):
 
 class RecordedProfileSelectionTests(_IsolatedHome):
     def test_dml_record_drives_every_placement(self):
-        self._activate("dml.v1")
+        self._activate("dml.r2")
         self.assertEqual(
             _embedder_providers(),
             ["DmlExecutionProvider", "CPUExecutionProvider"],
         )
         self.assertEqual(
             rerank_providers(),
-            ["DmlExecutionProvider", "CPUExecutionProvider"],
+            [],
         )
         self.assertEqual(
             bulk_classifier_providers(),
@@ -70,21 +70,21 @@ class RecordedProfileSelectionTests(_IsolatedHome):
         )
         self.assertEqual(query_path_providers(), ["CPUExecutionProvider"])
 
-    def test_cuda_hybrid_record_keeps_corpus_embedding_on_cpu(self):
-        self._activate("cuda-hybrid.v1")
-        self.assertEqual(_embedder_providers(), ["CPUExecutionProvider"])
+    def test_cuda_record_accelerates_embedding_and_reranking(self):
+        self._activate("cuda-hybrid.r2")
+        self.assertEqual(_embedder_providers(), ["CUDAExecutionProvider", "CPUExecutionProvider"])
         self.assertEqual(
             rerank_providers(),
             ["CUDAExecutionProvider", "CPUExecutionProvider"],
         )
-        self.assertEqual(query_path_providers(), ["CPUExecutionProvider"])
+        self.assertEqual(query_path_providers(), ["CUDAExecutionProvider", "CPUExecutionProvider"])
 
-    def test_query_path_is_cpu_under_every_registered_profile(self):
-        for profile_id in execution_profile.SELECTABLE_PROFILES:
+    def test_query_path_follows_the_recorded_profile(self):
+        for profile_id, selected in execution_profile.PROFILES.items():
             self._activate(profile_id)
             self.assertEqual(
                 query_path_providers(),
-                ["CPUExecutionProvider"],
+                list(selected.placement(execution_profile.ModelRole.QUERY_EMBEDDING).provider_chain),
                 profile_id,
             )
 

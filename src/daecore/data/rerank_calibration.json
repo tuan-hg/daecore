@@ -3,8 +3,8 @@
     {
       "binding": {
         "model_sha256": "0466c8072f67dac935d9c7d11e0b71aec95b2d96639c2d192c15a54c6274ec72",
-        "pipeline_sha256": "ddd07bf99f4178c95e540749179bd09652d2c9bcc9bc8b20a8673e2c4121e376",
-        "runtime_sha256": "dd076aeed730c37adc109f13db99e317f9e9bf10132e8823d79c1c000b68ec06"
+        "pipeline_sha256": "6d4427ed0559a44fd208c11e9462201d665ca1c509e4fc5384ffafea3961f43c",
+        "runtime_sha256": "bb87e78ec567a2b9f4a12860df1c91152edaf5b8bf1bd7f7777232fba9507b55"
       },
       "coefficients": [
         0.617763333720995,

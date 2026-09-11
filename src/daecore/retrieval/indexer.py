@@ -668,199 +668,9 @@ def _index_is_stale(config: Config) -> bool:
     return False
 
 
-# Adaptive DML mode re-orders texts by length within a bounded window before
-# batching: the inner tokenizer pads to the LONGEST-IN-BATCH (not the model
-# window), so a batch of short texts pays attention cost for its own length
-# only — but only if short texts actually land together. The window bounds
-# result buffering (results scatter back to input order) and keeps caller
-# progress bars live on huge inputs.
-_DML_ADAPT_WINDOW = 256
-# Conservative chars->tokens estimate for grouping/cap decisions. English BPE
-# runs ~4 chars/token; dividing by 3 OVERESTIMATES token counts, which shrinks
-# the batch — the safe direction (a group that underestimates its true longest
-# sequence can spill to CPU; overestimating only costs a slightly smaller batch).
-_DML_EST_CHARS_PER_TOKEN = 3.0
-
-
-class _DmlBatchCapEmbedder:
-    """Caps `.embed()` batch on DirectML so the attention FusedMatMul
-    (batch x seq x seq) can't OOM the GPU. A DML OOM kills the ONNX session with
-    no recovery, so the cap AVOIDS the OOM rather than retrying through a dead
-    session. The cliff is sharp AND sequence-dependent: on an 8GB card at seq-512
-    batch 16 runs clean while batch 24 spills nodes to CPU ~7x slower; the
-    attention buffer grows with sequence length, so at seq-1024 the same card's
-    clean ceiling drops to ~14 (batch 16 spills, measured ~3-8x slower). The cap
-    is therefore set per VRAM tier AND scaled per sequence length (see
-    `_auto_dml_embed_cap`).
-
-    Two modes:
-    - fixed (`cap_for_seq=None`): clamp the batch size to `cap` and delegate.
-      The explicit `DAECORE_DML_EMBED_BATCH` pin, and the fallback when the
-      inner tokenizer's padding could not be shape-quantized.
-    - adaptive (`cap_for_seq` given): length-group texts within a bounded
-      window and size each batch from ITS OWN estimated longest sequence, so
-      short texts run at the seq-512 base cap instead of the model-window
-      worst case AND pad only to their own length. Results scatter back to
-      input order — callers zip positionally. Requires quantized padding
-      (`_quantize_embedder_padding`): without it every group would present a
-      new (batch, seq) shape and DirectML JIT-compiles kernels per shape,
-      eating the win.
-
-    Transparent — every other attribute delegates to the wrapped embedder;
-    CPU/CUDA paths are never wrapped."""
-
-    def __init__(self, inner, cap: int, *, seq_len: int | None = None,
-                 cap_for_seq=None):
-        self._inner = inner
-        self._cap = cap
-        self._seq_len = seq_len
-        self._cap_for_seq = cap_for_seq
-
-    def _est_seq(self, text: str) -> int:
-        est = int(len(text or '') / _DML_EST_CHARS_PER_TOKEN) + 2
-        hi = self._seq_len or est
-        return max(8, min(hi, est))
-
-    def embed(self, texts, batch_size: int = 64, parallel=None, *, input_role='passage'):
-        if self._cap_for_seq is None:
-            yield from self._inner.embed(
-                texts, batch_size=min(batch_size, self._cap), parallel=parallel, input_role=input_role,
-            )
-            return
-        if not isinstance(texts, list | tuple):
-            texts = list(texts)
-        for w0 in range(0, len(texts), _DML_ADAPT_WINDOW):
-            window = texts[w0:w0 + _DML_ADAPT_WINDOW]
-            order = sorted(
-                range(len(window)), key=lambda i: len(window[i] or ''),
-                reverse=True,
-            )
-            out: list = [None] * len(window)
-            pos = 0
-            while pos < len(order):
-                # Descending order -> the group's first text is its longest,
-                # so it alone determines the group's safe batch size.
-                cap = self._cap_for_seq(self._est_seq(window[order[pos]]))
-                take = max(1, min(cap, batch_size))
-                group = order[pos:pos + take]
-                embs = self._inner.embed(
-                    [window[i] for i in group],
-                    batch_size=len(group), parallel=parallel, input_role=input_role,
-                )
-                for off, emb in enumerate(embs):
-                    out[group[off]] = emb
-                pos += len(group)
-            yield from out
-
-    def __getattr__(self, name):
-        return getattr(self._inner, name)
-
-
-# Conservative VRAM tiers for the DirectML embed batch cap, MEASURED at the
-# seq-512 calibration point (`_DML_CAP_CALIB_SEQ`). The 8GB -> 16 anchor is
-# measured (batch 16 clean; batch 24 spills ~7x slower; the attention buffer is
-# the binding cost). Larger tiers are deliberately conservative EXTRAPOLATIONS —
-# a too-high cap OOMs fatally on hardware that can't be tested here, and the
-# cliff is sharp — so they sit well below the linear projection. For windows
-# longer than the calibration, `_auto_dml_embed_cap` scales these DOWN (attention
-# grows with seq). Power users pin the exact ceiling with DAECORE_DML_EMBED_BATCH
-# (absolute — not seq-scaled).
-_DML_CAP_CALIB_SEQ = 512
-_DML_EMBED_CAP_FLOOR = 16
-_DML_EMBED_CAP_TIERS: tuple[tuple[float, int], ...] = (
-    (24.0, 48),   # >=24GB (3090/4090-class)
-    (16.0, 32),   # >=16GB
-    (12.0, 24),   # >=12GB
-)
-
-
-def _auto_dml_embed_cap(vram_gb: float | None, seq_len: int | None = None) -> int:
-    """The DirectML embed-batch cap for `vram_gb` of VRAM at `seq_len` tokens.
-
-    The VRAM tiers are calibrated at seq-512 (`_DML_CAP_CALIB_SEQ`). The attention
-    buffer grows with sequence length, so a longer window needs a SMALLER batch to
-    stay off the OOM cliff — empirically ~linear on tested hardware (8GB: cap 16
-    clean at seq-512; cap 8 clean, cap 16 spills at seq-1024). The base cap is
-    scaled by `calib_seq / seq_len` for windows longer than the calibration,
-    floored at 1, and NEVER inflated above the base for shorter windows (keep the
-    measured-safe ceiling). Unknown VRAM (None) falls to the seq-512 floor (16)
-    first, then scales — fail toward the value proven not to OOM.
-    """
-    base = _DML_EMBED_CAP_FLOOR
-    if vram_gb is not None:
-        for min_gb, cap in _DML_EMBED_CAP_TIERS:
-            if vram_gb >= min_gb:
-                base = cap
-                break
-    if seq_len and seq_len > _DML_CAP_CALIB_SEQ:
-        return max(1, (base * _DML_CAP_CALIB_SEQ) // seq_len)
-    return base
-
-
-# Free-derived cap calibration. The total-VRAM tiers above answer "how big can a
-# batch be on a card this SIZE"; a live FREE reading answers "how big can it be
-# with THIS MUCH left right now". The per-batch-item working cost (MiB at the
-# seq-512 calibration) is fixed by the anchor: a fully idle 8 GiB card must
-# reproduce the measured cap 16 out of its usable headroom (free minus the VRAM
-# reserve minus the resident embedder idle set). Derived symbolically so the
-# anchor is exact by construction, and imported from residency rather than
-# re-stating the footprint numbers.
-_FREE_CAP_ANCHOR_TOTAL_MB = 8.0 * 1024.0
-_FREE_CAP_K_CALIB = (
-    _FREE_CAP_ANCHOR_TOTAL_MB
-    - residency.DEFAULT_VRAM_RESERVE_MB
-    - residency.EMBEDDER_IDLE_MB
-) / _DML_EMBED_CAP_FLOOR
-
-
-def _auto_dml_embed_cap_free(
-    free_mb: float, reserve_mb: float, seq_len: int | None = None,
-) -> int:
-    """The DirectML embed-batch cap derived from a live FREE-VRAM reading.
-
-    A free-derived cap only ever SHRINKS the tier cap, never raises it: it is
-    bounded above by the tier the free amount itself qualifies for (free is a
-    lower bound on total, and the tiers are monotone, so the free tier never
-    exceeds the total tier), and by a per-item division of the usable headroom
-    (`free - reserve - embedder idle`) scaled up with the sequence window
-    (attention memory grows with it). Floored at 1 so a nearly-exhausted card
-    still returns a runnable batch, never 0 ('no cap'). At the idle 8 GiB seq-512
-    anchor this reproduces the measured cap 16 exactly."""
-    tier_cap = _auto_dml_embed_cap(free_mb / 1024.0, seq_len=seq_len)
-    seq = seq_len if (seq_len and seq_len > _DML_CAP_CALIB_SEQ) else _DML_CAP_CALIB_SEQ
-    k_seq = _FREE_CAP_K_CALIB * (seq / _DML_CAP_CALIB_SEQ)
-    headroom = free_mb - reserve_mb - residency.EMBEDDER_IDLE_MB
-    free_cap = int(headroom // k_seq) if headroom > 0 else 1
-    return max(1, min(tier_cap, free_cap))
-
-
-def _resolve_dml_embed_cap(seq_len: int | None = None) -> int:
-    """The effective DirectML embed-batch cap from `DAECORE_DML_EMBED_BATCH`:
-    0 (default) -> auto (VRAM tier, scaled for `seq_len`, then shrunk by a live
-    free reading when one is available); >0 -> that explicit cap (absolute — a
-    power user's pin is not seq-scaled); <0 -> 0 meaning 'disabled, no cap'. The
-    VRAM probes (memoized, shell out) are reached ONLY in auto mode, so an
-    explicit or disabled setting pays nothing."""
-    raw = int(envconf.get('DAECORE_DML_EMBED_BATCH'))
-    if raw > 0:
-        return raw
-    if raw < 0:
-        return 0
-    from daecore.inference.accelerator import detect_gpu_vram_gb
-    tier_cap = _auto_dml_embed_cap(detect_gpu_vram_gb(), seq_len=seq_len)
-    snapshot = probe_memory_snapshot()
-    if snapshot.vram_free_mb is None:
-        return tier_cap
-    vram_reserve, _ram_reserve = residency.resolve_reserves(snapshot)
-    free_cap = _auto_dml_embed_cap_free(
-        snapshot.vram_free_mb, vram_reserve, seq_len=seq_len,
-    )
-    return min(tier_cap, free_cap)
-
-
 def _embedder_seq_len(model_id: str | None) -> int:
     """The sequence window `model_id`'s embedder actually runs at — the driver of
-    the DirectML batch cap (attention memory scales with it). Delegates to the
+    memory planning and progress estimates. Delegates to the
     single source of truth (`config.schema._effective_embedder_max_seq`), which
     reads the model spec's `max_seq_len` or falls back to DENSE_SEQUENCE_BUDGET."""
     from daecore.config.schema import _effective_embedder_max_seq
@@ -868,11 +678,12 @@ def _embedder_seq_len(model_id: str | None) -> int:
 
 
 # Progress is cost-weighted, not item-count-weighted. The embed pass runs
-# longest chunks first for DML batching; a raw chunk counter samples the most
+# longest chunks first for bounded batching; a raw chunk counter samples the most
 # expensive bucket first and badly overstates ETA. These constants are rough
 # steady-state timing weights, not telemetry: they only need to preserve the
 # order of magnitude between short embeds, full-window embeds, and classifier
 # texts so ETA extrapolates from comparable work units.
+_INGEST_EST_CHARS_PER_TOKEN = 3.0
 _INGEST_PROGRESS_UNIT_SCALE = 10
 _INGEST_PROGRESS_EMBED_MIN_MS = 16.0
 _INGEST_PROGRESS_EMBED_MAX_MS = 120.0
@@ -886,7 +697,7 @@ def _estimate_embed_progress_units(
 
     The tokenizer is intentionally not invoked here: this runs during planning,
     before models load. The char/token estimate is the same conservative one
-    used by the adaptive DML wrapper. Units are proportional to expected
+    used for ingestion progress. Units are proportional to expected
     steady-state milliseconds, scaled to integers for :class:`term.Progress`.
     """
     return _estimate_embed_progress_units_from_len(len(text or ''), model_id)
@@ -898,7 +709,7 @@ def _estimate_embed_progress_units_from_len(
     """`_estimate_embed_progress_units` from a character count alone — for
     callers sizing a bar from `LENGTH(content)` without hydrating the text."""
     window = max(1, _embedder_seq_len(model_id))
-    est_seq = int(max(0, n_chars) / _DML_EST_CHARS_PER_TOKEN) + 2
+    est_seq = int(max(0, n_chars) / _INGEST_EST_CHARS_PER_TOKEN) + 2
     est_seq = max(8, min(window, est_seq))
     # Interpolate from a short-text floor to full-window cost. This is not a
     # benchmark; it prevents the first longest-first slice from representing the
@@ -917,96 +728,8 @@ def _estimate_classify_progress_units(n_texts: int) -> int:
     )
 
 
-def _quantize_embedder_padding(inner) -> bool:
-    """Snap the inner embedder tokenizer's longest-in-batch padding to
-    multiples of 64 tokens. Length-grouped batches otherwise present a nearly
-    continuous run of distinct (batch, seq) input shapes, and DirectML
-    JIT-compiles kernels PER SHAPE — seconds each, which would eat the grouping
-    win. Quantized, at most seq_max/64 sequence shapes exist. Padding stays
-    longest-in-batch (length=None) so short batches keep their savings; a True
-    return is the precondition for the wrapper's adaptive mode. Best-effort:
-    the tokenizer attribute path is embedder-internal (fastembed's
-    OnnxTextModel exposes `model.tokenizer`), so any unexpected shape returns
-    False and the caller falls back to the fixed cap."""
-    remote = getattr(inner, '_daecore_quantize_padding', None)
-    if callable(remote):
-        return bool(remote())
-    from daecore.inference.directml_worker import quantize_embedder_padding
-
-    return quantize_embedder_padding(inner)
 
 
-def _maybe_cap_dml_batch(result, providers, model_id=None):
-    """Wrap `result` with the DirectML embed-batch cap when on DML; a no-op on
-    CPU/CUDA (the VRAM probe never fires there) or when the cap is disabled
-    (`DAECORE_DML_EMBED_BATCH` < 0). Auto mode (the default) is ADAPTIVE: the
-    worst-case cap comes from the VRAM tier scaled for the embedder's full
-    sequence window, and batches are then length-grouped and re-sized for
-    their own content (see `_DmlBatchCapEmbedder`), so an 8GB card at seq-1024
-    runs its long chunks at the measured-safe ~8 and its short chunks at the
-    seq-512 ceiling of 16. An explicit `DAECORE_DML_EMBED_BATCH` pin stays
-    absolute: fixed clamp, no re-ordering, no seq scaling."""
-    if not (providers and 'DmlExecutionProvider' in providers):
-        return result
-    cap = _resolve_dml_embed_cap(_embedder_seq_len(model_id))
-    if cap <= 0:
-        return result
-    raw = int(envconf.get('DAECORE_DML_EMBED_BATCH'))
-    if raw > 0 or not _quantize_embedder_padding(result):
-        return _DmlBatchCapEmbedder(result, cap)
-    return _DmlBatchCapEmbedder(
-        result, cap, seq_len=_embedder_seq_len(model_id),
-        cap_for_seq=lambda s: _resolve_dml_embed_cap(seq_len=s),
-    )
-
-
-_CPU_EMBED_CAP_CALIB_SEQ = 512
-_CPU_EMBED_CAP_AT_CALIB = 8
-
-
-def _auto_cpu_embed_cap(seq_len: int | None = None) -> int:
-    """Conservative CPU batch cap, scaled down for longer attention windows."""
-    if seq_len and seq_len > _CPU_EMBED_CAP_CALIB_SEQ:
-        return max(
-            1,
-            (_CPU_EMBED_CAP_AT_CALIB * _CPU_EMBED_CAP_CALIB_SEQ) // seq_len,
-        )
-    return _CPU_EMBED_CAP_AT_CALIB
-
-
-class _CpuBatchCapEmbedder:
-    """Clamp the first CPU forward before ONNX can allocate an oversized arena."""
-
-    def __init__(self, inner, cap: int):
-        self._inner = inner
-        self._cap = cap
-
-    def embed(self, texts, batch_size: int = EMBED_BATCH_SIZE, parallel=None, *, input_role='passage'):
-        yield from self._inner.embed(
-            texts,
-            batch_size=min(batch_size, self._cap),
-            parallel=parallel,
-            input_role=input_role,
-        )
-
-    def __getattr__(self, name):
-        return getattr(self._inner, name)
-
-
-def _maybe_cap_cpu_batch(result, providers, model_id=None, *, cap: int | None = None):
-    """Apply the host-memory safety cap only when no accelerator is requested."""
-    from daecore.inference.residency import embedder_target_for_providers
-
-    if embedder_target_for_providers(providers) != "cpu":
-        return result
-    if cap is not None and cap < 1:
-        raise ValueError("CPU batch cap must be positive")
-    effective_cap = (
-        cap
-        if cap is not None
-        else _auto_cpu_embed_cap(_embedder_seq_len(model_id))
-    )
-    return _CpuBatchCapEmbedder(result, effective_cap)
 
 
 # One demotion notice per process: the filter runs on every embedder
@@ -1037,12 +760,6 @@ def _embed_providers_for_model(model_id: str, providers=None) -> list[str]:
 
     filtered = filter_embed_providers(model_id, resolved)
     if resolved and filtered and filtered[0] != resolved[0]:
-        hint = (
-            ' — `daecore update --accelerator dml` serves the supported GPU '
-            'embed profile'
-            if sys.platform == 'win32'
-            else ''
-        )
         if not _provider_filter_noticed:
             _provider_filter_noticed = True
             term.step(
@@ -1050,7 +767,7 @@ def _embed_providers_for_model(model_id: str, providers=None) -> list[str]:
                 'embedder provider demoted',
                 detail=(
                     f'{model_id} does not serve on {resolved[0]}; bulk '
-                    f'embedding runs on {filtered[0]}{hint}'
+                    f'embedding runs on {filtered[0]}'
                 ),
                 stream=sys.stderr,
             )
@@ -1059,79 +776,6 @@ def _embed_providers_for_model(model_id: str, providers=None) -> list[str]:
             f'{resolved[0]}->{filtered[0]}'
         )
     return filtered
-
-
-# CUDA arena-allocation failures poison only the failed Run(): the session
-# object stays valid and smaller batches usually succeed, unlike DirectML
-# where an OOM kills the session outright (see `_DmlBatchCapEmbedder`, which
-# AVOIDS the OOM instead). Backoff therefore retries through the SAME session
-# with a halved batch and keeps the shrunken size for the rest of the pass —
-# the failure proved the ceiling; re-growing would rediscover it.
-_CUDA_ALLOC_FAILURE_MARKERS = (
-    'failed to allocate memory',
-    'bfc_arena',
-    'bfcarena',
-    'cuda out of memory',
-    'cudaerrormemoryallocation',
-    'cuda_error_out_of_memory',
-)
-
-
-def _is_cuda_alloc_failure(exc: Exception) -> bool:
-    text = str(exc).lower()
-    return any(marker in text for marker in _CUDA_ALLOC_FAILURE_MARKERS)
-
-
-class _CudaOomBackoffEmbedder:
-    """Retry a failed CUDA embed batch at half size instead of failing the build."""
-
-    def __init__(self, inner):
-        self._inner = inner
-
-    def embed(self, texts, batch_size: int = EMBED_BATCH_SIZE, parallel=None, *, input_role='passage'):
-        if not isinstance(texts, list | tuple):
-            texts = list(texts)
-        size = max(1, int(batch_size))
-        pos = 0
-        while pos < len(texts):
-            group = list(texts[pos:pos + size])
-            try:
-                # Materialize before yielding: a mid-group failure after
-                # partial yields would re-embed the group and emit duplicate
-                # vectors positionally.
-                out = list(self._inner.embed(
-                    group, batch_size=len(group), parallel=parallel, input_role=input_role,
-                ))
-            except Exception as exc:  # noqa: BLE001 — matcher below re-raises foreign errors
-                if not _is_cuda_alloc_failure(exc):
-                    raise
-                if size <= 1:
-                    raise RuntimeError(
-                        'CUDA embed failed at batch size 1 — GPU memory is '
-                        'exhausted; free GPU memory or switch accelerators '
-                        '(`daecore update --accelerator dml` on Windows, '
-                        '`--accelerator cpu` anywhere)'
-                    ) from exc
-                size = max(1, size // 2)
-                term.step(
-                    'warn',
-                    'embed batch reduced',
-                    detail=f'CUDA allocation failed; retrying at batch {size}',
-                    stream=sys.stderr,
-                )
-                continue
-            yield from out
-            pos += len(group)
-
-    def __getattr__(self, name):
-        return getattr(self._inner, name)
-
-
-def _maybe_wrap_cuda_oom_backoff(result, providers):
-    """Outermost embed wrapper on CUDA; a no-op for every other provider."""
-    if providers and providers[0] == 'CUDAExecutionProvider':
-        return _CudaOomBackoffEmbedder(result)
-    return result
 
 
 def make_embedder(
@@ -1174,17 +818,15 @@ def make_embedder(
         f"model={effective} providers={providers}"
     )
     t = time.perf_counter()
-    from daecore.inference.directml_worker import create_embedder
+    from daecore.inference.embedding import create_embedder
     _emit_embed_init('fastembed_import', (time.perf_counter() - t) * 1000)
-    # Register + stage non-native ONNX encoders (e.g. gte-modernbert-base);
+    # Register and stage the release ONNX encoder;
     # returns the exact local directory the release manifest stages.
     from daecore.inference.model.registry import register_embed_model
     specific_path = register_embed_model(effective)
     t = time.perf_counter()
-    # threads caps fastembed's ORT intra-op pool. fastembed exposes no
-    # sess_options seam, so its sessions cannot get the allow_spinning=0
-    # treatment resident_session_options gives its own sessions — the cap
-    # bounds the worst-case spin burn instead (see providers module).
+    # The managed encoder uses the shared resident-session factory: bounded
+    # threads, idle spinning disabled, and DirectML isolated in its worker.
     from daecore.inference.providers import resident_intra_op_threads
     threads = (
         intra_op_threads
@@ -1200,19 +842,13 @@ def make_embedder(
             providers=providers,
             threads=threads,
             specific_model_path=specific_path,
+            batch_limit=cpu_batch_cap if providers[0] == "CPUExecutionProvider" else None,
         )
 
     result = _load_fastembed()
     _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
     _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
-    result = _maybe_cap_dml_batch(result, providers, model_id=effective)
-    result = _maybe_cap_cpu_batch(
-        result,
-        providers,
-        model_id=effective,
-        cap=cpu_batch_cap,
-    )
-    return _maybe_wrap_cuda_oom_backoff(result, providers)
+    return result
 
 
 def make_admission_embedder(*, model_id: str):
@@ -1225,14 +861,15 @@ def make_admission_embedder(*, model_id: str):
     """
 
     from daecore.admission.prototypes import ADMISSION_SAMPLE_MAX_TOKENS
-    from daecore.inference.model.registry import ADMISSION_CPU_BATCH_CAP
+    from daecore.inference.admission_teacher import ADMISSION_TEACHER_BATCH_SIZE
+    from daecore.inference.profile.contracts import CPU_PROVIDER
     from daecore.inference.providers import admission_intra_op_threads
 
     result = make_embedder(
-        providers=query_path_providers(),
+        providers=[CPU_PROVIDER],
         model_id=model_id,
         intra_op_threads=admission_intra_op_threads(),
-        cpu_batch_cap=ADMISSION_CPU_BATCH_CAP,
+        cpu_batch_cap=ADMISSION_TEACHER_BATCH_SIZE,
     )
     engine = getattr(result, "model", None)
     tokenizer = getattr(engine, "tokenizer", None)
@@ -1606,9 +1243,15 @@ def _reconcile_discovered_admission(
             parallel=None,
         ))
 
+    from daecore.admission.prototypes import admission_bands
+    from daecore.inference.model.registry import admission_embedder_fingerprint
+
+    # An embedder without qualified bands is a permanent configuration fault;
+    # it must not be relabelled as a transient build retry below.
+    bands = admission_bands(config.embedder_model)
+    embedder_fingerprint = admission_embedder_fingerprint(config.embedder_model)
     try:
         from daecore.admission.ignore_policy import compiled_patterns_cached
-        from daecore.inference.model.registry import admission_embedder_fingerprint
 
         # Re-admission must run under the SAME carried corpus policy the
         # build pinned; the fallback rules would stamp a different inventory
@@ -1617,9 +1260,8 @@ def _reconcile_discovered_admission(
             Path(config.repo_root),
             Path(config.repo_root) / source_path,
             embed_fn=_embed_fn,
-            embedder_fingerprint=admission_embedder_fingerprint(
-                config.embedder_model
-            ),
+            embedder_fingerprint=embedder_fingerprint,
+            bands=bands,
             ignore_rules=compiled_patterns_cached(
                 tuple(getattr(config, 'ignore_patterns', ()))
             ),
@@ -2689,13 +2331,9 @@ def _embed_delta_texts(texts, *, document_embedder, model_id):
 
     A caller-provided resident session (the daemon watcher's) removes the
     per-file cold load; without one a dedicated session is constructed and
-    released, the reconcile/CLI posture. Batches are bounded by
-    ``EMBED_BATCH_SIZE`` and, when the corpus placement's provider requires
-    device serialization (DirectML), the shared device lock is held per batch
-    and released between batches so interactive reranking on the same device
-    is never parked behind a long file update. ``parallel=None`` reuses the
-    Daecore-owned session route; fastembed's own spawn workers cannot see a
-    runtime-registered custom encoder (gte) and one worker gives no parallelism.
+    released, the reconcile/CLI posture. The managed encoder owns resource
+    planning and releases the device gate between native batches. This outer
+    window bounds the file's input/output buffering, not GPU ownership.
 
     Resident-session outcomes feed the shared circuit breaker: a failure
     retires the residency (the daemon getter refuses to hand the session out
@@ -2718,17 +2356,13 @@ def _embed_delta_texts(texts, *, document_embedder, model_id):
             owned = make_embedder(providers=providers, model_id=model_id)
             _t.stop(detail=model_id)
         model = owned
-    from daecore.inference._locked_session import device_serialization
     from daecore.inference.profile.circuit import ResidencyRefused
 
     out = []
     try:
         for start in range(0, len(texts), EMBED_BATCH_SIZE):
             batch = texts[start:start + EMBED_BATCH_SIZE]
-            with device_serialization(providers):
-                out.extend(
-                    model.embed(batch, batch_size=EMBED_BATCH_SIZE, parallel=None)
-                )
+            out.extend(model.embed(batch, batch_size=EMBED_BATCH_SIZE, parallel=None))
     except ResidencyRefused:
         raise
     except Exception as exc:

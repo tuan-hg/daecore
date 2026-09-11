@@ -51,6 +51,8 @@ from daecore.workspace.registry import (
 
 _DIM = 768
 
+pytestmark = pytest.mark.usefixtures('controlled_embedder_assets')
+
 
 class _FakeEmbedder:
     def embed(self, texts, batch_size=None, parallel=None):
@@ -209,6 +211,29 @@ def _retrieval_inspection(cfg):
 
     master = resolve_master()
     return inspect_retrieval_generation_deep(cfg, master.key)
+
+
+@pytest.mark.parametrize('damage', ['pending', 'missing_state', 'component'])
+def test_deep_inspection_counts_keyword_damage_and_finishes_other_checks(tmp_path, damage):
+    _root, cfg = _one_workspace(tmp_path)
+    _build(cfg)
+    conn = storage.open_db(cfg.index_path)
+    try:
+        if damage == 'pending':
+            conn.execute('INSERT INTO lexical_pending SELECT atom_id,content,0 FROM search_atoms LIMIT 1')
+        elif damage == 'missing_state':
+            conn.execute('DELETE FROM lexical_state')
+        else:
+            conn.execute("UPDATE lexical_pages SET data=zeroblob(length(data)) WHERE name LIKE '%.term'")
+        # Simulate committed damage outside the owning publication hook.
+        conn.execute('COMMIT')
+    finally:
+        conn.close()
+    report = _retrieval_inspection(cfg)
+    assert report.fts_faults >= 1
+    assert report.chunk_count > 0 and report.report_count > 0
+    assert report.config_hash_faults == 0
+    assert report.functional_probe_faults >= 1
 
 
 def _interrupt_publication(cfg) -> None:

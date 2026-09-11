@@ -64,10 +64,9 @@ def _role_chain(role: ModelRole) -> list[str]:
 def _embedder_providers() -> list[str]:
     """Providers for bulk corpus/document embedding (indexer and deltas).
 
-    The active profile's corpus-embedding placement: DirectML-first under the
-    DirectML profile, CPU under the CPU and CUDA-hybrid profiles (the
-    registered int8 embedder graph has no CUDA realization). The registered
-    model's own provider exclusions still apply at construction.
+    The active profile's corpus placement: CUDA under the CUDA profile,
+    CPU under the CPU and DirectML profiles. Graph exclusions also apply
+    to explicit provider requests at construction.
     """
     return _role_chain(ModelRole.CORPUS_EMBEDDING)
 
@@ -75,9 +74,7 @@ def _embedder_providers() -> list[str]:
 def query_path_providers() -> list[str]:
     """Providers for query-time embedding (single-shot inference).
 
-    CPU under every registered profile: the release embedding-compatibility
-    contract pairs CPU query vectors with CPU/DirectML corpus vectors, and
-    single-query dispatch overhead outweighs accelerator compute anyway.
+    Queries use the qualified CUDA or CPU realization selected by the profile.
     """
     return _role_chain(ModelRole.QUERY_EMBEDDING)
 
@@ -190,6 +187,7 @@ def resident_session_options(
     *,
     log_severity_level: int | None = None,
     intra_op_threads: int | None = None,
+    providers: list[str] | None = None,
 ):
     """``ort.SessionOptions`` for daemon-resident / long-lived sessions:
     capped thread pools, worker spinning DISABLED.
@@ -216,6 +214,9 @@ def resident_session_options(
     so.inter_op_num_threads = 1
     so.add_session_config_entry('session.intra_op.allow_spinning', '0')
     so.add_session_config_entry('session.inter_op.allow_spinning', '0')
+    if providers and providers[0] == 'DmlExecutionProvider':
+        so.enable_mem_pattern = False
+        so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     if log_severity_level is not None:
         so.log_severity_level = log_severity_level
     return so

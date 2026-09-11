@@ -42,16 +42,16 @@ MACOS = _hw('darwin', 'ARM64', False, None)
 @pytest.mark.parametrize(
     ('snapshot', 'expected'),
     [
-        (WIN_NVIDIA, 'cuda-hybrid.c1'),
-        (WIN_AMD, 'dml.c1'),
-        (WIN_INTEL, 'dml.c1'),
-        (WIN_VIRTUAL, 'cpu.c1'),
-        (WIN_NO_GPU, 'cpu.c1'),
-        (WIN_ARM, 'cpu.c1'),
-        (LINUX_NVIDIA, 'cuda-hybrid.c1'),
-        (LINUX_NO_GPU, 'cpu.c1'),
-        (LINUX_ARM_NVIDIA, 'cpu.c1'),
-        (MACOS, 'cpu.c1'),
+        (WIN_NVIDIA, 'cuda-hybrid.r2'),
+        (WIN_AMD, 'dml.r2'),
+        (WIN_INTEL, 'dml.r2'),
+        (WIN_VIRTUAL, 'cpu.r2'),
+        (WIN_NO_GPU, 'cpu.r2'),
+        (WIN_ARM, 'cpu.r2'),
+        (LINUX_NVIDIA, 'cuda-hybrid.r2'),
+        (LINUX_NO_GPU, 'cpu.r2'),
+        (LINUX_ARM_NVIDIA, 'cpu.r2'),
+        (MACOS, 'cpu.r2'),
     ],
 )
 def test_automatic_resolution_is_deterministic(snapshot, expected):
@@ -61,9 +61,9 @@ def test_automatic_resolution_is_deterministic(snapshot, expected):
 def test_windows_nvidia_auto_selects_cuda_and_directml_stays_explicit():
     """Resolution is vendor-based: NVIDIA hardware selects the CUDA profile
     on Windows as on Linux, DirectML remains an explicit choice there."""
-    assert profile.resolve_auto(WIN_NVIDIA).profile.profile_id == 'cuda-hybrid.c1'
+    assert profile.resolve_auto(WIN_NVIDIA).profile.profile_id == 'cuda-hybrid.r2'
     explicit = profile.resolve_requested('dml', WIN_NVIDIA)
-    assert explicit.profile.profile_id == 'dml.c1'
+    assert explicit.profile.profile_id == 'dml.r2'
     assert profile.supported_modes(WIN_NVIDIA) == ('auto', 'cpu', 'dml', 'cuda')
 
 
@@ -88,7 +88,7 @@ def test_unsupported_explicit_overrides_are_refused_with_the_supported_list(
 
 def test_explicit_cpu_is_supported_everywhere():
     for snapshot in (WIN_NVIDIA, LINUX_NO_GPU, MACOS, WIN_ARM):
-        assert profile.resolve_requested('cpu', snapshot).profile.profile_id == 'cpu.c1'
+        assert profile.resolve_requested('cpu', snapshot).profile.profile_id == 'cpu.r2'
 
 
 class TestPersistedState:
@@ -96,7 +96,7 @@ class TestPersistedState:
         record = profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=profile.get_profile('dml.v1'),
+            profile=profile.get_profile('dml.r2'),
             runtime_target='daecore-1.0+dml',
             onnx_runtime_version='1.24.4',
             selection_reason='test',
@@ -108,14 +108,14 @@ class TestPersistedState:
         assert active.provenance == 'record'
         corpus = profile.placement(ModelRole.CORPUS_EMBEDDING, tmp_path)
         assert corpus.provider == 'DmlExecutionProvider'
-        assert corpus.realization == 'int8-dml'
+        assert corpus.realization == 'fp32-dml'
         assert profile.placement(
             ModelRole.QUERY_EMBEDDING, tmp_path,
         ).provider_chain == ('CPUExecutionProvider',)
 
     def test_missing_state_is_the_visible_unconfigured_floor(self, tmp_path):
         active = profile.active_profile(tmp_path)
-        assert active.profile.profile_id == 'cpu.c1'
+        assert active.profile.profile_id == 'cpu.r2'
         assert active.provenance == 'unconfigured'
         assert active.repair == 'daecore update --accelerator auto'
         assert profile.load_state_strict(tmp_path) is None
@@ -127,7 +127,7 @@ class TestPersistedState:
         profile.invalidate_cache()
         active = profile.active_profile(tmp_path)
         assert active.provenance == 'corrupt'
-        assert active.profile.profile_id == 'cpu.c1'
+        assert active.profile.profile_id == 'cpu.r2'
         with pytest.raises(profile.ProfileStateError, match='--accelerator auto'):
             profile.load_state_strict(tmp_path)
 
@@ -168,7 +168,7 @@ class TestPersistedState:
         profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=profile.get_profile('dml.v1'),
+            profile=profile.get_profile('dml.r2'),
             runtime_target=None,
             onnx_runtime_version='1.24.4',
             selection_reason='test',
@@ -177,13 +177,13 @@ class TestPersistedState:
         )
         path = profile.state_path(tmp_path)
         payload = json.loads(path.read_text(encoding='utf-8'))
-        payload['roles']['corpus_embedding']['provider'] = 'CPUExecutionProvider'
+        payload['roles']['corpus_embedding']['provider'] = 'CUDAExecutionProvider'
         path.write_text(json.dumps(payload), encoding='utf-8')
         profile.invalidate_cache()
 
         active = profile.active_profile(tmp_path)
         assert active.provenance == 'corrupt'
-        assert active.profile.profile_id == 'cpu.c1'
+        assert active.profile.profile_id == 'cpu.r2'
 
     @pytest.mark.parametrize(
         ('field', 'mutate'),
@@ -195,12 +195,12 @@ class TestPersistedState:
     def test_invalid_nested_state_is_corrupt(self, tmp_path, field, mutate):
         profile.write_activation(
             requested_mode='auto', requested_source='auto',
-            profile=profile.get_profile('dml.v1'), runtime_target=None,
+            profile=profile.get_profile('dml.r2'), runtime_target=None,
             onnx_runtime_version='1.24.4', selection_reason='test',
             verification_detail='test', home=tmp_path,
         )
         profile.record_pending(
-            profile=profile.get_profile('cpu.v1'), runtime_target='candidate',
+            profile=profile.get_profile('cpu.r2'), runtime_target='candidate',
             reason='change', served_generation=1, home=tmp_path,
         )
         profile.record_suspect(ModelRole.RERANKING, 'fault', tmp_path)
@@ -216,7 +216,7 @@ class TestPersistedState:
         profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=profile.get_profile('dml.v1'),
+            profile=profile.get_profile('dml.r2'),
             runtime_target='daecore-1.0+dml',
             onnx_runtime_version='1.24.4',
             selection_reason='test',
@@ -224,7 +224,7 @@ class TestPersistedState:
             home=tmp_path,
         )
         profile.record_pending(
-            profile=profile.get_profile('cpu.v1'),
+            profile=profile.get_profile('cpu.r2'),
             runtime_target='daecore-1.1',
             reason='corpus-execution-change',
             served_generation=7,
@@ -249,7 +249,7 @@ class TestPersistedState:
             selection_reason='windows x64 with supported GPU',
             verification_detail='DirectML overlay install failed',
             acceleration_unfinished={
-                'profile': 'dml.v1',
+                'profile': 'dml.r2',
                 'reason': 'network unreachable',
                 'repair': 'daecore update --accelerator auto',
                 'recorded_at': '2026-08-21T00:00:00+00:00',
@@ -258,13 +258,13 @@ class TestPersistedState:
         )
         assert record.verification['result'] == 'unfinished'
         snapshot = profile.status_snapshot(tmp_path, include_live=False)
-        assert snapshot['acceleration_unfinished']['profile'] == 'dml.v1'
+        assert snapshot['acceleration_unfinished']['profile'] == 'dml.r2'
 
     def test_restore_and_remove_round_trip(self, tmp_path):
         record = profile.write_activation(
             requested_mode='dml',
             requested_source='explicit',
-            profile=profile.get_profile('dml.v1'),
+            profile=profile.get_profile('dml.r2'),
             runtime_target='daecore-1.0+dml',
             onnx_runtime_version='1.24.4',
             selection_reason='test',
@@ -276,7 +276,7 @@ class TestPersistedState:
         profile.restore_record(record, tmp_path)
         restored = profile.active_profile(tmp_path)
         assert restored.provenance == 'record'
-        assert restored.profile.profile_id == 'dml.v1'
+        assert restored.profile.profile_id == 'dml.r2'
 
     def test_a_staged_candidate_realizes_the_pending_profile_only_inside_itself(
         self, tmp_path, monkeypatch,
@@ -286,7 +286,7 @@ class TestPersistedState:
         profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=profile.get_profile('dml.v1'),
+            profile=profile.get_profile('dml.r2'),
             runtime_target='daecore-1.0+dml',
             onnx_runtime_version='1.24.4',
             selection_reason='test',
@@ -294,14 +294,14 @@ class TestPersistedState:
             home=tmp_path,
         )
         profile.record_pending(
-            profile=profile.get_profile('cuda-hybrid.v1'),
+            profile=profile.get_profile('cuda-hybrid.r2'),
             runtime_target=str(candidate),
             reason='corpus-execution-change',
             served_generation=None,
             home=tmp_path,
         )
         # Every ordinary process keeps the authoritative old profile...
-        assert profile.active_profile(tmp_path).profile.profile_id == 'dml.v1'
+        assert profile.active_profile(tmp_path).profile.profile_id == 'dml.r2'
         # ...while a process whose interpreter lives inside the staged
         # candidate realizes the pending profile — that is the "rebuild
         # through the candidate" mechanism.
@@ -309,7 +309,7 @@ class TestPersistedState:
         profile.invalidate_cache()
         active = profile.active_profile(tmp_path)
         assert active.provenance == 'pending-candidate'
-        assert active.profile.profile_id == 'cuda-hybrid.v1'
+        assert active.profile.profile_id == 'cuda-hybrid.r2'
 
 
 class TestCircuitBreaker:
@@ -341,7 +341,7 @@ class TestCircuitBreaker:
         profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=profile.get_profile('dml.v1'),
+            profile=profile.get_profile('dml.r2'),
             runtime_target=None,
             onnx_runtime_version='1.24.4',
             selection_reason='test',
@@ -363,7 +363,7 @@ class TestCircuitBreaker:
         profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=profile.get_profile('dml.v1'),
+            profile=profile.get_profile('dml.r2'),
             runtime_target=None,
             onnx_runtime_version='1.24.4',
             selection_reason='test',
@@ -386,40 +386,12 @@ class TestRegistryDriftGuards:
         from daecore.inference.profile import registry
         from daecore.storage.model_policy import EMBED_MODEL, RERANKER_MODEL
 
-        assert registry.EMBED_MODEL_ID == EMBED_MODEL
+        assert registry.EMBEDDER_MODEL_ID == EMBED_MODEL
         assert registry.RERANKER_MODEL_ID == RERANKER_MODEL
         assert registry.CLASSIFIER_BUNDLE_ID == CLASSIFIER_BUNDLE.bundle_id
 
-    def test_rerank_realization_keys_match_the_registered_specs(self):
-        from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
-        from daecore.inference.profile import registry
 
-        spec = RERANK_BUNDLE_SPECS[registry.RERANKER_MODEL_ID]
-        keys = {
-            realization.realization
-            for realization in (spec, *spec.serving_realizations)
-        }
-        assert keys == {registry.RERANK_CUDA_FP16, registry.RERANK_DML_FP32}
 
-    def test_compatibility_contract_pins_the_registered_embedder_graph(self):
-        from daecore.inference.model.registry import get_embed_spec
-        from daecore.inference.profile import registry
-
-        spec = get_embed_spec(registry.EMBED_MODEL_ID)
-        contract = registry.GTE_INT8_QUERY_CPU_V1
-        assert contract.model_id == spec.model_id
-        assert contract.revision == spec.revision
-        assert contract.onnx_file == spec.onnx_file
-
-    def test_every_profile_respects_embedder_provider_exclusions(self):
-        from daecore.inference.model.registry import get_embed_spec
-        from daecore.inference.profile import registry
-
-        spec = get_embed_spec(registry.EMBED_MODEL_ID)
-        assert 'CUDAExecutionProvider' in spec.unsupported_providers
-        for profile_spec in registry.SELECTABLE_PROFILES.values():
-            corpus = profile_spec.placement(ModelRole.CORPUS_EMBEDDING)
-            assert corpus.provider not in spec.unsupported_providers
 
     def test_classifier_placements_use_only_qualified_providers(self):
         """A selectable profile names only realizations the pinned bundle
@@ -429,7 +401,7 @@ class TestRegistryDriftGuards:
         from daecore.inference.profile import registry
 
         pinned = {entry.key: entry.provider for entry in CLASSIFIER_BUNDLE.realizations}
-        for spec in registry.SELECTABLE_PROFILES.values():
+        for spec in registry.PROFILES.values():
             for role in (
                 ModelRole.BULK_CLASSIFICATION,
                 ModelRole.WRITE_CLASSIFICATION,
@@ -438,16 +410,3 @@ class TestRegistryDriftGuards:
                 assert pinned[entry.realization] == entry.provider, (spec.profile_id, role)
                 for fallback in entry.fallback_realizations:
                     assert fallback in pinned, (spec.profile_id, role, fallback)
-
-    def test_every_profile_shares_the_single_release_contract(self):
-        from daecore.inference.profile import registry
-
-        for spec in registry.SELECTABLE_PROFILES.values():
-            assert (
-                spec.embedding_compatibility.contract_id
-                == registry.GTE_INT8_QUERY_CPU_V1.contract_id
-            )
-            corpus = spec.placement(ModelRole.CORPUS_EMBEDDING)
-            query = spec.placement(ModelRole.QUERY_EMBEDDING)
-            assert spec.embedding_compatibility.approves_corpus(corpus.realization)
-            assert spec.embedding_compatibility.approves_query(query.realization)

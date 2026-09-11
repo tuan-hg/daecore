@@ -27,8 +27,8 @@ RERANK_SCORE_TRANSFORM = "identity"
 # single-passage total, not a reranker pair total.
 DENSE_SEQUENCE_BUDGET = RETRIEVAL_PASSAGE_TOTAL_TOKENS
 
-# Normalized content-tokenizer fingerprint shared by the pinned GTE dense,
-# GTE reranker, and Ettin ModernBERT tokenizers. Padding, truncation, decoding,
+# Normalized content-tokenizer fingerprint of the pinned Ettin ModernBERT
+# tokenizer. Padding, truncation, decoding,
 # and pair-template settings are excluded; the pair template is measured and
 # bound separately below.
 MODERNBERT_CONTENT_TOKENIZER_SHA256 = (

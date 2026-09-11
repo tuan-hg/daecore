@@ -913,62 +913,6 @@ def _unfinished_update_detail(
     return f'Daecore was installed, but setup did not finish: {joined}'
 
 
-def _note_embed_graph_posture(plan, candidate_python: str) -> None:
-    """Say at accelerator-switch time how the registered embedder will serve.
-
-    A provider can pass its execution check while the registered embedder
-    graph has no realization on it — the registry then demotes bulk
-    embedding at build time. The switch is the moment the operator chooses,
-    so the demotion belongs here, not only in a later build's warning. The
-    declaration is authoritative; the strict-placement probe runs only to
-    check the declaration for staleness (native placement on a declared-
-    unsupported provider means the runtime gained kernels and the spec
-    deserves a fresh look). Advisory only: never fails the switch.
-    """
-    try:
-        from daecore import storage
-        from daecore.inference.accelerator import probe_graph_native_placement
-        from daecore.inference.model.registry import (
-            get_embed_spec,
-            staged_embed_onnx_path,
-        )
-
-        spec = get_embed_spec(storage.EMBED_MODEL)
-        if spec is None or plan.provider not in spec.unsupported_providers:
-            return
-        hint = (
-            " — `daecore update --accelerator dml` serves it on GPU"
-            if sys.platform == "win32" and plan.provider_mode != "dml"
-            else ""
-        )
-        term.step(
-            "warn",
-            f"{plan.label} does not serve the registered embedder",
-            detail=(
-                f"{spec.model_id} has no {plan.label} realization; bulk "
-                f"embedding will run on CPU under {plan.label}{hint}"
-            ),
-            stream=sys.stderr,
-        )
-        staged = staged_embed_onnx_path(storage.EMBED_MODEL)
-        if staged is None:
-            return
-        native, _detail = probe_graph_native_placement(
-            staged, plan.provider, python_executable=candidate_python,
-        )
-        if native is True:
-            term.step(
-                "info",
-                "declared exclusion may be stale",
-                detail=(
-                    f"{spec.model_id} now places natively on {plan.label}; "
-                    "the registered spec's provider exclusion deserves a "
-                    "fresh measurement"
-                ),
-                stream=sys.stderr,
-            )
-    except Exception:  # noqa: BLE001 - advisory must never break the switch
-        pass
 
 
 def _assurance_intent_reconciliation_pending() -> bool:
@@ -1128,11 +1072,9 @@ def _select_target_profile(accelerator, profile_record, pre_python):
 
     An explicit override may select only a release-registered profile this
     machine supports (``auto`` re-resolves from hardware). An ordinary update
-    preserves the working execution profile — the persisted record is the
-    authority, never a fresh hardware probe — except that a recorded profile
-    of a superseded (or not yet activated) milestone converges to the
-    selectable successor of its mode, because this runtime's models serve
-    that one; the record keeps its mode and source. Without a record the
+    preserves the recorded accelerator and selects this release's models.
+    The persisted record is the authority, never a fresh hardware probe.
+    Without a record the
     mode the active runtime realizes is adopted once, as an explicit
     migration, after which the record is authoritative.
     """
@@ -1149,17 +1091,11 @@ def _select_target_profile(accelerator, profile_record, pre_python):
             profile_record.active_profile,
         )
         if target_profile is None:
-            resolution = execution_profile.resolve_requested(requested_mode)
+            target_profile = execution_profile.profile_for_mode(profile_record.mode)
             return (
-                resolution.profile, requested_mode, requested_source,
-                f're-resolved: {resolution.reason}',
-            )
-        if not execution_profile.is_selectable(target_profile.profile_id):
-            successor = execution_profile.successor_for(target_profile)
-            return (
-                successor, requested_mode, requested_source,
-                f'{target_profile.profile_id} succeeded by '
-                f'{successor.profile_id} for mode {target_profile.mode}',
+                target_profile, requested_mode, requested_source,
+                f'{profile_record.active_profile} replaced by '
+                f'{target_profile.profile_id}; kept {profile_record.mode}',
             )
         return (
             target_profile, requested_mode, requested_source,
@@ -1657,11 +1593,6 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         else:
             term.step('info', label, detail=detail, stream=sys.stdout)
 
-    def _candidate_ready(candidate: Path) -> None:
-        _note_embed_graph_posture(
-            target_runtime_plan, str(_exe(candidate, 'python')),
-        )
-
     candidate_target = runtime_root / f'daecore-{target_version}'
     candidate_update_state = update.UpdateState(
         source_kind='local' if source_hash is not None else 'published',
@@ -1696,7 +1627,6 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
     outcome = activation.run_update_transition(
         request,
         notify=_notify,
-        on_candidate_ready=_candidate_ready,
         update_lock=update_lock,
     )
 

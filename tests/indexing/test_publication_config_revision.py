@@ -30,7 +30,7 @@ from daecore.workspace.registry import (
 )
 from tests._authority_fixtures import sync_authority_with_registry
 
-pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'controlled_embedder_assets')
 
 _DIM = 768
 

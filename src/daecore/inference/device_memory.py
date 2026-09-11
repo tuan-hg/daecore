@@ -97,12 +97,12 @@ _cache: dict[str, tuple[float, DeviceMemory | None]] = {}
 def device_memory(provider: str, *, max_age_seconds: float = _CACHE_SECONDS) -> DeviceMemory | None:
     """The live memory reading for ``provider``, or ``None`` when unknown.
 
-    CPU has no device budget. Readings are memoized for ``max_age_seconds``:
+    CPU uses available system RAM. Readings are memoized for ``max_age_seconds``:
     a batch planner asks once per call and DXGI costs well under a
     millisecond; a reading that came from ``nvidia-smi`` — a process launch
     — is kept for ``_SUBPROCESS_CACHE_SECONDS`` at least.
     """
-    if provider not in (CUDA_PROVIDER, DML_PROVIDER):
+    if provider not in (CPU_PROVIDER, CUDA_PROVIDER, DML_PROVIDER):
         return None
     now = time.monotonic()
     with _lock:
@@ -122,6 +122,19 @@ def device_memory(provider: str, *, max_age_seconds: float = _CACHE_SECONDS) -> 
 
 def _probe(provider: str) -> DeviceMemory | None:
     started_at_ns = time.perf_counter_ns()
+    if provider == CPU_PROVIDER:
+        try:
+            import psutil
+
+            memory = psutil.virtual_memory()
+        except (ImportError, OSError):
+            return None
+        return DeviceMemory(
+            provider=provider, adapter='system RAM', total_bytes=memory.total,
+            device_used_bytes=memory.total - memory.available,
+            process_budget_bytes=None, process_used_bytes=None,
+            sources=('system-available-memory',), observed_at_ns=started_at_ns,
+        )
     process = _guarded(_dxgi_reading, provider) if os.name == 'nt' else None
     device = None
     if provider == CUDA_PROVIDER:

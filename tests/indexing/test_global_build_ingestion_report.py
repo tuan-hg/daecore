@@ -14,6 +14,8 @@ from tests.indexing.test_global_build import (
     _sync_stanzas,
 )
 
+pytestmark = pytest.mark.usefixtures('controlled_embedder_assets')
+
 
 def test_global_build_persists_complete_report_for_each_workspace(
     tmp_path,

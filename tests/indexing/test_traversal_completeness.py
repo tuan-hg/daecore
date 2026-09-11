@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.admission.cascade import classify_workspace
+from daecore.admission.prototypes import RELEASE_BANDS
 from daecore.auto_init.walker import (
     DiscoveryContentSnapshotStore,
     discover_candidates_with_report,
@@ -71,7 +72,7 @@ def test_incomplete_admission_inventory_blocks_authoritative_publication(
     _write_documents(tmp_path, 2)
     monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_FILES', 1)
 
-    report = classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
 
     assert report.discovery_inventory is not None
     assert report.discovery_inventory.complete is False
@@ -101,7 +102,7 @@ def test_invalid_utf8_repo_ignore_file_is_inert(tmp_path):
         encoding="utf-8",
     )
 
-    report = classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
     assert "docs/guide.md" in {v.rel_path for v in report.admitted}
 
 

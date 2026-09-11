@@ -11,17 +11,15 @@ from daecore.inference.model import prepare as prepare_mod
 from daecore.inference.model.cache import CacheCollectionReport
 
 
-def test_prepare_leases_all_ready_reranker_realizations(monkeypatch) -> None:
+def test_prepare_leases_the_ready_release_reranker(monkeypatch) -> None:
     config = SimpleNamespace(
         embedder_model=storage.DEFAULT_EMBED_MODEL,
         reranker_model=storage.DEFAULT_RERANKER_MODEL,
     )
     cuda_bundle = SimpleNamespace(label="cuda")
-    dml_bundle = SimpleNamespace(label="dml")
     classifier_bundle = SimpleNamespace(label="classifier")
     cuda = SimpleNamespace(
         managed_bundle=lambda: cuda_bundle,
-        serving_realizations=(SimpleNamespace(managed_bundle=lambda: dml_bundle),),
     )
     monkeypatch.setattr(
         lora_reranker,
@@ -53,4 +51,4 @@ def test_prepare_leases_all_ready_reranker_realizations(monkeypatch) -> None:
     result = prepare_mod.prepare_models(config)
 
     assert result.state == prepare_mod.PREPARE_READY
-    assert {bundle.label for bundle in leased} == {"cuda", "dml", "classifier"}
+    assert {bundle.label for bundle in leased} == {"cuda", "classifier"}

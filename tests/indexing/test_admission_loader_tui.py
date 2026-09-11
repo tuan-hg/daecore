@@ -28,6 +28,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 
+from daecore.admission import prototypes  # noqa: E402
 from daecore.retrieval import indexer  # noqa: E402
 
 
@@ -54,10 +55,12 @@ def _report():
 class AdmissionLoaderTuiTests(unittest.TestCase):
     def _run(self, *, embed_for_admission: bool):
         """Resolve a toml-less workspace with the admission cascade mocked;
-        return (returned_cfg, captured_stderr, classify_mock)."""
+        return (returned_cfg, captured_stderr, classify_mock). The fake embedder `m` is
+        qualified with the GTE bands: the resolver refuses a model without Stage-3 bands."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            with mock.patch('daecore.admission.cascade.classify_workspace') as classify, \
+            with mock.patch.dict(prototypes.ADMISSION_BANDS, {'m': prototypes.RELEASE_BANDS}), \
+                 mock.patch('daecore.admission.cascade.classify_workspace') as classify, \
                  mock.patch('daecore.admission.cascade.build_config_data', return_value={}), \
                  mock.patch(
                      'daecore.config.loader._build_config',
@@ -89,7 +92,8 @@ class AdmissionLoaderTuiTests(unittest.TestCase):
         # global build (the per-workspace chunk line uses the same name).
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            with mock.patch('daecore.admission.cascade.classify_workspace', return_value=_report()), \
+            with mock.patch.dict(prototypes.ADMISSION_BANDS, {'m': prototypes.RELEASE_BANDS}), \
+                 mock.patch('daecore.admission.cascade.classify_workspace', return_value=_report()), \
                  mock.patch('daecore.admission.cascade.build_config_data', return_value={}), \
                  mock.patch(
                      'daecore.config.loader._build_config',

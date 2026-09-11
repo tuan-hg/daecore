@@ -1964,7 +1964,7 @@ class AcceleratorPreflightTests:
             '_compute_registry_signature',
             lambda observed, model, reranker, **_kwargs: (
                 'after-intake'
-                if observed is registry and model == 'embedder' and reranker == 'daecore/gte-reranker-modernbert'
+                if observed is registry and model == 'embedder' and reranker == 'daecore/ettin-150m-memory-reranker-ft-v1'
                 else pytest.fail('unexpected registry-signature inputs')
             ),
         )
@@ -2618,7 +2618,7 @@ class AcceleratorPreflightTests:
             '_compute_registry_signature',
             lambda observed, model, reranker, **_kwargs: (
                 'after-intake'
-                if observed is registry and model == 'embedder' and reranker == 'daecore/gte-reranker-modernbert'
+                if observed is registry and model == 'embedder' and reranker == 'daecore/ettin-150m-memory-reranker-ft-v1'
                 else pytest.fail('unexpected registry-signature inputs')
             ),
         )
@@ -2649,7 +2649,7 @@ class AcceleratorPreflightTests:
             action='activate',
             requested_mode='auto',
             requested_source='auto',
-            profile_id='dml.v1',
+            profile_id='dml.r2',
             mode='dml',
             label='DirectML',
             selection_reason='release rule matched for this machine',

@@ -12,6 +12,7 @@ import pytest
 
 import daecore.admission.cascade as admission
 from daecore import storage
+from daecore.admission.prototypes import RELEASE_BANDS
 from daecore.config import load_config
 from daecore.retrieval import indexer
 from daecore.retrieval.build import pipeline as pipeline_mod
@@ -21,6 +22,8 @@ from daecore.workspace.registry import (
     load_registry,
     register_workspace,
 )
+
+pytestmark = pytest.mark.usefixtures('controlled_embedder_assets')
 
 
 class _FakeEmbedder:
@@ -125,7 +128,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         embed_fn=None,
         embedder_fingerprint=config.embedder_model,
         ignore_rules=policy.ignore_rules,
-        policy_hash=policy.policy_hash,
+        policy_hash=policy.policy_hash, bands=RELEASE_BANDS,
     )
     identity_payload = indexer._discovery_inventory_identity_payload(
         current_admission.discovery_inventory

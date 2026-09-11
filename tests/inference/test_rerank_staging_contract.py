@@ -158,8 +158,8 @@ def test_make_reranker_stamps_contract_and_realization_identity(
     monkeypatch.setattr("daecore.inference.model.cache.record_runtime_bundle", lambda _b, **_k: None)
     result = reranker.make_reranker(
         providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
-        model_id="daecore/gte-reranker-modernbert",
+        model_id="daecore/ettin-150m-memory-reranker-ft-v1",
     )
-    spec = reranker.RERANK_BUNDLE_SPECS["daecore/gte-reranker-modernbert"]
+    spec = reranker.RERANK_BUNDLE_SPECS["daecore/ettin-150m-memory-reranker-ft-v1"]
     assert result.ranking_contract_sha256 == spec.ranking_contract_identity()["sha256"]
     assert result.serving_realization_sha256 == spec.serving_identity()["sha256"]

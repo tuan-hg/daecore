@@ -18,7 +18,7 @@ def _accel_status(providers, *, gpu=True):
     )
 
 
-def _seed_profile(tmp_path, monkeypatch, profile_id="dml.v1", **kwargs):
+def _seed_profile(tmp_path, monkeypatch, profile_id="dml.r2", **kwargs):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     execution_profile.invalidate_cache()
     execution_profile.write_activation(
@@ -66,7 +66,7 @@ def test_local_compute_provider_passes_acceleration(tmp_path, monkeypatch) -> No
 def test_pending_profile_rebuild_is_a_distinct_warning(tmp_path, monkeypatch) -> None:
     profile = _seed_profile(tmp_path, monkeypatch)
     profile.record_pending(
-        profile=profile.get_profile("cpu.v1"),
+        profile=profile.get_profile("cpu.r2"),
         runtime_target="daecore-9",
         reason="corpus-execution-change",
         served_generation=None,
@@ -101,7 +101,7 @@ def test_suspect_profile_is_a_distinct_warning(tmp_path, monkeypatch) -> None:
 
 
 def test_classifier_health_derives_from_ledger_without_mutating_profile(tmp_path, monkeypatch):
-    profile = _seed_profile(tmp_path, monkeypatch, profile_id='cuda-hybrid.c1')
+    profile = _seed_profile(tmp_path, monkeypatch, profile_id='cuda-hybrid.r2')
     role = profile.ModelRole.WRITE_CLASSIFICATION
     profile.record_suspect(profile.ModelRole.RERANKING, 'independent reranker fault')
     original = profile.state_path().read_bytes()
@@ -120,7 +120,7 @@ def test_classifier_health_derives_from_ledger_without_mutating_profile(tmp_path
 
 
 def test_inactive_classifier_provider_does_not_degrade_a_cpu_profile(tmp_path, monkeypatch):
-    profile = _seed_profile(tmp_path, monkeypatch, profile_id='cpu.c1')
+    profile = _seed_profile(tmp_path, monkeypatch, profile_id='cpu.r2')
     profile.incidents.default_circuits().note_incident(profile.ModelRole.WRITE_CLASSIFICATION, 'CUDAExecutionProvider', 'prior CUDA fault')
     assert profile.status_snapshot(include_live=False)['suspect'] is None
 
@@ -147,7 +147,7 @@ def test_explicitly_declined_acceleration_is_not_applicable(
     tmp_path, monkeypatch,
 ) -> None:
     _seed_profile(
-        tmp_path, monkeypatch, profile_id="cpu.v1",
+        tmp_path, monkeypatch, profile_id="cpu.r2",
         requested_mode="cpu", requested_source="explicit",
     )
     provider = AccelerationProvider(
@@ -165,7 +165,7 @@ def test_runtime_route_verifies_the_recorded_profile_on_the_active_runtime(
 ) -> None:
     from daecore.inference.assurance_provider import verify_active_runtime_route
 
-    _seed_profile(tmp_path, monkeypatch, profile_id="dml.v1")
+    _seed_profile(tmp_path, monkeypatch, profile_id="dml.r2")
     runtime_dir = tmp_path / "runtime" / "daecore-1.0+dml"
     python = runtime_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     python.parent.mkdir(parents=True)
@@ -214,9 +214,9 @@ def test_unfinished_profile_activation_is_a_distinct_warning(
     _seed_profile(
         tmp_path,
         monkeypatch,
-        profile_id="cpu.v1",
+        profile_id="cpu.r2",
         acceleration_unfinished={
-            "profile": "dml.v1",
+            "profile": "dml.r2",
             "reason": "download failed",
             "repair": "daecore update --accelerator auto",
             "recorded_at": dt.datetime.now(dt.UTC).isoformat(),

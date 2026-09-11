@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from daecore.admission.prototypes import ProtoScorer, Prototype
+from daecore.admission.prototypes import RELEASE_BANDS, ProtoScorer, Prototype
 
 
 def _scorer(tmp_path) -> ProtoScorer:
@@ -35,7 +35,7 @@ def _scorer(tmp_path) -> ProtoScorer:
         embed_fn=embed,
         embedder_fingerprint="test-embedder",
         prototypes=prototypes,
-        cache_dir=tmp_path,
+        cache_dir=tmp_path, bands=RELEASE_BANDS,
     )
 
 

@@ -17,8 +17,8 @@ from daecore.inference.model.status import (
     reranker_status,
 )
 
-_DEFAULT_EMBEDDER = 'Alibaba-NLP/gte-modernbert-base'
-_DEFAULT_RERANKER = 'daecore/gte-reranker-modernbert'
+_DEFAULT_EMBEDDER = 'daecore/embeddinggemma-300m-memory-ft-v1'
+_DEFAULT_RERANKER = 'daecore/ettin-150m-memory-reranker-ft-v1'
 
 
 @pytest.fixture
@@ -130,12 +130,12 @@ def test_reranker_without_a_supported_accelerator_is_not_applicable(
 
 
 def test_reranker_reports_the_selected_realization(model_home, config, monkeypatch) -> None:
-    _providers(monkeypatch, ('DmlExecutionProvider', 'CPUExecutionProvider'))
+    _providers(monkeypatch, ('CUDAExecutionProvider', 'CPUExecutionProvider'))
     record = reranker_status(config)
     assert record.applicable
-    assert record.realization == 'dml-fp32'
+    assert record.realization == 'cuda-fp16'
     assert record.state == 'missing' and not record.ready
-    assert record.expected_download_bytes and record.expected_download_bytes > 500_000_000
+    assert record.expected_download_bytes == 305_088_149
 
 
 def test_reranker_applicability_fails_closed_when_the_chain_breaks(
@@ -160,7 +160,7 @@ def test_reranker_applicability_matches_serving_realizations(monkeypatch) -> Non
         return reranker_applicable(_DEFAULT_RERANKER)
 
     assert not _with('CPUExecutionProvider')
-    assert _with('DmlExecutionProvider', 'CPUExecutionProvider')
+    assert not _with('DmlExecutionProvider', 'CPUExecutionProvider')
     assert _with('CUDAExecutionProvider', 'CPUExecutionProvider')
     # Unregistered ids stay applicable: applicability can never excuse a
     # bundle the registry does not describe.
@@ -197,15 +197,11 @@ def test_a_registered_realization_without_a_manifest_reports_not_raises(
 
     from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
 
-    _providers(monkeypatch, ('DmlExecutionProvider', 'CPUExecutionProvider'))
+    _providers(monkeypatch, ('CUDAExecutionProvider', 'CPUExecutionProvider'))
     spec = RERANK_BUNDLE_SPECS[_DEFAULT_RERANKER]
     bare = dataclasses.replace(
         spec,
         artifacts=(),
-        serving_realizations=tuple(
-            dataclasses.replace(r, artifacts=())
-            for r in spec.serving_realizations
-        ),
     )
     monkeypatch.setitem(RERANK_BUNDLE_SPECS, _DEFAULT_RERANKER, bare)
     record = reranker_status(config)

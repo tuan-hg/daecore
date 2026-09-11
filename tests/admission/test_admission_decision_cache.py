@@ -10,7 +10,7 @@ from daecore.admission.decision_cache import (
     admission_policy_fingerprint,
     admission_route_fingerprint,
 )
-from daecore.admission.prototypes import ProtoScore
+from daecore.admission.prototypes import RELEASE_BANDS, ProtoScore
 from daecore.admission.student import STAGE2_ELIGIBLE_PROSE_REASON, StudentScore
 from daecore.auto_init.walker import Candidate
 
@@ -188,12 +188,12 @@ def test_cascade_reuses_exact_semantic_decision_and_cold_bypasses_it(
         "decision_cache": cache,
     }
 
-    first = cascade.classify_workspace(tmp_path, **arguments)
-    second = cascade.classify_workspace(tmp_path, **arguments)
+    first = cascade.classify_workspace(tmp_path, **arguments, bands=RELEASE_BANDS)
+    second = cascade.classify_workspace(tmp_path, **arguments, bands=RELEASE_BANDS)
     cold = cascade.classify_workspace(
         tmp_path,
         **arguments,
-        reuse_decisions=False,
+        reuse_decisions=False, bands=RELEASE_BANDS,
     )
 
     assert first.admitted[0].stage == "stage3"
@@ -255,9 +255,9 @@ def test_cascade_does_not_reuse_a_shortcut_across_stage1_routes(
         "decision_cache": cache,
     }
 
-    first = cascade.classify_workspace(tmp_path, **arguments)
+    first = cascade.classify_workspace(tmp_path, **arguments, bands=RELEASE_BANDS)
     route["reason"] = "structured JSONL requires semantic review"
-    second = cascade.classify_workspace(tmp_path, **arguments)
+    second = cascade.classify_workspace(tmp_path, **arguments, bands=RELEASE_BANDS)
 
     assert first.admitted[0].stage == "stage2"
     assert second.admitted[0].stage == "stage3"
@@ -307,7 +307,7 @@ def test_cascade_scores_identical_cold_files_once_and_fans_out_the_decision(
         student_model=Student(),
         embed_fn=lambda texts: [[1.0, 0.0] for _ in texts],
         embedder_fingerprint="embedder-test",
-        decision_cache=AdmissionDecisionCache(tmp_path / "decisions.sqlite3"),
+        decision_cache=AdmissionDecisionCache(tmp_path / "decisions.sqlite3"), bands=RELEASE_BANDS,
     )
 
     assert calls == {"student_rows": 1, "stage3_rows": 1}
@@ -318,7 +318,7 @@ def test_cascade_scores_identical_cold_files_once_and_fans_out_the_decision(
     assert {verdict.stage for verdict in report.admitted} == {"stage3"}
     assert {verdict.reason for verdict in report.admitted} == {
         "uncertain: prototype margin 0.100; junk similarity 0.400; "
-        "reject requires margin <= -0.12 and junk support >= 0.70 -> "
+        "reject requires margin <= -0.20 and junk support >= 0.56 -> "
         "fail-open admit+flag"
     }
     assert report.unsure == report.admitted
@@ -374,7 +374,7 @@ def test_cold_deduplication_never_crosses_stage1_routes(tmp_path, monkeypatch):
         student_model=Student(),
         embed_fn=lambda texts: [[1.0, 0.0] for _ in texts],
         embedder_fingerprint="embedder-test",
-        reuse_decisions=False,
+        reuse_decisions=False, bands=RELEASE_BANDS,
     )
 
     assert [(verdict.rel_path, verdict.stage) for verdict in report.admitted] == [

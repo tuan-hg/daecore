@@ -135,7 +135,7 @@ def test_reranker_claims_the_selected_realization_after_staging(
     class _Session:
         @staticmethod
         def get_providers():
-            return ["DmlExecutionProvider", "CPUExecutionProvider"]
+            return ["CUDAExecutionProvider", "CPUExecutionProvider"]
 
     class _Reranker:
         def __init__(self, **_kwargs):
@@ -150,20 +150,20 @@ def test_reranker_claims_the_selected_realization_after_staging(
     )
 
     reranker.make_reranker(
-        providers=["DmlExecutionProvider", "CPUExecutionProvider"],
-        model_id="daecore/gte-reranker-modernbert",
+        providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+        model_id="daecore/ettin-150m-memory-reranker-ft-v1",
     )
 
-    primary = reranker.RERANK_BUNDLE_SPECS["daecore/gte-reranker-modernbert"]
-    assert owned == [primary.serving_realizations[0].managed_bundle()]
+    primary = reranker.RERANK_BUNDLE_SPECS["daecore/ettin-150m-memory-reranker-ft-v1"]
+    assert owned == [primary.managed_bundle()]
 
 
 def test_failed_ownership_publication_degrades_prepare_and_skips_collection(
     model_home, monkeypatch,
 ) -> None:
     config = SimpleNamespace(
-        embedder_model="Alibaba-NLP/gte-modernbert-base",
-        reranker_model="daecore/gte-reranker-modernbert",
+        embedder_model="daecore/embeddinggemma-300m-memory-ft-v1",
+        reranker_model="daecore/ettin-150m-memory-reranker-ft-v1",
     )
     monkeypatch.setattr(prepare_mod, "prepare_embedder", lambda _model: None)
     monkeypatch.setattr(prepare_mod, "prepare_reranker", lambda _model: None)

@@ -28,17 +28,15 @@ what an operator experiences after a power cut:
   4. the candidate and quarantine debris left behind does not make that next
      build refuse.
 
-Cost control: the model bundle is staged once into a session-shared root, the
-corpus is three small documents, embeddings come from a constant stub, and a
-single published home is built once and copied per drill. A drill therefore
-costs one child build rather than a cold install.
+Cost control: model inputs and embeddings are controlled, the corpus is three
+small documents, and one published home is copied per drill. Real encryption,
+publication, abrupt process death and recovery remain under test.
 
 Isolation: every child runs with ``DAECORE_HOME``, ``DAECORE_MEMORY_HOME``,
 ``DAECORE_MODELS_HOME`` and the platform control-plane roots redirected under
 the session temp directory, and with every other ``DAECORE_*`` variable
 stripped from its environment, so no drill can observe or touch a real
-installation. Encryption is forced off for the same reason: the at-rest path
-reaches the host keychain and is orthogonal to publication durability.
+installation. Encryption uses the explicitly permitted deterministic test key.
 """
 from __future__ import annotations
 
@@ -82,10 +80,12 @@ _KILL_LOOP_ITERATIONS = 10
 # so the only variable between runs is which crashpoint is armed.
 _PUBLISH_ONE_GENERATION = textwrap.dedent(
     """
+    import os
     import sys
     from pathlib import Path
 
     import numpy as np
+    import pytest
 
     from daecore.config import load_config
     from daecore.inference.accelerator import MemorySnapshot
@@ -126,6 +126,9 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
 
 
     indexer.make_embedder = lambda *_a, **_k: _ConstantEmbedder()
+    from tests._helpers.build_contract import install_controlled_embedder_assets
+
+    install_controlled_embedder_assets(Path(os.environ['DAECORE_MODELS_HOME']), pytest.MonkeyPatch())
 
     register_workspace(WorkspaceEntry(
         workspace_id='ws-drill',
@@ -320,12 +323,7 @@ def _assert_serving_survived(base: Path, *, expected_generation: int) -> None:
 
 @pytest.fixture(scope='session')
 def drill_session(tmp_path_factory: pytest.TempPathFactory) -> DrillSession:
-    """Stage the model root once, publish one home, and share both.
-
-    The staged embedder bundle is the single expensive artifact in the whole
-    file; pinning ``DAECORE_MODELS_HOME`` to one session directory means it is
-    materialised once instead of once per drill home.
-    """
+    """Publish one encrypted home and share its controlled model inputs."""
     root = tmp_path_factory.mktemp('crash-drills')
     repo = root / 'repo'
     docs = repo / 'docs'

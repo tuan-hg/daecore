@@ -28,8 +28,8 @@ def model_home(monkeypatch, tmp_path):
 @pytest.fixture
 def config():
     return SimpleNamespace(
-        embedder_model='Alibaba-NLP/gte-modernbert-base',
-        reranker_model='daecore/gte-reranker-modernbert',
+        embedder_model='daecore/embeddinggemma-300m-memory-ft-v1',
+        reranker_model='daecore/ettin-150m-memory-reranker-ft-v1',
     )
 
 
@@ -139,7 +139,7 @@ def test_prepare_models_refuses_disallowed_ids_before_any_work(
 ):
     config = SimpleNamespace(
         embedder_model='evil/typosquat',
-        reranker_model='daecore/gte-reranker-modernbert',
+        reranker_model='daecore/ettin-150m-memory-reranker-ft-v1',
     )
     monkeypatch.setattr(
         prepare_mod, 'prepare_embedder',
@@ -236,9 +236,9 @@ def test_prepare_reranker_probes_the_exact_serving_session(model_home, monkeypat
         lambda: ['DmlExecutionProvider', 'CPUExecutionProvider'],
     )
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
-    prepare_mod.prepare_reranker('daecore/gte-reranker-modernbert')
+    prepare_mod.prepare_reranker('daecore/ettin-150m-memory-reranker-ft-v1')
     assert calls['constructed'] == (
-        'daecore/gte-reranker-modernbert',
+        'daecore/ettin-150m-memory-reranker-ft-v1',
         ('DmlExecutionProvider', 'CPUExecutionProvider'),
     )
     assert calls['warmup_batch'] == 4
@@ -257,7 +257,7 @@ def test_prepare_reranker_rejects_non_finite_probe_scores(model_home, monkeypatc
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', lambda **_kw: _Instance())
     with pytest.raises(RuntimeError, match='invalid scores'):
-        prepare_mod.prepare_reranker('daecore/gte-reranker-modernbert')
+        prepare_mod.prepare_reranker('daecore/ettin-150m-memory-reranker-ft-v1')
 
 
 def test_prepare_models_preserves_legacy_assets_for_offline_rollback(
