@@ -15,7 +15,7 @@ from daecore.server.packets import InspectionPacket, inspection_result
 from daecore.server.tool_runtime import mcp_tool_guard
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @mcp_tool_guard('inspect_memory', breach_check=True)
 def inspect_memory(
     reference: str,

@@ -1,8 +1,11 @@
 """Optional presentation cannot change or displace selected evidence."""
+import json
+
 import pytest
 
 from daecore.retrieval import context_composer as composer
 from tests._helpers.evidence_ids import evt_ref, mem_ref
+from tests._helpers.recall_packet import packaged
 
 
 def _bundle(items):
@@ -27,7 +30,7 @@ def test_inspection_hint_is_once_without_spurious_correction_labels(metadata):
     }]
     bundle = _bundle(items)
     assert all(not item['presentation'].get('corrected') for item in bundle['items'])
-    assert composer.render_context_bundle(bundle).count('inspect_memory(reference)') == 1
+    assert packaged(bundle)['inspection_hint'].count('inspect_memory(reference)') == 1
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
 
 
@@ -39,19 +42,20 @@ def test_correction_history_offers_optional_detail_without_claiming_an_error():
         'correction': {'corrected_memory_id': mem_ref('previous')},
     }])
     assert bundle['items'][0]['presentation']['corrected'] is True
-    rendered = composer.render_context_bundle(bundle)
-    assert '1. owned_memory · corrected' in rendered
-    assert rendered.count('inspect_memory(reference)') == 1
-    assert rendered.count(reference) == 1
+    packet = packaged(bundle)
+    assert packet['items'][0]['corrected'] and packet['items'][0]['rank'] == 1
+    assert packet['inspection_hint'].count('inspect_memory(reference)') == 1
+    assert json.dumps(packet).count(reference) == 1
     assert bundle['items'][0]['excerpt'] == 'The corrected retry limit is three.'
 
 
 def test_optional_presentation_overflow_preserves_every_selected_passage(monkeypatch):
-    monkeypatch.setattr(composer, 'PRESENTATION_BUDGET_CHARS', 1000)
+    monkeypatch.setattr('daecore.server.packets.RECALL_PACKET_BUDGET_CHARS', 5000)
     items = [{'memory_id': mem_ref(str(i)), 'kind': 'owned_memory', 'origin': 'authored',
               'channel': 'generated_memory', 'text': f'exact evidence {i}',
               'usefulness_probability': .8, 'selection_confident': True,
               'correction': {'corrected_memory_id': mem_ref(f'previous-{i}')},
+              'source_path': 'source/' * 200,
               'lifecycle': {'effective_tier': 'long', 'attention': 'active', 'tier_mode': 'auto'}}
              for i in range(20)]
     bundle = composer.compose_context_bundle('q' * 4000, items, selection={
@@ -59,9 +63,11 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
         'calibration_id': 'a' * 64, 'estimated_precision': .8,
     })
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
-    assert bundle['budget']['presentation_chars_used'] <= 1000
-    assert all(item['presentation']['corrected'] for item in bundle['items'])
-    assert len(bundle['display_query']) <= 502
-    rendered = composer.render_context_bundle(bundle)
-    assert rendered.count('owned_memory · corrected') == len(items)
-    assert rendered.count('inspect_memory(reference)') == 1
+    packet = packaged(bundle)
+    assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
+    assert all(item['corrected'] for item in packet['items'])
+    assert packet['metadata_omitted']
+    assert packet['inspection_hint'].count('inspect_memory(reference)') == 1
+    for item in packet['items']:
+        item['content'] = ''
+    assert len(json.dumps(packet, ensure_ascii=False)) <= 5000

@@ -46,7 +46,6 @@ from daecore.server import _state
 from daecore.server._utils import (
     _collect_terms,
     _count_lifecycle,
-    _format_counts,
     _memory_health_block,
     _resolve_context_path,
     _resource_json,
@@ -55,7 +54,6 @@ from daecore.server._utils import (
 # ---------------------------------------------------------------------------
 # Extracted sub-modules — canonical definitions live there; re-exported below.
 # ---------------------------------------------------------------------------
-from daecore.server.banner import _wrap_with_banner
 from daecore.server.lifecycle import (
     _background_rebuild_and_swap,
     _embed,

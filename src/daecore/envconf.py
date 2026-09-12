@@ -324,15 +324,7 @@ _REGISTRY: dict[str, EnvVar] = {
         documented=False,
     ),
 
-    # === UI banner ===
-    'DAECORE_BANNER': EnvVar(
-        'DAECORE_BANNER', bool, True,
-        'Show CLI banner on subcommand boot', OwnerCategory.UI,
-    ),
-    'DAECORE_BANNER_STYLE': EnvVar(
-        'DAECORE_BANNER_STYLE', str, 'minimal',
-        'Banner style: minimal | classic | none', OwnerCategory.UI,
-    ),
+    # === UI ===
     'DAECORE_DEBUG': EnvVar(
         'DAECORE_DEBUG', bool, False,
         'Print the full traceback for an unexpected CLI failure; equivalent '

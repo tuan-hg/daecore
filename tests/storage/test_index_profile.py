@@ -5,6 +5,25 @@ import pytest
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
 
+def test_profile_can_diagnose_an_old_layout_without_claiming_corpus_counts(tmp_path):
+    from daecore import storage
+
+    base = tmp_path / 'old.enc'
+    conn = storage.open_db(base)
+    try:
+        conn.execute('CREATE TABLE chunks (id TEXT, source TEXT)')
+        conn.execute("INSERT INTO chunks VALUES ('old-row', 'docs')")
+        storage.set_meta(conn, 'schema_version', '1')
+        conn.commit()
+        profile = storage.read_index_profile(base)
+        assert profile.exists and profile.schema_version == '1'
+        assert profile.chunk_count == 1 and profile.corpus_chunk_count is None
+        assert profile.source_counts == {'docs': 1}
+        assert [row[1] for row in conn.execute('PRAGMA table_info(chunks)')] == ['id', 'source']
+    finally:
+        conn.close()
+
+
 def test_index_profile_reads_identity_and_metadata_from_one_generation(tmp_path):
     from daecore import storage
     from daecore.storage import index_generations as generations

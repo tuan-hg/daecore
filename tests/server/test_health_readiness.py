@@ -7,6 +7,8 @@ the tool's declared string output schema is untouched.
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from daecore.health_readiness import (
@@ -100,7 +102,7 @@ class TestParsing:
 
 
 class TestProducer:
-    """The tool's two surfaces come from one observation of one snapshot."""
+    """Agent output and private installation metadata share one observation."""
 
     def _health(self, monkeypatch, *, posture='ready', text='  memory_path: x'):
         import daecore.server as server
@@ -108,9 +110,9 @@ class TestProducer:
 
         calls = []
 
-        def _observe(_config):
+        def _observe():
             calls.append(1)
-            return MemoryHealth(text=text, posture=posture)
+            return MemoryHealth(posture=posture, error=text if posture != 'ready' else None)
 
         monkeypatch.setattr(server, '_memory_health_block', _observe)
         return server.health(), calls
@@ -131,18 +133,14 @@ class TestProducer:
         assert result.meta[HEALTH_READINESS_META_KEY]['memory'] == 'unavailable'
 
     def test_the_typed_packet_reports_the_same_readiness_as_the_metadata(self, monkeypatch):
-        """`structuredContent` is the HealthPacket, validated by the SDK against
-        the tool's declared output model, and its readiness block says exactly
-        what the install-facing metadata says. The text is not duplicated into it.
-        """
+        """The agent package and private installation metadata must agree."""
         from daecore.health_readiness import HEALTH_READINESS_META_KEY, parse_health_readiness
 
         result, _calls = self._health(monkeypatch)
-        packet = result.structured_content
+        packet = json.loads(result.content[0].text)
         readiness = parse_health_readiness(result.meta[HEALTH_READINESS_META_KEY])
         assert packet['tool'] == 'health' and packet['ok'] is True and result.is_error is False
-        assert packet['readiness'] == {'memory': readiness.memory, 'index': readiness.index,
-                                       'chunk_count': readiness.chunk_count}
+        assert packet['readiness'] == {'memory': readiness.memory, 'index': readiness.index}
         assert 'result' not in packet
 
     def test_the_readiness_block_is_content_free(self, monkeypatch):

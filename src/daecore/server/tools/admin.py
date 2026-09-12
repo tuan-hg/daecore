@@ -1,339 +1,164 @@
-"""Admin MCP tool: health.
-
-Patchable parent-module helpers (_get_config, _wrap_with_banner, etc.) are
-resolved through the module at call time so patch.object(server, ...) in tests
-works correctly. The @mcp.tool() decorator fires at import time using the `mcp`
-instance created early in daecore.server.__init__ before this module is loaded.
-"""
+"""Compact MCP health: current serving facts, not a second Doctor report."""
 from __future__ import annotations
 
-import time
+from dataclasses import asdict
 
 from mcp.server.mcpserver import Context
 
-from daecore.health_readiness import (
-    HEALTH_READINESS_META_KEY,
-    HealthReadiness,
-)
-from daecore.server import mcp  # mcp is bound before tools is imported
+from daecore.health_readiness import HEALTH_READINESS_META_KEY, HealthReadiness
+from daecore.server import mcp
+from daecore.server.notices import tool_notice
 from daecore.server.packets import HealthPacket, envelope, tool_result
 from daecore.server.tool_runtime import mcp_tool_guard
-from daecore.term import format_duration_ms_with_seconds
 
 
-def _format_duration_ms(raw: str | None) -> str:
-    return format_duration_ms_with_seconds(raw, placeholder='?')
-
-
-def _as_int(value) -> int | None:
+def _number(value, convert):
     try:
-        return None if value is None else int(value)
-    except (TypeError, ValueError):
+        return None if value is None else convert(value)
+    except (ValueError, TypeError):
         return None
 
 
-def _as_float(value) -> float | None:
-    try:
-        return None if value is None else float(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _with_readiness(body: str, readiness: HealthReadiness, packet: HealthPacket):
-    """Return the human report as text, the typed packet as structured content,
-    and the schema-1 readiness block in result metadata for install.
-
-    An SDK too old to express result metadata is not silently tolerated:
-    install validates the metadata block and fails readiness without it, and a
-    readiness answer nobody can verify is worse than a loud one.
-    """
-    return tool_result(body, packet, meta={HEALTH_READINESS_META_KEY: readiness.as_metadata()})
-
-
-def _disk(path) -> dict:
-    try:
-        import shutil
-
-        usage = shutil.disk_usage(str(path))
-        return {'free_bytes': int(usage.free), 'total_bytes': int(usage.total)}
-    except OSError:
-        return {'free_bytes': None, 'total_bytes': None}
-
-
-def _health_packet(*, overall: str, readiness: HealthReadiness, components: dict, identity: dict | None = None,
-                   population: dict | None = None, caches: dict | None = None, capacity: dict | None = None,
-                   insights: list | None = None, duration_ms: float) -> HealthPacket:
-    """One diagnosis that ran is ``ok``; what it found is the ``outcome``."""
-    from daecore.observability.rolling import FAULTS, health_windows
-
-    identity = dict(identity or {})
-    population = dict(population or {})
-    return {
-        **envelope('health', outcome=overall, duration_ms=duration_ms),
-        'readiness': {'memory': readiness.memory, 'index': readiness.index, 'chunk_count': readiness.chunk_count},
-        'components': components,
-        'identity': {'generation': _as_int(identity.get('generation')),
-                     'schema_version': _as_int(identity.get('schema_version')),
-                     'index_config_hash': identity.get('index_config_hash'), 'embedder': identity.get('embedder'),
-                     'reranker': identity.get('reranker'), 'dense_strategy': identity.get('dense_strategy'),
-                     'calibration': identity.get('calibration')},
-        'population': {'chunk_count': int(population.get('chunk_count') or 0),
-                       'sources': {str(k): int(v) for k, v in (population.get('sources') or {}).items()}},
-        'caches': caches, 'capacity': capacity, 'windows': health_windows(), 'faults': FAULTS.snapshot(),
-        'insights': list(insights or []),
-    }
-
-
-def _render_source_counts(
-    source_counts: dict[str, int], *, limit: int = 20,
-) -> str:
-    """Render a bounded, content-free source breakdown for MCP health."""
-    ordered = sorted(
-        source_counts.items(), key=lambda item: (-item[1], item[0]),
-    )
-    shown = ordered[:limit]
-    lines = [f"  {source:>16s}: {count}" for source, count in shown]
-    hidden = ordered[limit:]
-    if hidden:
-        lines.append(
-            f"  {'other sources':>16s}: {sum(count for _source, count in hidden)} "
-            f"across {len(hidden)} other sources"
-        )
-    return '\n'.join(lines)
-
-
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @mcp_tool_guard('health')
 def health(ctx: Context | None = None) -> HealthPacket:
-    """Check Daecore readiness when missing or unexpected results need diagnosis.
+    """Diagnose readiness, model routes, counts, backlog, latency and faults.
 
-    **Call when:** debugging unexpected retrieval behaviour ("why is recall
-    returning nothing?", "is the index even built?") — health surfaces the
-    state Daecore is operating against without rebuilding anything.
-    Takes no arguments and changes no configuration. It is not a prerequisite
-    for ordinary reads and does not answer the underlying evidence question.
-    Use reported readiness or coverage gaps to explain limits; do not treat
-    a healthy index or a successful call as proof that no relevant memory exists.
+    Use when retrieval is unexpectedly empty, incomplete or slow. This is a
+    read-only serving snapshot, not a prerequisite for ordinary recall and
+    not proof that no relevant evidence exists. Configured model routes do
+    not claim a fresh inference test. Memory-search consistency is explicitly
+    unverified here; use daecore doctor --deep for integrity checks and
+    daecore reports stats for source breakdowns.
     """
-
-    import daecore.server as _s
+    import daecore.server as server
     from daecore import storage
-    from daecore.retrieval.capacity import assess_capacity
-
-    t0 = time.perf_counter()
-    config = _s._get_config()
+    from daecore.observability.rolling import FAULTS, health_windows
     from daecore.security.lock_state import snapshot as lock_snapshot
 
+    config = server._get_config()
+    notices = []
+    profile = None
+    memory_counts = {}
+    memory_state, index_state = 'unavailable', 'unavailable'
     locked = lock_snapshot()
     if locked.locked:
-        body = (
-            'daecore health\n'
-            '  locked:        true\n'
-            '  content_plane: unavailable\n'
-            f'  reason:        {locked.reason or "master key unavailable"}\n'
-            '  recovery:      check the OS keychain, then run `daecore doctor`'
-        )
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-        # A locked store has no readable memory and cannot speak for its
-        # index either way — the readiness block says exactly that instead of
-        # implying a missing index.
-        readiness = HealthReadiness(memory='locked', index='unavailable', chunk_count=0)
-        return _with_readiness(
-            _s._wrap_with_banner(
-                'health', body, 0, elapsed_ms, count_label=('chunk', 'chunks'),
-            ),
-            readiness,
-            _health_packet(overall='unavailable', readiness=readiness, components={
-                'index': {'state': 'unavailable', 'path': None, 'generation': None, 'schema_version': None,
-                          'indexed_at': None, 'chunk_count': 0},
-                'memory': {'state': 'locked'},
-                'storage': {'state': 'locked', 'index_path': None, 'free_bytes': None, 'total_bytes': None,
-                            'reason': locked.reason or 'master key unavailable'},
-            }, insights=[{'code': 'store_locked', 'severity': 'failed',
-                          'action': 'check the OS keychain, then run `daecore doctor`'}], duration_ms=elapsed_ms),
-        )
-    building = _s.index_build_in_progress()
-    profile = storage.read_index_profile(config.index_path)
-    resolved_index_path = profile.resolved_index_path
-    if not profile.exists:
-        memory = _s._memory_health_block(config)
-        body = (
-            f"index missing at {resolved_index_path}\n"
-            + ("first build in progress — serving empty until ready\n" if building
-               else "run `daecore refresh` to build it\n")
-            + memory.text
-        )
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-        readiness = HealthReadiness(
-            memory=memory.posture,
-            index='building' if building else 'missing',
-            chunk_count=0,
-        )
-        return _with_readiness(
-            _s._wrap_with_banner(
-                'health',
-                body,
-                0,
-                elapsed_ms,
-                count_label=('chunk', 'chunks'),
-            ),
-            readiness,
-            _health_packet(overall='degraded' if building else 'unavailable', readiness=readiness, components={
-                'index': {'state': 'building' if building else 'missing', 'path': str(resolved_index_path),
-                          'generation': None, 'schema_version': None, 'indexed_at': None, 'chunk_count': 0},
-                'memory': {'state': memory.posture},
-                'storage': {'state': 'ready', 'index_path': str(resolved_index_path), 'reason': None,
-                            **_disk(resolved_index_path.parent)},
-            }, insights=[] if building else [{'code': 'index_missing', 'severity': 'failed',
-                                              'action': 'run `daecore refresh` to build the index'}],
-                duration_ms=elapsed_ms),
-        )
-    chunk_count = profile.chunk_count
-    embedder_model = profile.embedder_model or '?'
-    embedder_dim = profile.embedder_dim or '?'
-    schema_version = profile.schema_version or '?'
-    config_hash = profile.index_config_hash or '(unstamped)'
-    indexed_at = profile.indexed_at
-    last_index_duration_ms = profile.last_index_duration_ms
-    per_source = _render_source_counts(profile.source_counts)
-
-    if indexed_at:
-        try:
-            ago = time.time() - float(indexed_at)
-            human = (
-                f"{int(ago)}s ago" if ago < 60 else
-                f"{int(ago/60)}m ago" if ago < 3600 else
-                f"{int(ago/3600)}h ago" if ago < 86400 else
-                f"{int(ago/86400)}d ago"
-            )
-        except ValueError:
-            human = '?'
+        memory_state = 'locked'
+        notices.append({'code': 'store_locked', 'message': locked.reason or 'The memory store is locked.',
+                        'action': 'Check the OS keychain, then run daecore doctor.'})
     else:
-        human = '?'
+        memory = server._memory_health_block()
+        memory_state, memory_counts = memory.posture, memory.counts
+        if memory.error:
+            notices.append({**tool_notice('memory_store_unavailable', reason=memory.error),
+                            'action': 'Run daecore doctor --deep.'})
+        try:
+            profile = storage.read_index_profile(config.index_path)
+            index_state = ('building' if server.index_build_in_progress()
+                           else 'ready' if profile.exists else 'missing')
+            if profile.exists and (profile.schema_version != str(storage.SCHEMA_VERSION)
+                                   or profile.corpus_chunk_count is None):
+                index_state = 'unavailable'
+                notices.append({'code': 'index_schema_mismatch',
+                                'message': 'The index needs rebuilding for the current runtime.',
+                                'action': 'Run daecore refresh --all.'})
+            if not profile.exists and index_state != 'building':
+                notices.append({'code': 'index_missing', 'message': 'No corpus index is available.',
+                                'action': 'Run daecore refresh.'})
+        except Exception as exc:  # Index failure must not hide canonical memory readiness.
+            notices.append({**tool_notice('corpus_index_unavailable', reason=f'{type(exc).__name__}: {exc}'),
+                            'action': 'Run daecore doctor --deep.'})
 
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+    disk_counts = {'free_bytes': None, 'total_bytes': None}
+    if profile is not None:
+        import shutil
 
-    memory = _s._memory_health_block(config)
-    index_base_line = (
-        f"  index_base:    {config.index_path}\n"
-        if profile.generation is not None
-        else ''
-    )
-    from daecore.retrieval.dense import capacity_snapshot
+        try:
+            disk = shutil.disk_usage(profile.resolved_index_path.parent.resolve())
+            disk_counts = {'free_bytes': disk.free, 'total_bytes': disk.total}
+        except OSError:
+            pass  # Unknown disk availability stays null.
 
-    capacity = assess_capacity(chunk_count, observation=capacity_snapshot(getattr(_s._state._searcher, '_dense_cache_owner', None)))
-    scale_line = (
-        f"  capacity:      {capacity.state} — {capacity.notice}\n"
-        if capacity.notice is not None
-        else f"  capacity:      {capacity.state}\n"
-    ) + (
-        f"  dense_strategy: {capacity.strategy} (verified through "
-        f"{capacity.verified_max_chunks or 'unset'}, designed through {capacity.design_max_chunks or 'unset'} chunks)\n"
-    )
-    from daecore.retrieval.dense import DENSE_CACHE
-    from daecore.retrieval.prefix_selection import calibration_status
-    from daecore.retrieval.query_cache import QUERY_EMBEDDINGS
+    pending = memory_counts.get('pending_updates')
+    failed = memory_counts.get('failed_updates')
+    memory_search = {'pending_updates': pending, 'failed_updates': failed, 'consistency': 'not_checked'}
+    if pending:
+        memory_search['oldest_pending_seconds'] = memory_counts.get('oldest_pending_seconds')
+    if failed:
+        notices.append({'code': 'projection_failed', 'message': 'Some saved memory changes exhausted search-publication retries.',
+                        'action': 'Run daecore doctor --deep.'})
+    if memory_counts.get('held_records'):
+        memory_search['held_records'] = memory_counts['held_records']
+        notices.append(tool_notice('memory_record_unreadable'))
 
-    cache = QUERY_EMBEDDINGS.snapshot()
-    dense_cache = DENSE_CACHE.snapshot()
-    calibration = calibration_status()
-    calibration_line = calibration['status']
-    if calibration.get('reason'):
-        calibration_line += ' — ' + calibration['reason']
-    body = (
-        f"daecore health\n"
-        f"  index_path:    {resolved_index_path}\n"
-        f"{index_base_line}"
-        f"  generation:    {profile.generation if profile.generation is not None else 'legacy'}\n"
-        f"  config:        {config.config_path or '(default)'}\n"
-        f"  chunk_count:   {chunk_count}\n"
-        f"  index_status:  {'building (first index in progress)' if building else 'ready'}\n"
-        f"  embedder:      {embedder_model} (dim={embedder_dim})\n"
-        f"  index_config_hash: {config_hash}\n"
-        f"  reranker:      {config.reranker_model}\n"
-        f"  calibration_asset: {calibration_line}\n"
-        f"  schema_version: {schema_version}\n"
-        "  fusion:        reciprocal rank fusion\n"
-        f"  indexed_at:    {human}\n"
-        f"  last_index_duration: {_format_duration_ms(last_index_duration_ms)}\n"
-        f"{scale_line}"
-        f"  query_cache:   {cache['hits']} hits, {cache['misses']} misses, "
-        f"{cache['coalesced']} shared loads, {cache['evictions']} evictions, "
-        f"{cache['invalidations']} invalidations, {cache['bypasses']} bypasses, {cache['bytes']} bytes\n"
-        f"  dense_cache:   {dense_cache['hits']} hits, {dense_cache['misses']} misses, "
-        f"{dense_cache['coalesced']} shared loads, {dense_cache['evictions']} evictions, "
-        f"{dense_cache['bytes']} of {dense_cache['capacity_bytes']} bytes\n"
-        f"{memory.text}\n"
-        f"  per source:\n{per_source}"
-    )
-    elapsed_ms = (time.perf_counter() - t0) * 1000
-    from daecore.observability.rolling import RERANK_ATTEMPTS, rerank_degraded_count
-    from daecore.retrieval.candidate_cache import ACTIVITY_BODIES, FIRST_STAGE, RERANK_SCORES
-
-    reranks = RERANK_ATTEMPTS.snapshot()
-    rerank_degraded = rerank_degraded_count(reranks)
-    insights = []
-    if calibration['status'] == 'rejected':
-        insights.append({'code': 'calibration_rejected', 'severity': 'attention', 'evidence': calibration.get('reason'),
-                         'action': 'reinstall the release package; recall serves uncalibrated top-3 meanwhile'})
-    if capacity.state == 'capacity_blocked':
-        insights.append({'code': 'capacity_blocked', 'severity': 'attention', 'evidence': capacity.as_dict(),
-                         'action': 'reduce the served population or raise the code budget; dense reloads every query'})
-    if rerank_degraded > 1:
-        insights.append({'code': 'rerank_degradation_objective_breached', 'severity': 'attention',
-                         'evidence': reranks, 'action': 'review the last 1,000 rerank attempts; run `daecore doctor` for current faults'})
-    indexed_at_epoch = _as_float(indexed_at)
-    components = {
-        'index': {'state': 'building' if building else 'ready', 'path': str(resolved_index_path),
-                  'generation': _as_int(profile.generation), 'schema_version': _as_int(profile.schema_version),
-                  'indexed_at': indexed_at_epoch, 'chunk_count': chunk_count},
-        'corpus': {'state': 'ready' if chunk_count else 'empty', 'chunk_count': chunk_count,
-                   'sources': len(profile.source_counts)},
-        'memory': {'state': memory.posture},
-        'embedder': {'state': 'configured', 'model': profile.embedder_model, 'dimension': _as_int(profile.embedder_dim)},
-        'reranker': {'state': 'degraded' if rerank_degraded > 1 else 'configured', 'model': config.reranker_model,
-                     'attempts': int(reranks['count']), 'degraded': int(rerank_degraded)},
-        'classifier': {'state': 'configured', 'bundle': getattr(CLASSIFIER_BUNDLE, 'bundle_id', None)},
-        'selector': {'state': calibration['status'], 'mappings': _as_int(calibration.get('mappings')),
-                     'reason': calibration.get('reason')},
-        'storage': {'state': 'ready', 'index_path': str(resolved_index_path), 'reason': None,
-                    **_disk(resolved_index_path.parent)},
-        'freshness': {'state': 'ready', 'indexed_at': indexed_at_epoch,
-                      'last_index_duration_ms': _as_float(last_index_duration_ms)},
-        'scale': {'state': capacity.state, 'strategy': capacity.strategy,
-                  'verified_max_chunks': capacity.verified_max_chunks,
-                  'design_max_chunks': capacity.design_max_chunks},
+    packet = {
+        **envelope('health', outcome='healthy', duration_ms=0),
+        'readiness': {'memory': memory_state, 'index': index_state},
+        'content': {'corpus_chunks': profile.corpus_chunk_count if profile is not None else None,
+                    'current_memories': memory_counts.get('current_memories')},
+        'memory_search': memory_search,
+        'models': {}, 'selector': {'state': 'unavailable'},
+        'storage': disk_counts, 'performance': health_windows(), 'faults': FAULTS.snapshot(),
     }
-    overall = 'degraded' if insights or building or memory.posture != 'ready' else 'healthy'
-    readiness = HealthReadiness(
-        memory=memory.posture,
-        index='building' if building else 'ready',
-        # The same count the text above prints. A first build still serves
-        # empty, but that is what the `building` posture says; zeroing the
-        # count here would make the two surfaces of one observation
-        # disagree, and `index_populated` already refuses to call a
-        # building index a corpus.
-        chunk_count=chunk_count,
-    )
-    return _with_readiness(
-        _s._wrap_with_banner(
-            'health',
-            body,
-            chunk_count,
-            elapsed_ms,
-            count_label=('chunk', 'chunks'),
-        ),
-        readiness,
-        _health_packet(
-            overall=overall, readiness=readiness, components=components,
-            identity={'generation': profile.generation, 'schema_version': profile.schema_version,
-                      'index_config_hash': profile.index_config_hash, 'embedder': profile.embedder_model,
-                      'reranker': config.reranker_model, 'dense_strategy': capacity.strategy,
-                      'calibration': calibration['status']},
-            population={'chunk_count': chunk_count, 'sources': dict(sorted(profile.source_counts.items()))},
-            caches={'query_vectors': cache, 'dense': dense_cache,
-                    'first_stage': FIRST_STAGE.snapshot(), 'rerank_scores': RERANK_SCORES.snapshot(),
-                    'activity_bodies': ACTIVITY_BODIES.snapshot()},
-            capacity=capacity.as_dict(), insights=insights, duration_ms=elapsed_ms,
-        ),
-    )
+    if not locked.locked:
+        from daecore.inference.profile import ModelRole, active_profile, effective_suspect
+        from daecore.retrieval.prefix_selection import calibration_status
+
+        active = active_profile()
+        suspect = effective_suspect(active) or {}
+        groups = {'embedder': (ModelRole.CORPUS_EMBEDDING, ModelRole.QUERY_EMBEDDING),
+                  'reranker': (ModelRole.RERANKING,),
+                  'classifier': (ModelRole.BULK_CLASSIFICATION, ModelRole.WRITE_CLASSIFICATION)}
+        for name, roles in groups.items():
+            placements = [active.profile.placement(role) for role in roles]
+            packet['models'][name] = {
+                'model': placements[0].model_id,
+                'state': ('degraded' if any(role.value in suspect for role in roles) else
+                          'configured' if any(p.served for p in placements) else 'disabled'),
+                'configured_routes': {p.role.value: p.provider for p in placements},
+            }
+        if active.provenance == 'corrupt' or suspect:
+            notices.append({'code': 'execution_profile_degraded',
+                            'message': active.detail or 'A model provider is marked degraded.',
+                            'action': 'Run daecore doctor for the affected provider and repair.'})
+        calibration = calibration_status()
+        packet['selector'] = {'state': calibration['status']}
+        if calibration.get('reason'):
+            packet['selector']['reason'] = calibration['reason']
+        if calibration['status'] != 'loaded':
+            notices.append({'code': 'calibration_unavailable', 'message': 'Adaptive selection is unavailable; recall uses its fallback.',
+                            'action': 'Run daecore doctor.'})
+
+    if profile is not None and profile.exists:
+        from daecore.retrieval.capacity import assess_capacity
+        from daecore.retrieval.dense import capacity_snapshot
+
+        owner = getattr(server._state._searcher, '_dense_cache_owner', None)
+        capacity = assess_capacity(profile.chunk_count, observation=capacity_snapshot(owner))
+        packet['capacity'] = asdict(capacity)
+        packet['capacity'].pop('chunk_count')
+        packet['index'] = {
+            'generation': profile.generation,
+            'schema_version': _number(profile.schema_version, int),
+            'indexed_at': _number(profile.indexed_at, float),
+            'last_index_duration_ms': _number(profile.last_index_duration_ms, float),
+        }
+        if capacity.state == 'capacity_blocked':
+            notices.append({'code': 'capacity_blocked', 'message': capacity.notice,
+                            'action': 'Reduce the served population or increase the search cache budget.'})
+    live_rerank = getattr(server._state._searcher, 'rerank_degradation', None)
+    if live_rerank is not None and packet['models'].get('reranker'):
+        packet['models']['reranker']['state'] = 'degraded'
+        notices.append({'code': str(live_rerank.code), 'message': str(live_rerank.message)})
+    if packet['performance']['rerank_attempts']['objective']['breached']:
+        if packet['models'].get('reranker', {}).get('state') == 'configured':
+            packet['models']['reranker']['state'] = 'recent_degradation'
+        notices.append({'code': 'rerank_degradation_objective_breached',
+                        'message': 'Repeated recent reranker attempts degraded.', 'action': 'Run daecore doctor.'})
+    if notices:
+        packet['notices'] = notices
+    packet['outcome'] = ('unavailable' if memory_state != 'ready' and index_state != 'ready' else
+                         'degraded' if notices or index_state != 'ready' or memory_state != 'ready' else 'healthy')
+    readiness = HealthReadiness(memory=memory_state, index=index_state,
+                                chunk_count=profile.chunk_count if index_state in {'ready', 'building'} and profile is not None else 0)
+    return tool_result(packet, meta={HEALTH_READINESS_META_KEY: readiness.as_metadata()})

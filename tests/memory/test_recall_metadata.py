@@ -14,10 +14,10 @@ from daecore.retrieval.context_composer import (
     compose_context_bundle,
     context_items,
     prepare_memory_context,
-    render_context_bundle,
 )
 from daecore.retrieval.prefix_selection import select_prefix
 from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.recall_packet import packaged
 
 
 def _config(root: Path):
@@ -74,8 +74,8 @@ def test_usage_state_is_preserved_for_inspection_without_repeating_it_in_recall(
         bundle = compose_context_bundle(
             'CUDA reranker CPU allowance', prefix.items, selection=prefix.metadata(), memory_context=memory_context,
         )
-        rendered = render_context_bundle(bundle)
-        assert 'continuity:' not in rendered and 'not yet used' not in rendered
+        packet = packaged(bundle)
+        assert 'lifecycle' not in packet['items'][0]
         from daecore.memory.evidence_inspection import inspect_memory
 
         inspected = inspect_memory(item['memory_id'], store=store, now=now)
@@ -83,6 +83,6 @@ def test_usage_state_is_preserved_for_inspection_without_repeating_it_in_recall(
         assert inspected['lifecycle']['credited_deliveries'] == 0
         assert inspected['lifecycle']['last_credited_at'] is None
         assert inspected['record']['created_at'].startswith('2026-09-05')
-        assert ' id=mem_' not in rendered
-        assert f'<evidence id="{item["memory_id"]}"' in rendered
+        assert packet['items'][0]['reference'] == item['memory_id']
+        assert 'memory_id' not in packet['items'][0]
         store.close()

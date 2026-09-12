@@ -11,6 +11,7 @@ Composer, the historical snapshot, and the degraded-store path.
 """
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -556,7 +557,7 @@ def test_mcp_reports_rejected_calibration_without_losing_ranked_evidence(fused_r
     monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration', rejected)
     body = _text(srv.recall('passage memory'))
     assert 'Relevance calibration was rejected' in body
-    assert body.count('<evidence ') == 3
+    assert len(json.loads(body)['items']) == 3
     assert len(reranker.calls) == 1
 
 
@@ -567,8 +568,8 @@ def test_mcp_marks_below_threshold_fill_separately(fused_recall, monkeypatch):
         .9 if text.startswith('corpus passage 0 ') else .1 for text in passages
     ))
     body = _text(srv.recall('passage memory'))
-    assert body.count('<evidence ') == 3
-    assert body.count('best available') == 2
+    assert len(json.loads(body)['items']) == 3
+    assert sum(item.get('best_available') is True for item in json.loads(body)['items']) == 2
 
 
 @pytest.mark.parametrize('scope', ['resolved', 'absent', 'outside', 'disabled'])
@@ -631,7 +632,8 @@ def test_mcp_unknown_named_workspace_does_not_fall_back_or_run_inference(fused_r
 
     monkeypatch.setattr(srv, '_embed', unexpected_embedding)
     body = _text(srv.recall('passage memory', workspaces=['unknown']))
-    assert body.startswith('ERROR: invalid_request: unknown workspace')
+    assert json.loads(body)['code'] == 'invalid_request'
+    assert json.loads(body)['error'].startswith('unknown workspace')
     assert not reranker.calls
 
 
@@ -649,7 +651,7 @@ def test_unresolved_workspace_uses_the_existing_memory_only_model_staging_fallba
     assert 'memory note' in body
     assert 'memory_embedder_unavailable' in body
     assert 'corpus_workspace_unresolved' in body
-    assert not body.startswith('ERROR:')
+    assert json.loads(body)['ok'] is True
     assert 'corpus passage' not in body
     assert len(reranker.calls) == 1
 
@@ -676,11 +678,11 @@ def test_recent_context_keeps_canonical_memory_when_the_corpus_index_cannot_open
 
     monkeypatch.setattr(srv, '_get_searcher', unavailable)
     response = _make_recent_context_tool()()
-    result = response.structured_content
+    result = json.loads(response.content[0].text)
     assert result['ok'] is True
     assert {item['reference'] for item in result['items']} == {_memory_ref(i) for i in range(6)}
-    assert result['degradations'] == ['corpus_index_unavailable']
-    assert 'Notice: corpus_index_unavailable' in _text(response)
+    assert [n['code'] for n in result['notices']] == ['corpus_index_unavailable']
+    assert result['outcome'] == 'degraded'
     assert not reranker.calls
 
 
@@ -747,7 +749,7 @@ def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypat
 
     assert len(reranker.calls) == 1
     # One flat packet, both channels inside it, no grouping to reorder them.
-    assert f'id="{_memory_ref(0)}"' in body
+    assert _memory_ref(0) in [item['reference'] for item in json.loads(body)['items']]
     assert 'corpus passage' in body
     assert logged['channel_status']['corpus']['delivered_rows'] > 0
     assert logged['channel_status']['memory']['delivered_rows'] == 1
@@ -775,7 +777,7 @@ def test_recall_still_degrades_visibly_when_the_store_is_unavailable(
     body = _text(srv.recall('how does the deploy pipeline work?'))
 
     assert len(reranker.calls) == 1
-    assert 'Returned evidence' in body
+    assert json.loads(body)['items']
     assert 'memory_store_unavailable' in body
     assert 'corpus passage' in body
 
@@ -835,8 +837,8 @@ def test_recall_as_of_resolves_history_over_the_fused_results(
     body = _text(srv.recall('how does the deploy pipeline work?', as_of='2020-01-01'))
     assert len(reranker.calls) == 1
     assert applied['selected_count'] == 3
-    assert '3 outside the period' in body
-    assert 'historical items earn no lifecycle credit' in body
+    assert json.loads(body)['as_of']['out_of_period'] == 3
+    assert json.loads(body)['as_of']['applied'] is True
 
 
 def test_recall_reconstituting_corpus_keeps_one_pass(fused_recall, monkeypatch):
@@ -902,9 +904,9 @@ def test_timeline_public_tool_threads_dates_and_scope_without_inference(fused_re
     index.execute("UPDATE chunks SET corpus_date='2026-09-02' WHERE memory_id IS NULL")
     index.commit()
     monkeypatch.setattr(srv, '_embed', lambda *_: pytest.fail('timeline must not embed'))
-    output = _make_timeline_recall_tool().__wrapped__(
+    output = json.loads(_make_timeline_recall_tool().__wrapped__(
         'corpus', from_date='2026-09-02', to_date='2026-09-02', ctx=None,
-    ).structured_content
+    ).content[0].text)
     assert output['ok'] is True
     assert len(output['items']) == 6
     assert {item['workspace_id'] for item in output['items']} == {'ws-test'}
@@ -924,11 +926,11 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
     tool = _make_recent_context_tool()
     assert set(inspect.signature(tool).parameters) == {'ctx'}
     before = srv._get_memory_store().backend.record_revision()
-    first = tool.__wrapped__(ctx=None).structured_content
+    first = json.loads(tool.__wrapped__(ctx=None).content[0].text)
     assert first['ok'] is True
     assert len(first['items']) == 10
     assert {item['workspace_id'] for item in first['items'] if item['reference'].startswith('corp_')} == {'ws-test'}
-    second = tool.__wrapped__(ctx=None).structured_content
+    second = json.loads(tool.__wrapped__(ctx=None).content[0].text)
     assert {k: v for k, v in second.items() if k != 'duration_ms'} == {k: v for k, v in first.items() if k != 'duration_ms'}
     assert reranker.calls == []
     assert srv._get_memory_store().backend.record_revision() == before
@@ -945,7 +947,7 @@ def test_native_recall_repeats_execution_and_focus_changes_only_presentation(fus
                         lambda response, **kwargs: receipts.append(kwargs) or response)
     for focus in (*FOCUS_VALUES, 'general'):
         body = _text(srv.recall('memory and corpus evidence', focus=focus))
-        assert 'Returned evidence (3, in retrieval order)' in body
+        assert len(json.loads(body)['items']) == 3
     assert len(reranker.calls) == len(FOCUS_VALUES) + 1
     assert all(call == reranker.calls[0] for call in reranker.calls)
     assert embeddings == ['memory and corpus evidence'] * (len(FOCUS_VALUES) + 1)
@@ -964,7 +966,7 @@ def test_native_query_accounting_includes_every_computed_candidate(fused_recall,
     monkeypatch.setattr(reranker, 'rerank', scores)
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **kwargs: logged.update(kwargs))
     body = _text(srv.recall('memory and corpus evidence'))
-    assert 'Returned evidence (3, in retrieval order)' in body
+    assert len(json.loads(body)['items']) == 3
     assert len(logged['results']) == len(reranker.calls[0]) == 12
     assert len({row.get('memory_id') or row['chunk_id'] for row in logged['results']}) == 12
     delivered = [row for row in logged['results'] if row['shown'] == 'delivered']
@@ -1002,8 +1004,9 @@ def test_historical_storage_failure_does_not_present_current_text_as_history(fus
     monkeypatch.setattr(backend, 'query_snapshot', historical_failure)
     body = _text(srv.recall('memory and corpus evidence', as_of='2020-01-01'))
     assert len(reads) == 2
-    assert 'Historical context unavailable (historical_unavailable); showing current evidence.' in body
-    assert 'This request earns no lifecycle credit.' in body
+    assert json.loads(body)['as_of']['applied'] is False
+    assert json.loads(body)['as_of']['reason'] == 'historical_unavailable'
+    assert json.loads(body)['as_of']['applied'] is False
     assert 'retry' not in body
     assert _memory_text(0) in body
 
@@ -1056,8 +1059,8 @@ def test_historical_fallback_never_credits_or_reuses_retired_current_evidence(fu
     before = len(reranker.calls)
     body = _text(srv.recall('memory and corpus evidence', as_of='2020-01-01'))
     assert eligibility == [True, False]
-    assert 'showing current evidence' in body
-    assert 'This request earns no lifecycle credit.' in body
+    assert json.loads(body)['as_of']['applied'] is False
+    assert json.loads(body)['as_of']['applied'] is False
     assert 'corpus passage' in body
     if change == 'retired_head':
         assert _memory_ref(0) not in body
@@ -1083,7 +1086,9 @@ def test_composer_budget_refusal_is_a_typed_service_failure(fused_recall, monkey
     from daecore.server.search.service import execute_search
 
     srv, _ = fused_recall()
-    monkeypatch.setattr('daecore.retrieval.context_composer.CONTEXT_BUDGET_CHARS', 10)
+    # Refuse when even one evidence character cannot fit. Metadata now has
+    # its own packet budget, so a ten-character text allowance is valid.
+    monkeypatch.setattr('daecore.retrieval.context_composer.CONTEXT_BUDGET_CHARS', 0)
     result = execute_search(RetrievalRequest.search('evidence', cwd=srv._extract_request_cwd(None))).response
     assert not result.ok and result.code == 'composition_failed'
     assert not result.items

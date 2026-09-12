@@ -262,43 +262,22 @@ def _degradation_notices(
     rerank_degradation,
     memory_context: dict[str, Any],
 ) -> list[dict[str, Any]]:
+    from daecore.server.notices import tool_notice
+
     notices: list[dict[str, Any]] = []
     if sealed_excluded_count:
-        notices.append({
-            'code': 'sealed_corpus_excluded',
-            'count': sealed_excluded_count,
-            'message': (
-                f'{sealed_excluded_count} sealed source chunk(s) were excluded '
-                'from current-state retrieval.'
-            ),
-        })
+        notices.append(tool_notice('sealed_corpus_excluded', count=sealed_excluded_count))
     if embedder_degradation:
-        notices.append({
-            'code': embedder_degradation,
-            'message': (
-                'The query embedder was unavailable, so eligible channels used '
-                'lexical relevance only.'
-            ),
-        })
+        notices.append(tool_notice(embedder_degradation))
     if corpus_index_degradation:
-        notices.append({
-            'code': corpus_index_degradation,
-            'message': (
-                'No verified retrieval index could be read; ranked results '
-                'from the affected channels are unavailable.'
-            ),
-        })
+        notices.append(tool_notice(corpus_index_degradation))
     if rerank_degradation is not None:
         notices.append({
             'code': str(getattr(rerank_degradation, 'code', _RERANK_DEGRADED)),
             'message': str(getattr(rerank_degradation, 'message', _RERANK_DEGRADED)),
         })
     if memory_context.get('degraded'):
-        notices.append({
-            'code': 'memory_channel_degraded',
-            'reason': memory_context.get('degradation_reason'),
-            'message': 'The memory channel served with reduced coverage.',
-        })
+        notices.append(tool_notice('memory_channel_degraded', reason=memory_context.get('degradation_reason')))
     return notices
 
 
@@ -469,17 +448,15 @@ def execute_search(
         rerank_degradation=rerank_degradation,
         memory_context=memory_context,
     )
-    if calibration_error:
-        notices.append({'code': 'calibration_rejected', 'reason': calibration_error,
-                        'message': 'Relevance calibration was rejected; returning best-available evidence.'})
-    if corpus_selection is not None and corpus_selection.state == 'unresolved':
-        from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE, unresolved_notice
+    from daecore.server.notices import tool_notice
 
-        notices.append({
-            'code': CORPUS_UNRESOLVED_CODE,
-            'reason': corpus_selection.reason,
-            'message': unresolved_notice(corpus_selection.reason, corpus_selection.display_name),
-        })
+    if calibration_error:
+        notices.append(tool_notice('calibration_rejected', reason=calibration_error))
+    if corpus_selection is not None and corpus_selection.state == 'unresolved':
+        from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE
+
+        notices.append(tool_notice(CORPUS_UNRESOLVED_CODE, reason=corpus_selection.reason,
+                                   display_name=corpus_selection.display_name))
     memory_attempted = bool(memory_context.get('attempted'))
     shared_degradations = [
         code

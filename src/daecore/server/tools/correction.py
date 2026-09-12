@@ -11,7 +11,7 @@ record live with lowered confidence, the agent retires or replaces it outright
 Writes are synchronous against `MemoryStore` — the same pattern as the admin
 conflict tools and the content migration, not the WAL path `remember` uses
 (SAC mutates an existing record / mints a single replacement; it is low-volume
-relative to free-form remember). The @mcp.tool() decorators fire at import time
+relative to free-form remember). The @mcp.tool(structured_output=False) decorators fire at import time
 against the `mcp` instance created in daecore.server.__init__.
 """
 from __future__ import annotations
@@ -37,26 +37,22 @@ from daecore.server.packets import (
 from daecore.server.tool_runtime import mcp_tool_guard
 
 
-def _finish(factory, text: str, *, started: float, outcome: str, code: str | None = None,
+def _finish(factory, *, started: float, outcome: str, code: str | None = None,
             error: str | None = None, retryable: bool = False, **fields):
-    """The readable text once, the typed packet beside it; ``isError`` when ``code`` is set."""
-    return tool_result(text, factory(outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
+    """One correction package; ``isError`` when ``code`` is set."""
+    return tool_result(factory(outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
                                      duration_ms=(time.perf_counter() - started) * 1000, **fields))
 
 
 def _failed(factory, code: str, message: str, *, started: float, refused: bool = False, **fields):
     """A validation error or an authority refusal, with its text unchanged."""
-    return _finish(factory, ('REFUSED: ' if refused else 'ERROR: ') + message, started=started,
+    return _finish(factory, started=started,
                    outcome='refused' if refused else 'error', code=code, error=message, **fields)
 
 
 def _preflight_refusal(factory, refusal, *, started: float, **fields):
-    return _finish(factory, refusal.as_text(), started=started, outcome='refused', code=refusal.code,
+    return _finish(factory, started=started, outcome='refused', code=refusal.code,
                    error=refusal.message, **fields)
-
-
-def _bounded(reason: str) -> str:
-    return reason[:120] + ('…' if len(reason) > 120 else '')
 
 
 def _resolve_corpus_evidence_ref(ref: str) -> str | None:
@@ -89,7 +85,7 @@ def _projection_wakeup_deferred(server_module) -> bool:
         return True
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @mcp_tool_guard('supersede_memory')
 def supersede_memory(
     target_memory_id: str,
@@ -157,8 +153,7 @@ def supersede_memory(
     from daecore.time_utils import utc_now
 
     started = time.perf_counter()
-    packet = functools.partial(correction_packet, 'supersede_memory', action='supersede',
-                               mode='retire' if new_content is None else 'replace')
+    packet = functools.partial(correction_packet, 'supersede_memory')
     if not target_memory_id or not isinstance(target_memory_id, str):
         return _failed(packet, 'invalid_request', "target_memory_id must be a non-empty string.", started=started)
     if not correction_reason or not isinstance(correction_reason, str):
@@ -183,8 +178,7 @@ def supersede_memory(
     assert prepared.correction_reason is not None
     correction_reason = prepared.correction_reason
     evidence_refs = list(prepared.evidence_refs)
-    packet = functools.partial(packet, target_ids=[target_memory_id], reason=_bounded(correction_reason),
-                               evidence_refs=evidence_refs, mode='retire' if new_content is None else 'replace')
+    packet = functools.partial(packet, target_ids=[target_memory_id])
     target = store.get(target_memory_id)
     if target is None:
         return _failed(packet, 'not_found', f"memory record {target_memory_id!r} not found.", started=started)
@@ -327,35 +321,16 @@ def supersede_memory(
     # projection obligations atomically. Projection is derived and retryable.
     wakeup_deferred = _projection_wakeup_deferred(_s)
 
-    if result['mode'] == 'replace':
-        body = (
-            f"Superseded `{target_memory_id}` → replaced by `{result['winner_id']}`\n"
-            f"  correction_id: {result['correction_id']}\n"
-            f"  reason: {_bounded(correction_reason)}\n"
-            f"  reverse anytime: revert_correction({result['correction_id']!r})"
-        )
-    else:
-        body = (
-            f"Retired `{target_memory_id}` from recall (preserved on disk)\n"
-            f"  correction_id: {result['correction_id']}\n"
-            f"  reason: {_bounded(correction_reason)}\n"
-            f"  reverse anytime: revert_correction({result['correction_id']!r})"
-        )
-    warnings = ['projection_wakeup_deferred'] if wakeup_deferred else []
-    if wakeup_deferred:
-        body += '\n  warning: projection_wakeup_deferred'
-    return _finish(packet, _s._wrap_with_banner(
-        'supersede_memory',
-        body,
-        hits=1,
-        ms=None,
-        count_label=('correction', 'corrections'),
-    ), started=started, outcome='replaced' if result['mode'] == 'replace' else 'retired',
-        mode=result['mode'], correction_id=result['correction_id'], target_ids=[result['target_id']],
-        winner_id=result.get('winner_id'), warnings=warnings)
+    from daecore.server.notices import tool_notices
+
+    return _finish(packet, started=started,
+                   outcome='replaced' if result['mode'] == 'replace' else 'retired',
+                   correction_id=result['correction_id'], target_ids=[result['target_id']],
+                   reference=result.get('winner_id'),
+                   notices=tool_notices(['projection_wakeup_deferred'] if wakeup_deferred else []))
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @mcp_tool_guard('merge_memories')
 def merge_memories(
     target_memory_ids: list[str],
@@ -423,7 +398,7 @@ def merge_memories(
     from daecore.time_utils import utc_now
 
     started = time.perf_counter()
-    packet = functools.partial(correction_packet, 'merge_memories', action='merge', mode='merge')
+    packet = functools.partial(correction_packet, 'merge_memories')
     if not isinstance(target_memory_ids, list) or not all(
         isinstance(t, str) and t for t in target_memory_ids
     ):
@@ -463,8 +438,7 @@ def merge_memories(
     assert prepared.correction_reason is not None
     correction_reason = prepared.correction_reason
     evidence_refs = list(prepared.evidence_refs)
-    packet = functools.partial(packet, target_ids=distinct, reason=_bounded(correction_reason),
-                               evidence_refs=evidence_refs)
+    packet = functools.partial(packet, target_ids=distinct)
 
     # Pre-mint validation of EVERY target (cheap deterministic guards before any
     # mint): exists, generated, not already retired, one shared workspace
@@ -608,28 +582,14 @@ def merge_memories(
 
     wakeup_deferred = _projection_wakeup_deferred(_s)
 
-    merged = ', '.join(f'`{t}`' for t in result['target_ids'])
-    body = (
-        f"Merged {len(result['target_ids'])} memories → `{result['winner_id']}`\n"
-        f"  merged: {merged}\n"
-        f"  correction_id: {result['correction_id']}\n"
-        f"  reason: {_bounded(correction_reason)}\n"
-        f"  reverse anytime: revert_correction({result['correction_id']!r})"
-    )
-    warnings = ['projection_wakeup_deferred'] if wakeup_deferred else []
-    if wakeup_deferred:
-        body += '\n  warning: projection_wakeup_deferred'
-    return _finish(packet, _s._wrap_with_banner(
-        'merge_memories',
-        body,
-        hits=1,
-        ms=None,
-        count_label=('merge', 'merges'),
-    ), started=started, outcome='merged', correction_id=result['correction_id'],
-        target_ids=list(result['target_ids']), winner_id=result['winner_id'], warnings=warnings)
+    from daecore.server.notices import tool_notices
+
+    return _finish(packet, started=started, outcome='merged', correction_id=result['correction_id'],
+                   target_ids=list(result['target_ids']), reference=result['winner_id'],
+                   notices=tool_notices(['projection_wakeup_deferred'] if wakeup_deferred else []))
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @mcp_tool_guard('revert_correction')
 def revert_correction(
     correction_id: str,
@@ -668,8 +628,7 @@ def revert_correction(
     from daecore.memory.correction import revert_correction as _revert_correction
 
     started = time.perf_counter()
-    packet = functools.partial(correction_packet, 'revert_correction', action='revert', mode='revert',
-                               reason=None if not isinstance(reason, str) or not reason else _bounded(reason))
+    packet = functools.partial(correction_packet, 'revert_correction')
     if not correction_id or not isinstance(correction_id, str):
         return _failed(packet, 'invalid_request', "correction_id must be a non-empty string.", started=started)
     packet = functools.partial(packet, correction_id=correction_id)
@@ -702,34 +661,14 @@ def revert_correction(
     restored_ids = result.get('target_ids') or [result['target_id']]
     wakeup_deferred = _projection_wakeup_deferred(_s)
 
-    if result.get('mode') == 'merge':
-        body = (
-            f"Reverted merge `{correction_id}`\n"
-            f"  restored {len(restored_ids)}: {', '.join(f'`{t}`' for t in restored_ids)}\n"
-            f"  consolidated record retired: {result['replacement_retired']}"
-        )
-    else:
-        body = (
-            f"Reverted correction `{correction_id}`\n"
-            f"  restored: `{result['target_id']}` "
-            f"(attention={result['restored_attention']})\n"
-            f"  replacement retired: {result['replacement_retired']}"
-        )
-    warnings = ['projection_wakeup_deferred'] if wakeup_deferred else []
-    if wakeup_deferred:
-        body += '\n  warning: projection_wakeup_deferred'
-    return _finish(packet, _s._wrap_with_banner(
-        'revert_correction',
-        body,
-        hits=1,
-        ms=None,
-        count_label=('revert', 'reverts'),
-    ), started=started, outcome='reverted', target_ids=list(restored_ids), restored_ids=list(restored_ids),
-        winner_id=result.get('winner_id'), restored_attention=result.get('restored_attention'),
-        replacement_retired=bool(result.get('replacement_retired')), warnings=warnings)
+    from daecore.server.notices import tool_notices
+
+    return _finish(packet, started=started, outcome='reverted', restored=list(restored_ids),
+                   retired=[result['winner_id']] if result.get('replacement_retired') else [],
+                   notices=tool_notices(['projection_wakeup_deferred'] if wakeup_deferred else []))
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @mcp_tool_guard('annotate_memory')
 def annotate_memory(
     target_memory_id: str,
@@ -763,7 +702,7 @@ def annotate_memory(
             Omit when none are available; these references are supporting
             evidence, not additional annotation targets.
 
-    Returns: a confirmation with the note and the record's annotation count.
+    Returns: a confirmation with the exact annotated reference.
     """
     import daecore.server as _s
     from daecore.memory.action_preflight import (
@@ -778,10 +717,10 @@ def annotate_memory(
     )
 
     started = time.perf_counter()
-    packet = functools.partial(annotation_packet, note_chars=len(content) if isinstance(content, str) else 0)
+    packet = annotation_packet
     if not target_memory_id or not isinstance(target_memory_id, str):
         return _failed(packet, 'invalid_request', "target_memory_id must be a non-empty string.", started=started)
-    packet = functools.partial(packet, target_id=target_memory_id)
+    packet = functools.partial(packet, reference=target_memory_id)
     if not content or not isinstance(content, str):
         return _failed(packet, 'invalid_request', "content must be a non-empty annotation.", started=started)
 
@@ -800,8 +739,7 @@ def annotate_memory(
     assert prepared.content is not None
     content = prepared.content
     evidence_refs = list(prepared.evidence_refs)
-    packet = functools.partial(packet, target_id=target_memory_id, note_chars=len(content),
-                               evidence_refs=evidence_refs)
+    packet = functools.partial(packet, reference=target_memory_id)
     target = store.get(target_memory_id)
     if target is None:
         return _failed(packet, 'not_found', f"memory record {target_memory_id!r} not found.", started=started)
@@ -816,7 +754,7 @@ def annotate_memory(
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
 
     try:
-        result = annotate_record(
+        annotate_record(
             store,
             target_memory_id,
             content=content,
@@ -829,15 +767,4 @@ def annotate_memory(
         return _failed(packet, 'correction_failed', str(e), started=started,
                        retryable=isinstance(e, StoreAccessBusyError))
 
-    body = (
-        f"Annotated `{target_memory_id}`\n"
-        f"  {_bounded(content)}\n"
-        f"  annotations on record: {result['annotation_count']}"
-    )
-    return _finish(packet, _s._wrap_with_banner(
-        'annotate_memory',
-        body,
-        hits=1,
-        ms=None,
-        count_label=('annotation', 'annotations'),
-    ), started=started, outcome='annotated', annotation_count=result['annotation_count'])
+    return _finish(packet, started=started, outcome='annotated')

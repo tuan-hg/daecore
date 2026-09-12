@@ -1,0 +1,36 @@
+"""Shared agent-facing meanings for tool notice codes."""
+
+_MESSAGES = {
+    'projection_wakeup_deferred': 'Saved durably; search publication will resume on the next background retry.',
+    'near_duplicate_probe_unavailable': 'Saved without the similarity check; an existing memory may express the same claim.',
+    'corpus_index_unavailable': 'No verified retrieval index could be read; coverage from the affected channels is unavailable.',
+    'corpus_embedder_unavailable': 'The query embedder was unavailable, so eligible channels used lexical relevance only.',
+    'memory_embedder_unavailable': 'The query embedder was unavailable, so eligible channels used lexical relevance only.',
+    'memory_store_unavailable': 'Memory could not be searched. An empty result does not establish that no matching memory exists.',
+    'memory_record_unreadable': 'An unreadable memory was excluded. Coverage is incomplete; run daecore doctor --deep.',
+    'memory_channel_degraded': 'The memory channel served with reduced coverage.',
+    'source_index_building': 'The source index is being built; source coverage is incomplete.',
+    'calibration_rejected': 'Relevance calibration was rejected; returning best-available evidence.',
+}
+
+
+def tool_notice(code: str, *, reason=None, count=None, display_name=None) -> dict:
+    if code == 'corpus_workspace_unresolved':
+        from daecore.workspace.scope import unresolved_notice
+
+        message = unresolved_notice(reason, display_name)
+    elif code == 'sealed_corpus_excluded':
+        message = f'{count} sealed source chunk(s) were excluded from current-state retrieval.'
+    else:
+        message = _MESSAGES.get(code, f'The operation reported {code}; check health for details.')
+    result = {'code': code, 'message': message}
+    if reason is not None:
+        result['reason'] = reason
+    if count is not None:
+        result['count'] = count
+    return result
+
+
+def tool_notices(codes) -> list[dict]:
+    """Preserve each notice once; an unknown notice never breaks a saved write."""
+    return [tool_notice(code) for code in dict.fromkeys(str(code) for code in codes)]

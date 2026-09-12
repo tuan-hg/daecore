@@ -295,6 +295,8 @@ class IndexProfile:
     indexed_at: str | None
     last_index_duration_ms: str | None
     source_counts: dict[str, int]
+    # Corpus occurrences exclude projected memories; unknown on unsupported layouts.
+    corpus_chunk_count: int | None
     # When the pointer that published this generation was installed — i.e. the
     # last atomic flip, not when the generation FILE was written. ``None`` for
     # an unactivated base database that has never been published as a generation.
@@ -678,6 +680,7 @@ def read_index_profile(
             indexed_at=None,
             last_index_duration_ms=None,
             source_counts={},
+            corpus_chunk_count=0,
             pointer_created_at=pointer_created_at,
         )
     # The active generation can receive committed projection writes after
@@ -689,8 +692,12 @@ def read_index_profile(
     from daecore import storage as _pkg
 
     conn = _pkg.open_db(resolved)
-    conn.execute('PRAGMA query_only=ON')
     try:
+        conn.execute('PRAGMA query_only=ON')
+        conn.execute('BEGIN')
+        columns = {row[1] for row in conn.execute('PRAGMA table_info(chunks)')}
+        corpus_count = (int(conn.execute('SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0])
+                        if 'memory_id' in columns else None)
         return IndexProfile(
             index_path=base,
             resolved_index_path=resolved,
@@ -704,10 +711,14 @@ def read_index_profile(
             indexed_at=get_meta(conn, 'indexed_at'),
             last_index_duration_ms=get_meta(conn, 'last_index_duration_ms'),
             source_counts=get_chunk_counts_by_source(conn),
+            corpus_chunk_count=corpus_count,
             pointer_created_at=pointer_created_at,
         )
     finally:
-        conn.close()
+        try:
+            conn.rollback()
+        finally:
+            conn.close()
 
 
 def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:

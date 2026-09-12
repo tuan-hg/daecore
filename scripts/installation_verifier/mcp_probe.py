@@ -85,16 +85,15 @@ def _parse_route(value: str) -> tuple[str, str]:
 def _ok(result, *, tool: str) -> bool:
     if result.is_error:
         return False
-    body = '\n'.join(
-        block.text for block in result.content if getattr(block, 'type', None) == 'text'
-    ).strip()
-    if not body or body.startswith('ERROR:'):
+    if len(result.content) != 1 or result.content[0].type != 'text':
         return False
-    if tool == 'recent_context':
-        payload = result.structured_content
-        return (isinstance(payload, dict) and payload.get('ok') is True
-                and payload.get('tool') == tool and isinstance(payload.get('items'), list))
-    return True
+    try:
+        payload = json.loads(result.content[0].text)
+    except ValueError:
+        return False
+    return (isinstance(payload, dict) and payload.get('ok') is True
+            and payload.get('tool') == tool
+            and (tool not in {'recent_context', 'recall'} or isinstance(payload.get('items'), list)))
 
 
 def _initial_result(first_call: str) -> dict[str, object]:

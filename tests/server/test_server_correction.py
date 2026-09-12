@@ -3,6 +3,7 @@
 Field-validation pins plus end-to-end retire/replace/revert against a temp store,
 mirroring test_server_conflict_validation.py's harness.
 """
+import json
 import os
 import tempfile
 import types
@@ -170,7 +171,7 @@ class SyncRecordIndexTests(unittest.TestCase):
 class SupersedeValidationTests(_CorrectionToolCase):
     def test_rejects_empty_target(self):
         result = _text(self.server.supersede_memory(target_memory_id='', correction_reason='x'))
-        self.assertEqual(result, 'ERROR: target_memory_id must be a non-empty string.')
+        self.assertEqual(json.loads(result)['error'], 'target_memory_id must be a non-empty string.')
 
     def test_rejects_empty_reason(self):
         result = _text(self.server.supersede_memory(target_memory_id=mem_ref('x'), correction_reason=''))
@@ -194,7 +195,7 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
         self.assertFalse(after.is_current)          # retired from recall
         self.assertIsNotNone(after.invalid_at)      # validity interval closed
         self.assertIsNone(after.superseded_by)      # pure retire — no successor
-        self.assertIn('Retired', result)
+        self.assertEqual(json.loads(result)['outcome'], 'retired')
         self.assertIn('corr_', result)
 
     def test_replace_authors_corrected_record(self):
@@ -213,7 +214,7 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
         winner = store.get(after.superseded_by)
         self.assertTrue(winner.is_current)
         self.assertEqual(winner.metadata.get('_sac_corrects'), rec.id)
-        self.assertIn('replaced by', result)
+        self.assertEqual(json.loads(result)['outcome'], 'replaced')
 
     def test_projection_wakeup_failure_does_not_recast_a_committed_correction(self):
         from unittest import mock
@@ -269,7 +270,7 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
             correction_reason='try',
         ))
 
-        self.assertIn('REFUSED', result)
+        self.assertEqual(json.loads(result)['outcome'], 'refused')
         self.assertIn('corpus evidence', result)
         self.assertIn('editing its source', result)
         self.assertEqual(
@@ -291,7 +292,7 @@ class RevertToolTests(_CorrectionToolCase):
         result = _text(self.server.revert_correction(correction_id=f'  {cid}  '))
 
         self.assertTrue(self._fresh_store().get(rec.id).is_current)
-        self.assertIn('Reverted correction', result)
+        self.assertEqual(json.loads(result)['outcome'], 'reverted')
 
     def test_revert_of_pure_retire_restores_the_record(self):
         # A pure retire closes the interval with NO successor. The retire
@@ -323,11 +324,11 @@ class RevertToolTests(_CorrectionToolCase):
         store = self._fresh_store()
         self.assertTrue(store.get(rec.id).is_current)
         self.assertFalse(store.get(winner_id).is_current)
-        self.assertIn('replacement retired: True', result)
+        self.assertEqual(json.loads(result)['retired'], [winner_id])
 
     def test_revert_rejects_empty_id(self):
         result = _text(self.server.revert_correction(correction_id=''))
-        self.assertEqual(result, 'ERROR: correction_id must be a non-empty string.')
+        self.assertEqual(json.loads(result)['error'], 'correction_id must be a non-empty string.')
 
     def test_revert_unknown_correction_errors(self):
         result = _text(self.server.revert_correction(correction_id=corr_ref('nope')))
@@ -361,7 +362,7 @@ class AnnotateToolTests(_CorrectionToolCase):
         )
         self.assertEqual(entry['content'], 'canonical says 10s')
         self.assertEqual(entry['evidence_refs'], [evidence.id])
-        self.assertIn('Annotated', result)
+        self.assertEqual(json.loads(result)['outcome'], 'annotated')
         self.assertNotIn('[', result)
 
     def test_annotate_accepts_a_freshly_written_record(self):
@@ -380,7 +381,7 @@ class AnnotateToolTests(_CorrectionToolCase):
         ))
 
         after = self._fresh_store().get(rec.id)
-        self.assertIn('Annotated', result)
+        self.assertEqual(json.loads(result)['outcome'], 'annotated')
         self.assertEqual(after.content, rec.content)
         self.assertEqual(after.tier_mode, rec.tier_mode)
         self.assertEqual(after.dormant_at, rec.dormant_at)
@@ -401,8 +402,8 @@ class AnnotateToolTests(_CorrectionToolCase):
         ))
 
         after = self._fresh_store().get(rec.id)
-        self.assertIn('Retired', correction)
-        self.assertIn('Annotated', result)
+        self.assertEqual(json.loads(correction)['outcome'], 'retired')
+        self.assertEqual(json.loads(result)['outcome'], 'annotated')
         self.assertFalse(after.is_current)
         self.assertEqual(
             after.metadata['annotations'][0]['content'],
@@ -422,7 +423,7 @@ class AnnotateToolTests(_CorrectionToolCase):
         ))
 
         entry = self._fresh_store().get(rec.id).metadata['annotations'][0]
-        self.assertIn('Annotated', result)
+        self.assertEqual(json.loads(result)['outcome'], 'annotated')
         self.assertEqual(entry['content'], 'checked in deployment')
         # The typed reference is the whole reference: no wrapper, deduplicated.
         self.assertEqual(entry['evidence_refs'], [evidence.id])
@@ -432,7 +433,7 @@ class AnnotateToolTests(_CorrectionToolCase):
             target_memory_id=corp_ref('canonical fact'),
             content='x',
         ))
-        self.assertIn('REFUSED', result)
+        self.assertEqual(json.loads(result)['outcome'], 'refused')
         self.assertIn('corpus evidence', result)
 
     def test_imported_record_is_annotatable(self):
@@ -460,7 +461,7 @@ class AnnotateToolTests(_CorrectionToolCase):
             target_memory_id=rec.id, content='source context remains useful',
         ))
         after = self._fresh_store().get(rec.id)
-        self.assertIn('Annotated', result)
+        self.assertEqual(json.loads(result)['outcome'], 'annotated')
         self.assertEqual(
             after.metadata['annotations'][0]['content'],
             'source context remains useful',
@@ -529,7 +530,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
                 new_content='Port is 3000.',
             ))
 
-        self.assertIn('ERROR', result)
+        self.assertEqual(json.loads(result)['outcome'], 'error')
         recs = self._fresh_store()._backend.read_records()
         self.assertTrue(recs[rec.id].is_current)  # target not retired
         winners = [r for r in recs.values()
@@ -568,14 +569,14 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
                 target_memory_id=target.id, correction_reason='replace it',
                 new_content='Port is 3000.',
             ))
-        self.assertIn('ERROR', r1)
+        self.assertEqual(json.loads(r1)['outcome'], 'error')
 
         # Retry, no fault injected: exact-dup re-finds the hidden winner.
         r2 = _text(self.server.supersede_memory(
             target_memory_id=target.id, correction_reason='replace it',
             new_content='Port is 3000.',
         ))
-        self.assertIn('Superseded', r2)
+        self.assertEqual(json.loads(r2)['outcome'], 'replaced')
 
         recs = self._fresh_store()._backend.read_records()
         winners = [r for r in recs.values()
@@ -614,7 +615,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
                 new_content='Port is 3000.',  # collapses onto `bystander`
             ))
 
-        self.assertIn('ERROR', result)
+        self.assertEqual(json.loads(result)['outcome'], 'error')
         after = self._fresh_store().get(bystander.id)
         self.assertTrue(after.is_current)  # bystander NOT retired
 
@@ -652,7 +653,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
                 new_content=concurrent.content,
             ))
 
-        self.assertIn('ERROR', result)
+        self.assertEqual(json.loads(result)['outcome'], 'error')
         self.assertFalse(observed['winner_created'])
 
     def test_similarity_match_cannot_become_a_supersession_winner(self):
@@ -672,7 +673,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             new_content=replacement,
         ))
 
-        self.assertIn('Superseded', result)
+        self.assertEqual(json.loads(result)['outcome'], 'replaced')
         after = self._fresh_store()
         winner = after.get(memory_id(replacement))
         self.assertIsNotNone(winner)
@@ -704,7 +705,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
                 new_content='Port is 3000.',  # fresh mint → winner_created=True
             ))
 
-        self.assertIn('ERROR', result)
+        self.assertEqual(json.loads(result)['outcome'], 'error')
         recs = self._fresh_store()._backend.read_records()
         winners = [r for r in recs.values()
                    if r.content == 'Port is 3000.' and r.id != target.id]
@@ -744,7 +745,7 @@ class MergeToolTests(_CorrectionToolCase):
             correction_reason='consolidate log sinks',
         ))
 
-        self.assertIn('Merged 2 memories', result)
+        self.assertEqual(json.loads(result)['outcome'], 'merged')
         self.assertIn('corr_', result)
         after = self._fresh_store()
         self.assertFalse(after.get(a.id).is_current)
@@ -788,7 +789,7 @@ class MergeToolTests(_CorrectionToolCase):
                 correction_reason='merge them',
             ))
 
-        self.assertIn('ERROR', result)
+        self.assertEqual(json.loads(result)['outcome'], 'error')
         self.assertFalse(observed['winner_created'])
 
     def test_similarity_match_cannot_become_a_merge_winner(self):
@@ -809,7 +810,7 @@ class MergeToolTests(_CorrectionToolCase):
             correction_reason='combine the production procedure',
         ))
 
-        self.assertIn('Merged 2 memories', result)
+        self.assertEqual(json.loads(result)['outcome'], 'merged')
         after = self._fresh_store()
         winner = after.get(memory_id(replacement))
         self.assertIsNotNone(winner)
@@ -837,7 +838,7 @@ class MergeToolTests(_CorrectionToolCase):
         self.assertTrue(after.get(a.id).is_current)
         self.assertTrue(after.get(b.id).is_current)
         self.assertFalse(after.get(winner_id).is_current)
-        self.assertIn('Reverted merge', result)
+        self.assertEqual(json.loads(result)['outcome'], 'reverted')
 
     def test_merge_rejects_fewer_than_two_distinct(self):
         a = self._fresh_store().remember('Solo.').record
@@ -872,7 +873,7 @@ class MergeToolTests(_CorrectionToolCase):
             new_content='Merged.',
             correction_reason='y',
         ))
-        self.assertIn('REFUSED', result)
+        self.assertEqual(json.loads(result)['outcome'], 'refused')
         self.assertIn('corpus evidence', result)
         self.assertTrue(self._fresh_store().get(a.id).is_current)  # untouched
 
@@ -938,13 +939,13 @@ class TerminalCollapseGuardTests(_CorrectionToolCase):
                 target_memory_ids=[a.id, b.id], new_content='Merged AB.',
                 correction_reason='merge',
             ))
-        self.assertIn('ERROR', r1)
+        self.assertEqual(json.loads(r1)['outcome'], 'error')
 
         r2 = _text(self.server.merge_memories(
             target_memory_ids=[a.id, b.id], new_content='Merged AB.',
             correction_reason='merge',
         ))
-        self.assertIn('Merged 2 memories', r2)
+        self.assertEqual(json.loads(r2)['outcome'], 'merged')
         recs = self._fresh_store()._backend.read_records()
         winners = [r for r in recs.values()
                    if r.content == 'Merged AB.' and r.id not in (a.id, b.id)]
@@ -991,9 +992,9 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         # `source_projection` label here would claim an owned memory is
         # mirrored content the external source governs. The exact reference
         # sits on the evidence fence, the coordinates on the label line.
-        self.assertIn('1. owned_memory', result)
-        self.assertIn(f'<evidence id="{old.id}">', result)
-        self.assertIn('As of 2026-02-01', result)
+        self.assertEqual(json.loads(result)['items'][0]['kind'], 'owned_memory')
+        self.assertEqual(json.loads(result)['items'][0]['reference'], old.id)
+        self.assertEqual(json.loads(result)['as_of']['requested'], '2026-02-01')
 
     def test_as_of_surfaces_dormant_record_without_reviving_it(self):
         from datetime import datetime, timedelta
@@ -1028,7 +1029,7 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         ))
         result = self._recall(
             query='canaryword predword', as_of='2026-02-01')
-        self.assertNotIn(f'<evidence id="{old.id}"', result)
+        self.assertNotIn(old.id, [item['reference'] for item in json.loads(result)['items']])
         self.assertNotIn('The cache layer uses predword.', result)
 
 

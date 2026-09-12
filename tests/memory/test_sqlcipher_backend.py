@@ -140,6 +140,70 @@ class SqlcipherBackendTests(unittest.TestCase):
         finally:
             backend.close()
 
+    def test_health_counts_currency_backlog_and_holds_without_decoding(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        from daecore.memory.projection_outbox import MAX_PROJECTION_ATTEMPTS
+        from daecore.memory.record_holds import PayloadFailure, create_hold
+
+        backend = self._backend()
+        try:
+            active, dormant, retired = [_make_record(i) for i in range(3)]
+            dormant = replace(dormant, dormant_at=dormant.updated_at)
+            retired = replace(retired, invalid_at=retired.updated_at)
+            commit_test_records(backend, [active, dormant, retired])
+            conn = backend._connection()
+            conn.execute("UPDATE records SET payload = '{' WHERE id = ?", (active.id,))
+            create_hold(conn, record_id=active.id, raw_payload='{',
+                        failure=PayloadFailure('payload_json_invalid', None), current_runtime_identity='test')
+            backend._enqueue_projection_core(conn, active.id, 'delete')
+            conn.execute("UPDATE projection_outbox SET attempts = ?, enqueued_at = '2026-01-01T00:00:00Z' WHERE record_id = ?",
+                         (MAX_PROJECTION_ATTEMPTS, active.id))
+            conn.commit()
+            before = conn.total_changes
+            with patch.object(type(backend), '_decode_or_hold', side_effect=AssertionError('health decoded content')), \
+                 patch.object(type(backend), 'list_events', side_effect=AssertionError('health decoded events')):
+                counts = backend.health_counts()
+            self.assertEqual(counts['current_memories'], 2)  # dormant is current; retired is not
+            self.assertEqual(counts['held_records'], 1)
+            self.assertEqual(counts['pending_updates'], 3)
+            self.assertEqual(counts['failed_updates'], 1)
+            self.assertGreater(counts['oldest_pending_seconds'], 0)
+            self.assertEqual(conn.total_changes, before)
+            conn.execute('DELETE FROM projection_outbox')
+            conn.commit()
+            empty = backend.health_counts()
+            self.assertEqual(empty['pending_updates'], 0)
+            self.assertEqual(empty['failed_updates'], 0)
+            self.assertIsNone(empty['oldest_pending_seconds'])
+        finally:
+            backend.close()
+
+    def test_health_reads_committed_counts_even_when_every_recall_reader_is_busy(self):
+        from contextlib import ExitStack
+
+        from daecore.storage.read_pool import READ_POOL_CAPACITY, ReadPoolUnavailable
+
+        backend = self._backend()
+        try:
+            commit_test_records(backend, [_make_record(0)])
+            with ExitStack() as stack:
+                for _ in range(READ_POOL_CAPACITY):
+                    stack.enter_context(backend._query_readers.acquire())
+                with self.assertRaises(ReadPoolUnavailable):
+                    stack.enter_context(backend._query_readers.acquire())
+                conn = backend._connection()
+                conn.execute('BEGIN')
+                conn.execute('DELETE FROM records')
+                try:
+                    self.assertEqual(backend.health_counts()['current_memories'], 1)
+                    self.assertTrue(conn.in_transaction)
+                finally:
+                    conn.rollback()
+        finally:
+            backend.close()
+
     def test_record_batches_release_each_read_before_yield(self) -> None:
         backend = self._backend()
         try:

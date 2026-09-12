@@ -185,7 +185,7 @@ class RealMcpImportTests:
     def test_registered_remember_stamps_fallback_host_provenance(self):
         """The real registered call has one content-only trusted interface."""
         probe = (
-            "import asyncio, os, tempfile\n"
+            "import asyncio, json, os, tempfile\n"
             "from pathlib import Path\n"
             "with tempfile.TemporaryDirectory(dir=r'C:\\\\tmp') as raw:\n"
             "    os.environ['DAECORE_HOME'] = str(Path(raw) / 'home')\n"
@@ -201,10 +201,7 @@ class RealMcpImportTests:
             "        {'content': 'Registered fallback provenance proof'}, None\n"
             "    ))\n"
             "    body = result.content[0].text\n"
-            "    assert 'disposition: created' in body, body\n"
-            "    assert 'source: host-agent' in body, body\n"
-            "    assert result.structured_content['origin_subtype'] == 'host-agent', result\n"
-            "    assert result.structured_content['outcome'] == 'created', result\n"
+            "    assert json.loads(result.content[0].text)['outcome'] == 'created', result\n"
             "    record = srv._get_memory_store().list_records()[0]\n"
             "    assert record.origin_subtype == 'host-agent'\n"
             "    drainer = srv._state._outbox_drainer\n"
@@ -288,10 +285,7 @@ async def main():
                 listed = await session.list_tools()
                 names = [tool.name for tool in listed.tools]
                 for tool in listed.tools:
-                    schema = tool.output_schema or {{}}
-                    assert schema.get('type') == 'object', (tool.name, schema)
-                    assert {{'tool', 'ok', 'outcome', 'code', 'error', 'retryable'}} <= set(
-                        schema.get('required') or ()), (tool.name, schema)
+                    assert tool.output_schema is None, tool.name
                 assert set(names) == {{
                     "annotate_memory",
                     "health",
@@ -313,19 +307,19 @@ async def main():
                 assert capability_payload["intent_resolved"] is True
                 health = await session.call_tool("health", {{}})
                 assert not getattr(health, "isError", False), health
-                assert health.structured_content["tool"] == "health", health.structured_content
-                assert health.structured_content["ok"] is True, health.structured_content
+                assert json.loads(health.content[0].text)["tool"] == "health", json.loads(health.content[0].text)
+                assert json.loads(health.content[0].text)["ok"] is True, json.loads(health.content[0].text)
                 # Exercise a real read tool without making this transport smoke
                 # depend on a network model download. Model-backed retrieval is
                 # covered by its own integration tests; recent_context has no
                 # query embedding and still crosses the full MCP tool boundary.
                 history = await session.call_tool("recent_context", {{}})
                 assert not getattr(history, "isError", False), history
-                assert history.structured_content["tool"] == "recent_context", history.structured_content
-                assert history.structured_content["ok"] is True, history.structured_content
-                assert history.content[0].text.startswith('Recent context:'), history.content
-                assert all('text' not in item and 'excerpt' not in item
-                           for item in history.structured_content['items'])
+                assert json.loads(history.content[0].text)["tool"] == "recent_context", json.loads(history.content[0].text)
+                assert json.loads(history.content[0].text)["ok"] is True, json.loads(history.content[0].text)
+                assert len(history.content) == 1 and history.structured_content is None
+                assert all(isinstance(item['content'], str) and item['content']
+                           for item in json.loads(history.content[0].text)['items'])
                 remembered = await session.call_tool(
                     "remember",
                     {{"content": "Real registered MCP remember path preserves durable rights."}},
@@ -334,11 +328,10 @@ async def main():
                 remembered_text = "\\n".join(
                     getattr(block, "text", "") for block in remembered.content
                 )
-                assert "disposition: created" in remembered_text, remembered_text
                 assert "mem_" in remembered_text, remembered_text
-                packet = remembered.structured_content
+                packet = json.loads(remembered.content[0].text)
                 assert packet["tool"] == "remember" and packet["outcome"] == "created", packet
-                assert packet["memory_id"].startswith("mem_") and packet["committed"] is True, packet
+                assert packet["reference"].startswith("mem_") and packet["ok"] is True, packet
                 print("OK", len(names))
     finally:
         if pidfile.exists():

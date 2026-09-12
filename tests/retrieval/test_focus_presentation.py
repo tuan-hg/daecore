@@ -7,7 +7,7 @@ import pytest
 from pydantic import TypeAdapter
 
 from daecore.inference.classifier import CLASSIFIER_BUNDLE
-from daecore.retrieval.context_composer import compose_context_bundle, render_context_bundle
+from daecore.retrieval.context_composer import compose_context_bundle
 from daecore.retrieval.presentation import (
     FOCUS_VALUES,
     PresentedEvidence,
@@ -17,6 +17,7 @@ from daecore.retrieval.presentation import (
 )
 from daecore.server.packets import RECALL_PACKET_BUDGET_CHARS, recall_packet
 from tests._helpers.evidence_ids import corp_ref, mem_ref
+from tests._helpers.recall_packet import packaged
 
 
 def atom(i, *roles):
@@ -44,7 +45,7 @@ def test_focus_maps_point_to_original_positions_and_never_change_evidence():
     assert outputs['mechanism']['focus_map'] == {'mechanism': [3], 'trap': [3]}
     assert outputs['decision']['focus_map'] == {'constraint': [2], 'decision': [4]}
     assert outputs['constraint']['focus_map'] == {'constraint': [2]}
-    assert len({render_context_bundle(bundle) for bundle in outputs.values()}) == len(FOCUS_VALUES)
+    assert len({json.dumps(packaged(bundle)) for bundle in outputs.values()}) == len(FOCUS_VALUES)
     for bundle in outputs.values():
         assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
         assert [item['presentation']['rank'] for item in bundle['items']] == [1, 2, 3, 4]
@@ -64,9 +65,9 @@ def test_incomplete_or_unqualified_classifier_evidence_never_becomes_a_label(dam
     else:
         item['facet_posteriors']['decision'] = float('nan') if damage == 'nan' else True
     assert strict_roles(item) == []
-    rendered = render_context_bundle(compose([item], 'constraint'))
-    assert 'coverage is unknown' in rendered
-    assert 'Reading map:' not in rendered
+    packet = packaged(compose([item], 'constraint'))
+    assert packet['focus_coverage']['state'] == 'unclassified'
+    assert 'focus_map' not in packet
 
 
 def test_historical_focus_uses_returned_versions_not_the_current_head():
@@ -84,8 +85,9 @@ def test_candidate_coverage_does_not_promote_unreturned_evidence():
     bundle = compose_context_bundle('q', [returned], selection={'status': 'confident', 'depth': 1},
                                     focus='procedure', candidates=[returned, omitted])
     assert [item['chunk_id'] for item in bundle['items']] == [returned['chunk_id']]
-    assert omitted['chunk_id'] not in render_context_bundle(bundle)
-    assert 'label alone does not establish relevance' in render_context_bundle(bundle)
+    packet = packaged(bundle)
+    assert [row['reference'] for row in packet['items']] == [returned['chunk_id']]
+    assert packet['focus_coverage'] == result
 
 
 def test_broad_threshold_is_disclosed_and_unknown_candidate_coverage_is_omitted():
@@ -124,12 +126,14 @@ def test_twenty_heavy_items_keep_evidence_and_one_reference_each_in_a_bounded_pa
     before = copy.deepcopy(bundle)
     packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, as_of_status=None, duration_ms=1.)
     encoded = json.dumps(packet, ensure_ascii=False)
-    assert len(encoded) <= RECALL_PACKET_BUDGET_CHARS
+    metadata = {**packet, 'items': [{**item, 'content': ''} for item in packet['items']]}
+    assert len(json.dumps(metadata, ensure_ascii=False)) <= RECALL_PACKET_BUDGET_CHARS
+    assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
-    assert render_context_bundle(bundle).count('inspect_memory(reference)') == 1
+    assert packaged(bundle)['inspection_hint'].count('inspect_memory(reference)') == 1
     assert all(encoded.count(item['chunk_id']) == 1 for item in items)
     assert all('evidence_id' not in item and 'search_text_id' not in item for item in packet['items'])
-    assert 'facet_posteriors' not in encoded and 'provenance' not in encoded and 'classifier' not in encoded
+    assert all(not {'facet_posteriors', 'provenance', 'classifier'} & item.keys() for item in packet['items'])
     assert bundle == before
 
 
@@ -141,20 +145,19 @@ def test_important_warnings_survive_optional_metadata_reduction():
     bundle = compose([item], 'decision')
     shown = bundle['items'][0]['presentation']
     assert shown['corrected'] and shown['best_available']
-    text = render_context_bundle(bundle)
-    assert 'corrected' in text and 'low relevance confidence' in text
-    assert text.count('inspect_memory(reference)') == 1
-    assert '0.75' not in text
+    packet = packaged(bundle)
+    assert packet['items'][0]['corrected'] and packet['items'][0]['best_available']
+    assert packet['inspection_hint'].count('inspect_memory(reference)') == 1
+    assert 'usefulness_probability' not in packet['items'][0]
 
 
 @pytest.mark.parametrize('focus', FOCUS_VALUES)
-def test_presentation_budget_counts_the_actual_rendered_text(focus):
-    from daecore.retrieval.context_composer import PRESENTATION_BUDGET_CHARS
-
+def test_metadata_budget_counts_the_serialized_package_for_every_focus(focus):
     items = [atom(i, *FOCUS_VALUES[1:]) for i in range(20)]
     for item in items:
         item.update(source_path='source/' * 200, section_path='section/' * 150)
-    bundle = compose(items, focus)
-    actual = len(render_context_bundle(bundle)) - bundle['budget']['evidence_chars_used']
-    assert bundle['budget']['presentation_chars_used'] == actual
-    assert actual <= PRESENTATION_BUDGET_CHARS
+    packet = packaged(compose(items, focus))
+    assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
+    for item in packet['items']:
+        item['content'] = ''
+    assert len(json.dumps(packet, ensure_ascii=False)) <= RECALL_PACKET_BUDGET_CHARS

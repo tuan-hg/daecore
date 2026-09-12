@@ -310,36 +310,41 @@ debugging. Timeout and saturated-worker events are written to
 
 ### Tool results
 
-Every tool answers with one readable text block and one typed packet as
-`structuredContent`; its shape is the tool's published `outputSchema`
-(`src/daecore/server/packets.py`), and the SDK validates every result
-against it before it leaves the daemon. One envelope opens every packet:
-`tool`, `ok`, `outcome`, `code`, `error`, `retryable`,
-`duration_ms`. `ok` and `isError` say whether the call completed its work;
-`outcome` says what it found in the tool's own vocabulary (`served`, `empty`,
-`created`, `reaffirmed`, `retired`, `replaced`, `merged`, `reverted`,
-`annotated`, `healthy`, `degraded`, `unavailable`, ...). A validation error,
-an authority refusal, or a failure the tool answers itself returns `ok:
-false`, `isError: true`, a `code`, and an honest `retryable`; the text keeps
-its `ERROR: ...` or `REFUSED [...]` form. Refusals raised by the runtime guard
-(deadline, saturation, fences, a locked store) remain protocol errors, never
-packets. Evidence text appears once, in the text block: recall packets carry
-one reference and only relevant facts per item, plus a compact reading map,
-label coverage and notices. Detailed model scores, lifecycle history and source
-metadata are available through inspection; runtime diagnostics stay in health
-and internal telemetry. The structured recall packet is bounded to 8,000
-characters, independently of the 63,000-character evidence allowance and the
-3,000-character optional presentation allowance. Optional fields are omitted,
-not filled with null placeholders. Timeline and recent activity render escaped excerpts with dates,
-references, notices and continuation. Inspection renders full bodies once,
-with structured metadata pointing to the same evidence blocks; text-only
-hosts also receive the inspection metadata below those bodies. `health`
-additionally keeps the schema-1 readiness block in result `_meta` for
-install.
+Each tool answers in one self-contained JSON package in one MCP text block.
+Passages and their references are together in `items`; clients need no second
+field to obtain the evidence. There is no `structuredContent` mirror or MCP
+`outputSchema`. Daecore validates each package against the tool's return type
+before serialization, rejecting missing, mistyped or undeclared fields.
+
+The package starts with `tool`, `duration_ms`, `outcome`, and `ok`. Duration
+includes admission and tool work through response preparation, excluding network
+transfer. `outcome` names the result: served, empty, created, reaffirmed, retired,
+replaced, merged, reverted, annotated, healthy, degraded or unavailable. Answered
+failures add `code`, `error`, and `retryable`, and set MCP `isError`. Guard
+refusals before execution, such as deadline, saturation or a locked store,
+remain typed protocol errors.
+
+Recall returns each passage once as `content`, beside one `reference` and its
+relevant facts. A guide, focus map, coverage, notices and inspection hint appear
+once per response. Detailed model scores, lifecycle history and source metadata
+belong to inspection. Recall metadata is bounded to 8,000 serialized characters,
+independently of the composer's 63,000-character JSON-encoded evidence allowance. Optional facts are omitted
+when absent. Timeline and recent activity use the same content-and-reference
+shape with dates, bounded excerpts, notices and continuation when applicable.
+Inspection includes the complete body and requested history in its package.
+
+Health separates `corpus_chunks` from `current_memories`. It reads canonical
+counts and publication backlog in one database snapshot without decoding every
+record or lifecycle event. An empty backlog does not prove agreement with the
+search index; health labels that consistency check as unperformed. Model routes,
+selector availability, recent performance, faults, capacity and disk availability
+remain visible. Source inventories belong to `daecore reports stats`. Unknown
+measurements stay null. The small private readiness block in result `_meta`
+remains available to installation probes.
 
 ### Selection and evidence
 
-The selector chooses one prefix shared across corpus and memory. A fixed logistic calibration keeps passages with at least 75% estimated material relevance, up to 20. It fills short prefixes to three when available; only individually qualified owned results can earn lifecycle credit. The estimated precision calculation includes the entire delivered prefix. Calibration does not infer whether an agent used a result. Health reports calibration-asset availability; each recall reports whether a mapping matched its actual ranking pipeline. The composer preserves every selected identity and its order. Passages remain whole when they fit the 63,000-character evidence budget. A measured candidate delivered every selected passage whole on 99% of 970 queries (p50 9,035, p99 62,866, maximum 73,750 characters); candidate selection changes require that measurement to be repeated. Otherwise, marked excerpts use exact prefixes, preferring word boundaries; text with no usable word boundary retains a nonempty character prefix. Inspection returns the complete passage. Mandatory evidence metadata that cannot fit causes an explicit composition error. Pending writes are a separate bounded notice, never extra ranked results.
+The selector chooses one prefix shared across corpus and memory. A fixed logistic calibration keeps passages with at least 75% estimated material relevance, up to 20. It fills short prefixes to three when available; only individually qualified owned results can earn lifecycle credit. The estimated precision calculation includes the entire delivered prefix. Calibration does not infer whether an agent used a result. Health reports calibration-asset availability; each recall reports whether a mapping matched its actual ranking pipeline. The composer preserves every selected identity and its order. Passages remain whole when they fit the 63,000-character evidence budget. The earlier text-format replay delivered whole passages on 99% of 970 queries (p50 9,035, p99 62,866, maximum 73,750 characters). Those measurements are historical; the JSON format charges its actual escaping and has separate metadata coverage tests. Otherwise, marked excerpts use exact prefixes, preferring word boundaries; text with no usable word boundary retains a nonempty character prefix. Inspection returns the complete passage. Mandatory evidence metadata that cannot fit causes an explicit composition error. Pending writes are a separate bounded notice, never extra ranked results.
 
 Recall presents a source label, evidence kind, one exact inspection reference and
 necessary correction, confidence or shortening warnings. Detailed governance,

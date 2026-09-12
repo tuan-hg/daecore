@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import os
 import threading
 import time
@@ -227,10 +228,16 @@ def mcp_tool_guard(
             started = time.perf_counter()
             outcome = 'completed'
             try:
+                def execute():
+                    from daecore.server.packets import response_clock
+
+                    with response_clock(started, fn):
+                        return fn(*args, **kwargs)
+
                 result = run_mcp_tool(
                     tool_name,
                     ctx,
-                    lambda: fn(*args, **kwargs),
+                    execute,
                     breach_check=breach_check,
                     content_readiness=content_readiness,
                 )
@@ -894,7 +901,7 @@ def _result_outcome(result: Any) -> str:
     """
     if not getattr(result, 'is_error', False):
         return 'completed'
-    packet = getattr(result, 'structured_content', None) or {}
+    packet = json.loads(result.content[0].text)
     kind = 'refused' if packet.get('outcome') == 'refused' else 'error'
     code = packet.get('code')
     return f'{kind}:{code}' if code else kind

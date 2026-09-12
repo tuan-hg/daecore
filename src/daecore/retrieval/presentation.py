@@ -1,14 +1,12 @@
-"""Small, factual evidence labels shared by readable and structured recall."""
+"""Small, factual evidence labels for the recall package."""
 import math
-from html import escape
 from typing import NotRequired, TypedDict
 
 
-# Focus is caller-declared PRESENTATION intent. It selects headings and cue
+# Focus is caller-declared PRESENTATION intent. It selects the reading guide and cue
 # emphasis only: it never changes the query, candidates, scores, order,
 # delivered identities, or evidence excerpts. Omitted focus becomes `general`.
 class FocusProfile(TypedDict):
-    heading: str
     guide: str
     roles: tuple[str, ...]
 
@@ -16,36 +14,30 @@ class FocusProfile(TypedDict):
 FOCUS_PROFILES: dict[str, FocusProfile] = {
     'general': {
         'roles': (),
-        'heading': 'Relevant evidence',
         'guide': 'Use the evidence and its source; labels and past use do not establish truth.',
     },
     'decision': {
         'roles': ('decision', 'constraint'),
-        'heading': 'Choices and rationale',
         'guide': (
             'Read for the choice, stated reasons and alternatives. Check correction history when an earlier decision matters.'
         ),
     },
     'constraint': {
         'roles': ('constraint',),
-        'heading': 'Applicable requirements',
         'guide': 'Check what the requirement applies to, its source and exceptions before treating it as binding.',
     },
     'mechanism': {
         'roles': ('mechanism', 'trap'),
-        'heading': 'Mechanism and behavior',
         'guide': 'Trace inputs, behavior and dependencies. Trap labels point to passages that may describe failure conditions.',
     },
     'procedure': {
         'roles': ('procedure', 'constraint', 'trap'),
-        'heading': 'Procedure and steps',
         'guide': (
             'Read prerequisites, steps, checks and recovery in the source order. Constraint and trap labels flag related conditions, not verified instructions.'
         ),
     },
     'trap': {
         'roles': ('trap', 'mechanism', 'procedure'),
-        'heading': 'Failures and mitigations',
         'guide': (
             'Separate trigger, symptom and cause from the documented fix. Mechanism and procedure labels mark related explanations or actions.'
         ),
@@ -66,6 +58,7 @@ class PresentedEvidence(TypedDict):
     corrected: NotRequired[bool]
     best_available: NotRequired[bool]
     shortened: NotRequired[bool]
+    original_chars: NotRequired[int]
     historical_versions: NotRequired[int]
     metadata_omitted: NotRequired[bool]
 
@@ -190,6 +183,8 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
     ):
         if present:
             result[flag] = True
+    if result.get('shortened'):
+        result['original_chars'] = item['original_length']
     for field, limit in (('source_path', 160), ('section_path', 120)):
         if field == 'section_path' and focus == DEFAULT_FOCUS:
             continue
@@ -210,23 +205,6 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
         if item.get('annotations_summary'):
             result['annotations'] = len(item['annotations_summary'])
     return result
-
-
-def metadata_lines(item: PresentedEvidence) -> list[str]:
-    """Optional facts only; the evidence block owns its reference and warnings."""
-    lines = []
-    location = [item[key] for key in ('source_path', 'section_path') if item.get(key)]
-    if location:
-        lines.append('Source: ' + ' › '.join(location))
-    facts = []
-    for key, label in (('recorded_at', 'recorded'), ('revised_at', 'revised')):
-        if item.get(key):
-            facts.append(f'{label} {item[key]}')
-    if item.get('annotations'):
-        facts.append(f"{item['annotations']} attached note(s)")
-    if facts:
-        lines.append(' · '.join(facts))
-    return [escape(line, quote=False) for line in lines]
 
 
 # Removal order sacrifices secondary labels before the primary source citation.
@@ -252,22 +230,3 @@ def focus_map(items: list[dict], focus: str) -> dict[str, list[int]]:
         if any(passage.get('correction') for passage in passages):
             result.setdefault('corrected', []).append(rank)
     return result
-
-
-def focus_map_lines(mapping: dict[str, list[int]], focus: str, coverage: FocusCoverage | None = None) -> list[str]:
-    lines = []
-    if mapping:
-        lines.append('Reading map: ' + ' · '.join(
-            f"{role}: {', '.join(f'#{rank}' for rank in ranks)}" for role, ranks in mapping.items()))
-    if focus != DEFAULT_FOCUS and focus not in mapping:
-        state = coverage['state'] if coverage else 'not_identified'
-        if state == 'outside_returned':
-            count = coverage['candidates']['strong']
-            lines.append(f'{count} candidates had a strong {focus} label outside the returned results; the label alone does not establish relevance.')
-        elif state == 'possible':
-            lines.append(f'The broader classifier threshold identifies possible {focus} evidence; no strong label cleared the stricter threshold.')
-        elif state == 'unclassified':
-            lines.append(f'{focus.capitalize()} coverage is unknown: some passages lack usable classifier labels.')
-        else:
-            lines.append(f'No confident {focus} label identified in these results; this does not establish absence.')
-    return lines

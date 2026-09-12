@@ -369,8 +369,8 @@ def test_recent_context_probe_checks_the_tool_result_not_just_mcp_delivery(packe
     from mcp.types import CallToolResult
 
     result = CallToolResult.model_validate({
-        'isError': False, 'structuredContent': packet,
-        'content': [{'type': 'text', 'text': 'Recent activity\nNo changes.'}],
+        'isError': False,
+        'content': [{'type': 'text', 'text': json.dumps(packet)}],
     })
     assert mcp_probe._ok(result, tool='recent_context') is expected
     result.is_error = True

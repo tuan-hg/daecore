@@ -71,13 +71,13 @@ def test_operator_daecore_variables_never_reach_a_child(box, monkeypatch) -> Non
     run proves while still reporting a pass.
     """
     monkeypatch.setenv('DAECORE_HOME', str(Path.home() / '.daecore'))
-    monkeypatch.setenv('DAECORE_BANNER', '0')
+    monkeypatch.setenv('DAECORE_DEBUG', '0')
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
 
     env = sandbox.child_env(box)
 
     assert env['DAECORE_HOME'] == str(box.home)
-    assert 'DAECORE_BANNER' not in env
+    assert 'DAECORE_DEBUG' not in env
     assert 'DAECORE_RERANK_MODE' not in env
     assert sandbox.assert_no_ambient_leak(), (
         'the fixture set operator variables; the leak report must see them'

@@ -24,17 +24,10 @@ from daecore.server.packets import (
     RecallPacket,
     TimelinePacket,
     activity_packet,
-    chronology_result,
     recall_error_packet,
     recall_packet,
     timeline_packet,
     tool_result,
-)
-from daecore.server.search.degradation import (
-    CORPUS_EMBEDDER_UNAVAILABLE as _CORPUS_EMBEDDER_DEGRADATION,
-)
-from daecore.server.search.degradation import (
-    RERANK_DEGRADED as _RERANK_DEGRADED,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
 
@@ -43,16 +36,15 @@ from daecore.server.tool_runtime import mcp_tool_guard
 _RETRYABLE_CODES = frozenset({'cursor_stale', 'retrieval_busy', 'activity_changed'})
 
 
-def _recall_error(code: str, message: str, *, started: float, retryable: bool = False, text: str | None = None):
-    """An error result: unchanged readable text, ``isError`` set, a schema-valid packet."""
+def _recall_error(code: str, message: str, *, started: float, retryable: bool = False):
+    """A typed error package with ``isError`` set."""
     elapsed = (time.perf_counter() - started) * 1000
-    return tool_result(f'ERROR: {code}: {message}' if text is None else text,
-                       recall_error_packet(code, message, retryable=retryable, duration_ms=elapsed))
+    return tool_result(recall_error_packet(code, message, retryable=retryable, duration_ms=elapsed))
 
 
 def _invalid_request(message: str, *, started: float):
-    """Local argument validation keeps its bare ``ERROR: message`` text."""
-    return _recall_error('invalid_request', message, started=started, text=f'ERROR: {message}')
+    """Local validation uses the same error package as execution failures."""
+    return _recall_error('invalid_request', message, started=started)
 
 
 def _memory_query_log_row(
@@ -96,7 +88,7 @@ def _corpus_query_log_row(
     return row
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @mcp_tool_guard('recall', breach_check=True, content_readiness=True)
 def recall(
     query: str,
@@ -150,7 +142,6 @@ def recall(
         DEFAULT_FOCUS,
         FOCUS_VALUES,
         compose_context_bundle,
-        render_context_bundle,
     )
 
     t0 = time.perf_counter()
@@ -247,73 +238,23 @@ def recall(
                 reason = 'historical_unavailable'
             as_of_status = {'requested': as_of, 'applied': False, 'reason': reason}
 
-    operation_now = execution.operation_now or operation_now
     corpus_selection = execution.corpus_selection
     corpus_results = execution.corpus_results or []
     memory_context = execution.memory_context or {}
-    sealed_excluded_count = execution.sealed_excluded_count
-    rerank_degraded = execution.rerank_degradation
-    embedder_degradation = execution.embedder_degradation
     response_channels = execution.response.channels or {}
-    bundle['sealed_chunks_excluded'] = sealed_excluded_count
-    if rerank_degraded is not None:
-        bundle[_RERANK_DEGRADED] = {
-            'code': str(getattr(rerank_degraded, 'code', _RERANK_DEGRADED)),
-            'reason': str(getattr(rerank_degraded, 'reason', '')),
-        }
-    if embedder_degradation is not None:
-        bundle[_CORPUS_EMBEDDER_DEGRADATION] = True
-    if as_of_status is not None:
-        bundle['as_of'] = as_of_status
 
     from daecore.retrieval.context_composer import CompositionBudgetExceeded
 
     try:
         packet = recall_packet(
             response=execution.response, bundle=bundle, as_of_status=as_of_status,
+            index_building=not bundle['items'] and _s.index_build_in_progress(),
             duration_ms=(time.perf_counter() - t0) * 1000,
         )
     except CompositionBudgetExceeded:
         return _recall_error('composition_failed', 'Required recall notices exceed the response budget.', started=t0)
 
     delivered = list(bundle['items'])
-    body = render_context_bundle(bundle)
-    if packet.get('metadata_omitted'):
-        body += '\nSome structured metadata was omitted.'
-    from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE
-
-    for notice in execution.response.notices:
-        if notice['code'] in {CORPUS_UNRESOLVED_CODE, 'calibration_rejected'}:
-            body += '\n\n' + notice['message']
-    if not delivered and _s.index_build_in_progress():
-        body += '\n\nThe source index is being built; source coverage is incomplete.'
-    if embedder_degradation is not None:
-        body += (
-            f'\n\n{embedder_degradation}: the query embedder could not '
-            'run, so available evidence was ranked lexically (BM25). The results '
-            'shown are valid but semantic matches may be missing; retry after '
-            'the embedder recovers.'
-        )
-    if memory_context.get('degraded'):
-        body += (
-            "\n\nmemory_channel_degraded: "
-            f"{memory_context.get('degradation_reason')}."
-        )
-    if rerank_degraded is not None:
-        body += (
-            f'\n\n{getattr(rerank_degraded, "message", _RERANK_DEGRADED)} '
-            'The results shown are valid hybrid-fusion rankings.'
-        )
-    if as_of_status is not None:
-        if as_of_status['applied']:
-            body += (f"\n\nAs of {as_of}: {as_of_status['substituted']} selected slots resolved; "
-                     f"{as_of_status['out_of_period']} outside the period. "
-                     'Order is inherited from current relevance; historical items earn no lifecycle credit.')
-        else:
-            body += (f"\n\nHistorical context unavailable ({as_of_status['reason']}); showing current evidence. "
-                     'This request earns no lifecycle credit.')
-
-    elapsed_ms = (time.perf_counter() - t0) * 1000
     hits = len(delivered)
     from daecore.retrieval.presentation import evidence_reference
 
@@ -371,6 +312,7 @@ def recall(
     memory_delivered = sum(
         1 for item in delivered if item.get('channel') == 'generated_memory'
     )
+    elapsed_ms = (time.perf_counter() - t0) * 1000
     query_log.append_recall(
         tool='recall',
         query=query,
@@ -459,8 +401,9 @@ def recall(
     except Exception:  # noqa: BLE001 - a counter never breaks recall
         pass
     request_context = getattr(ctx, 'request_context', None)
-    body = prepare_return(
-        body, bundle=bundle,
+    result = tool_result(packet)
+    prepare_return(
+        result.content[0].text, bundle=bundle,
         request=getattr(request_context, 'request', None),
         request_id=getattr(request_context, 'request_id', None),
         requester=agent_runtime,
@@ -468,7 +411,7 @@ def recall(
         eligible=(bool(delivered) and as_of_dt is None
                   and bundle['selection']['status'] == 'confident'),
     )
-    return tool_result(body, packet)
+    return result
 
 
 
@@ -494,7 +437,7 @@ def _make_timeline_recall_tool():
         started = time.perf_counter()
 
         def failed(code: str, message: str):
-            return chronology_result(timeline_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
+            return tool_result(timeline_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
                                                code=code, error=message, retryable=code in _RETRYABLE_CODES))
 
         try:
@@ -533,7 +476,7 @@ def _make_timeline_recall_tool():
         except Exception:  # telemetry cannot break a successful read
             pass
         # Chronological delivery has no relevance probability or memory credit.
-        return chronology_result(timeline_packet(page, duration_ms=(time.perf_counter() - started) * 1000), page['items'])
+        return tool_result(timeline_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
 
     _tool.__name__ = 'recall_timeline'
     _tool.__doc__ = """Trace when a topic appeared or changed in documents and memory.
@@ -585,7 +528,7 @@ def _make_recent_context_tool():
         started = time.perf_counter()
 
         def failed(code: str, message: str):
-            return chronology_result(activity_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
+            return tool_result(activity_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
                                                code=code, error=message, retryable=code in _RETRYABLE_CODES))
 
         try:
@@ -629,7 +572,7 @@ def _make_recent_context_tool():
                              duration_ms=round((time.perf_counter() - started) * 1000, 1))
         except Exception:  # telemetry cannot break a successful read
             pass
-        return chronology_result(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000), page['items'])
+        return tool_result(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
 
     _tool.__name__ = 'recent_context'
     _tool.__doc__ = """See what changed recently when that is a real gap in the task.
@@ -660,8 +603,8 @@ def _register_recall_tools() -> None:
 
     `recall` registers itself through its own decorator above.
     """
-    mcp.tool(name='recall_timeline')(_make_timeline_recall_tool())
-    mcp.tool(name='recent_context')(_make_recent_context_tool())
+    mcp.tool(name='recall_timeline', structured_output=False)(_make_timeline_recall_tool())
+    mcp.tool(name='recent_context', structured_output=False)(_make_recent_context_tool())
 
 
 # Register the fixed recall tools immediately on import. The parent module

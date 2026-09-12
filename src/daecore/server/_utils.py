@@ -9,11 +9,10 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore.config import Config
-from daecore.memory.coordinates import Attention
 
 
 def _collect_terms(content: str, config: Config) -> list[str]:
@@ -62,86 +61,24 @@ def _count_lifecycle(records: list, derive) -> dict[str, int]:
     return counts
 
 
-def _format_counts(counts: dict[str, int]) -> str:
-    return ', '.join(f'{key}={counts[key]}' for key in sorted(counts))
-
-
 def _resource_json(payload: dict, *, compact: bool = False) -> str:
     if compact:
-        return json.dumps(
-            payload,
-            ensure_ascii=False,
-            separators=(",", ":"),
-            sort_keys=True,
-        )
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     return json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
 
 
 @dataclass(frozen=True, slots=True)
 class MemoryHealth:
-    """One memory observation, rendered for people and typed for machines.
-
-    Both halves come from this single read. Install decides readiness from
-    ``posture``; a second probe could observe a different store and disagree
-    with the text a person is looking at.
-    """
-
-    text: str
+    """Canonical availability and counts from one database snapshot."""
     posture: str
+    counts: dict = field(default_factory=dict)
+    error: str | None = None
 
 
-def _memory_health_block(config: Config) -> MemoryHealth:
-    """Observe the generated-memory store once for the `health` tool.
-
-    Generated memory lives outside the SQLite retrieval index. These stats
-    are kept separate from `chunk_count` so health does not imply memory
-    records are indexed corpus chunks.
-    """
+def _memory_health_block() -> MemoryHealth:
     try:
-        import daecore.server as _server
-        from daecore.time_utils import utc_now
+        import daecore.server as server
 
-        at = utc_now()
-        store = _server._get_memory_store()
-        records = store.list_records(include_inactive=True)
-        events = len(store.list_events())
-        from daecore.memory.projection_outbox import (
-            MAX_PROJECTION_ATTEMPTS,
-            summarize_pending,
-        )
-
-        pending = store.backend.pending_projection(limit=None)
-        backlog = summarize_pending(pending)
-        by_attention = _count_lifecycle(
-            records, lambda record: record.attention_state(at)
-        )
-        by_tier = _count_lifecycle(
-            records, lambda record: record.effective_tier(at)
-        )
-        current = sum(record.is_current for record in records)
-        active = sum(
-            record.is_current
-            and record.attention_state(at) is Attention.ACTIVE
-            for record in records
-        )
-        attention_summary = _format_counts(by_attention)
-        tier_summary = _format_counts(by_tier)
-        return MemoryHealth(
-            text=(
-                f"  memory_path:   {store.memory_dir}\n"
-                f"  memories:      {len(records)} records ({current} current, "
-                f"{active} active), "
-                f"{events} events\n"
-                f"  attention:     {attention_summary or '-'}\n"
-                f"  memory_tiers:  {tier_summary or '-'}\n"
-                f"  outbox_pending: {backlog.count} "
-                f"(failed>={MAX_PROJECTION_ATTEMPTS}: {backlog.failed_at_cap}, "
-                f"oldest: {backlog.oldest_enqueued_at or '-'})"
-            ),
-            posture='ready',
-        )
-    except Exception as exc:  # noqa: BLE001 — health should not fail on memory stats.
-        return MemoryHealth(
-            text=f"  memory:       unavailable ({type(exc).__name__}: {exc})",
-            posture='unavailable',
-        )
+        return MemoryHealth(posture='ready', counts=server._get_memory_store().backend.health_counts())
+    except Exception as exc:  # Health remains useful when memory is unavailable.
+        return MemoryHealth(posture='unavailable', error=f'{type(exc).__name__}: {exc}')

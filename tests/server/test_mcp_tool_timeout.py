@@ -49,7 +49,7 @@ def test_observation_failure_preserves_the_tools_error_packet(monkeypatch, tmp_p
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
     tool_runtime._reset_tool_runtime_for_tests()
     monkeypatch.setattr(rolling, 'MCP_CALLS', rolling.RollingWindow())
-    result = tool_result('The lookup failed.', envelope('recall', outcome='failed', duration_ms=1.0,
+    result = tool_result(envelope('recall', outcome='failed', duration_ms=1.0,
                          ok=False, code='test_failure', error='The lookup failed.'))
 
     def broken_observation(_):

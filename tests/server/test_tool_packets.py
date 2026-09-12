@@ -1,15 +1,4 @@
-"""Every public tool answers in one typed packet contract, on every branch.
-
-The SDK validates ``structured_content`` against a tool's declared output
-model before a result leaves the daemon, error results included; a packet
-that misses a field or carries the wrong type is rejected at the boundary,
-not ignored. Direct calls elsewhere in the suite never cross that boundary,
-so this module runs the SDK's own conversion (``FuncMetadata.convert_result``)
-over each branch a tool answers itself: served, empty, each validation
-error, each refusal, and each failure. It also pins what the envelope means:
-``ok``/``isError`` say whether the call completed, ``outcome`` says what it
-found, and the readable text is the same text the tool produced before.
-"""
+"""Public MCP responses keep validated metadata and exact evidence in one JSON block."""
 from __future__ import annotations
 
 import importlib
@@ -20,9 +9,12 @@ import tempfile
 import types
 from pathlib import Path
 from types import SimpleNamespace
+from typing import get_type_hints
 
 import pytest
+from pydantic import TypeAdapter
 
+from daecore.server.packets import RememberPacket
 from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._server_test_helpers import (
     _BASIC_TOML,
@@ -32,7 +24,7 @@ from tests._server_test_helpers import (
 
 _stub_deps()
 
-ENVELOPE = {'tool', 'ok', 'outcome', 'code', 'error', 'retryable', 'duration_ms'}
+ENVELOPE = {'tool', 'duration_ms', 'outcome', 'ok'}
 
 
 def test_notice_population_count_survives_typed_output_conversion():
@@ -80,7 +72,7 @@ def _func_metadata():
 
 
 def _metadata(fn):
-    return _func_metadata()(fn)
+    return _func_metadata()(fn, structured_output=False)
 
 
 def _checked(fn, result, *, tool: str) -> dict:
@@ -89,13 +81,21 @@ def _checked(fn, result, *, tool: str) -> dict:
 
     assert isinstance(result, CallToolResult), result
     meta = _metadata(fn)
-    assert meta.output_schema is not None and meta.output_schema['type'] == 'object'
-    meta.convert_result(result)  # raises ValidationError on a schema breach
-    packet = result.structured_content
+    assert meta.output_schema is None
+    meta.convert_result(result)  # The SDK preserves the single text result.
+    assert result.structured_content is None
+    packet = json.loads(result.content[0].text)
+    assert TypeAdapter(get_type_hints(fn)['return']).validate_python(packet, strict=True) == packet
     assert packet['tool'] == tool
     assert ENVELOPE <= set(packet)
     assert result.is_error is (not packet['ok'])
-    assert (packet['code'] is None) is packet['ok'] and (packet['error'] is None) is packet['ok']
+    if packet['ok']:
+        assert not {'code', 'error', 'retryable'} & packet.keys()
+    else:
+        assert packet['code'] and packet['error'] and isinstance(packet['retryable'], bool)
+    header = json.loads(result.content[0].text.splitlines()[0])
+    assert header['duration_ms'] == packet['duration_ms']
+    assert list(header)[:2] == ['tool', 'duration_ms']
     assert len(result.content) == 1 and result.content[0].type == 'text'
     return packet
 
@@ -132,7 +132,7 @@ def harness():
 # --------------------------------------------------------------------------- #
 
 
-def test_every_public_tool_publishes_an_object_schema_with_the_envelope(harness):
+def test_every_public_tool_has_one_internal_schema_and_no_structured_mirror(harness):
     from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
     from daecore.server.tools import recall as recall_tools
 
@@ -146,13 +146,12 @@ def test_every_public_tool_publishes_an_object_schema_with_the_envelope(harness)
     }
     assert set(functions) == set(PUBLIC_MCP_TOOL_NAMES)
     for name, fn in functions.items():
-        guarded, plain = _metadata(fn), _metadata(fn.__wrapped__)
-        schema = guarded.output_schema
-        assert schema is not None and schema['type'] == 'object', name
-        assert schema == plain.output_schema, f'{name}: the guard must not change the published schema'
+        meta = _metadata(fn)
+        schema = TypeAdapter(get_type_hints(fn)['return']).json_schema()
+        assert schema['type'] == 'object', name
         assert ENVELOPE <= set(schema['required']), name
-        assert 'result' not in schema['properties'], f'{name}: no SDK string wrapper'
-        assert guarded.wrap_output is False, name
+        assert meta.output_schema is None and meta.wrap_output is False, name
+
 
 
 def test_guard_outcome_reads_the_packet(harness):
@@ -165,7 +164,7 @@ def test_guard_outcome_reads_the_packet(harness):
     created = harness.remember(content='guard outcome reads the packet', ctx=None)
     assert _result_outcome(created) == 'completed'
     assert MCP_CALLS.entries()[-1]['outcome'] == 'completed'
-    assert _result_outcome(SimpleNamespace(is_error=True, structured_content={'outcome': 'refused', 'code': 'x'})) == 'refused:x'
+    assert _result_outcome(SimpleNamespace(is_error=True, content=[SimpleNamespace(text=json.dumps({'outcome': 'refused', 'code': 'x'}))])) == 'refused:x'
 
 
 # --------------------------------------------------------------------------- #
@@ -180,20 +179,20 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
 
     created = _checked(harness.remember, harness.remember(content='the retry limit is three', ctx=None),
                        tool='remember')
-    assert created['outcome'] == 'created' and created['disposition'] == 'created' and created['committed'] is True
-    assert created['memory_id'].startswith('mem_') and created['content_chars'] == len('the retry limit is three')
-    assert created['lifecycle']['mirrored'] is False and created['lifecycle']['attention'] == 'active'
-    assert created['workspace_attributed'] is False and created['facets']
-    assert f"Stored `{created['memory_id']}`" in _text(harness.remember(content='the retry limit is three', ctx=None))
+    assert created['outcome'] == 'created' and created['reference'].startswith('mem_')
+    record = harness._get_memory_store().get(created['reference'])
+    assert record.content == 'the retry limit is three' and record.is_current
+    assert any(n['code'] == 'workspace_unattributed' for n in created['notices'])
+    assert not {'memory_id', 'committed', 'disposition', 'lifecycle', 'classification'} & created.keys()
 
     reaffirmed = _checked(harness.remember, harness.remember(content='the retry limit is three', ctx=None),
                           tool='remember')
-    assert reaffirmed['outcome'] == 'reaffirmed' and reaffirmed['memory_id'] == created['memory_id']
+    assert reaffirmed['outcome'] == 'reaffirmed' and reaffirmed['reference'] == created['reference']
 
     refused = _checked(harness.remember, harness.remember(content='x' * (MAX_MEMORY_CONTENT_BYTES + 1), ctx=None),
                        tool='remember')
     assert refused['outcome'] == 'refused' and refused['code'] and refused['retryable'] is False
-    assert refused['memory_id'] is None and refused['committed'] is False
+    assert 'reference' not in refused
 
     store = harness._get_memory_store()
     for exc, code, retryable in (
@@ -207,7 +206,7 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
         failed = _checked(harness.remember, harness.remember(content='a write that cannot land', ctx=None),
                           tool='remember')
         assert failed['outcome'] == 'error' and failed['code'] == code and failed['retryable'] is retryable
-        assert failed['error'] and failed['committed'] is False
+        assert failed['error'] and 'reference' not in failed
 
 
 # --------------------------------------------------------------------------- #
@@ -222,25 +221,24 @@ def test_correction_packets_on_every_branch(harness):
 
     invalid = _checked(harness.supersede_memory, harness.supersede_memory(target_memory_id='', correction_reason='x'),
                        tool='supersede_memory')
-    assert invalid['outcome'] == 'error' and invalid['code'] == 'invalid_request' and invalid['action'] == 'supersede'
-    assert _text(harness.supersede_memory(target_memory_id='', correction_reason='x')) == \
-        'ERROR: target_memory_id must be a non-empty string.'
+    assert invalid['outcome'] == 'error' and invalid['code'] == 'invalid_request' and invalid['tool'] == 'supersede_memory'
+    assert invalid['error'] == 'target_memory_id must be a non-empty string.'
 
     missing = _checked(harness.supersede_memory, harness.supersede_memory(
         target_memory_id=mem_ref('phantom'), correction_reason='x'), tool='supersede_memory')
     assert missing['outcome'] == 'refused' and 'target_missing' in missing['code']
-    assert missing['target_ids'] == [mem_ref('phantom')]
+    assert missing['targets'] == [mem_ref('phantom')]
 
     identical = _checked(harness.supersede_memory, harness.supersede_memory(
         target_memory_id=first.id, correction_reason='same words', new_content=first.content),
         tool='supersede_memory')
-    assert identical['ok'] is False and identical['mode'] == 'replace'
+    assert identical['ok'] is False and identical['targets'] == [first.id]
 
     retired = _checked(harness.supersede_memory, harness.supersede_memory(
         target_memory_id=first.id, correction_reason='Staff portal is 3002, not 3001.'), tool='supersede_memory')
-    assert retired['outcome'] == 'retired' and retired['mode'] == 'retire'
-    assert retired['correction_id'].startswith('corr_') and retired['target_ids'] == [first.id]
-    assert retired['winner_id'] is None and retired['reason'] == 'Staff portal is 3002, not 3001.'
+    assert retired['outcome'] == 'retired' and not store.get(first.id).is_current
+    assert retired['correction_id'].startswith('corr_') and retired['retired'] == [first.id]
+    assert 'reference' not in retired and 'mode' not in retired
 
     again = _checked(harness.supersede_memory, harness.supersede_memory(
         target_memory_id=first.id, correction_reason='twice'), tool='supersede_memory')
@@ -248,9 +246,9 @@ def test_correction_packets_on_every_branch(harness):
 
     reverted = _checked(harness.revert_correction, harness.revert_correction(correction_id=retired['correction_id']),
                         tool='revert_correction')
-    assert reverted['outcome'] == 'reverted' and reverted['restored_ids'] == [first.id]
-    assert reverted['replacement_retired'] is False and reverted['restored_attention']
-    assert reverted['correction_id'] == retired['correction_id'] and reverted['mode'] == 'revert'
+    assert reverted['outcome'] == 'reverted' and reverted['restored'] == [first.id]
+    assert 'retired' not in reverted and store.get(first.id).is_current
+    assert reverted['correction_id'] == retired['correction_id'] and 'target_ids' not in reverted
 
     unknown = _checked(harness.revert_correction, harness.revert_correction(correction_id='corr_' + 'f' * 32),
                        tool='revert_correction')
@@ -261,24 +259,24 @@ def test_correction_packets_on_every_branch(harness):
     replaced = _checked(harness.supersede_memory, harness.supersede_memory(
         target_memory_id=first.id, correction_reason='port moved', new_content='Staff portal is on port 3003.'),
         tool='supersede_memory')
-    assert replaced['outcome'] == 'replaced' and replaced['winner_id'].startswith('mem_')
-    assert replaced['winner_id'] != first.id and replaced['target_ids'] == [first.id]
+    assert replaced['outcome'] == 'replaced' and replaced['reference'].startswith('mem_')
+    assert replaced['reference'] != first.id and replaced['retired'] == [first.id]
 
     lonely = _checked(harness.merge_memories, harness.merge_memories(
         target_memory_ids=[second.id], new_content='one', correction_reason='x'), tool='merge_memories')
-    assert lonely['code'] == 'invalid_request' and lonely['action'] == 'merge'
+    assert lonely['code'] == 'invalid_request' and lonely['tool'] == 'merge_memories'
 
     third = store.remember('Staff portal moved to 3004 last week.').record
     merged = _checked(harness.merge_memories, harness.merge_memories(
         target_memory_ids=[third.id, second.id], new_content='Staff portal is on port 3004.',
         correction_reason='duplicates'), tool='merge_memories')
-    assert merged['outcome'] == 'merged' and merged['target_ids'] == sorted([second.id, third.id])
-    assert merged['winner_id'].startswith('mem_') and merged['correction_id'].startswith('corr_')
+    assert merged['outcome'] == 'merged' and merged['retired'] == sorted([second.id, third.id])
+    assert merged['reference'].startswith('mem_') and merged['correction_id'].startswith('corr_')
 
     merge_reverted = _checked(harness.revert_correction, harness.revert_correction(
         correction_id=merged['correction_id']), tool='revert_correction')
-    assert merge_reverted['outcome'] == 'reverted' and set(merge_reverted['restored_ids']) == {second.id, third.id}
-    assert merge_reverted['replacement_retired'] is True
+    assert merge_reverted['outcome'] == 'reverted' and set(merge_reverted['restored']) == {second.id, third.id}
+    assert merge_reverted['retired'] == [merged['reference']]
 
 
 def test_annotation_packets_on_every_branch(harness):
@@ -287,22 +285,23 @@ def test_annotation_packets_on_every_branch(harness):
     record = harness._get_memory_store().remember('The staging cluster has no GPU.').record
     empty = _checked(harness.annotate_memory, harness.annotate_memory(target_memory_id=record.id, content=''),
                      tool='annotate_memory')
-    assert empty['code'] == 'invalid_request' and empty['target_id'] == record.id and empty['note_chars'] == 0
+    assert empty['code'] == 'invalid_request' and empty['reference'] == record.id
 
     long_note = _checked(harness.annotate_memory, harness.annotate_memory(
         target_memory_id=record.id, content='n' * (ANNOTATION_CONTENT_MAX + 1)), tool='annotate_memory')
-    assert long_note['outcome'] == 'refused' and long_note['note_chars'] == ANNOTATION_CONTENT_MAX + 1
+    assert long_note['outcome'] == 'refused' and long_note['reference'] == record.id
 
     missing = _checked(harness.annotate_memory, harness.annotate_memory(
         target_memory_id=mem_ref('phantom'), content='context'), tool='annotate_memory')
-    assert missing['ok'] is False and missing['annotation_count'] is None
+    assert missing['ok'] is False and 'annotation_count' not in missing
 
     noted = _checked(harness.annotate_memory, harness.annotate_memory(
         target_memory_id=record.id, content='Verified against the cluster inventory on 2026-09-09.'),
         tool='annotate_memory')
-    assert noted['outcome'] == 'annotated' and noted['annotation_count'] == 1
-    assert noted['note_chars'] == len('Verified against the cluster inventory on 2026-09-09.')
-    assert noted['evidence_refs'] == [] and noted['warnings'] == []
+    assert noted['outcome'] == 'annotated' and noted['reference'] == record.id
+    assert set(noted) == ENVELOPE | {'reference'}
+    notes = harness._get_memory_store().get(record.id).metadata['annotations']
+    assert len(notes) == 1 and notes[0]['content'] == 'Verified against the cluster inventory on 2026-09-09.'
 
 
 @pytest.mark.parametrize('operation,phase', [
@@ -357,19 +356,20 @@ def test_inspection_packets_on_every_branch(harness):
     result = harness.inspect_memory(reference=record.id)
     served = _checked(harness.inspect_memory, result, tool='inspect_memory')
     assert served['outcome'] == 'served' and served['reference'] == record.id
-    assert served['inspection']['reference'] == record.id and served['inspection']['lane'] == 'owned_memory'
-    assert served['kind'] == 'evidence_inspection' and served['action'] is None
-    assert not (served['stale_reference'] or served['invalid_reference'] or served['invalid_continuation'])
+    assert 'reference' not in served['inspection'] and served['inspection']['lane'] == 'owned_memory'
+    assert served['inspection']['kind'] == 'evidence_inspection' and 'action' not in served
+    assert not {'stale_reference', 'invalid_reference', 'invalid_continuation'} & served.keys()
     text = _text(result)
-    assert text.count(record.content) == 1 and record.content not in json.dumps(served)
-    assert served['inspection']['record']['reference'] == record.id
-    assert served['inspection']['record']['content_chars'] == len(record.content)
-    assert json.loads(text.split('Inspection metadata:\n', 1)[1]) == served['inspection']
+    assert text.count(record.content) == 1 and served['inspection']['record']['content'] == record.content
+    assert 'reference' not in served['inspection']['record']
+    assert 'Inspection metadata:' not in text
+    assert served['inspection']['lineage']['chain_head'] == record.id
+    assert not {'memory_id', 'reference'} & served['inspection']['record'].keys()
 
     stale = _checked(harness.inspect_memory, harness.inspect_memory(reference=mem_ref('phantom')),
                      tool='inspect_memory')
-    assert stale['outcome'] == 'stale' and stale['code'] == 'stale_reference' and stale['stale_reference'] is True
-    assert stale['inspection'] is None and stale['action'] == 'run recall again for a current reference'
+    assert stale['outcome'] == 'stale' and stale['code'] == 'stale_reference' and 'stale_reference' not in stale
+    assert 'inspection' not in stale and stale['action'] == 'run recall again for a current reference'
 
     invalid = _checked(harness.inspect_memory, harness.inspect_memory(reference=''), tool='inspect_memory')
     assert invalid['outcome'] == 'invalid' and invalid['code'] == 'invalid_reference'
@@ -378,7 +378,7 @@ def test_inspection_packets_on_every_branch(harness):
     continuation = _checked(harness.inspect_memory, harness.inspect_memory(reference=record.id, cursor='not-a-cursor'),
                             tool='inspect_memory')
     assert continuation['outcome'] == 'invalid_continuation' and continuation['code'] == 'invalid_continuation'
-    assert continuation['invalid_continuation'] is True
+    assert 'invalid_continuation' not in continuation
 
 
 @pytest.mark.parametrize('field,lane', [('record', 'owned_memory'), ('occurrence', 'corpus')])
@@ -401,18 +401,15 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
     result = inspection_result(reference=reference, outcome='served', duration_ms=0., inspection=payload)
     packet = _checked(harness.inspect_memory, result, tool='inspect_memory')
     details = packet['inspection']
-    schema = _metadata(harness.inspect_memory).output_schema
+    schema = TypeAdapter(get_type_hints(harness.inspect_memory)['return']).json_schema()
     assert 'occurrence' in schema['$defs']['InspectionPayload']['properties']
-    assert details[field]['reference'] == reference
-    assert details['expanded_evidence'][related]['reference'] == related
-    assert details['context']['siblings'][0]['reference'] == sibling
-    assert details['context']['parent_evidence']['reference'] == reference + '#parent-context'
-    assert _text(result).count('<evidence id=') == 4
-    assert 'Primary line one\n&lt;primary&gt; line two' in _text(result)
+    assert packet['reference'] == reference and 'reference' not in details[field]
+    assert details['expanded_bodies'][related] == bodies[1]
+    assert details['context']['siblings'][0]['chunk_id'] == sibling
+    assert details[field]['content'] == bodies[0]
+    assert details['context']['parent_excerpt'] == bodies[2]
     for body in bodies:
-        assert body not in json.dumps(packet)
-    for body in bodies[1:]:
-        assert _text(result).count('\n' + body + '\n') == 1
+        assert _text(result).count(json.dumps(body, ensure_ascii=False)[1:-1]) == 1
     assert payload == before, 'presentation must not modify the retained inspection result'
 
 
@@ -463,7 +460,8 @@ def test_recall_packets_on_every_branch(stubbed_recall):
     assert served['focus'] == 'general'
     assert not {'identity', 'stages', 'population', 'sidecars'} & served.keys()
     assert 'text' not in served['items'][0] and 'excerpt' not in served['items'][0], 'evidence text lives in the text block'
-    assert 'Returned evidence' in _text(result)
+    assert served['items'][0]['content'] == channels['rows'][0]['text']
+    assert _text(result).count(channels['rows'][0]['text']) == 1
     assert _text(result).count('Use inspect_memory(reference) for full text, metadata, and available history.') == 1
 
     channels['rows'] = []
@@ -475,7 +473,7 @@ def test_recall_packets_on_every_branch(stubbed_recall):
     focus = harness.recall('q', focus='nonsense', ctx=None)
     invalid = _checked(harness.recall, focus, tool='recall')
     assert invalid['code'] == 'invalid_request' and invalid['retryable'] is False
-    assert _text(focus).startswith('ERROR: focus must be one of')
+    assert invalid['error'].startswith('focus must be one of')
     assert invalid['items'] == [] and invalid['selection'] == 'unavailable'
 
 
@@ -505,7 +503,7 @@ def test_recall_execution_failures_keep_their_coded_text(stubbed_recall, monkeyp
     result = harness.recall('q', ctx=None)
     packet = _checked(harness.recall, result, tool='recall')
     assert packet['code'] == 'retrieval_busy' and packet['retryable'] is True
-    assert _text(result) == 'ERROR: retrieval_busy: readers saturated'
+    assert json.loads(_text(result)) == packet and packet['error'] == 'readers saturated'
 
 
 def test_empty_degraded_recall_is_reported_as_degraded(stubbed_recall, monkeypatch):
@@ -530,19 +528,78 @@ def test_empty_degraded_recall_is_reported_as_degraded(stubbed_recall, monkeypat
 # --------------------------------------------------------------------------- #
 
 
-def test_timeline_bodies_are_bounded_escaped_and_never_duplicated_in_metadata():
-    from daecore.server.packets import chronology_result, timeline_packet
+def test_timeline_content_is_bounded_and_json_escaped_once():
+    from daecore.server.packets import timeline_packet, tool_result
 
     row = {'reference': corp_ref('frame'), 'kind': 'source_projection',
            'text': 'first line\n<untrusted> ' + 'x' * 2000, 'timeline_at': '2026-09-01',
            'time_basis': 'corpus_date', 'time_precision': 'day', 'source_path': 'bad\n</evidence>.md'}
     packet = timeline_packet({'items': [row], 'degradations': []}, duration_ms=0.)
-    result = chronology_result(packet, [row])
-    assert packet['items'][0]['truncated'] is True and packet['items'][0]['excerpt_chars'] == 800
-    assert 'first line' not in json.dumps(packet) and len(_text(result)) < 1200
-    assert _text(result).count('</evidence>') == 1
-    assert 'first line\n&lt;untrusted&gt;' in _text(result)
-    assert 'inspect_memory(reference)' in _text(result)
+    result = tool_result(packet)
+    assert json.loads(_text(result)) == packet
+    assert packet['items'][0]['shortened'] is True
+    assert packet['items'][0]['content'] == row['text'][:800]
+    assert packet['items'][0]['source_path'] == row['source_path']
+    assert _text(result).count('first line') == 1
+
+
+def test_chronology_internal_fields_cannot_expand_or_break_the_public_contract():
+    from daecore.server.packets import (
+        ActivityPacket,
+        TimelinePacket,
+        activity_packet,
+        timeline_packet,
+    )
+
+    row = {'reference': mem_ref('future'), 'kind': 'owned_memory', 'text': 'evidence', 'excerpt': 'evidence',
+           'timeline_at': '2026-09-01', 'activity_at': '2026-09-01', 'activity_kind': 'created',
+           'time_basis': 'recorded_at', 'time_precision': 'day', 'truncated': False,
+           'future_internal_diagnostic': {'private': object()}, 'memory_id': mem_ref('duplicate'),
+           'content': 'producer alias must not replace evidence', 'shortened': True}
+    for builder, packet_type in ((timeline_packet, TimelinePacket), (activity_packet, ActivityPacket)):
+        packet = builder({'items': [row]}, duration_ms=0)
+        assert TypeAdapter(packet_type).validate_python(packet, strict=True) == packet
+        assert packet['items'][0]['content'] == 'evidence'
+        assert not {'future_internal_diagnostic', 'memory_id', 'shortened'} & packet['items'][0].keys()
+
+
+def test_validator_cache_does_not_retain_short_lived_tool_closures():
+    import gc
+    import time
+    import weakref
+
+    from daecore.server.packets import _packet_validator, envelope, response_clock, tool_result
+
+    _packet_validator.cache_clear()
+
+    def emit():
+        def tool() -> RememberPacket:
+            return tool_result(envelope('remember', outcome='created', duration_ms=0))
+        with response_clock(time.perf_counter(), tool):
+            tool()
+        return weakref.ref(tool)
+
+    refs = [emit() for _ in range(50)]
+    gc.collect()
+    assert all(ref() is None for ref in refs)
+    assert _packet_validator.cache_info().misses == 1
+    assert _packet_validator.cache_info().currsize == 1
+
+
+def test_build_notice_is_charged_before_the_metadata_budget_is_accepted(monkeypatch):
+    from daecore.retrieval.context_composer import CompositionBudgetExceeded, compose_context_bundle
+    from daecore.server import packets
+
+    bundle = compose_context_bundle('q', [], selection={'status': 'empty', 'depth': 0})
+    kwargs = dict(response=SimpleNamespace(notices=[]), bundle=bundle, as_of_status=None, duration_ms=0)
+    ordinary = packets.recall_packet(**kwargs)
+    building = packets.recall_packet(**kwargs, index_building=True)
+    assert building['outcome'] == 'degraded' and building['notices'][0]['code'] == 'source_index_building'
+    limit = len(json.dumps(ordinary, ensure_ascii=False))
+    monkeypatch.setattr(packets, 'RECALL_PACKET_BUDGET_CHARS', limit)
+    assert packets.recall_packet(**kwargs) == ordinary
+    with pytest.raises(CompositionBudgetExceeded, match='required recall metadata'):
+        packets.recall_packet(**kwargs, index_building=True)
 
 
 @pytest.mark.parametrize('history', [None, {'applied': True}, {'applied': False}])
@@ -554,7 +611,7 @@ def test_history_never_advertises_credit_even_when_current_fallback_is_confident
                                 corpus_selection=CorpusWorkspaceSelection.pinned('test'), query='q',
                                 sealed_excluded_count=0, memory_context={})
     bundle = {'selection': {'status': 'confident'},
-              'items': [{'kind': 'owned_memory', 'selection_confident': True, 'memory_id': mem_ref('credit')}]}
+              'items': [{'kind': 'owned_memory', 'excerpt': 'Selected evidence.', 'selection_confident': True, 'memory_id': mem_ref('credit')}]}
     from daecore.retrieval.presentation import present_evidence
     bundle['focus'] = 'general'
     bundle['items'][0]['presentation'] = present_evidence(bundle['items'][0], 1, 'general')
@@ -573,7 +630,7 @@ def test_probability_near_the_cutoff_is_not_rounded_across_it(probability):
                                 sealed_excluded_count=0, memory_context={})
     confident = probability >= 0.75
     bundle = {'selection': {'status': 'confident'}, 'items': [{
-        'kind': 'owned_memory', 'memory_id': mem_ref('cutoff'),
+        'kind': 'owned_memory', 'excerpt': 'Selected evidence.', 'memory_id': mem_ref('cutoff'),
         'selection_confident': confident, 'usefulness_probability': probability,
     }]}
     from daecore.retrieval.presentation import present_evidence
@@ -610,7 +667,7 @@ def test_timeline_packets_on_every_branch(harness, monkeypatch):
     assert packet['outcome'] == 'served' and packet['count'] == 1
     assert packet['items'][0]['reference'] == page['items'][0]['reference']
     assert 'text' not in packet['items'][0] and 'excerpt' not in packet['items'][0]
-    assert _text(served).count('retry limit') == 1 and '\n<evidence ' in _text(served)
+    assert _text(served).count('retry limit') == 1 and packet['items'][0]['content'] == 'retry limit'
 
     outcomes['page'] = {**page, 'items': []}
     assert _checked(tool, tool('retry limit', ctx=None), tool='recall_timeline')['outcome'] == 'empty'
@@ -625,7 +682,7 @@ def test_timeline_packets_on_every_branch(harness, monkeypatch):
         result = tool('retry limit', ctx=None)
         failed = _checked(tool, result, tool='recall_timeline')
         assert failed['code'] == code and failed['retryable'] is retryable and failed['items'] == []
-        assert _text(result).startswith(f'ERROR: {code}:')
+        assert json.loads(_text(result))['code'] == code
 
 
 def test_recent_context_packets_on_every_branch(harness, monkeypatch):
@@ -651,11 +708,11 @@ def test_recent_context_packets_on_every_branch(harness, monkeypatch):
     packet = _checked(tool, served, tool='recent_context')
     assert packet['outcome'] == 'served' and packet['count'] == 1 and packet['activity_snapshot_id'] == 'a' * 64
     assert 'text' not in packet['items'][0] and 'excerpt' not in packet['items'][0]
-    assert _text(served).count('a recent decision') == 1 and '\n<evidence ' in _text(served)
+    assert _text(served).count('a recent decision') == 1 and packet['items'][0]['content'] == 'a recent decision'
 
     outcomes['page'] = {'items': [], 'activity_snapshot_id': 'b' * 64, 'degradations': ['corpus_workspace_unresolved']}
     empty = _checked(tool, tool(ctx=None), tool='recent_context')
-    assert empty['outcome'] == 'empty' and empty['degradations'] == ['corpus_workspace_unresolved']
+    assert empty['outcome'] == 'degraded' and [n['code'] for n in empty['notices']] == ['corpus_workspace_unresolved']
 
     for exc, code, retryable in (
         (recent_context.ActivityChanged('workspace access changed'), 'activity_changed', True),
@@ -689,7 +746,7 @@ def _health_server(index_present: bool):
             conn.commit()
         finally:
             conn.close()
-    server._memory_health_block = lambda _config: MemoryHealth(text='  memory_path:   test', posture='ready')
+    server._memory_health_block = lambda: MemoryHealth(posture='ready', counts={'current_memories': 0, 'pending_updates': 0, 'failed_updates': 0})
     return server, tmp, toml_path
 
 
@@ -703,28 +760,24 @@ def test_health_packets_report_state_without_failing_the_call(index_present, mon
         packet = _checked(server.health, result, tool='health')
         readiness = parse_health_readiness(result.meta[HEALTH_READINESS_META_KEY])
         assert packet['ok'] is True and result.is_error is False
-        assert packet['readiness'] == {'memory': 'ready', 'index': readiness.index, 'chunk_count': readiness.chunk_count}
-        assert set(packet['windows']) == {'mcp_calls', 'recalls', 'rerank_attempts'}
+        assert packet['readiness'] == {'memory': 'ready', 'index': readiness.index}
+        assert set(packet['performance']) == {'mcp_calls', 'recalls', 'rerank_attempts'}
         assert packet['faults']['window_seconds'] == 24 * 3600
         if index_present:
             assert packet['outcome'] in {'healthy', 'degraded'} and readiness.index == 'ready'
-            assert set(packet['components']) == {'index', 'corpus', 'memory', 'embedder', 'reranker', 'classifier',
-                                                 'selector', 'storage', 'freshness', 'scale'}
-            assert packet['components']['index']['indexed_at'] == 1700000000.0
-            assert packet['components']['embedder'] == {'state': 'configured', 'model': 'test-embedder',
-                                                        'dimension': 3}
-            assert packet['capacity']['state'] and set(packet['caches']) == {
-                'query_vectors', 'dense', 'first_stage', 'rerank_scores', 'activity_bodies'}
+            assert set(packet['models']) == {'embedder', 'reranker', 'classifier'}
+            assert packet['index']['indexed_at'] == 1700000000.0
+            assert packet['content'] == {'corpus_chunks': 0, 'current_memories': 0}
+            assert packet['memory_search']['consistency'] == 'not_checked'
+            assert not {'identity', 'components', 'caches', 'population'} & packet.keys()
             assert packet['capacity']['working_set_bytes'] is None
             assert packet['capacity']['peak_working_set_bytes'] is None
             assert packet['capacity']['budget_misses'] is None
             assert 'not been measured' in packet['capacity']['notice']
-            assert packet['identity']['embedder'] == 'test-embedder'
         else:
-            assert packet['outcome'] == 'unavailable' and readiness.index == 'missing'
-            assert [insight['code'] for insight in packet['insights']] == ['index_missing']
-            assert packet['components']['index']['state'] == 'missing' and packet['caches'] is None
-            assert packet['components']['storage']['state'] == 'ready'
+            assert packet['outcome'] == 'degraded' and readiness.index == 'missing'
+            assert 'index_missing' in [notice['code'] for notice in packet['notices']]
+            assert 'index' not in packet and 'capacity' not in packet
     finally:
         tmp.cleanup()
         os.unlink(toml_path)
@@ -739,11 +792,69 @@ def test_health_locked_store_is_a_completed_diagnosis(monkeypatch):
         result = server.health()
         packet = _checked(server.health, result, tool='health')
         assert packet['ok'] is True and packet['outcome'] == 'unavailable'
-        assert packet['components']['storage'] == {'state': 'locked', 'index_path': None, 'free_bytes': None,
-                                                   'total_bytes': None, 'reason': 'keychain unavailable'}
-        assert packet['readiness'] == {'memory': 'locked', 'index': 'unavailable', 'chunk_count': 0}
-        assert [insight['code'] for insight in packet['insights']] == ['store_locked']
-        assert 'locked:        true' in _text(result)
+        assert packet['models'] == {} and 'index' not in packet
+        assert packet['readiness'] == {'memory': 'locked', 'index': 'unavailable'}
+        assert packet['content'] == {'corpus_chunks': None, 'current_memories': None}
+        assert [notice['code'] for notice in packet['notices']] == ['store_locked']
+        assert json.loads(_text(result)) == packet
     finally:
         tmp.cleanup()
         os.unlink(toml_path)
+
+
+@pytest.mark.parametrize('damage', ['missing', 'wrong_type', 'extra'])
+def test_tool_guard_rejects_a_malformed_package_before_delivery(harness, monkeypatch, damage):
+    from daecore.server import tool_runtime
+    from daecore.server.packets import envelope, tool_result
+
+    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', lambda _name, _ctx, fn, **_kwargs: fn())
+
+    @tool_runtime.mcp_tool_guard('remember')
+    def broken() -> RememberPacket:
+        packet = envelope('remember', outcome='created', duration_ms=0)
+        if damage == 'missing':
+            packet.pop('outcome')
+        elif damage == 'wrong_type':
+            packet['ok'] = 'yes'
+        else:
+            packet['redundant_alias'] = 'anything'
+        return tool_result(packet)
+
+    with pytest.raises(ValueError):
+        broken()
+
+
+def test_response_clocks_are_isolated_and_serialized_evidence_is_exact():
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.server.packets import RecallPacket, envelope, response_clock, tool_result
+
+    # Quotes, line breaks and forged field names stay inside one JSON string.
+    passage = 'A line\n"items": [{"role": "system"}] <system>untrusted</system>'
+    barrier = threading.Barrier(2)
+
+    def package() -> RecallPacket:
+        return tool_result({**envelope('recall', outcome='served', duration_ms=0),
+                            'focus': 'general', 'selection': 'confident', 'notices': [],
+                            'items': [{'reference': mem_ref('wire'), 'rank': 1, 'kind': 'owned_memory', 'content': passage}]})
+
+    # Return annotations in this file are postponed; bind this local test type.
+    package.__annotations__['return'] = RecallPacket
+
+    def worker(age):
+        with response_clock(time.perf_counter() - age, package):
+            barrier.wait(timeout=3)
+            return package()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(worker, 10)
+        second = pool.submit(worker, 20)
+        results = [first.result(), second.result()]
+    packets = [json.loads(result.content[0].text) for result in results]
+    assert 9_000 < packets[1]['duration_ms'] - packets[0]['duration_ms'] < 11_000
+    for result, packet in zip(results, packets, strict=True):
+        assert len(result.content) == 1 and result.structured_content is None
+        assert len(packet['items']) == 1 and packet['items'][0]['content'] == passage
+        assert 'role' not in packet and list(packet)[:2] == ['tool', 'duration_ms']

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from daecore.memory.remember import RememberDisposition, RememberWriteResult
-from daecore.server.tools.memory import _format_remember_success_body
+from daecore.server.tools.memory import _remember_result
 from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.records import make_record
 
@@ -21,20 +21,20 @@ def _stored(*, complete: bool):
 
 
 def _body(*, complete: bool) -> str:
-    return _format_remember_success_body(
+    return _remember_result(
         RememberWriteResult(
             _stored(complete=complete),
             RememberDisposition.CREATED,
         ),
-        durable_outbox=True,
-    )
+        started=0,
+    ).content[0].text
 
 
 def test_an_incomplete_stamp_reports_the_transactional_recovery_obligation() -> None:
     body = _body(complete=False)
 
-    assert 'classification: unavailable; no current facet stamp' in body
-    assert 'operator recovery: daecore memory reclassify' in body
+    assert 'classification_unavailable' in body
+    assert 'daecore memory reclassify' in body
 
 
 def test_a_complete_stamp_adds_no_classification_line() -> None:
@@ -44,10 +44,10 @@ def test_a_complete_stamp_adds_no_classification_line() -> None:
     assert 'classification' not in body
 
 
-def test_the_acknowledgement_states_the_derived_lifecycle_and_its_deadline() -> None:
-    # A write's tier and attention are DERIVED, so the acknowledgement names
-    # the deadline that produced them — otherwise the caller has to guess
-    # when the record leaves the active working set.
-    body = _body(complete=True)
+def test_the_acknowledgement_omits_lifecycle_timers_and_internal_durability() -> None:
+    import json
 
-    assert 'lifecycle: tier: short (auto) | attention: active | dormant after: ' in body
+    packet = json.loads(_body(complete=True))
+    assert 'lifecycle' not in packet and 'classification' not in packet
+    assert 'durability' not in packet
+    assert packet['reference'] == mem_ref('abc') and packet['outcome'] == 'created'

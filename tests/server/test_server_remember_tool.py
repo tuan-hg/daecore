@@ -1,4 +1,5 @@
 """The `remember` write surface and the recall visibility it produces."""
+import json
 import tempfile
 import types
 import unittest
@@ -78,8 +79,9 @@ class McpRememberTests(unittest.TestCase):
                     content="trap: cosine threshold mis-tuned for BGE",
                     ctx=ctx,
                 ))
-                self.assertIn('Stored `mem_', body)
-                self.assertIn('attention: active', body)
+                self.assertEqual(json.loads(body)['outcome'], 'created')
+                self.assertTrue(json.loads(body)['reference'].startswith('mem_'))
+                self.assertNotIn('lifecycle', json.loads(body))
                 store = server._get_memory_store()
                 records = list(store.list_records())
                 self.assertEqual(len(records), 1)
@@ -109,7 +111,7 @@ class McpRememberTests(unittest.TestCase):
                 ))
 
                 self.assertTrue(
-                    body.startswith('REFUSED [action_preflight.invalid_content]:'),
+                    json.loads(body)['code'] == 'action_preflight.invalid_content' and not json.loads(body)['ok'],
                     f'oversize remember must refuse cleanly, got: {body[:200]}',
                 )
                 self.assertIn('memory content limit', body)
@@ -132,28 +134,16 @@ class McpRememberTests(unittest.TestCase):
                     ctx=ctx,
                 ))
 
-                self.assertIn('Stored `mem_', body)
-                self.assertIn('facets: observation', body)
-                # The lifecycle line states the derived state AND the deadline
-                # that produced it, so the caller never has to infer either.
+                self.assertEqual(json.loads(body)['outcome'], 'created')
+                self.assertTrue(json.loads(body)['reference'].startswith('mem_'))
+                self.assertNotIn('lifecycle', json.loads(body))
+                self.assertNotIn('classification', json.loads(body))
                 self.assertIn(
-                    'lifecycle: tier: short (auto) | attention: active | '
-                    'dormant after: ',
+                    'classification_unavailable',
                     body,
                 )
                 self.assertIn(
-                    'durability: canonical store + projection outbox '
-                    'committed (FULL)',
-                    body,
-                )
-                self.assertIn('source: codex-cli', body)
-                self.assertIn('workspace:', body)
-                self.assertIn(
-                    'classification: unavailable; no current facet stamp',
-                    body,
-                )
-                self.assertIn(
-                    'operator recovery: daecore memory reclassify',
+                    'daecore memory reclassify',
                     body,
                 )
                 self.assertNotIn('async', body)
@@ -181,7 +171,7 @@ class McpRememberTests(unittest.TestCase):
                     ))
 
                 self.assertNotIn('ERROR', body)
-                self.assertIn('disposition: created', body)
+                self.assertIn('"outcome":"created"', body)
                 self.assertIn('projection_wakeup_deferred', body)
                 self.assertEqual(
                     len(server._get_memory_store().list_records()),
@@ -202,13 +192,13 @@ class McpRememberTests(unittest.TestCase):
         from tests._helpers.records import make_record
 
         _load_server_with_config(_BASIC_TOML)
-        from daecore.server.tools.memory import _format_remember_success_body
+        from daecore.server.tools.memory import _remember_result
 
-        body = _format_remember_success_body(
+        body = _remember_result(
             RememberWriteResult(record=make_record('a coherent decision ' * 80),
-                                disposition=RememberDisposition.CREATED), durable_outbox=True,
-        )
-        self.assertIn('Stored', body)
+                                disposition=RememberDisposition.CREATED), started=0,
+        ).content[0].text
+        self.assertIn('"outcome":"created"', body)
         self.assertNotIn('recall shows the first', body)
         self.assertNotIn('length:', body)
 
@@ -219,19 +209,20 @@ class McpRememberTests(unittest.TestCase):
         from tests._helpers.records import make_record
 
         _load_server_with_config(_BASIC_TOML)
-        from daecore.server.tools.memory import _format_remember_success_body
+        from daecore.server.tools.memory import _remember_result
 
         kept = make_record('the existing memory text')
-        body = _format_remember_success_body(
+        body = _remember_result(
             RememberWriteResult(
                 record=kept, disposition=RememberDisposition.NEAR_DUPLICATE,
             ),
-            durable_outbox=True,
-        )
-        self.assertIn('disposition: near_duplicate', body)
-        self.assertIn(f'the existing text of `{kept.id}` was kept', body)
+            started=0,
+        ).content[0].text
+        self.assertIn('"outcome":"near_duplicate"', body)
+        self.assertIn('Existing memory retained', body)
+        self.assertEqual(body.count(kept.id), 1)
         self.assertIn('alternate phrasing', body)
-        self.assertIn('call supersede_memory', body)
+        self.assertIn('Use supersede_memory', body)
         self.assertNotIn('length:', body)
 
     def test_remember_stamps_origin_subtype_from_clientinfo(self):
@@ -286,7 +277,7 @@ class McpRememberTests(unittest.TestCase):
                     content="write should not claim success",
                     ctx=ctx,
                 ))
-            self.assertIn('ERROR', body)
+            self.assertFalse(json.loads(body)['ok'])
             self.assertIn('timed out waiting for memory store lock', body)
             self.assertIn('memory write was not persisted', body)
 
@@ -307,7 +298,7 @@ class McpRememberTests(unittest.TestCase):
                     content="write should not claim success",
                     ctx=ctx,
                 ))
-            self.assertIn('ERROR', body)
+            self.assertFalse(json.loads(body)['ok'])
             self.assertIn('disk write failed', body)
             self.assertIn('memory write was not persisted', body)
 
@@ -332,7 +323,7 @@ class McpRememberTests(unittest.TestCase):
                     content='contention must return a tool result',
                     ctx=ctx,
                 ))
-            self.assertIn('ERROR', body)
+            self.assertFalse(json.loads(body)['ok'])
             self.assertIn('store replacement owns the lease', body)
             self.assertIn('memory write was not persisted', body)
 

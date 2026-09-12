@@ -7,9 +7,10 @@ import pytest
 from daecore.memory.as_of import HistoricalContextTooLarge, parse_as_of, resolve_selected_as_of
 from daecore.memory.backend_errors import MemoryQueryChanged
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
-from daecore.retrieval.context_composer import compose_context_bundle, render_context_bundle
+from daecore.retrieval.context_composer import compose_context_bundle
 from daecore.storage.search_atoms import exact_text_sha256
 from tests._helpers.evidence_ids import corp_ref
+from tests._helpers.recall_packet import packaged
 from tests._helpers.records import commit_test_records, make_record
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -161,7 +162,7 @@ def test_out_of_period_sidecar_does_not_renumber_surviving_slots(backend, thread
     items, omitted = _resolve([outside, _selected(thread[-1])], T1, backend)
     assert len(omitted) == 1 and items[0]['rank'] == 2
     bundle = compose_context_bundle('query', items, selection={'status': 'historical', 'depth': 1})
-    assert '\n2. owned_memory' in render_context_bundle(bundle)
+    assert packaged(bundle)['items'][0]['rank'] == 2
 
 
 @pytest.mark.parametrize('value', [None, '', 'garbage', '2026-02-30'])

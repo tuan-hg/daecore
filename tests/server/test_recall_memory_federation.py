@@ -1,6 +1,7 @@
 """Recall federates source projections and owned memory in ONE ranked pass."""
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -113,8 +114,8 @@ def test_the_packet_is_flat_with_no_channel_grouping(
 
     body = recall_boundary("deployment failure", ctx=None)
 
-    assert "Returned evidence" in body
-    assert "in retrieval order" in body
+    assert json.loads(body)['items']
+    assert [item['rank'] for item in json.loads(body)['items']] == list(range(1, len(json.loads(body)['items']) + 1))
     assert "Generated Memory" not in body
 
 
@@ -130,7 +131,7 @@ def test_memory_failure_degrades_to_corpus_only(recall_boundary, monkeypatch) ->
     body = recall_boundary("deployment failure", ctx=None)
 
     assert "docs/failure.md" in body
-    assert "memory_channel_degraded: memory_context_unavailable" in body
+    assert any(n['code'] == 'memory_channel_degraded' and n.get('reason') == 'memory_context_unavailable' for n in json.loads(body)['notices'])
     assert "ERROR:" not in body
 
 
@@ -151,7 +152,7 @@ def test_unavailable_store_is_visible_while_corpus_survives(
     body = recall_boundary("deployment failure", ctx=None)
 
     assert "docs/failure.md" in body
-    assert "memory_channel_degraded: memory_store_unavailable" in body
+    assert any(n['code'] == 'memory_channel_degraded' and n.get('reason') == 'memory_store_unavailable' for n in json.loads(body)['notices'])
     assert "store lock denied" not in body
     assert logged["channel_status"]["memory"]["degraded"] is True
     assert logged["channel_status"]["memory"]["degradation_reason"] == (
@@ -270,7 +271,7 @@ def test_absent_memory_projection_is_handed_through_as_absence(
     body = recall_boundary("deployment failure", ctx=None)
 
     assert seen["hits"] is None
-    assert "memory_channel_degraded: no_memory_index_rows" in body
+    assert any(n['code'] == 'memory_channel_degraded' and n.get('reason') == 'no_memory_index_rows' for n in json.loads(body)['notices'])
 
 
 def test_scored_memory_hits_are_handed_through_as_presence(

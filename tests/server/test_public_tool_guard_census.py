@@ -33,7 +33,7 @@ def registered_tools(monkeypatch):
             super().__init__(*args, **kwargs)
             self._registered_tool_fns: dict = {}
 
-        def tool(self, name=None):
+        def tool(self, name=None, *, structured_output=None):
             register = super().tool(name=name)
 
             def _decorator(fn):

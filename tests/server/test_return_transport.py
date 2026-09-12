@@ -30,16 +30,16 @@ def credit(value):
     credits.append(value)
 return_credit.record_written = credit
 
-@server.tool()
+@server.tool(structured_output=False)
 async def recall(ctx: Context, pause: bool = False) -> ToolPacket:
     if pause:
         tool_started.set()
         await asyncio.Event().wait()
     write = ctx.request_context.request.scope[RESPONSE_WRITE_SCOPE_KEY]
-    write.prepare(ctx.request_context.request_id, 'evidence', 'one return')
-    # The production shape: one text block the credit digest binds to, plus
-    # the typed packet beside it.
-    return tool_result('evidence', envelope('recall', outcome='served', duration_ms=0.0))
+    result = tool_result(envelope('recall', outcome='served', duration_ms=0.0))
+    write.prepare(ctx.request_context.request_id, result.content[0].text, 'one return')
+    return result
+
 
 @server.tool()
 def health() -> str:
@@ -85,8 +85,8 @@ async def main():
         assert credits == [] and not credit_started.is_set()
         await send({'jsonrpc':'2.0','id':3,'method':'tools/call','params':{'name':'recall','arguments':{}}})
         answer = await result(3)
-        assert answer['result']['content'] == [{'type':'text','text':'evidence'}], answer
-        assert answer['result']['structuredContent']['ok'] is True, answer
+        assert len(answer['result']['content']) == 1 and not answer['result'].get('structuredContent'), answer
+        assert json.loads(answer['result']['content'][0]['text'])['ok'] is True, answer
         assert await anyio.to_thread.run_sync(credit_started.wait, 5)
         await send({'jsonrpc':'2.0','id':4,'method':'tools/call','params':{'name':'health','arguments':{}}})
         assert (await result(4))['result']['content'][0]['text'] == 'healthy'
@@ -168,11 +168,13 @@ def controlled_execution(request):
     return service.RetrievalExecution(request=request, response=response, bundle=bundle)
 service.execute_retrieval = controlled_execution
 server.mcp.remove_tool('recall')
-@server.mcp.tool(name='recall')
+@server.mcp.tool(name='recall', structured_output=False)
 def controlled_recall(ctx: Context) -> ToolPacket:
-    text = return_credit.prepare_return(body, bundle=bundle, request=ctx.request_context.request,
+    result = tool_result({**envelope('recall', outcome='served', duration_ms=0.0),
+                          'items': [{'reference': record.id, 'content': body}]})
+    return_credit.prepare_return(result.content[0].text, bundle=bundle, request=ctx.request_context.request,
         request_id=ctx.request_context.request_id, requester='probe', retrieval_identity='test-ranking', eligible=True)
-    return tool_result(text, envelope('recall', outcome='served', duration_ms=0.0))
+    return result
 transport._register_admin_routes_once()
 app = server.mcp.streamable_http_app()
 
@@ -209,8 +211,9 @@ async def drive(*, fail=False):
         content_type=dict(start['headers']).get(b'content-type',b'').decode()
         if ROUTE == '/mcp':
             answer=next(row for row in _parse_response_body(wire.decode(),content_type) if row.get('id')==7)
-            assert answer['result']['content']==[{'type':'text','text':body}], answer
-            assert answer['result']['structuredContent']['tool']=='recall', answer
+            assert len(answer['result']['content']) == 1 and not answer['result'].get('structuredContent'), answer
+            assert json.loads(answer['result']['content'][0]['text'])['items'][0]['content'] == body, answer
+            assert json.loads(answer['result']['content'][0]['text'])['tool']=='recall', answer
         else:
             answer=RetrievalResponse.from_payload(json.loads(wire))
             assert answer.ok and answer.items[0]['excerpt']==body

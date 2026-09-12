@@ -118,7 +118,7 @@ def test_degradation_is_named_in_the_body(recall_boundary, monkeypatch):
     body = tool("deployment rollback", ctx=None)
 
     assert "corpus_embedder_unavailable" in body
-    assert "BM25" in body
+    assert "lexical relevance only" in body
 
 
 def test_degradation_reaches_channel_status_telemetry(

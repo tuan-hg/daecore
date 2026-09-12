@@ -83,7 +83,7 @@ def _stub_deps() -> None:
                 self._resources: list = []
                 self.middleware = list(_kwargs.get('middleware', ()))
 
-            def tool(self, name=None):
+            def tool(self, name=None, *, structured_output=None):
                 def _decorator(fn):
                     self._tools.append(name or fn.__name__)
                     return fn

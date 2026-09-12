@@ -39,7 +39,7 @@ import hmac
 import json
 import threading
 from collections.abc import Iterable
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import wraps
@@ -657,6 +657,35 @@ class SqlcipherBackend:
         """Whether the canonical store contains any memory identity."""
         conn = self._connection()
         return conn.execute('SELECT 1 FROM records LIMIT 1').fetchone() is not None
+
+    def health_counts(self) -> dict[str, int | float | None]:
+        """One read snapshot of counts; never decode content or lifecycle events.
+
+        An empty outbox proves only that no publication work is queued. It
+        does not establish agreement with the separately stored search index.
+        Use an independent short-lived reader so saturated recall readers cannot
+        make diagnostics report an otherwise healthy store as unavailable.
+        """
+        from daecore.memory.projection_outbox import MAX_PROJECTION_ATTEMPTS
+
+        with closing(self._open_query_reader()) as reader:
+            conn = reader._connection()
+            conn.execute('BEGIN')
+            try:
+                current = conn.execute(
+                    'SELECT COUNT(*) FROM records WHERE invalid_at IS NULL AND superseded_by IS NULL'
+                ).fetchone()[0]
+                held = conn.execute('SELECT COUNT(*) FROM record_holds').fetchone()[0]
+                pending, failed, oldest = conn.execute(
+                    'SELECT COUNT(*), COALESCE(SUM(attempts >= ?), 0), '
+                    "MAX(0, (julianday('now') - MIN(julianday(enqueued_at))) * 86400) "
+                    'FROM projection_outbox', (MAX_PROJECTION_ATTEMPTS,),
+                ).fetchone()
+                return {'current_memories': int(current), 'held_records': int(held),
+                        'pending_updates': int(pending), 'failed_updates': int(failed),
+                        'oldest_pending_seconds': None if oldest is None else round(float(oldest), 1)}
+            finally:
+                conn.rollback()
 
     def read_records_exact(self) -> dict[str, MemoryRecord]:
         """Return every stored record or refuse an incomplete read.

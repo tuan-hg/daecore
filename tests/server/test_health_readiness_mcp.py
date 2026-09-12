@@ -10,7 +10,7 @@ import pytest
 
 
 @pytest.mark.smoke
-def test_health_publishes_its_packet_schema_while_carrying_metadata(tmp_path):
+def test_health_returns_one_package_with_private_readiness_metadata(tmp_path):
     home = tmp_path / 'schema-home'
     home.mkdir()
     (home / 'daecore.toml').write_text(
@@ -65,12 +65,9 @@ async def main():
             await session.initialize()
             listed = await session.list_tools()
             tool = next(item for item in listed.tools if item.name == 'health')
-            schema = tool.output_schema
-            assert schema['type'] == 'object' and 'result' not in schema['properties'], schema
-            assert {{'tool', 'ok', 'outcome', 'code', 'error', 'retryable',
-                    'duration_ms', 'readiness', 'components', 'windows'}} <= set(schema['required']), schema
+            assert tool.output_schema is None
             result = await session.call_tool('health', {{}})
-            packet = result.structured_content
+            packet = json.loads(result.content[0].text)
             assert packet['tool'] == 'health' and packet['ok'] is True and 'result' not in packet, packet
             readiness = parse_health_readiness(
                 (result.meta or {{}}).get(HEALTH_READINESS_META_KEY)

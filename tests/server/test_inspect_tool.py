@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 from tests._helpers.evidence_ids import mem_ref
-from tests._server_test_helpers import text_of as _text  # noqa: E402
 
 
 def test_inspect_memory_records_the_read_and_requester(monkeypatch) -> None:
@@ -32,8 +32,8 @@ def test_inspect_memory_records_the_read_and_requester(monkeypatch) -> None:
 
     result = inspect_tools.inspect_memory.__wrapped__(reference, ctx=object())
 
-    assert result.structured_content['inspection']['reference'] == reference
-    assert _text(result).startswith('Evidence inspection: ' + reference)
+    assert json.loads(result.content[0].text)['reference'] == reference
+    assert len(result.content) == 1 and result.structured_content is None
     assert events[0][0] == ('read_audit', 'info')
     assert events[0][1]['tool'] == 'inspect_memory'
     assert events[0][1]['records_read'] == 1
@@ -64,8 +64,8 @@ def test_inspect_memory_returns_a_bounded_invalid_reference_result(monkeypatch) 
 
     result = inspect_tools.inspect_memory.__wrapped__('', ctx=None)
 
-    payload = result.structured_content
-    assert payload['invalid_reference'] is True
+    payload = json.loads(result.content[0].text)
+    assert payload['code'] == 'invalid_reference'
     assert payload['action'] == 'use an exact reference returned by recall'
     assert result.is_error is True
-    assert _text(result).startswith('ERROR: invalid_reference:')
+    assert payload['outcome'] == 'invalid' and payload['error']
