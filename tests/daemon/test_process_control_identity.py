@@ -1,0 +1,248 @@
+"""Daemon identity: which listener the process-control owner trusts.
+
+Every test crosses the owner's interface (``daecore.daemon.process_control``)
+with a real pidfile on disk under an isolated home. The transport is the
+native-free relay's public helpers, stubbed on the relay module; the runtime
+identity is the identity module's public functions; process liveness is the
+owner's own public predicate.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from daecore import relay
+from daecore.daemon import process_control as control
+from daecore.daemon.pidfile import running_record, write_pidfile
+
+HOST, PORT = "127.0.0.1", 7424
+
+
+def _expected_python() -> str:
+    python = Path(sys.executable)
+    if os.name == "nt" and python.name.lower() == "python.exe":
+        python = python.with_name("pythonw.exe")
+    return str(python)
+
+
+def _publish_pidfile(home: Path, **overrides) -> Path:
+    """Write the schema-2 record a running daemon would publish for ``home``."""
+    from daecore.config.authority import authority_config_path
+
+    fields = {
+        "pid": 123,
+        "host": HOST,
+        "port": PORT,
+        "started_at": 1.0,
+        "tool_timeout_sec": 30.0,
+        "version": "0.1.0",
+        "runtime_fingerprint": "current",
+        "python_executable": _expected_python(),
+        "config": str(authority_config_path()),
+        "attach_token": "test-attachment",
+    }
+    fields.update(overrides)
+    home.mkdir(parents=True, exist_ok=True)
+    write_pidfile(home / "daemon.pid", running_record(**fields))
+    return home / "daemon.pid"
+
+
+def _health(**overrides) -> dict:
+    payload = {
+        "pid": 123,
+        "version": "0.1.0",
+        "runtime_fingerprint": "current",
+        "drain": {"state": "active"},
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _managed_target(home: Path, label: str = "daecore-0.2.0") -> tuple[Path, Path]:
+    """A runtime target with an interpreter and one complete installed distribution."""
+    target = home / "runtime" / label
+    interp = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    interp.parent.mkdir(parents=True, exist_ok=True)
+    interp.write_text("# fake python\n", encoding="utf-8")
+    site = (
+        target / "Lib" / "site-packages" if os.name == "nt"
+        else target / "lib" / "python3.12" / "site-packages"
+    )
+    (site / "daecore").mkdir(parents=True, exist_ok=True)
+    (site / "daecore" / "__init__.py").write_text("# fake\n", encoding="utf-8")
+    dist = site / "daecore-0.2.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text("Name: daecore\nVersion: 0.2.0\n", encoding="utf-8")
+    (dist / "RECORD").write_text("daecore/__init__.py,,\n", encoding="utf-8")
+    (home / "runtime" / "current").write_text(str(target), encoding="utf-8")
+    return target, interp
+
+
+@pytest.fixture
+def home(monkeypatch, tmp_path) -> Path:
+    home = tmp_path / "home"
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(control, "process_alive", lambda _pid: True)
+    monkeypatch.setattr("daecore.daemon.identity.runtime_fingerprint", lambda: "current")
+    return home
+
+
+def _trusted(monkeypatch, health, **kwargs) -> bool:
+    monkeypatch.setattr(relay, "read_daemon_health", lambda *_args, **_kwargs: health)
+    return control.daemon_trusted(HOST, PORT, explicit_url=False, **kwargs)
+
+
+class OwnershipTests:
+    def test_trusts_the_daemon_the_pidfile_and_health_prove(self, home, monkeypatch):
+        _publish_pidfile(home)
+
+        assert _trusted(monkeypatch, _health())
+
+    def test_health_pid_must_name_the_pidfile_process(self, home, monkeypatch):
+        _publish_pidfile(home)
+
+        assert not _trusted(monkeypatch, _health(pid=456))
+        assert not _trusted(monkeypatch, {})
+        assert not _trusted(monkeypatch, None)
+
+    @pytest.mark.parametrize("pid", [None, True, 0, -1, "4321"])
+    def test_health_requires_one_positive_integer_process_id(self, home, monkeypatch, pid):
+        _publish_pidfile(home)
+
+        assert not _trusted(monkeypatch, _health(pid=pid))
+
+    def test_rejects_a_daemon_from_another_python_environment(self, home, monkeypatch):
+        wrong = home / "other-env" / ("python.exe" if os.name == "nt" else "python")
+        _publish_pidfile(home, python_executable=str(wrong))
+
+        assert not _trusted(monkeypatch, _health())
+
+    def test_adopts_across_workspaces_in_global_mode(self, home, monkeypatch):
+        # A registered installation still adopts the singleton whose pidfile
+        # stamps the stable authority-path identity. Registry creation must not
+        # silently switch the owner's side of that contract.
+        home.mkdir(parents=True)
+        (home / "config.toml").write_text("registry_version = 2\n", encoding="utf-8")
+        _publish_pidfile(home)
+
+        assert _trusted(monkeypatch, _health())
+
+    def test_rejects_the_old_daemon_after_the_runtime_pointer_flips(self, home, monkeypatch):
+        _managed_target(home)
+        monkeypatch.setattr(
+            "daecore.daemon.identity.runtime_fingerprint_for_install", lambda _root: None,
+        )
+        _publish_pidfile(home, python_executable=sys.executable)
+
+        assert not _trusted(monkeypatch, _health())
+
+    def test_explicit_endpoint_is_trusted_on_tcp_alone(self, home, monkeypatch):
+        monkeypatch.setattr(
+            relay, "read_daemon_health",
+            lambda *_a, **_k: pytest.fail("an explicit endpoint needs no health proof"),
+        )
+
+        assert control.daemon_trusted("remote.example", 443, explicit_url=True)
+
+    def test_a_closed_port_is_never_trusted(self, home, monkeypatch):
+        _publish_pidfile(home)
+        monkeypatch.setattr(relay, "tcp_alive", lambda *_args, **_kwargs: False)
+
+        assert not _trusted(monkeypatch, _health())
+
+
+class RuntimeIdentityTests:
+    def test_rejects_a_stale_pidfile_fingerprint(self, home, monkeypatch):
+        _publish_pidfile(home, runtime_fingerprint="stale")
+
+        assert not _trusted(monkeypatch, _health())
+
+    @pytest.mark.parametrize("fingerprint", ["stale", None])
+    def test_rejects_health_that_does_not_carry_the_current_fingerprint(
+        self, home, monkeypatch, fingerprint,
+    ):
+        _publish_pidfile(home)
+        health = _health()
+        if fingerprint is None:
+            health.pop("runtime_fingerprint")
+        else:
+            health["runtime_fingerprint"] = fingerprint
+
+        assert not _trusted(monkeypatch, health)
+
+    def test_expected_fingerprint_follows_the_runtime_pointer(self, home, monkeypatch):
+        """Trust the runtime the next spawn serves, not the importing checkout."""
+        target, interp = _managed_target(home)
+        monkeypatch.setattr(
+            "daecore.daemon.identity.runtime_fingerprint", lambda: "checkout-fingerprint",
+        )
+        monkeypatch.setattr(
+            "daecore.daemon.identity.runtime_fingerprint_for_install",
+            lambda root: "managed-fingerprint" if Path(root) == target else None,
+        )
+        _publish_pidfile(home, python_executable=str(interp), runtime_fingerprint="managed-fingerprint")
+
+        assert _trusted(monkeypatch, _health(runtime_fingerprint="managed-fingerprint"))
+        assert not _trusted(monkeypatch, _health(runtime_fingerprint="checkout-fingerprint"))
+
+
+class AdoptionTests:
+    """Reconnect adoption accepts a different install of the same wire protocol."""
+
+    @pytest.fixture(autouse=True)
+    def _protocol_seven(self, monkeypatch):
+        monkeypatch.setattr(relay, "RELAY_PROTOCOL_VERSION", 7)
+
+    def test_adopts_a_compatible_protocol_across_fingerprints(self, home, monkeypatch):
+        # A post-update daemon has a DIFFERENT install fingerprint but the SAME
+        # wire protocol. Adoption accepts it; the default path still rejects
+        # it so a fresh relay keeps evicting a stale cross-version daemon.
+        monkeypatch.setattr("daecore.daemon.identity.runtime_fingerprint", lambda: "relay-old")
+        _publish_pidfile(home, runtime_fingerprint="daemon-new")
+        health = _health(runtime_fingerprint="daemon-new", protocol_version=7)
+
+        assert _trusted(monkeypatch, health, adopt_compatible=True)
+        assert not _trusted(monkeypatch, health)
+
+    @pytest.mark.parametrize("protocol", [8, True])
+    def test_rejects_an_incompatible_or_malformed_protocol(self, home, monkeypatch, protocol):
+        monkeypatch.setattr("daecore.daemon.identity.runtime_fingerprint", lambda: "relay-old")
+        _publish_pidfile(home, runtime_fingerprint="daemon-new")
+        health = _health(runtime_fingerprint="daemon-new", protocol_version=protocol)
+
+        assert not _trusted(monkeypatch, health, adopt_compatible=True)
+
+    def test_falls_back_to_the_exact_fingerprint_when_protocol_is_absent(self, home, monkeypatch):
+        # A pre-enhancement daemon omits protocol_version: adoption must require
+        # the EXACT fingerprint (never widen trust on an older daemon).
+        _publish_pidfile(home)
+
+        assert _trusted(monkeypatch, _health(), adopt_compatible=True)
+        assert not _trusted(monkeypatch, _health(runtime_fingerprint="stale"), adopt_compatible=True)
+
+
+class OwnedProcessTests:
+    def test_owned_pid_binds_the_pidfile_to_the_health_observation(self, home, monkeypatch):
+        _publish_pidfile(home)
+
+        assert control.owned_daemon_pid(HOST, PORT, health=_health()) == 123
+        assert control.owned_daemon_pid(HOST, PORT, health=_health(pid=456)) is None
+        assert control.owned_daemon_pid(HOST, PORT, health={}) is None
+        assert control.owned_daemon_pid(HOST, 9999) is None
+
+    def test_owned_pid_requires_a_live_process(self, home, monkeypatch):
+        _publish_pidfile(home)
+        monkeypatch.setattr(control, "process_alive", lambda _pid: False)
+
+        assert control.owned_daemon_pid(HOST, PORT) is None
+
+    def test_pidfile_record_tolerates_a_missing_or_corrupt_file(self, home):
+        assert control.pidfile_record() is None
+        home.mkdir(parents=True)
+        (home / "daemon.pid").write_text("{not-json", encoding="utf-8")
+        assert control.pidfile_record() is None

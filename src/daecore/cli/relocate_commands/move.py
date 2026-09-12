@@ -287,17 +287,15 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
 def _read_daemon_pid(source: Path) -> int | None:
     """Return the daemon PID only when pidfile and live health agree.
 
-    Reads ``<source>/daemon.pid`` directly rather than via the launcher's
-    ``home()`` helper — by the time relocate-home runs, ``DAECORE_HOME``
+    Reads ``<source>/daemon.pid`` directly rather than through the process
+    home — by the time relocate-home runs, ``DAECORE_HOME``
     may already be pointed at the target. A live PID is not ownership proof:
     a stale pidfile can name a recycled unrelated process, so relocation also
     requires a Daecore health response carrying the same PID and source home.
     """
+    from daecore import relay
+    from daecore.daemon import process_control as control
     from daecore.daemon.pidfile import read_pidfile
-    from daecore.scripts.mcp_launcher import (
-        _health_claims_daecore,
-        _read_daemon_health,
-    )
 
     try:
         record = read_pidfile(source / "daemon.pid")
@@ -319,8 +317,8 @@ def _read_daemon_pid(source: Path) -> int | None:
         return None
     # ``daecore_home`` is served only to an authenticated caller; the pidfile's
     # attach secret is the credential for the daemon that published it.
-    health = _read_daemon_health(host, port, record.fields.get('attach_token'))
-    if not _health_claims_daecore(health):
+    health = control.daemon_health(host, port, secret=record.fields.get('attach_token'))
+    if not relay.health_identifies_daecore(health):
         return None
     try:
         health_pid = int(health['pid'])
@@ -330,31 +328,6 @@ def _read_daemon_pid(source: Path) -> int | None:
     if health_pid != record.pid or not relocation_paths_equal(health_home, source):
         return None
     return record.pid
-
-
-def _process_alive(pid: int) -> bool:
-    """Cross-platform liveness probe — no kill signal sent."""
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        try:
-            import ctypes
-        except ImportError:
-            return False
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        handle = kernel32.OpenProcess(0x1000, False, pid)
-        if not handle:
-            err = ctypes.get_last_error()
-            return err == 5  # ERROR_ACCESS_DENIED → process still exists
-        kernel32.CloseHandle(handle)
-        return True
-    try:
-        os.kill(pid, 0)
-        return True
-    except PermissionError:
-        return True
-    except OSError:
-        return False
 
 
 def _send_terminate(pid: int) -> None:
@@ -394,22 +367,24 @@ def stop_daemon(source: Path, *, timeout: float = _DAEMON_STOP_TIMEOUT) -> bool:
     Returns true only after the owned process is confirmed gone, whether it
     exited after the graceful request or the force-kill fallback.
     """
+    from daecore.daemon import process_control as control
+
     pid = _read_daemon_pid(source)
-    if pid is None or not _process_alive(pid):
+    if pid is None or not control.process_alive(pid):
         return False
     _send_terminate(pid)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if not _process_alive(pid):
+        if not control.process_alive(pid):
             return True
         time.sleep(_DAEMON_POLL_INTERVAL)
     _send_force_kill(pid)
     # One more bounded wait so the caller doesn't move files while the
     # OS is still tearing down handles.
     end = time.monotonic() + 1.0
-    while time.monotonic() < end and _process_alive(pid):
+    while time.monotonic() < end and control.process_alive(pid):
         time.sleep(_DAEMON_POLL_INTERVAL)
-    return not _process_alive(pid)
+    return not control.process_alive(pid)
 
 
 def restart_daemon(target: Path) -> bool:

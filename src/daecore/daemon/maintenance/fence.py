@@ -65,10 +65,11 @@ def _daemon_lock_context():
 
 def _daemon_service_was_running() -> bool:
     """Observe service posture after intent publication blocks new spawns."""
-    from daecore.scripts import mcp_launcher
+    from daecore import relay
+    from daecore.daemon import process_control as control
 
-    _url, host, port, _explicit_url = mcp_launcher.resolve_daemon_endpoint()
-    return bool(mcp_launcher.daemon_endpoint_alive(host, port))
+    _url, host, port, _explicit_url = control.resolve_endpoint()
+    return bool(relay.tcp_alive(host, port))
 
 
 def _admin_credential(
@@ -208,9 +209,9 @@ def _raise_quiescence_abort(
     port: int,
     intent: MaintenanceIntent,
 ) -> None:
-    from daecore.scripts import mcp_launcher
+    from daecore import relay
 
-    if not mcp_launcher.daemon_endpoint_alive(host, port):
+    if not relay.tcp_alive(host, port):
         raise _SafeMaintenanceEntryError(f"{message}; daemon is no longer serving")
     if _request_daemon_reopen(host, port, intent):
         raise _SafeMaintenanceEntryError(
@@ -224,17 +225,18 @@ def _quiesce_and_stop_daemon(
     *,
     timeout_sec: float,
 ) -> DaemonStopResult:
-    from daecore.scripts import mcp_launcher
+    from daecore import relay
+    from daecore.daemon import process_control as control
 
-    _url, host, port, _explicit_url = mcp_launcher.resolve_daemon_endpoint()
-    if not mcp_launcher.daemon_endpoint_alive(host, port):
+    _url, host, port, _explicit_url = control.resolve_endpoint()
+    if not relay.tcp_alive(host, port):
         return DaemonStopResult(False, f"{host}:{port} was not running")
-    health = mcp_launcher.read_daemon_health(host, port)
-    if not mcp_launcher.health_identifies_daecore(health):
+    health = control.daemon_health(host, port)
+    if not relay.health_identifies_daecore(health):
         raise _SafeMaintenanceEntryError(
             f"{host}:{port} is bound but Daecore health is not proven"
         )
-    pid = mcp_launcher.daemon_process_id(host, port, health=health)
+    pid = control.owned_daemon_pid(host, port, health=health)
     if pid is None:
         raise _SafeMaintenanceEntryError(
             "daemon health is proven but no trusted process id is available"
@@ -249,10 +251,10 @@ def _quiesce_and_stop_daemon(
         timeout_sec=timeout_sec,
     )
     if (
-        mcp_launcher.daemon_process_id(
+        control.owned_daemon_pid(
             host,
             port,
-            health=mcp_launcher.read_daemon_health(host, port),
+            health=control.daemon_health(host, port),
         ) != pid
     ):
         _raise_quiescence_abort(
@@ -275,14 +277,14 @@ def _quiesce_and_stop_daemon(
             port=port,
             intent=intent,
         )
-    if not mcp_launcher.terminate_daemon_process(pid):
+    if not control.terminate(pid):
         _raise_quiescence_abort(
             f"daemon pid {pid} did not terminate",
             host=host,
             port=port,
             intent=intent,
         )
-    if not mcp_launcher.wait_for_daemon_endpoint_down(host, port):
+    if not control.wait_for_endpoint_down(host, port):
         _raise_quiescence_abort(
             f"{host}:{port} remained reachable after maintenance shutdown",
             host=host,
@@ -293,7 +295,7 @@ def _quiesce_and_stop_daemon(
         from daecore.daemon.pidfile import remove_pidfile
 
         if not remove_pidfile(
-            mcp_launcher.daemon_pidfile_path(), expected_pid=pid,
+            control.pidfile_path(), expected_pid=pid,
         ):
             _raise_quiescence_abort(
                 'daemon pidfile changed ownership during shutdown cleanup',
@@ -312,22 +314,23 @@ def _quiesce_and_stop_daemon(
 
 
 def _restart_daemon() -> bool:
+    from daecore import relay
+    from daecore.daemon import process_control as control
     from daecore.daemon.spawn_guard import daemon_spawn_refusal
-    from daecore.scripts import mcp_launcher
 
     if daemon_spawn_refusal() is not None:
         return False
-    _url, host, port, explicit_url = mcp_launcher.resolve_daemon_endpoint()
-    if mcp_launcher.daemon_alive_and_trusted(
+    _url, host, port, explicit_url = control.resolve_endpoint()
+    if control.daemon_trusted(
         host,
         port,
         explicit_url=explicit_url,
     ):
         return True
-    if mcp_launcher.daemon_endpoint_alive(host, port):
+    if relay.tcp_alive(host, port):
         return False
     return bool(
-        mcp_launcher.spawn_and_wait_for_daemon(host, port, explicit_url)
+        control.spawn_and_wait(host, port, explicit_url)
     )
 
 

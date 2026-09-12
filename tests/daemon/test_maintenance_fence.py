@@ -303,34 +303,34 @@ def test_daemon_identity_change_during_quiescence_refuses_termination(
     isolated_control: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from daecore.scripts import mcp_launcher
+    from daecore import relay
+    from daecore.daemon import process_control as control
 
     pid_reads = iter((101, 202))
     terminated: list[int] = []
     intent = SimpleNamespace(intent_hash="a" * 64, correlation_id="b" * 32)
 
     monkeypatch.setattr(
-        mcp_launcher,
-        "_resolve_daemon_url",
+        control,
+        "resolve_endpoint",
         lambda: ("http://127.0.0.1:7424", "127.0.0.1", 7424, False),
     )
-    monkeypatch.setattr(mcp_launcher, "_tcp_alive", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(
-        mcp_launcher,
-        "_read_daemon_health",
+        control,
+        "daemon_health",
         lambda *_args, **_kwargs: {"version": "1", "drain": {}},
     )
-    monkeypatch.setattr(mcp_launcher, "_health_claims_daecore", lambda _health: True)
-    monkeypatch.setattr(mcp_launcher, "_pidfile_claims_daemon", lambda *_args: True)
-    monkeypatch.setattr(mcp_launcher, "_pidfile_daemon_pid", lambda *_a, **_k: next(pid_reads))
+    monkeypatch.setattr(relay, "health_identifies_daecore", lambda _health: True)
+    monkeypatch.setattr(control, "owned_daemon_pid", lambda *_a, **_k: next(pid_reads))
     monkeypatch.setattr(
         fence_module,
         "_request_daemon_quiescence",
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(
-        mcp_launcher,
-        "_terminate_pid",
+        control,
+        "terminate",
         lambda pid: terminated.append(pid) or True,
     )
 

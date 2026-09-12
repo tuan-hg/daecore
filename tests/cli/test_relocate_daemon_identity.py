@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from daecore.cli.relocate_commands.move import _read_daemon_pid
+from daecore.daemon import process_control as control
 from daecore.daemon.pidfile import running_record, write_pidfile
-from daecore.scripts import mcp_launcher
 
 
 def _write_running_pidfile(home, *, pid=4242):
@@ -25,7 +25,7 @@ def _write_running_pidfile(home, *, pid=4242):
 def test_read_daemon_pid_requires_matching_live_health(monkeypatch, tmp_path):
     source = tmp_path / 'source-home'
     _write_running_pidfile(source)
-    monkeypatch.setattr(mcp_launcher, '_read_daemon_health', lambda *_args: {
+    monkeypatch.setattr(control, 'daemon_health', lambda *_args, **_kwargs: {
         'pid': 4242,
         'version': 'test',
         'runtime_fingerprint': 'test-fingerprint',
@@ -39,7 +39,7 @@ def test_read_daemon_pid_requires_matching_live_health(monkeypatch, tmp_path):
 def test_read_daemon_pid_refuses_a_recycled_pid_from_another_home(monkeypatch, tmp_path):
     source = tmp_path / 'source-home'
     _write_running_pidfile(source)
-    monkeypatch.setattr(mcp_launcher, '_read_daemon_health', lambda *_args: {
+    monkeypatch.setattr(control, 'daemon_health', lambda *_args, **_kwargs: {
         'pid': 4242,
         'version': 'test',
         'drain': {'state': 'running'},

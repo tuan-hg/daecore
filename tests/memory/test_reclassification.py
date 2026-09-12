@@ -27,13 +27,9 @@ FACETS = ("trap", "decision", "constraint", "mechanism", "procedure")
 
 @pytest.fixture(autouse=True)
 def _isolate_daemon_endpoint(monkeypatch):
-    from daecore.scripts import mcp_launcher
+    from daecore import relay
 
-    monkeypatch.setattr(
-        mcp_launcher,
-        "daemon_endpoint_alive",
-        lambda *_args, **_kwargs: False,
-    )
+    monkeypatch.setattr(relay, 'tcp_alive', lambda *_args, **_kwargs: False)
 
 
 class _Classifier:

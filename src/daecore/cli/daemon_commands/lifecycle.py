@@ -271,7 +271,7 @@ _IDENTITY_SETTLE_TIMEOUT_SEC = 1.0
 _DEGRADED_PROCESS_EXIT_TIMEOUT_SEC = 10.0
 
 
-def _drop_stale_pidfile(mcp_launcher) -> None:
+def _drop_stale_pidfile(control) -> None:
     """Remove a pidfile whose recorded process is provably gone.
 
     A pidfile outliving its daemon is not inert: pids are reused, so a later
@@ -280,7 +280,7 @@ def _drop_stale_pidfile(mcp_launcher) -> None:
     anything unreadable or still running is left exactly as found.
     """
     try:
-        pidfile = mcp_launcher._read_pidfile()
+        pidfile = control.pidfile_record()
         if pidfile is None:
             return
         pid = pidfile.pid
@@ -288,17 +288,17 @@ def _drop_stale_pidfile(mcp_launcher) -> None:
             return
     except (KeyError, TypeError, ValueError, OSError):
         return
-    if mcp_launcher._process_alive(pid):
+    if control.process_alive(pid):
         return
     try:
         from daecore.daemon.pidfile import remove_pidfile
 
-        remove_pidfile(mcp_launcher._pidfile_path(), expected_pid=pid)
+        remove_pidfile(control.pidfile_path(), expected_pid=pid)
     except OSError:
         pass
 
 
-def _preserve_shutdown_identity(mcp_launcher, *, pid: int, host: str, port: int) -> None:
+def _preserve_shutdown_identity(control, *, pid: int, host: str, port: int) -> None:
     """Retain a durable handle when an owned daemon released its listener but lived.
 
     ``cmd_serve`` removes the ordinary pidfile when its HTTP main thread
@@ -314,7 +314,7 @@ def _preserve_shutdown_identity(mcp_launcher, *, pid: int, host: str, port: int)
         write_pidfile,
     )
 
-    path = mcp_launcher._pidfile_path()
+    path = control.pidfile_path()
     payload = {
         'schema': PIDFILE_SCHEMA,
         'state': STATE_SHUTDOWN_INCOMPLETE,
@@ -332,12 +332,13 @@ def _preserve_shutdown_identity(mcp_launcher, *, pid: int, host: str, port: int)
 
 def _stop_daemon_for_lifecycle() -> DaemonControlResult:
     """Stop the owned singleton and hold off racing daemon startups."""
+    from daecore import relay
+    from daecore.daemon import process_control as control
     from daecore.daemon.lifecycle_gate import (
         LifecycleGateError,
         LifecycleMode,
         acquire_lifecycle_lease,
     )
-    from daecore.scripts import mcp_launcher
 
     try:
         attempt = acquire_lifecycle_lease(
@@ -358,23 +359,23 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
 
     lease = attempt.lease
     try:
-        _url, host, port, _explicit_url = mcp_launcher._resolve_daemon_url()
-        if not mcp_launcher._tcp_alive(host, port):
-            _drop_stale_pidfile(mcp_launcher)
+        _url, host, port, _explicit_url = control.resolve_endpoint()
+        if not relay.tcp_alive(host, port):
+            _drop_stale_pidfile(control)
             return DaemonControlResult('absent', f'{host}:{port} was not running')
 
-        health = mcp_launcher._read_daemon_health(host, port)
-        health_owned = mcp_launcher._health_claims_daecore(health)
+        health = control.daemon_health(host, port)
+        health_owned = relay.health_identifies_daecore(health)
         pid = (
-            mcp_launcher._pidfile_daemon_pid(host, port, health=health)
+            control.owned_daemon_pid(host, port, health=health)
             if health_owned
             else None
         )
         if pid is None:
-            if mcp_launcher._wait_for_tcp_down(
+            if control.wait_for_endpoint_down(
                 host, port, _IDENTITY_SETTLE_TIMEOUT_SEC,
             ):
-                _drop_stale_pidfile(mcp_launcher)
+                _drop_stale_pidfile(control)
                 return DaemonControlResult(
                     'absent',
                     f'{host}:{port} went away before ownership could be verified',
@@ -392,17 +393,27 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
         # Reading the pidfile after drain turns that dangerous half-shutdown
         # into ``pid is None``, which no longer proves anything about the
         # process and therefore cannot close out a shutdown.
-        mcp_launcher._request_daemon_replace(host, port)
+        drain = control.request_replacement(host, port, expected_pid=pid)
+        if drain == 'unproven':
+            return DaemonControlResult(
+                'unowned',
+                f'the listener on {host}:{port} could not be authenticated '
+                'as the captured Daecore process and was left running',
+            )
+        if drain == 'refused':
+            return DaemonControlResult(
+                'error', 'the daemon refused shutdown and was left running',
+            )
         # A termination that could not be confirmed inside its own poll budget
         # is not yet a failure: a loaded host can take longer to tear a process
         # down than to release its listener, so the port is asked -- with a
         # wider budget -- before the process is re-polled below. The port going
         # down is a precondition for a clean stop, never the proof of one.
-        terminated = mcp_launcher._terminate_pid(pid)
+        terminated = control.terminate(pid)
         port_down = (
-            mcp_launcher._wait_for_tcp_down(host, port)
+            control.wait_for_endpoint_down(host, port)
             if terminated
-            else mcp_launcher._wait_for_tcp_down(
+            else control.wait_for_endpoint_down(
                 host, port, _DEGRADED_TCP_DOWN_TIMEOUT_SEC
             )
         )
@@ -417,7 +428,7 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
                 'error',
                 f'{host}:{port} remained reachable after shutdown',
             )
-        if not terminated and not mcp_launcher._wait_for_process_down(
+        if not terminated and not control.wait_for_process_exit(
             pid, _DEGRADED_PROCESS_EXIT_TIMEOUT_SEC,
         ):
             # The port settled but the process did not. Reporting 'stopped'
@@ -426,7 +437,7 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
             # `_drop_stale_pidfile` promises never to create. The pidfile
             # stays and the operator gets the pid.
             _preserve_shutdown_identity(
-                mcp_launcher, pid=pid, host=host, port=port,
+                control, pid=pid, host=host, port=port,
             )
             return DaemonControlResult(
                 'error',
@@ -437,7 +448,7 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
         try:
             from daecore.daemon.pidfile import remove_pidfile
 
-            if not remove_pidfile(mcp_launcher._pidfile_path(), expected_pid=pid):
+            if not remove_pidfile(control.pidfile_path(), expected_pid=pid):
                 return DaemonControlResult(
                     'error',
                     'daemon stopped, but its pidfile changed ownership before '

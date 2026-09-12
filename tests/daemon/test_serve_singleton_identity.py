@@ -42,7 +42,7 @@ def test_singleton_accepts_matching_pidfile_and_health(monkeypatch, tmp_path):
     _live_socket(monkeypatch)
     monkeypatch.setattr(serve, '_effective_config_identity', lambda: str(config))
     monkeypatch.setattr(
-        'daecore.scripts.mcp_launcher._read_daemon_health',
+        'daecore.daemon.process_control.daemon_health',
         lambda *_a, **_k: {
             'pid': os.getpid(),
             'version': 'test',
@@ -62,7 +62,7 @@ def test_singleton_refuses_a_recycled_pidfile_bound_to_another_listener(
     _live_socket(monkeypatch)
     monkeypatch.setattr(serve, '_effective_config_identity', lambda: str(config))
     monkeypatch.setattr(
-        'daecore.scripts.mcp_launcher._read_daemon_health',
+        'daecore.daemon.process_control.daemon_health',
         lambda *_a, **_k: {
             'pid': os.getpid() + 1,
             'version': 'test',

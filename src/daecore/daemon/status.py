@@ -82,7 +82,7 @@ def build_snapshot(
                     health_error = "daemon_health_invalid"
                     alive = False
     if isinstance(health, dict):
-        from daecore.scripts.mcp_launcher import health_identifies_daecore
+        from daecore.relay import health_identifies_daecore
 
         expected_pid = pid if isinstance(pid, int) and not isinstance(pid, bool) else None
         if not health_identifies_daecore(health) or (

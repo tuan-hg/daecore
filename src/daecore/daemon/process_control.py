@@ -1,0 +1,1334 @@
+"""Daemon process control: liveness, identity, replacement, and spawn.
+
+One owner decides whether the process bound on the daemon endpoint is this
+installation's daemon, asks it to drain, terminates it, waits for it to
+leave, and spawns a replacement under the spawn lock with backoff. The
+``daecore-mcp`` launcher, ``daecore restart``, lifecycle enable/disable,
+install readiness, relocation, activation, and the maintenance fence are
+adapters over this interface; none of them needs a private name from here.
+
+Wire and persisted facts this module honors: ``<home>/daemon.pid`` through
+:mod:`daecore.daemon.pidfile` (states ``running``, ``draining``, the attach
+secret), the daemon's ``/health`` document, ``POST /admin/replace`` behind
+the authentication gate (a strictly newer daemon refuses with 409 before any
+drain), the user-wide ``spawn.lock`` in the lifecycle control namespace,
+the shared daemon boot log, and ``runtime/current`` as the interpreter the
+next spawn must serve. Transport primitives (TCP probe, health read, health
+identity, endpoint ladder) are the native-free relay's public helpers and
+are called through that module so one stub covers every caller.
+"""
+from __future__ import annotations
+
+import contextlib
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Literal, NamedTuple
+
+from daecore import envconf, relay
+from daecore.paths import home, paths_equal
+
+# Replacement waits for accepted calls within the daemon's 30 s force-close
+# budget. A caller must allow that whole interval before termination.
+# The credential challenge keeps a separate short wait.
+REPLACE_REQUEST_TIMEOUT_SEC = 35.0
+_REPLACE_CHALLENGE_TIMEOUT_SEC = 5.0
+
+_HEALTH_TIMEOUT_SEC = 2.0
+
+
+# === Endpoint and pidfile =====================================================
+
+
+def pidfile_path() -> Path:
+    """This installation's ``daemon.pid``."""
+    return relay.pidfile_path(home())
+
+
+def resolve_endpoint() -> tuple[str, str, int, bool]:
+    """Return ``(url, host, port, explicit)`` for the daemon to probe or proxy.
+
+    The relay owns the ladder (``DAECORE_DAEMON_URL`` → pidfile → default
+    port); every trust decision here is made on exactly the endpoint a relay
+    is later handed.
+    """
+    return relay.resolve_daemon_url(home())
+
+
+def pidfile_record():
+    """Return the classified pidfile record, or None if absent or corrupt.
+
+    Preserve ``kind`` instead of flattening to fields: current records may be
+    adopted, while newer records are replacement-only evidence. Losing
+    that label would let a future schema silently inherit this runtime's trust.
+    Tolerates a partial file because publication is write-then-rename.
+    """
+    try:
+        from daecore.daemon.pidfile import read_pidfile
+
+        return read_pidfile(pidfile_path())
+    except (OSError, ValueError, ImportError):
+        return None
+
+
+def daemon_health(
+    host: str,
+    port: int,
+    *,
+    secret: str | None = None,
+    timeout: float = _HEALTH_TIMEOUT_SEC,
+) -> dict | None:
+    """Fetch the daemon's ``/health`` document, or None when unavailable.
+
+    Without ``secret`` the daemon serves its public identity tier, which is
+    enough for discovery and PID comparison. Destructive control also needs
+    the secret proof in :func:`request_replacement`. With the pidfile attach
+    secret the relay mints a ticket and the full document is served.
+    """
+    return relay.read_daemon_health(host, port, timeout=timeout, secret=secret)
+
+
+def _spawn_lock_path() -> Path:
+    # The launch race is user-wide, just like the lifecycle lease. Keeping
+    # this lock outside DAECORE_HOME lets a post-purge client recreate the
+    # home before the external uninstall tombstone refuses its child, and the
+    # non-removable control namespace means home overrides cannot create
+    # parallel spawn domains.
+    from daecore.daemon.lifecycle_gate import lifecycle_control_dir
+
+    return lifecycle_control_dir() / "spawn.lock"
+
+
+def _env_get(name: str):
+    return envconf.get(name)
+
+
+# === Process liveness =========================================================
+
+
+def _paths_match(left: str | Path, right: str | Path) -> bool:
+    """``paths_equal`` over user-expanded spellings: pidfiles, PYTHONPATH
+    entries, and configuration identities may carry ``~``."""
+    return paths_equal(Path(left).expanduser(), Path(right).expanduser())
+
+
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_SYNCHRONIZE = 0x00100000
+_WAIT_OBJECT_0 = 0x00000000
+_WAIT_TIMEOUT = 0x00000102
+
+
+def _open_windows_process(pid: int, access: int):
+    """Best-effort Windows process handle plus the OpenProcess error code.
+
+    ``access`` is the caller's exact right set: a handle used only to read a
+    property needs less than one that will be waited on, and each caller keeps
+    the narrowest mask that answers its own question.
+    """
+    if os.name != "nt":
+        return None, None
+    try:
+        import ctypes
+    except ImportError:
+        return None, None
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenProcess(access, False, pid)
+    if handle:
+        return handle, 0
+    return None, ctypes.get_last_error()
+
+
+def _windows_process_handle(pid: int):
+    """Query-only Windows process handle for executable lookup."""
+    handle, _error = _open_windows_process(pid, _PROCESS_QUERY_LIMITED_INFORMATION)
+    return handle
+
+
+def _windows_liveness_handle_with_error(pid: int):
+    """Waitable Windows process handle plus the OpenProcess error code.
+
+    SYNCHRONIZE rides along with the query right because deciding liveness
+    requires waiting on the process object, not merely opening it.
+    """
+    return _open_windows_process(
+        pid, _PROCESS_QUERY_LIMITED_INFORMATION | _SYNCHRONIZE
+    )
+
+
+def _close_windows_handle(handle) -> None:
+    if os.name == "nt" and handle:
+        import ctypes
+        ctypes.windll.kernel32.CloseHandle(handle)
+
+
+def _windows_process_object_exited(handle) -> bool | None:
+    """Whether a waitable process handle is signaled (the process exited).
+
+    Returns None when the wait itself could not decide, which the caller must
+    treat as unknown rather than as either verdict.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    result = kernel32.WaitForSingleObject(handle, 0)
+    if result == _WAIT_OBJECT_0:
+        return True
+    if result == _WAIT_TIMEOUT:
+        return False
+    return None
+
+
+def process_alive(pid: int) -> bool:
+    """Return true when ``pid`` is currently alive without killing it.
+
+    Windows keeps a process object -- and its pid -- valid while any handle to
+    it remains open, so ``OpenProcess`` succeeding proves only that the pid is
+    still addressable, not that the process still runs. The wait below is what
+    separates the two: a signaled process object has already exited.
+
+    Undecidable answers stay on the conservative side and report alive.
+    Reporting a live daemon as dead would let a second one spawn past the
+    pidfile ownership check; reporting a dead one as alive only costs a wait.
+    ``ERROR_ACCESS_DENIED`` means the process exists but a sandboxed client
+    cannot inspect it: treated as live so the pidfile interpreter and config
+    checks decide whether the daemon is trusted.
+    """
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        handle, error = _windows_liveness_handle_with_error(pid)
+        if not handle:
+            return error == 5
+        try:
+            exited = _windows_process_object_exited(handle)
+        finally:
+            _close_windows_handle(handle)
+        return exited is not True
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _process_executable(pid: int) -> str | None:
+    """Best-effort executable path lookup for the daemon process."""
+    if os.name == "nt":
+        handle = _windows_process_handle(pid)
+        if not handle:
+            return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            size = wintypes.DWORD(32768)
+            buffer = ctypes.create_unicode_buffer(size.value)
+            ok = ctypes.windll.kernel32.QueryFullProcessImageNameW(
+                handle,
+                0,
+                buffer,
+                ctypes.byref(size),
+            )
+            return buffer.value if ok else None
+        finally:
+            _close_windows_handle(handle)
+
+    proc_exe = Path("/proc") / str(pid) / "exe"
+    try:
+        return os.readlink(proc_exe)
+    except OSError:
+        return None
+
+
+def wait_for_process_exit(pid: int, timeout_sec: float = 3.0) -> bool:
+    """Poll until a process exits."""
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        if not process_alive(pid):
+            return True
+        time.sleep(0.1)
+    return not process_alive(pid)
+
+
+# === Runtime identity =========================================================
+
+
+def _current_target_python() -> str | None:
+    """Return the active side-by-side runtime interpreter, if any."""
+    from daecore.daemon import runtime as _runtime
+
+    # Filesystem trouble reading the pointer means no managed runtime for this
+    # decision; a defect in the runtime package itself must not be read the
+    # same way, so nothing broader is caught.
+    try:
+        target = _runtime.current_target()
+    except OSError:
+        return None
+    if target is None:
+        return None
+    candidate = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if _runtime.is_managed_runtime(target):
+        return str(candidate)
+    return None
+
+
+def _same_python_environment(executable: str) -> bool:
+    """Return true when a daemon Python belongs to the expected runtime.
+
+    When an update flips ``runtime/current`` to a side-by-side venv, that
+    runtime becomes the expected daemon owner. Falling back to this process's
+    own interpreter in that state would keep an old daemon trusted forever.
+    """
+    daemon_python = Path(executable)
+    expected_runtime_python = _current_target_python()
+    expected_python = (
+        Path(expected_runtime_python)
+        if expected_runtime_python is not None
+        else Path(sys.executable)
+    )
+    if _paths_match(daemon_python, expected_python):
+        return True
+    if os.name == "nt":
+        python_bins = {"python.exe", "pythonw.exe"}
+        if daemon_python.name.lower() in python_bins and expected_python.name.lower() in python_bins:
+            return _paths_match(daemon_python.parent, expected_python.parent)
+    return False
+
+
+def _expected_runtime_fingerprint() -> str | None:
+    """Return the fingerprint of the runtime the next spawn would serve."""
+    try:
+        from daecore.daemon.identity import (
+            runtime_fingerprint,
+            runtime_fingerprint_for_install,
+        )
+
+        target_python = _current_target_python()
+        if target_python is not None:
+            # A separate target install exists: its identity is the only
+            # authoritative one. When resolution fails (interrupted install,
+            # ambiguous or unreadable dist-info), return None — "unknown", which
+            # `_runtime_fingerprint_matches` treats as a match — rather than
+            # falling back to this process's OWN fingerprint: it may be a source
+            # checkout or an older seed environment, and a wrong expected value
+            # would reject a healthy daemon and churn kill/respawn on every
+            # relay connection.
+            return runtime_fingerprint_for_install(
+                Path(target_python).parent.parent,
+            )
+        # No separate target install: this environment IS the runtime.
+        return runtime_fingerprint()
+    except Exception:
+        return None
+
+
+def _runtime_fingerprint_matches(value) -> bool:
+    """True when ``value`` describes the same installed Daecore runtime."""
+    expected = _expected_runtime_fingerprint()
+    if expected is None:
+        return True
+    return isinstance(value, str) and value == expected
+
+
+def _pidfile_claims_daemon(
+    host: str,
+    port: int,
+    *,
+    adopt_compatible: bool = False,
+    health: dict | None = None,
+) -> bool:
+    """Verify that the pidfile describes the daemon bound on `host:port`.
+
+    ``adopt_compatible`` (reconnect/adoption path) skips ONLY the exact
+    install-fingerprint clause: a post-update daemon legitimately has a new
+    fingerprint, and a long-lived relay may hold the OLD expected value — so
+    without this the adoption would reject the very daemon it must adopt.
+    Ownership is still proven by the pid being alive, the host/port match,
+    the same Python environment, and the config match; wire-protocol
+    compatibility is enforced separately by
+    `_health_claims_compatible_runtime`. On the default path the fingerprint
+    check stays exact (and is also independently enforced by
+    `_health_claims_current_runtime`). When a live health observation is
+    available, its PID must name the same process as this pidfile; otherwise a
+    stale, recycled PID could be paired with an unrelated listener at the same
+    endpoint."""
+    record = pidfile_record()
+    if record is None or record.kind != 'current':
+        return False
+    pidfile = record.fields
+    try:
+        raw_pid = pidfile["pid"]
+        raw_port = pidfile["port"]
+        if isinstance(raw_pid, bool) or isinstance(raw_port, bool):
+            return False
+        pid = int(raw_pid)
+        claimed_port = int(raw_port)
+    except (KeyError, TypeError, ValueError):
+        return False
+    if (
+        pid <= 0
+        or not 1 <= claimed_port <= 65535
+        or str(pidfile.get("host")) != host
+        or claimed_port != port
+    ):
+        return False
+    if not process_alive(pid):
+        return False
+    if health is not None:
+        try:
+            health_pid = int(health["pid"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        if health_pid != pid:
+            return False
+
+    executable = pidfile.get("python_executable") or _process_executable(pid)
+    if executable and not _same_python_environment(str(executable)):
+        return False
+
+    claimed_config = pidfile.get("config")
+    # The singleton belongs to one installation home. Serve stamps the stable
+    # authority path, which does not change when the first workspace is
+    # registered or when the authority bytes are edited.
+    from daecore.config.authority import authority_config_path
+
+    expected_config = str(authority_config_path())
+    if not claimed_config or not _paths_match(str(claimed_config), expected_config):
+        return False
+    if not adopt_compatible and not _runtime_fingerprint_matches(
+        pidfile.get("runtime_fingerprint")
+    ):
+        return False
+    return True
+
+
+def _health_claims_current_runtime(payload: dict | None) -> bool:
+    """True when daemon health is Daecore and from this installed runtime."""
+    return relay.health_identifies_daecore(payload) and _runtime_fingerprint_matches(
+        payload.get("runtime_fingerprint") if isinstance(payload, dict) else None
+    )
+
+
+def _current_protocol_version() -> int | None:
+    """This relay's wire-protocol version, or None if unavailable."""
+    try:
+        return relay.RELAY_PROTOCOL_VERSION
+    except Exception:
+        return None
+
+
+def _protocol_version_matches(value) -> bool:
+    """True when ``value`` is this relay's wire-protocol version."""
+    expected = _current_protocol_version()
+    return (
+        expected is not None
+        and not isinstance(value, bool)
+        and isinstance(value, int)
+        and value == expected
+    )
+
+
+def _health_claims_compatible_runtime(payload: dict | None) -> bool:
+    """True when a daemon is safe to ADOPT on reconnect: a Daecore daemon whose
+    relay ``protocol_version`` matches the current one.
+
+    Unlike ``_health_claims_current_runtime`` (exact install fingerprint, used
+    for the initial route + the replacement decision), this accepts a DIFFERENT
+    install of the SAME wire protocol, so an old relay can adopt a post-update
+    daemon in place — the relay is a transport-only proxy (tools live in the
+    daemon), and the existing reconnect path already replays the handshake and
+    nudges the host to re-list tools. Falls back to the exact fingerprint when
+    the daemon omits ``protocol_version`` (a pre-enhancement daemon), so
+    adoption never widens trust beyond the original behavior on an older
+    daemon. Ownership (``_pidfile_claims_daemon``) is enforced separately by
+    the caller — this only governs the runtime-identity half."""
+    if not relay.health_identifies_daecore(payload):
+        return False
+    pv = payload.get("protocol_version") if isinstance(payload, dict) else None
+    if pv is not None:
+        return _protocol_version_matches(pv)
+    return _runtime_fingerprint_matches(
+        payload.get("runtime_fingerprint") if isinstance(payload, dict) else None
+    )
+
+
+def daemon_trusted(
+    host: str, port: int, *, explicit_url: bool, adopt_compatible: bool = False,
+) -> bool:
+    """TCP liveness, ownership, and HTTP health checks for daemon routing.
+
+    An explicit operator endpoint is trusted as soon as it accepts TCP. For
+    this installation's endpoint the pidfile must own the live process and
+    the health document must identify Daecore on the expected runtime.
+    ``adopt_compatible`` switches the runtime-identity gate from exact-install
+    to wire-protocol compatibility. It is True ONLY on the reconnect/adoption
+    path, so an old relay can adopt a post-update daemon of the same protocol;
+    the initial route and the replacement decision keep the exact-install
+    check so a fresh relay still evicts a stale cross-version daemon.
+    Ownership is enforced either way."""
+    if not relay.tcp_alive(host, port):
+        return False
+    if explicit_url:
+        return True
+    health_ok = (
+        _health_claims_compatible_runtime if adopt_compatible
+        else _health_claims_current_runtime
+    )
+    health = daemon_health(host, port)
+    return _pidfile_claims_daemon(
+        host,
+        port,
+        adopt_compatible=adopt_compatible,
+        health=health,
+    ) and health_ok(health)
+
+
+def owned_daemon_pid(
+    host: str,
+    port: int,
+    *,
+    health: dict | None = None,
+) -> int | None:
+    """Return a live pidfile PID bound to ``host:port``.
+
+    When the endpoint supplied a Daecore health snapshot, its process id must
+    match too. This is a discovery check; destructive callers must also prove
+    the secret for this PID through :func:`request_replacement`.
+    """
+    record = pidfile_record()
+    if record is None or record.kind not in {'current', 'unsupported'}:
+        return None
+    pidfile = record.fields
+    try:
+        raw_pid = pidfile["pid"]
+        raw_port = pidfile["port"]
+        if isinstance(raw_pid, bool) or isinstance(raw_port, bool):
+            return None
+        pid = int(raw_pid)
+        claimed_port = int(raw_port)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if (
+        pid <= 0
+        or not 1 <= claimed_port <= 65535
+        or str(pidfile.get("host")) != host
+        or claimed_port != port
+    ):
+        return None
+    if health is not None:
+        try:
+            raw_health_pid = health['pid']
+            if isinstance(raw_health_pid, bool):
+                return None
+            health_pid = int(raw_health_pid)
+        except (KeyError, TypeError, ValueError):
+            return None
+        if health_pid != pid:
+            return None
+    if not process_alive(pid):
+        return None
+    return pid
+
+
+def serving_version() -> str | None:
+    """The Daecore version the next daemon spawn would serve, or ``None``.
+
+    A side-by-side ``runtime/current`` target wins over the package importing
+    this module, exactly as it does in :func:`daemon_python_executable`.
+    Falling back to this distribution is correct only when no usable managed
+    target exists. Unreadable target metadata returns ``None`` so a caller
+    cannot terminate a daemon under a version claim for different code.
+    """
+    target_python = _current_target_python()
+    if target_python is not None:
+        from daecore.daemon.identity import runtime_version_for_install
+
+        try:
+            target_root = Path(target_python).resolve().parent.parent
+        except OSError:
+            return None
+        observed = runtime_version_for_install(target_root)
+        if observed is not None:
+            return observed
+        # A journaled activation binds the active receipt to one exact runtime
+        # target. It is a safe repair fallback when that target's dist-info is
+        # temporarily unreadable; a receipt for any other target proves
+        # nothing about what restart would spawn.
+        try:
+            from daecore.daemon.update import read_update_state
+
+            receipt = read_update_state()
+            receipt_target = (
+                Path(receipt.runtime_target).resolve()
+                if receipt is not None
+                else None
+            )
+        except (OSError, ValueError):
+            return None
+        return (
+            receipt.installed_version
+            if receipt is not None and receipt_target == target_root
+            else None
+        )
+    try:
+        from importlib.metadata import version
+
+        return version("daecore")
+    except Exception:  # noqa: BLE001 - a version probe must never block recovery
+        return None
+
+
+# === Replacement and termination ==============================================
+
+
+def request_replacement(
+    host: str,
+    port: int,
+    *,
+    expected_pid: int,
+    target_version: str | None = None,
+    timeout: float = REPLACE_REQUEST_TIMEOUT_SEC,
+) -> Literal["accepted", "refused", "unavailable", "unproven"]:
+    """Ask a live Daecore daemon to enter its replacement drain state.
+
+    ``target_version`` is the validated identity of the runtime that will
+    replace the daemon; the daemon compares it against its own active version
+    and refuses a strictly older candidate before any drain begins. The
+    identity is evidence the daemon verifies, never authority to select a
+    runtime. Passing ``None`` sends a plain drain request with no candidate
+    claim — the shape a transaction restoration or lifecycle shutdown uses,
+    because neither replaces the daemon with a candidate it advertises.
+
+    ``expected_pid`` binds the secret proof to the process the caller will
+    stop. Returns ``'unproven'`` when that process cannot be authenticated,
+    ``'accepted'`` when it acknowledged the drain, ``'refused'`` when it
+    rejected the candidate as a downgrade, and ``'unavailable'`` when the
+    authenticated request could not be delivered or answered. Neither
+    ``'unproven'`` nor ``'refused'`` permits the caller to terminate it.
+    """
+    import json as _json
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
+
+    from daecore.daemon.identity import REPLACEMENT_REQUEST_SCHEMA
+
+    # The replace route sits behind the authentication gate. The credential
+    # is a per-request ticket minted from the secret the daemon published,
+    # after that daemon proved the secret through the challenge; a listener
+    # that fails the proof is not one this owner may ask to drain.
+    secret = relay.daemon_secret_for(host, port, expected_pid=expected_pid)
+    if secret is None:
+        return "unproven"
+    credential = relay.credential_header(
+        host, port, secret, timeout=min(timeout, _REPLACE_CHALLENGE_TIMEOUT_SEC),
+    )
+    if credential is None:
+        return "unproven"
+    payload: dict = {"schema": REPLACEMENT_REQUEST_SCHEMA}
+    if target_version:
+        payload["target_version"] = target_version
+    request = Request(
+        relay.http_url(host, port, "/admin/replace"),
+        data=_json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", **credential},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:  # noqa: S310 - localhost daemon
+            response.read(65536)
+            return "accepted" if 200 <= response.status < 300 else "unavailable"
+    except HTTPError as exc:
+        return "refused" if exc.code == 409 else "unavailable"
+    except (OSError, TimeoutError, URLError):
+        return "unavailable"
+
+
+def terminate(pid: int) -> bool:
+    """Best-effort termination for a daemon whose identity the caller proved."""
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+    if wait_for_process_exit(pid, timeout_sec=3.0):
+        return True
+    if os.name == "nt" and _terminate_pid_windows(pid):
+        return wait_for_process_exit(pid, timeout_sec=3.0)
+    return not process_alive(pid)
+
+
+def _terminate_pid_windows(pid: int) -> bool:
+    """Windows fallback termination when os.kill cannot stop the process."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+    except ImportError:
+        return _taskkill_pid_windows(pid)
+
+    process_terminate = 0x0001
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenProcess(process_terminate, False, pid)
+    if handle:
+        try:
+            if kernel32.TerminateProcess(handle, 1):
+                return True
+        finally:
+            kernel32.CloseHandle(handle)
+    return _taskkill_pid_windows(pid)
+
+
+def _taskkill_pid_windows(pid: int) -> bool:
+    """Last-resort Windows process termination via taskkill."""
+    if os.name != "nt":
+        return False
+    try:
+        result = subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def wait_for_endpoint_down(host: str, port: int, timeout_sec: float = 10.0) -> bool:
+    """Poll until the daemon port is no longer accepting TCP connections."""
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        if not relay.tcp_alive(host, port, timeout=0.5):
+            return True
+        time.sleep(0.1)
+    return not relay.tcp_alive(host, port, timeout=0.5)
+
+
+def recover_untrusted_daemon(host: str, port: int) -> bool:
+    """Replace a live Daecore daemon that fails trust or health checks.
+
+    Auto mode is shared by Codex, Claude Code, Cursor, and other MCP clients.
+    A daemon from a different interpreter/config must not brick every client
+    on the shared port; but this owner also must not touch arbitrary
+    localhost services. Recovery therefore requires two independent
+    observations: the live endpoint identifies itself as Daecore, and the
+    local pidfile names that same live PID. The replacement request must also
+    authenticate that process through its secret proof. A stale pidfile or
+    public health alone never authorizes a signal. A daemon that refuses the
+    replacement as a downgrade is left untouched; converging the pointer is
+    the update owner's job.
+    """
+    health = daemon_health(host, port)
+    if not relay.health_identifies_daecore(health):
+        return False
+
+    pid = owned_daemon_pid(host, port, health=health)
+    if pid is None:
+        return False
+
+    print(
+        f"daecore:replacing daemon at {host}:{port} because it "
+        "does not match the current launcher environment.",
+        file=sys.stderr,
+    )
+    candidate_version = serving_version()
+    if candidate_version is None:
+        print(
+            "daecore:replacement refused because the active runtime "
+            "version could not be verified; run `daecore update`.",
+            file=sys.stderr,
+        )
+        return False
+    drain = request_replacement(
+        host, port, expected_pid=pid, target_version=candidate_version,
+    )
+    if drain == "unproven":
+        print(
+            "daecore:daemon identity could not be authenticated; no process "
+            "was terminated. Inspect `daecore status` before retrying.",
+            file=sys.stderr,
+        )
+        return False
+    if drain == "refused":
+        print(
+            "daecore:the running daemon is newer than the active "
+            "runtime; run `daecore update` to converge them.",
+            file=sys.stderr,
+        )
+        return False
+    if not terminate(pid):
+        return False
+    if not wait_for_endpoint_down(host, port):
+        return False
+    try:
+        from daecore.daemon.pidfile import remove_pidfile
+
+        if not remove_pidfile(pidfile_path(), expected_pid=pid):
+            return False
+    except OSError:
+        return False
+    return True
+
+
+# === Spawn ====================================================================
+
+
+def _windows_base_python_for_venv(executable: Path) -> tuple[str, str] | None:
+    """Return `(base_python, pyvenv_launcher)` for a Windows venv executable.
+
+    Windows venv ``python.exe`` / ``pythonw.exe`` are redirector stubs. Spawning
+    the stub as a long-lived daemon leaves two ``daecore serve`` processes in
+    ``ps``: the venv stub plus the real base interpreter. Launching the base
+    interpreter directly with ``__PYVENV_LAUNCHER__`` preserves venv import
+    semantics while leaving only the actual daemon process visible.
+    """
+    if os.name != "nt":
+        return None
+    launcher = executable
+    if launcher.name.lower() == "python.exe":
+        pythonw = launcher.with_name("pythonw.exe")
+        if pythonw.is_file():
+            launcher = pythonw
+
+    pyvenv_cfg = launcher.parent.parent / "pyvenv.cfg"
+    if not pyvenv_cfg.is_file():
+        return None
+
+    home_value: str | None = None
+    try:
+        for line in pyvenv_cfg.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip().lower() == "home":
+                home_value = value.strip()
+                break
+    except OSError:
+        return None
+    if not home_value:
+        return None
+
+    base = Path(home_value) / launcher.name
+    if base.is_file():
+        return str(base), str(launcher)
+
+    base_executable = getattr(sys, "_base_executable", None)
+    if base_executable:
+        candidate = Path(base_executable).with_name(launcher.name)
+        if candidate.is_file():
+            return str(candidate), str(launcher)
+    return None
+
+
+def _windows_daemon_interpreter(executable: Path) -> DaemonInterpreter:
+    """Choose a Windows daemon interpreter without leaving a venv stub process."""
+    base = _windows_base_python_for_venv(executable)
+    if base is not None:
+        return DaemonInterpreter(python=base[0], pyvenv_launcher=base[1])
+    if executable.name.lower() == "python.exe":
+        pythonw = executable.with_name("pythonw.exe")
+        if pythonw.is_file():
+            return DaemonInterpreter(str(pythonw))
+    return DaemonInterpreter(str(executable))
+
+
+def daemon_python_executable() -> str:
+    """Resolve the interpreter the spawned daemon should run under.
+
+    Resolution order:
+      1. ``runtime.current_target()`` — when ``update.install_side_by_side`` has
+         pointed ``runtime/current`` at a freshly installed side-by-side
+         venv, that venv's interpreter wins. Both the interpreter file
+         and an importable ``daecore`` are validated before returning;
+         a stale, partial, or operator-edited target silently falls
+         through to step 2 rather than blocking daemon spawn.
+      2. This process's own ``sys.executable``, with the Windows
+         ``pythonw.exe`` swap for detached daemons.
+
+    Without step 1, an update can flip ``runtime/current`` to a new venv
+    while every subsequent daemon spawn keeps using the spawner's
+    interpreter — update reports success but the live daemon never
+    actually changes version.
+    """
+    return daemon_interpreter().python
+
+
+class DaemonInterpreter(NamedTuple):
+    """The interpreter a spawn runs and, on Windows, the venv launcher it
+    stands in for (``None`` when it runs a venv stub or a plain interpreter)."""
+
+    python: str
+    pyvenv_launcher: str | None = None
+    managed: bool = False
+
+
+def daemon_interpreter() -> DaemonInterpreter:
+    """Resolve the daemon interpreter together with its venv launcher.
+
+    One choice, made once: the selected runtime's interpreter when the
+    runtime is complete, else this process's own (see
+    :func:`daemon_python_executable` for the rule). On Windows the base
+    interpreter is chosen in place of the venv stub and the stub is carried
+    along with whether this is a managed selection. The child environment
+    follows that choice even if the runtime pointer changes before spawn.
+    """
+    target_python = _current_target_python()
+    candidate = Path(target_python) if target_python is not None else Path(sys.executable)
+    if os.name == "nt":
+        return _windows_daemon_interpreter(candidate)._replace(managed=target_python is not None)
+    return DaemonInterpreter(str(candidate), managed=target_python is not None)
+
+
+def _remove_shadowing_pythonpath_entries(env: dict[str, str]) -> None:
+    """Drop every PYTHONPATH entry that carries an importable ``daecore``.
+
+    However the spawner acquired its own package, a source checkout on
+    ``PYTHONPATH`` or another install directory, any such entry would shadow
+    the managed runtime's code inside the daemon.
+    """
+    existing = env.get("PYTHONPATH")
+    if not existing:
+        return
+    kept = [
+        part for part in existing.split(os.pathsep)
+        if part and not (Path(part).expanduser() / "daecore" / "__init__.py").is_file()
+    ]
+    if kept:
+        env["PYTHONPATH"] = os.pathsep.join(kept)
+    else:
+        env.pop("PYTHONPATH", None)
+
+
+def daemon_spawn_env(interpreter: DaemonInterpreter) -> dict[str, str]:
+    """Build the detached daemon env without leaking dev source into stable runtimes.
+
+    A side-by-side runtime is the isolation boundary: when the daemon will run
+    the managed target, every ``PYTHONPATH`` entry that carries a ``daecore``
+    package (the source checkout this process imported from, or any other)
+    is removed from the child's environment so the daemon serves only the
+    selected runtime's code. The selection carries both this isolation rule
+    and the Windows venv launcher hint; no mutable pointer is re-read here.
+    An inherited launcher hint cannot override the selected interpreter.
+    """
+    env = os.environ.copy()
+    env.pop("__PYVENV_LAUNCHER__", None)
+    if interpreter.pyvenv_launcher:
+        env["__PYVENV_LAUNCHER__"] = interpreter.pyvenv_launcher
+    if interpreter.managed:
+        _remove_shadowing_pythonpath_entries(env)
+    return env
+
+
+def _is_spawn_process_monitor(value: object) -> bool:
+    """Whether a spawn result can report that its child has exited.
+
+    Direct spawns return ``subprocess.Popen``. A Windows spawner inside a
+    host Job Object uses the WMI broker and returns a PID-backed monitor with
+    the same ``poll()`` boundary. Treating only ``Popen`` as a child made a
+    successful broker spawn look like a maintenance refusal, so the spawner
+    abandoned readiness immediately while the daemon was still starting.
+    """
+    return callable(getattr(value, 'poll', None))
+
+
+def spawn_detached(
+    host: str,
+    port: int,
+    *,
+    install_transaction_id: str | None = None,
+):
+    """Spawn `daecore serve` as a detached background process.
+
+    Stdin/stdout are redirected to DEVNULL so the daemon never inherits
+    the stdio MCP transport a launcher is about to use; stderr is
+    appended to the shared daemon boot log so a spawn that dies before
+    (or after) binding leaves a diagnosable artifact.
+    On Windows, a spawner inside a host-owned Job Object delegates creation
+    to the native-free WMI broker; an uncontained spawner uses ordinary
+    detached creation. This prevents host teardown from killing the daemon,
+    while CREATE_NEW_PROCESS_GROUP still prevents Ctrl+C from propagating.
+    POSIX uses `start_new_session` for the same effect. The full env is
+    forwarded so DAECORE_HOME / PYTHONPATH propagate — otherwise a
+    custom-pathed spawner would spawn a daemon reading stale defaults.
+    Returns the detached ``Popen`` handle after creating the child so the
+    bounded readiness wait can stop immediately if startup exits. When
+    lifecycle maintenance or a peer startup owns the external lease, returns
+    its structured decision and does not create a process. ``daecore serve``
+    independently acquires the STARTUP lease, closing the advisory
+    check-to-spawn race.
+    """
+    from daecore.daemon.spawn_guard import (
+        daemon_spawn_refusal,
+        render_daemon_spawn_refusal,
+    )
+
+    refusal = daemon_spawn_refusal(
+        install_transaction_id=install_transaction_id,
+    )
+    if refusal is not None:
+        render_daemon_spawn_refusal(refusal)
+        return refusal
+
+    interpreter = daemon_interpreter()
+    daemon_python = interpreter.python
+    cmd = [
+        daemon_python, "-m", "daecore.cli", "serve",
+        "--host", host,
+        "--port", str(port),
+    ]
+
+    spawn_env = daemon_spawn_env(interpreter)
+    if install_transaction_id is not None:
+        from daecore.daemon.uninstall_transaction import INSTALL_TRANSACTION_ENV_VAR
+
+        spawn_env[INSTALL_TRANSACTION_ENV_VAR] = install_transaction_id
+
+    boot_log = relay.open_daemon_boot_log(cmd, home())
+    accepted, process = relay._spawn_daemon_process(
+        cmd,
+        env=spawn_env,
+        cwd=os.getcwd(),
+        boot_log=boot_log,
+    )
+    if not accepted:
+        raise OSError("Windows job-isolated daemon broker could not start")
+    return process
+
+
+def _startup_lease_released() -> bool:
+    """Whether the local daemon finished its guarded startup publication."""
+    try:
+        from daecore.daemon.lifecycle_gate import (
+            LifecycleGateError,
+            LifecycleMode,
+            read_lifecycle_decision,
+        )
+    except ImportError:
+        return False
+    try:
+        decision = read_lifecycle_decision()
+        if not decision.active:
+            return True
+        if decision.mode is LifecycleMode.STARTUP:
+            return False
+        if decision.mode in {LifecycleMode.MAINTENANCE, LifecycleMode.HOST_CONFIG}:
+            # The daemon is already identity-verified. A maintenance lease is
+            # not unfinished startup publication; the request path owns the
+            # typed maintenance refusal instead of making the caller wait
+            # until its cold-start budget expires.
+            return True
+        return False
+    except (LifecycleGateError, OSError):
+        # Readiness is a positive proof. An unreadable control lease cannot
+        # turn a still-starting daemon into a successful restart or MCP route.
+        return False
+
+
+def wait_for_daemon(
+    host: str,
+    port: int,
+    timeout_sec: float,
+    *,
+    explicit_url: bool = False,
+    adopt_compatible: bool = False,
+    spawned_process: object | None = None,
+) -> bool:
+    """Poll until TCP, ownership, health, and startup publication are ready.
+
+    TCP can bind before the daemon's pidfile writer replaces stale state.
+    Waiting for the same trust predicate used before proxying prevents a
+    false ownership failure immediately after a successful spawn. The
+    pidfile writer also launches background services before releasing the
+    external STARTUP lease. Waiting for that release prevents a successful
+    restart or MCP demand-start from handing its very next request to a
+    daemon that still refuses normal admission as startup maintenance.
+
+    ``adopt_compatible`` is forwarded to :func:`daemon_trusted`: True on
+    the reconnect/adoption path so a post-update daemon of the same protocol is
+    accepted; False (default) keeps the exact-install check for fresh spawns.
+    A ``spawned_process`` that exits before binding ends the wait at once:
+    waiting the full cold-model budget after the child has already exited
+    only hides the real failure.
+    """
+    deadline = time.monotonic() + timeout_sec
+    tcp_seen = False
+    while time.monotonic() < deadline:
+        if not tcp_seen and relay.tcp_alive(host, port, timeout=1.0):
+            tcp_seen = True
+        trusted = tcp_seen and daemon_trusted(
+            host, port, explicit_url=explicit_url, adopt_compatible=adopt_compatible,
+        )
+        if trusted and (explicit_url or _startup_lease_released()):
+            return True
+        if (
+            spawned_process is not None
+            and spawned_process.poll() is not None  # type: ignore[attr-defined]
+        ):
+            if not relay.tcp_alive(host, port, timeout=1.0):
+                return False
+            # A competing child may exit because another daemon bound first.
+            # That daemon still has to finish STARTUP publication; keep the
+            # same readiness gate instead of returning on identity alone.
+        time.sleep(0.25)
+    return False
+
+
+@contextlib.contextmanager
+def spawn_lock(timeout_sec: float = 5.0) -> Iterator[bool]:
+    """Hold the user-wide spawn lock for the block; yield whether it was won.
+
+    The OS owns the lock for the handle's lifetime: a slow startup cannot
+    lose it to an age heuristic, and a crashed owner releases it immediately.
+    The file stays in the control namespace so concurrent readers always
+    lock the same inode. Its bytes are diagnostic, not ownership evidence.
+    A caller that cannot acquire it waits for the peer daemon instead.
+    """
+    from daecore._exclusive_lock import LockHeldError, acquire_exclusive
+
+    lockfile = _spawn_lock_path()
+    deadline = time.monotonic() + timeout_sec
+    last_permission_error: PermissionError | None = None
+    with contextlib.ExitStack() as held:
+        while time.monotonic() < deadline:
+            try:
+                held.enter_context(acquire_exclusive(lockfile))
+            except (LockHeldError, PermissionError) as exc:
+                if isinstance(exc, PermissionError):
+                    last_permission_error = exc
+                time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+            except OSError as exc:
+                print(
+                    f"daecore: cannot acquire spawn lock {lockfile} "
+                    f"({exc.__class__.__name__}: {exc}).", file=sys.stderr,
+                )
+                break
+            else:
+                yield True
+                return
+        if last_permission_error is not None:
+            print(
+                f"daecore: cannot acquire spawn lock {lockfile} "
+                f"({last_permission_error.__class__.__name__}: {last_permission_error}).",
+                file=sys.stderr,
+            )
+        yield False
+
+
+def peer_spawn_wait_timeout() -> float:
+    """Bounded wait budget when another spawner owns the spawn lock."""
+    try:
+        return min(float(_env_get('DAECORE_SPAWN_TIMEOUT')), 300.0)
+    except (TypeError, ValueError):
+        return 60.0
+
+
+def spawn_and_wait(
+    host: str,
+    port: int,
+    explicit_url: bool,
+    *,
+    install_transaction_id: str | None = None,
+    budget_sec: float | None = None,
+) -> bool:
+    """Spawn the daemon and wait for bind; retry with exponential backoff.
+
+    Why backoff: cold ONNX/SQLCipher loads can spike past the configured
+    DAECORE_SPAWN_TIMEOUT on a busy or slow disk. A single attempt is
+    fail-fast in a way that surprises operators when the daemon WOULD have
+    come up given more time. Three attempts with exponential backoff caps
+    total wait at ~7x the per-attempt timeout (1+2+4) while staying
+    bounded so a genuinely broken install fails before frustrating the
+    operator further. A hard per-attempt ceiling of 300s prevents an
+    operator-configured DAECORE_SPAWN_TIMEOUT=600 from inflating the
+    total wait to 70 minutes. ``budget_sec`` (default
+    DAECORE_LAUNCHER_SPAWN_BUDGET_SEC) bounds the whole episode.
+    """
+    from daecore.launcher.spawn_budget import SpawnBudget, budget_exceeded_message
+
+    _ATTEMPT_CEILING = 300.0
+    base_timeout = float(_env_get('DAECORE_SPAWN_TIMEOUT'))
+    budget = SpawnBudget(
+        float(_env_get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC'))
+        if budget_sec is None
+        else max(0.0, float(budget_sec))
+    )
+    for attempt in range(1, 4):  # 3 attempts total
+        if budget.exceeded:
+            print(budget_exceeded_message(host, port), file=sys.stderr)
+            return False
+        if attempt > 1:
+            # Don't re-spawn if a previous attempt's daemon eventually bound
+            # while the spawner was waiting between attempts.
+            if relay.tcp_alive(host, port):
+                return wait_for_daemon(
+                    host, port,
+                    timeout_sec=budget.cap_timeout(min(base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING)),
+                    explicit_url=explicit_url,
+                )
+        spawned_process = None
+        if not relay.tcp_alive(host, port):
+            spawn_refusal = (
+                spawn_detached(
+                    host,
+                    port,
+                    install_transaction_id=install_transaction_id,
+                )
+                if install_transaction_id is not None
+                else spawn_detached(host, port)
+            )
+            if _is_spawn_process_monitor(spawn_refusal):
+                spawned_process = spawn_refusal
+            elif spawn_refusal is not None:
+                refusal_mode = getattr(spawn_refusal, 'mode', None)
+                refusal_mode = getattr(refusal_mode, 'value', refusal_mode)
+                if refusal_mode != 'startup':
+                    # Destructive maintenance and durable uninstall barriers
+                    # are terminal. A peer STARTUP owner is different: that
+                    # process is already doing the work this spawner needs,
+                    # so keep the existing bounded wait/backoff path.
+                    return False
+        timeout = budget.cap_timeout(min(base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING))
+        if timeout <= 0:
+            print(budget_exceeded_message(host, port), file=sys.stderr)
+            return False
+        wait_kwargs = {
+            'timeout_sec': timeout,
+            'explicit_url': explicit_url,
+        }
+        if spawned_process is not None:
+            wait_kwargs['spawned_process'] = spawned_process
+        if wait_for_daemon(host, port, **wait_kwargs):
+            return daemon_trusted(host, port, explicit_url=explicit_url)
+        exit_code = (
+            spawned_process.poll()  # type: ignore[attr-defined]
+            if spawned_process is not None
+            else None
+        )
+        if exit_code is not None:
+            print(
+                'daecore:daemon exited during startup '
+                f'(exit {exit_code}); check '
+                f'{relay.boot_log_path(home())} for the startup refusal.',
+                file=sys.stderr,
+            )
+            return False
+        print(
+            f"daecore:attempt {attempt} timed out after {timeout:.0f}s; "
+            f"{'retrying' if attempt < 3 else 'giving up'}.",
+            file=sys.stderr,
+        )
+        if budget.exceeded:
+            print(budget_exceeded_message(host, port), file=sys.stderr)
+            return False
+    return False
+
+
+def ensure_daemon_for_demand(
+    *,
+    budget_sec: float | None = None,
+) -> tuple[str, str, int, bool]:
+    """Return one trusted endpoint, demand-starting or replacing if needed.
+
+    This is the package-backed counterpart of the native-free relay's route.
+    CLI retrieval uses it so process identity, stale-runtime replacement, and
+    startup budgeting keep one owner. An explicit endpoint belongs to its
+    operator: an unreachable remote URL never becomes authority to start a
+    local process.
+    """
+    total_budget = (
+        float(_env_get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC'))
+        if budget_sec is None
+        else max(0.0, float(budget_sec))
+    )
+    deadline = time.monotonic() + total_budget
+
+    def remaining() -> float:
+        return max(0.0, deadline - time.monotonic())
+
+    url, host, port, explicit_url = resolve_endpoint()
+    if daemon_trusted(host, port, explicit_url=explicit_url):
+        return url, host, port, explicit_url
+    if explicit_url:
+        raise RuntimeError(
+            f'explicit daemon endpoint {host}:{port} is unavailable'
+        )
+
+    from daecore.daemon.maintenance.automatic import (
+        attempt_automatic_maintenance_recovery,
+    )
+
+    attempt_automatic_maintenance_recovery()
+    if daemon_trusted(host, port, explicit_url=False):
+        return url, host, port, explicit_url
+
+    lock_timeout = min(5.0, remaining())
+    if lock_timeout <= 0:
+        raise RuntimeError('daemon demand-start deadline expired before spawn')
+    with spawn_lock(timeout_sec=lock_timeout) as held:
+        if not held:
+            wait_budget = min(peer_spawn_wait_timeout(), remaining())
+            if wait_budget > 0 and wait_for_daemon(
+                host,
+                port,
+                timeout_sec=wait_budget,
+                explicit_url=False,
+            ):
+                return url, host, port, explicit_url
+            raise RuntimeError(
+                'daemon spawn lock was unavailable and no peer daemon became ready'
+            )
+        # The first probe preceded lock acquisition. Recheck under the lock so
+        # concurrent CLI and MCP demand-starts converge on one process.
+        if daemon_trusted(host, port, explicit_url=False):
+            return url, host, port, explicit_url
+        if relay.tcp_alive(host, port) and not recover_untrusted_daemon(host, port):
+            raise RuntimeError(
+                f'daemon at {host}:{port} is live but could not be replaced safely'
+            )
+        spawn_budget = remaining()
+        if spawn_budget <= 0:
+            raise RuntimeError('daemon demand-start deadline expired before spawn')
+        if not spawn_and_wait(
+            host,
+            port,
+            False,
+            budget_sec=spawn_budget,
+        ):
+            raise RuntimeError(f'daemon did not become ready at {host}:{port}')
+        return url, host, port, explicit_url
+
+
+__all__ = [
+    'DaemonInterpreter',
+    'daemon_health',
+    'daemon_interpreter',
+    'daemon_python_executable',
+    'daemon_spawn_env',
+    'daemon_trusted',
+    'ensure_daemon_for_demand',
+    'owned_daemon_pid',
+    'peer_spawn_wait_timeout',
+    'pidfile_path',
+    'pidfile_record',
+    'process_alive',
+    'recover_untrusted_daemon',
+    'request_replacement',
+    'resolve_endpoint',
+    'serving_version',
+    'spawn_and_wait',
+    'spawn_detached',
+    'spawn_lock',
+    'terminate',
+    'wait_for_daemon',
+    'wait_for_endpoint_down',
+    'wait_for_process_exit',
+]

@@ -175,7 +175,7 @@ def test_enable_user_transition_leaves_startup_to_the_next_demand(
         lambda **_kwargs: [_sentinel_result(tmp_path, status="removed")],
     )
     monkeypatch.setattr(
-        'daecore.scripts.mcp_launcher._spawn_and_wait_with_backoff',
+        'daecore.daemon.process_control.spawn_and_wait',
         lambda *_a, **_k: pytest.fail('enable pre-started an unattached daemon'),
     )
 
@@ -280,7 +280,7 @@ def test_enable_user_noop_does_not_prestart_a_daemon(tmp_path, monkeypatch):
         lambda **_kwargs: [_sentinel_result(tmp_path, status="noop")],
     )
     monkeypatch.setattr(
-        'daecore.scripts.mcp_launcher._spawn_and_wait_with_backoff',
+        'daecore.daemon.process_control.spawn_and_wait',
         lambda *_a, **_k: pytest.fail('enable no-op pre-started a daemon'),
     )
 
@@ -324,8 +324,9 @@ def test_daemon_transition_failure_makes_command_fail(tmp_path, monkeypatch, cap
 def test_stop_helper_drains_owned_daemon_under_lifecycle_lease(
     tmp_path, monkeypatch,
 ):
+    from daecore import relay
     from daecore.daemon import lifecycle_gate
-    from daecore.scripts import mcp_launcher
+    from daecore.daemon import process_control as control
 
     released = []
     lease = SimpleNamespace(release=lambda: released.append(True))
@@ -335,27 +336,24 @@ def test_stop_helper_drains_owned_daemon_under_lifecycle_lease(
         lambda *_args, **_kwargs: SimpleNamespace(lease=lease, decision=None),
     )
     monkeypatch.setattr(
-        mcp_launcher,
-        "_resolve_daemon_url",
+        control,
+        "resolve_endpoint",
         lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
-    monkeypatch.setattr(mcp_launcher, "_tcp_alive", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(
-        mcp_launcher, "_read_daemon_health", lambda *_args: {"service": "daecore"}
+        control, "daemon_health", lambda *_args, **_kwargs: {"service": "daecore"}
     )
-    monkeypatch.setattr(mcp_launcher, "_health_claims_daecore", lambda _health: True)
+    monkeypatch.setattr(relay, "health_identifies_daecore", lambda _health: True)
     monkeypatch.setattr(
-        mcp_launcher, "_pidfile_claims_daemon", lambda *_args, **_kwargs: True,
-    )
-    monkeypatch.setattr(
-        mcp_launcher, "_request_daemon_replace", lambda *_args: "accepted",
+        control, "request_replacement", lambda *_args, **_kwargs: "accepted",
     )
     monkeypatch.setattr(
-        mcp_launcher, "_pidfile_daemon_pid", lambda *_args, **_kwargs: 4242,
+        control, "owned_daemon_pid", lambda *_args, **_kwargs: 4242,
     )
-    monkeypatch.setattr(mcp_launcher, "_terminate_pid", lambda pid: pid == 4242)
-    monkeypatch.setattr(mcp_launcher, "_wait_for_tcp_down", lambda *_args: True)
-    monkeypatch.setattr(mcp_launcher, "_pidfile_path", lambda: tmp_path / "daemon.pid")
+    monkeypatch.setattr(control, "terminate", lambda pid: pid == 4242)
+    monkeypatch.setattr(control, "wait_for_endpoint_down", lambda *_args: True)
+    monkeypatch.setattr(control, "pidfile_path", lambda: tmp_path / "daemon.pid")
 
     result = daemon_commands._stop_daemon_for_lifecycle()
 
@@ -373,10 +371,12 @@ def _stop_helper_seams(
     tcp_down_ok=True,
     process_exit_ok=True,
     health_owned=True,
+    drain='accepted',
 ):
     """Wire `_stop_daemon_for_lifecycle`'s launcher seams; return the call log."""
+    from daecore import relay
     from daecore.daemon import lifecycle_gate
-    from daecore.scripts import mcp_launcher
+    from daecore.daemon import process_control as control
 
     calls: dict = {'tcp_down': []}
     lease = SimpleNamespace(release=lambda: calls.setdefault('released', True))
@@ -386,44 +386,44 @@ def _stop_helper_seams(
         lambda *_args, **_kwargs: SimpleNamespace(lease=lease, decision=None),
     )
     monkeypatch.setattr(
-        mcp_launcher,
-        "_resolve_daemon_url",
+        control,
+        "resolve_endpoint",
         lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
     monkeypatch.setattr(
-        mcp_launcher, "_tcp_alive", lambda *_args, **_kwargs: tcp_alive
+        relay, "tcp_alive", lambda *_args, **_kwargs: tcp_alive
     )
     monkeypatch.setattr(
-        mcp_launcher, "_read_daemon_health", lambda *_args: {"service": "daecore"}
+        control, "daemon_health", lambda *_args, **_kwargs: {"service": "daecore"}
     )
     monkeypatch.setattr(
-        mcp_launcher, "_health_claims_daecore", lambda _health: health_owned,
+        relay, "health_identifies_daecore", lambda _health: health_owned,
     )
     monkeypatch.setattr(
-        mcp_launcher,
-        "_request_daemon_replace",
-        lambda *_args: (calls.setdefault("drained", True), "accepted")[1],
+        control,
+        "request_replacement",
+        lambda *_args, **_kwargs: (calls.setdefault("drained", True), drain)[1],
     )
     monkeypatch.setattr(
-        mcp_launcher, "_pidfile_daemon_pid", lambda *_args, **_kwargs: pid,
+        control, "owned_daemon_pid", lambda *_args, **_kwargs: pid,
     )
     def terminate(pid):
         calls.setdefault('terminated', []).append(pid)
         return terminate_ok
 
-    monkeypatch.setattr(mcp_launcher, "_terminate_pid", terminate)
+    monkeypatch.setattr(control, "terminate", terminate)
     monkeypatch.setattr(
-        mcp_launcher,
-        "_wait_for_tcp_down",
+        control,
+        "wait_for_endpoint_down",
         lambda *args: (calls['tcp_down'].append(args), tcp_down_ok)[1],
     )
     monkeypatch.setattr(
-        mcp_launcher,
-        "_wait_for_process_down",
+        control,
+        "wait_for_process_exit",
         lambda *args: (calls.setdefault('process_down', []).append(args),
                        process_exit_ok)[1],
     )
-    monkeypatch.setattr(mcp_launcher, "_pidfile_path", lambda: tmp_path / "daemon.pid")
+    monkeypatch.setattr(control, "pidfile_path", lambda: tmp_path / "daemon.pid")
     return calls
 
 
@@ -487,7 +487,7 @@ def test_stop_helper_refuses_before_drain_when_process_identity_changes(
 ):
     # The pidfile/health pair passed the first check but changed before PID
     # capture. No drain or signal is safe after that race.
-    from daecore.scripts import mcp_launcher
+    from daecore.daemon import process_control as control
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(
@@ -498,7 +498,7 @@ def test_stop_helper_refuses_before_drain_when_process_identity_changes(
     calls = _stop_helper_seams(
         monkeypatch, tmp_path, pid=None, tcp_down_ok=False,
     )
-    monkeypatch.setattr(mcp_launcher, "_process_alive", lambda _pid: True)
+    monkeypatch.setattr(control, "process_alive", lambda _pid: True)
 
     result = daemon_commands._stop_daemon_for_lifecycle()
 
@@ -534,6 +534,24 @@ def test_stop_helper_never_signals_from_health_identity_alone(
     assert calls.get("released") is True
 
 
+@pytest.mark.parametrize('drain,status', [('unproven', 'unowned'), ('refused', 'error')])
+def test_stop_helper_preserves_the_process_and_releases_the_lease_when_drain_is_unsafe(
+    tmp_path, monkeypatch, drain, status,
+):
+    pidfile = tmp_path / 'daemon.pid'
+    pidfile.write_text('captured identity', encoding='utf-8')
+    calls = _stop_helper_seams(monkeypatch, tmp_path, drain=drain)
+
+    result = daemon_commands._stop_daemon_for_lifecycle()
+
+    assert result.status == status
+    assert 'left running' in result.detail
+    assert 'terminated' not in calls
+    assert calls['tcp_down'] == []
+    assert calls.get('released') is True
+    assert pidfile.read_text(encoding='utf-8') == 'captured identity'
+
+
 def test_stop_helper_captures_pid_before_drain_can_remove_pidfile(
     tmp_path, monkeypatch,
 ):
@@ -545,7 +563,7 @@ def test_stop_helper_captures_pid_before_drain_can_remove_pidfile(
     now-missing pidfile as proof of shutdown is the production race that left a
     headless watcher process alive after ``daecore disable``.
     """
-    from daecore.scripts import mcp_launcher
+    from daecore.daemon import process_control as control
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(
@@ -563,14 +581,15 @@ def test_stop_helper_captures_pid_before_drain_can_remove_pidfile(
     def _pid_before_drain(_host, _port, **_kwargs):
         return 4242 if not drained else None
 
-    def _drain(_host, _port):
+    def _drain(_host, _port, *, expected_pid):
         nonlocal drained
+        assert expected_pid == 4242
         drained = True
         pidfile.unlink()
         return "accepted"
 
-    monkeypatch.setattr(mcp_launcher, "_pidfile_daemon_pid", _pid_before_drain)
-    monkeypatch.setattr(mcp_launcher, "_request_daemon_replace", _drain)
+    monkeypatch.setattr(control, "owned_daemon_pid", _pid_before_drain)
+    monkeypatch.setattr(control, "request_replacement", _drain)
 
     result = daemon_commands._stop_daemon_for_lifecycle()
 
@@ -677,7 +696,7 @@ def test_stop_helper_clears_a_stale_pidfile_when_the_daemon_is_absent(
     # A pidfile outliving its daemon is poison: pids are reused, so a later
     # lifecycle command can read it, find the recycled pid alive, and treat an
     # unrelated process as the daemon.
-    from daecore.scripts import mcp_launcher
+    from daecore.daemon import process_control as control
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(
@@ -686,7 +705,7 @@ def test_stop_helper_clears_a_stale_pidfile_when_the_daemon_is_absent(
         "utf-8",
     )
     _stop_helper_seams(monkeypatch, tmp_path, tcp_alive=False)
-    monkeypatch.setattr(mcp_launcher, "_process_alive", lambda _pid: False)
+    monkeypatch.setattr(control, "process_alive", lambda _pid: False)
 
     result = daemon_commands._stop_daemon_for_lifecycle()
 
@@ -699,7 +718,7 @@ def test_stop_helper_leaves_a_pidfile_whose_process_still_runs(
 ):
     # Only a pid PROVEN dead may be cleared. A live process behind an
     # unreachable port is a diagnosis an operator still needs.
-    from daecore.scripts import mcp_launcher
+    from daecore.daemon import process_control as control
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(
@@ -708,7 +727,7 @@ def test_stop_helper_leaves_a_pidfile_whose_process_still_runs(
         "utf-8",
     )
     _stop_helper_seams(monkeypatch, tmp_path, tcp_alive=False)
-    monkeypatch.setattr(mcp_launcher, "_process_alive", lambda _pid: True)
+    monkeypatch.setattr(control, "process_alive", lambda _pid: True)
 
     result = daemon_commands._stop_daemon_for_lifecycle()
 
@@ -721,13 +740,13 @@ def test_stop_helper_leaves_a_pre_schema_pidfile_untouched(tmp_path, monkeypatch
     # record: no reader adopts its pid or endpoint, so the recycled-pid hazard
     # the clearing rule exists for cannot arise, and an unreadable document is
     # left exactly as found rather than deleted on a guess.
-    from daecore.scripts import mcp_launcher
+    from daecore.daemon import process_control as control
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text('{"pid": 4242, "host": "127.0.0.1", "port": 7424}', "utf-8")
     _stop_helper_seams(monkeypatch, tmp_path, tcp_alive=False)
     monkeypatch.setattr(
-        mcp_launcher, "_process_alive",
+        control, "process_alive",
         lambda _pid: pytest.fail("a pre-schema pidfile must not name a process"),
     )
 

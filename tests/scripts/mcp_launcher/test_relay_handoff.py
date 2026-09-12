@@ -1,4 +1,4 @@
-"""Launcher proxy hand-off: `_run_proxy_hard` delegates to the native-free relay.
+"""Launcher proxy hand-off: a trusted route delegates to the native-free relay.
 
 The launcher no longer carries an SDK proxy stack of its own. It keeps the
 pre-attach discipline (trust checks, replacement, spawn lock) and then hands the
@@ -8,15 +8,16 @@ the seam itself: the relay is driven with the endpoint the launcher resolved,
 the readiness diagnostic starts without gating the pump, and a relay that
 raises exits hard instead of falling back to an orphaned in-process server.
 
-``_run_proxy_hard`` imports ``mcp_relay`` inside the function body, so the seam
-is the real ``daecore.relay`` module -- not an attribute on the
-file-loaded launcher copy.
+The launcher imports ``daecore.relay`` inside the hand-off, so the seam is the
+real relay module -- not an attribute on the file-loaded launcher copy -- and
+the route is driven through ``main()`` with the owner's trust decision pinned.
 """
 from __future__ import annotations
 
 import pytest
 
 from daecore import relay as mcp_relay
+from daecore.daemon import process_control as control
 from tests.scripts.mcp_launcher._support import load_launcher
 
 URL = "http://127.0.0.1:7424/mcp"
@@ -25,7 +26,7 @@ PORT = 7424
 
 
 class _RelayRecorder:
-    """Records every relay entry point ``_run_proxy_hard`` is expected to drive."""
+    """Records every relay entry point the hand-off is expected to drive."""
 
     def __init__(self, *, run_error=None):
         self.calls: list[str] = []
@@ -55,7 +56,7 @@ def _install(monkeypatch, recorder: _RelayRecorder) -> _RelayRecorder:
     """Patch the live relay module the launcher imports at call time.
 
     Patching the launcher module instead would silently no-op: the import
-    inside ``_run_proxy_hard`` resolves the real module every call, so a stale
+    inside the hand-off resolves the real module every call, so a stale
     seam would let the genuine ``run_relay`` block on stdin.
     """
     monkeypatch.setattr(mcp_relay, "_force_utf8_stdio", recorder.force_utf8_stdio)
@@ -69,6 +70,15 @@ def _install(monkeypatch, recorder: _RelayRecorder) -> _RelayRecorder:
     return recorder
 
 
+def _trusted_route(monkeypatch, *, explicit: bool = False) -> None:
+    """A resolved endpoint whose daemon the owner already trusts."""
+    monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
+    monkeypatch.setenv("DAECORE_DAEMON_MODE", "auto")
+    monkeypatch.setattr(control, "resolve_endpoint", lambda: (URL, HOST, PORT, explicit))
+    monkeypatch.setattr(mcp_relay, "tcp_alive", lambda *_a, **_k: True)
+    monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
+
+
 def test_proxy_hard_passes_the_operator_explicit_decision_to_the_relay(monkeypatch, tmp_path):
     """Only an operator-named endpoint may receive bare frames.
 
@@ -79,13 +89,15 @@ def test_proxy_hard_passes_the_operator_explicit_decision_to_the_relay(monkeypat
     """
     launcher = load_launcher(monkeypatch, tmp_path)
 
+    _trusted_route(monkeypatch)
     recorder = _install(monkeypatch, _RelayRecorder())
-    launcher._run_proxy_hard(URL, HOST, PORT)
+    launcher.main()
     assert recorder.run_kwargs["explicit"] is False
     assert recorder.run_kwargs["allow_spawn"] is True
 
+    _trusted_route(monkeypatch, explicit=True)
     recorder = _install(monkeypatch, _RelayRecorder())
-    launcher._run_proxy_hard(URL, HOST, PORT, explicit_url=True)
+    launcher.main()
     assert recorder.run_kwargs["explicit"] is True
     assert recorder.run_kwargs["allow_spawn"] is False
 
@@ -97,9 +109,10 @@ def test_proxy_hard_drives_the_relay_with_the_resolved_endpoint(monkeypatch, tmp
     the url/host/port it proxies must be exactly the ones it checked.
     """
     launcher = load_launcher(monkeypatch, tmp_path)
+    _trusted_route(monkeypatch)
     recorder = _install(monkeypatch, _RelayRecorder())
 
-    launcher._run_proxy_hard(URL, HOST, PORT)
+    launcher.main()
 
     assert recorder.run_kwargs is not None
     assert recorder.run_kwargs["url"] == URL
@@ -114,9 +127,10 @@ def test_proxy_hard_starts_readiness_observation_without_gating_the_pump(
 ):
     """The diagnostic is launched before the pump but never awaited there."""
     launcher = load_launcher(monkeypatch, tmp_path)
+    _trusted_route(monkeypatch)
     recorder = _install(monkeypatch, _RelayRecorder())
 
-    launcher._run_proxy_hard(URL, HOST, PORT)
+    launcher.main()
 
     assert recorder.calls == [
         "force_utf8_stdio",
@@ -178,14 +192,11 @@ def test_proxy_hard_exits_hard_when_the_relay_raises(monkeypatch, tmp_path, caps
     """A relay failure exits 2 with a named cause -- never a silent in-process
     fallback, which is how orphaned daecore instances used to accumulate."""
     launcher = load_launcher(monkeypatch, tmp_path)
+    _trusted_route(monkeypatch)
     _install(monkeypatch, _RelayRecorder(run_error=RuntimeError("boom")))
-    monkeypatch.setattr(
-        launcher, "_run_in_process_stdio",
-        lambda: pytest.fail("a failed relay must not fall back in-process"),
-    )
 
     with pytest.raises(SystemExit) as exc:
-        launcher._run_proxy_hard(URL, HOST, PORT)
+        launcher.main()
 
     assert exc.value.code == 2
     stderr = capsys.readouterr().err

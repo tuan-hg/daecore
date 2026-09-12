@@ -217,11 +217,11 @@ def test_sdk_launcher_refuses_spawn_with_structured_maintenance(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from daecore.scripts import mcp_launcher
+    from daecore.daemon import process_control as control
 
-    monkeypatch.setattr(mcp_launcher.subprocess, 'Popen', _popen_must_not_run)
+    monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
-    decision = mcp_launcher._spawn_daemon_detached('127.0.0.1', 7424)
+    decision = control.spawn_detached('127.0.0.1', 7424)
 
     assert decision is not None
     assert decision.active is True
@@ -235,6 +235,8 @@ def test_sdk_launcher_does_not_recreate_home_after_completed_purge(
     capsys: pytest.CaptureFixture[str],
     daemon_mode: str,
 ) -> None:
+    from daecore import relay
+    from daecore.daemon import process_control as control
     from daecore.scripts import mcp_launcher
 
     removed_home = tmp_path / 'removed-home'
@@ -249,23 +251,23 @@ def test_sdk_launcher_does_not_recreate_home_after_completed_purge(
     monkeypatch.setenv('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', '1')
     _write_completed_purge_journal()
     monkeypatch.setattr(
-        mcp_launcher,
-        '_resolve_daemon_url',
+        control,
+        'resolve_endpoint',
         lambda: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
     )
-    monkeypatch.setattr(mcp_launcher, '_tcp_alive', lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(relay, 'tcp_alive', lambda *_args, **_kwargs: False)
     monkeypatch.setattr(
-        mcp_launcher,
-        '_acquire_spawn_lock',
+        control,
+        'spawn_lock',
         lambda **_kwargs: pytest.fail(
             'external uninstall refusal must precede the spawn lock',
         ),
     )
-    monkeypatch.setattr(mcp_launcher.subprocess, 'Popen', _popen_must_not_run)
-    monkeypatch.setattr(mcp_launcher, '_run_in_process_stdio', _popen_must_not_run)
+    monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
+    monkeypatch.setattr('daecore.server.run_stdio', _popen_must_not_run)
 
     with pytest.raises(SystemExit) as exc:
-        mcp_launcher._route_and_run()
+        mcp_launcher.main()
 
     assert exc.value.code == 2
     assert not removed_home.exists()
@@ -284,8 +286,8 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from daecore.daemon import process_control as control
     from daecore.daemon.uninstall_transaction import INSTALL_TRANSACTION_ENV_VAR
-    from daecore.scripts import mcp_launcher
 
     rebuilt_home = tmp_path / 'rebuilt-home'
     rebuilt_home.mkdir()
@@ -297,18 +299,20 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
         monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
         monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'xdg-state'))
     _write_completed_purge_journal()
-    monkeypatch.setattr(mcp_launcher, '_daemon_python_executable', lambda: sys.executable)
+    monkeypatch.setattr(
+        control, 'daemon_interpreter', lambda: control.DaemonInterpreter(sys.executable),
+    )
     monkeypatch.setattr(
         'daecore.relay._windows_process_in_job', lambda: False,
     )
     spawned: list[dict] = []
     monkeypatch.setattr(
-        mcp_launcher.subprocess,
+        subprocess,
         'Popen',
         lambda _cmd, **kwargs: spawned.append(kwargs),
     )
 
-    decision = mcp_launcher._spawn_daemon_detached(
+    decision = control.spawn_detached(
         '127.0.0.1',
         7424,
         install_transaction_id='completed-purge',
@@ -462,13 +466,9 @@ def test_mode_off_launcher_recovers_dormant_intent_before_stdio(
     _publish_dormant_intent()
     monkeypatch.setenv('DAECORE_DAEMON_MODE', 'off')
     calls = []
-    monkeypatch.setattr(
-        mcp_launcher,
-        '_run_in_process_stdio',
-        lambda: calls.append('stdio'),
-    )
+    monkeypatch.setattr('daecore.server.run_stdio', lambda: calls.append('stdio'))
 
-    mcp_launcher._route_and_run()
+    mcp_launcher.main()
 
     assert calls == ['stdio']
     assert read_maintenance_intent() is None
@@ -624,23 +624,24 @@ def test_restart_refuses_maintenance_before_stop_or_spawn(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    from daecore import relay
     from daecore.cli.restart_commands import cmd_restart
-    from daecore.scripts import mcp_launcher
+    from daecore.daemon import process_control as control
 
     monkeypatch.setattr(
-        mcp_launcher,
-        '_resolve_daemon_url',
+        control,
+        'resolve_endpoint',
         lambda: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
     )
-    monkeypatch.setattr(mcp_launcher, '_read_daemon_health', lambda *_args: None)
+    monkeypatch.setattr(control, 'daemon_health', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
-        mcp_launcher,
-        '_tcp_alive',
+        relay,
+        'tcp_alive',
         lambda *_args, **_kwargs: pytest.fail('maintenance must precede daemon stop'),
     )
     monkeypatch.setattr(
-        mcp_launcher,
-        '_spawn_and_wait_with_backoff',
+        control,
+        'spawn_and_wait',
         lambda *_args: pytest.fail('maintenance must precede daemon spawn'),
     )
 
@@ -691,8 +692,8 @@ def test_real_client_relay_and_launcher_spawns_defer_during_destructive_window(
     try:
         client_script = (
             'import json\n'
-            'from daecore.scripts import mcp_launcher\n'
-            'decision = mcp_launcher._spawn_daemon_detached("127.0.0.1", 7424)\n'
+            'from daecore.daemon import process_control\n'
+            'decision = process_control.spawn_detached("127.0.0.1", 7424)\n'
             'print(json.dumps(decision.as_dict()))\n'
         )
         client = subprocess.run(

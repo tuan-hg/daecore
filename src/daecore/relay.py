@@ -1374,6 +1374,7 @@ def _attachment_credentials(
     port: int,
     *,
     states: tuple[str, ...] = (PIDFILE_STATE_RUNNING,),
+    expected_pid: int | None = None,
 ) -> tuple[str, int, str] | None:
     """Return credentials only for the daemon named by one pidfile snapshot.
 
@@ -1411,6 +1412,8 @@ def _attachment_credentials(
         return None
     raw_pid = fields.get("pid")
     if isinstance(raw_pid, bool) or not isinstance(raw_pid, int) or raw_pid <= 0:
+        return None
+    if expected_pid is not None and raw_pid != expected_pid:
         return None
     health = read_daemon_health(published_host, published_port)
     if not health_identifies_daecore(health) or health.get("pid") != raw_pid:
@@ -1917,14 +1920,20 @@ _SECRET_STATES = (PIDFILE_STATE_RUNNING, PIDFILE_STATE_DRAINING)
 _EXPLICIT_URLS: set[str] = set()
 
 
-def daemon_secret_for(host: str, port: int) -> str | None:
+def daemon_secret_for(
+    host: str, port: int, *, expected_pid: int | None = None,
+) -> str | None:
     """The attach secret for the running or draining daemon proven at ``host:port``.
 
     First-party control callers (replace, maintenance fence, retrieval) mint
     their tickets from this; it applies the same pidfile-to-health identity
     proof the relay applies before any credential leaves the process.
+    Destructive callers supply ``expected_pid`` to bind that proof to the
+    process they captured before asking it to drain.
     """
-    credentials = _attachment_credentials(host, port, states=_SECRET_STATES)
+    credentials = _attachment_credentials(
+        host, port, states=_SECRET_STATES, expected_pid=expected_pid,
+    )
     return None if credentials is None else credentials[2]
 
 

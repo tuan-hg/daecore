@@ -115,4 +115,5 @@ def test_maintenance_fence_uses_only_public_launcher_control_surface():
         encoding="utf-8"
     )
 
-    assert "mcp_launcher._" not in source
+    assert "mcp_launcher" not in source
+    assert "process_control._" not in source

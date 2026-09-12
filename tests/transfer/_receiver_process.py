@@ -18,12 +18,12 @@ if str(ROOT) not in sys.path:
 
 
 def main() -> int:
+    from daecore import relay
     from daecore.config import load_config
     from daecore.inference.accelerator import MemorySnapshot
     from daecore.operations import resource_posture
     from daecore.retrieval import indexer
     from daecore.retrieval.build import pipeline
-    from daecore.scripts import mcp_launcher
     from daecore.transfer import receive_continuity
     from tests._helpers.model_stubs import model_free_release_stack
 
@@ -35,7 +35,7 @@ def main() -> int:
         ram_available_mb=49152.0,
         ram_source='test-roomy',
     )
-    mcp_launcher.daemon_endpoint_alive = lambda *_args, **_kwargs: False
+    relay.tcp_alive = lambda *_args, **_kwargs: False
     for module in (indexer, pipeline, resource_posture):
         module.probe_memory_snapshot = lambda **_k: roomy
     from daecore.daemon.identity import runtime_fingerprint

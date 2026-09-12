@@ -237,10 +237,10 @@ def _reopen_provisionally_drained_daemon(*, intent, manifest) -> None:
         or not manifest.daemon_was_running
     ):
         return
-    from daecore.scripts import mcp_launcher
+    from daecore.daemon import process_control as control
 
-    _url, host, port, explicit_url = mcp_launcher.resolve_daemon_endpoint()
-    if not mcp_launcher.daemon_alive_and_trusted(
+    _url, host, port, explicit_url = control.resolve_endpoint()
+    if not control.daemon_trusted(
         host,
         port,
         explicit_url=explicit_url,

@@ -108,7 +108,7 @@ def relay_script_path(daecore_home: Path | None = None) -> Path:
     return root / "relay" / "mcp_relay.py"
 
 
-def paths_equal(a: Path, b: Path) -> bool:
+def paths_equal(a: Path, b: Path, *, strict: bool = False) -> bool:
     """Platform-aware path equality.
 
     Windows NTFS is case-insensitive by default — ``Path("C:/Foo") == Path("c:/foo")``
@@ -117,12 +117,14 @@ def paths_equal(a: Path, b: Path) -> bool:
     semantics, not the textual representation.
 
     Falls back to direct comparison if either resolve() raises (e.g.,
-    path does not exist on disk).
+    path does not exist on disk). With ``strict`` a failed resolution is
+    "not the same": a gate that admits on equality must not admit two
+    spellings it could not resolve.
     """
     try:
         return a.resolve() == b.resolve()
     except OSError:
-        return a == b
+        return False if strict else a == b
 
 
 _RETIRED_PLAINTEXT_MEMORY_FILENAMES = (

@@ -30,9 +30,9 @@ def _stop_with_pidfile(tmp_path, monkeypatch, content, *, health_owned=True,
     pidfile.parent.mkdir(parents=True, exist_ok=True)
     pidfile.write_text(content, encoding='utf-8')
     with mock.patch(
-             'daecore.scripts.mcp_launcher._tcp_alive', return_value=True,
+             'daecore.relay.tcp_alive', return_value=True,
          ), mock.patch(
-             'daecore.scripts.mcp_launcher._read_daemon_health',
+             'daecore.daemon.process_control.daemon_health',
              return_value={
                  'pid': 4242 if health_pid is None else health_pid,
                  'version': '0.1.0',
@@ -40,15 +40,15 @@ def _stop_with_pidfile(tmp_path, monkeypatch, content, *, health_owned=True,
                  'drain': {'state': 'running'},
              },
          ), mock.patch(
-             'daecore.scripts.mcp_launcher._health_claims_daecore',
+             'daecore.relay.health_identifies_daecore',
              return_value=health_owned,
          ) as health_claims, mock.patch(
-             'daecore.scripts.mcp_launcher._request_daemon_replace',
+             'daecore.daemon.process_control.request_replacement',
              return_value=drain,
          ) as replace, mock.patch(
-             'daecore.scripts.mcp_launcher._terminate_pid', return_value=True,
+             'daecore.daemon.process_control.terminate', return_value=True,
          ) as terminate, mock.patch(
-             'daecore.scripts.mcp_launcher._wait_for_tcp_down', return_value=True,
+             'daecore.daemon.process_control.wait_for_endpoint_down', return_value=True,
          ):
         try:
             result = activation.request_daemon_stop(
@@ -122,10 +122,10 @@ def test_unparseable_pidfile_returns_false(tmp_path, monkeypatch):
 def test_absent_listener_with_no_pidfile_is_a_clean_noop(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     with mock.patch(
-        'daecore.scripts.mcp_launcher._resolve_daemon_url',
+        'daecore.daemon.process_control.resolve_endpoint',
         return_value=('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
     ), mock.patch(
-        'daecore.scripts.mcp_launcher._tcp_alive', return_value=False,
+        'daecore.relay.tcp_alive', return_value=False,
     ):
         assert activation.request_daemon_stop() is False
 
@@ -163,7 +163,7 @@ def test_unknown_diagnostic_version_defers_to_the_daemon_before_draining(
 
     assert probe.result is True
     probe.replace.assert_called_once_with(
-        '127.0.0.1', 7424, target_version='1.2.3',
+        '127.0.0.1', 7424, expected_pid=4242, target_version='1.2.3',
     )
     probe.terminate.assert_called_once_with(4242)
 
@@ -182,8 +182,18 @@ def test_daemon_refusal_of_the_candidate_stops_no_process(tmp_path, monkeypatch)
     # The candidate identity is evidence the daemon judges, so it must ride
     # the request that reaches it.
     probe.replace.assert_called_once_with(
-        '127.0.0.1', 7424, target_version='9.9.8',
+        '127.0.0.1', 7424, expected_pid=4242, target_version='9.9.8',
     )
+    probe.terminate.assert_not_called()
+    assert probe.pidfile.exists()
+
+
+def test_unproven_identity_prevents_activation_from_stopping_a_process(tmp_path, monkeypatch):
+    probe = _stop_with_pidfile(
+        tmp_path, monkeypatch, json.dumps(_CURRENT), drain='unproven',
+    )
+    assert isinstance(probe.result, RuntimeError)
+    assert 'could not be authenticated' in str(probe.result)
     probe.terminate.assert_not_called()
     assert probe.pidfile.exists()
 

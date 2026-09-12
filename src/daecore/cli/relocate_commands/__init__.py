@@ -36,7 +36,6 @@ from daecore.cli.relocate_commands.move import (  # noqa: F401
     _atomic_write_text,
     _backup_path,
     _maintenance_recovery_pending,
-    _process_alive,
     _read_daemon_pid,
     _relocate_home_fenced,
     _relocation_identity_config,

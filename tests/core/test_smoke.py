@@ -361,6 +361,7 @@ class McpStdioSmokeTests(unittest.TestCase):
                 (
                     "import sys; sys.path.insert(0, r'" + _SRC + "'); "
                     "import daecore.scripts.mcp_launcher; "
+                    "import daecore.daemon.process_control; "
                     "print('OK')"
                 ),
             ],

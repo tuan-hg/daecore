@@ -245,12 +245,9 @@ class ServingPathFailClosedTests(_SentinelTestBase):
         err = io.StringIO()
         with self._unreadable(), contextlib.redirect_stderr(err):
             with self.assertRaises(SystemExit) as ctx:
-                mcp_launcher._exit_if_lifecycle_disabled()
+                mcp_launcher.main()
         self.assertEqual(ctx.exception.code, 0)
         self.assertIn('failing closed', err.getvalue())
-        # The reconnect-respawn boolean fails closed through the same probe.
-        with self._unreadable():
-            self.assertTrue(mcp_launcher._lifecycle_disabled())
 
     def test_relay_native_probe_mirrors_the_tri_state(self) -> None:
         from daecore import relay as mcp_relay

@@ -938,30 +938,31 @@ class InstallReadinessTests:
         self, monkeypatch,
     ):
         """An in-place wheel/pipx refresh must converge the live daemon too."""
-        from daecore.scripts import mcp_launcher
+        from daecore import relay
+        from daecore.daemon import process_control as control
         from daecore.setup import install
 
         calls: list[tuple] = []
         monkeypatch.setenv('DAECORE_DAEMON_MODE', 'auto')
         monkeypatch.setattr(
-            mcp_launcher,
-            '_resolve_daemon_url',
+            control,
+            'resolve_endpoint',
             lambda: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
         )
         monkeypatch.setattr(
-            mcp_launcher,
-            '_daemon_alive_and_trusted',
+            control,
+            'daemon_trusted',
             lambda *_args, **_kwargs: False,
         )
-        monkeypatch.setattr(mcp_launcher, '_tcp_alive', lambda *_args: True)
+        monkeypatch.setattr(relay, 'tcp_alive', lambda *_args, **_kwargs: True)
         monkeypatch.setattr(
-            mcp_launcher,
-            '_recover_untrusted_daemon',
+            control,
+            'recover_untrusted_daemon',
             lambda host, port: calls.append(('replace', host, port)) or True,
         )
         monkeypatch.setattr(
-            mcp_launcher,
-            '_spawn_and_wait_with_backoff',
+            control,
+            'spawn_and_wait',
             lambda host, port, explicit: calls.append(
                 ('spawn', host, port, explicit),
             ) or True,
@@ -979,29 +980,30 @@ class InstallReadinessTests:
     def test_repeat_install_never_spawns_over_an_unreplaceable_listener(
         self, monkeypatch,
     ):
-        from daecore.scripts import mcp_launcher
+        from daecore import relay
+        from daecore.daemon import process_control as control
         from daecore.setup import install
 
         monkeypatch.setenv('DAECORE_DAEMON_MODE', 'auto')
         monkeypatch.setattr(
-            mcp_launcher,
-            '_resolve_daemon_url',
+            control,
+            'resolve_endpoint',
             lambda: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
         )
         monkeypatch.setattr(
-            mcp_launcher,
-            '_daemon_alive_and_trusted',
+            control,
+            'daemon_trusted',
             lambda *_args, **_kwargs: False,
         )
-        monkeypatch.setattr(mcp_launcher, '_tcp_alive', lambda *_args: True)
+        monkeypatch.setattr(relay, 'tcp_alive', lambda *_args, **_kwargs: True)
         monkeypatch.setattr(
-            mcp_launcher,
-            '_recover_untrusted_daemon',
+            control,
+            'recover_untrusted_daemon',
             lambda *_args: False,
         )
         monkeypatch.setattr(
-            mcp_launcher,
-            '_spawn_and_wait_with_backoff',
+            control,
+            'spawn_and_wait',
             lambda *_args: pytest.fail('an occupied untrusted port must not be spawned over'),
         )
 

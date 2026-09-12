@@ -549,8 +549,8 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             )
             # Pidfile is written inside a startup thread that polls until the port is
             # actually bound. This ensures the launcher never reads a pidfile pointing
-            # at a daemon that hasn't finished booting — the ownership check in
-            # `_daemon_alive_and_trusted` only succeeds after the port is live.
+            # at a daemon that hasn't finished booting — process control's
+            # `daemon_trusted` only succeeds after the port is live.
             # `config` records the stable installation authority path — the
             # singleton-attach key both this daemon and the launcher compare.
             _config_path = _effective_config_identity()
@@ -821,9 +821,11 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
       None — no valid daemon found; proceed with clean start.
     """
     import os as _os
-    import socket as _socket
 
+    from daecore import relay as _relay
+    from daecore.daemon import process_control as _control
     from daecore.daemon.pidfile import read_pidfile as _read_record
+    from daecore.paths import paths_equal
 
     try:
         record = _read_record(pidfile)
@@ -840,47 +842,25 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
     except (KeyError, TypeError, ValueError):
         return None  # unreadable shape — stale
 
-    # Check process liveness
-    alive = False
-    if pid > 0:
-        if _os.name == 'nt':
-            import ctypes as _ctypes
-            kernel32 = _ctypes.WinDLL('kernel32', use_last_error=True)
-            handle = kernel32.OpenProcess(0x1000, False, pid)
-            if handle:
-                kernel32.CloseHandle(handle)
-                alive = True
-            elif _ctypes.get_last_error() == 5:
-                alive = True
-        else:
-            try:
-                _os.kill(pid, 0)
-                alive = True
-            except PermissionError:
-                alive = True
-            except OSError:
-                pass
-
-    if not alive:
+    # Process liveness is process control's verdict, so this gate and the
+    # launcher agree on whether an exited-but-still-referenced pid is dead.
+    if not _control.process_alive(pid):
         return None  # stale pidfile — clean start
 
-    # Check interpreter match
+    # Check interpreter match against THIS process: a serve that reached
+    # here already runs under the interpreter the spawn selected.
     claimed_python = data.get('python_executable')
     if claimed_python:
-        try:
-            same_env = Path(claimed_python).expanduser().resolve() == Path(sys.executable).expanduser().resolve()
-            if not same_env and _os.name == 'nt':
-                # pythonw.exe vs python.exe in same dir counts as same env
-                cp = Path(claimed_python).expanduser()
-                lp = Path(sys.executable).expanduser()
-                python_bins = {'python.exe', 'pythonw.exe'}
-                if cp.name.lower() in python_bins and lp.name.lower() in python_bins:
-                    try:
-                        same_env = cp.resolve().parent == lp.resolve().parent
-                    except OSError:
-                        same_env = cp.parent == lp.parent
-        except OSError:
-            same_env = False
+        # Strict: a claimed interpreter this gate cannot resolve is never
+        # "the same" as this process's own.
+        cp = Path(claimed_python).expanduser()
+        lp = Path(sys.executable).expanduser()
+        same_env = paths_equal(cp, lp, strict=True)
+        if not same_env and _os.name == 'nt':
+            # pythonw.exe vs python.exe in same dir counts as same env
+            python_bins = {'python.exe', 'pythonw.exe'}
+            if cp.name.lower() in python_bins and lp.name.lower() in python_bins:
+                same_env = paths_equal(cp.parent, lp.parent, strict=True)
     else:
         same_env = True  # no executable recorded — treat as match
 
@@ -889,13 +869,9 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
     claimed_config = data.get('config')
     expected_config = _effective_config_identity()
     if expected_config and claimed_config:
-        try:
-            config_match = (
-                Path(claimed_config).expanduser().resolve()
-                == Path(expected_config).expanduser().resolve()
-            )
-        except OSError:
-            config_match = str(claimed_config) == str(expected_config)
+        config_match = paths_equal(
+            Path(claimed_config).expanduser(), Path(expected_config).expanduser(),
+        )
     else:
         config_match = True  # one or both absent — no conflict to declare
 
@@ -907,26 +883,19 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
         )
         return 2
 
-    # Check TCP liveness — is the daemon actually serving?
-    tcp_alive = False
-    try:
-        with _socket.create_connection((claimed_host, claimed_port), timeout=2.0):
-            tcp_alive = True
-    except OSError:
-        pass
+    # Is the daemon actually serving? The relay owns the TCP probe.
+    tcp_alive = _relay.tcp_alive(claimed_host, claimed_port, timeout=2.0)
 
     if tcp_alive and claimed_host == host and claimed_port == port:
         # A live PID plus a bound port is not one identity: either can be
         # reused independently after a crash. Bind the pidfile to the daemon's
         # own health PID before treating the singleton as already running.
-        from daecore.scripts import mcp_launcher as _launcher
-
-        health = _launcher._read_daemon_health(claimed_host, claimed_port)
+        health = _control.daemon_health(claimed_host, claimed_port)
         try:
             health_pid = int(health['pid']) if isinstance(health, dict) else None
         except (KeyError, TypeError, ValueError):
             health_pid = None
-        if not _launcher._health_claims_daecore(health) or health_pid != pid:
+        if not _relay.health_identifies_daecore(health) or health_pid != pid:
             term.step(
                 'fail', 'pidfile and daemon listener do not prove one process',
                 detail=(

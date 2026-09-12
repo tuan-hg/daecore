@@ -131,10 +131,10 @@ def _credentials(
     *,
     timeout: float,
 ) -> tuple[str, int, str]:
+    from daecore.daemon import process_control as control
     from daecore.daemon.pidfile import STATE_RUNNING, read_pidfile
-    from daecore.scripts import mcp_launcher
 
-    record = read_pidfile(mcp_launcher.daemon_pidfile_path())
+    record = read_pidfile(control.pidfile_path())
     if (
         record is None
         or record.kind != 'current'
@@ -153,7 +153,7 @@ def _credentials(
         or not token
     ):
         raise DaemonRetrievalError('the daemon identity record names another endpoint')
-    health = mcp_launcher.read_daemon_health(
+    health = control.daemon_health(
         host,
         port,
         timeout=max(0.01, min(2.0, timeout)),
@@ -172,13 +172,13 @@ def execute_daemon_retrieval(
     deadline_sec: float | None = None,
 ) -> RetrievalResponse:
     """Demand-start, attach, execute, and release under one deadline."""
-    from daecore.scripts import mcp_launcher
+    from daecore.daemon import process_control as control
 
     deadline = _Deadline(
         _deadline_seconds() if deadline_sec is None else float(deadline_sec)
     )
     try:
-        _mcp_url, host, port, explicit_url = mcp_launcher.ensure_daemon_for_demand(
+        _mcp_url, host, port, explicit_url = control.ensure_daemon_for_demand(
             budget_sec=deadline.require(),
         )
     except DaemonRetrievalError:

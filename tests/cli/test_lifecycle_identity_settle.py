@@ -4,16 +4,14 @@ from tests.cli.test_lifecycle_daemon_toggle import _stop_helper_seams
 
 
 def _anonymous_endpoint(monkeypatch):
-    from daecore.scripts import mcp_launcher
+    from daecore import relay
+    from daecore.daemon import process_control as control
 
     monkeypatch.setattr(
-        mcp_launcher, '_read_daemon_health',
-        lambda *_args: {'service': 'unknown'},
+        control, 'daemon_health',
+        lambda *_args, **_kwargs: {'service': 'unknown'},
     )
-    monkeypatch.setattr(mcp_launcher, '_health_claims_daecore', lambda _h: False)
-    monkeypatch.setattr(
-        mcp_launcher, '_pidfile_claims_daemon', lambda *_args: False,
-    )
+    monkeypatch.setattr(relay, 'health_identifies_daecore', lambda _h: False)
 
 
 def test_stop_helper_leaves_a_persistent_anonymous_listener_running(

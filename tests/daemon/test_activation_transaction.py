@@ -43,7 +43,8 @@ class TestWaitForDaemonAbsence:
 
     @staticmethod
     def _endpoint(monkeypatch, *, explicit: bool, alive_polls: int):
-        from daecore.scripts import mcp_launcher
+        from daecore import relay
+        from daecore.daemon import process_control as control
 
         tcp_polls: list[int] = []
 
@@ -52,10 +53,10 @@ class TestWaitForDaemonAbsence:
             return len(tcp_polls) <= alive_polls
 
         monkeypatch.setattr(
-            mcp_launcher, "resolve_daemon_endpoint",
+            control, "resolve_endpoint",
             lambda: ("http://127.0.0.1:7424", "127.0.0.1", 7424, explicit),
         )
-        monkeypatch.setattr(mcp_launcher, "_tcp_alive", tcp_alive)
+        monkeypatch.setattr(relay, "tcp_alive", tcp_alive)
         monkeypatch.setattr(
             "daecore.daemon.status.build_snapshot", lambda: {"alive": False},
         )
@@ -79,12 +80,12 @@ class TestWaitForDaemonAbsence:
             activation.wait_for_daemon_absence()
 
     def test_an_unresolvable_endpoint_is_an_unverified_shutdown(self, monkeypatch):
-        from daecore.scripts import mcp_launcher
+        from daecore.daemon import process_control as control
 
         def unresolvable():
             raise OSError("no home")
 
-        monkeypatch.setattr(mcp_launcher, "resolve_daemon_endpoint", unresolvable)
+        monkeypatch.setattr(control, "resolve_endpoint", unresolvable)
 
         with pytest.raises(RuntimeError, match="could not be verified"):
             activation.wait_for_daemon_absence()

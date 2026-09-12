@@ -1126,17 +1126,9 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
     stop passes ``None`` — recovering the journaled predecessor is transaction
     recovery under this owner's authority, not a candidate replacement claim.
     """
+    from daecore import relay
+    from daecore.daemon import process_control as control
     from daecore.daemon.pidfile import read_pidfile, remove_pidfile
-    from daecore.scripts.mcp_launcher import (
-        _health_claims_daecore,
-        _process_alive,
-        _read_daemon_health,
-        _request_daemon_replace,
-        _resolve_daemon_url,
-        _tcp_alive,
-        _terminate_pid,
-        _wait_for_tcp_down,
-    )
 
     pidfile = paths.home() / "daemon.pid"
     record = read_pidfile(pidfile)
@@ -1151,10 +1143,10 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
         # activation; status intentionally hides untrusted listeners, so the
         # caller's later `alive` check cannot make this distinction here.
         try:
-            _url, host, port, explicit = _resolve_daemon_url()
+            _url, host, port, explicit = control.resolve_endpoint()
         except (TypeError, ValueError, OSError):
             return False
-        if not explicit and _tcp_alive(host, port):
+        if not explicit and relay.tcp_alive(host, port):
             # No verb of this runtime terminates a process it cannot tie to
             # the pidfile, so the remedy is the runtime that started it.
             raise RuntimeError(
@@ -1201,8 +1193,8 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
                     f"runtime is {replacement_version}; a replacement never selects "
                     "an older release. Publish and update to a newer release instead"
                 )
-    if not _tcp_alive(host, port):
-        if _process_alive(record.pid):
+    if not relay.tcp_alive(host, port):
+        if control.process_alive(record.pid):
             raise RuntimeError(
                 f"daemon pid {record.pid} is still alive without its listener; "
                 "stop it before updating"
@@ -1213,8 +1205,8 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
                 "run `daecore restart` before updating"
             )
         return False
-    health = _read_daemon_health(host, port)
-    if not _health_claims_daecore(health):
+    health = control.daemon_health(host, port)
+    if not relay.health_identifies_daecore(health):
         raise RuntimeError(
             f"{host}:{port} is live but does not prove Daecore identity; no "
             "process was stopped and the runtime was not activated"
@@ -1228,7 +1220,14 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
             "daemon health and pidfile identify different processes; no "
             "process was stopped and the runtime was not activated"
         ) from exc
-    drain = _request_daemon_replace(host, port, target_version=replacement_version)
+    drain = control.request_replacement(
+        host, port, expected_pid=record.pid, target_version=replacement_version,
+    )
+    if drain == "unproven":
+        raise RuntimeError(
+            "daemon identity could not be authenticated; no process was "
+            "stopped and the runtime was not activated"
+        )
     if drain == "refused":
         claimed = (
             f"the older candidate runtime {replacement_version}"
@@ -1239,9 +1238,9 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
             f"the running daemon refused replacement by {claimed}; no "
             "process was stopped and the runtime was not activated"
         )
-    if not _terminate_pid(record.pid):
+    if not control.terminate(record.pid):
         raise RuntimeError(f"daemon pid {record.pid} did not terminate")
-    if not _wait_for_tcp_down(host, port):
+    if not control.wait_for_endpoint_down(host, port):
         raise RuntimeError(f"{host}:{port} remained live after daemon shutdown")
     # A forced process exit cannot run the daemon's own finally block. Remove
     # only the record still owned by that stopped PID; a concurrent successor
@@ -1261,11 +1260,12 @@ def wait_for_daemon_absence() -> None:
     would then meet a listener they cannot prove. An explicit remote endpoint
     is not this installation's daemon and is not waited on.
     """
+    from daecore import relay
+    from daecore.daemon import process_control as control
     from daecore.daemon.status import build_snapshot
-    from daecore.scripts.mcp_launcher import _tcp_alive, resolve_daemon_endpoint
 
     try:
-        _url, host, port, explicit = resolve_daemon_endpoint()
+        _url, host, port, explicit = control.resolve_endpoint()
     except Exception as exc:  # noqa: BLE001 - uncertainty blocks a flip
         raise RuntimeError(
             f"daemon shutdown could not be verified before the runtime flip: {exc}"
@@ -1279,7 +1279,7 @@ def wait_for_daemon_absence() -> None:
                 f"daemon shutdown could not be verified before the runtime flip: {exc}"
             ) from exc
         if not still_alive and (
-            explicit or not _tcp_alive(host, port, timeout=_DAEMON_DOWN_TCP_PROBE_SEC)
+            explicit or not relay.tcp_alive(host, port, timeout=_DAEMON_DOWN_TCP_PROBE_SEC)
         ):
             return
         time.sleep(_DAEMON_DOWN_INTERVAL_SEC)

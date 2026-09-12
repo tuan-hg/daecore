@@ -752,10 +752,10 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     monkeypatch,
     tmp_path,
 ):
+    from daecore import relay
     from daecore.cli import relocate_commands
     from daecore.daemon.maintenance.intent import read_maintenance_intent
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
-    from daecore.scripts import mcp_launcher
     from daecore.storage.fs_safety import FsSafetyVerdict
 
     source = tmp_path / "source-home"
@@ -773,11 +773,7 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
         "restart_daemon",
         lambda _target: pytest.fail("an inactive daemon must not be started"),
     )
-    monkeypatch.setattr(
-        mcp_launcher,
-        "daemon_endpoint_alive",
-        lambda _host, _port: False,
-    )
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
 
     activated: list[Path] = []
     monkeypatch.setattr(
@@ -806,11 +802,11 @@ def test_activation_failure_keeps_the_physical_move_truth_and_arms_recovery(
     monkeypatch,
     tmp_path,
 ):
+    from daecore import relay
     from daecore.cli import relocate_commands
     from daecore.cli.relocate_commands.activation import ActivationError
     from daecore.daemon.maintenance.intent import read_maintenance_intent
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
-    from daecore.scripts import mcp_launcher
     from daecore.storage.fs_safety import FsSafetyVerdict
 
     source = tmp_path / 'source-home'
@@ -823,9 +819,7 @@ def test_activation_failure_keeps_the_physical_move_truth_and_arms_recovery(
         'probe_path_safety',
         lambda path: FsSafetyVerdict('safe', 'ok', 'local', path, False),
     )
-    monkeypatch.setattr(
-        mcp_launcher, 'daemon_endpoint_alive', lambda *_a, **_k: False,
-    )
+    monkeypatch.setattr(relay, 'tcp_alive', lambda *_a, **_k: False)
     monkeypatch.setattr(
         relocate_commands.move,
         'apply_activation',
@@ -1132,7 +1126,7 @@ def test_stop_daemon_reports_failure_when_force_kill_does_not_settle(
     source.mkdir()
     clock = iter([0.0, 1.0, 2.0, 4.0])
     monkeypatch.setattr(move, '_read_daemon_pid', lambda _source: 4242)
-    monkeypatch.setattr(move, '_process_alive', lambda _pid: True)
+    monkeypatch.setattr('daecore.daemon.process_control.process_alive', lambda _pid: True)
     monkeypatch.setattr(move, '_send_terminate', lambda _pid: None)
     monkeypatch.setattr(move, '_send_force_kill', lambda _pid: None)
     monkeypatch.setattr(move.time, 'monotonic', lambda: next(clock))

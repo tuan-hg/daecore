@@ -20,7 +20,8 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 from tests.term.shape import shape  # noqa: E402
 
-_LAUNCHER = 'daecore.scripts.mcp_launcher'
+_CONTROL = 'daecore.daemon.process_control'
+_RELAY = 'daecore.relay'
 
 
 def _statuses_for(shaped: list[str], label: str) -> set[str]:
@@ -53,42 +54,42 @@ class RestartFlowTests(unittest.TestCase):
         health_sequence = iter([old_payload if alive else None, _health(new_fp)])
         return {
             '_resolve_daemon_url': mock.patch(
-                f'{_LAUNCHER}._resolve_daemon_url',
+                f'{_CONTROL}.resolve_endpoint',
                 return_value=('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
             ),
             '_read_daemon_health': mock.patch(
-                f'{_LAUNCHER}._read_daemon_health',
+                f'{_CONTROL}.daemon_health',
                 side_effect=lambda *a, **k: next(health_sequence, _health(new_fp)),
             ),
-            '_tcp_alive': mock.patch(f'{_LAUNCHER}._tcp_alive', return_value=alive),
+            '_tcp_alive': mock.patch(f'{_RELAY}.tcp_alive', return_value=alive),
             '_request_daemon_replace': mock.patch(
-                f'{_LAUNCHER}._request_daemon_replace', return_value=drain,
+                f'{_CONTROL}.request_replacement', return_value=drain,
             ),
             # The dev environment has no installed distribution, so the real
             # probe would send None; pin it so the version claim is asserted
             # against a value the runtime actually produces.
             '_launcher_package_version': mock.patch(
-                f'{_LAUNCHER}._launcher_package_version', return_value=candidate_version,
+                f'{_CONTROL}.serving_version', return_value=candidate_version,
             ),
             '_pidfile_daemon_pid': mock.patch(
-                f'{_LAUNCHER}._pidfile_daemon_pid', return_value=pid,
+                f'{_CONTROL}.owned_daemon_pid', return_value=pid,
             ),
             '_terminate_pid': mock.patch(
-                f'{_LAUNCHER}._terminate_pid', return_value=terminate_ok,
+                f'{_CONTROL}.terminate', return_value=terminate_ok,
             ),
             '_wait_for_tcp_down': mock.patch(
-                f'{_LAUNCHER}._wait_for_tcp_down', return_value=tcp_down_ok,
+                f'{_CONTROL}.wait_for_endpoint_down', return_value=tcp_down_ok,
             ),
             '_wait_for_process_down': mock.patch(
-                f'{_LAUNCHER}._wait_for_process_down',
+                f'{_CONTROL}.wait_for_process_exit',
                 return_value=process_exit_ok,
             ),
             '_pidfile_path': mock.patch(
-                f'{_LAUNCHER}._pidfile_path',
+                f'{_CONTROL}.pidfile_path',
                 return_value=Path(tmp) / 'daemon.pid',
             ),
             '_spawn_and_wait_with_backoff': mock.patch(
-                f'{_LAUNCHER}._spawn_and_wait_with_backoff', return_value=spawn_ok,
+                f'{_CONTROL}.spawn_and_wait', return_value=spawn_ok,
             ),
         }
 
@@ -145,7 +146,7 @@ class RestartFlowTests(unittest.TestCase):
         # The replacement carries the candidate runtime's version so the
         # daemon can refuse a downgrade before any drain begins.
         mocks['_request_daemon_replace'].assert_called_once_with(
-            '127.0.0.1', 7424, target_version='0.3.0',
+            '127.0.0.1', 7424, expected_pid=4242, target_version='0.3.0',
         )
         mocks['_terminate_pid'].assert_called_once_with(4242)
         mocks['_spawn_and_wait_with_backoff'].assert_called_once()
@@ -171,6 +172,13 @@ class RestartFlowTests(unittest.TestCase):
         self.assertEqual(code, 1)
         mocks['_request_daemon_replace'].assert_not_called()
         mocks['_terminate_pid'].assert_not_called()
+        mocks['_spawn_and_wait_with_backoff'].assert_not_called()
+
+    def test_unproven_identity_never_terminates_or_respawns(self):
+        code, mocks = self._run(drain='unproven')
+        self.assertEqual(code, 1)
+        mocks['_terminate_pid'].assert_not_called()
+        mocks['_wait_for_tcp_down'].assert_not_called()
         mocks['_spawn_and_wait_with_backoff'].assert_not_called()
 
     def test_success_has_one_connected_lifecycle_verdict(self):
@@ -213,7 +221,7 @@ class RestartFlowTests(unittest.TestCase):
         # the explicit restart command must still reach its lifecycle-guarded
         # spawn path or every running-daemon update deadlocks itself.
         with mock.patch(
-            f'{_LAUNCHER}._update_in_progress',
+            f'{_RELAY}.update_in_progress',
             side_effect=AssertionError('restart consulted the MCP update gate'),
         ):
             code, mocks = self._run(alive=False)
@@ -225,7 +233,7 @@ class RestartFlowTests(unittest.TestCase):
         refusal = object()
         output = io.StringIO()
         with mock.patch(
-            f'{_LAUNCHER}._resolve_daemon_url',
+            f'{_CONTROL}.resolve_endpoint',
             return_value=('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
         ), mock.patch(
             'daecore.daemon.spawn_guard.daemon_spawn_refusal',

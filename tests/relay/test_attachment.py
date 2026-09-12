@@ -17,7 +17,6 @@ from daecore.daemon import pidfile as daemon_pidfile
 from tests.relay._attachment_support import TOKEN, TicketVerifier
 from tests.relay._support import load_relay as _load_relay
 from tests.relay._support import run_http_server
-from tests.scripts.mcp_launcher._support import load_launcher
 
 
 @pytest.fixture
@@ -309,7 +308,16 @@ def test_close_catches_a_lease_published_at_the_join_boundary(monkeypatch):
     assert releases == ["late-lease"]
 
 
-@pytest.mark.parametrize("kind", ["launcher", "relay"])
+def _endpoint_resolver(kind):
+    """The endpoint ladder as the process-control owner and the relay expose it."""
+    if kind == "control":
+        from daecore.daemon import process_control
+
+        return process_control.resolve_endpoint
+    return _load_relay()._resolve_daemon_url
+
+
+@pytest.mark.parametrize("kind", ["control", "relay"])
 def test_pidfile_ipv6_host_is_bracketed(monkeypatch, tmp_path, kind):
     home = tmp_path / "home"
     home.mkdir()
@@ -317,15 +325,15 @@ def test_pidfile_ipv6_host_is_bracketed(monkeypatch, tmp_path, kind):
     (home / "daemon.pid").write_text(json.dumps(payload), encoding="utf-8")
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
-    module = load_launcher(monkeypatch, tmp_path) if kind == "launcher" else _load_relay()
+    resolve = _endpoint_resolver(kind)
 
-    url, host, port, explicit = module._resolve_daemon_url()
+    url, host, port, explicit = resolve()
 
     assert url == "http://[::1]:7424/mcp"
     assert (host, port, explicit) == ("::1", 7424, False)
 
 
-@pytest.mark.parametrize("kind", ["launcher", "relay"])
+@pytest.mark.parametrize("kind", ["control", "relay"])
 def test_boolean_pidfile_port_falls_back_to_default(monkeypatch, tmp_path, kind):
     home = tmp_path / "home"
     home.mkdir()
@@ -334,9 +342,9 @@ def test_boolean_pidfile_port_falls_back_to_default(monkeypatch, tmp_path, kind)
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.setenv("DAECORE_DAEMON_PORT", "7424")
     monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
-    module = load_launcher(monkeypatch, tmp_path) if kind == "launcher" else _load_relay()
+    resolve = _endpoint_resolver(kind)
 
-    assert module._resolve_daemon_url() == (
+    assert resolve() == (
         "http://127.0.0.1:7424/mcp",
         "127.0.0.1",
         7424,
@@ -344,26 +352,26 @@ def test_boolean_pidfile_port_falls_back_to_default(monkeypatch, tmp_path, kind)
     )
 
 
-@pytest.mark.parametrize("kind", ["launcher", "relay"])
+@pytest.mark.parametrize("kind", ["control", "relay"])
 def test_out_of_range_default_port_is_refused(monkeypatch, tmp_path, kind):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.setenv("DAECORE_DAEMON_PORT", "0")
     monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
-    module = load_launcher(monkeypatch, tmp_path) if kind == "launcher" else _load_relay()
+    resolve = _endpoint_resolver(kind)
 
     with pytest.raises(ValueError, match="between 1 and 65535"):
-        module._resolve_daemon_url()
+        resolve()
 
 
-@pytest.mark.parametrize("kind", ["launcher", "relay"])
+@pytest.mark.parametrize("kind", ["control", "relay"])
 def test_invalid_explicit_endpoint_is_refused(monkeypatch, tmp_path, kind):
     monkeypatch.setenv("DAECORE_DAEMON_URL", "http://127.0.0.1:0/mcp")
-    module = load_launcher(monkeypatch, tmp_path) if kind == "launcher" else _load_relay()
+    resolve = _endpoint_resolver(kind)
 
     with pytest.raises(ValueError, match="between 1 and 65535"):
-        module._resolve_daemon_url()
+        resolve()
 
 
 def test_explicit_endpoint_recovery_never_starts_a_local_daemon(monkeypatch):

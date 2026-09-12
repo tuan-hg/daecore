@@ -84,6 +84,19 @@ class SpawnBudgetUnitTests(unittest.TestCase):
         self.assertIn('LAUNCHER_SPAWN_BUDGET_EXCEEDED', msg)
         self.assertIn('127.0.0.1:8765', msg)
 
+    def test_tracks_remaining_time_against_the_clock(self) -> None:
+        now = iter([10.0, 12.5, 40.5])
+        with patch(_CLOCK, side_effect=lambda: next(now)):
+            budget = SpawnBudget(total_seconds=30.0)
+            self.assertEqual(budget.remaining(), 27.5)
+            self.assertTrue(budget.exceeded)
+
+    def test_caps_a_per_attempt_timeout_to_the_remaining_budget(self) -> None:
+        now = iter([100.0, 107.0])
+        with patch(_CLOCK, side_effect=lambda: next(now)):
+            budget = SpawnBudget(total_seconds=10.0)
+            self.assertEqual(budget.cap_timeout(30.0), 3.0)
+
 
 if __name__ == '__main__':
     unittest.main()

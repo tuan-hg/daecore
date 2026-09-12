@@ -81,11 +81,11 @@ def _ensure_install_daemon(
     *,
     install_transaction_id: str | None = None,
 ) -> tuple[str | None, str | None]:
-    """Return a trusted daemon MCP URL, spawning through the guarded launcher.
+    """Return a trusted daemon MCP URL, spawning through daemon process control.
 
-    The launcher owns daemon identity checks, spawn-budget handling, and the
-    external uninstall-maintenance exclusion. Reusing that path keeps install
-    from growing a second, less-safe daemon bootstrap implementation.
+    Process control owns daemon identity checks, spawn-budget handling, and
+    the external uninstall-maintenance exclusion. Reusing that owner keeps
+    install from growing a second, less-safe daemon bootstrap implementation.
     """
     daemon_mode = str(envconf.get('DAECORE_DAEMON_MODE') or 'auto').strip().lower()
     if daemon_mode == 'off':
@@ -95,37 +95,38 @@ def _ensure_install_daemon(
             'readiness; unset it or choose auto/force, then re-run install',
         )
     try:
-        from daecore.scripts import mcp_launcher
+        from daecore import relay
+        from daecore.daemon import process_control as control
 
-        url, host, port, explicit_url = mcp_launcher._resolve_daemon_url()
-        if mcp_launcher._daemon_alive_and_trusted(
+        url, host, port, explicit_url = control.resolve_endpoint()
+        if control.daemon_trusted(
             host,
             port,
             explicit_url=explicit_url,
         ):
             return url, None
-        if mcp_launcher._tcp_alive(host, port):
+        if relay.tcp_alive(host, port):
             # A same-version wheel/pipx reinstall changes the package
             # fingerprint while the already-running daemon still serves the
             # previous files. The launcher's normal auto route replaces that
             # trusted Daecore-but-stale process; install must use the same
             # ownership-proven recovery instead of waiting against an occupied
             # port until the spawn budget expires.
-            if not mcp_launcher._recover_untrusted_daemon(host, port):
+            if not control.recover_untrusted_daemon(host, port):
                 return (
                     None,
                     f'daemon at {host}:{port} is live but does not match the '
                     'installed runtime and could not be replaced safely',
                 )
         spawn_ready = (
-            mcp_launcher._spawn_and_wait_with_backoff(
+            control.spawn_and_wait(
                 host,
                 port,
                 explicit_url,
                 install_transaction_id=install_transaction_id,
             )
             if install_transaction_id is not None
-            else mcp_launcher._spawn_and_wait_with_backoff(host, port, explicit_url)
+            else control.spawn_and_wait(host, port, explicit_url)
         )
         if spawn_ready:
             return url, None
