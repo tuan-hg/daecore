@@ -12,12 +12,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 _STDIO = r"""
-import asyncio, json, threading
+import asyncio, json, threading, time
 import anyio
 from mcp.server.mcpserver import MCPServer, Context
 from daecore.relay import _stamp_daemon_meta, _RelayState
 from daecore.server import return_credit
-from daecore.server.packets import ToolPacket, envelope, tool_result
+from daecore.server.packets import ToolPacket, envelope, PendingToolResult
 from daecore.server.response_write import serve_stdio, RESPONSE_WRITE_SCOPE_KEY
 
 server = MCPServer('return-probe')
@@ -36,7 +36,7 @@ async def recall(ctx: Context, pause: bool = False) -> ToolPacket:
         tool_started.set()
         await asyncio.Event().wait()
     write = ctx.request_context.request.scope[RESPONSE_WRITE_SCOPE_KEY]
-    result = tool_result(envelope('recall', outcome='served', duration_ms=0.0))
+    result = PendingToolResult(envelope('recall', outcome='served', duration_ms=0.0)).serialize(time.perf_counter())
     write.prepare(ctx.request_context.request_id, result.content[0].text, 'one return')
     return result
 
@@ -130,7 +130,7 @@ from daecore.daemon.attachments import AttachmentRegistry, install_registry
 from daecore.memory.store import MemoryStore
 from daecore.security import key_material
 from daecore.server import transport, return_credit
-from daecore.server.packets import ToolPacket, envelope, tool_result
+from daecore.server.packets import ToolPacket, envelope, PendingToolResult
 from daecore.relay import _RelayState, _stamp_daemon_meta, _daemon_headers, _parse_response_body
 from tests.server._auth_support import ticket_header_bytes
 from daecore.server.search import service
@@ -170,11 +170,11 @@ service.execute_retrieval = controlled_execution
 server.mcp.remove_tool('recall')
 @server.mcp.tool(name='recall', structured_output=False)
 def controlled_recall(ctx: Context) -> ToolPacket:
-    result = tool_result({**envelope('recall', outcome='served', duration_ms=0.0),
+    result = PendingToolResult({**envelope('recall', outcome='served', duration_ms=0.0),
                           'items': [{'reference': record.id, 'content': body}]})
-    return_credit.prepare_return(result.content[0].text, bundle=bundle, request=ctx.request_context.request,
+    return_credit.prepare_return(result, bundle=bundle, request=ctx.request_context.request,
         request_id=ctx.request_context.request_id, requester='probe', retrieval_identity='test-ranking', eligible=True)
-    return result
+    return result.serialize(__import__('time').perf_counter())
 transport._register_admin_routes_once()
 app = server.mcp.streamable_http_app()
 

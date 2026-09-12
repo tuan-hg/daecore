@@ -8,7 +8,7 @@ from mcp.server.mcpserver import Context
 from daecore.health_readiness import HEALTH_READINESS_META_KEY, HealthReadiness
 from daecore.server import mcp
 from daecore.server.notices import tool_notice
-from daecore.server.packets import HealthPacket, envelope, tool_result
+from daecore.server.packets import HealthPacket, PendingToolResult, envelope
 from daecore.server.tool_runtime import mcp_tool_guard
 
 
@@ -161,4 +161,4 @@ def health(ctx: Context | None = None) -> HealthPacket:
                          'degraded' if notices or index_state != 'ready' or memory_state != 'ready' else 'healthy')
     readiness = HealthReadiness(memory=memory_state, index=index_state,
                                 chunk_count=profile.chunk_count if index_state in {'ready', 'building'} and profile is not None else 0)
-    return tool_result(packet, meta={HEALTH_READINESS_META_KEY: readiness.as_metadata()})
+    return PendingToolResult(packet, meta={HEALTH_READINESS_META_KEY: readiness.as_metadata()})

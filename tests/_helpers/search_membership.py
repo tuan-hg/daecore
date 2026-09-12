@@ -9,6 +9,7 @@ def membership_connection(corpus=(), memory=(), sealed=()):
         'CREATE TABLE chunks(id TEXT, memory_id TEXT, corpus_state TEXT, '
         'invalid_at TEXT, served_to TEXT, workspace_id TEXT)',
     )
+    conn.execute('CREATE VIEW search_occurrences AS SELECT * FROM chunks')
     for rowid in set(corpus) | set(memory) | set(sealed):
         conn.execute(
             'INSERT INTO chunks(rowid, id, memory_id, corpus_state, workspace_id) VALUES(?,?,?,?,?)',

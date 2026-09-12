@@ -21,13 +21,13 @@ from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.attribution import telemetry_client_id
 from daecore.server.packets import (
     ActivityPacket,
+    PendingToolResult,
     RecallPacket,
     TimelinePacket,
     activity_packet,
     recall_error_packet,
     recall_packet,
     timeline_packet,
-    tool_result,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
 
@@ -39,7 +39,7 @@ _RETRYABLE_CODES = frozenset({'cursor_stale', 'retrieval_busy', 'activity_change
 def _recall_error(code: str, message: str, *, started: float, retryable: bool = False):
     """A typed error package with ``isError`` set."""
     elapsed = (time.perf_counter() - started) * 1000
-    return tool_result(recall_error_packet(code, message, retryable=retryable, duration_ms=elapsed))
+    return PendingToolResult(recall_error_packet(code, message, retryable=retryable, duration_ms=elapsed))
 
 
 def _invalid_request(message: str, *, started: float):
@@ -401,9 +401,9 @@ def recall(
     except Exception:  # noqa: BLE001 - a counter never breaks recall
         pass
     request_context = getattr(ctx, 'request_context', None)
-    result = tool_result(packet)
+    result = PendingToolResult(packet)
     prepare_return(
-        result.content[0].text, bundle=bundle,
+        result, bundle=bundle,
         request=getattr(request_context, 'request', None),
         request_id=getattr(request_context, 'request_id', None),
         requester=agent_runtime,
@@ -437,7 +437,7 @@ def _make_timeline_recall_tool():
         started = time.perf_counter()
 
         def failed(code: str, message: str):
-            return tool_result(timeline_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
+            return PendingToolResult(timeline_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
                                                code=code, error=message, retryable=code in _RETRYABLE_CODES))
 
         try:
@@ -476,7 +476,7 @@ def _make_timeline_recall_tool():
         except Exception:  # telemetry cannot break a successful read
             pass
         # Chronological delivery has no relevance probability or memory credit.
-        return tool_result(timeline_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
+        return PendingToolResult(timeline_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
 
     _tool.__name__ = 'recall_timeline'
     _tool.__doc__ = """Trace when a topic appeared or changed in documents and memory.
@@ -528,7 +528,7 @@ def _make_recent_context_tool():
         started = time.perf_counter()
 
         def failed(code: str, message: str):
-            return tool_result(activity_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
+            return PendingToolResult(activity_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
                                                code=code, error=message, retryable=code in _RETRYABLE_CODES))
 
         try:
@@ -572,7 +572,7 @@ def _make_recent_context_tool():
                              duration_ms=round((time.perf_counter() - started) * 1000, 1))
         except Exception:  # telemetry cannot break a successful read
             pass
-        return tool_result(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
+        return PendingToolResult(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
 
     _tool.__name__ = 'recent_context'
     _tool.__doc__ = """See what changed recently when that is a real gap in the task.

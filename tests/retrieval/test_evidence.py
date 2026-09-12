@@ -38,7 +38,7 @@ def test_content_hash_is_full_deterministic_sha256() -> None:
 def test_evidence_stamps_schema_rank_pipeline_and_signature() -> None:
     evidence = evidence_for_result(
         _result(),
-        _Config(),
+        index_signature=_Config().index_signature(),
         pipeline='hybrid',
         rank=3,
     )
@@ -55,6 +55,17 @@ def test_attach_copies_rows_and_assigns_one_based_rank() -> None:
     assert [row['evidence']['rank'] for row in enriched] == [1, 2]
     assert all('evidence' not in row for row in rows)
 
+
+def test_every_row_uses_one_batch_signature():
+    from unittest.mock import Mock
+
+    config = Mock()
+    config.index_signature.side_effect = ['first', 'second']
+    enriched = attach_evidence([_result(), _result(chunk_id='c2')], config, pipeline='hybrid')
+    assert [row['evidence']['index_signature'] for row in enriched] == ['first', 'first']
+    config.index_signature.assert_called_once_with()
+    assert attach_evidence([], config, pipeline='hybrid') == []
+    config.index_signature.assert_called_once_with()
 
 def test_coordinates_surface_attribution_and_only_finite_top_posteriors() -> None:
     evidence = evidence_for_result(
@@ -74,7 +85,7 @@ def test_coordinates_surface_attribution_and_only_finite_top_posteriors() -> Non
             valid_at='2026-01-01',
             invalid_at=None,
         ),
-        object(),
+        index_signature=None,
         pipeline='hybrid',
     )
     coordinates = evidence['coordinates']

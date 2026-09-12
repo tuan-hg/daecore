@@ -39,7 +39,7 @@ import hmac
 import json
 import threading
 from collections.abc import Iterable
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import wraps
@@ -179,6 +179,10 @@ class SqlcipherBackend:
         from daecore.storage.read_pool import ReadPool
 
         self._query_readers = ReadPool(self._open_query_reader)
+        # Diagnostics never compete with recall leases or the writer. Serialize
+        # these short reads and reuse their validated handle, not their counts.
+        self._health_lock = threading.Lock()
+        self._health_readers = ReadPool(self._open_query_reader, capacity=1)
     # ------------------------------------------------------------------
     # Connection lifecycle
     # ------------------------------------------------------------------
@@ -504,17 +508,22 @@ class SqlcipherBackend:
 
         with self._conn_lock:
             retired = self._query_readers
+            health_readers = self._health_readers
             # Like the lazy writer connection, later reads may reopen after
             # close. Existing leases stay with the retired pool until release.
             self._query_readers = ReadPool(self._open_query_reader)
+            self._health_readers = ReadPool(self._open_query_reader, capacity=1)
             try:
                 retired.close()
             finally:
-                if self._conn is not None:
-                    try:
-                        self._conn.close()
-                    finally:
-                        self._conn = None
+                try:
+                    health_readers.close()
+                finally:
+                    if self._conn is not None:
+                        try:
+                            self._conn.close()
+                        finally:
+                            self._conn = None
 
     def _open_query_reader(self):
         from daecore.storage.read_pool import READ_PAGE_CACHE_KIB
@@ -663,12 +672,12 @@ class SqlcipherBackend:
 
         An empty outbox proves only that no publication work is queued. It
         does not establish agreement with the separately stored search index.
-        Use an independent short-lived reader so saturated recall readers cannot
+        Use an independent reusable reader so saturated recall readers cannot
         make diagnostics report an otherwise healthy store as unavailable.
         """
         from daecore.memory.projection_outbox import MAX_PROJECTION_ATTEMPTS
 
-        with closing(self._open_query_reader()) as reader:
+        with self._health_lock, self._health_readers.acquire() as reader:
             conn = reader._connection()
             conn.execute('BEGIN')
             try:

@@ -8,16 +8,12 @@ the soft confidence-nudge of `resolve_conflict`: instead of leaving a wrong
 record live with lowered confidence, the agent retires or replaces it outright
 (losslessly, reversibly).
 
-Writes are synchronous against `MemoryStore` — the same pattern as the admin
-conflict tools and the content migration, not the WAL path `remember` uses
-(SAC mutates an existing record / mints a single replacement; it is low-volume
-relative to free-form remember). The @mcp.tool(structured_output=False) decorators fire at import time
-against the `mcp` instance created in daecore.server.__init__.
+Writes commit synchronously through `MemoryStore`. The tool decorators register
+these handlers on the MCP instance created in daecore.server.__init__.
 """
 from __future__ import annotations
 
 import functools
-import time
 
 from mcp.server.mcpserver import Context
 
@@ -30,28 +26,28 @@ from daecore.server.attribution import memory_producer_id
 from daecore.server.packets import (
     AnnotationPacket,
     CorrectionPacket,
+    PendingToolResult,
     annotation_packet,
     correction_packet,
-    tool_result,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
 
 
-def _finish(factory, *, started: float, outcome: str, code: str | None = None,
+def _finish(factory, *, outcome: str, code: str | None = None,
             error: str | None = None, retryable: bool = False, **fields):
     """One correction package; ``isError`` when ``code`` is set."""
-    return tool_result(factory(outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
-                                     duration_ms=(time.perf_counter() - started) * 1000, **fields))
+    return PendingToolResult(factory(outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
+                                     duration_ms=0, **fields))
 
 
-def _failed(factory, code: str, message: str, *, started: float, refused: bool = False, **fields):
+def _failed(factory, code: str, message: str, *, refused: bool = False, **fields):
     """A validation error or an authority refusal, with its text unchanged."""
-    return _finish(factory, started=started,
+    return _finish(factory,
                    outcome='refused' if refused else 'error', code=code, error=message, **fields)
 
 
-def _preflight_refusal(factory, refusal, *, started: float, **fields):
-    return _finish(factory, started=started, outcome='refused', code=refusal.code,
+def _preflight_refusal(factory, refusal, **fields):
+    return _finish(factory, outcome='refused', code=refusal.code,
                    error=refusal.message, **fields)
 
 
@@ -152,13 +148,12 @@ def supersede_memory(
     )
     from daecore.time_utils import utc_now
 
-    started = time.perf_counter()
     packet = functools.partial(correction_packet, 'supersede_memory')
     if not target_memory_id or not isinstance(target_memory_id, str):
-        return _failed(packet, 'invalid_request', "target_memory_id must be a non-empty string.", started=started)
+        return _failed(packet, 'invalid_request', "target_memory_id must be a non-empty string.")
     if not correction_reason or not isinstance(correction_reason, str):
         return _failed(packet, 'invalid_request',
-                       "correction_reason must be a non-empty string explaining the correction.", started=started)
+                       "correction_reason must be a non-empty string explaining the correction.")
     packet = functools.partial(packet, target_ids=[target_memory_id])
 
     store = _s._get_memory_store()
@@ -172,7 +167,7 @@ def supersede_memory(
         evidence_ref_resolver=_resolve_corpus_evidence_ref,
     )
     if isinstance(prepared, MemoryActionRefusal):
-        return _preflight_refusal(packet, prepared, started=started)
+        return _preflight_refusal(packet, prepared)
     target_memory_id = prepared.target_memory_ids[0]
     new_content = prepared.content
     assert prepared.correction_reason is not None
@@ -181,7 +176,7 @@ def supersede_memory(
     packet = functools.partial(packet, target_ids=[target_memory_id])
     target = store.get(target_memory_id)
     if target is None:
-        return _failed(packet, 'not_found', f"memory record {target_memory_id!r} not found.", started=started)
+        return _failed(packet, 'not_found', f"memory record {target_memory_id!r} not found.")
     if is_source_anchored(target):
         # Surface the redirect cleanly here too (the core also refuses) so the
         # agent gets the actionable "edit the source" guidance, not a raw error.
@@ -190,7 +185,7 @@ def supersede_memory(
             f"({target.origin.value}). Its content re-syncs from the source "
             "document, so a supersede would be undone by the next reindex — edit "
             "the source document instead."
-        ), started=started, refused=True)
+        ), refused=True)
     if not target.is_current:
         # Already retired — refuse BEFORE minting any replacement. Otherwise
         # `remember(new_content)` persists an active replacement that the failing
@@ -198,7 +193,7 @@ def supersede_memory(
         # re-checks under the commit lock; this is the cheap pre-mint guard for the
         # deterministic case.
         return _failed(packet, 'already_retired',
-                       f"`{target_memory_id}` is already retired; nothing to supersede.", started=started)
+                       f"`{target_memory_id}` is already retired; nothing to supersede.")
 
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
     now = utc_now()
@@ -217,13 +212,13 @@ def supersede_memory(
         try:
             accepted_content = validate_memory_content(new_content)
         except ValueError as exc:
-            return _failed(packet, 'invalid_content', str(exc), started=started)
+            return _failed(packet, 'invalid_content', str(exc))
         prospective_id = memory_id(accepted_content)
         if prospective_id == target.id:
             return _failed(packet, 'identical_content', (
                 "new_content is identical to the target memory. Change it, "
                 "or omit new_content to retire the memory instead."
-            ), started=started)
+            ))
         prospective_winner = store.get(prospective_id)
         if (
             prospective_winner is not None
@@ -243,7 +238,7 @@ def supersede_memory(
                 f"superseding `{target_memory_id}` "
                 "onto a retired record would hide both. Revert that record's correction "
                 "first, or use different content."
-            ), started=started)
+            ))
         replacement_meta = {
             AUTHORS_KEY: [
                 *author_chain(target),
@@ -283,7 +278,7 @@ def supersede_memory(
                 workspace_id=target.workspace_id,
             )
         except (MemoryStoreWriteError, StoreAccessBusyError, OSError) as exc:
-            return _failed(packet, 'correction_failed', str(exc), started=started,
+            return _failed(packet, 'correction_failed', str(exc),
                            retryable=isinstance(exc, StoreAccessBusyError))
         winner = remembered.record
         # The canonical writer decides creation under its lock. A pre-lock get
@@ -314,7 +309,7 @@ def supersede_memory(
         # supersession commit activates it; nothing surfaces both records, so there
         # is no orphan to compensate. The pre-mint guard above already rejects the
         # common already-retired-target case before any mint happens.
-        return _failed(packet, 'correction_failed', str(e), started=started,
+        return _failed(packet, 'correction_failed', str(e),
                        retryable=isinstance(e, StoreAccessBusyError))
 
     # SQLCipher commits the canonical correction and its reference-only
@@ -323,7 +318,7 @@ def supersede_memory(
 
     from daecore.server.notices import tool_notices
 
-    return _finish(packet, started=started,
+    return _finish(packet,
                    outcome='replaced' if result['mode'] == 'replace' else 'retired',
                    correction_id=result['correction_id'], target_ids=[result['target_id']],
                    reference=result.get('winner_id'),
@@ -397,28 +392,26 @@ def merge_memories(
     )
     from daecore.time_utils import utc_now
 
-    started = time.perf_counter()
     packet = functools.partial(correction_packet, 'merge_memories')
     if not isinstance(target_memory_ids, list) or not all(
         isinstance(t, str) and t for t in target_memory_ids
     ):
         return _failed(packet, 'invalid_request',
-                       "target_memory_ids must be a non-empty list of memory id strings.", started=started)
+                       "target_memory_ids must be a non-empty list of memory id strings.")
     # Dedup but preserve the user's intent; merge requires ≥2 DISTINCT targets.
     distinct = sorted(dict.fromkeys(target_memory_ids))
     packet = functools.partial(packet, target_ids=distinct)
     if len(distinct) < 2:
         return _failed(packet, 'invalid_request',
-                       "merge requires at least 2 distinct target_memory_ids (use supersede_memory for one).",
-                       started=started)
+                       "merge requires at least 2 distinct target_memory_ids (use supersede_memory for one).")
     if not new_content or not isinstance(new_content, str) or not new_content.strip():
         return _failed(packet, 'invalid_request', (
             "new_content is required for a merge — a merge always authors a "
             "single consolidated memory."
-        ), started=started)
+        ))
     if not correction_reason or not isinstance(correction_reason, str):
         return _failed(packet, 'invalid_request',
-                       "correction_reason must be a non-empty string explaining the merge.", started=started)
+                       "correction_reason must be a non-empty string explaining the merge.")
 
     store = _s._get_memory_store()
     prepared = prepare_memory_action(
@@ -431,7 +424,7 @@ def merge_memories(
         evidence_ref_resolver=_resolve_corpus_evidence_ref,
     )
     if isinstance(prepared, MemoryActionRefusal):
-        return _preflight_refusal(packet, prepared, started=started)
+        return _preflight_refusal(packet, prepared)
     distinct = list(prepared.target_memory_ids)
     assert prepared.content is not None
     new_content = prepared.content
@@ -449,18 +442,18 @@ def merge_memories(
     for tid in distinct:
         t = store.get(tid)
         if t is None:
-            return _failed(packet, 'not_found', f"memory record {tid!r} not found.", started=started)
+            return _failed(packet, 'not_found', f"memory record {tid!r} not found.")
         if is_source_anchored(t):
             return _failed(packet, 'source_anchored', (
                 f"`{tid}` is source-anchored ({t.origin.value}). Its "
                 "content re-syncs from the source document, so a merge would be undone "
                 "by the next reindex — edit the source document instead."
-            ), started=started, refused=True)
+            ), refused=True)
         if not t.is_current:
             return _failed(packet, 'already_retired', (
                 f"`{tid}` is already retired; "
                 "cannot merge a retired memory."
-            ), started=started)
+            ))
         targets.append(t)
 
     # A merge folds cross-record provenance into ONE winner; targets attributed
@@ -472,7 +465,7 @@ def merge_memories(
         return _failed(packet, 'workspace_mismatch', (
             "merge targets are attributed to different workspaces; "
             "cannot merge across workspace attributions."
-        ), started=started)
+        ))
     winner_workspace_id = next(iter(attributed), None)
 
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
@@ -489,13 +482,13 @@ def merge_memories(
     try:
         accepted_content = validate_memory_content(new_content)
     except ValueError as exc:
-        return _failed(packet, 'invalid_content', str(exc), started=started)
+        return _failed(packet, 'invalid_content', str(exc))
     prospective_id = memory_id(accepted_content)
     if prospective_id in set(distinct):
         return _failed(packet, 'identical_content', (
             "new_content is identical to one of the merge targets. Change it "
             "so the consolidated memory is distinct from every target."
-        ), started=started)
+        ))
     prospective_winner = store.get(prospective_id)
     if (
         prospective_winner is not None
@@ -512,7 +505,7 @@ def merge_memories(
             f"new_content matches an existing retired memory `{prospective_id}`; "
             "merging onto a retired record "
             "would hide it. Revert that record's correction first, or use different content."
-        ), started=started)
+        ))
     replacement_meta = {
         AUTHORS_KEY: [
             # Inherit the primary (first sorted) target's lineage + a fresh authored
@@ -550,7 +543,7 @@ def merge_memories(
             workspace_id=winner_workspace_id,
         )
     except (MemoryStoreWriteError, StoreAccessBusyError, OSError) as exc:
-        return _failed(packet, 'correction_failed', str(exc), started=started,
+        return _failed(packet, 'correction_failed', str(exc),
                        retryable=isinstance(exc, StoreAccessBusyError))
     winner = remembered.record
     winner_created = (
@@ -577,14 +570,14 @@ def merge_memories(
         # recall — benign, never "all visible". A content-addressed retry re-finds it
         # and the merge commit activates it; nothing surfaces both, so no orphan to
         # compensate. The pre-mint guards above already reject the common refusals.
-        return _failed(packet, 'correction_failed', str(e), started=started,
+        return _failed(packet, 'correction_failed', str(e),
                        retryable=isinstance(e, StoreAccessBusyError))
 
     wakeup_deferred = _projection_wakeup_deferred(_s)
 
     from daecore.server.notices import tool_notices
 
-    return _finish(packet, started=started, outcome='merged', correction_id=result['correction_id'],
+    return _finish(packet, outcome='merged', correction_id=result['correction_id'],
                    target_ids=list(result['target_ids']), reference=result['winner_id'],
                    notices=tool_notices(['projection_wakeup_deferred'] if wakeup_deferred else []))
 
@@ -627,10 +620,9 @@ def revert_correction(
     from daecore.memory.correction import CorrectionError
     from daecore.memory.correction import revert_correction as _revert_correction
 
-    started = time.perf_counter()
     packet = functools.partial(correction_packet, 'revert_correction')
     if not correction_id or not isinstance(correction_id, str):
-        return _failed(packet, 'invalid_request', "correction_id must be a non-empty string.", started=started)
+        return _failed(packet, 'invalid_request', "correction_id must be a non-empty string.")
     packet = functools.partial(packet, correction_id=correction_id)
 
     store = _s._get_memory_store()
@@ -640,7 +632,7 @@ def revert_correction(
         correction_id=correction_id,
     )
     if isinstance(prepared, MemoryActionRefusal):
-        return _preflight_refusal(packet, prepared, started=started)
+        return _preflight_refusal(packet, prepared)
     assert prepared.correction_id is not None
     correction_id = prepared.correction_id
     packet = functools.partial(packet, correction_id=correction_id)
@@ -655,7 +647,7 @@ def revert_correction(
             reason=reason,
         )
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
-        return _failed(packet, 'correction_failed', str(e), started=started,
+        return _failed(packet, 'correction_failed', str(e),
                        retryable=isinstance(e, StoreAccessBusyError))
 
     restored_ids = result.get('target_ids') or [result['target_id']]
@@ -663,7 +655,7 @@ def revert_correction(
 
     from daecore.server.notices import tool_notices
 
-    return _finish(packet, started=started, outcome='reverted', restored=list(restored_ids),
+    return _finish(packet, outcome='reverted', restored=list(restored_ids),
                    retired=[result['winner_id']] if result.get('replacement_retired') else [],
                    notices=tool_notices(['projection_wakeup_deferred'] if wakeup_deferred else []))
 
@@ -716,13 +708,12 @@ def annotate_memory(
         is_annotate_denied,
     )
 
-    started = time.perf_counter()
     packet = annotation_packet
     if not target_memory_id or not isinstance(target_memory_id, str):
-        return _failed(packet, 'invalid_request', "target_memory_id must be a non-empty string.", started=started)
+        return _failed(packet, 'invalid_request', "target_memory_id must be a non-empty string.")
     packet = functools.partial(packet, reference=target_memory_id)
     if not content or not isinstance(content, str):
-        return _failed(packet, 'invalid_request', "content must be a non-empty annotation.", started=started)
+        return _failed(packet, 'invalid_request', "content must be a non-empty annotation.")
 
     store = _s._get_memory_store()
     prepared = prepare_memory_action(
@@ -734,7 +725,7 @@ def annotate_memory(
         evidence_ref_resolver=_resolve_corpus_evidence_ref,
     )
     if isinstance(prepared, MemoryActionRefusal):
-        return _preflight_refusal(packet, prepared, started=started)
+        return _preflight_refusal(packet, prepared)
     target_memory_id = prepared.target_memory_ids[0]
     assert prepared.content is not None
     content = prepared.content
@@ -742,14 +733,14 @@ def annotate_memory(
     packet = functools.partial(packet, reference=target_memory_id)
     target = store.get(target_memory_id)
     if target is None:
-        return _failed(packet, 'not_found', f"memory record {target_memory_id!r} not found.", started=started)
+        return _failed(packet, 'not_found', f"memory record {target_memory_id!r} not found.")
     if is_annotate_denied(target):
         return _failed(packet, 'source_anchored', (
             f"`{target_memory_id}` is corpus-anchored "
             f"({target.origin.value}) — its content re-syncs from a source "
             "document, so an annotation would be lost on reindex. Reference the "
             "source via evidence_refs instead."
-        ), started=started, refused=True)
+        ), refused=True)
 
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
 
@@ -764,7 +755,7 @@ def annotate_memory(
             evidence_ref_resolver=_resolve_corpus_evidence_ref,
         )
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
-        return _failed(packet, 'correction_failed', str(e), started=started,
+        return _failed(packet, 'correction_failed', str(e),
                        retryable=isinstance(e, StoreAccessBusyError))
 
-    return _finish(packet, started=started, outcome='annotated')
+    return _finish(packet, outcome='annotated')

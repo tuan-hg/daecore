@@ -43,14 +43,14 @@ def test_guard_returns_success_before_deadline(monkeypatch, tmp_path):
 
 def test_observation_failure_preserves_the_tools_error_packet(monkeypatch, tmp_path):
     from daecore.observability import rolling
-    from daecore.server.packets import envelope, tool_result
+    from daecore.server.packets import PendingToolResult, envelope
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
     tool_runtime._reset_tool_runtime_for_tests()
     monkeypatch.setattr(rolling, 'MCP_CALLS', rolling.RollingWindow())
-    result = tool_result(envelope('recall', outcome='failed', duration_ms=1.0,
-                         ok=False, code='test_failure', error='The lookup failed.'))
+    result = PendingToolResult(envelope('recall', outcome='failed', duration_ms=1.0,
+                         ok=False, code='test_failure', error='The lookup failed.')).serialize(time.perf_counter())
 
     def broken_observation(_):
         raise RuntimeError('observation failed')

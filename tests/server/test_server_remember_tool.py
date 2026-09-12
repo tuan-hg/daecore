@@ -1,6 +1,7 @@
 """The `remember` write surface and the recall visibility it produces."""
 import json
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -196,8 +197,8 @@ class McpRememberTests(unittest.TestCase):
 
         body = _remember_result(
             RememberWriteResult(record=make_record('a coherent decision ' * 80),
-                                disposition=RememberDisposition.CREATED), started=0,
-        ).content[0].text
+                                disposition=RememberDisposition.CREATED),
+        ).serialize(time.perf_counter()).content[0].text
         self.assertIn('"outcome":"created"', body)
         self.assertNotIn('recall shows the first', body)
         self.assertNotIn('length:', body)
@@ -216,8 +217,7 @@ class McpRememberTests(unittest.TestCase):
             RememberWriteResult(
                 record=kept, disposition=RememberDisposition.NEAR_DUPLICATE,
             ),
-            started=0,
-        ).content[0].text
+        ).serialize(time.perf_counter()).content[0].text
         self.assertIn('"outcome":"near_duplicate"', body)
         self.assertIn('Existing memory retained', body)
         self.assertEqual(body.count(kept.id), 1)

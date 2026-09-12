@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -72,7 +73,7 @@ def recall_boundary(monkeypatch):
         "daecore.observability.event_log.append_mcp_event",
         lambda *_args, **_kwargs: None,
     )
-    return (lambda *args, **kwargs: _text(recall_tools.recall.__wrapped__(*args, **kwargs)))
+    return (lambda *args, **kwargs: _text(recall_tools.recall.__wrapped__(*args, **kwargs).serialize(time.perf_counter())))
 
 
 def test_memory_channel_is_relevance_ranked_not_facet_filtered(

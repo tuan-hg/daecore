@@ -64,15 +64,13 @@ def _coordinate_vector(result: dict[str, Any]) -> dict[str, Any]:
 
 def evidence_for_result(
     result: dict[str, Any],
-    config,
     *,
+    index_signature: str | None,
     pipeline: str,
     rank: int | None = None,
 ) -> dict[str, Any]:
     """Build the versioned evidence contract for one retrieval result."""
     score = result.get('score')
-    signature_fn = getattr(config, 'index_signature', None)
-    index_signature = signature_fn() if callable(signature_fn) else None
     evidence = {
         'schema_version': EVIDENCE_SCHEMA_VERSION,
         'chunk_id': result.get('chunk_id'),
@@ -99,11 +97,15 @@ def attach_evidence(
 ) -> list[dict[str, Any]]:
     """Return result copies carrying their versioned evidence object."""
     output: list[dict[str, Any]] = []
+    if not results:
+        return output
+    signature_fn = getattr(config, 'index_signature', None)
+    index_signature = signature_fn() if callable(signature_fn) else None
     for index, result in enumerate(results, start=1):
         enriched = dict(result)
         enriched['evidence'] = evidence_for_result(
             enriched,
-            config,
+            index_signature=index_signature,
             pipeline=pipeline,
             rank=index,
         )

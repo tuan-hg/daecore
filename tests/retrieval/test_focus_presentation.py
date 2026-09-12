@@ -144,12 +144,21 @@ def test_important_warnings_survive_optional_metadata_reduction():
                 selection_confident=False, usefulness_probability=.749999)
     bundle = compose([item], 'decision')
     shown = bundle['items'][0]['presentation']
-    assert shown['corrected'] and shown['best_available']
+    assert shown['corrected'] and shown['below_relevance_threshold']
     packet = packaged(bundle)
-    assert packet['items'][0]['corrected'] and packet['items'][0]['best_available']
+    assert packet['items'][0]['corrected'] and packet['items'][0]['below_relevance_threshold']
     assert packet['inspection_hint'].count('inspect_memory(reference)') == 1
     assert 'usefulness_probability' not in packet['items'][0]
 
+
+def test_passing_items_do_not_carry_a_false_quality_label():
+    items = [atom(i, 'decision') for i in range(6)]
+    for item in items:
+        item.update(selection_confident=True, usefulness_probability=.9)
+    packet = packaged(compose(items, 'decision'))
+    assert packet['returned'] == 6
+    assert all('below_relevance_threshold' not in item and 'best_available' not in item
+               for item in packet['items'])
 
 @pytest.mark.parametrize('focus', FOCUS_VALUES)
 def test_metadata_budget_counts_the_serialized_package_for_every_focus(focus):

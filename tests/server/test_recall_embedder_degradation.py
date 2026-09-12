@@ -12,6 +12,7 @@ channel-status telemetry, and it is never cached.
 """
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -87,7 +88,7 @@ def recall_boundary(monkeypatch):
 
     # The unwrapped function: the tool runtime would convert a staging refusal
     # into its structured McpError, which is exactly what one test asserts on.
-    return (lambda *args, **kwargs: _text(recall_tools.recall.__wrapped__(*args, **kwargs))), seen
+    return (lambda *args, **kwargs: _text(recall_tools.recall.__wrapped__(*args, **kwargs).serialize(time.perf_counter()))), seen
 
 
 def _break_embedder(monkeypatch):

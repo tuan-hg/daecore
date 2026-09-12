@@ -1,6 +1,8 @@
 """The remember acknowledgement reports classification state without false advice."""
 from __future__ import annotations
 
+import time
+
 from daecore.memory.remember import RememberDisposition, RememberWriteResult
 from daecore.server.tools.memory import _remember_result
 from tests._helpers.evidence_ids import mem_ref
@@ -26,8 +28,7 @@ def _body(*, complete: bool) -> str:
             _stored(complete=complete),
             RememberDisposition.CREATED,
         ),
-        started=0,
-    ).content[0].text
+    ).serialize(time.perf_counter()).content[0].text
 
 
 def test_an_incomplete_stamp_reports_the_transactional_recovery_obligation() -> None:

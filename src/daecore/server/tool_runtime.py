@@ -66,8 +66,8 @@ _ACTIVE_TIMED_WORKERS = 0
 # must never fire for them.
 _WARM_GATE_ENABLED = False
 _CONTENT_READINESS_TOOLS: set[str] = set()
-_READINESS_PREWAIT: ContextVar[tuple[float, float] | None] = ContextVar(
-    'daecore_readiness_prewait', default=None,
+_TOOL_REQUEST: ContextVar[tuple[float, float] | None] = ContextVar(
+    'daecore_tool_request', default=None,
 )
 
 
@@ -106,23 +106,24 @@ async def _wait_content_path_ready_async(tool_timeout_sec: float) -> None:
         return
 
 
-class ReadinessWaitMiddleware:
-    """Park recall-class MCP requests before the SDK allocates a sync thread."""
+class ToolRequestMiddleware:
+    """Start every tool's clock before readiness and SDK worker scheduling."""
 
     async def __call__(self, ctx: Any, call_next: Callable[[Any], Any]) -> Any:
         params = ctx.params if isinstance(ctx.params, Mapping) else {}
         tool_name = params.get('name') if ctx.method == 'tools/call' else None
-        if tool_name not in _CONTENT_READINESS_TOOLS:
+        if tool_name is None:
             return await call_next(ctx)
 
-        timeout_sec = _resolve_timeout_seconds()
         started = time.perf_counter()
-        await _wait_content_path_ready_async(timeout_sec)
-        token = _READINESS_PREWAIT.set((started, timeout_sec))
+        timeout_sec = _resolve_timeout_seconds()
+        if tool_name in _CONTENT_READINESS_TOOLS:
+            await _wait_content_path_ready_async(timeout_sec)
+        token = _TOOL_REQUEST.set((started, timeout_sec))
         try:
             return await call_next(ctx)
         finally:
-            _READINESS_PREWAIT.reset(token)
+            _TOOL_REQUEST.reset(token)
 
 
 def harden_registered_tool_arguments(fastmcp: Any) -> None:
@@ -223,29 +224,27 @@ def mcp_tool_guard(
     def _decorate(fn: Callable[..., _T]) -> Callable[..., _T]:
         @functools.wraps(fn)
         def _wrapped(*args: Any, **kwargs: Any) -> _T:
+            from daecore.server.packets import PendingToolResult
+
+            request = _TOOL_REQUEST.get()
+            started = request[0] if request is not None else time.perf_counter()
             ctx = _extract_ctx(args, kwargs)
             audited = tool_name in write_audit_tools()
-            started = time.perf_counter()
             outcome = 'completed'
             try:
-                def execute():
-                    from daecore.server.packets import response_clock
-
-                    with response_clock(started, fn):
-                        return fn(*args, **kwargs)
-
                 result = run_mcp_tool(
                     tool_name,
                     ctx,
-                    execute,
+                    lambda: fn(*args, **kwargs),
                     breach_check=breach_check,
                     content_readiness=content_readiness,
                 )
+                if isinstance(result, PendingToolResult):
+                    result.validate(fn)
                 try:
                     outcome = _result_outcome(result)
                 except Exception:  # Observability cannot alter the completed tool result.
                     outcome = 'outcome_unavailable'
-                return result
             except BaseException as exc:
                 # Every refusal the runtime raises is an `McpError`; its code
                 # is what tells a throttled or fenced call from a failure.
@@ -269,6 +268,7 @@ def mcp_tool_guard(
                         outcome,
                         elapsed_ms,
                     )
+            return result.serialize(started) if isinstance(result, PendingToolResult) else result
 
         # Census marker: the public-tool guard test proves every registered
         # tool passes through this one guard (and so through its rate limiter)
@@ -636,7 +636,7 @@ def run_mcp_tool(
     no tool body carries its own enforcement call.
     """
     _enforce_public_tool_rate_limit(tool_name, ctx)
-    prewait = _READINESS_PREWAIT.get() if content_readiness else None
+    prewait = _TOOL_REQUEST.get()
     timeout_sec = prewait[1] if prewait is not None else _resolve_timeout_seconds()
     deadline_started = prewait[0] if prewait is not None else time.perf_counter()
     if content_readiness and prewait is None:
@@ -899,9 +899,16 @@ def _result_outcome(result: Any) -> str:
     the code, so the rolling window and the write audit count it as such
     instead of as a completed write.
     """
-    if not getattr(result, 'is_error', False):
-        return 'completed'
-    packet = json.loads(result.content[0].text)
+    from daecore.server.packets import PendingToolResult
+
+    if isinstance(result, PendingToolResult):
+        packet = result.packet
+        if packet['ok']:
+            return 'completed'
+    else:
+        if not getattr(result, 'is_error', False):
+            return 'completed'
+        packet = json.loads(result.content[0].text)
     kind = 'refused' if packet.get('outcome') == 'refused' else 'error'
     code = packet.get('code')
     return f'{kind}:{code}' if code else kind

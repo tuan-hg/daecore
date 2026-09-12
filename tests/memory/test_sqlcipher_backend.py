@@ -204,6 +204,33 @@ class SqlcipherBackendTests(unittest.TestCase):
         finally:
             backend.close()
 
+    def test_health_reuses_connection_but_observes_new_commits_and_reopens_after_close(self):
+        from unittest.mock import patch
+
+        backend = self._backend()
+        commit_test_records(backend, [_make_record(0)])
+        opened = []
+        original = type(backend)._open_validated
+
+        def track(reader, existed):
+            opened.append(reader)
+            return original(reader, existed)
+
+        try:
+            with patch.object(type(backend), '_open_validated', track):
+                self.assertEqual(backend.health_counts()['current_memories'], 1)
+                self.assertEqual(backend.health_counts()['current_memories'], 1)
+                self.assertEqual(len(opened), 1)
+                commit_test_records(backend, [_make_record(1)])
+                self.assertEqual(backend.health_counts()['current_memories'], 2)
+                self.assertEqual(len(opened), 1)
+                backend.close()
+                self.assertIsNone(opened[0]._conn)
+                self.assertEqual(backend.health_counts()['current_memories'], 2)
+                self.assertEqual(len(opened), 2)
+        finally:
+            backend.close()
+
     def test_record_batches_release_each_read_before_yield(self) -> None:
         backend = self._backend()
         try:

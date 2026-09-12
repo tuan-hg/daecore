@@ -7,27 +7,26 @@ at import time using the `mcp` instance created early in daecore.server.
 from __future__ import annotations
 
 import logging
-import time
 
 from mcp.server.mcpserver import Context
 
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.attribution import memory_producer_id
 from daecore.server.packets import (
+    PendingToolResult,
     RememberPacket,
     remember_packet,
-    tool_result,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
 
 logger = logging.getLogger(__name__)
 
-def _remember_failed(code: str, text: str, *, started: float, retryable: bool = False):
+def _remember_failed(code: str, text: str, *, retryable: bool = False):
     """A refusal or failure in the same JSON package, with ``isError`` set."""
     message = text.split(': ', 1)[1] if text.startswith(('ERROR: ', 'REFUSED ')) else text
-    return tool_result(remember_packet(
+    return PendingToolResult(remember_packet(
         outcome='refused' if text.startswith('REFUSED') else 'error', ok=False, code=code, error=message,
-        retryable=retryable, duration_ms=(time.perf_counter() - started) * 1000,
+        retryable=retryable, duration_ms=0,
     ))
 
 
@@ -83,7 +82,6 @@ def remember(
     from daecore.memory.remember import RememberWriteResult
     from daecore.memory.store import MemoryStoreWriteError
 
-    started = time.perf_counter()
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
     # Write provenance comes from the SAME per-request working directory the
     # transport stamps for recall. The daemon is a singleton serving concurrent
@@ -105,7 +103,7 @@ def remember(
     )
     from daecore.memory.access_lock import StoreAccessBusyError
     if isinstance(prepared, MemoryActionRefusal):
-        return _remember_failed(prepared.code, prepared.as_text(), started=started)
+        return _remember_failed(prepared.code, prepared.as_text())
     assert prepared.content is not None
 
     try:
@@ -118,9 +116,9 @@ def remember(
             raise TypeError("remember engine did not return a typed result")
     except (MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         return _remember_failed('write_not_persisted', f"ERROR: memory write was not persisted: {e}",
-                                started=started, retryable=isinstance(e, StoreAccessBusyError))
+                                retryable=isinstance(e, StoreAccessBusyError))
     except (TypeError, ValueError) as e:
-        return _remember_failed('invalid_request', f"ERROR: {e}", started=started)
+        return _remember_failed('invalid_request', f"ERROR: {e}")
 
     try:
         wakeup_deferred = _s._notify_projection_drainer() is False
@@ -134,10 +132,10 @@ def remember(
             warnings=(*outcome.warnings, 'projection_wakeup_deferred'),
         )
 
-    return _remember_result(outcome, started=started)
+    return _remember_result(outcome)
 
 
-def _remember_result(outcome, *, started: float):
+def _remember_result(outcome):
     """One projection of a committed write into its compact agent response."""
     from daecore.memory.remember import RememberDisposition
     from daecore.memory.schema import has_complete_facet_stamp
@@ -156,7 +154,7 @@ def _remember_result(outcome, *, started: float):
                                     stored.classifier_version, stored.tau_version):
         notices.append({'code': 'classification_unavailable', 'message':
                         'Memory saved without current classification. Run daecore memory reclassify to repair it.'})
-    return tool_result(remember_packet(
-        outcome=outcome.disposition.value, duration_ms=(time.perf_counter() - started) * 1000,
+    return PendingToolResult(remember_packet(
+        outcome=outcome.disposition.value, duration_ms=0,
         reference=stored.id, notices=notices,
     ))

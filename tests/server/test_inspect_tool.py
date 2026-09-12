@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from types import SimpleNamespace
 
 from tests._helpers.evidence_ids import mem_ref
@@ -30,7 +31,7 @@ def test_inspect_memory_records_the_read_and_requester(monkeypatch) -> None:
         lambda *args, **kwargs: events.append((args, kwargs)),
     )
 
-    result = inspect_tools.inspect_memory.__wrapped__(reference, ctx=object())
+    result = inspect_tools.inspect_memory.__wrapped__(reference, ctx=object()).serialize(time.perf_counter())
 
     assert json.loads(result.content[0].text)['reference'] == reference
     assert len(result.content) == 1 and result.structured_content is None
@@ -62,7 +63,7 @@ def test_inspect_memory_returns_a_bounded_invalid_reference_result(monkeypatch) 
         lambda *_args, **_kwargs: True,
     )
 
-    result = inspect_tools.inspect_memory.__wrapped__('', ctx=None)
+    result = inspect_tools.inspect_memory.__wrapped__('', ctx=None).serialize(time.perf_counter())
 
     payload = json.loads(result.content[0].text)
     assert payload['code'] == 'invalid_reference'

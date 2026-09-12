@@ -64,7 +64,9 @@ def prepare_return(
         if isinstance(body, dict):
             write.prepare_payload(body, recalled)
         else:
-            write.prepare(request_id, body, recalled)
+            # The guard adds final timing after worker cleanup and audit. Bind
+            # the transmitted JSON then, never an earlier serialization.
+            body.on_serialized = lambda serialized: write.prepare(request_id, serialized, recalled)
     return body
 
 

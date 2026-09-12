@@ -47,7 +47,7 @@ def test_scoped_sealed_chunks_are_counted_as_candidate_exclusions(
     monkeypatch.setattr(
         server_search,
         '_workspace_selection_for',
-        lambda *_args: ChunkSelection('c.rowid IN (1,8)'),
+        lambda *_args: ChunkSelection("c.id IN ('1','8')"),
     )
 
     corpus, _memory_hits, _metadata = server_search._search_recall_channels(

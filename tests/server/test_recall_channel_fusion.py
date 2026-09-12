@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -569,7 +570,7 @@ def test_mcp_marks_below_threshold_fill_separately(fused_recall, monkeypatch):
     ))
     body = _text(srv.recall('passage memory'))
     assert len(json.loads(body)['items']) == 3
-    assert sum(item.get('best_available') is True for item in json.loads(body)['items']) == 2
+    assert sum(item.get('below_relevance_threshold') is True for item in json.loads(body)['items']) == 2
 
 
 @pytest.mark.parametrize('scope', ['resolved', 'absent', 'outside', 'disabled'])
@@ -906,7 +907,7 @@ def test_timeline_public_tool_threads_dates_and_scope_without_inference(fused_re
     monkeypatch.setattr(srv, '_embed', lambda *_: pytest.fail('timeline must not embed'))
     output = json.loads(_make_timeline_recall_tool().__wrapped__(
         'corpus', from_date='2026-09-02', to_date='2026-09-02', ctx=None,
-    ).content[0].text)
+    ).serialize(time.perf_counter()).content[0].text)
     assert output['ok'] is True
     assert len(output['items']) == 6
     assert {item['workspace_id'] for item in output['items']} == {'ws-test'}
@@ -926,11 +927,11 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
     tool = _make_recent_context_tool()
     assert set(inspect.signature(tool).parameters) == {'ctx'}
     before = srv._get_memory_store().backend.record_revision()
-    first = json.loads(tool.__wrapped__(ctx=None).content[0].text)
+    first = json.loads(tool.__wrapped__(ctx=None).serialize(time.perf_counter()).content[0].text)
     assert first['ok'] is True
     assert len(first['items']) == 10
     assert {item['workspace_id'] for item in first['items'] if item['reference'].startswith('corp_')} == {'ws-test'}
-    second = json.loads(tool.__wrapped__(ctx=None).content[0].text)
+    second = json.loads(tool.__wrapped__(ctx=None).serialize(time.perf_counter()).content[0].text)
     assert {k: v for k, v in second.items() if k != 'duration_ms'} == {k: v for k, v in first.items() if k != 'duration_ms'}
     assert reranker.calls == []
     assert srv._get_memory_store().backend.record_revision() == before

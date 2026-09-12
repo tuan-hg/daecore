@@ -56,7 +56,7 @@ class PresentedEvidence(TypedDict):
     revised_at: NotRequired[str]
     annotations: NotRequired[int]
     corrected: NotRequired[bool]
-    best_available: NotRequired[bool]
+    below_relevance_threshold: NotRequired[bool]
     shortened: NotRequired[bool]
     original_chars: NotRequired[int]
     historical_versions: NotRequired[int]
@@ -178,7 +178,7 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
         result['historical_versions'] = len(item['historical_versions'])
     for flag, present in (
         ('corrected', bool(item.get('correction'))),
-        ('best_available', item.get('usefulness_probability') is not None and item.get('selection_confident') is not True),
+        ('below_relevance_threshold', item.get('usefulness_probability') is not None and item.get('selection_confident') is not True),
         ('shortened', not item.get('excerpt_exact', True)),
     ):
         if present:

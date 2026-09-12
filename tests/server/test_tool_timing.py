@@ -1,0 +1,68 @@
+"""One response clock includes readiness, scheduling and final tool work."""
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.server import tool_runtime
+from daecore.server.packets import PendingToolResult, RememberPacket, envelope
+
+
+@pytest.mark.parametrize('name,readiness', [('recall', True), ('remember', False)])
+def test_request_clock_includes_prewait_scheduling_and_bookkeeping(monkeypatch, name, readiness):
+    clock = [100.0]
+    monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
+    monkeypatch.setattr(tool_runtime, '_CONTENT_READINESS_TOOLS', {'recall'})
+    monkeypatch.setattr(tool_runtime, '_resolve_timeout_seconds', lambda: 30)
+    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', lambda _name, _ctx, fn, **kw: fn())
+    monkeypatch.setattr(tool_runtime, '_emit_write_audit', lambda *args: clock.__setitem__(0, clock[0] + 2))
+    monkeypatch.setattr('daecore.observability.rolling.record_mcp_call', lambda *args: None)
+
+    async def wait(_timeout):
+        clock[0] += 7
+
+    monkeypatch.setattr(tool_runtime, '_wait_content_path_ready_async', wait)
+
+    @tool_runtime.mcp_tool_guard(name, content_readiness=readiness)
+    def operation() -> RememberPacket:
+        result = PendingToolResult(envelope(name, outcome='created', duration_ms=0))
+        clock[0] += 3  # Work after the tool has prepared its response fields.
+        return result
+
+    async def invoke(_ctx):
+        clock[0] += 5  # Waiting for the SDK to select a worker.
+        return operation()
+
+    result = asyncio.run(tool_runtime.ToolRequestMiddleware()(
+        SimpleNamespace(method='tools/call', params={'name': name}), invoke,
+    ))
+    expected = (7 if readiness else 0) + 5 + 3 + (2 if name == 'remember' else 0)
+    assert json.loads(result.content[0].text)['duration_ms'] == expected * 1000
+
+
+def test_return_credit_binds_only_the_final_timed_body(monkeypatch):
+    from daecore.server import return_credit
+    from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite
+
+    clock = [100.0]
+    monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
+    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', lambda _name, _ctx, fn, **kw: fn())
+    monkeypatch.setattr('daecore.observability.rolling.record_mcp_call', lambda *args: None)
+    write = ResponseWrite()
+    bindings = []
+    monkeypatch.setattr(write, 'prepare', lambda request_id, body, recalled: bindings.append((request_id, body)))
+
+    @tool_runtime.mcp_tool_guard('recall')
+    def operation() -> RememberPacket:
+        result = PendingToolResult(envelope('recall', outcome='served', duration_ms=0))
+        return_credit.prepare_return(result, bundle={'items': []},
+                                     request=SimpleNamespace(scope={RESPONSE_WRITE_SCOPE_KEY: write}),
+                                     requester='probe', retrieval_identity='test', eligible=True, request_id=7)
+        assert bindings == []
+        clock[0] += 3
+        return result
+
+    result = operation()
+    assert json.loads(result.content[0].text)['duration_ms'] == 3000
+    assert bindings == [(7, result.content[0].text)]

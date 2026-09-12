@@ -308,8 +308,9 @@ deadline is 30 seconds (`[mcp].tool_timeout_sec` or
 debugging. Timeout and saturated-worker events are written to
 `~/.daecore/mcp_events.jsonl`.
 
-Interactive install and update flows show the Daecore wordmark once
-before progress. Captured output and final receipts omit the wordmark.
+Successful interactive install and update flows finish with the Daecore wordmark
+and the tagline "local-first agent memory continuity" after the final receipt.
+Active loading rows put `...` before elapsed time. Captured output omits the wordmark.
 
 ### Tool results
 
@@ -320,8 +321,10 @@ field to obtain the evidence. There is no `structuredContent` mirror or MCP
 before serialization, rejecting missing, mistyped or undeclared fields.
 
 The package starts with `tool`, `duration_ms`, `outcome`, and `ok`. Duration
-includes admission and tool work through response preparation, excluding network
-transfer. `outcome` names the result: served, empty, created, reaffirmed, retired,
+starts at MCP request dispatch, before model readiness and SDK worker scheduling.
+It includes admission, tool work, validation and audit through the final stamp
+before JSON serialization; transport and post-delivery credit are excluded.
+`outcome` names the result: served, empty, created, reaffirmed, retired,
 replaced, merged, reverted, annotated, healthy, degraded or unavailable. Answered
 failures add `code`, `error`, and `retryable`, and set MCP `isError`. Guard
 refusals before execution, such as deadline, saturation or a locked store,

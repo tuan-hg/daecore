@@ -547,7 +547,7 @@ def test_readiness_middleware_is_registered_on_the_real_server():
     import daecore.server as server
 
     assert any(
-        isinstance(item, tool_runtime.ReadinessWaitMiddleware)
+        isinstance(item, tool_runtime.ToolRequestMiddleware)
         for item in server.mcp.middleware
     )
 
@@ -565,7 +565,7 @@ def test_async_readiness_wait_does_not_consume_the_sdk_thread_pool(monkeypatch):
         await release.wait()
 
     async def _scenario():
-        middleware = tool_runtime.ReadinessWaitMiddleware()
+        middleware = tool_runtime.ToolRequestMiddleware()
         ctx = types.SimpleNamespace(
             method='tools/call', params={'name': 'recall'},
         )
@@ -598,7 +598,7 @@ def test_middleware_prewait_is_charged_once_and_skips_the_sync_wait(monkeypatch)
         return None
 
     async def _scenario():
-        middleware = tool_runtime.ReadinessWaitMiddleware()
+        middleware = tool_runtime.ToolRequestMiddleware()
         ctx = types.SimpleNamespace(
             method='tools/call', params={'name': 'recall'},
         )

@@ -178,7 +178,7 @@ def test_workspace_scoping_narrows_the_corpus_channel_only(
         ranked={'corpus': [], 'memory': []},
     )
     monkeypatch.setattr(
-        server_search, '_workspace_selection_for', lambda *_args: ChunkSelection('c.rowid IN (2,3,4)'),
+        server_search, '_workspace_selection_for', lambda *_args: ChunkSelection("c.id IN ('2','3','4')"),
     )
 
     server_search._search_recall_channels(

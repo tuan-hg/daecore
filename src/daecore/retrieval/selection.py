@@ -81,14 +81,14 @@ class ChunkSelection:
         if conn is None:
             raise ValueError('selection counts require an open index')
         return int(conn.execute(
-            f'SELECT count(*) FROM chunks c WHERE {self.sql}', self.parameters,
+            f'SELECT count(*) FROM search_occurrences c WHERE {self.sql}', self.parameters,
         ).fetchone()[0])
 
     def exists(self, conn) -> bool:
         if conn is None:
             raise ValueError('selection membership requires an open index')
         return conn.execute(
-            f'SELECT 1 FROM chunks c WHERE {self.sql} LIMIT 1', self.parameters,
+            f'SELECT 1 FROM search_occurrences c WHERE {self.sql} LIMIT 1', self.parameters,
         ).fetchone() is not None
 
     def revision(self, conn, *, include_vectors=True) -> int:

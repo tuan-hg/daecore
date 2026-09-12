@@ -1,13 +1,15 @@
 """Exercise the shipped recall serializer with an already composed bundle."""
 import json
+import time
 from types import SimpleNamespace
 
-from daecore.server.packets import recall_packet, tool_result
+from daecore.server.packets import PendingToolResult, recall_packet
 
 
 def packaged(bundle):
     packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle,
                            as_of_status=None, duration_ms=0)
-    result = tool_result(packet)
+    result = PendingToolResult(packet).serialize(time.perf_counter())
     assert len(result.content) == 1 and result.structured_content is None
+    assert packet['returned'] == len(bundle['items']) == len(packet['items'])
     return json.loads(result.content[0].text)
