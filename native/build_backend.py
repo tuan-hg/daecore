@@ -104,6 +104,26 @@ def _compiler_environment():
                 os.environ[name.upper()] = value
 
 
+def _rust_environment():
+    """Activate the PEP 517 toolchain for our own Cargo calls as well."""
+    cargo = shutil.which('cargo')
+    if cargo is None:
+        if os.environ.get('MATURIN_NO_INSTALL_RUST'):
+            raise RuntimeError('Rust is unavailable and MATURIN_NO_INSTALL_RUST disables its build-cache setup.')
+        # Maturin's dependency hook already supplies this helper when needed.
+        # Metadata and wheel builds run in different processes: activate the
+        # same cached toolchain here before compiling the storage dependency.
+        from puccinialin import setup_rust
+
+        os.environ.update(setup_rust())
+        cargo = shutil.which('cargo')
+    if cargo is None:
+        raise RuntimeError('Rust build-cache setup did not provide Cargo.')
+    # Resolve the pinned toolchain now, so an unusable installation fails before
+    # downloads or the potentially lengthy OpenSSL compilation.
+    _run([cargo, '--version'], capture=True)
+
+
 def _crypto(root):
     # Build caches are local to this build unless an operator supplied one.
     os.environ.setdefault('CONAN_HOME', str(root / 'conan'))
@@ -233,6 +253,7 @@ def _licenses(wrapper, cipher, crypto, package):
 
 
 def _prepare():
+    _rust_environment()
     names = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'pyproject.toml', 'build_backend.py', 'LICENSE', 'NOTICE', 'README.md',
              'python/daecore_core/__init__.py']
     names.extend(path.relative_to(ROOT).as_posix() for path in (ROOT / 'src').rglob('*') if path.is_file())

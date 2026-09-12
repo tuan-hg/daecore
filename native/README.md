@@ -14,9 +14,13 @@ format counter.
 
 ## Development
 
-Native source builds require Rust, a C compiler, make, and Perl. Windows also needs
-the Visual Studio C++ build tools. Python build requirements are installed by pip;
-Conan builds or fetches the pinned static OpenSSL dependency.
+Native source builds require a C compiler, make, and Perl. Windows also needs
+the Visual Studio C++ build tools. Pip supplies Python build requirements and,
+when Rust is absent from PATH, the standard build helper prepares it in a user
+cache. The backend activates and checks that toolchain before compiling storage;
+it does not change the global PATH. `MATURIN_NO_INSTALL_RUST` disables automatic
+setup and requires an existing Rust toolchain. Conan builds or fetches the pinned
+static OpenSSL dependency; a first uncached build can take several minutes.
 
 From the repository root, with the development interpreter:
 
