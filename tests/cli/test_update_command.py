@@ -701,6 +701,17 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
 
 
+    def test_interactive_update_opens_with_one_wordmark(self):
+        from tests.cli.test_update_progress_composition import _InteractiveStream
+        output = _InteractiveStream()
+        with mock.patch('sys.stdout', output):
+            rc, _ = self._run_full(remaining_rules=['schema'])
+        rendered = output.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertEqual(rendered.count('D A E C'), 1)
+        self.assertLess(rendered.index('D A E C'), rendered.index('Update Daecore'))
+        self.assertLess(rendered.index('Update Daecore'), rendered.index('Daecore is updated'))
+
     def test_required_migration_finishes_inside_one_update_verdict(self):
         output = io.StringIO()
         with mock.patch('sys.stdout', output):

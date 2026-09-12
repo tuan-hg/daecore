@@ -165,23 +165,6 @@ class BrandBannerTests(unittest.TestCase):
         self.assertIn('v9.9.9', text)
         self.assertIn('agent context layer', text)
 
-    def test_legacy_logo_keywords_cannot_select_a_logo(self):
-        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
-            s = ColorTTY()
-            term.brand_banner(
-                version='9.9.9',
-                tagline='all up to date',
-                monogram=True,
-                compact=True,
-                stream=s,
-            )
-        plain = strip_ansi(s.getvalue())
-        self.assertIn('D A E C ◉ R E', plain)
-        self.assertNotIn('[DC]', plain)
-        self.assertFalse(any(0x2800 <= ord(ch) <= 0x28FF for ch in plain))
-        self.assertNotIn('╭', plain)
-        self.assertIn('all up to date', plain)
-
     def test_wordmark_falls_back_to_plain_name_off_utf8(self):
         class _AsciiTTY(io.StringIO):
             encoding = 'cp1252'
@@ -190,7 +173,7 @@ class BrandBannerTests(unittest.TestCase):
                 return True
         with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
             s = _AsciiTTY()
-            term.brand_banner(version='1.0.0', monogram=True, compact=True, stream=s)
+            term.brand_banner(version='1.0.0', stream=s)
         text = s.getvalue()
         self.assertIn('D A E C O R E', text)
         self.assertNotIn('[DC]', text)

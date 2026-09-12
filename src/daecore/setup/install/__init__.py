@@ -525,6 +525,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def run_install(opts: InstallOptions) -> int:
     """Render one connected lifecycle rail around the install orchestrator."""
+    term.brand_banner(stream=sys.stdout)
     with term.lifecycle('daecore install', stream=sys.stdout) as flow:
         rc = _run_install(opts, flow=flow)
         if not flow.finished:
@@ -577,7 +578,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
             stream=sys.stdout,
         )
 
-    _print_banner(opts)
+    _print_install_context(opts)
     fs_plan = _resolve_fs_install_plan(opts)
     if fs_plan.refusal:
         flow.stage('preflight', 'Checking filesystem safety', detail='refused')
@@ -1306,16 +1307,6 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         render_verdict=False,
         host_activations=host_activations,
     )
-    if readiness.status in {'ready', 'memory-ready'} and readiness.exit_code == 0:
-        with term.suspend_live_output(stream=sys.stdout):
-            term.brand_banner(
-                tagline=(
-                    'ready for agent sessions'
-                    if readiness.status == 'ready'
-                    else 'memory ready'
-                ),
-                stream=sys.stdout,
-            )
     flow.finish(readiness.status, detail=readiness.detail)
     _cleanup_install_refresh_inputs(plan)
     if any(r.status == 'failed' for r in results):
@@ -1323,7 +1314,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
     return readiness.exit_code
 
 
-def _print_banner(opts: InstallOptions) -> None:
+def _print_install_context(opts: InstallOptions) -> None:
     rows = [
         ('project root', str(opts.project_root)),
         ('steps', ', '.join(s for s in STEP_NAMES if s not in opts.skip)),

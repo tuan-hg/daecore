@@ -1060,6 +1060,7 @@ def cmd_update(args) -> int:
         return rail
 
     try:
+        term.brand_banner(stream=sys.stdout)
         from daecore.daemon.update_transaction import recover_pending
 
         recovered = recover_pending(update_lock=update_lock)

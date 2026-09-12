@@ -3483,3 +3483,24 @@ def _ambient_operation_authority():
 
     with operation_scope('daecore.cli.install', initiator=Initiator.CLI):
         yield
+
+
+def test_interactive_install_opens_with_one_wordmark(monkeypatch, tmp_path):
+    from daecore.setup import install
+    from tests.cli.test_update_progress_composition import _InteractiveStream
+
+    output = _InteractiveStream()
+    monkeypatch.setattr(install.sys, 'stdout', output)
+
+    def apply(opts, *, flow):
+        assert opts.project_root == tmp_path
+        flow.finish('ready', detail='ready for agent sessions')
+        return 0
+
+    monkeypatch.setattr(install, '_run_install', apply)
+    opts = install.InstallOptions(skip=frozenset(), yes=True, refresh_templates=False,
+                                  project_root=tmp_path, host=())
+    assert install.run_install(opts) == 0
+    rendered = output.getvalue()
+    assert rendered.count('D A E C') == 1
+    assert rendered.index('D A E C') < rendered.index('daecore install') < rendered.index('ready for agent sessions')

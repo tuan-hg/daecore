@@ -1,4 +1,4 @@
-"""The quiet Daecore wordmark used for install and update receipts.
+"""The quiet Daecore wordmark opening interactive install and update flows.
 
 The banner has no separate emblem. Capable terminals render the tracked
 ``D A E C ◉ R E`` name in accent cyan; legacy code pages replace the core
@@ -29,16 +29,9 @@ def brand_banner(
     *,
     version: str | None = None,
     tagline: str = 'local-first agent context layer',
-    monogram: bool = False,
-    compact: bool = False,
     stream=None,
 ) -> None:
-    """Render the Daecore wordmark. Silent off-TTY; never raises.
-
-    ``monogram`` and ``compact`` remain accepted as compatibility inputs for
-    older callers, but no longer select a separate logo.
-    """
-    del monogram, compact
+    """Render the Daecore wordmark only to interactive output."""
     s = stream if stream is not None else sys.stdout
     try:
         if not bool(s.isatty()):

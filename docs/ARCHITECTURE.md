@@ -308,6 +308,9 @@ deadline is 30 seconds (`[mcp].tool_timeout_sec` or
 debugging. Timeout and saturated-worker events are written to
 `~/.daecore/mcp_events.jsonl`.
 
+Interactive install and update flows show the Daecore wordmark once
+before progress. Captured output and final receipts omit the wordmark.
+
 ### Tool results
 
 Each tool answers in one self-contained JSON package in one MCP text block.
