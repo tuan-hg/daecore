@@ -148,10 +148,15 @@ def _run_boot_housekeeping(profile) -> None:
 
     try:
         from daecore.daemon.drift_state import capture as _capture_drift
+        from daecore.daemon.maintenance.quiescence import background_mutation_unit
         from daecore.server import _get_config
 
         t = time.perf_counter()
-        _capture_drift(_get_config(), source='daemon', include_store_axis=True)
+        with background_mutation_unit('package-convergence') as admitted:
+            if not admitted:
+                print('daecore: startup drift snapshot deferred by maintenance', file=sys.stderr)
+                return
+            _capture_drift(_get_config(), source='daemon', include_store_axis=True)
         profile('drift_snapshot', (time.perf_counter() - t) * 1000)
     except Exception as exc:  # noqa: BLE001 — boot must survive a detection hiccup
         print(f"daecore: startup drift snapshot skipped ({exc})", file=sys.stderr)

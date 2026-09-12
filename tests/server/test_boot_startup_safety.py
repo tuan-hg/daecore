@@ -213,3 +213,37 @@ def test_reassert_prints_the_boot_recovery_deferral(
     err = capsys.readouterr().err
     assert 'runtime transition recovery deferred' in err
     assert 'daecore update' in err
+
+
+@pytest.mark.parametrize('disabled', [False, True])
+def test_background_drift_capture_has_real_publication_authority(tmp_path, monkeypatch, capsys, disabled):
+    from types import SimpleNamespace
+
+    from daecore import reconcile
+    from daecore.daemon import drift_state
+    from daecore.sentinel.lifecycle import sentinel_path
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr('daecore.server._get_config', lambda: SimpleNamespace(repo_root=tmp_path, index_path=tmp_path / 'index.enc'))
+    monkeypatch.setattr('daecore.daemon.update.detect_seed_drift', lambda _env: None)
+    monkeypatch.setattr(reconcile, 'eligible_rules', lambda _config: reconcile.RECONCILE_RULES)
+    monkeypatch.setattr(reconcile, 'index_fingerprints', lambda _config: ({'schema_version': '23', 'embedder_model': 'gemma'}, 'classifier', True))
+    monkeypatch.setattr(reconcile, 'store_classifier_state', lambda _config: ('classifier', True))
+    monkeypatch.setattr(reconcile, 'package_fingerprints', lambda *_args: {})
+    monkeypatch.setattr(reconcile, 'plan_reconciliations', lambda *_args, **_kwargs: [])
+    if disabled:
+        sentinel_path(scope='user').write_text('disabled', encoding='utf-8')
+    # An actual new worker has no operation context to inherit from pytest.
+    thread = threading.Thread(target=transport._run_boot_housekeeping, args=(lambda *_args: None,))
+    thread.start()
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    snapshot = drift_state.read_snapshot()
+    if disabled:
+        assert snapshot is None
+        assert 'deferred by maintenance' in capsys.readouterr().err
+    else:
+        assert snapshot is not None, capsys.readouterr().err
+        assert snapshot.source == 'daemon'
+        assert snapshot.axes_probed == ('schema_version', 'embedder_model', 'classifier_version')
+        assert snapshot.axes['classifier_version'] == 'classifier'
