@@ -170,8 +170,13 @@ def _fake_ort(monkeypatch, tmp_path, *, realized, events):
 
     options = _FakeOptions()
     constructed = []
+
+    def session_options(**kwargs):
+        options.log_severity_level = kwargs.get('log_severity_level')
+        return options
+
     monkeypatch.setattr(
-        'daecore.inference.providers.resident_session_options', lambda **_kwargs: options,
+        'daecore.inference.providers.resident_session_options', session_options,
     )
     monkeypatch.setattr(
         'daecore.inference.providers._ensure_cuda_ready', lambda chain: chain,
@@ -211,6 +216,7 @@ def test_a_strict_chain_is_proved_with_cpu_fallback_disabled(
 
     assert _execute_probe_graph(ort, np, tmp_path / 'model.onnx', [DML]) is None
     assert options.entries == {'session.disable_cpu_ep_fallback': '1'}
+    assert options.log_severity_level == 3 and options.enable_profiling is True
 
 
 def test_a_fault_after_the_graph_ran_is_a_reason_not_a_traceback(

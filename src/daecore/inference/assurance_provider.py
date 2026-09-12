@@ -248,7 +248,10 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
         profile_dir = tempfile.TemporaryDirectory(
             prefix='daecore-placement-', ignore_cleanup_errors=True,
         )
-        options = resident_session_options(providers=chain)
+        # The profile below proves CPU borrowing and provider loading directly.
+        # ORT's generic copy-node warnings add no diagnosis to this probe;
+        # construction/execution errors and placement failures stay visible.
+        options = resident_session_options(providers=chain, log_severity_level=3)
         options.enable_profiling = True
         options.profile_file_prefix = str(
             Path(profile_dir.name) / 'onnxruntime-profile'
