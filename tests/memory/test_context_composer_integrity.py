@@ -1,18 +1,26 @@
 """Optional presentation cannot change or displace selected evidence."""
 import json
+from types import SimpleNamespace
 
 import pytest
+from pydantic import TypeAdapter
 
+from daecore.memory.correction import SAC_CORRECTION_PROVENANCE_KEY
+from daecore.memory.reference_cleanup import scrub_record_fields
+from daecore.memory.search import MemorySearchHit
 from daecore.retrieval import context_composer as composer
-from tests._helpers.evidence_ids import evt_ref, mem_ref
+from daecore.retrieval.presentation import FOCUS_VALUES
+from daecore.server.packets import RecallPacket
+from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
 from tests._helpers.recall_packet import packaged
+from tests._helpers.records import make_record
 
 
-def _bundle(items):
+def _bundle(items, focus='general'):
     return composer.compose_context_bundle('What is the decision?', items, selection={
         'policy': 'relevance-threshold', 'status': 'confident', 'depth': len(items),
         'calibration_id': 'a' * 64, 'estimated_precision': .8,
-    })
+    }, focus=focus)
 
 
 @pytest.mark.parametrize('metadata', [
@@ -29,22 +37,33 @@ def test_inspection_hint_is_once_without_spurious_correction_labels(metadata):
         **metadata,
     }]
     bundle = _bundle(items)
-    assert all(not item['presentation'].get('corrected') for item in bundle['items'])
-    assert packaged(bundle)['inspection_hint'].count('inspect_memory(reference)') == 1
+    assert all('correction' not in item['presentation'] for item in bundle['items'])
+    hint = packaged(bundle)['inspection_hint']
+    assert hint.count('inspect_memory(reference)') == 1
+    assert 'replace earlier memories' not in hint
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
 
 
-def test_correction_history_offers_optional_detail_without_claiming_an_error():
+@pytest.mark.parametrize('merged', [False, True])
+@pytest.mark.parametrize('focus', FOCUS_VALUES)
+def test_correction_history_offers_optional_detail_without_claiming_an_error(merged, focus):
     reference = mem_ref('winner')
+    predecessors = [mem_ref('previous'), mem_ref('other')] if merged else [mem_ref('previous')]
+    correction = {'corrected_memory_id': predecessors[0], 'reason': 'Requests have a shorter deadline.'}
+    if merged:
+        correction['corrected_memory_ids'] = predecessors
     bundle = _bundle([{
         'memory_id': reference,
         'kind': 'owned_memory', 'text': 'The corrected retry limit is three.',
-        'correction': {'corrected_memory_id': mem_ref('previous')},
-    }])
-    assert bundle['items'][0]['presentation']['corrected'] is True
+        'correction': correction,
+    }], focus=focus)
+    expected = {'replaces': predecessors, 'reason': correction['reason']}
+    assert bundle['items'][0]['presentation']['correction'] == expected
     packet = packaged(bundle)
-    assert packet['items'][0]['corrected'] and packet['items'][0]['rank'] == 1
+    assert packet['items'][0]['correction'] == expected and packet['items'][0]['rank'] == 1
+    assert 'corrected' not in packet['items'][0]
     assert packet['inspection_hint'].count('inspect_memory(reference)') == 1
+    assert 'replace earlier memories' in packet['inspection_hint']
     assert json.dumps(packet).count(reference) == 1
     assert bundle['items'][0]['excerpt'] == 'The corrected retry limit is three.'
 
@@ -54,8 +73,9 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
     items = [{'memory_id': mem_ref(str(i)), 'kind': 'owned_memory', 'origin': 'authored',
               'channel': 'generated_memory', 'text': f'exact evidence {i}',
               'usefulness_probability': .8, 'selection_confident': True,
-              'correction': {'corrected_memory_id': mem_ref(f'previous-{i}')},
-              'source_path': 'source/' * 200,
+              'correction': {'corrected_memory_ids': [mem_ref(f'previous-{i}-{j}') for j in range(3)],
+                             'reason': 'The supported behavior changed. ' * 8},
+              'source_path': f'source-{i}.md',
               'lifecycle': {'effective_tier': 'long', 'attention': 'active', 'tier_mode': 'auto'}}
              for i in range(20)]
     bundle = composer.compose_context_bundle('q' * 4000, items, selection={
@@ -65,9 +85,84 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
     packet = packaged(bundle)
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
-    assert all(item['corrected'] for item in packet['items'])
+    assert packet['focus_map']['corrected'] == list(range(1, 21))
+    assert 'replace earlier memories' in packet['inspection_hint']
+    assert any('correction' in item for item in packet['items'])
+    assert any('correction' not in item for item in packet['items'])
+    for original, shown in zip(items, packet['items'], strict=True):
+        if 'correction' in shown:
+            assert shown['correction'] == {'replaces': original['correction']['corrected_memory_ids'],
+                                            'reason': original['correction']['reason']}
     assert packet['metadata_omitted']
     assert packet['inspection_hint'].count('inspect_memory(reference)') == 1
     for item in packet['items']:
         item['content'] = ''
     assert len(json.dumps(packet, ensure_ascii=False)) <= 5000
+
+
+def test_note_text_is_dropped_before_source_labels_without_changing_evidence():
+    items = [{'memory_id': mem_ref(str(i)), 'text': f'Exact body {i}.',
+              'source_path': f'source-{i}.md',
+              'annotations_summary': [{'content': '\\"\n' * 170} for _ in range(16)]}
+             for i in range(3)]
+    packet = packaged(_bundle(items))
+    assert packet['metadata_omitted'] is True
+    assert any('annotations' not in item for item in packet['items'])
+    assert [item['source_path'] for item in packet['items']] == [item['source_path'] for item in items]
+    assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
+    for item in packet['items']:
+        item['content'] = ''
+    assert len(json.dumps(packet, ensure_ascii=False)) <= 8000
+
+
+@pytest.mark.parametrize('historical_correction', [False, True])
+@pytest.mark.parametrize('focus', ['general', 'trap'])
+def test_history_displays_only_the_returned_versions_notes_and_corrections(historical_correction, focus):
+    version = {'memory_id': mem_ref('historical'), 'text': 'Earlier exact words.',
+               'annotations_summary': [{'content': 'Note on the earlier words.'}]}
+    if historical_correction:
+        version['correction'] = {'corrected_memory_id': mem_ref('earliest'), 'reason': 'Earlier reason.'}
+    bundle = _bundle([{
+        'memory_id': mem_ref('current'), 'text': '', 'historical_versions': [version],
+        'annotations_summary': [{'content': 'Note on the current words.'}],
+        'correction': {'corrected_memory_id': mem_ref('not-returned'), 'reason': 'Current reason.'},
+    }], focus=focus)
+    packet = packaged(bundle)
+    slot = packet['items'][0]
+    assert 'annotations' not in slot and 'correction' not in slot
+    assert slot['versions'][0]['annotations'] == ['Note on the earlier words.']
+    assert ('replace earlier memories' in packet['inspection_hint']) is historical_correction
+    if historical_correction:
+        assert slot['versions'][0]['correction'] == {'replaces': [mem_ref('earliest')], 'reason': 'Earlier reason.'}
+    else:
+        assert 'correction' not in slot['versions'][0]
+
+
+@pytest.mark.parametrize('state', ['single', 'reason-erased', 'partial-merge', 'whole-merge'])
+def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(state):
+    first, second = mem_ref('first'), mem_ref('second')
+    reason = first if state == 'reason-erased' else 'The supported behavior changed.'
+    provenance = {'reason': reason, 'correction_id': corr_ref('operation'), 'at': '2026-09-12T00:00:00Z'}
+    if state.endswith('merge'):
+        provenance['target_ids'] = [first, second]
+    else:
+        provenance['target_id'] = first
+    record = make_record('The current memory remains available.',
+                         metadata={SAC_CORRECTION_PROVENANCE_KEY: provenance})
+    erased = {first, second} if state == 'whole-merge' else {first}
+    assert scrub_record_fields(record, erased)
+    context = composer.prepare_memory_context(
+        SimpleNamespace(), 'current memory', hits=[MemorySearchHit(record, 1., ['hybrid=1'])],
+    )
+    packet = packaged(_bundle(context['items']))
+    assert TypeAdapter(RecallPacket).validate_python(packet, strict=True) == packet
+    assert all(reference not in json.dumps(packet) for reference in erased)
+    assert packet['items'][0]['content'] == record.content
+    if state == 'reason-erased':
+        assert 'correction' not in packet['items'][0]
+    else:
+        assert packet['items'][0]['correction'] == {
+            **({'replaces': [second]} if state == 'partial-merge' else {}), 'reason': reason,
+        }
+    assert packet['focus_map']['corrected'] == [1]
+    assert 'replace earlier memories' in packet['inspection_hint']

@@ -419,6 +419,92 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('operation', ['retire', 'replace', 'merge'])
+@pytest.mark.parametrize('candidate_guard', [True, False], ids=['native-guard', 'hydration-guard'])
+def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them(
+    harness, native_text_searcher, monkeypatch, operation, candidate_guard,
+):
+    from daecore import storage
+    from daecore.memory import policy
+    from daecore.memory.index_projection import record_to_chunk
+
+    store = harness._get_memory_store()
+    # Leave the projection worker unavailable while canonical writes succeed.
+    harness._state._outbox_drainer.stop()
+    monkeypatch.setattr(harness, '_get_memory_store', lambda **_kwargs: store)
+    monkeypatch.setattr(harness, '_notify_projection_drainer', lambda: False)
+    monkeypatch.setattr(harness, '_get_searcher', lambda **_kwargs: native_text_searcher)
+    monkeypatch.setattr(harness, '_embed', lambda query: [(query, [1., 0., 0.])])
+    logged = []
+    monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **kwargs: logged.append(kwargs))
+    originals = [store.remember('anchor retry interval is ten seconds.').record]
+    if operation == 'merge':
+        originals.append(store.remember('anchor retry limit is five attempts.').record)
+    healthy = store.remember('anchor unrelated current procedure.').record
+
+    def project(record):
+        storage.upsert_memory_chunk(native_text_searcher.conn, chunk=record_to_chunk(record),
+                                    embedding=[1., 0., 0.], now_epoch=1)
+        native_text_searcher.conn.commit()
+
+    for record in [*originals, healthy]:
+        project(record)
+    initial = _checked(harness.recall, harness.recall('anchor', workspaces='all'), tool='recall')
+    assert {item['reference'] for item in initial['items']} == {record.id for record in [*originals, healthy]}
+
+    reason = 'Retry behavior changed after deployment.'
+    replacement = 'anchor retry interval is two seconds with three attempts.'
+    if operation == 'merge':
+        result = harness.merge_memories(target_memory_ids=[record.id for record in originals],
+                                        new_content=replacement, correction_reason=reason)
+        changed = _checked(harness.merge_memories, result, tool='merge_memories')
+    else:
+        result = harness.supersede_memory(target_memory_id=originals[0].id, correction_reason=reason,
+                                          **({'new_content': replacement} if operation == 'replace' else {}))
+        changed = _checked(harness.supersede_memory, result, tool='supersede_memory')
+    assert changed['ok']
+    winner = store.get(changed['reference']) if operation != 'retire' else None
+    if winner is not None:
+        project(winner)
+        note = 'Applies from the next deployment.\nKeep the rollback setting until then.'
+        annotated = _checked(harness.annotate_memory, harness.annotate_memory(
+            target_memory_id=winner.id, content=note), tool='annotate_memory')
+        assert annotated['ok']
+
+    # The index still says the old copies are active, including on a warm query.
+    for record in originals:
+        row = native_text_searcher.conn.execute(
+            'SELECT invalid_at, served_to FROM chunks WHERE memory_id=?', (record.id,),
+        ).fetchone()
+        assert tuple(row) == (None, None)
+        assert not store.get(record.id).is_current
+        inspected = _checked(harness.inspect_memory, harness.inspect_memory(reference=record.id), tool='inspect_memory')
+        assert inspected['inspection']['record']['content'] == record.content
+    if not candidate_guard:
+        original_predicate = policy.canonical_selection_sql
+        monkeypatch.setattr(policy, 'canonical_selection_sql',
+                            lambda consent, **kwargs: original_predicate(consent, **{**kwargs, 'current': False}))
+
+    packet = _checked(harness.recall, harness.recall('anchor', workspaces='all'), tool='recall')
+    assert {item['reference'] for item in packet['items']} == {healthy.id, *([winner.id] if winner else [])}
+    assert all(record.content not in json.dumps(packet) for record in originals)
+    if winner is not None:
+        shown = next(item for item in packet['items'] if item['reference'] == winner.id)
+        assert shown['annotations'] == [note]
+        assert shown['correction'] == {'replaces': sorted(record.id for record in originals), 'reason': reason}
+        assert 'replace earlier memories' in packet['inspection_hint']
+    assert logged[-1]['inspection_hint_reasons'] == (['correction_lineage'] if winner else [])
+
+    reverted = _checked(harness.revert_correction, harness.revert_correction(
+        correction_id=changed['correction_id']), tool='revert_correction')
+    assert reverted['ok']
+    restored = _checked(harness.recall, harness.recall('anchor', workspaces='all'), tool='recall')
+    assert {item['reference'] for item in restored['items']} == {record.id for record in [*originals, healthy]}
+    if winner is not None:
+        assert replacement not in json.dumps(restored)
+
+
 def _corpus_item() -> dict:
     return {
         'id': corp_ref('packet'), 'chunk_id': corp_ref('packet'), 'title': 'Corpus failure',

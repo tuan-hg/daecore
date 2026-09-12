@@ -324,7 +324,7 @@ def recall(
         recall_focus=resolved_focus,
         focus_explicit=bool(focus_explicit),
         strict_role_inventory={role: len(ranks) for role, ranks in bundle['focus_map'].items() if role != 'corrected'},
-        inspection_hint_reasons=(['correction_lineage'] if any(item.get('correction') for item in delivered) else []),
+        inspection_hint_reasons=(['correction_lineage'] if bundle['focus_map'].get('corrected') else []),
         channel_status={
             'corpus': {
                 'attempted': True,

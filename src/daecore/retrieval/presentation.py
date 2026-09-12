@@ -46,6 +46,12 @@ FOCUS_PROFILES: dict[str, FocusProfile] = {
 DEFAULT_FOCUS = 'general'
 FOCUS_VALUES: tuple[str, ...] = tuple(FOCUS_PROFILES)
 
+
+class PresentedCorrection(TypedDict):
+    replaces: NotRequired[list[str]]
+    reason: NotRequired[str]
+
+
 class PresentedEvidence(TypedDict):
     rank: int | str
     reference: str
@@ -54,8 +60,8 @@ class PresentedEvidence(TypedDict):
     section_path: NotRequired[str]
     recorded_at: NotRequired[str]
     revised_at: NotRequired[str]
-    annotations: NotRequired[int]
-    corrected: NotRequired[bool]
+    annotations: NotRequired[list[str]]
+    correction: NotRequired[PresentedCorrection]
     below_relevance_threshold: NotRequired[bool]
     shortened: NotRequired[bool]
     original_chars: NotRequired[int]
@@ -176,8 +182,25 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
     result: PresentedEvidence = {'rank': rank, 'reference': reference, 'kind': evidence_kind(reference)}
     if item.get('historical_versions'):
         result['historical_versions'] = len(item['historical_versions'])
+    else:
+        # A historical group is only a slot; its versions own these facts.
+        if item.get('annotations_summary'):
+            result['annotations'] = [note['content'] for note in item['annotations_summary']]
+        correction = item.get('correction')
+        if correction:
+            detail: PresentedCorrection = {}
+            predecessors = correction.get('corrected_memory_ids')
+            if predecessors is None:
+                predecessor = correction.get('corrected_memory_id')
+                predecessors = [predecessor] if predecessor else []
+            # Erasure can remove some or all links while leaving the reason.
+            if predecessors:
+                detail['replaces'] = list(predecessors)
+            if correction.get('reason'):
+                detail['reason'] = correction['reason']
+            if detail:
+                result['correction'] = detail
     for flag, present in (
-        ('corrected', bool(item.get('correction'))),
         ('below_relevance_threshold', item.get('usefulness_probability') is not None and item.get('selection_confident') is not True),
         ('shortened', not item.get('excerpt_exact', True)),
     ):
@@ -202,13 +225,13 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
             revised = str(item['revised_at'])[:10]
             if revised != result.get('recorded_at'):
                 result['revised_at'] = revised
-        if item.get('annotations_summary'):
-            result['annotations'] = len(item['annotations_summary'])
     return result
 
 
 # Removal order sacrifices secondary labels before the primary source citation.
-OPTIONAL_METADATA = ('annotations', 'recorded_at', 'revised_at', 'section_path', 'source_path')
+# Correction details may be large after a merge. Their reading-map positions
+# and response-level inspection hint remain even when the details do not fit.
+OPTIONAL_METADATA = ('annotations', 'recorded_at', 'revised_at', 'section_path', 'correction', 'source_path')
 
 
 def focus_map(items: list[dict], focus: str) -> dict[str, list[int]]:

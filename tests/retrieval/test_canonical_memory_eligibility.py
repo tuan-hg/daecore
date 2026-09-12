@@ -80,12 +80,17 @@ def test_unknown_memory_revision_recomputes_both_lanes(native_text_searcher, bac
     assert not first.stages.get('first_stage_cached') and not second.stages.get('first_stage_cached')
 
 
-def test_retired_projection_rows_cannot_fill_the_memory_candidate_window(native_text_searcher, backend):
+@pytest.mark.parametrize('retirement', ['invalidated', 'superseded'])
+def test_retired_projection_rows_cannot_fill_the_memory_candidate_window(native_text_searcher, backend, retirement):
     records = [make_record(f'anchor retired {number}') for number in range(60)]
+    wanted = make_record('anchor still current')
     for record in records:
         _project(native_text_searcher, record)
-        record.invalid_at = utc_now() + timedelta(seconds=1)
-    wanted = make_record('anchor still current')
+        if retirement == 'invalidated':
+            record.invalid_at = utc_now() + timedelta(seconds=1)
+        else:
+            record.superseded_by = wanted.id
+            record.superseded_at = utc_now() + timedelta(seconds=1)
     _project(native_text_searcher, wanted, vector=(0.5, 0.5, 0.0))
     commit_test_records(backend, [*records, wanted])
     results = native_text_searcher.hybrid_search(
@@ -157,6 +162,35 @@ def test_memory_change_during_scoring_invalidates_the_whole_candidate_order(nati
     result = native_text_searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], memory_backend=backend)
     assert len(calls) == 2
     assert [row['text'] for row in result] == ['anchor corpus survives']
+
+
+def test_a_correction_during_scoring_retries_without_returning_the_retired_body(native_text_searcher, tmp_path):
+    from contextlib import closing
+
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.store import MemoryStore
+
+    with closing(MemoryStore(tmp_path, encryption_key=b'm' * 32)) as store:
+        old = store.remember('anchor old interval is ten seconds.').record
+        winner = store.remember('anchor new interval is two seconds.').record
+        _project(native_text_searcher, old)
+        _project(native_text_searcher, winner)
+        calls = []
+
+        class Reranker:
+            def rerank(self, _query, passages):
+                calls.append(list(passages))
+                if len(calls) == 1:
+                    supersede_record(store, old.id, reason='The interval changed.', winner=winner)
+                return [1.0] * len(passages)
+
+        native_text_searcher._reranker = Reranker()
+        result = native_text_searcher.hybrid_search('anchor', [1., 0., 0.], memory_backend=store.backend)
+        assert len(calls) == 2 and set(calls[0]) == {old.content, winner.content}
+        assert calls[1] == [winner.content]
+        assert [row['memory_id'] for row in result] == [winner.id]
+        assert result.memory_records[winner.id].content == winner.content
+        assert store.get(old.id).content == old.content and not store.get(old.id).is_current
 
 
 def test_query_cannot_observe_or_roll_back_an_uncommitted_writer(native_text_searcher, backend):

@@ -140,15 +140,32 @@ def test_twenty_heavy_items_keep_evidence_and_one_reference_each_in_a_bounded_pa
 def test_important_warnings_survive_optional_metadata_reduction():
     item = atom(1, 'decision')
     item.update(chunk_id=None, memory_id=mem_ref('corrected'), kind='owned_memory',
-                correction={'corrected_memory_id': mem_ref('old')},
+                correction={'corrected_memory_id': mem_ref('old'), 'reason': 'The limit changed.'},
                 selection_confident=False, usefulness_probability=.749999)
     bundle = compose([item], 'decision')
     shown = bundle['items'][0]['presentation']
-    assert shown['corrected'] and shown['below_relevance_threshold']
+    expected = {'replaces': [mem_ref('old')], 'reason': 'The limit changed.'}
+    assert shown['correction'] == expected and shown['below_relevance_threshold']
     packet = packaged(bundle)
-    assert packet['items'][0]['corrected'] and packet['items'][0]['below_relevance_threshold']
+    assert packet['items'][0]['correction'] == expected and packet['items'][0]['below_relevance_threshold']
     assert packet['inspection_hint'].count('inspect_memory(reference)') == 1
     assert 'usefulness_probability' not in packet['items'][0]
+
+
+@pytest.mark.parametrize('focus', FOCUS_VALUES)
+def test_attached_notes_keep_their_text_in_every_focus(focus):
+    item = atom(1)
+    notes = ['Applies only after startup.\nKeep the previous setting during recovery.',
+             'Checked the "fast" path; its limit is unchanged.']
+    item.update(chunk_id=None, memory_id=mem_ref('annotated'),
+                annotations_summary=[{'content': note} for note in notes])
+    packet = packaged(compose([item], focus))
+    assert packet['items'][0]['annotations'] == notes
+    assert packet['items'][0]['content'] == item['text']
+    assert 'correction' not in packet['items'][0]
+    assert TypeAdapter(PresentedEvidence).validate_python(
+        {key: value for key, value in packet['items'][0].items() if key != 'content'}, strict=True,
+    )['annotations'] == notes
 
 
 def test_passing_items_do_not_carry_a_false_quality_label():

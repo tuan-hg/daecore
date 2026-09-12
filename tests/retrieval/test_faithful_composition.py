@@ -177,7 +177,7 @@ def test_twenty_memory_passages_do_not_overflow_from_repeated_framing(monkeypatc
         assert source['text'].startswith(packed['excerpt'])
         assert packed['provenance'] == source['provenance']
         assert 'continuity_cue' not in packed
-        assert packed['presentation']['corrected'] is True
+        assert packed['presentation']['correction'] == {'replaces': [mem_ref(f'prior-{i}')]}
     packet = packaged(bundle)
     assert packet['inspection_hint'].count('inspect_memory(reference)') == 1
     assert [item['original_chars'] for item in packet['items']] == [len(item['text']) for item in items]
