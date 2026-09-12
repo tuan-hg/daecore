@@ -784,6 +784,7 @@ def ensure_runtime_provider(
     *,
     python_executable: str,
     install: Callable[[str], int | None] | None = None,
+    allow_install: bool = True,
 ) -> None:
     """Install and prove ``plan`` in a candidate before it may be promoted."""
 
@@ -793,24 +794,18 @@ def ensure_runtime_provider(
     )
     if verified:
         return
+    if not allow_install:
+        raise RuntimeError(
+            'the active runtime needs package repair; retry `daecore update` '
+            'to prepare a separate runtime before changing packages'
+        )
 
     def _install(requirement: str) -> int | None:
         if install is not None:
             return install(requirement)
-        completed = subprocess.run(
-            [python_executable, "-m", "pip", "install", requirement],
-            capture_output=True,
-            text=True,
-            timeout=900.0,
-            check=False,
-            **no_window_kwargs(),
-        )
-        if completed.returncode != 0:
-            detail = (completed.stderr or completed.stdout).strip()[-1000:]
-            raise RuntimeError(
-                f"{requirement} install failed"
-                + (f": {detail}" if detail else f" (exit {completed.returncode})")
-            )
+        from daecore.package_install import install_packages
+
+        install_packages(python_executable, (requirement,), prefer_uv=True, timeout=900)
         return None
 
     try:

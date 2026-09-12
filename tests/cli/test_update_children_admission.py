@@ -158,14 +158,15 @@ def test_update_yields_shared_admission_to_its_candidate_owner(
     monkeypatch.setattr(transaction, '_read_request', lambda *_a, **_kw: (payload, tmp_path))
     entered = []
     def child(_argv, **kwargs):
-        assert _argv[1:4] == ['-I', '-m', 'daecore.daemon.update_transaction']
+        assert _argv[1:5] == ['-I', '-u', '-m', 'daecore.daemon.update_transaction']
         assert ('--defer-service-start' in _argv) is not restart_service
         assert kwargs['cwd'] == str(tmp_path)
         lease = acquire_operation_admission_lease(exclusive=True, timeout_sec=0.1)
         assert lease is not None, 'candidate waited on its own parent'
         entered.append(True)
         lease.release()
-        assert kwargs['capture_output'] is True
+        assert kwargs['stdout'] is transaction.sys.stdout
+        assert kwargs['stderr'] is transaction.sys.stderr
         transaction._write(tmp_path / 'result.json', {
             'id': payload['id'], 'request_sha256': transaction._sha(payload),
             'status': 'committed', 'detail': 'verified', 'daemon_restarted': False,

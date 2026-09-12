@@ -28,6 +28,7 @@ from daecore.term.live_region import (
 )
 from daecore.term.rendering import (
     _align_right,
+    _emit_text,
     _flush_terminal,
     _fmt_secs,
     _row_width,
@@ -82,7 +83,7 @@ def _consume_interrupt_receipt() -> bool:
 # Columns the live state row spends on everything EXCEPT the description, so a
 # description sized against this always fits one physical row:
 #
-#   │ ⠋ <description> 12m 34s
+#   │ ⠋ <description>... 12m 34s
 #   ^ ^ ^            ^^      ^
 #   | | |            ||      `- elapsed, up to 7 cells ("12m 34s", `_fmt_secs`)
 #   | | |            |`-------- Rich's inter-column space
@@ -91,17 +92,18 @@ def _consume_interrupt_receipt() -> bool:
 #   `------------------------- plus the terminal's final cell, which
 #                              `_start_state_line` deliberately leaves unused
 #
-# 1+1 (prefix) + 1+1 (spinner) + 1 (separator) + 7 (clock) + 1 (final cell) = 13.
+# Prefix/spinner (4) + loading dots (3) + separator (1) + clock (7)
+# + final cell (1) = 16.
 #
 # Under-reserving here is not a cosmetic rounding error. The row overflows the
 # real terminal width, the terminal soft-wraps it onto a second physical line,
 # and a one-row Live then erases only the row it believes it drew — so every
 # repaint lands on a NEW line and the spinner scrolls the screen instead of
 # animating in place.
-_LIVE_ROW_CHROME = 13
+_LIVE_ROW_CHROME = 16
 
 
-def _start_state_line(stream, *, prefix: str = ''):
+def _start_state_line(stream, *, prefix: str = '', label: str = ''):
     """The shared morphing state row: ``⠋ <state>…  3.2s``.
 
     One live row for a whole phase group — the description and the per-state
@@ -114,9 +116,22 @@ def _start_state_line(stream, *, prefix: str = ''):
 
     from ._console import console_for
 
+    live_width = max(1, _term_width(stream) - 1)
+    # Spinner + gaps + clock + loading dots; a rail adds its own prefix/gap.
+    label_width = max(1, live_width - 3 - 7 - 3 - (len(prefix) + 1 if prefix else 0))
+
     class _Desc(ProgressColumn):
+        def __init__(self):
+            super().__init__()
+            self._description = None
+            self._text = Text()
+
         def render(self, task):  # plain Text: labels may contain '[' (paths)
-            return Text(str(task.description), overflow='ellipsis', no_wrap=True)
+            if task.description != self._description:
+                self._description = task.description
+                shown = _truncate(str(task.description), label_width)
+                self._text = Text(shown + '...', overflow='ellipsis', no_wrap=True)
+            return self._text
 
     class _StateElapsed(ProgressColumn):
         def render(self, task):
@@ -138,7 +153,6 @@ def _start_state_line(stream, *, prefix: str = ''):
     # Keep the state region to one physical row and leave the terminal's final
     # cell unused. Filling that cell can trigger an implicit Windows auto-wrap,
     # which turns every cursor repaint into another visible row.
-    live_width = max(1, _term_width(stream) - 1)
     rp = _RichProgress(
         *columns,
         console=console_for(stream, width=live_width),
@@ -148,7 +162,7 @@ def _start_state_line(stream, *, prefix: str = ''):
         redirect_stderr=False,
     )
     rp.start()
-    task_id = rp.add_task('', total=None, t0=time.monotonic())
+    task_id = rp.add_task(label, total=None, t0=time.monotonic())
     _LIVE_CONSOLES[id(stream)] = rp.console
     return rp, task_id
 
@@ -514,6 +528,10 @@ class ChildFlow:
             return
         self._current = (str(label), detail)
         self._set_live_state(reset_clock=True)
+        if not self._live and self._tty:
+            # A renderer that cannot start or has failed still announces work
+            # through the ordinary terminal boundary, respecting other output.
+            _emit_text(self._s, f'  {label}' + (f' {glyph("—", self._s)} {detail}' if detail else '') + '\n')
 
     def finish(self, status: str, *, detail: str | None = None) -> None:
         if self._finished:

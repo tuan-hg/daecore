@@ -826,9 +826,14 @@ def _execute(request, directory, *, restart_service: bool = True):
         config, authority = _resolve_daemon_authority()
         configuration_sha256 = authority.content_sha256 if authority.path is not None else None
         if not status.active and not state.get("decided"):
+            _progress_stage("Preparing acceleration support")
             selected, _, _, _ = _select_profile(request)
             ensure_runtime_provider(
-                runtime_install_plan(selected.mode), python_executable=sys.executable
+                runtime_install_plan(selected.mode), python_executable=sys.executable,
+                allow_install=(
+                    request['old_runtime'] is None
+                    or Path(request['candidate']).resolve() != Path(request['old_runtime']).resolve()
+                ),
             )
     except Exception as exc:
         if status.active or state != {"schema": PROTOCOL_VERSION, "decision": "forward"}:
@@ -1012,7 +1017,6 @@ def main(argv=None) -> int:
     if executor is None:
         raise RuntimeError("the update candidate is already executing")
     with executor:
-        request, directory = _read_request(journal_id, executing=True)
         # Indexing writes to stderr, while model preparation writes to stdout.
         # This dedicated CLI worker has no stdout data protocol: its result is
         # journaled. Give both existing renderers one stream and one child row.
@@ -1022,6 +1026,8 @@ def main(argv=None) -> int:
             else contextlib.nullcontext()
         )
         with contextlib.redirect_stdout(sys.stderr), flow:
+            _progress_stage("Checking the prepared runtime")
+            request, directory = _read_request(journal_id, executing=True)
             _execute(request, directory, restart_service=restart_service)
     return 0
 

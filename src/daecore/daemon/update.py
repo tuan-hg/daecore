@@ -1388,18 +1388,11 @@ def _default_create_venv(target_dir: Path) -> None:
 
 
 def _default_pip_install(venv_dir: Path, target_version: str) -> None:
-    """Run the venv's pip to install daecore at the pinned version."""
-    import subprocess as _sp
-    pip_exe = _venv_pip_executable(venv_dir)
-    cmd = [str(pip_exe), 'install', f'daecore=={target_version}']
-    _sp.run(cmd, check=True)
+    """Install the pinned release while preserving pip's operator configuration."""
+    from daecore.package_install import install_packages, runtime_executable
 
-
-def _venv_pip_executable(venv_dir: Path) -> Path:
-    """Locate the venv's pip executable across Windows / POSIX layouts."""
-    if sys.platform == 'win32':
-        return venv_dir / 'Scripts' / 'pip.exe'
-    return venv_dir / 'bin' / 'pip'
+    python = runtime_executable(venv_dir, 'python')
+    install_packages(str(python), (f'daecore=={target_version}',))
 
 
 def remove_runtime_tree(path: Path) -> bool:

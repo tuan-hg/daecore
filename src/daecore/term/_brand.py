@@ -1,4 +1,4 @@
-"""The quiet Daecore wordmark opening interactive install and update flows.
+"""The quiet Daecore wordmark closing successful interactive install and update flows.
 
 The banner has no separate emblem. Capable terminals render the tracked
 ``D A E C ◉ R E`` name in accent cyan; legacy code pages replace the core
@@ -28,7 +28,7 @@ def _wordmark(stream) -> str:
 def brand_banner(
     *,
     version: str | None = None,
-    tagline: str = 'local-first agent context layer',
+    tagline: str = 'local-first agent memory continuity',
     stream=None,
 ) -> None:
     """Render the Daecore wordmark only to interactive output."""

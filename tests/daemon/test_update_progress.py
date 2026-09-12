@@ -86,6 +86,27 @@ def test_update_stage_is_visible_without_terminal_controls(capsys):
     assert '\x1b' not in out and '\r' not in out
 
 
+def test_child_stages_stay_visible_when_the_animation_cannot_start(monkeypatch):
+    from daecore import term
+    from daecore.daemon.update_transaction import _progress_stage
+    from tests.term.streams import ColorTTY
+
+    lifecycle_module = sys.modules['daecore.term.lifecycle']
+    output = ColorTTY()
+    monkeypatch.setattr(sys, 'stdout', output)
+    monkeypatch.setenv('NO_COLOR', '')
+
+    def broken(*args, **kwargs):
+        raise RuntimeError('terminal animation unavailable')
+
+    monkeypatch.setattr(lifecycle_module, '_start_state_line', broken)
+    with term.ChildFlow(stream=output):
+        _progress_stage('Preparing acceleration support')
+        assert 'Preparing acceleration support' in output.getvalue()
+        _progress_stage('Backing up memories and settings')
+        assert 'Backing up memories and settings' in output.getvalue()
+
+
 @pytest.mark.parametrize('interactive', [False, True])
 def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeypatch, interactive):
     import contextlib

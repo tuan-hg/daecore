@@ -31,6 +31,53 @@ DETAIL = 'side-by-side install + atomic current-pointer flip'
 
 class LiveRowWidthTests(unittest.TestCase):
 
+    def test_child_without_animation_uses_the_live_safe_output_boundary(self):
+        import importlib
+
+        lifecycle = importlib.import_module('daecore.term.lifecycle')
+        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}), \
+             mock.patch.object(lifecycle, '_emit_text', wraps=lifecycle._emit_text) as emit:
+            stream = ColorTTY()
+            with term.ChildFlow(stream=stream) as flow:
+                flow.stage('apply', 'Preparing models')
+            emit.assert_called_once_with(stream, '  Preparing models\n')
+
+    def test_clipped_labels_keep_their_truncation_marker_before_loading_dots(self):
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), \
+             mock.patch.object(term, 'term_width', return_value=45):
+            stream = ColorTTY()
+            with term.ChildFlow(stream=stream) as flow:
+                flow.stage('apply', LABEL, detail=DETAIL)
+                progress, task_id = flow._rich
+                column = next(column for column in progress.columns if type(column).__name__ == '_Desc')
+                self.assertTrue(column.render(progress.tasks[task_id]).plain.endswith('…...'))
+
+    def test_spinner_frames_do_not_repeat_terminal_size_probes(self):
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), \
+             mock.patch.object(term, 'term_width', return_value=60) as width:
+            with term.task(LABEL, stream=ColorTTY()) as task:
+                progress, task_id = task._rich
+                column = next(column for column in progress.columns if type(column).__name__ == '_Desc')
+                column.render(progress.tasks[task_id])
+                before = width.call_count
+                for _ in range(50):
+                    column.render(progress.tasks[task_id])
+                self.assertEqual(width.call_count, before)
+
+    def test_loading_dots_precede_elapsed_time_without_repeating(self):
+        label = 'Backing up memories and settings'
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}):
+            for kind in ('child', 'task'):
+                with self.subTest(kind=kind):
+                    stream = ColorTTY()
+                    context = term.ChildFlow(stream=stream) if kind == 'child' else term.task(label, stream=stream)
+                    with context as active:
+                        if kind == 'child':
+                            active.stage('apply', label)
+                        active._rich[0].refresh()
+                        self.assertRegex(strip_ansi(stream.getvalue()), r'Backing up memories and settings\.{3} +\d')
+                        self.assertNotIn('settings....', strip_ansi(stream.getvalue()))
+
     def test_child_flow_reserves_chrome_and_returns_the_row_after_a_bar(self):
         # Import before patching the facade: this module binds its width seam
         # at import, so importing it under a mock would leak that width later.

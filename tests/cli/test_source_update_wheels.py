@@ -63,9 +63,18 @@ def test_core_build_failure_stops_before_install_and_cleans_up(tmp_path, monkeyp
 
 @pytest.mark.parametrize('uv', [None, '/tools/uv'])
 def test_runtime_installs_both_local_wheels_in_one_resolution(tmp_path, monkeypatch, uv):
+    from types import SimpleNamespace
+
+    from daecore import package_install
+
     commands = []
-    monkeypatch.setattr(update, '_uv_exe', lambda: uv)
-    monkeypatch.setattr(update, '_run', lambda command, **kwargs: commands.append(command))
+    monkeypatch.setattr(package_install, 'uv_executable', lambda _: uv)
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(package_install.subprocess, 'run', run)
     wheels = ('/build/daecore.whl', '/build/daecore_core.whl')
     update._runtime_pip_install(wheels)(tmp_path, '0.1.0')
     assert len(commands) == 1

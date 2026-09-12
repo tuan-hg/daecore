@@ -98,6 +98,28 @@ def test_empty_installation_update_checkpoints_before_selecting_and_reopens(inst
     assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
 
 
+@pytest.mark.parametrize('same_runtime', [False, True])
+def test_provider_preparation_is_announced_before_any_install(installation, monkeypatch, capsys, same_runtime):
+    class ReachedInstaller(BaseException):
+        pass
+
+    output = []
+
+    def install(*args, **kwargs):
+        assert kwargs['allow_install'] is not same_runtime
+        output.append(capsys.readouterr().out)
+        raise ReachedInstaller
+
+    monkeypatch.setattr('daecore.inference.accelerator.ensure_runtime_provider', install)
+    request = dict(installation.payload)
+    if same_runtime:
+        request['candidate'] = request['old_runtime']
+    with pytest.raises(ReachedInstaller):
+        transaction._execute(request, installation.directory)
+    assert 'Preparing acceleration support' in output[0]
+    assert not read_maintenance_status().active
+
+
 def test_save_between_preparation_and_fence_cannot_commit_a_different_index(installation, monkeypatch):
     import tomlkit
 

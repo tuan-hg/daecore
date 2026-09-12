@@ -163,7 +163,7 @@ class BrandBannerTests(unittest.TestCase):
         self.assertNotIn('╭', plain)
         self.assertIn('\x1b[36;1mD A E C ◉ R E', text)
         self.assertIn('v9.9.9', text)
-        self.assertIn('agent context layer', text)
+        self.assertIn('local-first agent memory continuity', text)
 
     def test_wordmark_falls_back_to_plain_name_off_utf8(self):
         class _AsciiTTY(io.StringIO):

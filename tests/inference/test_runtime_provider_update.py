@@ -117,3 +117,21 @@ def test_provider_verifier_checks_version_and_disables_cpu_fallback():
     assert "1.24.4" in script
     assert "session.disable_cpu_ep_fallback" in script
     assert "providers=[target_provider]" in script
+
+
+@pytest.mark.parametrize('healthy', [False, True])
+def test_current_runtime_is_verified_but_never_repaired_in_place(monkeypatch, healthy):
+    monkeypatch.setattr(accelerator, 'verify_runtime_provider', lambda *a, **kw: (healthy, 'missing'))
+    install = mock.Mock(side_effect=AssertionError('the active runtime was modified'))
+    if healthy:
+        accelerator.ensure_runtime_provider(
+            accelerator.runtime_install_plan('cuda'), python_executable='active-python',
+            install=install, allow_install=False,
+        )
+    else:
+        with pytest.raises(RuntimeError, match='separate runtime'):
+            accelerator.ensure_runtime_provider(
+                accelerator.runtime_install_plan('cuda'), python_executable='active-python',
+                install=install, allow_install=False,
+            )
+    install.assert_not_called()

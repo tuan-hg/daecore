@@ -19,6 +19,21 @@ known; `--all` shows the complete checklist.
 
 ## Install / setup
 
+### An update takes a long time or a source build fails
+
+Update shows the current step while checking packages, preparing acceleration,
+backing up data, checking models and restarting service. The first source build
+of the compiled core can take several minutes to build its encryption dependency.
+Later builds reuse compiler caches. Accelerator preparation reuses the shared
+uv cache when available. Full runtime installs preserve pip configuration and
+cache behavior; filling either cache for the first time still needs downloads.
+
+A failed build shows its last error lines and saves the complete output in
+the path printed under `~/.daecore/update-errors/`. The latest five failures
+have separate logs; successful steps do not erase them. Copy a log elsewhere
+if you need longer retention. Retrying update preserves
+the normal recovery checks rather than bypassing them.
+
 ### `daecore uninstall --purge --yes` refuses before removing anything
 
 **Cause:** purge needs a separate typed-intent token. Generic `--yes` is only
@@ -81,9 +96,9 @@ daecore update --accelerator cuda  # NVIDIA CUDA
 
 Verify with `daecore status` for the bounded serving posture and `daecore
 doctor --verbose` for the exact execution-profile evidence. Doctor names the
-active profile, and the registered reranker is ready when its role reports a
-`cuda-fp16` realization. CPU and DirectML preserve fused order without
-Ettin reranking and report that state in the result packet. A later plain `onnxruntime` install that shadows
+active profile. Ettin serves with CUDA's `cuda-fp16` realization or the qualified
+DirectML graph. CPU-only profiles preserve fused order without Ettin reranking
+and report that state in the result packet. A later plain `onnxruntime` install that shadows
 the DirectML/CUDA distribution is a distinct Doctor finding
 (`runtime_provider_shadowed`) with the same repair. The transition verifies
 the replacement runtime in a fresh interpreter and prepares its models

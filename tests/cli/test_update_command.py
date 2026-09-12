@@ -701,7 +701,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
 
 
-    def test_interactive_update_opens_with_one_wordmark(self):
+    def test_interactive_update_closes_with_one_wordmark_and_the_new_version(self):
         from tests.cli.test_update_progress_composition import _InteractiveStream
         output = _InteractiveStream()
         with mock.patch('sys.stdout', output):
@@ -709,8 +709,9 @@ class CmdUpdateFlowTests(unittest.TestCase):
         rendered = output.getvalue()
         self.assertEqual(rc, 0)
         self.assertEqual(rendered.count('D A E C'), 1)
-        self.assertLess(rendered.index('D A E C'), rendered.index('Update Daecore'))
         self.assertLess(rendered.index('Update Daecore'), rendered.index('Daecore is updated'))
+        self.assertLess(rendered.index('Daecore is updated'), rendered.index('D A E C'))
+        self.assertIn('v9.9.9', rendered[rendered.index('D A E C'):])
 
     def test_required_migration_finishes_inside_one_update_verdict(self):
         output = io.StringIO()
@@ -862,6 +863,19 @@ class CmdUpdateFlowTests(unittest.TestCase):
         run.assert_not_called()         # ...nor any convergence child
 
     def test_bare_published_same_version_is_a_true_noop(self):
+        self._assert_bare_published_same_version(io.StringIO())
+
+    def test_interactive_noop_ends_with_one_current_version_wordmark(self):
+        from tests.cli.test_update_progress_composition import _InteractiveStream
+
+        out = _InteractiveStream()
+        self._assert_bare_published_same_version(out)
+        rendered = out.getvalue()
+        self.assertEqual(rendered.count('D A E C'), 1)
+        self.assertLess(rendered.index('already up to date'), rendered.index('D A E C'))
+        self.assertIn('v1.2.3', rendered)
+
+    def _assert_bare_published_same_version(self, out):
         from daecore.daemon import update as au
 
         plan = up.UpdatePlan(
@@ -870,7 +884,6 @@ class CmdUpdateFlowTests(unittest.TestCase):
             current_version='1.2.3',
         )
         active = Path('C:/u/.daecore/runtime/daecore-1.2.3')
-        out = io.StringIO()
         # A recorded profile matching the active runtime: without one, the
         # first update legitimately adopts and records the profile — that is
         # convergence work, not a noop.

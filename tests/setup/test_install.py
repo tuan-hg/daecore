@@ -3485,7 +3485,7 @@ def _ambient_operation_authority():
         yield
 
 
-def test_interactive_install_opens_with_one_wordmark(monkeypatch, tmp_path):
+def test_interactive_install_closes_with_one_wordmark(monkeypatch, tmp_path):
     from daecore.setup import install
     from tests.cli.test_update_progress_composition import _InteractiveStream
 
@@ -3503,4 +3503,4 @@ def test_interactive_install_opens_with_one_wordmark(monkeypatch, tmp_path):
     assert install.run_install(opts) == 0
     rendered = output.getvalue()
     assert rendered.count('D A E C') == 1
-    assert rendered.index('D A E C') < rendered.index('daecore install') < rendered.index('ready for agent sessions')
+    assert rendered.index('daecore install') < rendered.index('ready for agent sessions') < rendered.index('D A E C')

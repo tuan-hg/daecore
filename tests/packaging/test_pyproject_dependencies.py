@@ -81,8 +81,7 @@ def test_native_storage_is_one_pinned_runtime_dependency() -> None:
 def test_uv_is_declared_as_base_runtime_dependency() -> None:
     """uv is a base dep so `daecore update` always has the fast hardlink
     installer in the venv, even when the operator has no uv on PATH. The CLI
-    resolves a venv-local uv via `_uv_exe`; shipping it guarantees the
-    `incremental · uv` path for every install with zero operator action.
+    and all runtime package installs share that cache without operator setup.
     """
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 

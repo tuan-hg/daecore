@@ -44,6 +44,7 @@ from pathlib import Path
 
 from daecore import term
 from daecore.cli import data
+from daecore.package_install import runtime_executable as _exe
 from daecore.relay import maintenance_refusal
 
 # Terminal presentation rides `daecore.term` exclusively: the captured
@@ -65,16 +66,6 @@ def _is_pipx_venv(venv_root: Path) -> bool:
     it must work even when pipx itself is not importable here."""
     parts = [p.lower() for p in venv_root.parts]
     return 'pipx' in parts and 'venvs' in parts
-
-
-def _scripts_dir(venv_root: Path) -> Path:
-    sub = 'Scripts' if os.name == 'nt' else 'bin'
-    return venv_root / sub
-
-
-def _exe(venv_root: Path, name: str) -> Path:
-    suffix = '.exe' if os.name == 'nt' else ''
-    return _scripts_dir(venv_root) / f'{name}{suffix}'
 
 
 def resolve_source(source: str | None) -> str:
@@ -564,18 +555,20 @@ def _run(
         else ({**os.environ, **env} if env else None)
     )
     if quiet:
-        # daecore forces its own stdout to UTF-8 (cli/__init__), so a captured
-        # daecore subprocess emits UTF-8 (the ▍ header is E2 96 8D) — decode it
-        # as UTF-8, never the Windows cp1252 locale default that text=True picks
-        # (a stray byte like 0x8d crashes the capture reader thread).
-        proc = subprocess.run(cmd, capture_output=True, text=True,
-                              encoding='utf-8', errors='replace', env=merged_env, cwd=cwd)
-        if proc.returncode != 0:
-            tail = (proc.stdout or '') + (proc.stderr or '')
-            if tail.strip():
-                rendered = tail if tail.endswith('\n') else tail + '\n'
-                with term.suspend_live_output(stream=sys.stdout):
-                    data.emit(rendered, stream=sys.stderr, end='', flush=True)
+        from tempfile import TemporaryFile
+
+        from daecore.subprocesses import failure_output
+
+        # Compiler output can be large. Keep it off the heap and preserve one
+        # complete log per failure, while the terminal shows only its final detail.
+        with TemporaryFile() as transcript:
+            proc = subprocess.run(cmd, stdout=transcript, stderr=subprocess.STDOUT,
+                                  env=merged_env, cwd=cwd)
+            if proc.returncode != 0:
+                detail = failure_output(transcript)
+                if detail:
+                    with term.suspend_live_output(stream=sys.stdout):
+                        data.emit(detail + '\n', stream=sys.stderr, end='', flush=True)
     else:
         # A subprocess inherits the physical console but cannot participate in
         # this process's Rich live-region registry. Release the update row
@@ -609,27 +602,6 @@ def _refresh_host_configs(exe: str) -> int:
             isolated_python=True,
             cwd=project_root,
         )
-
-
-def _uv_exe(venv_root: Path | None = None) -> str | None:
-    """Path to a usable `uv`, or None. uv installs by hardlinking from a shared
-    cache instead of copy+unpack — far less file churn (and far less Defender
-    scanning on Windows) than pip, and it never needs pip inside the venv.
-
-    Resolution order:
-      1. a `uv` on PATH (operator-installed), then
-      2. a `uv` in the target venv's Scripts/bin dir — daecore ships `uv` as a
-         dependency, so the fast hardlink path is available even when PATH has
-         no uv. `venv_root` defaults to the venv this CLI runs from; a caller
-         may pass a specific venv to prefer the `uv` bundled inside it.
-    """
-    import shutil
-    on_path = shutil.which('uv')
-    if on_path:
-        return on_path
-    root = venv_root if venv_root is not None else _venv_root()
-    candidate = _exe(root, 'uv')
-    return str(candidate) if candidate.exists() else None
 
 
 @contextmanager
@@ -675,22 +647,11 @@ def _build_source_wheels(install_spec: str):
 
 
 def _runtime_pip_install(artifacts: tuple[str, ...]):
-    """Install local wheels together, resolving their third-party dependencies.
-
-    uv when available — it hardlinks from a shared cache instead of pip's
-    copy+unpack, so a full fresh-venv dependency install stays fast (and avoids
-    the per-file Defender scans that dominate a Windows install). uv resolved
-    from the CURRENT runtime installs cross-venv via ``--python``; the fresh
-    venv has no uv yet. Falls back to the fresh venv's own pip.
-    """
+    """Bind both local wheels to the ordinary runtime installer."""
     def _install(venv_dir: Path, _target_version: str) -> None:
-        from daecore.daemon.update import _venv_pip_executable
-        venv_python = str(_exe(venv_dir, 'python'))
-        uv = _uv_exe()
-        if uv:
-            _run([uv, 'pip', 'install', '--python', venv_python, *artifacts], quiet=True)
-        else:
-            _run([str(_venv_pip_executable(venv_dir)), 'install', *artifacts], quiet=True)
+        from daecore.package_install import install_packages
+
+        install_packages(str(_exe(venv_dir, 'python')), artifacts)
     return _install
 
 
@@ -1037,6 +998,7 @@ def cmd_update(args) -> int:
     from daecore.daemon import activation, update
 
     rail = None
+    preflight = ExitStack()
     # An explicit update has one authority window, including currency reads
     # and the no-op convergence path. Acquiring later would let a peer update
     # change runtime/profile/host state between planning and activation. This
@@ -1055,12 +1017,15 @@ def cmd_update(args) -> int:
     def _activate_flow():
         nonlocal rail
         if rail is None:
+            preflight.close()
             rail = term.lifecycle('Update Daecore', stream=sys.stdout)
             rail.__enter__()
         return rail
 
     try:
-        term.brand_banner(stream=sys.stdout)
+        if sys.stdout.isatty():
+            checking = preflight.enter_context(term.ChildFlow(stream=sys.stdout))
+            checking.stage('preflight', 'Checking installed runtime and update requirements')
         from daecore.daemon.update_transaction import recover_pending
 
         recovered = recover_pending(update_lock=update_lock)
@@ -1084,6 +1049,7 @@ def cmd_update(args) -> int:
         return rc
     finally:
         try:
+            preflight.close()
             if rail is not None:
                 rail.__exit__(*sys.exc_info())
         finally:
@@ -1420,6 +1386,8 @@ def _cmd_update(args, *, activate_flow=None, update_lock, build_resources: ExitS
         and not embedding_execution_change
     ):
         term.summary('Daecore is already up to date', stream=sys.stdout)
+        if sys.stdout.isatty():
+            term.brand_banner(version=pre_installed_version, stream=sys.stdout)
         return exit_codes.OK
 
     if activate_flow is not None:
@@ -1526,6 +1494,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock, build_resources: ExitS
         if flow is not None:
             flow.stage('verify', 'Checking the result', detail='all update steps finished')
             flow.finish('complete', detail='Daecore is updated')
+            term.brand_banner(version=pre_installed_version, stream=sys.stdout)
         else:
             term.summary('Daecore is already up to date', ok=True, stream=sys.stdout)
         return exit_codes.OK
@@ -1884,6 +1853,8 @@ def _cmd_update(args, *, activate_flow=None, update_lock, build_resources: ExitS
             'complete' if final_rc == exit_codes.OK else 'failed',
             detail=complete_detail if final_rc == exit_codes.OK else failure_detail,
         )
+    if final_rc == exit_codes.OK:
+        term.brand_banner(version=display_version, stream=sys.stdout)
     return final_rc
 
 

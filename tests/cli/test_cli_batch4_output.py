@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ast
-import subprocess
 from pathlib import Path
 
 _OWNED_MODULES = (
@@ -45,24 +44,20 @@ def test_batch4_owned_modules_have_no_direct_output_calls():
     )
 
 
-def test_update_quiet_failure_tail_remains_plain_pipe_safe_data(monkeypatch, capsys):
+def test_update_quiet_failure_tail_remains_plain_pipe_safe_data(monkeypatch, capsys, tmp_path):
+    import sys
+
     from daecore.cli import update_commands
 
-    monkeypatch.setattr(
-        update_commands.subprocess,
-        "run",
-        lambda *_args, **_kwargs: subprocess.CompletedProcess(
-            args=["tool"],
-            returncode=1,
-            stdout="tool stdout\n",
-            stderr="tool stderr\n",
-        ),
-    )
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    command = [sys.executable, '-u', '-c',
+               "import sys; print('tool stdout'); print('tool stderr', file=sys.stderr); sys.exit(1)"]
 
-    rc = update_commands._run(["tool"], check=False, quiet=True)
+    rc = update_commands._run(command, check=False, quiet=True)
 
     captured = capsys.readouterr()
     assert rc == 1
     assert captured.out == ""
-    assert captured.err == "tool stdout\ntool stderr\n"
+    [log] = (tmp_path / 'update-errors').glob('*.log')
+    assert captured.err == f"tool stdout\ntool stderr\nFull output: {log}\n"
     assert "\x1b[" not in captured.err

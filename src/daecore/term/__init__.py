@@ -88,7 +88,6 @@ from daecore.term.progress import (  # noqa: F401
     _Phase,
     _PhaseStream,
     _start_rich_bar,
-    _start_rich_spinner,
     _Task,
     phases,
     task,

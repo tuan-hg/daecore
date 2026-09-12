@@ -525,7 +525,6 @@ def main(argv: list[str] | None = None) -> int:
 
 def run_install(opts: InstallOptions) -> int:
     """Render one connected lifecycle rail around the install orchestrator."""
-    term.brand_banner(stream=sys.stdout)
     with term.lifecycle('daecore install', stream=sys.stdout) as flow:
         rc = _run_install(opts, flow=flow)
         if not flow.finished:
@@ -533,7 +532,9 @@ def run_install(opts: InstallOptions) -> int:
                 'complete' if rc == 0 else 'failed',
                 detail='install exited before final readiness verification',
             )
-        return rc
+    if rc == 0:
+        term.brand_banner(stream=sys.stdout)
+    return rc
 
 
 def _run_install(opts: InstallOptions, *, flow) -> int:

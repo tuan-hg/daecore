@@ -43,40 +43,6 @@ def _step(*args, **kwargs) -> None:
     _pkg.step(*args, **kwargs)
 
 
-def _start_rich_spinner(stream, label: str):
-    """A transient Rich spinner row: ``⠋ label  3.2s``. Returns (progress, task_id)."""
-    from rich.progress import Progress as _RichProgress
-    from rich.progress import ProgressColumn, SpinnerColumn
-    from rich.text import Text
-
-    from ._console import console_for
-
-    class _Desc(ProgressColumn):
-        def render(self, task):  # plain Text: labels may contain '[' (paths)
-            return Text(str(task.description))
-
-    class _Elapsed(ProgressColumn):
-        def render(self, task):
-            return Text(_fmt_secs(task.elapsed or 0.0), style='dim')
-
-    rp = _RichProgress(
-        SpinnerColumn('dots' if use_unicode(stream) else 'line', style='cyan'),
-        _Desc(),
-        _Elapsed(),
-        console=console_for(stream),
-        transient=True,
-        refresh_per_second=10,
-        redirect_stdout=False,
-        redirect_stderr=False,
-    )
-    rp.start()
-    task_id = rp.add_task(label, total=None)
-    from daecore.term.live_region import _LIVE_CONSOLES
-
-    _LIVE_CONSOLES[id(stream)] = rp.console
-    return rp, task_id
-
-
 class _Task:
     """A live loading indicator for one blocking step, then a result line.
 
@@ -111,7 +77,7 @@ class _Task:
         self._rail_token = _suspend_lifecycle_rail(self._s)
         if self._animate and _acquire_live(self._s):
             try:
-                self._rich = _start_rich_spinner(self._s, self.label)
+                self._rich = _start_state_line(self._s, label=self.label)
             except Exception:  # noqa: BLE001 — a broken spinner must never break the work
                 _release_live(self._s)
                 self._rich = None
@@ -250,7 +216,7 @@ class _Phase:
                 self._mode = 'shared'
         elif o._animate and _acquire_live(s):
             try:
-                self._rich = _start_rich_spinner(s, f'{self.label}{glyph("…", s)}')
+                self._rich = _start_state_line(s, label=self.label)
                 self._mode = 'spinner'
             except Exception:  # noqa: BLE001 — a broken spinner must never break the work
                 _release_live(s)
@@ -331,7 +297,7 @@ class _PhaseStream:
                 return
         rp, tid = self._live
         try:
-            rp.update(tid, description=f'{label}{glyph("…", self._s)}',
+            rp.update(tid, description=label,
                       t0=time.monotonic())
         except Exception:  # noqa: BLE001 — a broken update must never break the work
             pass
