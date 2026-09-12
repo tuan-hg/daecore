@@ -14,8 +14,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import _version, term
-from ..cli import data
-from ..cli.help_screens import DesignedVerbParser
 from .config import load_setup_config
 from .detection import detect_all
 from .execute import (
@@ -125,6 +123,11 @@ def build_parser() -> argparse.ArgumentParser:
     Kept separate so `daecore.cli` can attach it to the top-level
     subparsers without circular imports.
     """
+    # The CLI fronts setup; the setup shell borrowing the CLI's parser is the
+    # reverse direction, kept call-time so the module-level order stays a
+    # tree (recorded in tests/architecture/_baselines as a known reverse edge).
+    from ..cli.help_screens import DesignedVerbParser
+
     p = DesignedVerbParser(
         prog='daecore setup',
         description=(
@@ -176,6 +179,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.emit_plan:
+        from ..cli import data  # call-time: see build_parser
+
         data.emit(SAMPLE_PLAN_YAML, end='')
         return 0
 

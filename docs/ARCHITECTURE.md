@@ -110,12 +110,17 @@ circuit breaker; they never change profiles or rebuild automatically.
 ## Package layering
 
 The dependency structure is an enforced invariant, not a convention:
-`tests/core/test_architecture_layering.py` walks every module-level import
-and fails on any package edge outside its `ALLOWED` table — in both
-directions, so the table can neither drift behind reality nor accumulate
-aspirational entries. Function-scoped (lazy) imports are exempt by design:
-they are the sanctioned pattern for startup latency and optional heavy
-dependencies.
+`tests/core/test_architecture_layering.py` walks every module-level import,
+relative spellings resolved, including imports executed by class bodies and
+exception-group handlers, and fails on any package edge outside its
+`ALLOWED` table — in both directions, so the table can neither drift behind
+reality nor accumulate aspirational entries. Function-scoped (lazy) imports
+stay outside the table: they are the sanctioned pattern for startup latency
+and optional heavy dependencies, but a lazy edge that closes a path of
+module-level imports creates a hidden cycle, and
+`tests/architecture/test_import_edges.py` ratchets those against a recorded
+baseline that only shrinks. Non-leaf root modules use the same identity in
+both directions, so those cycles are counted too.
 
 ```
 root leaves   relay · paths · envconf · document_formats · filesystem_walk
@@ -176,8 +181,18 @@ operator      doctor ─→ assurance, backup
                                         fingerprint, and planning authority;
                                         execution stays with update and the
                                         owner commands each rule names)
-              cli ─→ doctor, assurance, status and the subsystems it fronts
-              setup                     (host wiring and template ownership)
+              cli ─→ doctor, assurance, status, package_install and the
+                     subsystems it fronts
+                                        (the update verb resolves runtime
+                                        executables through the installer's
+                                        pip helper)
+              setup                     (host wiring and template ownership;
+                                        its shell borrows the CLI's designed-
+                                        verb parser and data rendering at call
+                                        time only — the reverse edge is
+                                        recorded in the function-local ratchet,
+                                        never admitted at module level, so the
+                                        cli → setup direction stays acyclic)
 
 evaluation    eval ─→ memory, retrieval
 

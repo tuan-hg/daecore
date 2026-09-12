@@ -62,6 +62,25 @@ it must not preserve an obsolete implementation for its own sake.
 - duplicate test names and duplicate test bodies fail;
 - empty test packages fail.
 
+Two ratchets sit beside it under `tests/architecture/` with baselines in
+`_baselines/`:
+
+- `test_private_reach.py` records, per source module, the behaviour-level
+  private names (callables, state slots, types; uppercase constants excluded)
+  that tests patch, import, or read as attributes. Such reach couples a test to
+  internal arrangement, even when it also protects useful behavior, so the record
+  may only shrink: rewrite the test at the interface, then regenerate the
+  baseline with `python -m tests.architecture.test_private_reach --write`,
+  which refuses to grow it. Names that stay in the baseline are recorded debt
+  to retire when their module is deepened, not permission.
+  The census resolves scoped import aliases and common patch forms; dynamic
+  module loading and computed patch targets are outside its static view.
+  A smaller census reports less observed coupling; it does not prove preserved fault detection:
+  replacement tests must still protect every retired test's distinct oracle.
+- `test_import_edges.py` records every function-local package import that
+  closes a path of module-level imports, the cycles the layering guard cannot see. New
+  pairs and new files fail; the baseline shrinks as modules are deepened.
+
 These are drift guards, not coverage quotas. They prevent known forms of
 accidental bloat while leaving reviewers free to keep every test that proves a
 distinct behavior.

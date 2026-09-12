@@ -29,8 +29,11 @@ _MUTATION_UNITS = {
     "src/daecore/server/tool_runtime.py": {
         "mcp-tool-execution",
     },
+    # The boot drift snapshot enters the package-convergence lane's unit: a
+    # second admission site for the unit the scheduler owns, not a new lane.
     "src/daecore/server/transport.py": {
         "memory-store-initialize",
+        "package-convergence",
     },
     "src/daecore/server/watcher.py": {
         "live-reindex-watcher",

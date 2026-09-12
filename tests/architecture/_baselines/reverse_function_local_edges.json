@@ -1,0 +1,170 @@
+{
+ "assurance->backup": [
+  "assurance/builtin.py",
+  "assurance/provider_set.py"
+ ],
+ "assurance->config": [
+  "assurance/builtin.py",
+  "assurance/provider_set.py"
+ ],
+ "assurance->daemon": [
+  "assurance/builtin.py",
+  "assurance/integrity/breach.py",
+  "assurance/intent.py",
+  "assurance/provider_set.py",
+  "assurance/repair/actions/runtime.py",
+  "assurance/repair/engine.py",
+  "assurance/repair/probes/runtime.py"
+ ],
+ "assurance->inference": [
+  "assurance/builtin.py",
+  "assurance/census.py",
+  "assurance/provider_set.py"
+ ],
+ "assurance->memory": [
+  "assurance/builtin.py",
+  "assurance/provider_set.py"
+ ],
+ "assurance->observability": [
+  "assurance/builtin.py",
+  "assurance/provider_set.py"
+ ],
+ "assurance->retrieval": [
+  "assurance/builtin.py",
+  "assurance/provider_set.py"
+ ],
+ "assurance->setup": [
+  "assurance/builtin.py",
+  "assurance/provider_set.py"
+ ],
+ "assurance->storage": [
+  "assurance/access.py",
+  "assurance/builtin.py",
+  "assurance/census.py",
+  "assurance/ledger.py",
+  "assurance/provider_set.py"
+ ],
+ "auto_init->admission": [
+  "auto_init/walker.py"
+ ],
+ "config->admission": [
+  "config/authority.py"
+ ],
+ "config->daemon": [
+  "config/assurance_provider.py"
+ ],
+ "daemon->backup": [
+  "daemon/update_transaction.py"
+ ],
+ "daemon->cli": [
+  "daemon/convergence.py",
+  "daemon/uninstall_transaction.py",
+  "daemon/update_transaction.py"
+ ],
+ "daemon->server": [
+  "daemon/assurance_provider.py"
+ ],
+ "inference->admission": [
+  "inference/model/registry.py"
+ ],
+ "inference->config": [
+  "inference/model/status.py"
+ ],
+ "inference->daemon": [
+  "inference/assurance_provider.py",
+  "inference/model/cache.py"
+ ],
+ "memory->backup": [
+  "memory/sqlcipher_backend.py"
+ ],
+ "memory->daemon": [
+  "memory/forget.py",
+  "memory/native_import/consent.py",
+  "memory/projection_outbox.py",
+  "memory/reclassification.py",
+  "memory/record_holds.py"
+ ],
+ "memory->parsers": [
+  "memory/native_import/mapping.py"
+ ],
+ "memory->retrieval": [
+  "memory/index_projection.py",
+  "memory/reclassification.py"
+ ],
+ "memory->setup": [
+  "memory/store.py"
+ ],
+ "memory->sync": [
+  "memory/action_preflight.py",
+  "memory/as_of.py",
+  "memory/correction.py",
+  "memory/engine.py",
+  "memory/evidence_inspection.py",
+  "memory/index_projection.py",
+  "memory/native_import/__init__.py",
+  "memory/native_import/consent.py",
+  "memory/policy.py",
+  "memory/search.py"
+ ],
+ "operations->config": [
+  "operations/resource_posture.py"
+ ],
+ "operations->daemon": [
+  "operations/admission.py",
+  "operations/lease.py",
+  "operations/recovery.py",
+  "operations/resource_posture.py"
+ ],
+ "operations->observability": [
+  "operations/trace.py"
+ ],
+ "operations->retrieval": [
+  "operations/resource_posture.py"
+ ],
+ "operations->storage": [
+  "operations/resource_posture.py"
+ ],
+ "retrieval->server": [
+  "retrieval/indexer.py"
+ ],
+ "setup->cli": [
+  "setup/cli.py",
+  "setup/install/__init__.py",
+  "setup/install/apply.py",
+  "setup/install/planning.py",
+  "setup/install/readiness.py"
+ ],
+ "storage->chunking": [
+  "storage/chunk_projection.py",
+  "storage/profiles.py"
+ ],
+ "storage->daemon": [
+  "storage/index_generations.py"
+ ],
+ "storage->inference": [
+  "storage/profiles.py"
+ ],
+ "storage->memory": [
+  "storage/encrypted_schema.py",
+  "storage/query_projection.py"
+ ],
+ "storage->observability": [
+  "storage/janitor.py"
+ ],
+ "storage->setup": [
+  "storage/encrypted.py",
+  "storage/fs_safety.py"
+ ],
+ "workspace->config": [
+  "workspace/config_transaction.py"
+ ],
+ "workspace->daemon": [
+  "workspace/config_transaction.py",
+  "workspace/registry.py"
+ ],
+ "workspace->operations": [
+  "workspace/config_transaction.py",
+  "workspace/reattach.py",
+  "workspace/registry.py"
+ ]
+}

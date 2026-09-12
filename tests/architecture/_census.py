@@ -730,3 +730,332 @@ def version_literal_counts() -> dict[str, int]:
 def version_identity_literals() -> dict[str, tuple[str, ...]]:
     """Every version-shaped semantic identity and its owning modules."""
     return dict(_version_contract_census().identities)
+
+
+# ---------------------------------------------------------------------------
+# Package-level import edges, module-level and function-local
+# ---------------------------------------------------------------------------
+
+# Root modules that import no daecore code; they are neither sources nor
+# targets of layering edges. The layering guard binds this same set.
+ROOT_LEAVES = frozenset({
+    '_atomic_file', '_branding', '_exclusive_lock', '_version', 'document_formats',
+    'envconf', 'evidence_identity', 'filesystem_walk', 'health_readiness',
+    'json_records', 'model_ids', 'paths', 'relay', 'schema_versions',
+    'sqlite_identity', 'subprocesses', 'term', 'time_utils',
+})
+
+
+def resolve_import_target(path: Path, node: ast.Import | ast.ImportFrom) -> list[str]:
+    """Absolute ``daecore.*`` targets of one import node, relative forms included.
+
+    ``from ..cli import data`` inside ``daecore/setup/cli.py`` names
+    ``daecore.cli.data``; the relative spelling is the same architecture edge
+    as the absolute one and is resolved here so no guard can miss it.
+    """
+    if isinstance(node, ast.Import):
+        return [
+            alias.name for alias in node.names
+            if alias.name == 'daecore' or alias.name.startswith('daecore.')
+        ]
+    if node.level:
+        package_parts = list(path.relative_to(SRC.parent).parent.parts)
+        base = package_parts[:len(package_parts) - (node.level - 1)]
+        if not base or base[0] != 'daecore':
+            return []
+        prefix = '.'.join(base)
+        if node.module:
+            return [f'{prefix}.{node.module}']
+        return [f'{prefix}.{alias.name}' for alias in node.names]
+    module = node.module or ''
+    if module == 'daecore':
+        return [f'daecore.{alias.name}' for alias in node.names]
+    if module.startswith('daecore.'):
+        return [module]
+    return []
+
+
+_COMPOUND_BLOCKS = (
+    ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor,
+    ast.While, ast.Match, ast.ClassDef,
+)
+
+
+def iter_module_level_statements(body):
+    """Statements governed by module-level package layering: the module body and every
+    block nested in it through ``if``/``try``/``with``/``for``/``while``/
+    ``match`` and class bodies (``TYPE_CHECKING`` and guarded imports included),
+    never a function or method body. Both the layering guard and the function-local
+    edge ratchet walk with this, so one definition of "module level" holds."""
+    for stmt in body:
+        yield stmt
+        if not isinstance(stmt, _COMPOUND_BLOCKS):
+            continue
+        for field in ('body', 'orelse', 'finalbody'):
+            yield from iter_module_level_statements(getattr(stmt, field, ()) or ())
+        for handler in getattr(stmt, 'handlers', ()):
+            yield from iter_module_level_statements(handler.body)
+        for case in getattr(stmt, 'cases', ()):
+            yield from iter_module_level_statements(case.body)
+
+
+def source_package_of(path: Path) -> str:
+    rel = path.relative_to(SRC)
+    return rel.parts[0] if len(rel.parts) > 1 else rel.stem
+
+
+def target_package_of(target: str) -> str:
+    parts = target.split('.')
+    return parts[1] if len(parts) > 1 else '(root)'
+
+
+def _is_leaf_package(package: str) -> bool:
+    return package in ROOT_LEAVES
+
+
+def package_import_edges() -> tuple[
+    dict[tuple[str, str], set[str]], dict[tuple[str, str], set[str]],
+]:
+    """``(module-level, function-local)`` package edges with their source files.
+
+    A function-local edge is any import nested inside a function or method
+    body; module-level edges include class bodies and ``if``/``try`` guarded imports, the
+    ``TYPE_CHECKING`` blocks among them, exactly as the layering guard counts
+    them, so the two guards describe one module-level order.
+    """
+    module_level: dict[tuple[str, str], set[str]] = {}
+    function_local: dict[tuple[str, str], set[str]] = {}
+    for path in source_python_files():
+        src_pkg = source_package_of(path)
+        if _is_leaf_package(src_pkg):
+            continue
+        tree = ast.parse(path.read_text(encoding='utf-8', errors='replace'))
+        top_level = set(iter_module_level_statements(tree.body))
+        rel = path.relative_to(SRC).as_posix()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Import | ast.ImportFrom):
+                continue
+            bucket = module_level if node in top_level else function_local
+            for target in resolve_import_target(path, node):
+                dst_pkg = target_package_of(target)
+                if dst_pkg == src_pkg or _is_leaf_package(dst_pkg) or dst_pkg == '(root)':
+                    continue
+                bucket.setdefault((src_pkg, dst_pkg), set()).add(rel)
+    return module_level, function_local
+
+
+def _reachable(graph: dict[str, set[str]], start: str) -> set[str]:
+    seen: set[str] = set()
+    frontier = [start]
+    while frontier:
+        node = frontier.pop()
+        for child in graph.get(node, ()):
+            if child not in seen:
+                seen.add(child)
+                frontier.append(child)
+    return seen
+
+
+def reverse_function_local_edges() -> dict[str, list[str]]:
+    """Function-local package edges that run against the module-level order.
+
+    A pair that exists only inside function bodies, ``A -> B``, while ``A`` is
+    reachable from ``B`` through module-level edges closes a cycle the
+    module-level layering guard cannot see. Pairs that also exist at module
+    level are that guard's concern, not this one's. Keyed ``"A->B"`` with the
+    source files that carry the hidden direction.
+    """
+    module_level, function_local = package_import_edges()
+    graph: dict[str, set[str]] = {}
+    for src, dst in module_level:
+        graph.setdefault(src, set()).add(dst)
+    return {
+        f'{src}->{dst}': sorted(files)
+        for (src, dst), files in sorted(function_local.items())
+        if (src, dst) not in module_level and src in _reachable(graph, dst)
+    }
+
+
+# ---------------------------------------------------------------------------
+# Private-name reach: where tests cross a module's interface
+# ---------------------------------------------------------------------------
+
+_REACH_ROOTS = ('daecore', '_daecore_entry', 'scripts', 'build_release')
+
+
+def _is_private_name(name: str) -> bool:
+    return name.startswith('_') and not (name.startswith('__') and name.endswith('__'))
+
+
+def _is_constant_name(name: str) -> bool:
+    stripped = name.lstrip('_')
+    return bool(stripped) and stripped.isupper()
+
+
+def _module_of(dotted: str) -> str:
+    """Strip trailing class/function segments: the module is the run of
+    segments that do not start with an uppercase letter."""
+    keep = []
+    for part in dotted.split('.'):
+        if part and part[0].isupper():
+            break
+        keep.append(part)
+    return '.'.join(keep) if keep else dotted
+
+
+def _string(node: ast.AST) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+class _PrivateReachVisitor(ast.NodeVisitor):
+    """Private names of source modules that one test file patches, imports, or
+    reads as attributes. Resolution follows import aliases only; a module
+    object obtained any other way (a file-loaded copy, a fixture) is not
+    attributed, so this measures what the import graph can see."""
+
+    def __init__(self) -> None:
+        self.aliases: dict[str, str] = {}
+        self.reach: set[tuple[str, str]] = set()
+        self.class_enclosing: dict[str, str] | None = None
+
+    def _visit_scope(self, node) -> None:
+        # Decorators, defaults, annotations, and class bases are evaluated in
+        # the defining scope, before parameters or body imports can shadow it.
+        for field, value in ast.iter_fields(node):
+            if field == 'body':
+                continue
+            if isinstance(value, ast.AST):
+                self.visit(value)
+            elif isinstance(value, list):
+                for child in value:
+                    if isinstance(child, ast.AST):
+                        self.visit(child)
+        outer = self.aliases
+        enclosing = self.class_enclosing
+        lexical = outer if enclosing is None else enclosing
+        self.aliases = lexical.copy()
+        # A class namespace is not a closure for its methods or nested classes.
+        self.class_enclosing = lexical if isinstance(node, ast.ClassDef) else None
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            args = node.args
+            parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+            parameters.extend(arg for arg in (args.vararg, args.kwarg) if arg is not None)
+            for arg in parameters:
+                self.aliases.pop(arg.arg, None)
+        try:
+            for statement in node.body:
+                self.visit(statement)
+        finally:
+            self.aliases = outer
+            self.class_enclosing = enclosing
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_scope(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_scope(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._visit_scope(node)
+
+    def _record(self, target: str | None, name: str | None) -> None:
+        if not target:
+            return
+        if name is None:
+            target, _, name = target.rpartition('.')
+        if not target or not name or not target.startswith(_REACH_ROOTS):
+            return
+        if _is_private_name(name) and not _is_constant_name(name):
+            self.reach.add((_module_of(target), name))
+
+    @staticmethod
+    def _unparse(node: ast.AST) -> str:
+        try:
+            return ast.unparse(node)
+        except Exception:  # noqa: BLE001 - an unparseable target is not module reach
+            return ''
+
+    def _resolve(self, node: ast.AST) -> str | None:
+        text = self._unparse(node)
+        if not text:
+            return None
+        head, _, rest = text.partition('.')
+        if head in self.aliases:
+            base = self.aliases[head]
+            return f'{base}.{rest}' if rest else base
+        return None
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            local = alias.asname or alias.name.split('.')[0]
+            self.aliases[local] = alias.name if alias.asname else alias.name.split('.')[0]
+        self.generic_visit(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        module = node.module or ''
+        if node.level:
+            module = '.' * node.level + module
+        for alias in node.names:
+            local = alias.asname or alias.name
+            self.aliases[local] = f'{module}.{alias.name}' if module else alias.name
+            if module.startswith(_REACH_ROOTS):
+                self._record(module, alias.name)
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        # Only the few call shapes that can patch a name are unparsed; the
+        # attribute or name of the callee is the cheap filter for everything
+        # else in the tree.
+        func = node.func
+        attr = (
+            func.attr if isinstance(func, ast.Attribute)
+            else func.id if isinstance(func, ast.Name) else ''
+        )
+        if isinstance(func, ast.Name) and func.id in self.aliases:
+            attr = self.aliases[func.id].rsplit('.', 1)[-1]
+        args = node.args
+        if attr in {'setattr', 'delattr'} and isinstance(func, ast.Attribute) and args:
+            literal = _string(args[0])
+            if literal is not None:
+                self._record(literal, None)
+            elif len(args) >= 2 and _string(args[1]) is not None:
+                self._record(self._resolve(args[0]), _string(args[1]))
+        elif attr == 'setattr' and isinstance(func, ast.Name) and len(args) >= 2:
+            if _string(args[1]) is not None:
+                self._record(self._resolve(args[0]), _string(args[1]))
+        elif attr == 'patch' and args and _string(args[0]) is not None:
+            if (self._resolve(func) or self._unparse(func)).endswith('patch'):
+                self._record(_string(args[0]), None)
+        elif attr == 'object' and len(args) >= 2 and _string(args[1]) is not None:
+            if (self._resolve(func) or self._unparse(func)).endswith('patch.object'):
+                self._record(self._resolve(args[0]), _string(args[1]))
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if _is_private_name(node.attr):
+            base = self._resolve(node.value)
+            if base and base.startswith(_REACH_ROOTS) and _module_of(base) == base:
+                self._record(base, node.attr)
+        self.generic_visit(node)
+
+
+def private_reach_by_module() -> dict[str, dict[str, list[str]]]:
+    """``{source module: {private name: [test files]}}`` across ``tests/``.
+
+    Behaviour-level names only: uppercase constants are excluded because
+    ``docs/test-discipline.md`` permits pinning costs and timeouts.
+    """
+    reach: dict[str, dict[str, set[str]]] = {}
+    for path in sorted((REPO / 'tests').rglob('*.py')):
+        if '__pycache__' in path.parts:
+            continue
+        tree = ast.parse(path.read_text(encoding='utf-8', errors='replace'))
+        visitor = _PrivateReachVisitor()
+        visitor.visit(tree)
+        rel = path.relative_to(REPO).as_posix()
+        for module, name in visitor.reach:
+            reach.setdefault(module, {}).setdefault(name, set()).add(rel)
+    return {
+        module: {name: sorted(files) for name, files in sorted(names.items())}
+        for module, names in sorted(reach.items())
+    }

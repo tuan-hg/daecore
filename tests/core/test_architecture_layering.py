@@ -1,7 +1,8 @@
 """Package-layering contract — the tree structure is an enforced invariant.
 
 ``ALLOWED`` records each package's permitted module-level non-leaf imports.
-Root leaf modules (``ROOT_LEAVES``) are freely importable
+Relative imports (``from ..cli import data``) resolve to the same edges as
+absolute ones. Root leaf modules (``ROOT_LEAVES``) are freely importable
 and are asserted to import no daecore code themselves, so they never appear
 as targets in the table. The one exception is ``relay``: the stdlib-only
 wire-contract owner imports nothing, and other leaves may import it so home
@@ -13,7 +14,9 @@ A new module-level edge outside this table is an architecture change, not a
 convenience: update the table AND docs/ARCHITECTURE.md ("Package layering")
 in the same commit, deliberately. The table is also checked in the reverse
 direction — an ``ALLOWED`` entry with no live edge must be removed, so the
-contract can never drift into aspiration.
+contract can never drift into aspiration. Function-local imports stay outside
+this table; ``tests/architecture/test_import_edges.py`` ratchets the ones whose
+reverse is a module-level edge.
 """
 from __future__ import annotations
 
@@ -21,28 +24,14 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.architecture import _census
+
 SRC = Path(__file__).resolve().parents[2] / "src" / "daecore"
 
 # Root modules with zero daecore imports; leaves stay out of the edge table.
-ROOT_LEAVES = {
-    "_atomic_file",
-    "_branding",
-    "_exclusive_lock",
-    "_version",
-    "document_formats",
-    "envconf",
-    "evidence_identity",
-    "filesystem_walk",
-    "health_readiness", "json_records",
-    "model_ids",
-    "paths",
-    "relay",
-    "schema_versions",
-    "sqlite_identity",
-    "subprocesses",
-    "term",
-    "time_utils",
-}
+# The census owns the set so this guard and the function-local edge ratchet
+# describe one layering.
+ROOT_LEAVES = _census.ROOT_LEAVES
 
 # Leaves other leaves may import at module level. Each must itself import no
 # daecore code at all, so leaf-to-leaf edges cannot form a cycle.
@@ -72,6 +61,8 @@ ALLOWED: dict[str, set[str]] = {
     },
     # Operator plane: CLI may wire to any subsystem it fronts. Sentinel
     # probes are call-time imports now — no module-level edge remains.
+    # package_install: the update verb resolves runtime executables through
+    # the installer's pip helper at module level (cli/update_commands.py).
     "cli": {
         "assurance",
         "backup",
@@ -80,6 +71,7 @@ ALLOWED: dict[str, set[str]] = {
         "doctor",
         "memory",
         "operations",
+        "package_install",
         "reports",
         "security",
         "setup",
@@ -144,7 +136,10 @@ ALLOWED: dict[str, set[str]] = {
         "storage",
         "workspace",
     },
-    # operations: host/configuration mutation guards on setup writers.
+    # operations: host/configuration mutation guards on setup writers. The
+    # setup shell's use of the CLI's designed-verb parser and data rendering
+    # is call-time only (cli fronts setup at module level); the reverse pair
+    # is recorded in tests/architecture/_baselines, not admitted here.
     "setup": {
         "agent_use",
         "assurance",
@@ -163,36 +158,17 @@ ALLOWED: dict[str, set[str]] = {
 }
 
 
-def _iter_module_level_stmts(body):
-    """Module-level statements, descending into if/try blocks (TYPE_CHECKING,
-    guarded imports) but never into function or class bodies."""
-    for node in body:
-        yield node
-        if isinstance(node, ast.If):
-            yield from _iter_module_level_stmts(node.body)
-            yield from _iter_module_level_stmts(node.orelse)
-        elif isinstance(node, ast.Try):
-            yield from _iter_module_level_stmts(node.body)
-            for handler in node.handlers:
-                yield from _iter_module_level_stmts(handler.body)
-            yield from _iter_module_level_stmts(node.orelse)
-            yield from _iter_module_level_stmts(node.finalbody)
-
-
 def _daecore_imports(path: Path) -> set[str]:
+    """Absolute ``daecore.*`` targets of every module-level import, relative
+    spellings resolved against the importing module's package. The census
+    owns the walk (compound module-level blocks included, function and class
+    bodies excluded) so this guard and the function-local edge ratchet count
+    one module-level order."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found: set[str] = set()
-    for node in _iter_module_level_stmts(tree.body):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == "daecore" or alias.name.startswith("daecore."):
-                    found.add(alias.name)
-        elif isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            if mod == "daecore":
-                found.update(f"daecore.{alias.name}" for alias in node.names)
-            elif mod.startswith("daecore."):
-                found.add(mod)
+    for node in _census.iter_module_level_statements(tree.body):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            found.update(_census.resolve_import_target(path, node))
     return found
 
 
