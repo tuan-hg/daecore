@@ -1,0 +1,535 @@
+"""Runtime custody: the relay copy and the seed launcher follow the selected runtime.
+
+Every test crosses the custody interface (``daecore.daemon.runtime``): a
+runtime root on disk goes in, the stable relay copy, the seed's entry module,
+or a currency report comes out. Nothing here reaches a private helper.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from daecore.daemon import runtime
+from daecore.paths import relay_script_path
+
+pytestmark = pytest.mark.usefixtures('host_configuration_authority')
+
+
+def _site(venv: Path, layout: str = 'nt') -> Path:
+    site = venv / (
+        'Lib/site-packages' if layout == 'nt' else 'lib/python3.12/site-packages'
+    )
+    site.mkdir(parents=True, exist_ok=True)
+    return site
+
+
+def _runtime_with_relay(root: Path, relay_body: bytes, layout: str = 'nt') -> Path:
+    """A managed runtime root carrying ``daecore/relay.py`` under site-packages."""
+    relay = _site(root, layout) / 'daecore' / 'relay.py'
+    relay.parent.mkdir(parents=True, exist_ok=True)
+    relay.write_bytes(relay_body)
+    return relay
+
+
+def _entry_module(site: Path, protocol: int) -> Path:
+    entry = site / '_daecore_entry.py'
+    entry.write_text(f'LAUNCHER_PROTOCOL_VERSION = {protocol}\n', encoding='utf-8')
+    return entry
+
+
+def _console_wrapper(path: Path, seed: Path, *, target: bytes = b'_daecore_entry') -> Path:
+    """A distlib-style Windows console wrapper whose shebang names ``seed``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        b'binary-prefix#!' + str(seed / 'Scripts' / 'python.exe').encode()
+        + b'\nPK\x03\x04from ' + target + b' import main\n'
+    )
+    return path
+
+
+def _point_at(home: Path, target: Path) -> None:
+    """Select ``target`` through the home's runtime pointer."""
+    pointer = home / 'runtime' / 'current'
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    pointer.write_text(str(target) + '\n', encoding='utf-8')
+
+
+def _stub_protocol() -> int:
+    import _daecore_entry
+
+    return _daecore_entry.LAUNCHER_PROTOCOL_VERSION
+
+
+class RelaySourceResolutionTests:
+    def test_running_relay_is_the_imported_relay(self):
+        import daecore.relay as real_relay
+
+        assert runtime.running_relay_source() == Path(real_relay.__file__).resolve()
+
+    @pytest.mark.parametrize('layout', ['nt', 'posix'])
+    def test_managed_runtime_layouts_resolve_by_path(self, tmp_path, layout):
+        relay = _runtime_with_relay(tmp_path / 'rt', b'# relay\n', layout)
+
+        assert runtime.relay_source(tmp_path / 'rt') == relay
+
+    def test_selected_relay_follows_the_pointer(self, monkeypatch, tmp_path):
+        """Hosts reach the daemon the pointer selects, so the relay they
+        launch is that runtime's, whichever runtime resolves the plan."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        selected = _runtime_with_relay(tmp_path / 'runtime' / 'daecore-2', b'# selected relay\n')
+        _point_at(tmp_path, selected.parents[3])
+
+        assert runtime.selected_relay_source() == selected
+
+    def test_selected_relay_is_the_running_relay_without_a_pointer(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+
+        assert runtime.selected_relay_source() == runtime.running_relay_source()
+
+    def test_selected_relay_refuses_an_incomplete_selection(self, monkeypatch, tmp_path):
+        """A pointer at a directory with no relay is a broken selection; no
+        other relay is substituted for it."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        incomplete = tmp_path / 'runtime' / 'daecore-2'
+        incomplete.mkdir(parents=True)
+        _point_at(tmp_path, incomplete)
+
+        with pytest.raises(runtime.RuntimeCustodyError, match='does not contain daecore/relay.py'):
+            runtime.selected_relay_source()
+
+    def test_root_without_a_relay_is_refused(self, tmp_path):
+        (tmp_path / 'empty').mkdir()
+
+        with pytest.raises(runtime.RuntimeCustodyError, match='does not contain daecore/relay.py'):
+            runtime.relay_source(tmp_path / 'empty')
+
+
+class StableRelayPublicationTests:
+    """Activation publishes the candidate relay before switching runtimes."""
+
+    def test_publish_copies_the_runtime_relay_to_the_stable_path(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
+        _runtime_with_relay(candidate, b'# relay v2 -- stdlib-only\n')
+
+        published = runtime.publish_relay(candidate)
+
+        assert published == relay_script_path()
+        assert published.read_bytes() == b'# relay v2 -- stdlib-only\n'
+
+    def test_publish_overwrites_across_repeated_updates(self, monkeypatch, tmp_path):
+        """A later update must replace the stable copy with the NEW runtime's
+        relay body, never keep the first one and ship stale relay code."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        for version, body in (('0.2.0', b'# relay v2\n'), ('0.3.0', b'# relay v3\n')):
+            candidate = tmp_path / 'runtime' / f'daecore-{version}'
+            _runtime_with_relay(candidate, body)
+            runtime.publish_relay(candidate)
+
+        assert relay_script_path().read_bytes() == b'# relay v3\n'
+
+    def test_candidate_without_a_relay_is_refused(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
+        candidate.mkdir(parents=True)
+
+        with pytest.raises(RuntimeError, match='does not contain daecore/relay.py'):
+            runtime.publish_relay(candidate)
+
+        assert not relay_script_path().exists()
+
+    def test_publish_finds_a_posix_lib64_site_packages_layout(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
+        relay = candidate / 'lib64/python3.12/site-packages/daecore/relay.py'
+        relay.parent.mkdir(parents=True)
+        relay.write_bytes(b'# lib64 relay\n')
+
+        runtime.publish_relay(candidate)
+
+        assert relay_script_path().read_bytes() == b'# lib64 relay\n'
+
+    def test_interrupted_publication_leaves_the_prior_copy_intact(self, monkeypatch, tmp_path):
+        """A failed copy preserves the previously published relay and leaves
+        no temp file; the next publication replaces cleanly."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        stable = relay_script_path()
+        stable.parent.mkdir(parents=True, exist_ok=True)
+        old_body = b'# old relay body -- must survive an interrupted refresh\n'
+        stable.write_bytes(old_body)
+        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
+        _runtime_with_relay(candidate, b'# new relay body\n')
+
+        def _boom(*args, **kwargs):
+            raise OSError('disk full before publication')
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, 'fsync', _boom)
+            with pytest.raises(RuntimeError, match='could not atomically publish'):
+                runtime.publish_relay(candidate)
+
+        assert stable.read_bytes() == old_body
+        assert [p for p in stable.parent.iterdir() if p != stable] == []
+
+        runtime.publish_relay(candidate)
+
+        assert stable.read_bytes() == b'# new relay body\n'
+        assert [p for p in stable.parent.iterdir() if p != stable] == []
+
+
+class SelectedRelayPublicationTests:
+    """Setup publishes only the bytes its approved plan froze."""
+
+    @pytest.fixture
+    def selected(self, monkeypatch, tmp_path) -> Path:
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        relay = _runtime_with_relay(tmp_path / 'runtime' / 'daecore-2', b'# approved relay\n')
+        _point_at(tmp_path, relay.parents[3])
+        return relay
+
+    def test_publishes_the_selected_relay_that_still_hashes_as_approved(self, selected):
+        approved = hashlib.sha256(selected.read_bytes()).hexdigest()
+
+        published = runtime.publish_selected_relay(
+            approved_sha256=approved, expected_destination_sha256=None,
+        )
+
+        assert published == relay_script_path()
+        assert published.read_bytes() == b'# approved relay\n'
+
+    def test_refuses_a_source_that_changed_after_approval(self, selected):
+        approved = hashlib.sha256(selected.read_bytes()).hexdigest()
+        selected.write_bytes(b'# a relay nobody approved\n')
+
+        with pytest.raises(runtime.RuntimeCustodyError, match='changed after the approved plan'):
+            runtime.publish_selected_relay(
+                approved_sha256=approved, expected_destination_sha256=None,
+            )
+
+        assert not relay_script_path().exists()
+
+    def test_refuses_a_stable_copy_another_writer_published_meanwhile(self, selected):
+        """The plan saw no stable copy (or one with a known digest); a copy
+        that differs at publication belongs to another writer and stays."""
+        approved = hashlib.sha256(selected.read_bytes()).hexdigest()
+        stable = relay_script_path()
+        stable.parent.mkdir(parents=True)
+        stable.write_bytes(b'# published by an activation in between\n')
+
+        with pytest.raises(runtime.RuntimeCustodyError, match='stable relay copy .* changed'):
+            runtime.publish_selected_relay(
+                approved_sha256=approved, expected_destination_sha256=None,
+            )
+        with pytest.raises(runtime.RuntimeCustodyError, match='stable relay copy .* changed'):
+            runtime.publish_selected_relay(
+                approved_sha256=approved,
+                expected_destination_sha256=hashlib.sha256(b'# what the plan saw\n').hexdigest(),
+            )
+
+        assert stable.read_bytes() == b'# published by an activation in between\n'
+
+        runtime.publish_selected_relay(
+            approved_sha256=approved,
+            expected_destination_sha256=hashlib.sha256(stable.read_bytes()).hexdigest(),
+        )
+
+        assert stable.read_bytes() == b'# approved relay\n'
+
+
+class SeedLauncherTests:
+    @pytest.mark.parametrize("protocol", [0, -1, True])
+    def test_invalid_target_protocol_never_replaces_the_seed(self, tmp_path, protocol):
+        seed, target = tmp_path / 'seed', tmp_path / 'target'
+        seed_entry = _entry_module(_site(seed), _stub_protocol())
+        original = seed_entry.read_bytes()
+        _entry_module(_site(target), protocol)
+        launcher = _console_wrapper(tmp_path / 'daecore.exe', seed)
+
+        with pytest.raises(runtime.RuntimeCustodyError, match='invalid'):
+            runtime.refresh_seed_launcher(target, launcher_executable=launcher)
+
+        assert seed_entry.read_bytes() == original
+
+    def test_refresh_copies_and_verifies_only_the_entry_module(self, tmp_path):
+        seed = tmp_path / 'seed'
+        target = tmp_path / 'runtime' / 'daecore-2'
+        seed_entry = _entry_module(_site(seed), 1)
+        target_entry = _entry_module(_site(target), 2)
+        launcher = _console_wrapper(tmp_path / 'daecore.exe', seed)
+
+        before = runtime.inspect_seed_launcher(launcher_executable=launcher)
+        assert before.seed_venv == seed
+        assert before.protocol_version == 1
+        assert before.current is False
+
+        result = runtime.refresh_seed_launcher(target, launcher_executable=launcher)
+
+        assert result.current is True
+        assert result.protocol_version == 2
+        assert seed_entry.read_bytes() == target_entry.read_bytes()
+
+    def test_refresh_refuses_a_wrapper_owned_by_the_old_cli(self, tmp_path):
+        seed = tmp_path / 'seed'
+        target = tmp_path / 'runtime' / 'daecore-2'
+        seed_entry = _entry_module(_site(seed), 1)
+        _entry_module(_site(target), 2)
+        launcher = _console_wrapper(tmp_path / 'daecore.exe', seed, target=b'daecore.cli')
+
+        with pytest.raises(RuntimeError, match='does not target _daecore_entry'):
+            runtime.refresh_seed_launcher(target, launcher_executable=launcher)
+
+        assert seed_entry.read_text(encoding='utf-8') == 'LAUNCHER_PROTOCOL_VERSION = 1\n'
+
+    def test_publish_refreshes_the_target_protocol_even_when_the_seed_is_current(
+        self, tmp_path, monkeypatch,
+    ):
+        seed, target = tmp_path / 'seed', tmp_path / 'target'
+        protocol = _stub_protocol()
+        seed_entry = _entry_module(_site(seed), protocol)
+        target_entry = _entry_module(_site(target), protocol + 1)
+        _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
+        monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
+        assert runtime.inspect_seed_launcher().current
+
+        published = runtime.publish_seed_launcher(target)
+
+        assert published is not None and published.current
+        assert published.protocol_version == protocol + 1
+        assert seed_entry.read_bytes() == target_entry.read_bytes()
+
+    def test_publish_is_a_no_op_without_a_managed_pipx_seed(self, tmp_path, monkeypatch):
+        """Direct venv and source invocations have no handoff to maintain."""
+        monkeypatch.delenv(runtime.SEED_ENV_VAR, raising=False)
+        monkeypatch.setattr(sys, 'executable', str(tmp_path / 'plain' / 'Scripts' / 'python.exe'))
+        target = tmp_path / 'target'
+        _entry_module(_site(target), _stub_protocol())
+
+        assert runtime.publish_seed_launcher(target) is None
+
+    def test_publish_reports_a_seed_it_cannot_refresh(self, tmp_path, monkeypatch):
+        seed = tmp_path / 'seed'
+        _entry_module(_site(seed), 1)
+        _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed, target=b'daecore.cli')
+        monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
+        target = tmp_path / 'target'
+        _entry_module(_site(target), 2)
+
+        with pytest.raises(runtime.RuntimeCustodyError, match='reinstall the pipx launcher'):
+            runtime.publish_seed_launcher(target)
+
+    def test_inspection_uses_the_recorded_seed(self, tmp_path, monkeypatch):
+        """The seed the entry stub recorded is the one inspected; nothing on
+        the ambient PATH is consulted."""
+        seed = tmp_path / 'seed'
+        _entry_module(_site(seed), _stub_protocol())
+        launcher = _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
+        monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
+
+        status = runtime.inspect_seed_launcher()
+
+        assert status.launcher_executable == launcher
+        assert status.seed_venv == seed
+        assert status.current is True
+
+    def test_inspection_does_not_hide_a_missing_recorded_seed_launcher(self, tmp_path, monkeypatch):
+        seed = tmp_path / 'seed'
+        monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
+
+        status = runtime.inspect_seed_launcher()
+
+        assert status.launcher_executable == seed / 'Scripts' / 'daecore.exe'
+        assert status.current is False
+        assert 'unreadable' in status.detail
+
+    def test_first_managed_update_recognizes_its_own_pipx_seed(self, tmp_path, monkeypatch):
+        seed = tmp_path / 'seed'
+        _entry_module(_site(seed), _stub_protocol())
+        launcher = _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
+        (seed / 'pipx_metadata.json').write_text(json.dumps({
+            'main_package': {'apps': ['daecore.exe']},
+        }), encoding='utf-8')
+        monkeypatch.delenv(runtime.SEED_ENV_VAR, raising=False)
+        monkeypatch.setattr(sys, 'executable', str(seed / 'Scripts' / 'python.exe'))
+
+        status = runtime.inspect_seed_launcher()
+
+        assert status.launcher_executable == launcher
+        assert status.seed_venv == seed
+        assert status.current is True
+
+    @pytest.mark.parametrize('line_ending', [b'\n', b'\r\n', b'\n\r\n'])
+    def test_distlib_parser_ignores_shebang_bytes_inside_the_zip(self, tmp_path, line_ending):
+        seed = tmp_path / 'seed'
+        _entry_module(_site(seed), _stub_protocol())
+        launcher = tmp_path / 'daecore.exe'
+        launcher.write_bytes(
+            b'binary-prefix#!' + str(seed / 'Scripts' / 'python.exe').encode()
+            + line_ending + b'PK\x03\x04from _daecore_entry import main\n'
+            + b'zip-metadata#!not-an-interpreter\n'
+        )
+
+        status = runtime.inspect_seed_launcher(launcher_executable=launcher)
+
+        assert status.seed_venv == seed
+        assert status.current is True
+
+    def test_protocol_mismatch_does_not_claim_a_newer_seed_is_older(self, tmp_path):
+        seed = tmp_path / 'seed'
+        _entry_module(_site(seed), 3)
+        launcher = _console_wrapper(tmp_path / 'daecore.exe', seed)
+
+        status = runtime.inspect_seed_launcher(launcher_executable=launcher, expected_protocol=2)
+
+        assert status.current is False
+        assert 'does not match required 2' in status.detail
+        assert 'older' not in status.detail
+
+    @pytest.mark.parametrize('separator', [b'', b'\nintervening-content\n'])
+    def test_distlib_parser_requires_only_line_endings_before_the_zip(self, tmp_path, separator):
+        launcher = tmp_path / 'daecore.exe'
+        launcher.write_bytes(
+            b'binary-prefix#!' + str(tmp_path / 'seed/Scripts/python.exe').encode()
+            + separator + b'PK\x03\x04from _daecore_entry import main\n'
+        )
+
+        status = runtime.inspect_seed_launcher(launcher_executable=launcher)
+
+        assert status.seed_venv is None
+        assert not status.current
+
+
+class ArtifactCurrencyTests:
+    """The read-only report Doctor and ``daecore update`` consult."""
+
+    @pytest.fixture(autouse=True)
+    def _no_pipx_seed(self, monkeypatch, tmp_path):
+        monkeypatch.delenv(runtime.SEED_ENV_VAR, raising=False)
+        monkeypatch.setattr(sys, 'executable', str(tmp_path / 'plain' / 'Scripts' / 'python.exe'))
+
+    def test_matching_relay_copy_without_a_seed_is_current(self, tmp_path):
+        home = tmp_path / 'home'
+        root = home / 'runtime' / 'daecore-1'
+        _runtime_with_relay(root, b'# relay\n')
+        stable = relay_script_path(home)
+        stable.parent.mkdir(parents=True)
+        stable.write_bytes(b'# relay\n')
+
+        report = runtime.artifact_currency(root, home=home)
+
+        assert report.stale == ()
+        assert report.relay.current is True
+        assert report.launcher.applicable is False
+
+    def test_missing_or_different_relay_copy_is_stale(self, tmp_path):
+        home = tmp_path / 'home'
+        root = home / 'runtime' / 'daecore-1'
+        _runtime_with_relay(root, b'# relay v2\n')
+
+        missing = runtime.artifact_currency(root, home=home)
+        stable = relay_script_path(home)
+        stable.parent.mkdir(parents=True)
+        stable.write_bytes(b'# relay v1\n')
+        differs = runtime.artifact_currency(root, home=home)
+
+        assert missing.stale == ('relay',) and 'missing' in missing.relay.detail
+        assert differs.stale == ('relay',) and 'differs' in differs.relay.detail
+
+    def test_runtime_without_a_relay_cannot_be_assessed(self, tmp_path):
+        """No relay to compare against is not staleness: stale names a
+        republication that such a root cannot satisfy, so the report says why
+        the relay was not assessed instead."""
+        root = tmp_path / 'home' / 'runtime' / 'daecore-1'
+        root.mkdir(parents=True)
+
+        report = runtime.artifact_currency(root, home=tmp_path / 'home')
+
+        assert report.stale == ()
+        assert report.unassessable == ('relay',)
+        assert report.relay.applicable and not report.relay.assessed
+        assert 'does not contain daecore/relay.py' in report.relay.detail
+        # The verdict was decided by absence, so the places the relay could
+        # appear are inputs: its arrival must invalidate a cached verdict.
+        assert root / 'Lib' / 'site-packages' / 'daecore' / 'relay.py' in report.inputs
+
+    def test_report_names_its_files_and_discovery_directories(self, tmp_path):
+        home = tmp_path / 'home'
+        root = home / 'runtime' / 'daecore-1'
+        source = _runtime_with_relay(root, b'# relay\n')
+        stable = relay_script_path(home)
+        stable.parent.mkdir(parents=True)
+        stable.write_bytes(b'# relay\n')
+
+        report = runtime.artifact_currency(root, home=home)
+
+        assert set(report.inputs) == {
+            stable, source, root, root / 'lib', root / 'lib64', root / 'Lib',
+            root / 'Lib/site-packages', tmp_path / 'plain/pipx_metadata.json',
+        }
+
+    def test_launcher_is_assessed_against_the_runtime_entry_protocol(self, tmp_path, monkeypatch):
+        home = tmp_path / 'home'
+        root = home / 'runtime' / 'daecore-1'
+        _runtime_with_relay(root, b'# relay\n')
+        stable = relay_script_path(home)
+        stable.parent.mkdir(parents=True)
+        stable.write_bytes(b'# relay\n')
+        seed = tmp_path / 'seed'
+        _entry_module(_site(seed), 7)
+        _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
+        monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
+
+        _entry_module(_site(root), 8)
+        behind = runtime.artifact_currency(root, home=home)
+        _entry_module(_site(root), 7)
+        current = runtime.artifact_currency(root, home=home)
+
+        assert behind.stale == ('launcher',)
+        assert behind.launcher.applicable and 'does not match required 8' in behind.launcher.detail
+        assert current.stale == ()
+        assert current.launcher.current is True
+
+    def test_runtime_without_an_entry_module_cannot_prove_the_launcher(self, tmp_path, monkeypatch):
+        home = tmp_path / 'home'
+        root = home / 'runtime' / 'daecore-1'
+        _runtime_with_relay(root, b'# relay\n')
+        stable = relay_script_path(home)
+        stable.parent.mkdir(parents=True)
+        stable.write_bytes(b'# relay\n')
+        seed = tmp_path / 'seed'
+        _entry_module(_site(seed), 7)
+        _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
+        monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
+
+        report = runtime.artifact_currency(root, home=home)
+
+        assert report.stale == ()
+        assert report.unassessable == ('launcher',)
+        assert report.launcher.applicable and not report.launcher.assessed
+        assert 'no readable _daecore_entry module' in report.launcher.detail
+        assert _site(root) / '_daecore_entry.py' in report.inputs
+
+    def test_a_missing_seed_entry_module_is_still_an_input(self, tmp_path, monkeypatch):
+        """The refresh that repairs a stale launcher creates the seed's entry
+        module; a cached verdict keyed on the files that existed would never
+        notice it, so the would-be path is an input from the start."""
+        home = tmp_path / 'home'
+        root = home / 'runtime' / 'daecore-1'
+        _runtime_with_relay(root, b'# relay\n')
+        stable = relay_script_path(home)
+        stable.parent.mkdir(parents=True)
+        stable.write_bytes(b'# relay\n')
+        _entry_module(_site(root), 7)
+        seed = tmp_path / 'seed'
+        _site(seed)  # site-packages exists, the entry module does not
+        _console_wrapper(seed / 'Scripts' / 'daecore.exe', seed)
+        monkeypatch.setenv(runtime.SEED_ENV_VAR, str(seed))
+
+        report = runtime.artifact_currency(root, home=home)
+
+        assert report.stale == ('launcher',)
+        assert _site(seed) / '_daecore_entry.py' in report.inputs

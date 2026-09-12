@@ -4,9 +4,9 @@ Only ``daecore update`` may install code. The daemon may refresh a bounded
 release notice in the background, but that path can only update
 ``~/.daecore/update-state.json``; it cannot build, flip, restart, or otherwise
 change a runtime. This module owns candidate construction — the side-by-side
-staging primitive, its validation probes, and the stable relay/seed-launcher
-publication — while the journaled pointer/record activation itself is owned
-by ``daecore.daemon.activation``.
+staging primitive and its validation probes — while the journaled
+pointer/record activation is owned by ``daecore.daemon.activation`` and the
+stable relay copy and pipx seed launcher by ``daecore.daemon.runtime``.
 
 In-place ``pipx upgrade`` would overwrite the running venv on disk;
 Python's lazy module loading means the running daemon would hit
@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import relay
-from daecore._atomic_file import _fsync_parent, atomic_copy_file, atomic_write_bytes
+from daecore._atomic_file import _fsync_parent, atomic_write_bytes
 from daecore.daemon._version_util import parse_version_tuple
 from daecore.daemon.filelock import (
     HeldFileLock,
@@ -969,9 +969,9 @@ def _runtime_is_complete(venv_dir: Path) -> bool:
     Daecore distribution before it can recover an active pointer. Dependency
     completeness is NOT proven here: the activation owner's candidate
     validation (import probe plus ``pip check``) runs against every staged or
-    reused candidate before it can activate, and the launcher's own target
-    re-validation (``mcp_launcher._target_has_daecore``) is the net that
-    catches a broken pointer target before a daemon spawns against it.
+    reused candidate before it can activate, and daemon process control's
+    own target re-validation is the net that catches a broken pointer target
+    before a daemon spawns against it.
     """
     sub = 'Scripts' if sys.platform == 'win32' else 'bin'
     suffix = '.exe' if sys.platform == 'win32' else ''
@@ -986,62 +986,6 @@ def _same_path(a: Path, b: Path) -> bool:
         return a.resolve() == b.resolve()
     except OSError:
         return a == b
-
-
-def refresh_stable_relay(target_dir: Path) -> None:
-    """Publish the candidate runtime's ``relay.py`` to the stable,
-    GC-immune path host MCP configs point at (``daecore.paths.relay_script_path``).
-
-    The activation owner journals the replacement and publishes it immediately
-    before every runtime flip, so a relay-code change ships with the daemon the
-    pointer is about to select. New relay processes are barred by
-    ``update.lock`` during this window, while already running relays keep
-    their in-memory code. Any uncommitted transition republishes the exact
-    predecessor relay before clearing its journal.
-
-    Located by path arithmetic under ``target_dir``, never by import: this
-    process may still have an OLDER runtime's modules loaded, so ``import
-    daecore.relay`` here could silently resolve to the WRONG
-    copy -- and the relay module itself must stay import-free of ``daecore``
-    regardless of who is copying it. Mirrors ``_seed_dist_version``'s
-    Windows/POSIX site-packages discovery.
-
-    This is part of activation, not best-effort: demand lifetime depends on the
-    shipped relay holding its conversation lease. Missing source bytes or a
-    failed publication raises and leaves the runtime pointer unchanged. The
-    copy itself is atomic (see
-    :func:`daecore._atomic_file.atomic_copy_file`) so a daemon reading the stable path mid-refresh
-    never observes a half-written file, and an interrupted refresh never
-    corrupts the relay the just-swapped daemon is still serving through.
-    """
-    require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
-    site_dirs = [target_dir / 'Lib' / 'site-packages']  # Windows venv layout
-    try:
-        for base in ('lib', 'lib64'):
-            site_dirs.extend(sorted(
-                (target_dir / base).glob('python*/site-packages')
-            ))
-    except OSError:
-        pass
-    source = None
-    for site in site_dirs:
-        candidate = site / 'daecore' / 'relay.py'
-        if candidate.is_file():
-            source = candidate
-            break
-    if source is None:
-        raise RuntimeError(
-            f'candidate runtime does not contain daecore/relay.py: '
-            f'{target_dir}'
-        )
-    try:
-        from daecore.paths import relay_script_path
-        dest = relay_script_path()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise RuntimeError(f'cannot prepare the stable relay destination: {exc}') from exc
-    if not atomic_copy_file(source, dest):
-        raise RuntimeError(f'could not atomically publish the stable relay to {dest}')
 
 
 def update_in_progress() -> bool:
@@ -1059,19 +1003,6 @@ def _current_package_version() -> str:
         return '0.0.0'
 
 
-SEED_ENV_VAR = 'DAECORE_SEED_VENV'
-"""Set by the pipx entry stub when it re-execs into the active runtime: the
-absolute path of the seed venv the invocation came through.
-
-The redirect otherwise hides external package-manager updates forever: after
-a `pipx upgrade`/`pipx install --force` the seed carries new code but
-`runtime/current` still names the old runtime, every invocation lands in the
-old code, and fingerprint detection runs THERE — where the stored
-fingerprints match its own package, so nothing reads as drifted. Carrying
-the seed identity across the redirect lets the running runtime compare
-versions and report the drift; convergence stays on the managed path
-(`daecore update` installs side-by-side and flips as usual)."""
-
 UPDATE_CONVERGENCE_ENV_VAR = 'DAECORE_UPDATE_CONVERGENCE'
 """Mark a candidate-runtime child launched by the live update coordinator.
 
@@ -1079,306 +1010,6 @@ The disabled-command gate accepts this marker only while ``update.lock`` is
 owned by a live process, and only for the closed set of post-commit convergence
 operations. The marker alone is never an override.
 """
-
-
-@dataclass(frozen=True)
-class SeedDrift:
-    """The pipx seed carries a NEWER base version than the active runtime.
-
-    Only the newer direction is drift: an external install put code in the
-    seed that the pointer redirect hides. The seed being OLDER is the
-    designed steady state of side-by-side updates — the managed updater
-    flips ``runtime/current`` and never touches the seed venv, so after the
-    first update the seed trails the runtime for the install's lifetime.
-    Reporting that would WARN forever with a "fix" that cannot converge it.
-    """
-
-    seed_version: str
-    active_version: str
-
-
-@dataclass(frozen=True)
-class SeedLauncherStatus:
-    """Read-only status of the stable console handoff owned by pipx."""
-
-    launcher_executable: Path | None
-    seed_venv: Path | None
-    entry_path: Path | None
-    protocol_version: int | None
-    expected_protocol: int
-    wrapper_current: bool
-    current: bool
-    detail: str
-
-
-def _entry_protocol(path: Path) -> int | None:
-    """Read the launcher's integer protocol without executing seed code."""
-    import ast
-
-    try:
-        tree = ast.parse(path.read_text(encoding='utf-8'))
-    except (OSError, SyntaxError, UnicodeError):
-        return None
-    for node in tree.body:
-        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
-            continue
-        target = node.targets[0]
-        if (
-            isinstance(target, ast.Name)
-            and target.id == 'LAUNCHER_PROTOCOL_VERSION'
-            and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, int)
-            and not isinstance(node.value.value, bool)
-        ):
-            return node.value.value
-    return None
-
-
-def _site_package_dirs(venv: Path) -> list[Path]:
-    candidates = [venv / 'Lib' / 'site-packages']
-    try:
-        candidates.extend(sorted((venv / 'lib').glob('python*/site-packages')))
-    except OSError:
-        pass
-    return candidates
-
-
-def _entry_module_path(venv: Path, *, require_existing: bool) -> Path | None:
-    candidates = _site_package_dirs(venv)
-    for site in candidates:
-        candidate = site / '_daecore_entry.py'
-        if candidate.is_file():
-            return candidate
-    if not require_existing:
-        for site in candidates:
-            if site.is_dir():
-                return site / '_daecore_entry.py'
-    return None
-
-
-def _launcher_seed_venv(launcher: Path) -> tuple[Path | None, bool, str]:
-    """Resolve a console wrapper's interpreter and owner from its bytes.
-
-    Distlib's Windows launcher stores the shebang immediately before its zip
-    payload; POSIX console scripts put the same shebang on line one. Anchor the
-    Windows marker to the zip header instead of searching from the end: arbitrary
-    zip metadata may contain the two bytes ``#!``.
-    """
-    try:
-        payload = launcher.read_bytes()
-    except OSError as exc:
-        return None, False, f'launcher is unreadable: {exc}'
-    wrapper_current = b'_daecore_entry' in payload
-    if payload.startswith(b'#!'):
-        marker = 0
-        end = payload.find(b'\n', marker)
-    else:
-        zip_header = payload.find(b'PK\x03\x04')
-        marker = payload.rfind(b'#!', 0, zip_header) if zip_header >= 0 else -1
-        end = payload.find(b'\n', marker) if marker >= 0 else -1
-        # Windows distlib can append CRLF to a shebang already ending in LF.
-        # Accept its extra line ending, but no intervening script or metadata.
-        if end < 0 or end >= zip_header or payload[end + 1:zip_header] not in (b'', b'\r\n'):
-            marker = -1
-    if marker < 0:
-        return None, wrapper_current, 'launcher interpreter marker is missing'
-    if end < 0:
-        return None, wrapper_current, 'launcher interpreter marker is incomplete'
-    try:
-        raw_python = payload[marker + 2:end].decode('utf-8').strip().strip('"')
-    except UnicodeDecodeError:
-        return None, wrapper_current, 'launcher interpreter marker is not UTF-8'
-    if not raw_python:
-        return None, wrapper_current, 'launcher interpreter path is empty'
-    python = Path(raw_python)
-    return python.parent.parent, wrapper_current, 'launcher interpreter resolved'
-
-
-def _expected_launcher_protocol() -> int:
-    import _daecore_entry
-
-    value = getattr(_daecore_entry, 'LAUNCHER_PROTOCOL_VERSION', None)
-    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-        raise RuntimeError('the active runtime does not publish a launcher protocol')
-    return value
-
-
-def _recorded_seed_venv() -> Path | None:
-    """Resolve the pipx seed without consulting ambient command lookup.
-
-    Redirected runtimes receive the exact seed in ``DAECORE_SEED_VENV``. On
-    the first managed update there is no redirect yet, so accept the current
-    interpreter's venv only when pipx metadata names Daecore as its main app.
-    """
-    if seed_path := (os.environ.get(SEED_ENV_VAR) or '').strip():
-        return Path(seed_path)
-    candidate = Path(sys.executable).resolve().parent.parent
-    metadata_path = candidate / 'pipx_metadata.json'
-    try:
-        payload = json.loads(metadata_path.read_text(encoding='utf-8'))
-        apps = payload['main_package']['apps']
-    except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError):
-        return None
-    normalized = {str(app).lower() for app in apps} if isinstance(apps, list) else set()
-    return candidate if normalized.intersection({'daecore', 'daecore.exe'}) else None
-
-
-def inspect_seed_launcher(
-    *,
-    launcher_executable: str | Path | None = None,
-    expected_protocol: int | None = None,
-) -> SeedLauncherStatus:
-    """Inspect the stable pipx handoff without importing its Daecore package."""
-    expected = expected_protocol or _expected_launcher_protocol()
-    if launcher_executable is not None:
-        resolved = Path(launcher_executable)
-    elif (seed := _recorded_seed_venv()) is not None:
-        resolved = seed / (
-            'Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore'
-        )
-    else:
-        resolved = None
-    if resolved is None:
-        return SeedLauncherStatus(
-            None, None, None, None, expected, False, False,
-            'this invocation did not come through a managed pipx seed',
-        )
-    seed, wrapper_current, detail = _launcher_seed_venv(resolved)
-    if seed is None:
-        return SeedLauncherStatus(
-            resolved, None, None, None, expected, wrapper_current, False, detail,
-        )
-    entry = _entry_module_path(seed, require_existing=True)
-    protocol = _entry_protocol(entry) if entry is not None else None
-    current = wrapper_current and protocol == expected
-    if not wrapper_current:
-        detail = 'console wrapper does not target _daecore_entry'
-    elif entry is None:
-        detail = f'launcher entry module is missing from {seed}'
-    elif protocol is None:
-        detail = f'launcher protocol is unreadable at {entry}'
-    elif protocol != expected:
-        detail = f'launcher protocol {protocol} does not match required {expected}'
-    else:
-        detail = f'launcher protocol {protocol} is current'
-    return SeedLauncherStatus(
-        resolved, seed, entry, protocol, expected, wrapper_current, current, detail,
-    )
-
-
-def refresh_seed_launcher(
-    target_runtime: Path,
-    *,
-    launcher_executable: str | Path | None = None,
-) -> SeedLauncherStatus:
-    """Atomically refresh only the pipx handoff module from ``target_runtime``.
-
-    The pipx environment deliberately remains a seed. Its package version and
-    optional dependencies are not a second runtime contract; only the tiny
-    stdlib entry module and generated console wrapper must stay compatible.
-    """
-    source = _entry_module_path(target_runtime, require_existing=True)
-    if source is None:
-        raise RuntimeError(
-            f'the managed runtime at {target_runtime} has no _daecore_entry module'
-        )
-    expected = _entry_protocol(source)
-    if expected is None:
-        raise RuntimeError(f'the managed launcher module at {source} is invalid')
-    before = inspect_seed_launcher(
-        launcher_executable=launcher_executable,
-        expected_protocol=expected,
-    )
-    if before.seed_venv is None:
-        raise RuntimeError(before.detail)
-    if not before.wrapper_current:
-        raise RuntimeError(
-            f'{before.detail}; the stable console wrapper does not target '
-            '_daecore_entry — reinstall the pipx launcher once'
-        )
-    destination = _entry_module_path(before.seed_venv, require_existing=False)
-    if destination is None:
-        raise RuntimeError(
-            f'could not locate site-packages in launcher seed {before.seed_venv}'
-        )
-    require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
-    if not atomic_copy_file(source, destination):
-        raise RuntimeError(f'could not atomically refresh launcher module {destination}')
-    after = inspect_seed_launcher(
-        launcher_executable=before.launcher_executable,
-        expected_protocol=expected,
-    )
-    if not after.current:
-        raise RuntimeError(f'launcher verification failed: {after.detail}')
-    return after
-
-
-def _base_version(version: str) -> str:
-    """PEP 440 public part. A `+local` label (e.g. the `+src<hash>` a
-    source-tree install stamps) names a variant of the SAME release, so it
-    never counts as seed drift."""
-    return version.split('+', 1)[0]
-
-
-def _seed_dist_version(venv: Path) -> str | None:
-    """Version of the daecore distribution installed in ``venv``, read from
-    the ``daecore-<version>.dist-info`` directory name under site-packages.
-
-    A pure filesystem probe: nothing is executed or imported from the
-    foreign venv, so a newer (or broken) seed can never crash the running
-    process. None when the venv or its dist-info cannot be found.
-    """
-    candidates = [venv / 'Lib' / 'site-packages']  # Windows venv layout
-    try:
-        candidates.extend(sorted((venv / 'lib').glob('python*/site-packages')))  # POSIX
-    except OSError:
-        pass
-    for site in candidates:
-        try:
-            infos = sorted(site.glob('daecore-*.dist-info'))
-        except OSError:
-            continue
-        for info in infos:
-            version = info.name[len('daecore-'):-len('.dist-info')]
-            if version:
-                return version
-    return None
-
-
-def detect_seed_drift(environ: dict | None = None) -> SeedDrift | None:
-    """Detect a pipx seed whose base version is NEWER than the running runtime.
-
-    Returns None when the process was not redirected through the entry stub
-    (``DAECORE_SEED_VENV`` unset — direct venv runs, the private
-    ``python -m daecore.cli`` boundary, tests), when the seed version cannot
-    be read or ordered, or when the seed is the same release or older.
-    Public ``python -m daecore`` now uses the entry stub and carries the same
-    seed evidence as the console script. Older-or-equal is not drift: the
-    managed updater advances the runtime and never the seed, so the seed
-    trailing the runtime is the permanent steady state after the first
-    update — only a NEWER seed means an external install landed code the
-    pointer redirect would otherwise hide forever.
-    """
-    env = environ if environ is not None else os.environ
-    seed_path = (env.get(SEED_ENV_VAR) or '').strip()
-    if not seed_path:
-        return None
-    seed_version = _seed_dist_version(Path(seed_path))
-    if not seed_version:
-        return None
-    active = _current_package_version()
-    if _base_version(seed_version) == _base_version(active):
-        return None
-    try:
-        seed_newer = (
-            parse_version_tuple(_base_version(seed_version))
-            > parse_version_tuple(_base_version(active))
-        )
-    except Exception:  # noqa: BLE001 — unorderable versions cannot claim drift
-        return None
-    if not seed_newer:
-        return None
-    return SeedDrift(seed_version=seed_version, active_version=active)
 
 
 def _default_create_venv(target_dir: Path) -> None:
@@ -1435,7 +1066,6 @@ __all__ = [
     'CHANGELOG_URL',
     'DEFAULT_POLL_INTERVAL_SEC',
     'InstallOutcome',
-    'SeedLauncherStatus',
     'POLL_TIMEOUT_SEC',
     'PYPI_JSON_URL',
     'UPDATE_STATE_SCHEMA_VERSION',
@@ -1448,7 +1078,6 @@ __all__ = [
     'committed_revision',
     'default_runtime_root',
     'install_side_by_side',
-    'inspect_seed_launcher',
     'parse_version_tuple',
     'passive_update_checks_enabled',
     'pending_update_state_path',
@@ -1456,8 +1085,6 @@ __all__ = [
     'read_update_state',
     'read_pending_update_state',
     'refresh_release_notice',
-    'refresh_stable_relay',
-    'refresh_seed_launcher',
     'remove_runtime_tree',
     'restore_update_state',
     'same_update_provenance',

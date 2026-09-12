@@ -207,7 +207,7 @@ def test_base_python_executable_none_when_not_venv(monkeypatch):
     assert render_mod._base_python_executable() is None
 
 
-def test_resolve_relay_path_finds_source_tree_relay():
+def test_resolve_relay_path_finds_the_selected_relay():
     path = render_mod._resolve_relay_path()
 
     assert path is not None

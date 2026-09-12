@@ -1,4 +1,14 @@
-"""Bounded assurance provider for runtime and configuration identity."""
+"""Bounded assurance provider for runtime and configuration identity.
+
+The runtime half reads the pointer and asks runtime custody whether the
+selected runtime carries a relay and whether the stable relay copy and the
+pipx launcher still match it. Missing artifacts in a structurally valid
+runtime are report-only failures; they cannot enter the pointer-only repair.
+A stale artifact is reported for attention and names
+``daecore update`` as the fix; nothing here repairs it. The custody verdict
+is reused while the files it was read from are unchanged, so the periodic
+monitor stats a handful of paths instead of re-reading the relays.
+"""
 from __future__ import annotations
 
 import os
@@ -31,6 +41,49 @@ class RuntimeConfigurationProvider:
         self._home = Path(home)
         self._document_loader = document_loader
         self._clock = clock
+        # (runtime root, stat signature of the files custody read, verdict)
+        self._artifacts_memo: tuple[Path, tuple, object] | None = None
+
+    def _artifacts(self, target: Path, artifact_currency):
+        """Custody's currency verdict for ``target``, reused while unchanged.
+
+        The verdict names the files it was read from; when every one of them
+        still has the same identity, size, and modification time and the
+        selection is the same root, the previous verdict stands.
+        """
+        memo = self._artifacts_memo
+        if memo is None or memo[0] != target:
+            # First sight of this selection: one read to learn which files the
+            # verdict depends on; nothing is vouched for yet.
+            artifacts = artifact_currency(target, home=self._home)
+            self._artifacts_memo = (target, None, artifacts)
+            return artifacts
+        _target, signature, known = memo
+        if signature is not None and self._signature(known.inputs) == signature:
+            return known
+        # The signature is taken BEFORE the one read it vouches for. A file
+        # replaced between the two is older than its signature, so the next
+        # observation sees a mismatch and reads again; a signature taken after
+        # the read could describe the replacement while the verdict described
+        # the original, and that stale verdict would then be reused. Never more
+        # than one read per observation.
+        signature = self._signature(known.inputs)
+        artifacts = artifact_currency(target, home=self._home)
+        vouched = signature if tuple(artifacts.inputs) == tuple(known.inputs) else None
+        self._artifacts_memo = (target, vouched, artifacts)
+        return artifacts
+
+    @staticmethod
+    def _signature(paths) -> tuple:
+        signature = []
+        for path in paths:
+            try:
+                stat = path.stat()
+            except OSError:
+                signature.append((str(path), None))
+                continue
+            signature.append((str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns))
+        return tuple(signature)
 
     def observe(self, health: HealthContract) -> ProviderResult:
         if health.provider_id != self.provider_id:
@@ -73,13 +126,45 @@ class RuntimeConfigurationProvider:
         pointer = self._home / "runtime" / "current"
         pointer_present = os.path.lexists(pointer)
         if pointer_present:
-            from daecore.daemon.runtime import pointer_target
+            from daecore.daemon.runtime import (
+                artifact_currency,
+                is_managed_runtime,
+                pointer_target,
+            )
 
-            if pointer_target(pointer.parent) is None:
+            target = pointer_target(pointer.parent)
+            if target is None:
                 return self._result(
                     ObservationVerdict.FAIL,
                     "runtime_pointer_broken",
                     {"configuration_files": 1, "runtime_pointer": 1},
+                )
+            artifacts = self._artifacts(target, artifact_currency)
+            if artifacts.unassessable:
+                # The pointer repair proves only interpreter/distribution
+                # structure. It would call an otherwise valid target repaired
+                # while missing host artifacts still fail this observation.
+                return self._result(
+                    ObservationVerdict.FAIL,
+                    "runtime_artifacts_unavailable" if is_managed_runtime(target)
+                    else "runtime_pointer_broken",
+                    {"configuration_files": 1, "runtime_pointer": 1},
+                )
+            stale = artifacts.stale
+            if stale:
+                checked = sum(
+                    state.applicable
+                    for state in (artifacts.relay, artifacts.launcher)
+                )
+                return self._result(
+                    ObservationVerdict.WARN,
+                    "runtime_artifacts_stale",
+                    {
+                        "configuration_files": 1,
+                        "runtime_pointer": 1,
+                        "stale_artifacts": len(stale),
+                        "checked_artifacts": checked,
+                    },
                 )
         return self._result(
             ObservationVerdict.PASS,

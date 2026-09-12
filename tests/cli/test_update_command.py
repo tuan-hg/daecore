@@ -17,7 +17,7 @@ from unittest import mock
 import pytest
 
 from daecore.cli import update_commands as up
-from daecore.daemon import activation, update
+from daecore.daemon import activation, runtime, update
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 _REFRESH_ACTION = up._ReconcileAction('schema', ('refresh', '--all'))
@@ -55,15 +55,10 @@ def _committed_transition(requests, promoted):
 
 class CmdUpdateFlowTests(unittest.TestCase):
     def setUp(self):
-        launcher_status = update.SeedLauncherStatus(
-            launcher_executable=None,
-            seed_venv=None,
-            entry_path=None,
-            protocol_version=None,
-            expected_protocol=2,
-            wrapper_current=False,
-            current=False,
-            detail='no launcher in unit test',
+        artifacts = runtime.RuntimeArtifacts(
+            runtime_root=Path('runtime'),
+            relay=runtime.ArtifactState(True, True, 'current in unit test'),
+            launcher=runtime.ArtifactState(False, False, 'no launcher in unit test'),
         )
         from daecore.inference import profile as execution_profile
         from daecore.inference.profile.contracts import HardwareSnapshot
@@ -101,8 +96,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
             ),
             mock.patch.object(up, '_published_code_current', return_value=True),
             mock.patch(
-                'daecore.daemon.update.inspect_seed_launcher',
-                return_value=launcher_status,
+                'daecore.daemon.runtime.artifact_currency',
+                return_value=artifacts,
             ),
             # A published-runtime flow is reachable only when an index resolved
             # this runtime; the test interpreter has no daecore distribution.
@@ -213,8 +208,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
                 patches.enter_context(mock.patch.object(
                     up, '_templates_current', return_value=True,
                 ))
-                patches.enter_context(mock.patch.object(
-                    up, '_refresh_stable_launcher', return_value=None,
+                patches.enter_context(mock.patch(
+                    'daecore.daemon.runtime.publish_seed_launcher', return_value=None,
                 ))
                 patches.enter_context(mock.patch.object(
                     up, '_published_code_current', return_value=False,
@@ -918,7 +913,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
              mock.patch.object(up, '_templates_current', return_value=True), \
              mock.patch.object(up, '_remaining_reconcile_rules', return_value=[]), \
              mock.patch.object(up, '_assurance_intent_reconciliation_pending', return_value=False), \
-             mock.patch.object(au, 'detect_seed_drift', return_value=None), \
+             mock.patch('daecore.daemon.runtime.detect_seed_drift', return_value=None), \
              mock.patch.object(au, 'acquire_update_lock') as update_lock, \
              mock.patch(
                  'daecore.daemon.activation.run_update_transition') as transition, \
@@ -956,6 +951,56 @@ class CmdUpdateFlowTests(unittest.TestCase):
         transition.assert_not_called()
         self.assertTrue(any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls)
         self.assertEqual(len(calls), 1, calls)   # the setup refresh only — no install pipeline
+
+    def test_current_runtime_artifact_publication_controls_the_update_verdict(self):
+        from daecore.cli import exit_codes
+
+        for artifact in ('relay', 'launcher'):
+            for assessed in (True, False):
+                for fails in (False, True):
+                    with self.subTest(artifact=artifact, assessed=assessed, fails=fails):
+                        with tempfile.TemporaryDirectory() as tmp:
+                            root = Path(tmp) / 'runtime' / 'daecore-1'
+                            self._write_execution_profile('cpu', root)
+                            states = {
+                                'relay': runtime.ArtifactState(True, True, 'current'),
+                                'launcher': runtime.ArtifactState(True, True, 'current'),
+                            }
+                            states[artifact] = runtime.ArtifactState(
+                                True, False, 'pending', assessed=assessed,
+                            )
+                            report = runtime.RuntimeArtifacts(root, **states)
+                            published = root / f'{artifact}-published'
+
+                            def publish(target, expected=root, fails=fails, published=published):
+                                self.assertEqual(target, expected)
+                                if fails:
+                                    raise runtime.RuntimeCustodyError('publication refused')
+                                published.parent.mkdir(parents=True, exist_ok=True)
+                                published.write_bytes(b'published')
+
+                            stdout, stderr = io.StringIO(), io.StringIO()
+                            with mock.patch.object(runtime, 'current_target', return_value=root), \
+                                 mock.patch.object(runtime, 'artifact_currency', return_value=report), \
+                                 mock.patch.object(runtime, 'publish_relay' if artifact == 'relay'
+                                                   else 'publish_seed_launcher', side_effect=publish), \
+                                 mock.patch.object(up, '_venv_root', return_value=root), \
+                                 mock.patch.object(up, '_templates_current', return_value=True), \
+                                 mock.patch.object(up, '_remaining_reconcile_rules', return_value=[]), \
+                                 mock.patch.object(up, '_assurance_intent_reconciliation_pending', return_value=False), \
+                                 mock.patch.object(activation, 'run_update_transition') as transition, \
+                                 mock.patch.object(up, '_run') as child, \
+                                 mock.patch('sys.stdout', stdout), mock.patch('sys.stderr', stderr):
+                                rc = up.cmd_update(self._args())
+
+                            self.assertEqual(rc, exit_codes.FAILED if fails else exit_codes.OK)
+                            self.assertEqual(published.exists(), not fails)
+                            if fails:
+                                self.assertIn('the MCP relay' if artifact == 'relay'
+                                              else 'the Daecore command', stdout.getvalue())
+                                self.assertIn('publication refused', stderr.getvalue())
+                            transition.assert_not_called()
+                            child.assert_not_called()
 
     def test_stale_template_refresh_failure_exits_nonzero(self):
         with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \

@@ -58,7 +58,7 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
              mock.patch.object(up, '_build_source_wheels', return_value=contextlib.nullcontext(None)), \
              mock.patch.object(up, '_installed_version', return_value='9.9.8'), \
              mock.patch('daecore.daemon.runtime.current_target', return_value=None), \
-             mock.patch('daecore.daemon.update.detect_seed_drift', return_value=None), \
+             mock.patch('daecore.daemon.runtime.detect_seed_drift', return_value=None), \
              mock.patch(
                  'daecore.daemon.update.poll_pypi_latest',
                  return_value=daemon_update.VersionPollResult(latest_version='9.9.9'),

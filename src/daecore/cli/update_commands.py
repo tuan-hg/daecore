@@ -512,24 +512,6 @@ def _converge_data_migrations(
     return outcome.status == 'committed', None if outcome.status == 'committed' else outcome.detail
 
 
-def _refresh_stable_launcher(target_runtime: Path) -> str | None:
-    """Refresh the small pipx handoff module, not a second full runtime."""
-    from daecore.daemon import update
-
-    try:
-        status = update.inspect_seed_launcher()
-    except RuntimeError as exc:
-        return str(exc)
-    if status.launcher_executable is None:
-        # Direct venv/source invocations have no pipx handoff to maintain.
-        return None
-    try:
-        update.refresh_seed_launcher(target_runtime)
-    except RuntimeError as exc:
-        return str(exc)
-    return None
-
-
 def _run(
     cmd: list[str],
     *,
@@ -873,6 +855,7 @@ def _update_receipt(
 def _unfinished_update_detail(
     *,
     host_rc: int = 0,
+    relay_error: str | None = None,
     launcher_error: str | None = None,
     migration_error: str | None = None,
     intent_error: str | None = None,
@@ -882,6 +865,8 @@ def _unfinished_update_detail(
     unfinished: list[str] = []
     if host_rc:
         unfinished.append('agent connections')
+    if relay_error is not None:
+        unfinished.append('the MCP relay')
     if launcher_error is not None:
         unfinished.append('the Daecore command')
     if migration_error is not None:
@@ -1328,7 +1313,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock, build_resources: ExitS
 
     seed_drift = None
     try:
-        seed_drift = update.detect_seed_drift()
+        seed_drift = runtime.detect_seed_drift()
     except Exception:  # noqa: BLE001 — a seed probe must never wedge update
         seed_drift = None
     if seed_drift is not None:
@@ -1347,15 +1332,17 @@ def _cmd_update(args, *, activate_flow=None, update_lock, build_resources: ExitS
         )
         runtime_repair_pending = True
 
-    try:
-        launcher_status = update.inspect_seed_launcher()
-        launcher_pending = (
-            current_rt is not None
-            and launcher_status.launcher_executable is not None
-            and not launcher_status.current
-        )
-    except RuntimeError:
-        launcher_pending = current_rt is not None
+    # The stable relay copy and the pipx launcher must follow the active
+    # runtime; custody reports which of them fell behind. An owned artifact
+    # the runtime cannot vouch for is attempted too, so its publication fails
+    # in the receipt instead of the update reporting success around it.
+    launcher_pending = False
+    relay_pending = False
+    if current_rt is not None:
+        artifacts = runtime.artifact_currency(current_rt)
+        pending_artifacts = {*artifacts.stale, *artifacts.unassessable}
+        launcher_pending = 'launcher' in pending_artifacts
+        relay_pending = 'relay' in pending_artifacts
 
     templates_stale = False
     reconcile_pending = False
@@ -1381,6 +1368,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock, build_resources: ExitS
         and not accelerator_pending
         and not runtime_repair_pending
         and not launcher_pending
+        and not relay_pending
         and not intent_pending
         and not profile_state_pending
         and not embedding_execution_change
@@ -1444,9 +1432,21 @@ def _cmd_update(args, *, activate_flow=None, update_lock, build_resources: ExitS
                     'daecore setup --refresh-templates --yes --force',
                     stream=sys.stdout,
                 )
+        relay_error: str | None = None
+        if relay_pending and current_rt is not None:
+            try:
+                runtime.publish_relay(current_rt)
+            except RuntimeError as exc:
+                relay_error = str(exc)
+                term.step(
+                    'fail', 'MCP relay update', detail=relay_error,
+                    stream=sys.stderr,
+                )
         if launcher_pending and current_rt is not None:
-            launcher_error = _refresh_stable_launcher(current_rt)
-            if launcher_error is not None:
+            try:
+                runtime.publish_seed_launcher(current_rt)
+            except RuntimeError as exc:
+                launcher_error = str(exc)
                 term.step(
                     'fail', 'Daecore command update', detail=launcher_error,
                     stream=sys.stderr,
@@ -1476,12 +1476,14 @@ def _cmd_update(args, *, activate_flow=None, update_lock, build_resources: ExitS
             )
         if (
             setup_rc != 0
+            or relay_error is not None
             or launcher_error is not None
             or migration_error is not None
             or intent_error is not None
         ):
             detail = _unfinished_update_detail(
                 host_rc=setup_rc,
+                relay_error=relay_error,
                 launcher_error=launcher_error,
                 migration_error=migration_error,
                 intent_error=intent_error,
@@ -1750,7 +1752,11 @@ def _cmd_update(args, *, activate_flow=None, update_lock, build_resources: ExitS
         )
 
     _stage('apply', 'Updating the Daecore command', 'keeping the stable command current')
-    launcher_error = _refresh_stable_launcher(new_venv)
+    launcher_error: str | None = None
+    try:
+        runtime.publish_seed_launcher(new_venv)
+    except RuntimeError as exc:
+        launcher_error = str(exc)
     if launcher_error is not None:
         term.step(
             'fail', 'Daecore command update', detail=launcher_error,

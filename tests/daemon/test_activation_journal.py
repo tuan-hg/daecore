@@ -907,7 +907,7 @@ def test_daemon_boot_abandons_a_transition_that_never_moved(tmp_path, monkeypatc
     _journal(tmp_path, old=old, new=new, previous=_record('cpu.r2', str(old)))
     _point_runtime_at(tmp_path, old)
     monkeypatch.setattr(
-        'daecore.daemon.update.refresh_stable_relay', lambda _target: None,
+        'daecore.daemon.runtime.publish_relay', lambda _target: None,
     )
 
     assert activation.recover_at_daemon_boot() == ('abandoned', None)
@@ -927,7 +927,7 @@ def test_daemon_boot_resumes_a_restoring_journal_from_the_old_pointer(
     )
     _point_runtime_at(tmp_path, old)
     monkeypatch.setattr(
-        'daecore.daemon.update.refresh_stable_relay', lambda _target: None,
+        'daecore.daemon.runtime.publish_relay', lambda _target: None,
     )
 
     assert activation.recover_at_daemon_boot() == ('restored', None)

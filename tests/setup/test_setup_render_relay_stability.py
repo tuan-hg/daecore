@@ -7,8 +7,8 @@ side-by-side updater keeps only 2 runtimes (current + rollback) and GCs older
 ones, so after two version flips a host wired against a since-swept runtime
 dangles ("cannot connect to Daecore MCP server"). The fix: host configs point
 at the STABLE, version-independent ``daecore.paths.relay_script_path()``
-(``<home>/relay/mcp_relay.py``), which ``daecore setup`` provisions and
-``daecore update`` refreshes after every flip.
+(``<home>/relay/mcp_relay.py``), which runtime custody publishes for
+``daecore setup`` and before every runtime flip.
 """
 from __future__ import annotations
 
@@ -91,50 +91,6 @@ class RendererEmitsStablePathTests:
         )
 
         assert render_mod._daecore_cli_command() == fallback
-
-
-class SetupProvisionsStableRelayTests:
-    """The setup-provisioning function writes the stable relay copy."""
-
-    def test_provision_stable_relay_copies_source_bytes(self, monkeypatch, tmp_path):
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'dhome'))
-        from daecore.setup.execute import provision_stable_relay
-
-        fake_source = tmp_path / 'runtime-src' / 'mcp_relay.py'
-        fake_source.parent.mkdir(parents=True)
-        fake_source.write_bytes(b'# stdlib-only relay body\n')
-
-        dest = provision_stable_relay(source=fake_source)
-
-        assert dest == relay_script_path()
-        assert dest.is_file()
-        assert dest.read_bytes() == fake_source.read_bytes()
-
-    def test_provision_stable_relay_default_source_is_the_real_installed_relay(
-        self, monkeypatch, tmp_path,
-    ):
-        """With no explicit `source`, the function imports the CURRENTLY
-        active `daecore.relay` and copies ITS OWN file -- in this
-        test process, the real source-tree module."""
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'dhome'))
-        import daecore.relay as real_relay
-        from daecore.setup.execute import provision_stable_relay
-
-        dest = provision_stable_relay()
-
-        source_bytes = Path(real_relay.__file__).read_bytes()
-        assert dest == relay_script_path()
-        assert dest.is_file()
-        assert dest.read_bytes() == source_bytes
-
-    def test_provision_stable_relay_missing_source_is_best_effort_none(self, monkeypatch, tmp_path):
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'dhome'))
-        from daecore.setup.execute import provision_stable_relay
-
-        result = provision_stable_relay(source=tmp_path / 'does-not-exist.py')
-
-        assert result is None
-        assert not relay_script_path().exists()
 
 
 class SetupCliProvisionsStableRelayEndToEndTests:
@@ -220,7 +176,12 @@ class SetupCliFailsWhenRelayProvisioningFailsTests:
 
         codex_home = self._wire_fake_home(monkeypatch, tmp_path)
         self._force_relay_branch(monkeypatch, tmp_path)
-        monkeypatch.setattr(cli, 'provision_stable_relay', lambda **kwargs: None)
+        from daecore.daemon import runtime
+
+        def _refuse(**_kw):
+            raise runtime.RuntimeCustodyError('publication refused for the test')
+
+        monkeypatch.setattr(runtime, 'publish_selected_relay', _refuse)
 
         rc = cli.main(['--host', 'codex', '--yes'])
 
@@ -248,60 +209,10 @@ class SetupCliFailsWhenRelayProvisioningFailsTests:
         assert relay_script_path().is_file()
 
 
-class ProvisionStableRelayIsAtomicTests:
-    """A relay copy interrupted mid-write must never corrupt the stable
-    path -- readers only ever see the untouched prior file or the fully
-    written new one, never a partial file."""
-
-    def test_interrupted_copy_leaves_prior_file_intact(self, monkeypatch, tmp_path):
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'dhome'))
-        from daecore.setup.execute import provision_stable_relay
-
-        stable = relay_script_path()
-        stable.parent.mkdir(parents=True, exist_ok=True)
-        stable.write_bytes(b'# prior relay body\n')
-
-        fake_source = tmp_path / 'runtime-src' / 'mcp_relay.py'
-        fake_source.parent.mkdir(parents=True)
-        fake_source.write_bytes(b'# new relay body\n')
-
-        def _boom(*args, **kwargs):
-            raise OSError('disk full before publication')
-
-        with monkeypatch.context() as mp:
-            mp.setattr(os, 'fsync', _boom)
-            result = provision_stable_relay(source=fake_source)
-
-        assert result is None
-        assert stable.read_bytes() == b'# prior relay body\n', (
-            'an interrupted copy must never leave a partial/corrupt file at the destination'
-        )
-        leftovers = [p for p in stable.parent.iterdir() if p != stable]
-        assert leftovers == [], f'interrupted copy left temp file(s) behind: {leftovers}'
-
-    def test_interrupted_copy_then_successful_retry_replaces_cleanly(self, monkeypatch, tmp_path):
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'dhome'))
-        from daecore.setup.execute import provision_stable_relay
-
-        fake_source = tmp_path / 'runtime-src' / 'mcp_relay.py'
-        fake_source.parent.mkdir(parents=True)
-        fake_source.write_bytes(b'# new relay body\n')
-
-        def _boom(*args, **kwargs):
-            raise OSError('disk full before publication')
-
-        with monkeypatch.context() as mp:
-            mp.setattr(os, 'fsync', _boom)
-            failed_result = provision_stable_relay(source=fake_source)
-        assert failed_result is None
-        assert not relay_script_path().exists()
-
-        result = provision_stable_relay(source=fake_source)
-
-        assert result == relay_script_path()
-        assert result.read_bytes() == b'# new relay body\n'
-        leftovers = [p for p in result.parent.iterdir() if p != result]
-        assert leftovers == [], f'successful retry left temp file(s) behind: {leftovers}'
+class AtomicCopyTests:
+    """The copy primitive custody publishes through never leaves a partial
+    file: a failed copy preserves the destination and its descriptor and
+    temp file are cleaned up."""
 
     def test_atomic_copy_mkstemp_failure_returns_false_and_preserves_dest(
         self, monkeypatch, tmp_path,

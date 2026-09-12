@@ -112,7 +112,6 @@ def test_capture_emits_write_failed_event_when_drift_persist_fails(home, monkeyp
     # is still reported).
     import daecore.reconcile as reconcile_mod
     from daecore.daemon import drift_state as ds
-    from daecore.daemon import update
 
     fake = ReconcileRule(
         name='schema', meta_key='schema_version',
@@ -128,7 +127,7 @@ def test_capture_emits_write_failed_event_when_drift_persist_fails(home, monkeyp
     monkeypatch.setattr(
         reconcile_mod, 'plan_reconciliations', lambda a, p, *, rules: rules,
     )
-    monkeypatch.setattr(update, 'detect_seed_drift', lambda environ=None: None)
+    monkeypatch.setattr('daecore.daemon.runtime.detect_seed_drift', lambda environ=None: None)
     # The persist fails — the exact fault the finding is about.
     monkeypatch.setattr(ds, 'write_snapshot', lambda snapshot, path=None: False)
 

@@ -62,6 +62,8 @@ _REASON_ACTIONS = {
     "reranker_provider_unavailable": "Run `daecore update --accelerator auto`.",
     "retrieval_generation_inconsistent": "Run `daecore refresh --all`.",
     "retrieval_generation_missing": "Run `daecore refresh --all`.",
+    "runtime_artifacts_stale": "Run `daecore update`.",
+    "runtime_artifacts_unavailable": "Run `daecore update`.",
     "runtime_pointer_broken": "Run `daecore update`.",
     "runtime_provider_execution_failed": "Run `daecore update --accelerator auto`.",
     "runtime_provider_shadowed": "Run `daecore update --accelerator auto`.",

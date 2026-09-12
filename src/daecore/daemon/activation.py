@@ -815,9 +815,9 @@ def _restore_recovered_predecessor_relay(
             "be restored"
         )
     if relay_restore is None:
-        from daecore.daemon.update import refresh_stable_relay
+        from daecore.daemon import runtime
 
-        relay_restore = refresh_stable_relay
+        relay_restore = runtime.publish_relay
     try:
         relay_restore(predecessor)
     except Exception as exc:  # noqa: BLE001 - journal remains for retry
@@ -1629,6 +1629,7 @@ def _default_snapshot_alive() -> bool:
 
 
 def _resolved_seams(seams: ActivationSeams | None) -> ActivationSeams:
+    from daecore.daemon import runtime
     from daecore.daemon import update as daemon_update
     from daecore.daemon.identity import runtime_version_for_install
 
@@ -1642,7 +1643,7 @@ def _resolved_seams(seams: ActivationSeams | None) -> ActivationSeams:
         snapshot_alive=seams.snapshot_alive or _default_snapshot_alive,
         stop_daemon=seams.stop_daemon or request_daemon_stop,
         wait_down=seams.wait_down or wait_for_daemon_absence,
-        publish_relay=seams.publish_relay or daemon_update.refresh_stable_relay,
+        publish_relay=seams.publish_relay or runtime.publish_relay,
         restart_daemon=seams.restart_daemon or restart_runtime_daemon,
         verify_daemon=seams.verify_daemon or verify_activated_daemon,
     )

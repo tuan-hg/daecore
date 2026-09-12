@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 from daecore.daemon import activation, runtime
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -39,8 +41,6 @@ def test_restore_sets_exact_target_without_leaving_a_rollback_marker(
     tmp_path, monkeypatch,
 ):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    synced = []
-    monkeypatch.setattr(runtime, '_fsync_parent', synced.append)
     first = tmp_path / 'runtime' / 'first'
     second = tmp_path / 'runtime' / 'second'
     first.mkdir(parents=True)
@@ -52,8 +52,34 @@ def test_restore_sets_exact_target_without_leaving_a_rollback_marker(
 
     assert runtime.current_target() == first.resolve()
     assert not (tmp_path / 'runtime' / 'current.rollback').exists()
-    assert tmp_path / 'runtime' / 'current' in synced
-    assert tmp_path / 'runtime' / 'current.rollback' in synced
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='directory fsync is a POSIX durability operation')
+def test_restore_flushes_both_pointer_and_rollback_directory_changes(tmp_path, monkeypatch):
+    import stat
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    first, second = tmp_path / 'runtime/first', tmp_path / 'runtime/second'
+    first.mkdir(parents=True)
+    second.mkdir()
+    with _transition_scope():
+        runtime.flip_to(first)
+        runtime.flip_to(second)
+    real_fsync = os.fsync
+    flushed_directories = []
+
+    def fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            flushed_directories.append(os.fstat(fd).st_ino)
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, 'fsync', fsync)
+    with _transition_scope():
+        runtime.restore_current_target(first)
+
+    assert runtime.current_target() == first.resolve()
+    assert not (tmp_path / 'runtime/current.rollback').exists()
+    assert flushed_directories == [(tmp_path / 'runtime').stat().st_ino] * 2
 
 
 def test_restore_none_returns_to_the_pre_managed_runtime_state(

@@ -1,9 +1,14 @@
-"""Runtime target lifecycle — ``runtime/current`` + rollback + state machine.
+"""Runtime custody — ``runtime/current`` plus the artifacts that follow it.
 
 Owns the persisted state of which runtime venv is active. Three readers
 (launcher, doctor, daemon) and two writer surfaces (explicit update,
 drain) all go through this module instead of duplicating the
 symlink-vs-text-marker, drain-sentinel, and current.rollback machinery.
+
+The package also custodies the two files outside the selected runtime that
+must agree with it: the stable relay copy hosts launch and the pipx seed
+launcher (see ``_artifacts``). Their publication, resolution, and currency
+interface is re-exported here so every consumer imports one owner.
 
 ``RuntimeState`` (6 values) is the discriminator every consumer branches
 on. Adding a new state is a breaking change — every consumer's match arm
@@ -28,6 +33,24 @@ from daecore._atomic_file import (
     _fsync_parent,
     _replace_with_retry,
     atomic_write_bytes,
+)
+from daecore.daemon.runtime._artifacts import (
+    SEED_ENV_VAR,
+    ArtifactState,
+    RuntimeArtifacts,
+    RuntimeCustodyError,
+    SeedDrift,
+    SeedLauncherStatus,
+    artifact_currency,
+    detect_seed_drift,
+    inspect_seed_launcher,
+    publish_relay,
+    publish_seed_launcher,
+    publish_selected_relay,
+    refresh_seed_launcher,
+    relay_source,
+    running_relay_source,
+    selected_relay_source,
 )
 from daecore.paths import home
 
@@ -94,8 +117,12 @@ def pointer_target(runtime_root: Path) -> Path | None:
     return _read_pointer(runtime_root / "current")
 
 
-def _has_managed_daecore_layout(target: Path) -> bool:
-    """Whether a runtime has one complete installed Daecore distribution."""
+def is_managed_runtime(target: Path) -> bool:
+    """Whether a target has an interpreter and one installed distribution.
+
+    Host artifacts have their own currency check; this is the structural
+    predicate used by runtime health and the automatic pointer repair.
+    """
     interpreter = target / (
         "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
     )
@@ -135,7 +162,7 @@ def find_repair_target() -> Path | None:
             resolved.relative_to(runtime_root)
         except (OSError, ValueError):
             continue
-        if _has_managed_daecore_layout(resolved):
+        if is_managed_runtime(resolved):
             return resolved
     return None
 
@@ -168,7 +195,7 @@ def health() -> RuntimeHealth:
 
     if target is None:
         state = RuntimeState.DOWN if pid_state is None else RuntimeState.ORPHAN
-    elif not target.exists() or not _has_managed_daecore_layout(target):
+    elif not target.exists() or not is_managed_runtime(target):
         state = RuntimeState.BROKEN
     elif (
         pid_state is not None
@@ -412,8 +439,25 @@ __all__ = [
     "RuntimeHealth",
     "current_target",
     "pointer_target",
+    "is_managed_runtime",
     "find_repair_target",
     "health",
     "flip_to",
     "restore_current_target",
+    "ArtifactState",
+    "RuntimeArtifacts",
+    "RuntimeCustodyError",
+    "SEED_ENV_VAR",
+    "SeedDrift",
+    "SeedLauncherStatus",
+    "artifact_currency",
+    "detect_seed_drift",
+    "inspect_seed_launcher",
+    "publish_relay",
+    "publish_seed_launcher",
+    "publish_selected_relay",
+    "refresh_seed_launcher",
+    "relay_source",
+    "running_relay_source",
+    "selected_relay_source",
 ]

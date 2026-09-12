@@ -22,13 +22,13 @@ installation = _installation_fixture
 DRIVER = r"""
 import json, sys
 from pathlib import Path
-from daecore.daemon import identity, update, update_transaction as tx
+from daecore.daemon import identity, runtime, update, update_transaction as tx
 from daecore.inference import accelerator, classifier
 from daecore.security import key_material
 identity.installed_payload_sha256 = lambda _: 'a' * 64
 identity.runtime_fingerprint_for_install = lambda _: 'b' * 32
 accelerator.ensure_runtime_provider = lambda *a, **kw: None
-update.refresh_stable_relay = lambda _: None
+runtime.publish_relay = lambda _: None
 key_material.provisioning_order = tuple
 from daecore.daemon.maintenance import identity as maintenance_identity
 maintenance_identity._runtime_fingerprint = lambda: 'c' * 32

@@ -219,7 +219,7 @@ def capture(
     contract); converging the drift the snapshot records belongs to the
     explicit owner commands the plan names.
     """
-    from daecore.daemon.update import detect_seed_drift
+    from daecore.daemon.runtime import detect_seed_drift
     from daecore.reconcile import (
         RECONCILE_RULES,
         eligible_rules,

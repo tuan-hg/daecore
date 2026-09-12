@@ -63,6 +63,10 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("verified_checkpoints", "verified checkpoint", "verified checkpoints", True),
         ("failed_attempts", "failed attempt", "failed attempts", False),
     ),
+    "runtime_artifacts_stale": (
+        ("stale_artifacts", "stale runtime artifact", "stale runtime artifacts", False),
+        ("checked_artifacts", "artifact checked", "artifacts checked", False),
+    ),
     "retrieval_generation_inconsistent": (
         ("config_hash_faults", "configuration mismatch", "configuration mismatches", False),
         ("fts_faults", "full-text mismatch", "full-text mismatches", False),
@@ -215,6 +219,11 @@ _REASON_MESSAGES = {
     "required_capability_disabled": "A required Daecore feature is disabled.",
     "retrieval_generation_inconsistent": "The active retrieval generation is internally inconsistent.",
     "retrieval_generation_missing": "No active retrieval generation is available.",
+    "runtime_artifacts_stale": (
+        "The stable MCP relay copy or the Daecore command launcher does not match "
+        "the active runtime."
+    ),
+    "runtime_artifacts_unavailable": "The selected runtime is missing readable host integration artifacts.",
     "runtime_pointer_broken": "The active runtime pointer does not resolve to an installed runtime.",
     "runtime_provider_execution_failed": "The configured accelerator could not execute a test inference.",
     "runtime_provider_shadowed": "Another ONNX Runtime package is masking the accelerator.",

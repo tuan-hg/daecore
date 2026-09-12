@@ -16,7 +16,7 @@ Two-line file format:
   line 2: ISO-8601 timestamp + 'Z'
 
 ``read_lock_owner`` returns ``(pid, iso_timestamp)`` or ``None``. The
-``runtime.health()`` state-resolver in ``daecore/runtime.py`` consumes
+``runtime.health()`` state-resolver in ``daecore/daemon/runtime`` consumes
 this to distinguish ``STARTING`` (lock held, no pid file yet) from
 ``UP`` (lock held + matching pid) from ``ORPHAN`` (pid file present,
 no lock — daemon crashed without cleanup).

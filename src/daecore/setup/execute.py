@@ -11,7 +11,6 @@ import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from daecore._atomic_file import atomic_write_bytes
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 
@@ -251,77 +250,3 @@ def _is_writable(path: Path) -> bool:
             return True
     except OSError:
         return False
-
-
-def provision_stable_relay(
-    *,
-    source: Path | None = None,
-    payload: bytes | None = None,
-    expected_exists: bool | None = None,
-    expected_hash: str | None = None,
-) -> Path | None:
-    """Copy the active runtime's ``relay.py`` to the stable, GC-immune path.
-
-    Host MCP configs render the relay-script arg as
-    ``daecore.paths.relay_script_path()`` -- ``<home>/relay/mcp_relay.py`` --
-    never the versioned runtime copy the side-by-side updater's ordinary GC can
-    later sweep (see ``relay_script_path``'s own docstring for the full
-    rationale). ``daecore setup`` calls this on every real (non-check,
-    non-dry-run) run so the copy exists before any host tries to launch it;
-    the activation transaction journals and publishes the candidate relay
-    before every runtime flip and restores the predecessor relay whenever the
-    transition does not commit.
-
-    ``source`` is the file to copy; defaults to the CURRENTLY IMPORTABLE
-    ``daecore.relay`` module's own file. Setup always runs INSIDE
-    the runtime whose relay should be published, so importing it here is
-    safe -- unlike the relay module itself, which must stay import-free of
-    ``daecore`` (see its own docstring).
-
-    This low-level helper reports failure as None rather than raising. The
-    resolved setup executor treats that as a failed prerequisite and withholds
-    every host write that would reference the stable path; it never publishes
-    a success-shaped host configuration pointing at a missing relay. Returns
-    the destination path on success.
-
-    The copy itself is atomic (see :func:`atomic_copy_file`): every host MCP
-    config that resolves points at this one stable path, so a reader must
-    never observe a half-written file here, and a failed copy must never
-    corrupt whatever relay was already serving those hosts.
-    """
-    require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
-    if source is None and payload is None:
-        try:
-            import daecore.relay as _relay_module
-        except ImportError:
-            return None
-        module_file = getattr(_relay_module, '__file__', None)
-        if not module_file:
-            return None
-        source = Path(module_file)
-
-    if payload is None:
-        if source is None or not source.is_file():
-            return None
-        try:
-            payload = source.read_bytes()
-        except OSError:
-            return None
-
-    from daecore.paths import relay_script_path
-    dest = relay_script_path()
-    try:
-        if expected_exists is not None:
-            actual_exists = dest.exists()
-            if actual_exists != expected_exists:
-                return None
-            if actual_exists:
-                actual_hash = hashlib.sha256(dest.read_bytes()).hexdigest()
-                if actual_hash != expected_hash:
-                    return None
-        dest.parent.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return None
-    if not atomic_write_bytes(dest, payload):
-        return None
-    return dest

@@ -832,20 +832,10 @@ def test_stable_relay_publication_requires_host_authority(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.setup.execute import provision_stable_relay
+    from daecore.daemon import runtime
 
     with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        provision_stable_relay(source=tmp_path / "missing.py")
-
-
-def test_runtime_relay_refresh_requires_host_authority(
-    isolated_control: Path,
-    tmp_path: Path,
-) -> None:
-    from daecore.daemon.update import refresh_stable_relay
-
-    with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        refresh_stable_relay(tmp_path / "missing-runtime")
+        runtime.publish_relay(tmp_path / "missing-runtime")
 
 
 def test_virtualized_filesystem_ack_requires_configuration_authority(

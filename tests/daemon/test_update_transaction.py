@@ -41,7 +41,7 @@ def installation(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "daecore.inference.accelerator.ensure_runtime_provider", lambda *a, **kw: None
     )
-    monkeypatch.setattr(update, "refresh_stable_relay", lambda _: None)
+    monkeypatch.setattr(runtime, "publish_relay", lambda _: None)
     selected = profile.profile_for_mode("cpu")
     with operation_scope(
         INTERNAL_OPERATION_TYPES["execution-profile-transition"], initiator=Initiator.INTERNAL

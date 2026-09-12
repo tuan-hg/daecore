@@ -323,7 +323,7 @@ def test_check_reports_drift_from_a_source_runtime_instead_of_refusing(
 def test_non_tty_run_without_yes_refuses_before_any_write(wired, monkeypatch):
     _non_tty(monkeypatch)
     monkeypatch.setattr(
-        cli, 'provision_stable_relay',
+        'daecore.daemon.runtime.publish_selected_relay',
         lambda *_a, **_kw: pytest.fail('refusal must precede relay publication'),
     )
 
@@ -493,15 +493,8 @@ def test_only_mcp_rows_depend_on_the_stable_relay(wired, monkeypatch):
     assert dependent == {wired.claude_mcp}
 
 
-def test_stable_relay_apply_uses_the_frozen_payload_not_the_live_source(
-    wired, tmp_path,
-):
-    from daecore.paths import relay_script_path
-
-    destination = relay_script_path()
-    source = tmp_path / 'mcp_relay.py'
-    source.write_bytes(b'approved relay bytes\n')
-    plan = cli.ResolvedSetupPlan(
+def _relay_plan(source: Path, destination: Path) -> cli.ResolvedSetupPlan:
+    return cli.ResolvedSetupPlan(
         options=_options(),
         host_plans=(),
         relay=cli.StableRelayPlan(
@@ -514,10 +507,48 @@ def test_stable_relay_apply_uses_the_frozen_payload_not_the_live_source(
         ),
         has_actions=True,
     )
+
+
+def test_stable_relay_apply_refuses_a_source_changed_after_approval(
+    wired, tmp_path, monkeypatch,
+):
+    """The approved bytes must still be the bytes custody reads at
+    publication; a source rewritten after approval is refused there, so
+    nothing nobody approved reaches the stable path."""
+    from daecore.daemon import runtime
+    from daecore.paths import relay_script_path
+
+    destination = relay_script_path()
+    source = tmp_path / 'mcp_relay.py'
+    source.write_bytes(b'approved relay bytes\n')
+    monkeypatch.setattr(runtime, 'selected_relay_source', lambda: source)
+    plan = _relay_plan(source, destination)
     source.write_bytes(b'changed after approval\n')
 
-    assert cli.apply_setup_plan(plan) == 0
-    assert destination.read_bytes() == b'approved relay bytes\n'
+    assert cli.apply_setup_plan(plan) == 1
+    assert not destination.exists()
+
+
+def test_stable_relay_publication_refuses_bytes_the_plan_did_not_approve(
+    wired, tmp_path, monkeypatch,
+):
+    """Validation passed on the approved file, but by publication custody
+    resolves a relay with other bytes (the selection moved in between): the
+    publisher, not the plan, is the last check, and it refuses."""
+    from daecore.daemon import runtime
+    from daecore.paths import relay_script_path
+
+    destination = relay_script_path()
+    approved = tmp_path / 'approved' / 'relay.py'
+    approved.parent.mkdir()
+    approved.write_bytes(b'approved relay bytes\n')
+    live = tmp_path / 'live' / 'relay.py'
+    live.parent.mkdir()
+    live.write_bytes(b'a relay nobody approved\n')
+    monkeypatch.setattr(runtime, 'selected_relay_source', lambda: live)
+
+    assert cli.apply_setup_plan(_relay_plan(approved, destination)) == 1
+    assert not destination.exists()
 
 
 # === Plan files ===

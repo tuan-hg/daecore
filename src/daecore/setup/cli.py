@@ -21,7 +21,6 @@ from .detection import detect_all
 from .execute import (
     ApplyOutcome,
     apply_plans,
-    provision_stable_relay,
     validate_plan_preimages,
 )
 from .hosts import HOST_INTEGRATIONS, HOST_KEYS
@@ -514,6 +513,10 @@ def validate_setup_plan(plan: ResolvedSetupPlan) -> str | None:
     relay = plan.relay
     if relay is None:
         return 'setup plan is missing its stable-relay preflight'
+    # The relay SOURCE is not re-read here: custody reads it once at
+    # publication and refuses a digest that is not the approved one, which is
+    # the one check that cannot be raced. Only the destination preimage is
+    # validated with every other planned target.
     if relay.destination_exists is not None:
         try:
             actual_exists = relay.destination.exists()
@@ -630,15 +633,27 @@ def _apply_setup_plan_locked(
         )
     relay_failed = False
     if relay_plan.needs_write:
-        relay_failed = provision_stable_relay(
-            payload=relay_plan.payload,
-            expected_exists=relay_plan.destination_exists,
-            expected_hash=relay_plan.destination_hash,
-        ) is None
+        from daecore.daemon import runtime
+
+        relay_detail = str(relay_plan.destination)
+        if relay_plan.payload is None:
+            relay_failed = True
+            relay_detail = 'setup plan carries no approved relay bytes'
+        else:
+            try:
+                # The approved bytes or nothing: custody refuses a source or a
+                # stable copy that changed since the plan froze them.
+                runtime.publish_selected_relay(
+                    approved_sha256=hashlib.sha256(relay_plan.payload).hexdigest(),
+                    expected_destination_sha256=relay_plan.destination_hash,
+                )
+            except runtime.RuntimeCustodyError as exc:
+                relay_failed = True
+                relay_detail = str(exc)
         term.step(
             'fail' if relay_failed else 'ok',
             'stable relay',
-            detail=(relay_plan.error if relay_failed else str(relay_plan.destination)),
+            detail=relay_detail,
             stream=sys.stdout,
         )
     elif relay_plan.error:
@@ -838,27 +853,24 @@ def _run(opts: CliOptions, *, flow=None) -> int:
 
 
 def _build_stable_relay_plan() -> StableRelayPlan:
-    """Resolve stable-relay source/destination and whether bytes would change."""
+    """Resolve stable-relay source/destination and whether bytes would change.
+
+    The source is the relay hosts must launch under custody's rule (the
+    selected runtime's, else the running package's), so the plan freezes
+    exactly the bytes ``runtime.publish_selected_relay`` will publish.
+    """
+    from daecore.daemon import runtime
     from daecore.paths import relay_script_path
 
     destination = relay_script_path()
     try:
-        import daecore.relay as relay_module
-    except ImportError as exc:
+        source = runtime.selected_relay_source()
+    except runtime.RuntimeCustodyError as exc:
         return StableRelayPlan(
             source=None,
             destination=destination,
             needs_write=False,
-            error=f'cannot import the stable relay source: {exc}',
-        )
-    module_file = getattr(relay_module, '__file__', None)
-    source = Path(module_file) if module_file else None
-    if source is None or not source.is_file():
-        return StableRelayPlan(
-            source=source,
-            destination=destination,
-            needs_write=False,
-            error='the active runtime does not contain relay.py',
+            error=str(exc),
         )
     try:
         payload = source.read_bytes()

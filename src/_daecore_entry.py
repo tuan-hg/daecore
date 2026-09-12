@@ -42,7 +42,7 @@ _REEXEC_ENV_VAR = "DAECORE_REEXEC"
 # The redirected runtime compares the seed's installed version against its
 # own to detect an external `pipx upgrade`/reinstall that the pointer
 # redirect would otherwise hide forever (see
-# ``daecore.daemon.update.detect_seed_drift``). Exporting one env var
+# ``daecore.daemon.runtime.detect_seed_drift``). Exporting one env var
 # keeps the stub decision-free — the comparison and any reporting happen in
 # the real CLI, never here.
 _SEED_ENV_VAR = "DAECORE_SEED_VENV"

@@ -225,7 +225,7 @@ def test_background_drift_capture_has_real_publication_authority(tmp_path, monke
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setattr('daecore.server._get_config', lambda: SimpleNamespace(repo_root=tmp_path, index_path=tmp_path / 'index.enc'))
-    monkeypatch.setattr('daecore.daemon.update.detect_seed_drift', lambda _env: None)
+    monkeypatch.setattr('daecore.daemon.runtime.detect_seed_drift', lambda _env: None)
     monkeypatch.setattr(reconcile, 'eligible_rules', lambda _config: reconcile.RECONCILE_RULES)
     monkeypatch.setattr(reconcile, 'index_fingerprints', lambda _config: ({'schema_version': '23', 'embedder_model': 'gemma'}, 'classifier', True))
     monkeypatch.setattr(reconcile, 'store_classifier_state', lambda _config: ('classifier', True))

@@ -266,6 +266,10 @@ def test_real_health_reasons_render_as_plain_operator_guidance() -> None:
     assert message_for_reason("service_unresponsive") == (
         "The background service is running but did not answer its health probe."
     )
+    assert message_for_reason("runtime_artifacts_stale") == (
+        "The stable MCP relay copy or the Daecore command launcher does not match "
+        "the active runtime."
+    )
 
 
 def test_non_green_checks_show_only_reason_relevant_diagnostic_counts(

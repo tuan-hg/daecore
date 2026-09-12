@@ -9,14 +9,13 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.daemon import update  # noqa: E402
+from daecore.daemon import runtime  # noqa: E402
 
 
 def _seed_venv(tmp_path: Path, version: str, *, layout: str = 'nt') -> Path:
@@ -29,15 +28,14 @@ def _seed_venv(tmp_path: Path, version: str, *, layout: str = 'nt') -> Path:
 
 
 def _detect(seed_venv: Path, *, active: str = '1.0.0'):
-    env = {update.SEED_ENV_VAR: str(seed_venv)}
-    with patch.object(update, '_current_package_version', return_value=active):
-        return update.detect_seed_drift(env)
+    env = {runtime.SEED_ENV_VAR: str(seed_venv)}
+    return runtime.detect_seed_drift(env, active_version=active)
 
 
 def test_env_unset_is_none():
     # Not launched through the stub (direct venv run, python -m, tests):
     # there is no seed identity to compare against.
-    assert update.detect_seed_drift({}) is None
+    assert runtime.detect_seed_drift({}) is None
 
 
 def test_newer_seed_detected(tmp_path):

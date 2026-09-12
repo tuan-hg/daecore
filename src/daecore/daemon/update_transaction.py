@@ -566,7 +566,7 @@ def _converge(config, request, directory, state, fence) -> None:
     state["projection"] = _converge_data(config, fence)
     crashpoint("update-projection-converged")
     _progress_stage("Activating the updated runtime")
-    update.refresh_stable_relay(Path(request["candidate"]))
+    runtime.publish_relay(Path(request["candidate"]))
     if runtime.current_target() != Path(request["candidate"]):
         runtime.flip_to(Path(request["candidate"]))
     crashpoint("update-runtime-selected")
@@ -675,7 +675,7 @@ def _rollback(config, request, directory, state, fence) -> None:
         Path(request["predecessor_exe"]).parent.parent if request["predecessor_exe"] else None
     )
     if predecessor is not None:
-        update.refresh_stable_relay(predecessor)
+        runtime.publish_relay(predecessor)
     _verify_predecessor(request, state)
     state["rolled_back"] = True
     _write(directory / "state.json", state)

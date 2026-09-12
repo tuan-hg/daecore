@@ -15,7 +15,7 @@ import shutil
 import sys
 from dataclasses import dataclass
 from functools import cached_property
-from importlib import import_module, resources
+from importlib import import_module
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -169,11 +169,11 @@ def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
     longer current, leaving a wired host with a dangling script path ("cannot connect to Daecore MCP
     server"). ``_resolve_relay_path`` still decides WHETHER a relay ships in
     this runtime at all (the feature-detection gate below); once it says yes,
-    the arg baked into the config is always the stable path. ``daecore setup``
-    provisions that stable copy (``daecore.setup.execute.provision_stable_relay``)
-    and the activation transaction journals and publishes the candidate copy
-    before every runtime flip (``daecore.daemon.update.refresh_stable_relay``),
-    restoring the predecessor copy on any uncommitted transition.
+    the arg baked into the config is always the stable path. Runtime custody
+    (``daecore.daemon.runtime.publish_relay``) publishes that stable copy:
+    ``daecore setup`` before any host file references it, and the activation
+    transaction, journaled, before every runtime flip, restoring the
+    predecessor copy on any uncommitted transition.
 
     Fallback (non-venv install, or base interpreter unresolvable): the installed
     ``daecore-mcp`` console script, then the Python-module launcher. Those re-lock
@@ -331,25 +331,19 @@ def _resolve_relay_path() -> str | None:
 
     The relay (``daecore.relay``) is launched by a non-venv
     interpreter via this absolute SCRIPT PATH (not ``-m``), because that
-    interpreter cannot import the ``daecore`` package. Resolution checks
-    packaged data first, then a source-tree checkout.
+    interpreter cannot import the ``daecore`` package. Resolution is runtime
+    custody's rule for the relay hosts must launch (the selected runtime's,
+    else the running package's), the same file setup publishes.
 
     Returns None (rather than raising) when the relay cannot be located so the
     caller falls back to the installed console script or module launcher.
     """
-    try:
-        ref = resources.files('daecore').joinpath('relay.py')
-        if ref.is_file():
-            return str(Path(str(ref)).resolve())
-    except (ModuleNotFoundError, AttributeError, FileNotFoundError):
-        pass
+    from daecore.daemon import runtime
 
-    here = Path(__file__).resolve()
-    for parent in here.parents:
-        candidate = parent / 'src' / 'daecore' / 'relay.py'
-        if candidate.is_file():
-            return str(candidate)
-    return None
+    try:
+        return str(runtime.selected_relay_source())
+    except runtime.RuntimeCustodyError:
+        return None
 
 
 def editable_project_location(dist_name: str = 'daecore') -> Path | None:
