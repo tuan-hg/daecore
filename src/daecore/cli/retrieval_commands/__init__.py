@@ -6,7 +6,7 @@ this package. Search is the only public retrieval adapter.
 Patching through this namespace is honored for the routed collaborator
 seams -- the names the domain modules resolve back through the package at
 call time: ``_load_config``, ``_require_registered_workspace``,
-and ``_run_offline_rebuild``.
+and the CLI publication receipt.
 ``cmd_refresh`` is honored too: it has no internal callers, so a patch
 here reaches every call-time consumer (the one module-level importer
 binds at import time, exactly as pre-split). Any other name
@@ -32,7 +32,6 @@ from daecore.cli.retrieval_commands.refresh import (  # noqa: F401
     _refuse_live_residency_escalation,
     _render_refresh_partial_warnings,
     _require_registered_workspace,
-    _run_offline_rebuild,
     cmd_refresh,
 )
 from daecore.cli.retrieval_commands.search import cmd_search  # noqa: F401

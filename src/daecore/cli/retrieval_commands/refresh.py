@@ -1,16 +1,14 @@
 """The refresh command: index lifecycle, offline rebuild, and recovery."""
 from __future__ import annotations
 
-import json
-import os
-import subprocess
 import sys
 import time
-from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import envconf, term
 from daecore.cli import exit_codes
+from daecore.retrieval import rebuild
+from daecore.retrieval.rebuild import RebuildPreflightState
 
 
 def _hard_refresh_required(config) -> bool:
@@ -21,122 +19,24 @@ def _hard_refresh_required(config) -> bool:
 
 
 def _maybe_complete_pending_profile_transition(*, cold: bool) -> int | None:
-    """Complete a staged execution-profile transition; ``None`` = proceed.
+    """Render the activation owner's candidate completion verdict."""
+    from daecore.daemon.activation import complete_pending_profile
 
-    A recorded pending transition means an accelerator change would alter the
-    corpus embedding execution. A plain refresh launches the staged candidate,
-    which re-embeds the served chunks into an unserved generation. One journal
-    then binds both runtime and index pointers while the daemon is stopped;
-    crash recovery and failed daemon verification restore a complete old pair
-    rather than exposing a mixed one.
-    """
-    from daecore.daemon import activation
-    from daecore.inference import profile as execution_profile
-
-    try:
-        journal = activation.read_transition_journal()
-    except activation.ActivationError as exc:
+    def announce(profile_id: str) -> None:
         term.step(
-            'fail', 'runtime transition journal is unreadable', detail=str(exc),
-            stream=sys.stderr,
+            'info', 'completing the pending profile transition',
+            detail=f'{profile_id}: re-embed through the candidate, then switch the pair',
+            stream=sys.stdout,
         )
-        return exit_codes.FAILED
-    if journal is not None:
-        if activation.journal_owned_by_live_process(journal):
-            detail = f'owned by live process {journal.owner_pid}; wait for it to finish'
-        else:
-            detail = 'the prior owner stopped; run `daecore update` to recover it'
-        term.step(
-            'fail', 'a runtime transition is already journaled',
-            detail=detail, stream=sys.stderr,
-        )
-        return exit_codes.FAILED
 
-    if execution_profile.active_profile().provenance == 'pending-candidate':
-        # This IS the candidate rebuild leg — build normally.
+    result = complete_pending_profile(cold=cold, on_start=announce)
+    if result is None:
         return None
-    try:
-        plan = activation.plan_pending_completion()
-    except execution_profile.ProfileStateError as exc:
-        term.step(
-            'fail', 'execution-profile state is unreadable',
-            detail=str(exc), stream=sys.stderr,
-        )
+    if result.status == 'failed':
+        term.step('fail', result.label, detail=result.detail, stream=sys.stderr)
         return exit_codes.FAILED
-    except execution_profile.ProfileError as exc:
-        term.step(
-            'fail', 'pending profile transition cannot be completed',
-            detail=str(exc), stream=sys.stderr,
-        )
-        return exit_codes.FAILED
-    if plan is None:
-        return None
-    if cold:
-        term.step(
-            'fail',
-            '--cold cannot run while a profile transition is pending',
-            detail=(
-                'a cold build would rebuild under the old active profile and '
-                'still leave the transition pending; run `daecore refresh`'
-            ),
-            stream=sys.stderr,
-        )
-        return exit_codes.FAILED
-    from daecore.subprocesses import no_window_kwargs
-
-    term.step(
-        'info',
-        'completing the pending profile transition',
-        detail=f'{plan.profile_id}: re-embed through the candidate, then switch the pair',
-        stream=sys.stdout,
-    )
-    candidate_python = plan.candidate / (
-        'Scripts/python.exe' if os.name == 'nt' else 'bin/python'
-    )
-    try:
-        from daecore.daemon.status import build_snapshot
-
-        daemon_was_running = bool(build_snapshot().get('alive'))
-    except Exception as exc:  # noqa: BLE001 - recovery needs the prior posture
-        term.step(
-            'fail', 'daemon state could not be inspected', detail=str(exc),
-            stream=sys.stderr,
-        )
-        return exit_codes.FAILED
-    try:
-        rebuild = subprocess.run(
-            [
-                str(candidate_python), '-m', 'daecore.cli', 'refresh', '--reembed-only',
-                '--_complete-profile-transition',
-            ],
-            check=False,
-            **no_window_kwargs(),
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        term.step(
-            'fail', 'candidate rebuild could not start', detail=str(exc),
-            stream=sys.stderr,
-        )
-        return exit_codes.FAILED
-    if rebuild.returncode not in (exit_codes.OK, exit_codes.DRIFT):
-        recovery_detail = _recover_failed_candidate_completion(
-            plan,
-            daemon_was_running=daemon_was_running,
-        )
-        term.step(
-            'fail',
-            'candidate rebuild failed',
-            detail=(
-                f'exit {rebuild.returncode}; {recovery_detail}'
-            ),
-            stream=sys.stderr,
-        )
-        return exit_codes.FAILED
-    term.summary(
-        f'profile {plan.profile_id} and its rebuilt index are active',
-        stream=sys.stdout,
-    )
-    return rebuild.returncode
+    term.summary(result.label, stream=sys.stdout)
+    return exit_codes.DRIFT if result.status == 'drift' else exit_codes.OK
 
 
 def _render_pair_activation_failure(pair_activation) -> None:
@@ -171,183 +71,12 @@ def _render_pair_activation_failure(pair_activation) -> None:
     )
 
 
-def _installed_runtime_cli() -> str | None:
-    """The active runtime's own CLI executable, preferred over PATH lookup.
-
-    The parent recovery restart must reach the restored runtime even on
-    hosts where the pipx apps directory is not on PATH.
-    """
-    try:
-        from daecore.daemon.runtime import current_target
-
-        target = current_target()
-    except Exception:  # noqa: BLE001 - PATH fallback is acceptable
-        return None
-    if target is None:
-        return None
-    exe = target / ('Scripts' if os.name == 'nt' else 'bin') / (
-        'daecore.exe' if os.name == 'nt' else 'daecore'
-    )
-    return str(exe) if exe.exists() else None
-
-
-def _recover_failed_candidate_completion(plan, *, daemon_was_running: bool) -> str:
-    """Converge a candidate crash and describe the restored state.
-
-    An interrupted pair activation never commits: recovery restores the
-    previous complete pair (or finds nothing moved and abandons the journal),
-    and the staged candidate remains durably pending for the next
-    ``daecore refresh``. There is no forward completion here — only the
-    activation owner's verified commit makes the new pair durable — so this
-    always reports a failed completion; the return value is the exact
-    recovered-state detail for that failure line.
-    """
-    from daecore.daemon import activation
-    from daecore.subprocesses import no_window_kwargs
-
-    try:
-        journal = activation.read_transition_journal()
-        outcome = (
-            activation.recover_incomplete_transition()
-            if journal is not None
-            else None
-        )
-    except Exception as exc:  # noqa: BLE001 - preserve the journal for Doctor
-        return (
-            f'transition recovery failed ({exc}); preserve the journal and '
-            'run `daecore doctor`'
-        )
-    # A journaled activation owns its own predecessor restart and verification.
-    # Only a candidate that failed before publishing any journal needs the
-    # parent's captured pre-fence posture to restore service here.
-    if journal is None and daemon_was_running:
-        try:
-            restarted = subprocess.run(
-                [_installed_runtime_cli() or 'daecore', 'restart'],
-                check=False, **no_window_kwargs(),
-            ).returncode == 0
-        except (OSError, subprocess.SubprocessError):
-            restarted = False
-        if not restarted:
-            return (
-                f'transition recovery was {outcome or "not needed"}, but the '
-                'previous daemon did not restart; run `daecore restart`'
-            )
-    return (
-        f'transition recovery was {outcome or "not needed"}; the previous '
-        'pair remains authoritative and the candidate remains pending'
-    )
-
-
 def _artifact_hygiene_enabled(config) -> bool:
     """Normal authority policy narrowed by the emergency environment stop."""
     return (
         config.maintenance.artifact_prune_enabled
         and not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED')
     )
-
-
-@dataclass(frozen=True)
-class RefreshPreflightState:
-    """Read-only evidence available before a refresh starts expensive work."""
-
-    served_chunks: int | None = None
-    served_embedder_model: str | None = None
-    served_embedder_dim: str | None = None
-    served_embedder_max_seq: str | None = None
-    served_embedding_semantic_sha256: str | None = None
-    served_geometry_version: str | None = None
-    served_chunking_contract_version: str | None = None
-    candidate_name: str | None = None
-    candidate_chunks: int | None = None
-    candidate_vectors: int | None = None
-    candidate_top_sources: tuple[tuple[str, int], ...] = ()
-    historical_embed_ms: float | None = None
-    historical_perf_sig: str | None = None
-    inspection_error: str | None = None
-
-
-def _inspect_refresh_state(config) -> RefreshPreflightState:
-    """Inspect served/candidate generations without opening a writer."""
-    from daecore import storage
-    from daecore.storage import index_generations as gens
-
-    values: dict[str, object] = {}
-    errors: list[str] = []
-    base = Path(config.index_path)
-    try:
-        served = gens.resolve_index_path(base)
-        if served.exists():
-            conn = storage.open_db_readonly(served, allow_wal=True)
-            try:
-                values.update(
-                    served_chunks=int(conn.execute(
-                        "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL"
-                    ).fetchone()[0]),
-                    served_embedder_model=storage.get_meta(conn, "embedder_model"),
-                    served_embedder_dim=storage.get_meta(conn, "embedder_dim"),
-                    served_embedder_max_seq=storage.get_meta(
-                        conn, "embedder_max_seq"
-                    ),
-                    served_embedding_semantic_sha256=storage.get_meta(
-                        conn, "embedding_semantic_sha256"
-                    ),
-                    served_geometry_version=storage.get_meta(
-                        conn, "geometry_version"
-                    ),
-                    served_chunking_contract_version=storage.get_meta(
-                        conn, "chunking_contract_version"
-                    ),
-                )
-                try:
-                    perf = json.loads(
-                        storage.get_meta(conn, "ingest_perf") or "{}"
-                    )
-                    last = perf.get("last") if isinstance(perf, dict) else None
-                    if isinstance(last, dict) and last.get("embed_ms") is not None:
-                        values["historical_embed_ms"] = float(last["embed_ms"])
-                        values["historical_perf_sig"] = str(perf.get("sig") or "")
-                except (TypeError, ValueError):
-                    pass
-            finally:
-                conn.close()
-    except Exception as exc:  # noqa: BLE001 - preflight evidence is advisory
-        errors.append(f"served index: {type(exc).__name__}")
-
-    try:
-        candidate = gens.next_generation_candidate(base)
-        if candidate is not None:
-            values["candidate_name"] = candidate.name
-            conn = storage.open_db_readonly(candidate, allow_wal=True)
-            try:
-                try:
-                    values["candidate_chunks"] = int(conn.execute(
-                        "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL"
-                    ).fetchone()[0])
-                    values["candidate_vectors"] = int(conn.execute(
-                        "SELECT COUNT(*) FROM chunks "
-                        "JOIN chunk_vectors ON chunk_vectors.rowid = chunks.rowid "
-                        "WHERE chunks.memory_id IS NULL"
-                    ).fetchone()[0])
-                    values["candidate_top_sources"] = tuple(
-                        (str(row[0] or "<unknown>"), int(row[1]))
-                        for row in conn.execute(
-                            "SELECT COALESCE(NULLIF(source_path, ''), source, '<unknown>'), "
-                            "COUNT(*) AS chunk_count FROM chunks "
-                            "WHERE memory_id IS NULL GROUP BY 1 "
-                            "ORDER BY chunk_count DESC, 1 LIMIT 3"
-                        ).fetchall()
-                    )
-                except Exception:  # noqa: BLE001 - a pre-schema candidate is valid
-                    pass
-            finally:
-                conn.close()
-    except Exception as exc:  # noqa: BLE001 - build performs authoritative validation
-        errors.append(f"candidate: {type(exc).__name__}")
-
-    if errors:
-        values["inspection_error"] = "; ".join(errors)
-    return RefreshPreflightState(**values)
 
 
 def _render_refresh_preflight(
@@ -357,8 +86,8 @@ def _render_refresh_preflight(
     reembed_only: bool,
     refresh_all: bool,
     registry,
-    state: RefreshPreflightState | None = None,
-) -> RefreshPreflightState:
+    state: RebuildPreflightState | None = None,
+) -> RebuildPreflightState:
     """Explain what is known, unknown, reusable, and potentially expensive."""
     from daecore import storage
     from daecore.chunking import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
@@ -366,7 +95,7 @@ def _render_refresh_preflight(
     from daecore.inference.accelerator import accelerator_notice
     from daecore.retrieval import indexer
 
-    state = state or _inspect_refresh_state(config)
+    state = state or rebuild.inspect_rebuild(config)
     if reembed_only:
         scope = "existing served corpus"
     elif refresh_all:
@@ -681,40 +410,6 @@ def _print_no_workspace_registered(*, stream) -> None:
     term.fix_hint('daecore absorb <path>', stream=stream)
 
 
-def _memory_only_global_index_exists(config) -> bool:
-    """Prove an existing shared index has no corpus rows.
-
-    A memory projection can exist before the first corpus workspace is
-    absorbed.  ``refresh --all`` is the migration owner for that index too,
-    but an absent registry must never authorize deleting corpus rows whose
-    registry was lost.  Read the served generation without mutation and fail
-    closed on every unreadable or ambiguous state.
-    """
-    from daecore import storage
-    from daecore.storage import index_generations as gens
-
-    try:
-        if not gens.index_exists(config.index_path):
-            return False
-        conn = storage.open_db_readonly(
-            gens.resolve_index_path(config.index_path),
-            allow_wal=True,
-        )
-        try:
-            corpus_row = conn.execute(
-                "SELECT 1 FROM chunks WHERE memory_id IS NULL LIMIT 1"
-            ).fetchone()
-            if corpus_row is None:
-                corpus_row = conn.execute(
-                    'SELECT 1 FROM chunk_parents WHERE memory_id IS NULL LIMIT 1'
-                ).fetchone()
-        finally:
-            conn.close()
-    except Exception:  # noqa: BLE001 - uncertainty must preserve the refusal
-        return False
-    return corpus_row is None
-
-
 def _require_registered_workspace(args):
     """Intake gate for `refresh`: refuse an unregistered or disabled workspace.
 
@@ -777,41 +472,16 @@ def _require_registered_workspace(args):
     return exit_codes.FAILED
 
 
-def _build_with_priority_wait(run_build):
-    """Run one manual build, waiting for automatic builds to yield the lease.
-
-    The caller holds the manual-priority fence, which asks an in-flight
-    automatic build to stop at its next durable batch boundary — until that
-    boundary the generation lease stays held. Attempting for a bounded window
-    instead of failing on the first ``GenerationLeaseHeldError`` is therefore
-    a wait that converges: the daemon defers NEW automatic builds while the
-    fence is up, so the lease can only be released, never re-taken. A
-    zero/negative budget restores the fail-fast behavior.
-    """
-    from daecore.storage.index_generations import GenerationLeaseHeldError
-
-    budget = float(envconf.get('DAECORE_REFRESH_PRIORITY_WAIT_SEC'))
-    deadline = time.monotonic() + max(0.0, budget)
-    announced = False
-    while True:
-        try:
-            return run_build()
-        except GenerationLeaseHeldError:
-            if time.monotonic() >= deadline:
-                raise
-            if not announced:
-                announced = True
-                term.step(
-                    'info',
-                    'index busy',
-                    detail=(
-                        'an automatic build owns the generation lifecycle; '
-                        'asked it to yield at its next durable batch — '
-                        f'waiting up to {int(budget)}s'
-                    ),
-                    stream=sys.stderr,
-                )
-            time.sleep(2.0)
+def _announce_build_wait(budget):
+    term.step(
+        'info', 'index busy',
+        detail=(
+            'an automatic build owns the generation lifecycle; '
+            'asked it to yield at its next durable batch — '
+            f'waiting up to {int(budget)}s'
+        ),
+        stream=sys.stderr,
+    )
 
 
 def cmd_refresh(
@@ -972,7 +642,7 @@ def _cmd_refresh(
             if not (
                 refresh_all
                 and reg is not None
-                and _memory_only_global_index_exists(config)
+                and rebuild.memory_only_index_exists(config)
             ):
                 _print_no_workspace_registered(stream=sys.stderr)
                 return exit_codes.FAILED
@@ -1155,59 +825,14 @@ def _cmd_refresh(
     from daecore.storage import index_generations as gens
 
     def _run_build():
-        if reembed_only:
-            # Embedder-swap fast path: re-vector the existing chunks in place,
-            # skipping the parser + classifier. Re-embeds every chunk row
-            # regardless of workspace.
-            from daecore.retrieval.indexer import reembed_index
-            return reembed_index(
-                config,
-                generation_activator=(
-                    pair_activation.activate
-                    if pair_activation is not None
-                    else None
-                ),
-            )
-        if refresh_all:
-            # `--all`: rebuild the full shared index across EVERY
-            # registered workspace through the sole build core. The deliberate
-            # heavyweight rebuild; the lightweight per-chunk delta is owned by
-            # the live file-watcher (server._apply_delta_event), not a refresh
-            # mode.
-            from daecore.retrieval.indexer import build_global_index
-            build_options = {'cold': True} if cold else {}
-            if pair_activation is not None:
-                build_options['generation_activator'] = pair_activation.activate
-            if workspace_config_overrides is None:
-                return build_global_index(
-                    config,
-                    registry_override or live_registry,
-                    **build_options,
-                )
-            return build_global_index(
-                config,
-                registry_override or live_registry,
-                workspace_config_overrides=workspace_config_overrides,
-                **build_options,
-            )
-        # Bare `refresh`: re-index ONLY the current workspace via the scoped
-        # per-workspace build path (empty-guarded + atomic). The intake gate
-        # above guaranteed this cwd workspace is registered.
-        from daecore.retrieval.indexer import build_workspace_index
-        if workspace_config_overrides is None:
-            return build_workspace_index(
-                config,
-                registry_override or live_registry,
-                scoped_entry.workspace_id,
-            )
-        return build_workspace_index(
+        return rebuild.rebuild_index(
             config,
             registry_override or live_registry,
-            scoped_entry.workspace_id,
-            workspace_config_override=workspace_config_overrides.get(
-                scoped_entry.workspace_id
-            ),
+            workspace_id=None if refresh_all or reembed_only else scoped_entry.workspace_id,
+            reembed_only=reembed_only,
+            cold=cold,
             workspace_config_overrides=workspace_config_overrides,
+            generation_activator=pair_activation.activate if pair_activation is not None else None,
         )
 
     try:
@@ -1216,7 +841,7 @@ def _cmd_refresh(
         # defers new index mutation; removing it (context exit) is the resume
         # signal for automatic synchronization.
         with gens.manual_build_priority('manual refresh'):
-            result = _build_with_priority_wait(_run_build)
+            result = rebuild.wait_for_manual_build(_run_build, on_wait=_announce_build_wait)
     except ResidencyEscalationRequired as exc:
         # Backstop for a race: the build core decided it needs the exclusive
         # offline path after this live scope was already admitted. Refuse
@@ -1453,7 +1078,7 @@ def _complete_interrupted_publication(config, registry):
     non-success WITHOUT any rollback — the generation keeps serving either way,
     and a rerun retries the completion.
     """
-    from daecore.retrieval.indexer import complete_interrupted_publication
+    from daecore.retrieval.rebuild import complete_interrupted_publication
 
     outcome = complete_interrupted_publication(config, registry)
     if outcome is None:
@@ -1503,69 +1128,6 @@ def _refuse_live_residency_escalation(exc) -> int:
     )
     term.fix_hint('daecore refresh', stream=sys.stderr)
     return exit_codes.FAILED
-
-
-def _run_offline_rebuild(
-    config,
-    fence,
-    *,
-    reembed_only: bool,
-    cold: bool = False,
-    registry_override=None,
-    workspace_config_overrides=None,
-    pair_activation=None,
-):
-    """Run the whole-index rebuild inside an active offline fence.
-
-    A full/cold global rebuild marks cutover EXACTLY at the pointer flip via the
-    build's precommit hook. A reembed has no precommit hook; its atomic flip is
-    non-destructive (the prior generation is retained) and FENCED->VERIFYING is a
-    legal reopen transition, so it needs no explicit cutover mark.
-    """
-    if reembed_only:
-        from daecore.retrieval.indexer import reembed_index
-        return reembed_index(
-            config,
-            generation_activator=(
-                pair_activation.activate
-                if pair_activation is not None
-                else None
-            ),
-        )
-    from daecore.retrieval.indexer import build_global_index
-    from daecore.workspace.registry import load_registry
-    registry = registry_override or load_registry()
-    from daecore.storage.index_generations import index_exists
-
-    if not registry.workspaces and index_exists(config.index_path) and not _memory_only_global_index_exists(config):
-        raise RuntimeError('the index contains corpus state but its workspace registry is absent; restore the registry before rebuilding')
-
-    def _mark_cutover(_target):
-        from daecore.daemon.maintenance.manifest import MaintenancePhase
-
-        if fence.manifest.phase is MaintenancePhase.FENCED:
-            fence.mark_cutover()
-        elif fence.manifest.phase is not MaintenancePhase.CUTOVER:
-            raise RuntimeError('index publication requires a fenced or cutover maintenance owner')
-
-    build_options = {
-        'precommit_validator': _mark_cutover,
-        **({'cold': True} if cold else {}),
-    }
-    if pair_activation is not None:
-        build_options['generation_activator'] = pair_activation.activate
-    if workspace_config_overrides is None:
-        return build_global_index(
-            config,
-            registry,
-            **build_options,
-        )
-    return build_global_index(
-        config,
-        registry,
-        workspace_config_overrides=workspace_config_overrides,
-        **build_options,
-    )
 
 
 def _cmd_refresh_offline(
@@ -1637,14 +1199,14 @@ def _cmd_refresh_offline(
                         if publication_recovery is None:
                             recovery_was_entered = False
                     if publication_recovery is None:
-                        result = _pkg._run_offline_rebuild(
+                        result = rebuild.rebuild_in_maintenance(
                             config,
-                            fence,
+                            before_publish=fence.before_index_publication,
                             reembed_only=reembed_only,
                             cold=cold,
                             registry_override=registry_override,
                             workspace_config_overrides=workspace_config_overrides,
-                            pair_activation=pair_activation,
+                            generation_activator=pair_activation.activate if pair_activation is not None else None,
                         )
                 except BaseException as exc:
                     # A failure before cutover (or during rollback) reopens on

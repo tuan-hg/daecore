@@ -421,11 +421,11 @@ def _reattach_corpus_builder():
 
     def build(workspace_id: str) -> dict:
         from daecore.config import load_config
-        from daecore.retrieval.indexer import build_workspace_index
+        from daecore.retrieval.rebuild import rebuild_index
         from daecore.workspace.registry import load_registry
 
-        return build_workspace_index(
-            load_config(), load_registry(), workspace_id,
+        return rebuild_index(
+            load_config(), load_registry(), workspace_id=workspace_id,
         )
 
     return build
@@ -1159,7 +1159,7 @@ def _cmd_absorb(args, *, flow) -> int:
         return exit_codes.OK
 
     from daecore.inference.residency import ResidencyEscalationRequired
-    from daecore.retrieval.indexer import build_workspace_index
+    from daecore.retrieval.rebuild import rebuild_index
     flow.stage('verify', 'Building and verifying index', detail=entry.display_name)
     term.step(
         'info',
@@ -1178,12 +1178,12 @@ def _cmd_absorb(args, *, flow) -> int:
         # active lifecycle row around that foreign output so progress can
         # never concatenate onto the rail's live verification stage.
         with term.suspend_live_output(stream=sys.stderr):
-            stats = build_workspace_index(
+            stats = rebuild_index(
                 root_config,
                 registry,
-                ident.workspace_id,
-                workspace_config_override=plan.workspace_config,
-                expected_source_preimages=plan.source_preimages,
+                workspace_id=ident.workspace_id,
+                workspace_config_overrides={ident.workspace_id: plan.workspace_config},
+                workspace_source_preimages={ident.workspace_id: plan.source_preimages},
             )
     except ResidencyEscalationRequired as exc:
         # This hardware cannot host a live full index build, so the build core

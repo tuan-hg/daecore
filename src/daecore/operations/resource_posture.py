@@ -380,7 +380,7 @@ class _ResourceEscalatedRefreshRecoveryAdapter:
         del recovery_fence
         if plan.disposition == "roll_back":
             return
-        from daecore.retrieval.indexer import complete_interrupted_publication
+        from daecore.retrieval.rebuild import complete_interrupted_publication
         from daecore.workspace.registry import load_registry
 
         try:

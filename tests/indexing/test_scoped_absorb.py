@@ -229,17 +229,19 @@ class TestFallbacksToFullRebuild:
 
         overrides = {"ws-a": cfg_mismatched}
         source_preimages = ((root_a / "README.md", "approved-sha256"),)
+        from daecore.retrieval.rebuild import rebuild_index
+
         with mock.patch(
             "daecore.retrieval.indexer.build_global_index",
             return_value={"status": "rebuilt"},
         ) as rebuild:
             with _patch_embedder():
-                build_workspace_index(
+                rebuild_index(
                     cfg_mismatched,
                     registry,
-                    "ws-a",
+                    workspace_id="ws-a",
                     workspace_config_overrides=overrides,
-                    expected_source_preimages=source_preimages,
+                    workspace_source_preimages={"ws-a": source_preimages},
                 )
 
         rebuild.assert_called_once_with(

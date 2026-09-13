@@ -20,6 +20,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Literal
 
 from packaging.version import InvalidVersion, Version
 
@@ -1107,6 +1108,155 @@ def plan_pending_completion(
 
 
 # === Daemon control ==========================================================
+
+
+@dataclass(frozen=True)
+class PendingCompletionResult:
+    """The candidate's verdict, including unresolved drift after the build."""
+
+    status: Literal['completed', 'drift', 'failed']
+    label: str
+    detail: str = ''
+
+
+def complete_pending_profile(
+    *, cold: bool = False, on_start: Callable[[str], None] | None = None,
+) -> PendingCompletionResult | None:
+    """Run a recorded candidate or leave an ordinary rebuild to its caller.
+
+    The candidate owns pair publication. A failed candidate can only recover
+    the previous pair; this parent never completes a partial swap forward.
+    """
+    from daecore.inference import profile as execution_profile
+    from daecore.subprocesses import no_window_kwargs
+
+    def failed(label, detail=''):
+        return PendingCompletionResult('failed', label, detail)
+
+    try:
+        journal = read_transition_journal()
+    except ActivationError as exc:
+        return failed('runtime transition journal is unreadable', str(exc))
+    if journal is not None:
+        detail = (
+            f'owned by live process {journal.owner_pid}; wait for it to finish'
+            if journal_owned_by_live_process(journal) else
+            'the prior owner stopped; run `daecore update` to recover it'
+        )
+        return failed('a runtime transition is already journaled', detail)
+    try:
+        if execution_profile.active_profile().provenance == 'pending-candidate':
+            return None
+        plan = plan_pending_completion()
+    except execution_profile.ProfileStateError as exc:
+        return failed('execution-profile state is unreadable', str(exc))
+    except execution_profile.ProfileError as exc:
+        return failed('pending profile transition cannot be completed', str(exc))
+    if plan is None:
+        return None
+    if cold:
+        return failed(
+            '--cold cannot run while a profile transition is pending',
+            'a cold build would rebuild under the old active profile and '
+            'still leave the transition pending; run `daecore refresh`',
+        )
+    if on_start is not None:
+        on_start(plan.profile_id)
+    candidate_python = plan.candidate / (
+        'Scripts/python.exe' if os.name == 'nt' else 'bin/python'
+    )
+    try:
+        from daecore.daemon.status import build_snapshot
+
+        daemon_was_running = bool(build_snapshot().get('alive'))
+    except Exception as exc:  # noqa: BLE001 - recovery needs the prior posture
+        return failed('daemon state could not be inspected', str(exc))
+    try:
+        child = subprocess.run(
+            [str(candidate_python), '-m', 'daecore.cli', 'refresh', '--reembed-only',
+             '--_complete-profile-transition'],
+            check=False, **no_window_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return failed('candidate rebuild could not start', str(exc))
+    # The public refresh command's stable completion verdicts are 0 and 3.
+    # Other child statuses require the activation owner's recovery rules.
+    if child.returncode not in (0, 3):
+        detail = _recover_failed_candidate_completion(
+            daemon_was_running=daemon_was_running,
+        )
+        return failed('candidate rebuild failed', f'exit {child.returncode}; {detail}')
+    return PendingCompletionResult(
+        'completed' if child.returncode == 0 else 'drift',
+        f'profile {plan.profile_id} and its rebuilt index are active',
+    )
+
+
+def _installed_runtime_cli() -> str | None:
+    """The active runtime's own CLI executable, preferred over PATH lookup.
+
+    The parent recovery restart must reach the restored runtime even on
+    hosts where the pipx apps directory is not on PATH.
+    """
+    try:
+        from daecore.daemon.runtime import current_target
+
+        target = current_target()
+    except Exception:  # noqa: BLE001 - PATH fallback is acceptable
+        return None
+    if target is None:
+        return None
+    exe = target / ('Scripts' if os.name == 'nt' else 'bin') / (
+        'daecore.exe' if os.name == 'nt' else 'daecore'
+    )
+    return str(exe) if exe.exists() else None
+
+
+def _recover_failed_candidate_completion(*, daemon_was_running: bool) -> str:
+    """Converge a candidate crash and describe the restored state.
+
+    An interrupted pair activation never commits: recovery restores the
+    previous complete pair (or finds nothing moved and abandons the journal),
+    and the staged candidate remains durably pending for the next
+    ``daecore refresh``. There is no forward completion here — only the
+    activation owner's verified commit makes the new pair durable — so this
+    always reports a failed completion; the return value is the exact
+    recovered-state detail for that failure line.
+    """
+    from daecore.subprocesses import no_window_kwargs
+
+    try:
+        journal = read_transition_journal()
+        outcome = (
+            recover_incomplete_transition()
+            if journal is not None
+            else None
+        )
+    except Exception as exc:  # noqa: BLE001 - preserve the journal for Doctor
+        return (
+            f'transition recovery failed ({exc}); preserve the journal and '
+            'run `daecore doctor`'
+        )
+    # A journaled activation owns its own predecessor restart and verification.
+    # Only a candidate that failed before publishing any journal needs the
+    # parent's captured pre-fence posture to restore service here.
+    if journal is None and daemon_was_running:
+        try:
+            restarted = subprocess.run(
+                [_installed_runtime_cli() or 'daecore', 'restart'],
+                check=False, **no_window_kwargs(),
+            ).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            restarted = False
+        if not restarted:
+            return (
+                f'transition recovery was {outcome or "not needed"}, but the '
+                'previous daemon did not restart; run `daecore restart`'
+            )
+    return (
+        f'transition recovery was {outcome or "not needed"}; the previous '
+        'pair remains authoritative and the candidate remains pending'
+    )
 
 
 def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
@@ -2563,6 +2713,8 @@ __all__ = [
     "JOURNAL_FILENAME",
     "PairActivationSession",
     "PendingCompletionPlan",
+    "PendingCompletionResult",
+    "complete_pending_profile",
     "TransitionJournal",
     "UpdateActivationRequest",
     "clear_transition_journal",

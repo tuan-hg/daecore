@@ -389,6 +389,14 @@ class OfflineMaintenanceFence:
         )
         return manifest
 
+    def before_index_publication(self, _target) -> None:
+        """Mark index cutover at publication while preserving transaction ownership."""
+        self._assert_held()
+        if self.manifest.phase is MaintenancePhase.FENCED:
+            self.mark_cutover()
+        elif self.manifest.phase is not MaintenancePhase.CUTOVER:
+            raise MaintenanceFenceError('index publication requires a fenced or cutover maintenance owner')
+
     def begin_verification(
         self,
         *,

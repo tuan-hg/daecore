@@ -181,7 +181,7 @@ operator      doctor ─→ assurance, backup
                                         fingerprint, and planning authority;
                                         execution stays with update and the
                                         owner commands each rule names)
-              cli ─→ doctor, assurance, status, package_install and the
+              cli ─→ doctor, assurance, status, retrieval, package_install and the
                      subsystems it fronts
                                         (the update verb resolves runtime
                                         executables through the installer's

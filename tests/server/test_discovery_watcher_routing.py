@@ -149,7 +149,7 @@ def test_ignore_policy_change_rebuilds_workspace_atomically(tmp_path, monkeypatc
     ):
         assert watcher._rebuild_workspace_for_policy_change('ws-a') is True
 
-    override = build.call_args.kwargs['workspace_config_override']
+    override = build.call_args.kwargs['workspace_config_overrides']['ws-a']
     assert override.index_path == global_config.index_path
     assert override.is_global is True
     assert events[-1]['kind'] == 'watcher_recovered'

@@ -7,8 +7,8 @@ import pytest
 
 from daecore import storage
 from daecore.cli import retrieval_commands as retrieval
-from daecore.cli.retrieval_commands.refresh import (
-    _memory_only_global_index_exists,
+from daecore.retrieval.rebuild import (
+    memory_only_index_exists,
 )
 
 
@@ -81,11 +81,11 @@ def test_memory_only_refresh_gate_refuses_unowned_corpus_rows(tmp_path, populati
     conn.commit()
     conn.close()
 
-    assert _memory_only_global_index_exists(config) is False
-    from daecore.cli.retrieval_commands.refresh import _run_offline_rebuild
+    assert memory_only_index_exists(config) is False
+    from daecore.retrieval.rebuild import rebuild_in_maintenance
     from daecore.workspace.registry import load_registry
 
     before = config.index_path.read_bytes()
     with pytest.raises(RuntimeError, match='workspace registry is absent'):
-        _run_offline_rebuild(config, None, reembed_only=False, registry_override=load_registry())
+        rebuild_in_maintenance(config, before_publish=lambda _target: None, registry_override=load_registry())
     assert config.index_path.read_bytes() == before

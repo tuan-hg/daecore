@@ -1,8 +1,8 @@
 """Profile-transition refresh drives the one runtime-activation owner.
 
-The refresh command no longer owns the pair swap: it decides that a staged
-transition should be completed, launches the candidate, and hands publication
-to `daecore.daemon.activation.PairActivationSession`. These cases cover the
+The refresh command asks the activation owner to complete a staged transition.
+That owner launches the candidate and publishes through `PairActivationSession`.
+These cases cover the
 parent's decision and recovery reporting, and the session's journal, commit,
 and restoration behavior as the refresh path exercises it.
 """
@@ -81,7 +81,7 @@ def test_parent_completion_launches_vector_rebuild_through_candidate(
     )
     commands = []
     monkeypatch.setattr(
-        refresh.subprocess,
+        activation.subprocess,
         'run',
         lambda command, **_kwargs: commands.append(command)
         or SimpleNamespace(returncode=0),
@@ -111,7 +111,7 @@ def test_parent_preserves_a_successful_partial_candidate_verdict(
         'daecore.daemon.status.build_snapshot', lambda: {'alive': True},
     )
     monkeypatch.setattr(
-        refresh.subprocess, 'run',
+        activation.subprocess, 'run',
         lambda *_args, **_kwargs: SimpleNamespace(returncode=exit_codes.DRIFT),
     )
 
@@ -126,28 +126,28 @@ def test_parent_recovery_restores_the_predecessor_and_keeps_candidate_pending(
     # No recovery actor completes a transition forward. A crashed candidate
     # always converges back to the previous pair; the staged candidate stays
     # pending for the next `daecore refresh`.
-    from daecore.cli.retrieval_commands import refresh
 
-    monkeypatch.setattr(
-        'daecore.daemon.activation.read_transition_journal',
-        lambda: SimpleNamespace(daemon_was_running=False),
-    )
+    journals = iter((None, SimpleNamespace(daemon_was_running=False)))
+    monkeypatch.setattr(activation, 'read_transition_journal', lambda: next(journals))
+    monkeypatch.setattr(activation, 'plan_pending_completion', lambda: SimpleNamespace(
+        candidate=isolated_home / 'candidate', profile_id='dml.r2',
+    ))
+    monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {'alive': False})
     monkeypatch.setattr(
         'daecore.daemon.activation.recover_incomplete_transition',
         lambda: 'restored-pair',
     )
     monkeypatch.setattr(
-        refresh.subprocess, 'run',
-        lambda *_args, **_kwargs: pytest.fail('a daemon restart was not required'),
+        activation.subprocess, 'run',
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=1),
     )
 
-    detail = refresh._recover_failed_candidate_completion(
-        SimpleNamespace(profile_id='dml.r2'), daemon_was_running=False,
-    )
+    result = activation.complete_pending_profile()
 
-    assert 'restored-pair' in detail
-    assert 'the previous pair remains authoritative' in detail
-    assert 'the candidate remains pending' in detail
+    assert result.status == 'failed'
+    assert 'restored-pair' in result.detail
+    assert 'the previous pair remains authoritative' in result.detail
+    assert 'the candidate remains pending' in result.detail
 
 
 def test_parent_refuses_completion_when_prior_daemon_state_is_unknown(
@@ -167,7 +167,7 @@ def test_parent_refuses_completion_when_prior_daemon_state_is_unknown(
         lambda: (_ for _ in ()).throw(RuntimeError('status unavailable')),
     )
     monkeypatch.setattr(
-        refresh.subprocess, 'run',
+        activation.subprocess, 'run',
         lambda *_args, **_kwargs: pytest.fail('candidate was launched'),
     )
 
@@ -194,28 +194,54 @@ def test_pair_failure_renderer_keeps_incomplete_restoration_distinct(capsys):
     assert 'fix: daecore doctor' in err
 
 
-def test_failed_candidate_recovery_reports_old_daemon_restart_failure(
+def test_journaled_candidate_recovery_does_not_restart_the_daemon_twice(
     isolated_home, monkeypatch,
 ):
-    from daecore.cli.retrieval_commands import refresh
 
-    monkeypatch.setattr(
-        'daecore.daemon.activation.read_transition_journal',
-        lambda: SimpleNamespace(daemon_was_running=True),
-    )
+    journals = iter((None, SimpleNamespace(daemon_was_running=True)))
+    monkeypatch.setattr(activation, 'read_transition_journal', lambda: next(journals))
+    monkeypatch.setattr(activation, 'plan_pending_completion', lambda: SimpleNamespace(
+        candidate=isolated_home / 'candidate', profile_id='dml.r2',
+    ))
+    monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {'alive': True})
     monkeypatch.setattr(
         'daecore.daemon.activation.recover_incomplete_transition',
         lambda: 'restored-pair',
     )
-    restarted = []
-    monkeypatch.setattr(refresh.subprocess, 'run', lambda *a, **k: restarted.append(a))
+    commands = []
+    monkeypatch.setattr(activation.subprocess, 'run', lambda command, **_k: (
+        commands.append(command) or SimpleNamespace(returncode=1)
+    ))
 
-    detail = refresh._recover_failed_candidate_completion(
-        SimpleNamespace(profile_id='dml.r2'), daemon_was_running=True,
-    )
+    result = activation.complete_pending_profile()
 
-    assert 'restored-pair' in detail
-    assert restarted == []
+    assert result.status == 'failed'
+    assert 'restored-pair' in result.detail
+    assert len(commands) == 1
+    assert '--_complete-profile-transition' in commands[0]
+
+
+@pytest.mark.parametrize('restarted', [True, False])
+def test_candidate_failure_before_journaling_restores_prior_service(
+    isolated_home, monkeypatch, restarted,
+):
+    monkeypatch.setattr(activation, 'plan_pending_completion', lambda: SimpleNamespace(
+        candidate=isolated_home / 'candidate', profile_id='dml.r2',
+    ))
+    monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {'alive': True})
+    commands = []
+
+    def run(command, **_kwargs):
+        commands.append(command)
+        return SimpleNamespace(returncode=1 if len(commands) == 1 else int(not restarted))
+
+    monkeypatch.setattr(activation.subprocess, 'run', run)
+    result = activation.complete_pending_profile()
+
+    assert result.status == 'failed'
+    assert len(commands) == 2
+    assert commands[1][-1] == 'restart'
+    assert ('previous daemon did not restart' in result.detail) is not restarted
 
 
 def test_cold_refresh_refuses_to_waste_work_while_transition_is_pending(

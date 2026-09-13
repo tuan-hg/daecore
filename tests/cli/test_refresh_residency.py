@@ -23,6 +23,7 @@ from daecore.inference.residency import (
     ResidencyMode,
 )
 from daecore.operations.registry import REFRESH_OFFLINE_OPERATION_TYPE
+from daecore.retrieval import rebuild
 from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.storage.schema import SCHEMA_VERSION
 
@@ -82,6 +83,9 @@ class _FakeFence:
 
         self.cutover_marked = True
         self._phase = MaintenancePhase.CUTOVER
+
+    def before_index_publication(self, _target):
+        self.mark_cutover()
 
     def verify_current_and_reopen(self, *, evidence, finalize=None):
         self.reopen_evidence = evidence
@@ -169,8 +173,8 @@ def test_offline_branch_completes_interrupted_publication_inside_fence(
         )[1],
     )
     monkeypatch.setattr(
-        retrieval,
-        '_run_offline_rebuild',
+        rebuild,
+        'rebuild_in_maintenance',
         lambda *_a, **_k: pytest.fail(
             'a completed interrupted publication must not start another build'
         ),
@@ -283,7 +287,7 @@ def test_offline_branch_binds_the_admitted_decision_into_reopen_evidence(
     # then reopen under evidence that never authorised the fence).
     decision = _offline_decision()
     monkeypatch.setattr(
-        retrieval, "_run_offline_rebuild",
+        rebuild, "rebuild_in_maintenance",
         lambda *a, **k: (_offline_seam["fence"].mark_cutover(), {"chunk_count": 3})[1],
     )
     rc = retrieval._cmd_refresh_offline(
@@ -302,8 +306,8 @@ def test_offline_branch_withholds_success_when_publication_is_incomplete(
 ):
     """A served-but-unsettled generation is partial on the offline path too."""
     monkeypatch.setattr(
-        retrieval,
-        "_run_offline_rebuild",
+        rebuild,
+        "rebuild_in_maintenance",
         lambda *a, **k: (
             _offline_seam["fence"].mark_cutover(),
             {
@@ -329,8 +333,8 @@ def test_offline_branch_renders_memory_projection_failure_consistently(
     _offline_seam, tmp_path, monkeypatch, capsys,
 ):
     monkeypatch.setattr(
-        retrieval,
-        "_run_offline_rebuild",
+        rebuild,
+        "rebuild_in_maintenance",
         lambda *a, **k: (
             _offline_seam["fence"].mark_cutover(),
             {

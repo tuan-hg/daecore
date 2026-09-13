@@ -163,22 +163,17 @@
   "_complete_interrupted_publication",
   "_hard_refresh_required",
   "_load_config",
-  "_require_registered_workspace",
-  "_run_offline_rebuild"
+  "_require_registered_workspace"
  ],
  "daecore.cli.retrieval_commands.refresh": [
   "_artifact_hygiene_enabled",
-  "_build_with_priority_wait",
   "_cmd_refresh_offline",
   "_maybe_complete_pending_profile_transition",
-  "_memory_only_global_index_exists",
-  "_recover_failed_candidate_completion",
   "_refuse_live_residency_escalation",
   "_render_pair_activation_failure",
   "_render_refresh_build_receipt",
   "_render_refresh_preflight",
-  "_require_registered_workspace",
-  "_run_offline_rebuild"
+  "_require_registered_workspace"
  ],
  "daecore.cli.setup_commands": [
   "_apply_uninstall_plan",

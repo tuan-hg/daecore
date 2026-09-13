@@ -561,7 +561,7 @@ def _derived_index_artifacts_exist(config: Any) -> bool:
 
 def _rebuild_derived_index(config: Any, *, required: bool) -> int | None:
     """Build one clean derived generation from restored canonical state."""
-    from daecore.retrieval.indexer import build_global_index
+    from daecore.retrieval.rebuild import rebuild_index
     from daecore.storage.index_generations import manual_build_priority
     from daecore.workspace.registry import load_registry
 
@@ -581,7 +581,7 @@ def _rebuild_derived_index(config: Any, *, required: bool) -> int | None:
             "registered workspace is disabled"
         )
     with manual_build_priority("checkpoint restore"):
-        result = build_global_index(config, registry, cold=True)
+        result = rebuild_index(config, registry, cold=True)
     incomplete = result.get("publication_incomplete")
     if incomplete:
         raise CheckpointError(

@@ -415,11 +415,11 @@ def _capture_preimage(config, request, directory, state, fence) -> None:
 
 def _converge_data(config, fence) -> dict:
     from daecore import term
-    from daecore.cli.retrieval_commands.refresh import _run_offline_rebuild
     from daecore.memory import reclassification as restamp
     from daecore.memory.index_projection import converge_projection
     from daecore.reconcile import plan_current, stored_fingerprints_for
     from daecore.retrieval.indexer import make_embedder
+    from daecore.retrieval.rebuild import rebuild_in_maintenance
     from daecore.storage.index_generations import index_exists, read_pointer
 
     # A readable pre-generation index can carry current model stamps but still
@@ -427,7 +427,7 @@ def _converge_data(config, fence) -> dict:
     # never interpreted as an unactivated base file.
     if index_exists(config.index_path) and read_pointer(config.index_path) is None:
         _progress_stage("Rebuilding the search index")
-        _run_offline_rebuild(config, fence, reembed_only=False)
+        rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
     seen = set()
     while rules := plan_current(config, verify_stamps=True):
         signature = _sha(stored_fingerprints_for(config))
@@ -437,7 +437,7 @@ def _converge_data(config, fence) -> dict:
         command = tuple(rules[0].command)
         if command == ("refresh", "--all"):
             _progress_stage("Rebuilding the search index")
-            _run_offline_rebuild(config, fence, reembed_only=False)
+            rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
         elif command == ("memory", "reclassify"):
             _progress_stage("Updating memory and document classifications")
             transition = restamp._owed_classifier_transition(config)
@@ -469,7 +469,7 @@ def _converge_data(config, fence) -> dict:
             and store.list_records(include_inactive=True)
         ):
             _progress_stage("Building the memory search index")
-            _run_offline_rebuild(config, fence, reembed_only=False)
+            rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
         embedder = None
 
         def embed(texts):

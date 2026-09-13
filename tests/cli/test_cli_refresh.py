@@ -16,10 +16,10 @@ import pytest
 
 from daecore.cli import retrieval_commands as retrieval
 from daecore.cli.retrieval_commands.refresh import (
-    RefreshPreflightState,
     _render_refresh_build_receipt,
     _render_refresh_preflight,
 )
+from daecore.retrieval.rebuild import RebuildPreflightState
 
 
 @pytest.fixture(autouse=True)
@@ -99,7 +99,7 @@ def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
         embedder_model="model-a",
         index_path="index.db",
     )
-    state = RefreshPreflightState(
+    state = RebuildPreflightState(
         served_chunks=1000,
         served_embedder_model="model-a",
         served_embedder_dim="1024",
@@ -163,7 +163,7 @@ def test_refresh_preflight_warns_when_unserved_candidate_expanded(capsys, monkey
         reembed_only=False,
         refresh_all=True,
         registry=_registry_stub(1),
-        state=RefreshPreflightState(
+        state=RebuildPreflightState(
             served_chunks=13_049,
             candidate_name="index.db.gen-0018",
             candidate_chunks=28_597,
@@ -205,7 +205,7 @@ def test_refresh_cold_preflight_never_promises_reuse(monkeypatch, capsys):
         reembed_only=False,
         refresh_all=True,
         registry=_registry_stub(1),
-        state=RefreshPreflightState(served_chunks=1000),
+        state=RebuildPreflightState(served_chunks=1000),
     )
 
     out = capsys.readouterr().out
@@ -1412,37 +1412,3 @@ def test_cmd_refresh_never_raises_when_build_snapshot_raises(monkeypatch, tmp_pa
 
     rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
     assert rc == 0
-
-
-def test_build_priority_wait_retries_until_lease_released(monkeypatch):
-    from daecore.cli.retrieval_commands import refresh as refresh_mod
-    from daecore.storage.index_generations import GenerationLeaseHeldError
-
-    sleeps = []
-    monkeypatch.setattr('time.sleep', sleeps.append)
-    attempts = {'n': 0}
-
-    def _build():
-        attempts['n'] += 1
-        if attempts['n'] < 3:
-            raise GenerationLeaseHeldError('generation lifecycle already active')
-        return {'chunk_count': 1}
-
-    assert refresh_mod._build_with_priority_wait(_build) == {'chunk_count': 1}
-    assert attempts['n'] == 3
-    assert len(sleeps) == 2
-
-
-def test_build_priority_wait_zero_budget_fails_fast(monkeypatch):
-    import pytest as _pytest
-
-    from daecore.cli.retrieval_commands import refresh as refresh_mod
-    from daecore.storage.index_generations import GenerationLeaseHeldError
-
-    monkeypatch.setenv('DAECORE_REFRESH_PRIORITY_WAIT_SEC', '0')
-
-    def _always_held():
-        raise GenerationLeaseHeldError('generation lifecycle already active')
-
-    with _pytest.raises(GenerationLeaseHeldError):
-        refresh_mod._build_with_priority_wait(_always_held)

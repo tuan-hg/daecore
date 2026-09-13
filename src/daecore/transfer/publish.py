@@ -680,7 +680,7 @@ def _publish_store(
 
 
 def _rebuild_index(config: Any) -> int:
-    from daecore.retrieval.indexer import build_global_index
+    from daecore.retrieval.rebuild import rebuild_index
     from daecore.storage.index_generations import manual_build_priority
     from daecore.workspace.registry import load_registry
 
@@ -692,7 +692,7 @@ def _rebuild_index(config: Any) -> int:
             repair=REPAIR_ABSORB,
         )
     with manual_build_priority('continuity transfer'):
-        result = build_global_index(config, registry, cold=True)
+        result = rebuild_index(config, registry, cold=True)
     incomplete = result.get('publication_incomplete')
     if incomplete:
         raise TransferError(f'index publication did not complete: {incomplete}')

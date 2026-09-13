@@ -828,10 +828,8 @@ def _rebuild_workspace_for_policy_change(scope: str) -> bool:
     import dataclasses
 
     from daecore.retrieval.build.vectors import BuildCancelled
-    from daecore.retrieval.indexer import (
-        _resolve_workspace_config,
-        build_workspace_index,
-    )
+    from daecore.retrieval.indexer import _resolve_workspace_config
+    from daecore.retrieval.rebuild import rebuild_index
     try:
         registry = _cached_registry()
         entry = registry.get(scope) if registry is not None else None
@@ -853,11 +851,11 @@ def _rebuild_workspace_for_policy_change(scope: str) -> bool:
             is_global=True,
         )
         with _state._rebuild_lock:
-            result = build_workspace_index(
+            result = rebuild_index(
                 global_config,
                 registry,
-                scope,
-                workspace_config_override=fresh,
+                workspace_id=scope,
+                workspace_config_overrides={scope: fresh},
                 # Automatic background work: steps aside for a live manual
                 # refresh (the BuildCancelled handler below) instead of
                 # holding the generation lease against it. Operator absorb
@@ -935,7 +933,7 @@ def _rebuild_all_for_config_change() -> bool:
     dropped afterwards so live events re-resolve under the new policy.
     """
     from daecore.retrieval.build.vectors import BuildCancelled
-    from daecore.retrieval.indexer import build_global_index
+    from daecore.retrieval.rebuild import rebuild_index
     from daecore.workspace.registry import load_registry
 
     try:
@@ -944,7 +942,7 @@ def _rebuild_all_for_config_change() -> bool:
         if config is None:
             return False
         with _state._rebuild_lock:
-            result = build_global_index(
+            result = rebuild_index(
                 config,
                 registry,
                 yield_to_manual_priority=True,

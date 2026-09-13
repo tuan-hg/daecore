@@ -1181,7 +1181,7 @@ def _background_rebuild_and_swap(config_override=None) -> bool:
 
 def _background_rebuild_and_swap_leased(config_override=None) -> bool:
     """Run the same resumable generation kernel used by operator refreshes."""
-    from daecore.retrieval.indexer import _build_global_index_leased
+    from daecore.retrieval.rebuild import rebuild_while_leased
     from daecore.workspace.registry import load_registry
 
     config = config_override if config_override is not None else _get_config()
@@ -1195,13 +1195,12 @@ def _background_rebuild_and_swap_leased(config_override=None) -> bool:
     t0 = time.perf_counter()
     with _state._rebuild_lock:
         try:
-            result = _build_global_index_leased(
+            result = rebuild_while_leased(
                 config,
                 load_registry(),
                 # This is the one build the manual-priority fence exists to
                 # displace: automatic, daemon-owned, holding the generation
                 # lease an operator refresh is waiting for.
-                yield_to_manual_priority=True,
             )
         except Exception as exc:  # noqa: BLE001 - classified below for durable evidence
             from daecore.inference.residency import ResidencyEscalationRequired

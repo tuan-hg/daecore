@@ -73,6 +73,7 @@ ALLOWED: dict[str, set[str]] = {
         "operations",
         "package_install",
         "reports",
+        "retrieval",
         "security",
         "setup",
         "status",
