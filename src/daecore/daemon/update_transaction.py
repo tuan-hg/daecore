@@ -343,12 +343,11 @@ def recover_pending(*, update_lock=None, restart_service: bool = True):
 
 
 def _select_profile(request):
-    from daecore.cli.update_commands import _select_target_profile
     from daecore.daemon.activation import _candidate_exe
     from daecore.inference import profile
 
     previous = profile.load_state_strict()
-    return _select_target_profile(
+    return profile.select_update_target(
         request["requested_mode"] if request["explicit_accelerator"] else None,
         previous,
         _candidate_exe(Path(request["predecessor_exe"]).parent.parent, "python")
@@ -494,12 +493,12 @@ def _converge_data(config, fence) -> dict:
 
 
 def _converge(config, request, directory, state, fence) -> None:
-    from daecore.cli.models_commands import _render_observer
     from daecore.daemon import runtime, update
     from daecore.daemon.maintenance.manifest import MaintenancePhase
     from daecore.inference import profile
     from daecore.inference.accelerator import runtime_install_plan
     from daecore.inference.model.prepare import prepare_models
+    from daecore.term.model_progress import model_preparation_observer
     from daecore.testing.crashpoints import crashpoint
 
     _capture_preimage(config, request, directory, state, fence)
@@ -548,7 +547,7 @@ def _converge(config, request, directory, state, fence) -> None:
     term.step("info", "model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu_detail), stream=sys.stdout)
     if not request["skip_models"]:
         _progress_stage("Preparing and checking the models")
-        prepared = prepare_models(config, observe=_render_observer(config))
+        prepared = prepare_models(config, observe=model_preparation_observer(config))
         if (
             len(prepared.roles) != 3
             or {r.role for r in prepared.roles} != {"embedder", "reranker", "classifier"}

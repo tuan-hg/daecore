@@ -119,8 +119,8 @@ def run_convergence_pass(
         # Eligibility is a pure path check — no store unseal — so the
         # genuinely-uninstalled case stays as cheap as an immediate return.
         if config is None:
-            from daecore.cli.common import _load_config
-            config = _load_config(args)
+            from daecore.config import load_config
+            config = load_config()
         from daecore.reconcile import subjects_on_disk
         if not subjects_on_disk(config):
             return ConvergenceResult(status="clean")
@@ -140,8 +140,8 @@ def run_convergence_pass(
         return ConvergenceResult(status="deferred", deferred=True, reason="update-in-flight")
 
     if config is None:
-        from daecore.cli.common import _load_config
-        config = _load_config(args)
+        from daecore.config import load_config
+        config = load_config()
 
     planned = tuple(_plan(config, args))
     if not planned:

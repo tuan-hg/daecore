@@ -72,6 +72,12 @@ def test_relative_imports_resolve_to_package_edges():
     )
 
 
+def test_daemon_rules_do_not_import_cli_adapters():
+    module_level, function_local = _census.package_import_edges()
+    assert not module_level.get(('daemon', 'cli'))
+    assert not function_local.get(('daemon', 'cli'))
+
+
 @pytest.mark.parametrize("body", [
     "class Owner:\n    from daecore.cli import data\n",
     "try:\n    pass\nexcept* Exception:\n    from daecore.cli import data\n",

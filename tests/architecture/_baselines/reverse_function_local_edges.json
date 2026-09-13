@@ -56,11 +56,6 @@
  "daemon->backup": [
   "daemon/update_transaction.py"
  ],
- "daemon->cli": [
-  "daemon/convergence.py",
-  "daemon/uninstall_transaction.py",
-  "daemon/update_transaction.py"
- ],
  "daemon->server": [
   "daemon/assurance_provider.py"
  ],

@@ -118,10 +118,6 @@
  "daecore.cli.memory_commands.verbs": [
   "_memory_store"
  ],
- "daecore.cli.models_commands": [
-  "_staging_note",
-  "_tracked_bundle"
- ],
  "daecore.cli.parser": [
   "_SuggestiveParser",
   "_build_command_handlers",
@@ -175,10 +171,6 @@
   "_render_refresh_preflight",
   "_require_registered_workspace"
  ],
- "daecore.cli.setup_commands": [
-  "_apply_uninstall_plan",
-  "_stop_daemon_for_uninstall"
- ],
  "daecore.cli.sync_catchup": [
   "_catch_up_native"
  ],
@@ -217,7 +209,6 @@
   "_resolve_candidate_target",
   "_run",
   "_runtime_pip_install",
-  "_select_target_profile",
   "_skip_models_refusal_reason",
   "_templates_current",
   "_unfinished_update_detail",

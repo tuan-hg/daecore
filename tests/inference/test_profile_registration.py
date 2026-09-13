@@ -28,8 +28,8 @@ def test_only_current_profiles_can_be_resolved():
 
 
 def test_update_preserves_the_recorded_accelerator_without_loading_old_models(tmp_path, monkeypatch):
-    from daecore.cli.update_commands import _select_target_profile
     from daecore.inference import profile
+    from daecore.inference.profile import select_update_target
 
     payload = _record(tmp_path)
     payload['active_profile'] = 'earlier-release'
@@ -43,17 +43,17 @@ def test_update_preserves_the_recorded_accelerator_without_loading_old_models(tm
     assert active.provenance == 'corrupt' and active.profile is registry.CPU_PROFILE
     assert 'not served by this release' in active.detail
     monkeypatch.setattr(profile, 'resolve_requested', lambda *args: pytest.fail('ordinary updates must not probe hardware again'))
-    selected, mode, source, reason = _select_target_profile(None, previous, None)
+    selected, mode, source, reason = select_update_target(None, previous, None)
     assert selected is registry.CUDA_PROFILE
     assert (mode, source) == ('auto', 'auto') and 'kept cuda' in reason
 
 
 def test_current_profile_update_preserves_selection_metadata(tmp_path):
-    from daecore.cli.update_commands import _select_target_profile
+    from daecore.inference.profile import select_update_target
 
     _record(tmp_path, registry.DML_PROFILE)
     record = state.load_state_strict(tmp_path)
-    selected, mode, source, reason = _select_target_profile(None, record, None)
+    selected, mode, source, reason = select_update_target(None, record, None)
     assert selected is registry.DML_PROFILE
     assert (mode, source, reason) == (record.requested_mode, record.requested_source, record.selection_reason)
 

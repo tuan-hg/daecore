@@ -7,27 +7,20 @@ are exact rather than racing real wall time.
 """
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.launcher.spawn_budget import (  # noqa: E402
+from daecore.daemon.process_control import (  # noqa: E402
     SpawnBudget,
     budget_exceeded_message,
 )
 
 _PROFILE = settings(max_examples=40, deadline=2000)
-_CLOCK = 'daecore.launcher.spawn_budget.time.monotonic'
+_CLOCK = 'daecore.daemon.process_control.time.monotonic'
 _NONNEG = st.floats(min_value=0.0, max_value=1e6, allow_nan=False, allow_infinity=False)
 _ANY = st.floats(min_value=-1e6, max_value=1e6, allow_nan=False, allow_infinity=False)
 

@@ -84,6 +84,30 @@ class DrainStateMachineTests:
         elapsed = c.drain_ended_at - c.drain_started_at
         assert elapsed >= 0.2
 
+    @pytest.mark.parametrize('had_request', [False, True])
+    def test_an_empty_drain_succeeds_with_an_exhausted_budget(self, had_request):
+        c = DrainController()
+        if had_request:
+            assert c.try_admit_request()
+        c.request_drain()
+        if had_request:
+            c.finish_request()
+
+        assert c.wait_for_drain(timeout_sec=0) is DrainState.DRAINED
+        assert c.active_request_count == 0
+
+    def test_polling_cannot_extend_the_remaining_drain_budget(self):
+        c = DrainController(poll_interval_sec=1.0)
+        assert c.try_admit_request()
+        c.request_drain()
+        started = time.monotonic()
+        try:
+            assert c.wait_for_drain(timeout_sec=0.02) is DrainState.FORCED
+            assert time.monotonic() - started < 0.5
+            assert c.active_request_count == 1
+        finally:
+            c.finish_request()
+
     def test_wait_for_drain_noop_when_active(self):
         """Calling wait_for_drain before request_drain returns ACTIVE untouched."""
         c = DrainController()

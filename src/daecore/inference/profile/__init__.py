@@ -54,6 +54,7 @@ from daecore.inference.profile.resolve import (
     probe_hardware,
     resolve_auto,
     resolve_requested,
+    select_update_target,
     supported_modes,
 )
 from daecore.inference.profile.state import (
@@ -164,6 +165,7 @@ def status_snapshot(
 
 
 __all__ = [
+    'select_update_target',
     "CPU_PROVIDER",
     "CUDA_PROVIDER",
     "DML_PROVIDER",

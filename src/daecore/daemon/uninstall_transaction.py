@@ -710,11 +710,9 @@ def _default_executor(
     record: UninstallTransaction,
     checkpoint: Callable[[str], None],
 ) -> tuple[int, str]:
-    # Local import prevents the daemon control module from importing the CLI
-    # command graph until committed recovery actually needs to run.
-    from daecore.cli.setup_commands import _recover_uninstall_transaction
+    from daecore.setup.uninstall_execution import recover_committed_uninstall
 
-    return _recover_uninstall_transaction(record, checkpoint)
+    return recover_committed_uninstall(record, checkpoint)
 
 
 def recover_uninstall_transaction(

@@ -129,7 +129,7 @@ def _stub_key_deletion(monkeypatch, outcomes, *, calls=None):
             complete=all(state != 'failed' for state in outcomes.values()),
         )
 
-    # ``_apply_uninstall_plan`` imports these inside the function, so the
+    # The approved-plan executor imports these inside the function, so the
     # interface module is the only binding a patch can reach.
     monkeypatch.setattr(key_material, 'plan_key_deletion', _plan)
     monkeypatch.setattr(key_material, 'execute_key_deletion', _execute)
@@ -893,17 +893,19 @@ def test_cmd_uninstall_postcommit_crash_rolls_exact_plan_forward(
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     _stub_bundle_proof(monkeypatch)
     monkeypatch.setattr(activation, 'request_daemon_stop', lambda: False)
-    original_apply = setup_commands._apply_uninstall_plan
+    from daecore.setup import uninstall_execution
+
+    original_apply = uninstall_execution.execute_uninstall
     attempts = {'count': 0}
 
-    def crash_once(**kwargs):
+    def crash_once(plan, **kwargs):
         attempts['count'] += 1
         if attempts['count'] == 1:
             kwargs['checkpoint']('host-unwired')
             raise RuntimeError('simulated process death after commit')
-        return original_apply(**kwargs)
+        return original_apply(plan, **kwargs)
 
-    monkeypatch.setattr(setup_commands, '_apply_uninstall_plan', crash_once)
+    monkeypatch.setattr(uninstall_execution, 'execute_uninstall', crash_once)
 
     rc = setup_commands.cmd_uninstall(
         _uninstall_args(purge=False, yes=True, tmp=tmp_path),
@@ -1283,17 +1285,23 @@ def test_false_stop_is_safe_only_when_the_singleton_lock_is_proven_absent(
     tmp_path, monkeypatch,
 ):
     import daecore.daemon.lock as daemon_lock
-    from daecore.cli import setup_commands
 
     monkeypatch.setattr(
         'daecore.daemon.activation.request_daemon_stop', lambda: False,
     )
     monkeypatch.setattr(daemon_lock, 'read_lock_owner', lambda _path: None)
 
-    status, detail = setup_commands._stop_daemon_for_uninstall(tmp_path)
+    from daecore.setup.uninstall_execution import ApprovedUninstallPlan, execute_uninstall
 
-    assert status == 'absent'
-    assert detail == 'daemon singleton proven absent'
+    notices = []
+    execute_uninstall(
+        ApprovedUninstallPlan(items=(), dry_run=False, purge=False, system_home=tmp_path),
+        on_notice=notices.append,
+    )
+
+    stopped = next(notice for notice in notices if notice.label == 'stop daemon')
+    assert stopped.level == 'skip'
+    assert stopped.detail == 'daemon singleton proven absent'
 
 
 def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
@@ -1468,6 +1476,7 @@ def test_cmd_uninstall_manifest_write_failure_fails_run_store_preserved(
     assert rc != 0
     out = capsys.readouterr().out
     assert 'manifest not written' in out
+    assert 'uninstall incomplete' in out
     assert (home / 'projects' / 'default' / 'store.enc').exists()
 
 

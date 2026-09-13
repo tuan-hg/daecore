@@ -194,6 +194,9 @@ operator      doctor ─→ assurance, backup
                                         never admitted at module level, so the
                                         cli → setup direction stays acyclic)
 
+              setup ─→ security         (uninstall verifies key custody before
+                                        removing canonical state and keys)
+
 evaluation    eval ─→ memory, retrieval
 
 test support  testing                  (crash-injection boundaries for recovery

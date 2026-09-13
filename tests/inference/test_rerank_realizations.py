@@ -45,8 +45,12 @@ def shared_bundle(tmp_path, monkeypatch):
 
 
 def test_provider_change_reuses_one_download_and_ownership_bundle(shared_bundle, monkeypatch):
-    from daecore.cli.models_commands import _tracked_bundle
+    import threading
+
+    from daecore.inference.model import assets
+    from daecore.inference.model.prepare import RolePrepareOutcome
     from daecore.inference.model.status import reranker_status
+    from daecore.term.model_progress import model_preparation_observer
 
     spec, files = shared_bundle
     downloads, sessions, owned = [], [], []
@@ -84,7 +88,19 @@ def test_provider_change_reuses_one_download_and_ownership_bundle(shared_bundle,
     config = SimpleNamespace(reranker_model=spec.bundle_id)
     status = reranker_status(config)
     assert status.ready and status.applicable and status.realization == "dml-fp32"
-    assert _tracked_bundle("reranker", config) == spec.managed_bundle()
+    progress_paths = []
+    progress_seen = threading.Event()
+
+    def progress(path):
+        progress_paths.append(path)
+        progress_seen.set()
+        return 0
+
+    monkeypatch.setattr(assets, 'bundle_staging_bytes', progress)
+    with model_preparation_observer(config)('reranker', 'ready') as report:
+        assert progress_seen.wait(3), 'reranker staging progress did not run'
+        report(RolePrepareOutcome('reranker', 'ready', 'ready'))
+    assert progress_paths and set(progress_paths) == {spec.managed_bundle().dir()}
 
 
 def test_selection_follows_provider_order_and_refuses_cpu(shared_bundle):

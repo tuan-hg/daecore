@@ -168,15 +168,18 @@ class DrainController:
         budget = timeout_sec if timeout_sec is not None else self._force_close_timeout_sec
         deadline = started_at + budget
 
-        while time.monotonic() < deadline:
+        while True:
+            # An exhausted wait budget does not make completed work active.
             if self.active_request_count <= 0:
                 return self._finish(DrainState.DRAINED)
             if cancel_event is not None and cancel_event.is_set():
                 return self._finish(DrainState.FORCED)
-            if self._drained_event.wait(timeout=self._poll_interval_sec):
+            remaining = deadline - time.monotonic()
+            if not remaining > 0:
+                return self._finish(DrainState.FORCED)
+            if self._drained_event.wait(timeout=min(self._poll_interval_sec, remaining)):
                 # Another caller closed the drain window.
                 return self.state
-        return self._finish(DrainState.FORCED)
 
     def _finish(self, terminal: DrainState) -> DrainState:
         """Internal helper: flip DRAINING → terminal once, idempotent."""

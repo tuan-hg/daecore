@@ -147,6 +147,7 @@ ALLOWED: dict[str, set[str]] = {
         "memory",
         "observability",
         "operations",
+        "security",
         "sentinel",
     },
     "sync": {"daemon", "memory", "workspace"},

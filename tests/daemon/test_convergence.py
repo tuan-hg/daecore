@@ -64,6 +64,25 @@ def test_clean_when_no_drift(home):
     assert res.pending == ()
 
 
+def test_uninstalled_configuration_inspection_does_not_create_a_home(home, monkeypatch):
+    target = home / 'uninstalled'
+    monkeypatch.setenv('DAECORE_HOME', str(target))
+
+    assert cv.run_convergence_pass(_ARGS).status == 'clean'
+    assert not target.exists()
+
+
+def test_existing_state_without_configuration_is_not_reported_clean(home):
+    from daecore.config.authority import AuthorityMissingError
+
+    witness = home / 'index.db'
+    witness.write_bytes(b'existing index witness')
+    with pytest.raises(AuthorityMissingError):
+        cv.run_convergence_pass(_ARGS)
+    assert witness.read_bytes() == b'existing index witness'
+    assert not (home / 'daecore.toml').exists()
+
+
 def test_missing_snapshot_with_eligible_artifacts_replans_not_clean(home, monkeypatch):
     # A MISSING snapshot is UNKNOWN, not clean: capture() may have DETECTED real
     # drift but failed to PERSIST it (an os.replace over a reader-held file can

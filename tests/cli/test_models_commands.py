@@ -44,8 +44,6 @@ def _prepare_patches(stack, plan=None):
             transfers=(), free_disk_bytes=1 << 40,
         ),
     ))
-    stack.enter_context(patch('daecore.cli.models_commands._tracked_bundle',
-                              return_value=None))
     embedder = stack.enter_context(patch(
         'daecore.inference.model.prepare.prepare_embedder',
     ))

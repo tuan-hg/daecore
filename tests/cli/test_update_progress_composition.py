@@ -43,27 +43,33 @@ def test_model_preparation_names_the_work_after_download(monkeypatch):
     import threading
     from types import SimpleNamespace
 
-    from daecore.cli.models_commands import _staging_note
+    from daecore import term
     from daecore.inference.model import assets
-
-    class OneTick:
-        def __init__(self):
-            self.calls = 0
-
-        def wait(self, _seconds):
-            self.calls += 1
-            return self.calls > 1
-
-        def is_set(self):
-            return False
+    from daecore.inference.model.prepare import RolePrepareOutcome
+    from daecore.term.model_progress import model_preparation_observer
 
     notes = []
+    ready = threading.Event()
+
+    def note(text):
+        notes.append(text)
+        ready.set()
+
+    @contextlib.contextmanager
+    def task(*_args, **_kwargs):
+        yield SimpleNamespace(set_note=note, stop=lambda *_a, **_k: None)
+
     bundle = SimpleNamespace(artifacts=(), dir=lambda: 'unused')
+    monkeypatch.setattr(term, 'task', task)
+    monkeypatch.setattr('daecore.inference.model.registry.embed_bundle', lambda _id: bundle)
     monkeypatch.setattr(assets, 'expected_download_bytes', lambda _: 100)
     monkeypatch.setattr(assets, 'bundle_staging_dir', lambda _: 'unused')
     monkeypatch.setattr(assets, 'bundle_staging_bytes', lambda _: 100)
-    _staging_note(SimpleNamespace(set_note=notes.append), bundle, OneTick(), threading.Lock())
-    assert notes == ['Checking files and running a model test']
+    observe = model_preparation_observer(SimpleNamespace(embedder_model='test'))
+    with observe('embedder', 'ready') as report:
+        assert ready.wait(3), 'model preparation did not report staging progress'
+        report(RolePrepareOutcome('embedder', 'ready', 'ready'))
+    assert notes and set(notes) == {'Checking files and running a model test'}
 
 
 def test_disabled_update_receipt_names_the_enable_boundary() -> None:
