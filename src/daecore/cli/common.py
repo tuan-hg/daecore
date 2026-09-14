@@ -38,6 +38,7 @@ def artifact_cleanup_owners(home: Path):
     from daecore.daemon.activation import collect_runtime_artifacts
     from daecore.daemon.maintenance.recovery import collect_completed_operation_work
     from daecore.daemon.update_transaction import collect_update_artifacts
+    from daecore.subprocesses import collect_failure_logs
     from daecore.transfer.cleanup import collect_transfer_artifacts
 
     return (
@@ -46,6 +47,7 @@ def artifact_cleanup_owners(home: Path):
         (home / 'runtime', lambda: collect_runtime_artifacts(home)),
         (home / 'recovery' / 'updates', lambda: collect_update_artifacts(home)),
         (home / 'transfer', lambda: collect_transfer_artifacts(home)),
+        (home / 'update-errors', lambda: collect_failure_logs(home)),
     )
 
 

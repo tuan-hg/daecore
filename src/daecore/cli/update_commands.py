@@ -599,9 +599,11 @@ def _build_source_wheels(install_spec: str):
     if not os.path.isdir(install_spec):
         yield None
         return
-    from tempfile import TemporaryDirectory
-
     from packaging.utils import parse_wheel_filename
+
+    from daecore.package_install import pip_command
+    from daecore.paths import home
+    from daecore.work import WorkArea
 
     source = Path(install_spec).resolve()
     projects = [('daecore', source, 'Building the Python package')]
@@ -610,16 +612,19 @@ def _build_source_wheels(install_spec: str):
         if not (native / 'pyproject.toml').is_file():
             raise RuntimeError(f'compiled source is incomplete: {native / "pyproject.toml"} is missing')
         projects.insert(0, ('daecore-core', native, 'Building the compiled core'))
-    with TemporaryDirectory(prefix='daecore-wheel-') as wheel_dir:
+    with WorkArea(home()).allocate('source-wheels', reason='local package installation finished') as work:
+        wheel_dir = work.payload
+        wheel_dir.mkdir(mode=0o700)
         for name, project, label in projects:
             with term.task(label, stream=sys.stdout):
                 rc = _run(
-                    [sys.executable, '-m', 'pip', 'wheel', '--no-deps', '-w', wheel_dir, str(project)],
+                    pip_command(sys.executable, ('wheel', '--no-deps', '-w', str(wheel_dir), str(project)),
+                                work_path=work.path),
                     check=False, quiet=True,
                 )
             if rc != 0:
                 raise RuntimeError(f'failed to build {name} from {project}; see the build error above')
-        wheels = sorted(Path(wheel_dir).glob('*.whl'))
+        wheels = sorted(wheel_dir.glob('*.whl'))
         try:
             identities = [parse_wheel_filename(path.name) for path in wheels]
         except ValueError as exc:
@@ -627,15 +632,15 @@ def _build_source_wheels(install_spec: str):
         if sorted(item[0] for item in identities) != sorted(name for name, _, _ in projects):
             raise RuntimeError('source build did not produce exactly the requested local packages')
         version = next(str(item[1]) for item in identities if item[0] == 'daecore')
-        yield tuple(str(path) for path in wheels), version
+        yield tuple(str(path) for path in wheels), version, work.path
 
 
-def _runtime_pip_install(artifacts: tuple[str, ...]):
+def _runtime_pip_install(artifacts: tuple[str, ...], *, work_path: Path):
     """Bind both local wheels to the ordinary runtime installer."""
     def _install(venv_dir: Path, _target_version: str) -> None:
         from daecore.package_install import install_packages
 
-        install_packages(str(_exe(venv_dir, 'python')), artifacts)
+        install_packages(str(_exe(venv_dir, 'python')), artifacts, work_path=work_path)
     return _install
 
 
@@ -1485,13 +1490,13 @@ def _cmd_update(args, *, activate_flow=None, update_lock, build_resources: ExitS
         )
         return exit_codes.FAILED
     if built is not None:
-        artifacts, base_version = built
+        artifacts, base_version, wheel_work = built
         candidate_version = base_version
         # A same-version rebuild of a local tree (changed source, unchanged
         # version) must still land in a fresh runtime dir rather than no-op on
         # the version match, so disambiguate the dir by a source-content hash.
         target_version = f'{base_version}+src{source_hash}' if source_hash else base_version
-        pip_install = _runtime_pip_install(artifacts)
+        pip_install = _runtime_pip_install(artifacts, work_path=wheel_work)
     else:
         if published_target_version is None:
             term.step(

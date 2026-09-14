@@ -100,13 +100,20 @@ def test_prune_uses_the_configured_index_and_recovers_interrupted_work(tmp_path,
     rejected.write_bytes(b'rejected generation')
     orphan = tmp_path / 'work' / ('snapshot-' + 'a' * 32)
     orphan.mkdir(parents=True)
+    diagnostics = tmp_path / 'update-errors'
+    diagnostics.mkdir()
+    logs = [diagnostics / f'failure-{index:020d}.log' for index in range(7)]
+    for number, log in enumerate(logs):
+        log.write_text(f'failure {number}')
     monkeypatch.setattr(prune_commands, 'home', lambda: tmp_path)
     monkeypatch.setattr(config, 'load_config', lambda: SimpleNamespace(index_path=index))
     assert prune_commands.cmd_prune(SimpleNamespace(apply=False)) == exit_codes.OK
     assert str(rejected) in capsys.readouterr().out
     assert rejected.read_bytes() == b'rejected generation' and orphan.exists()
+    assert all(log.exists() for log in logs)
     assert prune_commands.cmd_prune(SimpleNamespace(apply=True)) == exit_codes.OK
     assert not rejected.exists() and not orphan.exists()
+    assert set(diagnostics.glob('*.log')) == set(logs[-5:])
 
 
 def test_a_bounded_prune_preview_reports_partial_inspection_instead_of_failure(tmp_path, monkeypatch, capsys):

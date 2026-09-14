@@ -81,13 +81,139 @@ def test_failure_log_retention_and_partial_write_cleanup(tmp_path, monkeypatch):
     from daecore import subprocesses
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(subprocesses.time, 'time_ns', lambda: 1_800_000_000_000_000_000)
     for number in range(subprocesses.FAILURE_LOGS_KEPT + 2):
         subprocesses.failure_output(io.BytesIO(f'failure {number}'.encode()))
     directory = tmp_path / 'update-errors'
-    before = set(directory.iterdir())
+    before = set(directory.glob('*.log'))
     assert len(before) == subprocesses.FAILURE_LOGS_KEPT
     assert {path.read_text() for path in before} == {f'failure {i}' for i in range(2, 7)}
     monkeypatch.setattr('shutil.copyfileobj', lambda *_: (_ for _ in ()).throw(OSError('disk full')))
     detail = subprocesses.failure_output(io.BytesIO(b'original error'))
     assert detail.startswith('original error\nFull output could not be saved: disk full')
-    assert set(directory.iterdir()) == before
+    assert set(directory.glob('*.log')) == before
+
+
+def test_concurrent_failure_logs_are_complete_and_keep_the_last_five(tmp_path, monkeypatch):
+    import io
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore import subprocesses
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(subprocesses.time, 'time_ns', lambda: 1_800_000_000_000_000_000)
+    messages = [f'failure {number}\n' * 1000 for number in range(16)]
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        details = list(workers.map(lambda message: subprocesses.failure_output(io.BytesIO(message.encode())), messages))
+    assert all('Full output: ' in detail for detail in details)
+    logs = sorted((tmp_path / 'update-errors').glob('*.log'))
+    assert len(logs) == 5
+    assert all(path.read_text() in messages for path in logs)
+    assert len({path.read_text() for path in logs}) == 5
+    # A backwards wall clock still places the newest publication last.
+    monkeypatch.setattr(subprocesses.time, 'time_ns', lambda: 1)
+    last = subprocesses.failure_output(io.BytesIO(b'newest failure'))
+    newest = max((tmp_path / 'update-errors').glob('*.log'))
+    assert str(newest) in last
+    assert newest.read_text() == 'newest failure'
+
+
+def test_failed_diagnostic_retention_retries_without_another_command(tmp_path, monkeypatch):
+    import io
+    from pathlib import Path
+
+    from daecore.subprocesses import collect_failure_logs, failure_output
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    failure_output(io.BytesIO(b'oldest failure'))
+    [oldest] = (tmp_path / 'update-errors').glob('*.log')
+    unlink = Path.unlink
+
+    def busy(path, *args, **kwargs):
+        if path == oldest:
+            raise PermissionError('diagnostic is still open')
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, 'unlink', busy)
+        for number in range(5):
+            detail = failure_output(io.BytesIO(f'newer failure {number}'.encode()))
+        assert 'Full output: ' in detail
+        assert 'cleanup is pending' in detail
+        assert oldest.read_bytes() == b'oldest failure'
+        assert collect_failure_logs(tmp_path)[0].status == 'failed'
+    assert collect_failure_logs(tmp_path)[0].status == 'removed'
+    assert not oldest.exists()
+    assert {p.read_text() for p in oldest.parent.glob('*.log')} == {
+        f'newer failure {number}' for number in range(5)
+    }
+    assert collect_failure_logs(tmp_path) == ()
+
+
+def test_diagnostic_cleanup_drains_an_overfull_directory_in_pages(tmp_path, monkeypatch):
+    from daecore import subprocesses
+
+    directory = tmp_path / 'update-errors'
+    directory.mkdir()
+    logs = []
+    for number in range(14):
+        path = directory / f'failure-{number:020d}.log'
+        path.write_text(f'failure {number}')
+        logs.append(path)
+    protected = {path: path.read_bytes() for path in logs[-5:]}
+    unknown = directory / 'notes.txt'
+    unknown.write_text('keep')
+    monkeypatch.setattr(subprocesses, '_MAX_FAILURE_LOGS', 8)
+    first = subprocesses.collect_failure_logs(tmp_path)
+    assert any(item.status == 'deferred' for item in first)
+    assert any(item.status == 'removed' for item in first)
+    for _ in range(6):
+        subprocesses.collect_failure_logs(tmp_path)
+    assert set(directory.glob('*.log')) == set(protected)
+    assert all(path.read_bytes() == data for path, data in protected.items())
+    assert unknown.read_text() == 'keep'
+
+
+def test_failure_output_does_not_wait_for_operation_allocation(tmp_path, monkeypatch):
+    import io
+
+    from daecore._exclusive_lock import acquire_lease
+    from daecore.subprocesses import failure_output
+    from daecore.work import WorkArea
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    with WorkArea(tmp_path).allocate('snapshot', reason='unrelated operation'):
+        pass
+    with acquire_lease(tmp_path / 'work' / '.allocation.lock', exclusive=True):
+        detail = failure_output(io.BytesIO(b'compiler failed'))
+    assert 'Full output: ' in detail
+    [log] = (tmp_path / 'update-errors').glob('*.log')
+    assert log.read_bytes() == b'compiler failed'
+
+
+def test_interrupted_diagnostic_copy_is_owned_and_reclaimed(tmp_path, monkeypatch):
+    import os
+
+    from daecore.subprocesses import failure_output
+    from daecore.work import WorkArea
+
+    code = '''import io, os, shutil
+from daecore.subprocesses import failure_output
+def crash(source, destination):
+    destination.write(source.read(5))
+    destination.flush()
+    os._exit(79)
+shutil.copyfileobj = crash
+failure_output(io.BytesIO(b'unfinished diagnostic'))
+'''
+    child = subprocess.run([sys.executable, '-c', code], env={**os.environ, 'DAECORE_HOME': str(tmp_path)},
+                           capture_output=True, text=True, timeout=15)
+    assert child.returncode == 79, child.stderr
+    assert not list((tmp_path / 'update-errors').glob('*.log'))
+    assert len(list((tmp_path / 'work').glob('atomic-file-*.tmp'))) == 1
+    results = WorkArea(tmp_path).collect()
+    assert any(item.status == 'removed' and item.bytes_removed == 5 for item in results)
+    assert not list((tmp_path / 'work').glob('atomic-file-*.tmp'))
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    import io
+    assert 'Full output: ' in failure_output(io.BytesIO(b'retry diagnostic'))

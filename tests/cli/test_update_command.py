@@ -497,7 +497,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  ), \
                  mock.patch.object(
                      up, '_build_source_wheels',
-                     return_value=contextlib.nullcontext((('C:/fake/daecore-9.9.9-py3-none-any.whl',), '9.9.9')),
+                     return_value=contextlib.nullcontext((('C:/fake/daecore-9.9.9-py3-none-any.whl',), '9.9.9', Path('C:/fake/work/source-wheels-' + 'a' * 32))),
                  ) as build_once, \
                  mock.patch(
                      'daecore.inference.accelerator.detect_runtime_mode',

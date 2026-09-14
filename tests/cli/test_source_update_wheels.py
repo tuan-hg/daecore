@@ -34,9 +34,10 @@ def test_build_supplies_local_packages_and_cleans_up(tmp_path, monkeypatch, with
         pass
 
     with pytest.raises(InstallFailed) if install_fails else nullcontext():
-        with update._build_source_wheels(str(source)) as (wheels, version):
+        with update._build_source_wheels(str(source)) as (wheels, version, work):
             assert len(wheels) == (2 if with_native else 1) and version == '0.1.0'
             assert all(Path(wheel).exists() for wheel in wheels)
+            assert all(Path(wheel).parent == work / 'payload' for wheel in wheels)
             if install_fails:
                 raise InstallFailed
     assert built == ({'daecore', 'daecore_core'} if with_native else {'daecore'})
@@ -76,7 +77,7 @@ def test_runtime_installs_both_local_wheels_in_one_resolution(tmp_path, monkeypa
 
     monkeypatch.setattr(package_install.subprocess, 'run', run)
     wheels = ('/build/daecore.whl', '/build/daecore_core.whl')
-    update._runtime_pip_install(wheels)(tmp_path, '0.1.0')
+    update._runtime_pip_install(wheels, work_path=tmp_path / 'work' / ('source-wheels-' + 'a' * 32))(tmp_path, '0.1.0')
     assert len(commands) == 1
     assert commands[0][-2:] == list(wheels)
     assert '--no-deps' not in commands[0], 'third-party dependencies must still resolve'
