@@ -66,6 +66,7 @@ def poll_until(
     run,
     found,
     *,
+    retryable=None,
     deadline_sec: float = PROJECTION_POLL_DEADLINE_SEC,
     interval_sec: float = PROJECTION_POLL_INTERVAL_SEC,
     clock=time.monotonic,
@@ -85,7 +86,9 @@ def poll_until(
     while True:
         attempts += 1
         outcome = run()
-        if not outcome.accepted or found(outcome):
+        if not outcome.accepted and (retryable is None or not retryable(outcome)):
+            break
+        if found(outcome):
             break
         if clock() - started >= deadline_sec:
             break
@@ -232,6 +235,18 @@ def _names_memory(outcome: runner.Outcome, token: str) -> bool:
     )
 
 
+def _search_is_warming(outcome: runner.Outcome) -> bool:
+    """Retry the documented cold response without accepting it as a read."""
+    payload = _search_payload(outcome)
+    return bool(
+        outcome.returncode == 1
+        and payload is not None
+        and payload.get('ok') is False
+        and payload.get('code') == 'models_warming'
+        and payload.get('retryable') is True
+    )
+
+
 def memory_search_readback(
     drive: runner.Runner,
     *,
@@ -253,6 +268,7 @@ def memory_search_readback(
             "search", token, "--type", "memory", "--json", timeout=120,
         ),
         lambda answer: _names_memory(answer, token),
+        retryable=_search_is_warming,
         deadline_sec=deadline_sec,
         interval_sec=interval_sec,
         clock=clock,

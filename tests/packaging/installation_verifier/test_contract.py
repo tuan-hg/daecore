@@ -1540,3 +1540,52 @@ def test_the_memory_readback_gives_up_with_the_pending_write_on_record() -> None
     assert found is False
     assert evidence['attempts'] == 1 and evidence['waited_ms'] == 30000.0
     assert evidence['returned_items'] == 0 and evidence['response_ok'] is True
+
+
+@pytest.mark.parametrize(('code', 'retryable', 'returncode', 'retried'), [
+    ('models_warming', True, 1, True),
+    ('models_warming', False, 1, False),
+    ('models_warming', None, 1, False),
+    ('models_warming', True, 2, False),
+    ('store_locked', True, 1, False),
+    (None, True, 1, False),
+])
+def test_memory_readback_retries_only_the_documented_warmup_refusal(code, retryable, returncode, retried):
+    cold = runner.Outcome(('daecore', 'search'), returncode, json.dumps({
+        'ok': False, 'code': code, 'retryable': retryable, 'items': [],
+    }) if code else '{malformed', '', 1.0)
+    warm = runner.Outcome(('daecore', 'search'), 0,
+                          _search_answer(items=[{'channel': 'memory', 'excerpt': _MARKER}]), '', 1.0)
+    answers = iter([cold, warm])
+    clock = iter([0.0, 0.5, 1.0])
+
+    class FakeDrive:
+        def run(self, *_args, **_kwargs):
+            return next(answers)
+
+    outcome, found, evidence = scenarios.memory_search_readback(
+        FakeDrive(), token='promotaris', clock=lambda: next(clock), sleep=lambda _: None,
+    )
+    assert cold.accepted is False and cold.ok is False
+    assert found is retried
+    assert outcome is (warm if retried else cold)
+    assert evidence['attempts'] == (2 if retried else 1)
+
+
+def test_memory_readback_fails_if_models_are_still_warming_at_the_deadline():
+    cold = runner.Outcome(('daecore', 'search'), 1, json.dumps({
+        'ok': False, 'code': 'models_warming', 'retryable': True, 'items': [],
+    }), '', 1.0)
+    clock = iter([0.0, 0.5, 2.0, 2.0])
+
+    class FakeDrive:
+        def run(self, *_args, **_kwargs):
+            return cold
+
+    outcome, found, evidence = scenarios.memory_search_readback(
+        FakeDrive(), token='promotaris', deadline_sec=1.0,
+        clock=lambda: next(clock), sleep=lambda _: None,
+    )
+    assert not found and outcome is cold
+    assert evidence['attempts'] == 2 and evidence['waited_ms'] == 2000.0
+    assert evidence['response_ok'] is False and evidence['returned_items'] == 0
