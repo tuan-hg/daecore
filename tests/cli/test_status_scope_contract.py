@@ -135,8 +135,8 @@ def test_status_exposes_failed_background_work_without_mutating_it(
     assert 'private input detail' not in json.dumps(payload)
     assert cmd_status(Namespace(json=False, project_root=tmp_path)) == 0
     output = capsys.readouterr().out
-    assert 'artifact prune' in output and 'retry planned' in output
-    assert 'daecore prune --apply' in output
+    assert 'artifact prune' in output and 'automatic retry planned' in output
+    assert '--apply' not in output
     assert _tree_digest(home) == before
 
 

@@ -167,7 +167,7 @@ class RelocateResult:
 def _work_refusal(source: Path, target: Path, error: Exception) -> RelocatePlan:
     return RelocatePlan(
         source, target, False, f'operation work prevents relocation: {error}',
-        'Finish pending operations, then run `daecore prune --apply` and retry. '
+        'Finish pending operations and allow automatic cleanup to complete, then retry. '
         'Preserve any unknown work that still requires review.',
     )
 

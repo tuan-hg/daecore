@@ -36,7 +36,7 @@ def test_relocation_refuses_unfinished_or_unknown_work_without_changing_it(
     plan = relocate_commands.plan_relocate_home(source, target)
     assert not plan.allowed
     assert 'work' in plan.reason
-    assert 'daecore prune --apply' in plan.action_hint
+    assert 'automatic cleanup' in plan.action_hint
     result = relocate_commands.relocate_home(
         source, target, stop_daemon_fn=lambda _: pytest.fail('refusal must precede shutdown'),
     )

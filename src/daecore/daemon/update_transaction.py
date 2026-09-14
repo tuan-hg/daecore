@@ -808,6 +808,10 @@ def _release_preimages(home, directory, *, deadline=None):
     return results
 
 
+class _UnownedUpdateReceipt(RuntimeError):
+    """A receipt contains files that this collector has no authority to remove."""
+
+
 def _completed_results(home):
     """Inspect only this protocol's bounded, successful terminal receipts."""
     from daecore.work import WorkResult
@@ -887,6 +891,8 @@ def _completed_results(home):
                 if _update_result_identity(home, directory) != identity:
                     raise RuntimeError('update receipt changed during inspection')
                 completed.append((order, directory, identity))
+            except _UnownedUpdateReceipt as exc:
+                observations.append(WorkResult(directory, 'retained', str(exc)))
             except FileNotFoundError:
                 observations.append(WorkResult(directory, 'retained', 'update has no complete terminal receipt'))
             except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
@@ -900,7 +906,7 @@ def _update_result_identity(home, directory):
     with os.scandir(directory) as files:
         for count, member in enumerate(files):
             if count >= 6 or member.name not in {'request.json', 'state.json', 'result.json', 'child-exit.json', 'preimage', '.preimage-stage'}:
-                raise RuntimeError('update receipt contains unowned files')
+                raise _UnownedUpdateReceipt('update receipt contains unowned files; preserved for its owner')
     for name in ('request.json', 'state.json', 'result.json', 'child-exit.json'):
         try:
             info = (directory / name).lstat()

@@ -185,6 +185,31 @@ def test_normal_completion_removes_nested_empty_directories(tmp_path):
     assert _payload_groups(area) == []
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='classic Windows path limit')
+@pytest.mark.parametrize('collect', [False, True], ids=['owner-exit', 'scheduled-collection'])
+@pytest.mark.parametrize('long_directory', [False, True], ids=['long-leaf', 'long-directory'])
+def test_released_payloads_beyond_the_windows_path_limit_are_removed(tmp_path, collect, long_directory):
+    from daecore.filesystem_walk import physical_path
+
+    outside = tmp_path / 'keep'
+    outside.write_bytes(b'outside the released work')
+    area = WorkArea(tmp_path / 'home')
+    with area.allocate('runtime-prune', reason='retired runtime', cleanup_on_exit=not collect) as group:
+        # Moving a runtime into work makes previously reachable leaves longer.
+        directory = group.payload / ('a' * (240 - len(str(group.payload)) - 1))
+        if long_directory:
+            directory /= 'nested-directory-that-crosses-the-path-limit'
+        target = physical_path(directory / 'compiled-module.cpython-312.pyc')
+        assert len(str(directory / target.name)) > 260
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'released bytecode')
+        target.chmod(stat.S_IREAD)
+    results = area.collect() if collect else (group.cleanup,)
+    assert [(result.status, result.bytes_removed) for result in results] == [('removed', 17)]
+    assert not group.path.exists()
+    assert outside.read_bytes() == b'outside the released work'
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='Windows directory attributes')
 def test_released_readonly_directories_are_removed(tmp_path):
     area = WorkArea(tmp_path)

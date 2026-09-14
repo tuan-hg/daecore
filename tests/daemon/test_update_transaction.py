@@ -98,7 +98,8 @@ def test_empty_installation_update_checkpoints_before_selecting_and_reopens(inst
     assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
 
 
-def test_completed_results_keep_the_last_five_and_exclude_active_readers(installation, monkeypatch):
+@pytest.mark.parametrize('unowned_receipt', [False, True])
+def test_completed_results_keep_the_last_five_and_exclude_active_readers(installation, monkeypatch, unowned_receipt):
     from daecore.daemon.activation import update_lock_path
     from daecore.daemon.filelock import acquire_held_lock
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
@@ -132,6 +133,9 @@ def test_completed_results_keep_the_last_five_and_exclude_active_readers(install
             successful.append(directory)
             orders.append(result['completed_order'])
     assert all(before < after for before, after in zip(orders, orders[1:], strict=False))
+    if unowned_receipt:
+        (successful[0] / 'unowned.txt').write_bytes(b'preserve unknown evidence')
+    protected = {path.name: path.read_bytes() for path in successful[0].iterdir() if path.is_file()}
     kept_bytes = {directory: {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
                   for directory in successful[-5:]}
     for index in range(4100):
@@ -146,7 +150,10 @@ def test_completed_results_keep_the_last_five_and_exclude_active_readers(install
         assert all(path.is_dir() for path in successful)
     results = collect()
     assert not any(result.status == 'failed' for result in results)
-    assert all(not path.exists() for path in successful[:-5])
+    assert all(not path.exists() for path in successful[int(unowned_receipt):-5])
+    if unowned_receipt:
+        assert any(result.path == successful[0] and result.status == 'retained' for result in results)
+        assert protected == {path.name: path.read_bytes() for path in successful[0].iterdir() if path.is_file()}
     assert kept_bytes == {directory: {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
                           for directory in successful[-5:]}
     assert len(tuple(item.directory.parent.glob('unrecognized-*'))) == 4100
