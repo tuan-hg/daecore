@@ -596,7 +596,7 @@ class ServingContext:
             self._project_record_into_index(record)
 
 
-    def _get_model(self):
+    def _get_model(self, *, wait: bool = False):
         # Warm path must be genuinely local. Model staging may consult the Hugging
         # Face cache/network, so doing it before this singleton check turns every
         # query into a potential I/O operation even when the model is already live.
@@ -607,15 +607,14 @@ class ServingContext:
 
         cfg = self.config()
         # Resolve the registered bundle OUTSIDE every lock read by requests.
-        # `wait=False`: when another thread is already downloading, report that
-        # rather than park here — a caller under the MCP tool deadline would
-        # otherwise sit out a multi-minute first-run download and time out.
+        # Foreground callers refuse contention promptly. Background warmup uses
+        # the existing bounded wait for staging and cache ownership.
         # Missing bytes, invalid registration, and ownership failures must reach
         # the caller unchanged. Retrying through construction could hide the
         # first error or wait behind preparation that already refused this call.
         from daecore.inference.model.registry import register_embed_model
 
-        register_embed_model(cfg.embedder_model, wait=False)
+        register_embed_model(cfg.embedder_model, wait=wait)
         # Construction takes the dedicated build lock, NEVER the singleton lock:
         # `make_embedder` re-enters staging (and waits there), so holding
         # `_singleton_lock` across it would stall every reader of that lock —
@@ -1022,6 +1021,8 @@ class ServingContext:
         def _track_embed() -> None:
             t0 = time.perf_counter()
             try:
+                # Parallel startup can briefly own the model-cache guard.
+                self._get_model(wait=True)
                 self.embed("warmup")
             except BaseException as e:  # noqa: BLE001 — surface, don't crash
                 embed_err.append(e)

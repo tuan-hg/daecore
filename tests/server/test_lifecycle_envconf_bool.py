@@ -1,6 +1,7 @@
 """Warm-up honors the configured rebuild policy and proves model execution."""
 from __future__ import annotations
 
+import json
 import threading
 from types import SimpleNamespace
 
@@ -82,3 +83,56 @@ def test_failed_embedder_execution_cannot_become_ready(warm_context, monkeypatch
     with pytest.raises(RuntimeError, match='critical embedder warm-up failed'):
         warm_context.warm()
     assert not warm_context.is_warm()
+
+
+def test_warmup_waits_for_cache_ownership_before_running_inference(warm_context, monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import TimeoutError as FutureTimeout
+
+    from daecore.inference.model import cache
+
+    claiming, executed = threading.Event(), threading.Event()
+    held, release = threading.Event(), threading.Event()
+    other_runtime = tmp_path / 'other-runtime'
+    publish = cache.atomic_write_bytes
+    leases = []
+
+    def publish_other_lease(path, payload):
+        if json.loads(payload)['runtime_path'] == str(other_runtime.resolve()):
+            held.set()
+            assert release.wait(5), 'test did not release the other ownership writer'
+        return publish(path, payload)
+
+    def register(_model, *, wait):
+        claiming.set()
+        leases.append(cache.record_runtime_lease(
+            (), runtime_path=tmp_path / 'runtime', lock_timeout=None if wait else 0.0,
+        ))
+
+    def embed(texts, **_kwargs):
+        executed.set()
+        return [[0.0] * 768 for _ in texts]
+
+    monkeypatch.setattr(registry, 'register_embed_model', register)
+    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    monkeypatch.setattr(cache, 'atomic_write_bytes', publish_other_lease)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        other = pool.submit(cache.record_runtime_lease, (), runtime_path=other_runtime)
+        try:
+            assert held.wait(5), 'the other ownership writer did not acquire its guard'
+            query = pool.submit(warm_context.embed, 'blocked foreground query')
+            with pytest.raises(TimeoutError, match='model cache lock timed out'):
+                query.result(timeout=0.5)
+            claiming.clear()
+            warmup = pool.submit(warm_context.warm)
+            assert claiming.wait(5), 'warmup did not reach the ownership writer'
+            with pytest.raises(FutureTimeout):
+                warmup.result(timeout=0.2)
+            assert not executed.is_set()
+        finally:
+            release.set()
+            other.result(timeout=5)
+        warmup.result(timeout=5)
+    assert len(leases) == 1 and leases[0].is_file()
+    assert executed.is_set()
+    assert warm_context.cold_component() is None
