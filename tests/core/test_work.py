@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore.filesystem_walk import logical_path
 from daecore.work import WorkArea, WorkError
 
 
@@ -187,8 +188,9 @@ def test_normal_completion_removes_nested_empty_directories(tmp_path):
 
 @pytest.mark.skipif(os.name != 'nt', reason='classic Windows path limit')
 @pytest.mark.parametrize('collect', [False, True], ids=['owner-exit', 'scheduled-collection'])
-@pytest.mark.parametrize('long_directory', [False, True], ids=['long-leaf', 'long-directory'])
-def test_released_payloads_beyond_the_windows_path_limit_are_removed(tmp_path, collect, long_directory):
+@pytest.mark.parametrize('directory_length', [240, 257, 284],
+                         ids=['long-leaf', 'enumeration-boundary', 'long-directory'])
+def test_released_payloads_beyond_the_windows_path_limit_are_removed(tmp_path, collect, directory_length):
     from daecore.filesystem_walk import physical_path
 
     outside = tmp_path / 'keep'
@@ -197,8 +199,9 @@ def test_released_payloads_beyond_the_windows_path_limit_are_removed(tmp_path, c
     with area.allocate('runtime-prune', reason='retired runtime', cleanup_on_exit=not collect) as group:
         # Moving a runtime into work makes previously reachable leaves longer.
         directory = group.payload / ('a' * (240 - len(str(group.payload)) - 1))
-        if long_directory:
-            directory /= 'nested-directory-that-crosses-the-path-limit'
+        if directory_length > 240:
+            directory /= 'b' * (directory_length - 241)
+        assert len(str(directory)) == directory_length
         target = physical_path(directory / 'compiled-module.cpython-312.pyc')
         assert len(str(directory / target.name)) > 260
         target.parent.mkdir(parents=True)
@@ -239,7 +242,7 @@ def test_readonly_recovery_refuses_a_file_replaced_after_inspection(tmp_path, mo
 
         def exchange(path, *args, **kwargs):
             nonlocal changed
-            if path == group.payload and not changed:
+            if logical_path(path) == group.payload and not changed:
                 changed = True
                 path.rename(saved)
                 replacement.rename(path)
@@ -495,7 +498,7 @@ def test_external_io_cannot_hold_up_home_work(tmp_path, monkeypatch, boundary):
         return mkdir(path, *args, **kwargs)
 
     def slow_unlink(path, *args, **kwargs):
-        if boundary == 'remove' and path.parent.parent == area.root and path.name == 'payload':
+        if boundary == 'remove' and logical_path(path).parent.parent == area.root and path.name == 'payload':
             entered.set()
             assert release.wait(10), 'test did not release the external volume'
         return unlink(path, *args, **kwargs)

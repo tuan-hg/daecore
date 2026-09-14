@@ -16,6 +16,7 @@ from daecore.backup.checkpoint.verify import (
     collect_verification_scratch,
     load_manifest,
 )
+from daecore.filesystem_walk import logical_path
 from tests._helpers.checkpoints import write_empty_managed_checkpoint
 
 
@@ -85,7 +86,7 @@ def test_verification_reports_failed_scratch_removal_and_the_collector_retries(t
     remove = Path.rmdir
 
     def held(path):
-        if path.name == 'payload' and path.is_relative_to(scratch):
+        if path.name == 'payload' and logical_path(path).is_relative_to(scratch):
             raise PermissionError('scratch handle is still open')
         return remove(path)
 

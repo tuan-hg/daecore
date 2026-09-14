@@ -32,7 +32,7 @@ from daecore._exclusive_lock import (
     acquire_lease,
     exclusive_lock_held,
 )
-from daecore.filesystem_walk import usable_path
+from daecore.filesystem_walk import physical_path
 
 Retention = Literal["resumable", "retained", "ready"]
 _WORK_SCHEMA_VERSION = 1
@@ -211,7 +211,9 @@ def _rmdir(path: Path, info: os.stat_result) -> None:
 def _remove_payload(path: Path, budget: _Budget) -> tuple[bool, int]:
     """Iterative postorder removal: no recursion or unbounded child lists."""
     before = budget.bytes_removed
-    stack = [(usable_path(path), None, None)]
+    # Windows directory enumeration reaches its path limit before file lookup.
+    # Carry extended spelling through the whole traversal, including short parents.
+    stack = [(physical_path(path), None, None)]
     try:
         while stack:
             current, children, identity = stack[-1]
@@ -262,7 +264,7 @@ def _remove_payload(path: Path, budget: _Budget) -> tuple[bool, int]:
                 budget.entries_removed += 1
                 stack.pop()
             else:
-                stack.append((usable_path(current / child.name), None, None))
+                stack.append((current / child.name, None, None))
         return True, budget.bytes_removed - before
     finally:
         for _path, children, _identity in stack:
