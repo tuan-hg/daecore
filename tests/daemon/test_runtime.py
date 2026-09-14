@@ -31,22 +31,18 @@ from unittest import mock
 
 import pytest
 
-pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
-
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.daemon import runtime  # noqa: E402
-from daecore.daemon.pidfile import STATE_DRAINING, STATE_RUNNING, transition_state  # noqa: E402
-from daecore.daemon.runtime import (  # noqa: E402
+from daecore.daemon import runtime
+from daecore.daemon.pidfile import STATE_DRAINING, STATE_RUNNING, transition_state
+from daecore.daemon.runtime import (
     RuntimeState,
     current_target,
     find_repair_target,
     flip_to,
     health,
 )
+from tests._helpers.runtime_targets import make_runtime_target as _make_target
+
+pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
 # === Helpers =================================================================
 
@@ -77,26 +73,6 @@ class _Sandbox:
         self._td.cleanup()
 
 
-def _make_target(home_dir: Path, name: str = "daecore-1.0.0") -> Path:
-    """Materialise a structurally valid managed runtime target."""
-    target = home_dir / "runtime" / name
-    py_dir = target / ("Scripts" if sys.platform == "win32" else "bin")
-    py_dir.mkdir(parents=True)
-    py = py_dir / ("python.exe" if sys.platform == "win32" else "python")
-    py.write_text("")
-    site = (
-        target / "Lib" / "site-packages"
-        if sys.platform == "win32"
-        else target / "lib" / "python3.12" / "site-packages"
-    )
-    package = site / "daecore"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text("")
-    dist = site / "daecore-1.0.0.dist-info"
-    dist.mkdir()
-    (dist / "METADATA").write_text("Name: daecore\nVersion: 1.0.0\n")
-    (dist / "RECORD").write_text("daecore/__init__.py,,\n")
-    return target
 
 
 def _write_pid(home_dir: Path, content: str) -> None:

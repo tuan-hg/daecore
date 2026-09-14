@@ -12,9 +12,12 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
+import time
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -27,6 +30,7 @@ PROTOCOL_VERSION = 1
 OPERATION = "daecore.internal.runtime.update"
 JOURNAL_KIND = "runtime-update-v1"
 _FAMILY = RollbackSnapshotFamily("runtime-update", OPERATION, RuntimeError)
+_COMPLETED_RESULTS_KEPT = 5
 _REQUEST_KEYS = frozenset(
     {
         "schema",
@@ -717,24 +721,30 @@ def _finalize(directory: Path, state: dict) -> None:
 
 
 def _cleanup_committed(request, directory, state):
+    from daecore._exclusive_lock import LockHeldError
     from daecore.daemon.activation import _emit_flip_event, _emit_rollback_event, gc_runtimes
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect, Initiator
     from daecore.operations.runtime import operation_scope
+    from daecore.work import WorkError
 
     if not state.get("decided"):
         raise RuntimeError("update cleanup requires a durable domain decision")
     with operation_scope("daecore.internal.runtime.update.cleanup", initiator=Initiator.INTERNAL):
         require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
-        for name in ("preimage", ".preimage-stage"):
-            preimage = directory / name
-            if preimage.is_symlink() or preimage.resolve().parent != directory.resolve():
-                raise RuntimeError("update predecessor cleanup target is invalid")
-            if preimage.exists():
-                shutil.rmtree(preimage)
         candidate = Path(request["candidate"])
         old = Path(request["old_runtime"]) if request["old_runtime"] else None
-        notes = gc_runtimes(candidate.parent, keep={p for p in (candidate, old) if p is not None})
+        notes = []
+        try:
+            cleanup = _release_preimages(paths.home(), directory)
+            notes.extend(f'{result.path}: {result.reason}' for result in cleanup
+                         if result.status not in {'removed', 'absent'})
+        except (OSError, WorkError, LockHeldError) as exc:
+            notes.append(f'predecessor cleanup refused: {exc}')
+        try:
+            notes.extend(gc_runtimes(candidate.parent, keep={p for p in (candidate, old) if p is not None}))
+        except (OSError, RuntimeError) as exc:
+            notes.append(f'runtime cleanup refused: {exc}')
         if state["decision"] == "forward" and not state.get("completion_reported"):
             _emit_flip_event(
                 target_version=request["candidate_version"], target_dir=candidate, prior_dir=old
@@ -744,6 +754,254 @@ def _cleanup_committed(request, directory, state):
         state["completion_reported"] = True
         state["cleanup_notes"] = list(notes)
         _write(directory / "state.json", state)
+
+
+def _update_directory_identity(home, directory):
+    """Bind removal to this home's physical update record directory."""
+    from daecore.work import WorkError
+
+    root = Path(home).resolve() / 'recovery' / 'updates'
+    directory = Path(directory).absolute()
+    if (not re.fullmatch('[0-9a-f]{32}', directory.name)
+            or directory.parent.resolve() != root):
+        raise WorkError('update cleanup target is outside its owning directory')
+    identities = []
+    for path in (root.parent, root, directory):
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+            raise WorkError('update cleanup directory was replaced or linked')
+        identities.append((info.st_dev, info.st_ino))
+    return tuple(identities)
+
+
+def _release_preimages(home, directory, *, deadline=None):
+    from daecore._exclusive_lock import LockHeldError
+    from daecore.work import WorkArea, WorkError, WorkResult
+
+    identity = _update_directory_identity(home, directory)
+    deadline = time.monotonic() + 2.0 if deadline is None else deadline
+    results = []
+    for name in ('preimage', '.preimage-stage'):
+        path = directory / name
+        try:
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                raise WorkError('update predecessor cleanup target was replaced or linked')
+            if time.monotonic() >= deadline:
+                results.append(WorkResult(path, 'deferred', 'update cleanup budget exhausted'))
+                continue
+            area = WorkArea.for_publication(home, path)
+            with area.allocate('update-preimage', reason='verified reopening released the predecessor copy',
+                               cleanup_on_exit=False, timeout=0) as work:
+                current = path.lstat()
+                if (_update_directory_identity(home, directory) != identity
+                        or (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino)):
+                    raise WorkError('update predecessor changed before removal')
+                path.rename(work.payload)
+            results.append(area.collect_released(work.path, seconds=deadline - time.monotonic()))
+        except FileNotFoundError:
+            continue
+        except LockHeldError as exc:
+            results.append(WorkResult(path, 'deferred', str(exc)))
+        except (OSError, WorkError) as exc:
+            results.append(WorkResult(path, 'failed', str(exc)))
+    return results
+
+
+def _completed_results(home):
+    """Inspect only this protocol's bounded, successful terminal receipts."""
+    from daecore.work import WorkResult
+
+    root = home / 'recovery' / 'updates'
+    completed, observations = [], []
+    try:
+        for parent in (root.parent, root):
+            info = parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                raise RuntimeError('update result storage was replaced or linked')
+        children = os.scandir(root)
+    except FileNotFoundError:
+        return completed, observations
+    except (OSError, RuntimeError) as exc:
+        return completed, [WorkResult(root, 'failed', str(exc))]
+    deadline = time.monotonic() + 2.0
+    count = 0
+    with children:
+        while True:
+            try:
+                child = next(children)
+            except StopIteration:
+                break
+            except OSError as exc:
+                observations.append(WorkResult(root, 'failed', str(exc)))
+                break
+            if count >= 4096 or time.monotonic() >= deadline:
+                observations.append(WorkResult(root, 'deferred', 'update receipt inspection remains incomplete'))
+                break
+            if not re.fullmatch('[0-9a-f]{32}', child.name):
+                continue
+            count += 1
+            directory = root / child.name
+            try:
+                identity = _update_result_identity(home, directory)
+                records = {}
+                record_names = ['request.json', 'state.json', 'result.json']
+                if identity[-1] is not None:
+                    record_names.append('child-exit.json')
+                for name in record_names:
+                    path = directory / name
+                    records[name] = json.loads(path.read_bytes())
+                request, result = records['request.json'], records['result.json']
+                state = records['state.json']
+                digest = state.pop('state_sha256', None)
+                if (set(request) != _REQUEST_KEYS or type(request['schema']) is not int or request['schema'] != PROTOCOL_VERSION
+                    or request['id'] != directory.name or request['home'] != str(home.resolve())
+                    or result.get('id') != directory.name or result.get('request_sha256') != _sha(request)
+                    or type(state.get('schema')) is not int or state['schema'] != PROTOCOL_VERSION or digest != _sha(state)):
+                    raise RuntimeError('update receipt does not match its request and state')
+                if result.get('status') != 'committed' or state.get('decided') is not True or state.get('data_verified') is not True or state.get('decision') != 'forward':
+                    observations.append(WorkResult(directory, 'retained', 'failed or unfinished update evidence remains available'))
+                    continue
+                if (set(result) - {'id', 'request_sha256', 'status', 'detail', 'daemon_restarted', 'completed_order'}
+                        or not isinstance(result.get('detail'), str) or type(result.get('daemon_restarted')) is not bool):
+                    raise RuntimeError('update result has an invalid terminal format')
+                child_exit = records.get('child-exit.json')
+                if 'child-exit.json' in records:
+                    if (not isinstance(child_exit, dict) or set(child_exit) != {'id', 'request_sha256', 'returncode'}
+                            or child_exit['id'] != directory.name or child_exit['request_sha256'] != _sha(request)
+                            or type(child_exit['returncode']) is not int):
+                        raise RuntimeError('update child exit does not match its request')
+                    if child_exit['returncode'] != 0:
+                        observations.append(WorkResult(directory, 'retained', 'the update process did not exit successfully'))
+                        continue
+                notes = state.get('cleanup_notes', [])
+                if not isinstance(notes, list) or any(not isinstance(note, str) for note in notes):
+                    raise RuntimeError('update cleanup notes are invalid')
+                # Older protocol-v1 receipts predate explicit ordering. A new
+                # receipt with an unavailable order is deliberately unranked.
+                order = result['completed_order'] if 'completed_order' in result else (directory / 'result.json').stat().st_mtime_ns
+                if order is None:
+                    observations.append(WorkResult(directory, 'retained', 'completion order could not be established'))
+                elif type(order) is not int or not 0 <= order < 2**63 - 1:
+                    raise RuntimeError('update completion order is invalid')
+                if _update_result_identity(home, directory) != identity:
+                    raise RuntimeError('update receipt changed during inspection')
+                completed.append((order, directory, identity))
+            except FileNotFoundError:
+                observations.append(WorkResult(directory, 'retained', 'update has no complete terminal receipt'))
+            except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
+                observations.append(WorkResult(directory, 'failed', str(exc)))
+    return sorted(completed, key=lambda item: (item[0] if item[0] is not None else -1, item[1]), reverse=True), observations
+
+
+def _update_result_identity(home, directory):
+    """Snapshot the exact records authorized by a terminal receipt inspection."""
+    identities = [_update_directory_identity(home, directory)]
+    with os.scandir(directory) as files:
+        for count, member in enumerate(files):
+            if count >= 6 or member.name not in {'request.json', 'state.json', 'result.json', 'child-exit.json', 'preimage', '.preimage-stage'}:
+                raise RuntimeError('update receipt contains unowned files')
+    for name in ('request.json', 'state.json', 'result.json', 'child-exit.json'):
+        try:
+            info = (directory / name).lstat()
+        except FileNotFoundError:
+            if name != 'child-exit.json':
+                raise
+            identities.append(None)
+            continue
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, 'st_file_attributes', 0) & 0x400 or info.st_size > 131072):
+            raise RuntimeError('update receipt file is not a bounded owned record')
+        identities.append((info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size))
+    return tuple(identities)
+
+
+def _next_completed_order(home, directory):
+    """Reserve an order under the existing updater locks, allowing crash gaps.
+
+    One small high-water record avoids scanning all past updates on every
+    success. Bootstrap from older receipts only when the record is absent.
+    Failure protects the new receipt from pruning and cannot revoke success.
+    """
+    from daecore.work import WorkError
+
+    try:
+        identity = _update_directory_identity(home, directory)
+        path = directory.parent / '.completed-order'
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            completed, observations = _completed_results(home)
+            if any(item.status in {'failed', 'deferred'} for item in observations):
+                return None
+            previous = max((item[0] for item in completed if item[0] is not None), default=0)
+        else:
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or getattr(info, 'st_file_attributes', 0) & 0x400 or info.st_size > 64):
+                raise WorkError('update completion order was replaced or linked')
+            previous = json.loads(path.read_bytes())
+            if type(previous) is not int or not 0 <= previous < 2**63 - 1:
+                raise WorkError('update completion order is invalid')
+        order = max(time.time_ns(), previous) + 1
+        if _update_directory_identity(home, directory) != identity:
+            raise WorkError('update directory changed during completion')
+        _write(path, order)
+        return order
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def collect_update_artifacts(home: Path):
+    """Keep five successful results after their final process reader has left."""
+    from daecore._exclusive_lock import LockHeldError
+    from daecore.daemon.activation import update_lock_path
+    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+    from daecore.work import WorkArea, WorkError, WorkResult
+
+    require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+    home = Path(home).absolute()
+    root = home / 'recovery' / 'updates'
+    if not os.path.lexists(root):
+        return ()
+    with contextlib.ExitStack() as locks:
+        for path in (update_lock_path(home), home / 'runtime-update.lock'):
+            lock = acquire_held_lock(path, purpose='completed-update-cleanup')
+            if lock is None:
+                return (WorkResult(root, 'deferred', 'an updater or result reader is still active'),)
+            locks.enter_context(lock)
+        if os.path.lexists(home / 'runtime-update.json'):
+            return (WorkResult(root, 'retained', 'update recovery still references its evidence'),)
+        completed, results = _completed_results(home)
+        # Five later completed results in even a partial census suffice to
+        # retire an older result. Excess inventory must not prevent progress.
+        deadline = time.monotonic() + 2.0
+        for index, (order, directory, identity) in enumerate(completed):
+            if time.monotonic() >= deadline:
+                results.append(WorkResult(root, 'deferred', 'update cleanup budget exhausted'))
+                break
+            try:
+                if _update_result_identity(home, directory) != identity:
+                    raise WorkError('update receipt changed after inspection')
+                cleanup = _release_preimages(home, directory, deadline=deadline)
+                results.extend(cleanup)
+                if any(item.status not in {'removed', 'absent'} for item in cleanup):
+                    continue
+                if order is None or index < _COMPLETED_RESULTS_KEPT:
+                    continue
+                area = WorkArea.for_publication(home, directory)
+                with area.allocate('update-result', reason='five newer successful update receipts are retained',
+                                   reference=directory.name, cleanup_on_exit=False, timeout=0) as work:
+                    if _update_result_identity(home, directory) != identity:
+                        raise WorkError('update receipt directory changed before removal')
+                    directory.rename(work.payload)
+                results.append(area.collect_released(work.path, seconds=deadline - time.monotonic()))
+            except LockHeldError as exc:
+                results.append(WorkResult(directory, 'deferred', str(exc)))
+            except (OSError, RuntimeError) as exc:
+                results.append(WorkResult(directory, 'failed', str(exc)))
+        return tuple(results)
 
 
 class _UpdateRecoveryAdapter:
@@ -976,6 +1234,12 @@ def _execute(request, directory, *, restart_service: bool = True):
         ),
         "daemon_restarted": restarted,
     }
+    if result['status'] == 'committed':
+        result['completed_order'] = _next_completed_order(paths.home(), directory)
+        if result['completed_order'] is None:
+            result['detail'] += '; cleanup could not establish the result order, so this receipt is retained'
+        if state.get('cleanup_notes'):
+            result['detail'] += '; cleanup is pending; protected files were kept'
     _write(directory / "result.json", result)
     if not service_error:
         active_path().unlink()

@@ -1,0 +1,305 @@
+"""Retired runtimes survive sharing faults and finish removal after process death."""
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from daecore.daemon.activation import collect_runtime_artifacts, gc_runtimes
+from daecore.daemon.runtime import restore_current_target
+from daecore.testing.crashpoints import CRASH_EXIT_CODE
+from daecore.work import WorkArea
+
+pytestmark = pytest.mark.usefixtures('artifact_prune_authority')
+
+
+def select_current(target):
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
+        restore_current_target(target)
+
+
+def runtime(home, name):
+    path = home / 'runtime' / f'daecore-{name}'
+    path.mkdir(parents=True)
+    (path / 'package.bin').write_bytes(name.encode())
+    return path
+
+
+def test_process_death_after_retirement_preserves_current_and_predecessor(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    current, previous, stale = [runtime(tmp_path, name) for name in ('3.0', '2.0', '1.0')]
+    select_current(current)
+    child = subprocess.run([sys.executable, '-c', '''
+import sys
+from pathlib import Path
+from daecore.daemon.activation import gc_runtimes
+gc_runtimes(Path(sys.argv[1]), keep={Path(sys.argv[2])})
+''', str(current.parent), str(previous)], capture_output=True, text=True, timeout=30,
+        env={**os.environ, 'DAECORE_CRASHPOINT': 'drill:runtime-prune-detached'})
+    assert child.returncode == CRASH_EXIT_CODE, child.stdout + child.stderr
+    assert not stale.exists()
+    assert len(list((tmp_path / 'work').glob('runtime-prune-*'))) == 1
+    assert [outcome.status for outcome in WorkArea(tmp_path).collect()] == ['retained']
+    assert any(outcome.status == 'removed' for outcome in collect_runtime_artifacts(tmp_path))
+    assert (current / 'package.bin').read_bytes() == b'3.0'
+    assert (previous / 'package.bin').read_bytes() == b'2.0'
+    assert not list((tmp_path / 'work').glob('runtime-prune-*'))
+
+
+def test_shared_lifetime_batches_retirements_and_retries_read_only_files(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    current = runtime(tmp_path, 'current-version')
+    stale = [runtime(tmp_path, str(index)) for index in range(3)]
+    blocked = stale[1] / 'package.bin'
+    unlink = Path.unlink
+
+    def sharing_violation(path, *args, **kwargs):
+        if path.name == 'package.bin' and path.parent.name == stale[1].name:
+            raise PermissionError('an old package reader is still active')
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, 'unlink', sharing_violation)
+        assert gc_runtimes(current.parent, keep={current})
+    jobs = list((tmp_path / 'work').glob('runtime-prune-*'))
+    assert len(jobs) == 1
+    assert all(not path.exists() for path in stale)
+    pending = jobs[0] / 'payload' / stale[1].name / blocked.name
+    pending.chmod(stat.S_IREAD)
+    assert [outcome.status for outcome in WorkArea(tmp_path).collect()] == ['removed']
+    assert (current / 'package.bin').read_bytes() == b'current-version'
+
+
+def test_unrecognized_runtime_entries_do_not_block_owned_retirements(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    current = runtime(tmp_path, '2.0')
+    unknown = runtime(tmp_path, '_unrecognized')
+    stale = runtime(tmp_path, '1.0')
+    select_current(current)
+    assert str(unknown) in gc_runtimes(current.parent, keep=set())
+    assert not stale.exists()
+    assert (unknown / 'package.bin').read_bytes() == b'_unrecognized'
+    assert (current / 'package.bin').read_bytes() == b'2.0'
+
+
+@pytest.mark.parametrize('failure', ['unreadable-pointer', 'pending-state', 'denied-candidate', 'looping-candidate'])
+def test_uncertain_runtime_protection_defers_cleanup_without_failing_the_committed_change(tmp_path, monkeypatch, failure):
+    from daecore.daemon import activation
+    from daecore.inference import profile
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    current = runtime(tmp_path, '2.0')
+    stale = runtime(tmp_path, '1.0')
+    if failure == 'unreadable-pointer':
+        (current.parent / 'current').write_text('')
+    elif failure == 'pending-state':
+        def unreadable(_home):
+            raise profile.ProfileStateError('pending profile is unreadable', 'restore the profile record')
+
+        monkeypatch.setattr(activation, 'durable_pending_target', unreadable)
+    else:
+        resolve = Path.resolve
+
+        def denied(path, *args, **kwargs):
+            if path == stale:
+                if failure == 'looping-candidate':
+                    raise RuntimeError('Symlink loop from runtime directory')
+                raise PermissionError('runtime reparse target denied')
+            return resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, 'resolve', denied)
+    notes = gc_runtimes(current.parent, keep={current})
+    assert notes, 'a deferred cleanup must be reported'
+    assert (current / 'package.bin').read_bytes() == b'2.0'
+    assert (stale / 'package.bin').read_bytes() == b'1.0'
+
+
+def test_a_linked_runtime_root_is_preserved_by_both_collectors(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    outside = runtime(tmp_path / 'outside', '1.0')
+    link = home / 'runtime'
+    if os.name == 'nt':
+        def quote(path):
+            return "'" + str(path).replace("'", "''") + "'"
+
+        child = subprocess.run([
+            'powershell', '-NoProfile', '-NonInteractive', '-Command',
+            f'New-Item -ItemType Junction -Path {quote(link)} -Target {quote(outside.parent)} | Out-Null',
+        ], capture_output=True, text=True, timeout=20)
+        assert child.returncode == 0, child.stderr
+    else:
+        link.symlink_to(outside.parent, target_is_directory=True)
+    try:
+        assert gc_runtimes(link, keep=set()) == [str(link)]
+        assert [outcome.status for outcome in collect_runtime_artifacts(home)] == ['failed']
+        assert (outside / 'package.bin').read_bytes() == b'1.0'
+    finally:
+        link.rmdir() if os.name == 'nt' else link.unlink()
+
+
+def test_scheduled_legacy_cleanup_keeps_current_pointer_and_pending_journal(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    current = runtime(tmp_path, '3.0.gc-tmp')
+    stale = runtime(tmp_path, '1.0.gc-tmp')
+    select_current(current)
+    journal = tmp_path / 'runtime-update.json'
+    journal.write_text('incomplete transition')
+    assert [outcome.status for outcome in collect_runtime_artifacts(tmp_path)] == ['retained']
+    assert stale.exists()
+    journal.unlink()
+    outcomes = collect_runtime_artifacts(tmp_path)
+    assert any(outcome.status == 'removed' for outcome in outcomes)
+    assert not stale.exists()
+    assert (current / 'package.bin').read_bytes() == b'3.0.gc-tmp'
+
+
+@pytest.mark.parametrize('after_failure', ['retry', 'replacement', 'new-selection', 'reselection'])
+def test_failed_rename_has_a_durable_identity_and_rechecks_later_ownership(tmp_path, monkeypatch, after_failure):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    current, stale = [runtime(tmp_path, name) for name in ('2.0', '1.0')]
+    select_current(current)
+    rename = Path.rename
+
+    def busy(path, target):
+        if path == stale:
+            raise PermissionError('runtime directory is still open')
+        return rename(path, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, 'rename', busy)
+        assert gc_runtimes(current.parent, keep={current})
+    assert stale.exists()
+    assert [outcome.status for outcome in WorkArea(tmp_path).collect()] == ['retained']
+    if after_failure == 'replacement':
+        stale.rename(tmp_path / 'preserved-original')
+        runtime(tmp_path, '1.0')
+        (stale / 'package.bin').write_bytes(b'an unrelated replacement')
+    elif after_failure in {'new-selection', 'reselection'}:
+        select_current(stale)
+        if after_failure == 'reselection':
+            select_current(current)
+    outcomes = collect_runtime_artifacts(tmp_path)
+    assert not any(outcome.status == 'failed' for outcome in outcomes), outcomes
+    assert not list((tmp_path / 'work').glob('runtime-prune-*'))
+    if after_failure == 'retry':
+        assert not stale.exists()
+    elif after_failure == 'replacement':
+        assert (stale / 'package.bin').read_bytes() == b'an unrelated replacement'
+        assert (tmp_path / 'preserved-original' / 'package.bin').read_bytes() == b'1.0'
+        assert any(outcome.status == 'changed' for outcome in outcomes)
+    else:
+        assert (stale / 'package.bin').read_bytes() == b'1.0'
+    assert (current / 'package.bin').read_bytes() == b'2.0'
+
+
+def test_repeated_busy_retirement_reuses_its_existing_job(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    current, first, busy = [runtime(tmp_path, name) for name in ('3.0', '1.0', '2.0')]
+    select_current(current)
+    rename = Path.rename
+
+    def fail_busy(path, target):
+        if path == busy:
+            raise PermissionError('runtime still has an open directory handle')
+        return rename(path, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, 'rename', fail_busy)
+        assert gc_runtimes(current.parent, keep={current})
+        original = set((tmp_path / 'work').glob('runtime-prune-*'))
+        assert len(original) == 1
+        for _ in range(3):
+            assert gc_runtimes(current.parent, keep={current})
+            assert set((tmp_path / 'work').glob('runtime-prune-*')) == original
+    assert not first.exists()
+    assert busy.exists()
+    assert any(item.status == 'removed' for item in collect_runtime_artifacts(tmp_path))
+    assert not busy.exists()
+
+
+def test_selection_is_checked_before_each_directory_move(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    current, first, selected_later = [runtime(tmp_path, name) for name in ('3.0', '1.0', '2.0')]
+    select_current(current)
+    rename = Path.rename
+
+    def select_between_moves(path, target):
+        result = rename(path, target)
+        if path == first:
+            select_current(selected_later)
+        return result
+
+    monkeypatch.setattr(Path, 'rename', select_between_moves)
+    assert gc_runtimes(current.parent, keep={current})
+    assert not first.exists()
+    assert (selected_later / 'package.bin').read_bytes() == b'2.0'
+
+
+def test_executor_without_parent_still_blocks_scheduled_runtime_removal(tmp_path, monkeypatch):
+    from daecore.daemon.filelock import acquire_held_lock
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    stale = runtime(tmp_path, '1.0.gc-tmp')
+    with acquire_held_lock(tmp_path / 'runtime-update.lock'):
+        assert [item.status for item in collect_runtime_artifacts(tmp_path)] == ['deferred']
+        assert (stale / 'package.bin').read_bytes() == b'1.0.gc-tmp'
+    assert any(item.status == 'removed' for item in collect_runtime_artifacts(tmp_path))
+    assert not stale.exists()
+
+
+def test_retirement_finishes_when_the_source_root_has_disappeared(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    stale = runtime(tmp_path, '1.0')
+    rename = Path.rename
+
+    def busy(path, target):
+        if path == stale:
+            raise PermissionError('source is still open')
+        return rename(path, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, 'rename', busy)
+        assert gc_runtimes(stale.parent, keep=set())
+    # Move away the exact generated fixture root; preserve its bytes separately.
+    stale.parent.rename(tmp_path / 'preserved-runtimes')
+    assert any(item.status == 'removed' for item in collect_runtime_artifacts(tmp_path))
+    assert not list((tmp_path / 'work').glob('runtime-prune-*'))
+    assert (tmp_path / 'preserved-runtimes' / stale.name / 'package.bin').read_bytes() == b'1.0'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='native Windows directory sharing')
+def test_windows_reader_keeps_runtime_retirement_retryable(tmp_path, monkeypatch):
+    import ctypes
+    from ctypes import wintypes
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    current, stale = [runtime(tmp_path, name) for name in ('2.0', '1.0')]
+    select_current(current)
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    close.restype = wintypes.BOOL
+    handle = create(str(stale), 0x80000000, 3, None, 3, 0x02000000, None)
+    assert handle != ctypes.c_void_p(-1).value, ctypes.get_last_error()
+    try:
+        assert gc_runtimes(current.parent, keep={current})
+        assert (stale / 'package.bin').read_bytes() == b'1.0'
+        assert list((tmp_path / 'work').glob('runtime-prune-*'))
+    finally:
+        assert close(handle)
+    assert any(item.status == 'removed' for item in collect_runtime_artifacts(tmp_path))
+    assert not stale.exists()
+    assert (current / 'package.bin').read_bytes() == b'2.0'

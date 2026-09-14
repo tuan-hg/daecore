@@ -287,10 +287,12 @@ def _installation_fenced_for_update() -> bool:
 @contextmanager
 def _isolated_setup_project():
     """Give managed update one empty project context for setup probes/applies."""
-    import tempfile
+    from daecore.paths import home
+    from daecore.work import WorkArea
 
-    with tempfile.TemporaryDirectory(prefix='daecore-update-setup-') as project_root:
-        yield project_root
+    with WorkArea(home()).allocate('update-setup', reason='host integration verification finished') as work:
+        work.payload.mkdir()
+        yield str(work.payload)
 
 
 def _templates_current(daecore_exe: str) -> bool:
@@ -877,8 +879,6 @@ def _unfinished_update_detail(
         unfinished.append('the installed-version record')
     joined = ', '.join(unfinished) if unfinished else 'final verification'
     return f'Daecore was installed, but setup did not finish: {joined}'
-
-
 
 
 def _assurance_intent_reconciliation_pending() -> bool:

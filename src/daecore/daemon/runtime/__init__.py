@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import os
 import sys
-import tempfile
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -394,16 +393,11 @@ def _flip_pointer(link: Path, target: Path) -> None:
     """
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
+    from daecore.work import WorkArea
 
     require_operation_authority(Authority.RUNTIME, Effect.REPLACE)
-    fd, tmp_name = tempfile.mkstemp(
-        dir=link.parent, prefix=f".{link.name}.", suffix=".tmp",
-    )
-    tmp = Path(tmp_name)
-    try:
-        os.close(fd)
-        fd = -1
-        tmp.unlink()
+    with WorkArea.for_publication(home(), link).allocate('runtime-pointer', reason='runtime pointer publication finished') as work:
+        tmp = work.payload
         if sys.platform == "win32":
             try:
                 os.symlink(target, tmp)
@@ -416,10 +410,6 @@ def _flip_pointer(link: Path, target: Path) -> None:
             os.symlink(target, tmp)
         replace_file(tmp, link)
         sync_parent(link)
-    finally:
-        if fd >= 0:
-            os.close(fd)
-        tmp.unlink(missing_ok=True)
 
 
 def _unlink_durably(path: Path) -> None:

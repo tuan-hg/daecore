@@ -12,9 +12,12 @@ journals or unrelated pointer states preserve evidence and refuse recovery.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import json
 import os
+import re
+import stat
 import subprocess
 import time
 from collections.abc import Callable
@@ -1546,41 +1549,328 @@ def verify_activated_daemon(exe: str, expected_profile: str | None) -> bool:
     return False
 
 
+_RUNTIME_RETIREMENT_SCHEMA_VERSION = 1
+_RUNTIME_GROUP_SIZE = 16
+
+
 def gc_runtimes(runtime_root: Path, *, keep: set[Path]) -> list[str]:
     """Remove stale ``runtime/daecore-*`` dirs, keeping ``keep``.
 
-    Rename-first (``dir -> dir.gc-tmp``) keeps a partially removed directory
-    outside runtime discovery. Windows normally refuses the rename while a
+    Retired directories share one leased work group, so deletion has one
+    bounded pass even when several old installations remain. Windows may refuse a rename while a
     process still imports from that runtime; POSIX permits it, so the
     transaction separately retains its immediate predecessor for one later
     successful commit. Residue from a prior rename-then-crash is retried on
-    every collection. Returns names that could not be reclaimed."""
-    from daecore.daemon.update import remove_runtime_tree
+    every collection. Returns paths that could not be reclaimed."""
+    from daecore.daemon.runtime import pointer_target
+    from daecore.work import WorkError
 
-    notes: list[str] = []
-    if not runtime_root.exists():
-        return notes
-    for residue in sorted(runtime_root.glob("daecore-*.gc-tmp")):
-        if not remove_runtime_tree(residue):
-            notes.append(residue.name)
-    keep_resolved = {p.resolve() for p in keep if p is not None}
-    for cand in sorted(runtime_root.glob("daecore-*")):
-        if not cand.is_dir() or cand.name.endswith(".gc-tmp"):
-            continue
-        try:
-            if cand.resolve() in keep_resolved:
+    runtime_root = Path(runtime_root).absolute()
+    try:
+        root_info = runtime_root.lstat()
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        return [f'{runtime_root}: {exc}']
+    try:
+        if not stat.S_ISDIR(root_info.st_mode) or getattr(root_info, 'st_file_attributes', 0) & 0x400:
+            return [str(runtime_root)]
+        keep_resolved = {p.resolve() for p in keep if p is not None}
+        selected = pointer_target(runtime_root)
+        if selected is None and os.path.lexists(runtime_root / 'current'):
+            raise WorkError('runtime pointer is unreadable; retirement is deferred')
+        pending = durable_pending_target(runtime_root.parent)
+        keep_resolved.update(path.resolve() for path in (selected, pending) if path is not None)
+        deadline = time.monotonic() + 2.0
+        results, pending_names, complete = _retry_runtime_retirements(runtime_root.parent, deadline)
+        candidates = []
+        if complete:
+            with os.scandir(runtime_root) as children:
+                for count, child in enumerate(children):
+                    if count >= 4096 or time.monotonic() >= deadline:
+                        from daecore.work import WorkResult
+
+                        results.append(WorkResult(runtime_root, 'deferred', 'runtime inventory budget exhausted'))
+                        break
+                    path = runtime_root / child.name
+                    if (child.name.startswith('daecore-') and child.name not in pending_names
+                            and path.resolve() not in keep_resolved):
+                        candidates.append(path)
+        results.extend(_release_runtime_trees(
+            runtime_root.parent, tuple(candidates), root_identity=(root_info.st_dev, root_info.st_ino),
+            deadline=deadline,
+        ))
+        return [str(result.path) for result in results if result.status not in {'removed', 'absent'}]
+    except (OSError, RuntimeError) as exc:
+        # Protection uncertainty prevents deletion, not the reporting of a
+        # successfully committed activation. Scheduled collection retries saved
+        # intents; a later successful update can authorize new retirements.
+        return [f'{runtime_root}: {exc}']
+
+
+def _release_runtime_trees(home: Path, paths: tuple[Path, ...], *, root_identity: tuple[int, int], deadline: float):
+    from daecore._exclusive_lock import LockHeldError
+    from daecore.inference.profile import ProfileStateError
+    from daecore.work import WorkArea, WorkError, WorkResult
+
+    root = home / 'runtime'
+    results = []
+    if not paths:
+        return ()
+    jobs = []
+    try:
+        area = WorkArea.for_publication(home, root / 'current')
+        for start in range(0, len(paths), _RUNTIME_GROUP_SIZE):
+            if time.monotonic() >= deadline:
+                results.append(WorkResult(root, 'deferred', 'runtime retirement budget reached'))
+                break
+            members = []
+            for path in paths[start:start + _RUNTIME_GROUP_SIZE]:
+                try:
+                    info = path.lstat()
+                    if (path.parent != root or not _runtime_retirement_name(path.name) or not stat.S_ISDIR(info.st_mode)
+                            or getattr(info, 'st_file_attributes', 0) & 0x400):
+                        results.append(WorkResult(path, 'retained', 'runtime entry is outside its physical owner boundary'))
+                        continue
+                    members.append([path.name, info.st_dev, info.st_ino])
+                except FileNotFoundError:
+                    results.append(WorkResult(path, 'absent', 'runtime was already removed'))
+                except OSError as exc:
+                    results.append(WorkResult(path, 'failed', str(exc)))
+            if not members:
                 continue
-        except OSError:
-            continue
-        tmp = cand.with_name(cand.name + ".gc-tmp")
+            selected = _runtime_retirement_selection(root)
+            reference = json.dumps({'schema': _RUNTIME_RETIREMENT_SCHEMA_VERSION, 'root': root_identity,
+                                    'selected': selected, 'members': members})
+            with area.allocate('runtime-prune', state='resumable', reason='runtime retirement is awaiting its final rename',
+                               reference=reference, cleanup_on_exit=False, timeout=0) as work:
+                jobs.append(work.path)
+                results.extend(_retire_runtime_group(home, work, deadline=deadline))
+        for path in jobs:
+            if time.monotonic() >= deadline:
+                results.append(WorkResult(path, 'deferred', 'runtime removal budget reached'))
+                break
+            results.append(area.collect_released(path, seconds=deadline - time.monotonic()))
+    except (OSError, WorkError, LockHeldError, ProfileStateError) as exc:
+        results.append(WorkResult(root, 'deferred' if isinstance(exc, LockHeldError) else 'failed', str(exc)))
+    return tuple(results)
+
+
+def _runtime_retirement_name(name):
+    return isinstance(name, str) and len(name) <= 240 and re.fullmatch(r'daecore-[A-Za-z0-9](?:[A-Za-z0-9._+-]*[A-Za-z0-9])?', name) is not None
+
+
+def _runtime_retirement_selection(root):
+    """Distinguish an unchanged selection from leaving it and selecting it again."""
+    from daecore.daemon.runtime import pointer_target
+    from daecore.work import WorkError
+
+    pointer = root / 'current'
+    try:
+        before = pointer.lstat()
+    except FileNotFoundError:
+        if pointer_target(root) is None:
+            return None
+        raise WorkError('runtime selection changed during retirement') from None
+    selected = pointer_target(root)
+    after = pointer.lstat()
+    identity = (before.st_dev, before.st_ino, before.st_mtime_ns, before.st_size)
+    if selected is None or identity != (after.st_dev, after.st_ino, after.st_mtime_ns, after.st_size):
+        raise WorkError('runtime selection is unreadable or changed during retirement')
+    return [str(selected), *identity]
+
+
+def _runtime_retirement_intent(group):
+    from daecore.work import WorkError
+
+    try:
+        intent = json.loads(group.reference)
+    except (ValueError, TypeError) as exc:
+        raise WorkError('runtime retirement reference is unreadable') from exc
+    if (not isinstance(intent, dict) or set(intent) != {'schema', 'root', 'selected', 'members'}
+            or type(intent['schema']) is not int or intent['schema'] != _RUNTIME_RETIREMENT_SCHEMA_VERSION
+            or not isinstance(intent['root'], list) or len(intent['root']) != 2
+            or any(type(value) is not int or value < 0 for value in intent['root'])
+            or intent['selected'] is not None and (
+                not isinstance(intent['selected'], list) or len(intent['selected']) != 5
+                or not isinstance(intent['selected'][0], str) or not Path(intent['selected'][0]).is_absolute()
+                or any(type(value) is not int or value < 0 for value in intent['selected'][1:]))
+            or not isinstance(intent['members'], list) or not 0 < len(intent['members']) <= _RUNTIME_GROUP_SIZE):
+        raise WorkError('runtime retirement reference has an invalid format')
+    names = set()
+    for member in intent['members']:
+        if (not isinstance(member, list) or len(member) != 3 or not _runtime_retirement_name(member[0])
+                or member[0] in names or any(type(value) is not int or value < 0 for value in member[1:])):
+            raise WorkError('runtime retirement contains an invalid file identity')
+        names.add(member[0])
+    return intent
+
+
+def _retire_runtime_group(home, group, *, deadline):
+    """Retry exact directory identities recorded before the first rename."""
+    from daecore.testing.crashpoints import crashpoint
+    from daecore.work import WorkError, WorkResult
+
+    intent = _runtime_retirement_intent(group)
+    group.payload.mkdir(exist_ok=True)
+    payload_info = group.payload.lstat()
+    if not stat.S_ISDIR(payload_info.st_mode) or getattr(payload_info, 'st_file_attributes', 0) & 0x400:
+        raise WorkError('runtime retirement payload was replaced or linked')
+    root = home / 'runtime'
+    results = []
+    remaining = []
+    for name, device, inode in intent['members']:
+        path, destination = root / name, group.payload / name
         try:
-            cand.rename(tmp)  # atomic; fails if a process holds the dir open
-        except OSError:
-            notes.append(cand.name)
-            continue
-        if not remove_runtime_tree(tmp):
-            notes.append(tmp.name)
-    return notes
+            selected = _runtime_retirement_selection(root)
+            if selected != intent['selected']:
+                group.release(reason='a later runtime selection cancelled the remaining retirements')
+                return (*results, WorkResult(root, 'retained', 'a later runtime selection owns the remaining directories'))
+            pending = durable_pending_target(home)
+            if (selected is not None and path.resolve() == Path(selected[0]).resolve()
+                    or pending is not None and path.resolve() == pending.resolve()):
+                results.append(WorkResult(path, 'retained', 'the current or pending activation cancelled this retirement'))
+                continue
+            if os.path.lexists(destination):
+                info = destination.lstat()
+                if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
+                        or (info.st_dev, info.st_ino) != (device, inode)):
+                    raise WorkError('staged runtime identity changed')
+                continue
+            try:
+                parent = root.lstat()
+            except FileNotFoundError:
+                results.append(WorkResult(path, 'absent', 'the released runtime directory is already absent'))
+                continue
+            if (not stat.S_ISDIR(parent.st_mode) or getattr(parent, 'st_file_attributes', 0) & 0x400
+                    or (parent.st_dev, parent.st_ino) != tuple(intent['root'])):
+                raise WorkError('runtime directory changed during retirement')
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                results.append(WorkResult(path, 'absent', 'the released runtime is already absent'))
+                continue
+            if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
+                    or (info.st_dev, info.st_ino) != (device, inode)):
+                results.append(WorkResult(path, 'changed', 'the retired directory was replaced; its successor is preserved'))
+                continue
+            if time.monotonic() >= deadline:
+                remaining.append([name, device, inode])
+                results.append(WorkResult(path, 'deferred', 'runtime retirement budget reached'))
+                continue
+            path.rename(destination)
+            crashpoint('runtime-prune-detached')
+        except (OSError, WorkError) as exc:
+            remaining.append([name, device, inode])
+            results.append(WorkResult(path, 'failed', str(exc)))
+    if remaining:
+        group.retain('resumable', reason='runtime retirement is awaiting its final rename',
+                     reference=json.dumps({**intent, 'members': remaining}))
+    else:
+        group.release(reason='runtime retirement finished; the detached installations are disposable')
+    return tuple(results)
+
+
+def _retry_runtime_retirements(home, deadline):
+    """Retry existing intents before allocating more work for the same files."""
+    from daecore._exclusive_lock import LockHeldError
+    from daecore.inference.profile import ProfileStateError
+    from daecore.work import WorkArea, WorkError, WorkResult
+
+    primary = WorkArea(home)
+    results, pending_names = [], set()
+    complete = True
+    try:
+        for area in (primary, *primary.publication_areas()):
+            if not area.root.exists():
+                continue
+            with os.scandir(area.root) as groups:
+                for entry in groups:
+                    if time.monotonic() >= deadline:
+                        results.append(WorkResult(area.root, 'deferred', 'runtime retirement retry budget reached'))
+                        return results, pending_names, False
+                    if not re.fullmatch(r'runtime-prune-[0-9a-f]{32}', entry.name):
+                        continue
+                    path = area.root / entry.name
+                    try:
+                        if area.retention(path) == 'ready':
+                            results.append(area.collect_released(path, seconds=deadline - time.monotonic()))
+                            continue
+                        with area.open(path, timeout=0) as group:
+                            intent = _runtime_retirement_intent(group)
+                            results.extend(_retire_runtime_group(home, group, deadline=deadline))
+                            # A partially detached batch may still name files
+                            # at the source. Never allocate duplicate intents.
+                            pending_names.update(member[0] for member in intent['members'])
+                        if group.cleanup is not None:
+                            results.append(group.cleanup)
+                    except FileNotFoundError:
+                        continue
+                    except (OSError, WorkError, LockHeldError, ProfileStateError) as exc:
+                        complete = False
+                        results.append(WorkResult(path, 'deferred' if isinstance(exc, LockHeldError) else 'failed', str(exc)))
+    except (OSError, WorkError) as exc:
+        complete = False
+        results.append(WorkResult(primary.root, 'failed', f'runtime retirement inspection: {exc}'))
+    return results, pending_names, complete
+
+
+def collect_runtime_artifacts(home: Path):
+    """Retry retired runtime removal; selecting live predecessors stays in update."""
+    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.operations.context import require_operation_authority
+    from daecore.work import WorkResult
+
+    require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+    home = Path(home).absolute()
+    root = home / 'runtime'
+    try:
+        root_info = root.lstat()
+    except FileNotFoundError:
+        root_info = None
+        if not (home / 'work').exists():
+            return ()
+    except OSError as exc:
+        return (WorkResult(root, 'failed', str(exc)),)
+    if root_info is not None and (not stat.S_ISDIR(root_info.st_mode) or getattr(root_info, 'st_file_attributes', 0) & 0x400):
+        return (WorkResult(root, 'failed', 'runtime directory was replaced or linked'),)
+    with contextlib.ExitStack() as locks:
+        for path in (update_lock_path(home), home / 'runtime-update.lock'):
+            lock = acquire_held_lock(path, purpose='retired-runtime-cleanup')
+            if lock is None:
+                return (WorkResult(root, 'deferred', 'a runtime transition is active'),)
+            locks.enter_context(lock)
+        if any(os.path.lexists(path) for path in (
+            home / JOURNAL_FILENAME, home / 'runtime-update.json', root / 'current.rollback',
+        )):
+            return (WorkResult(root, 'retained', 'a runtime transition still has recovery references'),)
+        from daecore.daemon.runtime import pointer_target
+
+        selected = pointer_target(root)
+        if selected is None and os.path.lexists(root / 'current'):
+            return (WorkResult(root, 'failed', 'runtime pointer is unreadable'),)
+        deadline = time.monotonic() + 2.0
+        results, pending_names, complete = _retry_runtime_retirements(home, deadline)
+        if not complete or root_info is None:
+            return tuple(results)
+        candidates = []
+        try:
+            with os.scandir(root) as children:
+                for count, child in enumerate(children):
+                    if count >= 4096 or time.monotonic() >= deadline:
+                        results.append(WorkResult(root, 'deferred', 'runtime inventory budget exhausted'))
+                        break
+                    if (child.name.startswith('daecore-') and child.name.endswith('.gc-tmp')
+                            and child.name not in pending_names):
+                        path = root / child.name
+                        if selected is not None and path.resolve() == selected.resolve():
+                            results.append(WorkResult(path, 'retained', 'the current pointer still selects this runtime'))
+                            continue
+                        candidates.append(path)
+        except OSError as exc:
+            results.append(WorkResult(root, 'failed', str(exc)))
+        results.extend(_release_runtime_trees(home, tuple(candidates), root_identity=(root_info.st_dev, root_info.st_ino), deadline=deadline))
+        return tuple(results)
 
 
 def _emit_flip_event(
@@ -2690,7 +2980,7 @@ class PairActivationSession:
         return result.status == "failed-restored"
 
 
-def durable_pending_target() -> Path | None:
+def durable_pending_target(home: Path | None = None) -> Path | None:
     """The staged pending candidate's runtime dir, protected from collection.
 
     Raises when the pending state cannot be read: collection is the one
@@ -2699,7 +2989,7 @@ def durable_pending_target() -> Path | None:
     """
     from daecore.inference import profile as execution_profile
 
-    record = execution_profile.load_state().record
+    record = execution_profile.load_state(home).record
     if record is None or record.pending is None:
         return None
     target = record.pending.get("runtime_target")

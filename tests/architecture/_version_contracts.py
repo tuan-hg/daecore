@@ -43,6 +43,12 @@ def _group(
 NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/daemon/test_runtime_cleanup.py', rows={
+            'src/daecore/daemon/activation.py:_RUNTIME_RETIREMENT_SCHEMA_VERSION': 'runtime.retirement-intent',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/core/test_work.py', rows={
             'src/daecore/work.py:_WORK_SCHEMA_VERSION': 'work.retention-record',
             'src/daecore/work.py:_PUBLICATION_SCHEMA_VERSION': 'work.publication-registry',

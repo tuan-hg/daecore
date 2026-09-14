@@ -125,6 +125,12 @@ Transfer request state retains encrypted resumable data under a reader lease.
 TLS files and source snapshots have separate short lifetimes. The same cleanup
 owner serves command and scheduled collection, preserving complete or published
 requests and refusing linked or conflicting storage locations.
+Runtime retirement records directory and pointer identities before moving files;
+later collection rechecks selection and retries the same pending work. Update
+cleanup holds the parent and worker locks before retiring successful receipts.
+Five newer verified successes are required, and a small completion-order record
+avoids scanning history on every update. Uncertain cleanup preserves evidence
+and does not revoke a verified update's result.
 
 The dependency structure is an enforced invariant, not a convention:
 `tests/core/test_architecture_layering.py` walks every module-level import,

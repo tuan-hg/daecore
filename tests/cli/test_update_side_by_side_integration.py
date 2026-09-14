@@ -6,8 +6,6 @@ verifier. These tests keep the local pointer, event, and collection fault signal
 
 import json
 
-import pytest
-
 from daecore.daemon import runtime
 from daecore.daemon import update_transaction as transaction
 from tests.daemon.test_update_transaction import installation as _installation_fixture
@@ -33,29 +31,24 @@ def test_committed_update_keeps_one_predecessor_and_records_the_selected_runtime
     assert selected[0]["prior_dir"] == str(item.old)
 
 
-def test_collection_failure_keeps_the_decided_candidate_and_retries_only_completion(
+def test_collection_failure_keeps_the_verified_result_and_completion_event(
     installation, monkeypatch
 ):
     from daecore.daemon import activation
 
     item = installation
-    collect = activation.gc_runtimes
-
     def fail(*args, **kwargs):
         raise OSError("collection unavailable")
 
     monkeypatch.setattr(activation, "gc_runtimes", fail)
     transaction._execute(item.payload, item.directory)
     assert runtime.current_target() == item.candidate
-    assert transaction.active_path().exists()
-    assert (
-        json.loads((item.directory / "result.json").read_text())["status"] == "committed-incomplete"
-    )
-    monkeypatch.setattr(activation, "gc_runtimes", collect)
-    monkeypatch.setattr(
-        transaction, "_converge", lambda *args: pytest.fail("committed data replayed")
-    )
-    transaction._execute(item.payload, item.directory)
-    assert runtime.current_target() == item.candidate
     assert not transaction.active_path().exists()
-    assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
+    result = json.loads((item.directory / "result.json").read_text())
+    assert result['status'] == 'committed'
+    assert 'cleanup is pending' in result['detail']
+    state = transaction._state(item.directory)
+    assert state['completion_reported'] is True
+    assert any('collection unavailable' in note for note in state['cleanup_notes'])
+    events = [json.loads(line) for line in (item.home / 'daemon_events.jsonl').read_text().splitlines()]
+    assert len([event for event in events if event.get('kind') == 'update.installed']) == 1

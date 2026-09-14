@@ -98,6 +98,263 @@ def test_empty_installation_update_checkpoints_before_selecting_and_reopens(inst
     assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
 
 
+def test_completed_results_keep_the_last_five_and_exclude_active_readers(installation, monkeypatch):
+    from daecore.daemon.activation import update_lock_path
+    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+
+    item = installation
+    transaction._execute(item.payload, item.directory)
+    successful = [item.directory]
+    orders = [json.loads((item.directory / 'result.json').read_bytes())['completed_order']]
+    request = SimpleNamespace(**{name: item.payload[name] for name in (
+        'candidate_version', 'predecessor_exe', 'requested_mode', 'requested_source',
+        'skip_models', 'restart_daemon', 'new_update_state',
+    )})
+    # Deliberately move the clock backwards. Each completed publication still
+    # receives a later order than the verified receipts already on disk.
+    monkeypatch.setattr(transaction.time, 'time_ns', lambda: 1)
+    scandir = transaction.os.scandir
+
+    def no_rescan(path):
+        if Path(path) == item.directory.parent:
+            pytest.fail('ordinary completion must not rescan all old update receipts')
+        return scandir(path)
+
+    with monkeypatch.context() as steady:
+        steady.setattr(transaction.os, 'scandir', no_rescan)
+        for _ in range(6):
+            journal_id = transaction.prepare_request(request, item.candidate)
+            payload, directory = transaction._read_request(journal_id)
+            transaction._execute(payload, directory)
+            result = json.loads((directory / 'result.json').read_bytes())
+            assert result['status'] == 'committed'
+            successful.append(directory)
+            orders.append(result['completed_order'])
+    assert all(before < after for before, after in zip(orders, orders[1:], strict=False))
+    kept_bytes = {directory: {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
+                  for directory in successful[-5:]}
+    for index in range(4100):
+        (item.directory.parent / f'unrecognized-{index}').touch()
+
+    def collect():
+        with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+            return transaction.collect_update_artifacts(item.home)
+
+    with acquire_held_lock(update_lock_path(item.home)):
+        assert [result.status for result in collect()] == ['deferred']
+        assert all(path.is_dir() for path in successful)
+    results = collect()
+    assert not any(result.status == 'failed' for result in results)
+    assert all(not path.exists() for path in successful[:-5])
+    assert kept_bytes == {directory: {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
+                          for directory in successful[-5:]}
+    assert len(tuple(item.directory.parent.glob('unrecognized-*'))) == 4100
+
+
+def test_actual_allocation_contention_cannot_revoke_update_completion(installation, monkeypatch):
+    import contextlib
+    import time
+
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.work import WorkArea
+
+    item = installation
+    verify = transaction._verify_candidate
+    started = []
+
+    with contextlib.ExitStack() as held, monkeypatch.context() as fault:
+        def contended(config, request, state, **kwargs):
+            result = verify(config, request, state, **kwargs)
+            if kwargs.get('check_data') is False:
+                held.enter_context(WorkArea(item.home)._guard())
+                started.append(time.monotonic())
+            return result
+
+        fault.setattr(transaction, '_verify_candidate', contended)
+        transaction._execute(item.payload, item.directory)
+        elapsed = time.monotonic() - started[0]
+    result = json.loads((item.directory / 'result.json').read_bytes())
+    assert result['status'] == 'committed'
+    assert 'cleanup is pending' in result['detail']
+    assert elapsed < 1.0, 'housekeeping must not wait on a busy allocation lock'
+    assert transaction._state(item.directory)['completion_reported'] is True
+    assert (item.directory / 'preimage').exists()
+    assert not transaction.active_path().exists()
+    assert not read_maintenance_status().active
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+        assert not any(outcome.status == 'failed' for outcome in transaction.collect_update_artifacts(item.home))
+    assert not (item.directory / 'preimage').exists()
+
+
+def test_failed_order_bootstrap_still_publishes_a_protected_success(installation, monkeypatch):
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+
+    item = installation
+    scandir = transaction.os.scandir
+
+    def unavailable(path):
+        if Path(path) == item.directory.parent:
+            raise PermissionError('receipt inventory is temporarily unreadable')
+        return scandir(path)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(transaction.os, 'scandir', unavailable)
+        transaction._execute(item.payload, item.directory)
+    result = json.loads((item.directory / 'result.json').read_bytes())
+    assert result['status'] == 'committed'
+    assert result['completed_order'] is None
+    assert 'receipt is retained' in result['detail']
+    assert not transaction.active_path().exists()
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+        observations = transaction.collect_update_artifacts(item.home)
+    assert any(item.status == 'retained' and 'order' in item.reason for item in observations)
+
+
+def test_update_inventory_reports_root_inspection_failure(installation, monkeypatch):
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+
+    transaction._execute(installation.payload, installation.directory)
+    root = installation.directory.parent
+    lstat = Path.lstat
+
+    def denied(path, *args, **kwargs):
+        if path == root:
+            raise PermissionError('update root cannot be inspected')
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'lstat', denied)
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+        outcomes = transaction.collect_update_artifacts(installation.home)
+    assert [item.status for item in outcomes] == ['failed']
+    assert 'cannot be inspected' in outcomes[0].reason
+
+
+def test_receipt_replacement_after_inspection_is_preserved(installation, monkeypatch):
+    import contextlib
+
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.work import WorkArea
+
+    item = installation
+    transaction._execute(item.payload, item.directory)
+    preserved = item.directory.with_name('preserved-original')
+    # Copy the verified protocol records, binding each newer receipt to its id.
+    request = json.loads((item.directory / 'request.json').read_bytes())
+    result = json.loads((item.directory / 'result.json').read_bytes())
+    for index in range(5):
+        other = item.directory.with_name(f'{index:032x}')
+        other.mkdir()
+        copied = {**request, 'id': other.name}
+        transaction._write(other / 'request.json', copied)
+        transaction._write(other / 'state.json', transaction._state(item.directory))
+        transaction._write(other / 'result.json', {
+            **result, 'id': other.name, 'request_sha256': transaction._sha(copied),
+            'completed_order': result['completed_order'] + index + 1,
+        })
+    allocate = WorkArea.allocate
+
+    @contextlib.contextmanager
+    def replaced(area, kind, **kwargs):
+        assert kind == 'update-result'
+        item.directory.rename(preserved)
+        item.directory.mkdir()
+        (item.directory / 'unowned.txt').write_bytes(b'preserve replacement')
+        with allocate(area, kind, **kwargs) as work:
+            yield work
+
+    monkeypatch.setattr(WorkArea, 'allocate', replaced)
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+        outcomes = transaction.collect_update_artifacts(item.home)
+    assert any(outcome.status == 'failed' and outcome.path == item.directory for outcome in outcomes)
+    assert (item.directory / 'unowned.txt').read_bytes() == b'preserve replacement'
+    assert (preserved / 'result.json').is_file()
+
+
+def test_preimage_cleanup_failure_keeps_a_verified_update_successful_and_retries(installation, monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+
+    item = installation
+    rename = Path.rename
+
+    def busy(path, target):
+        if path == item.directory / 'preimage':
+            raise PermissionError('predecessor copy is still open')
+        return rename(path, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, 'rename', busy)
+        transaction._execute(item.payload, item.directory)
+    result = json.loads((item.directory / 'result.json').read_bytes())
+    assert result['status'] == 'committed'
+    assert 'cleanup is pending' in result['detail']
+    assert (item.directory / 'preimage').exists()
+    assert not transaction.active_path().exists()
+    assert not read_maintenance_status().active
+    child = subprocess.Popen([sys.executable, '-c', '''
+import os, sys
+from pathlib import Path
+from daecore.daemon.filelock import acquire_held_lock
+with acquire_held_lock(Path(sys.argv[1]) / 'runtime-update.lock'):
+    assert (Path(sys.argv[2]) / 'result.json').read_bytes()
+    print('reading', flush=True)
+    sys.stdin.readline()
+    os._exit(79)
+''', str(item.home), str(item.directory)], env=os.environ.copy(),
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout.readline().strip() == 'reading'
+        with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+            assert [outcome.status for outcome in transaction.collect_update_artifacts(item.home)] == ['deferred']
+        assert (item.directory / 'preimage').exists()
+        child.communicate('finished\n', timeout=10)
+        assert child.returncode == 79
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.communicate(timeout=10)
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+        results = transaction.collect_update_artifacts(item.home)
+    assert not any(result.status == 'failed' for result in results)
+    assert not (item.directory / 'preimage').exists()
+    assert json.loads((item.directory / 'result.json').read_bytes()) == result
+    assert runtime.current_target() == item.candidate
+
+
+@pytest.mark.parametrize('fault', ['none', 'nonzero', 'request', 'boolean', 'extra-field', 'null'])
+def test_cleanup_respects_the_bound_update_child_exit(installation, fault):
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+
+    item = installation
+    transaction._execute(item.payload, item.directory)
+    result = json.loads((item.directory / 'result.json').read_bytes())
+    exit_record = {'id': item.payload['id'], 'request_sha256': result['request_sha256'], 'returncode': 0}
+    if fault == 'nonzero':
+        exit_record['returncode'] = 1
+    elif fault == 'request':
+        exit_record['request_sha256'] = '0' * 64
+    elif fault == 'boolean':
+        exit_record['returncode'] = False
+    elif fault == 'extra-field':
+        exit_record['unexpected'] = True
+    elif fault == 'null':
+        exit_record = None
+    (item.directory / 'child-exit.json').write_text(json.dumps(exit_record))
+    before = {path.name: path.read_bytes() for path in item.directory.iterdir() if path.is_file()}
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+        outcomes = transaction.collect_update_artifacts(item.home)
+    if fault == 'none':
+        assert not any(outcome.status in {'failed', 'retained'} for outcome in outcomes), outcomes
+    else:
+        [outcome] = [item for item in outcomes if item.path == installation.directory]
+        assert outcome.status == ('retained' if fault == 'nonzero' else 'failed')
+    assert before == {path.name: path.read_bytes() for path in item.directory.iterdir() if path.is_file()}
+
+
 @pytest.mark.parametrize('same_runtime', [False, True])
 def test_provider_preparation_is_announced_before_any_install(installation, monkeypatch, capsys, same_runtime):
     class ReachedInstaller(BaseException):
