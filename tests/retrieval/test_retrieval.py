@@ -6,6 +6,21 @@ import pytest
 from daecore.retrieval import matches_substring_for, query_variant_pairs
 
 
+def test_package_and_matching_phrase_do_not_load_search_or_models():
+    import subprocess
+    import sys
+
+    code = '''
+import sys
+from daecore.retrieval import matches_substring_for
+assert matches_substring_for('  A useful phrase\\n\\nMore detail') == 'A useful phrase'
+heavy = {'numpy', 'onnxruntime', 'torch', 'daecore.retrieval.searcher', 'daecore.server'}
+assert not heavy.intersection(sys.modules), sorted(heavy.intersection(sys.modules))
+'''
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+
+
 class _RecordingEmbedder:
     def __init__(self):
         self.calls = []
