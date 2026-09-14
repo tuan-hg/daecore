@@ -73,6 +73,7 @@ from daecore.cli.relocation_state import (
 )
 from daecore.paths import home as daecore_home
 from daecore.storage.fs_safety import invalidate_path
+from daecore.work import WorkArea, WorkError
 
 _DAEMON_STOP_TIMEOUT = 5.0
 
@@ -163,6 +164,14 @@ class RelocateResult:
         }
 
 
+def _work_refusal(source: Path, target: Path, error: Exception) -> RelocatePlan:
+    return RelocatePlan(
+        source, target, False, f'operation work prevents relocation: {error}',
+        'Finish pending operations, then run `daecore prune --apply` and retry. '
+        'Preserve any unknown work that still requires review.',
+    )
+
+
 def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
     """Resolve the complete relocation plan, including destination activation.
 
@@ -216,6 +225,10 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             reason="source home is inert under an interrupted relocation",
             action_hint="Retry the same relocation command after reviewing `daecore status`.",
         )
+    try:
+        WorkArea(source).require_relocation_ready()
+    except (OSError, WorkError) as exc:
+        return _work_refusal(source, target, exc)
     try:
         residual = classify_relocation_residual(source, target)
     except RelocationStateError as exc:
@@ -552,6 +565,18 @@ def relocate_home(
     # Step 1: stop the running daemon (if any) so it isn't holding files
     # in ``source`` when the directory moves.
     daemon_stopped = bool(stop_daemon_fn(source))
+
+    # The offline caller now excludes new operations and the daemon has
+    # stopped. Recheck before creating even the rollback backup.
+    try:
+        WorkArea(source).require_relocation_ready()
+    except (OSError, WorkError) as exc:
+        refusal = _work_refusal(source, target, exc)
+        restarted = bool(restart_daemon_fn(source)) if daemon_stopped else False
+        return RelocateResult(
+            source, target, False, False, refusal.reason, daemon_stopped=daemon_stopped,
+            daemon_restarted=restarted, plan=refusal,
+        )
 
     # Step 2: backup source. The backup dir is made inert from its FIRST
     # byte — create it and publish the retired marker BEFORE any source

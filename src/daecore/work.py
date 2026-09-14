@@ -37,7 +37,7 @@ Retention = Literal["resumable", "retained", "ready"]
 _WORK_SCHEMA_VERSION = 1
 _PUBLICATION_SCHEMA_VERSION = 1
 _GROUP = re.compile(r"([a-z][a-z0-9-]{0,31})-([0-9a-f]{32}|[0-9a-f]{64})\Z")
-_ATOMIC = re.compile(r'atomic-file-[0-9a-f]{32}\.tmp\Z')
+_ATOMIC = re.compile(r'(?:atomic-file|publication-lock)-[0-9a-f]{32}\.tmp\Z')
 _CONTROL = "control.json"
 _STATES = {"resumable", "retained", "ready"}
 _MAX_CONTROL_BYTES = 8192
@@ -378,15 +378,18 @@ class _PublicationFile:
 
     @contextlib.contextmanager
     def publication(self, *, timeout: float = 10.0):
-        with self.area._publication_guard(deadline=time.monotonic() + max(0.0, timeout)):
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self.area._publication_guard(deadline=deadline):
             self.dependencies.close()
             self.attempted = True
             try:
                 yield self.path
             finally:
-                with contextlib.suppress(OSError, WorkError):
+                with contextlib.suppress(OSError, WorkError, LockHeldError):
                     if not self.path.exists():
-                        self.area._retire_publication_root()
+                        # Successful publication is already acknowledged. A
+                        # busy local registry only defers empty-root cleanup.
+                        self.area._retire_publication_root(deadline=time.monotonic())
 
 
 class WorkArea:
@@ -453,9 +456,12 @@ class WorkArea:
         if (
             not isinstance(record, dict) or set(record) != {'schema', 'home', 'roots'}
             or type(record['schema']) is not int or record['schema'] != _PUBLICATION_SCHEMA_VERSION
-            or not isinstance(record['home'], str) or Path(record['home']) != self.home
+            or not isinstance(record['home'], str) or not Path(record['home']).is_absolute()
             or not isinstance(record['roots'], dict)
             or len(record['roots']) > _MAX_PUBLICATION_ROOTS
+            # An empty registry carries no external authority and can move
+            # with an idle home. Any recorded root remains home-bound.
+            or record['roots'] and Path(record['home']) != self.home
         ):
             raise WorkError('publication registry does not belong to this home')
         for name, identity in record['roots'].items():
@@ -503,44 +509,47 @@ class WorkArea:
                 or record['identity'] != expected['identity']):
             raise WorkError('publication directory ownership does not match its identity')
 
-    def _register_publication(self, coordinator: WorkArea) -> None:
-        """Called under publication coordination before any external payload."""
+    def _register_publication(self, coordinator: WorkArea, *, deadline: float | None = None) -> None:
+        """Bind the root under its own lease, with only local registry writes."""
         if self.root.name != self._publication_name(self.home):
             raise WorkError('external work requires the publication directory boundary')
-        roots = coordinator._publication_records()
         name = str(self.root)
-        if name not in roots:
-            if len(roots) >= _MAX_PUBLICATION_ROOTS:
-                raise WorkError('too many unfinished publication directories')
-            identity = None
-            if os.path.lexists(self.root):
-                identity = list(_directory_identity(self.root))
-                if next(self.root.iterdir(), None) is not None:
-                    self._publication_owner()
-            else:
-                self._root_identity = None
-            # Claim the exact empty directory before creating it. A crash here
-            # leaves no payload and can only authorize a later empty rmdir.
-            roots[name] = identity
-            coordinator._write_publications(roots)
-        elif not os.path.lexists(self.root):
+        with coordinator._guard(deadline=deadline, publication=True):
+            roots = coordinator._publication_records()
+            if name not in roots:
+                raise WorkError('publication registration disappeared while the root was leased')
+            expected = roots[name]
+        if not os.path.lexists(self.root):
             # Retirement may have removed the directory before its registry
             # update reached disk. Record that absence BEFORE recreating it.
-            roots[name] = None
-            coordinator._write_publications(roots)
+            if expected is not None:
+                with coordinator._guard(deadline=deadline, publication=True):
+                    roots = coordinator._publication_records()
+                    if roots.get(name) != expected:
+                        raise WorkError('publication registration changed')
+                    roots[name] = None
+                    coordinator._write_publications(roots)
+                expected = None
             self._root_identity = None
         self.root.parent.mkdir(parents=True, exist_ok=True)
         self.root.mkdir(mode=0o700, exist_ok=True)
         identity = list(_directory_identity(self.root))
-        if roots[name] is None:
+        if expected is None:
             if next(self.root.iterdir(), None) is not None:
-                raise WorkError('uncompleted publication registration contains unknown files')
-            roots[name] = identity
-            coordinator._write_publications(roots)
-        elif roots[name] != identity:
+                # A lost registry may be restored only from the independent
+                # ownership record, never from a generated directory name.
+                self._publication_owner()
+        elif expected != identity:
             raise WorkError('registered publication directory was replaced')
         self._check_root()
         self._publication_owner(create=True)
+        if expected != identity:
+            with coordinator._guard(deadline=deadline, publication=True):
+                roots = coordinator._publication_records()
+                if name not in roots or roots[name] != expected:
+                    raise WorkError('publication registration changed')
+                roots[name] = identity
+                coordinator._write_publications(roots)
 
     def publication_areas(self) -> tuple[WorkArea, ...]:
         """Read only the exact external boundaries registered by publishers."""
@@ -557,8 +566,38 @@ class WorkArea:
                 areas.append(area)
         return tuple(areas)
 
-    def _retire_publication_root(self) -> None:
-        """Retire an empty external directory under publication coordination."""
+    def require_relocation_ready(self) -> None:
+        """Read-only refusal unless this home has only idle work bookkeeping.
+
+        Relocation must recheck this after excluding operations and stopping
+        workers. Work records and nonempty external registries do not migrate.
+        """
+        if self.root != self.home / 'work':
+            raise WorkError('relocation must inspect the home work area')
+        try:
+            self._check_root()
+        except FileNotFoundError:
+            return
+        if self._publication_records():
+            raise WorkError('external work still belongs to this home')
+        self._cursor()
+        locks = {'.allocation.lock', '.publication.lock'}
+        with os.scandir(self.root) as children:
+            for child in children:
+                path = Path(child.path)
+                if child.name not in {*locks, '.cursor', _PUBLICATIONS}:
+                    raise WorkError(f'unfinished or unknown work remains at {path}')
+                # Windows directory-entry metadata does not supply a reliable
+                # link count; inspect the file itself for the ownership check.
+                info = path.lstat()
+                if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise WorkError(f'work bookkeeping was replaced or linked: {path}')
+                if child.name in locks and exclusive_lock_held(path):
+                    raise WorkError('another operation still holds the work area')
+        self._check_root()
+
+    def _retire_publication_root(self, *, deadline: float | None = None) -> None:
+        """Retire an empty external directory while its own lease is held."""
         if self.root == self.home / 'work':
             return
         with os.scandir(self.root) as children:
@@ -566,8 +605,9 @@ class WorkArea:
                 if child.name not in {'.cursor', _PUBLICATION_OWNER}:
                     return
         coordinator = WorkArea(self.home)
-        roots = coordinator._publication_records()
-        if roots.get(str(self.root)) != list(_directory_identity(self.root)):
+        with coordinator._guard(deadline=deadline, publication=True):
+            expected = coordinator._publication_records().get(str(self.root))
+        if expected != list(_directory_identity(self.root)):
             raise WorkError('publication directory changed before retirement')
         self._cursor()  # Validate the optional fairness record before unlinking.
         (self.root / '.cursor').unlink(missing_ok=True)
@@ -576,10 +616,14 @@ class WorkArea:
             (self.root / _PUBLICATION_OWNER).unlink()
         _rmdir(self.root, self.root.lstat())
         # A crash before this write leaves a missing directory for the next
-        # pass; creators and collectors share the same permanent home guard.
-        roots.pop(str(self.root))
+        # pass. Only the root-specific lease spans the foreign filesystem I/O.
         self._root_identity = None
-        coordinator._write_publications(roots)
+        with coordinator._guard(deadline=deadline, publication=True):
+            roots = coordinator._publication_records()
+            if roots.get(str(self.root)) != expected:
+                raise WorkError('publication directory changed during retirement')
+            roots.pop(str(self.root))
+            coordinator._write_publications(roots)
 
     def collect_publications(self, *, seconds: float = 2.0) -> tuple[WorkResult, ...]:
         """Finish external work and registration interrupted before allocation."""
@@ -600,23 +644,30 @@ class WorkArea:
                 area = WorkArea(self.home, root=Path(name))
                 area._root_identity = tuple(identity) if identity is not None else None
                 try:
-                    with coordinator._guard(deadline=deadline, publication=True):
-                        current = coordinator._publication_records()
+                    with area._external_guard(deadline=deadline):
+                        with coordinator._guard(deadline=deadline, publication=True):
+                            current = coordinator._publication_records()
                         if current.get(name) != identity or name not in current:
                             continue
                         if not area.root.exists() or identity is None:
                             if area.root.exists():
                                 _directory_identity(area.root)
-                                area.root.rmdir()  # No ownership proof permits descent.
-                            current.pop(name)
-                            coordinator._write_publications(current)
-                            results.append(WorkResult(area.root, 'removed', 'empty interrupted publication registration'))
-                            continue
+                                if next(area.root.iterdir(), None) is not None:
+                                    area._register_publication(coordinator, deadline=deadline)
+                                else:
+                                    area.root.rmdir()  # No ownership proof permits descent.
+                            if not area.root.exists():
+                                with coordinator._guard(deadline=deadline, publication=True):
+                                    current = coordinator._publication_records()
+                                    current.pop(name, None)
+                                    coordinator._write_publications(current)
+                                results.append(WorkResult(area.root, 'removed', 'empty interrupted publication registration'))
+                                continue
                     results.extend(area.collect(seconds=max(0.0, deadline - time.monotonic())))
-                    with coordinator._guard(deadline=deadline, publication=True):
+                    with area._external_guard(deadline=deadline):
                         if area.root.exists():
                             area._check_root()
-                            area._retire_publication_root()
+                            area._retire_publication_root(deadline=deadline)
                 except LockHeldError:
                     results.append(WorkResult(area.root, 'deferred', 'publication work is active'))
                 except (OSError, WorkError) as exc:
@@ -626,19 +677,63 @@ class WorkArea:
         return tuple(results)
 
     @contextlib.contextmanager
+    def _external_guard(self, *, deadline: float | None = None, create: bool = False):
+        """Serialize one foreign root without lending it a home-wide lock.
+
+        This is an ordinary leased work file: acquisition and final unlink
+        share home publication coordination, and process death leaves it for
+        the existing single-file collector. No operation slot is allocated.
+        """
+        coordinator = WorkArea(self.home)
+        if create:
+            if self.root.name != self._publication_name(self.home):
+                raise WorkError('external work requires the publication directory boundary')
+            coordinator._ensure_root()
+        identity = hashlib.sha256(os.path.normcase(str(self.root)).encode('utf-8')).hexdigest()[:32]
+        path = coordinator.root / f'publication-lock-{identity}.tmp'
+        end = min(time.monotonic() + 10.0, deadline) if deadline is not None else time.monotonic() + 10.0
+        delay = 0.01
+        with contextlib.ExitStack() as dependencies:
+            while True:
+                try:
+                    with coordinator._guard(deadline=end, publication=True):
+                        handle = dependencies.enter_context(coordinator._lock(path.name))
+                        info = os.fstat(handle.fileno())
+                        if create:
+                            roots = coordinator._publication_records()
+                            if str(self.root) not in roots:
+                                if len(roots) >= _MAX_PUBLICATION_ROOTS:
+                                    raise WorkError('too many unfinished publication directories')
+                                roots[str(self.root)] = None
+                                coordinator._write_publications(roots)
+                    break
+                except LockHeldError:
+                    remaining = end - time.monotonic()
+                    if remaining <= 0:
+                        raise
+                    time.sleep(min(delay, remaining))
+                    delay = min(delay * 2, 0.1)
+            try:
+                yield
+            finally:
+                try:
+                    with coordinator._guard(deadline=time.monotonic(), publication=True):
+                        current = path.lstat()
+                        dependencies.close()
+                        if (current.st_dev, current.st_ino) == (info.st_dev, info.st_ino):
+                            path.unlink()
+                except (OSError, WorkError, LockHeldError):
+                    pass  # The single-file collector retries abandoned control files.
+
+    @contextlib.contextmanager
     def _guard(self, *, deadline: float | None = None, create: bool = False,
                publication: bool = False) -> Iterator[None]:
         if self.root != self.home / 'work':
-            coordinator = WorkArea(self.home)
-            if create:
-                coordinator._ensure_root()
-            with coordinator._guard(deadline=deadline):
+            with self._external_guard(deadline=deadline, create=create):
                 if create:
-                    with self._publication_guard(deadline=deadline, create=True):
-                        yield
-                else:
-                    self._check_root()
-                    yield
+                    self._register_publication(WorkArea(self.home), deadline=deadline)
+                self._check_root()
+                yield
             return
         self._check_root()
         end = time.monotonic() + 10.0
@@ -666,12 +761,14 @@ class WorkArea:
     def _publication_guard(self, *, deadline: float | None = None, create: bool = False):
         # Lock order is operation allocation -> publication. Atomic writes only
         # take publication, never the operation lock or its inventory/deletion.
-        coordinator = self if self.root == self.home / 'work' else WorkArea(self.home)
+        if self.root != self.home / 'work':
+            with self._guard(deadline=deadline, create=create):
+                yield
+            return
+        coordinator = self
         if create:
             coordinator._ensure_root()
         with coordinator._guard(deadline=deadline, publication=True):
-            if create and self.root != self.home / 'work':
-                self._register_publication(coordinator)
             self._check_root()
             yield
 
@@ -716,10 +813,11 @@ class WorkArea:
             finally:
                 try:
                     if staged is None or not staged.attempted:
-                        with self._publication_guard(deadline=time.monotonic()):
+                        deadline = time.monotonic()
+                        with self._publication_guard(deadline=deadline):
                             dependencies.close()
                             path.unlink(missing_ok=True)
-                            self._retire_publication_root()
+                            self._retire_publication_root(deadline=deadline)
                 except (OSError, WorkError, LockHeldError):
                     pass
 
@@ -761,12 +859,13 @@ class WorkArea:
         with path.open('rb') as handle:
             for chunk in iter(lambda: handle.read(1024 * 1024), b''):
                 digest.update(chunk)
-        return WorkRemoval(path, 'interrupted atomic publication', (
+        return WorkRemoval(path, 'released publication work', (
             info.st_dev, info.st_ino, f'{info.st_size}:{info.st_mtime_ns}:{digest.hexdigest()}',
         ))
 
-    def _remove_atomic(self, path: Path, candidate: WorkRemoval | None = None) -> WorkResult:
-        """The caller holds the allocation guard until the file is unlinked."""
+    def _remove_atomic(self, path: Path, candidate: WorkRemoval | None = None,
+                       *, deadline: float | None = None) -> WorkResult:
+        """The caller holds publication coordination until the file is unlinked."""
         info = path.lstat()
         if _linked(info) or not stat.S_ISREG(info.st_mode):
             raise WorkError('publication file was replaced or linked')
@@ -774,8 +873,8 @@ class WorkArea:
             if candidate is not None and candidate != self._atomic_removal(path):
                 return WorkResult(path, 'changed', 'publication changed since preview')
         path.unlink()
-        self._retire_publication_root()
-        return WorkResult(path, 'removed', 'interrupted atomic publication', info.st_size)
+        self._retire_publication_root(deadline=deadline)
+        return WorkResult(path, 'removed', 'released publication work', info.st_size)
 
     def _entries(self, *, after: str = '', deadline: float | None = None,
                  publications: bool = True) -> list[str]:
@@ -1009,7 +1108,7 @@ class WorkArea:
         try:
             if _ATOMIC.fullmatch(candidate.path.name):
                 with self._publication_guard(deadline=budget.deadline):
-                    return self._remove_atomic(candidate.path, candidate)
+                    return self._remove_atomic(candidate.path, candidate, deadline=budget.deadline)
             with self._guard(deadline=budget.deadline):
                 lease = self._lease(candidate.path.name)
                 with lease:
@@ -1019,7 +1118,7 @@ class WorkArea:
                     group = WorkGroup(self, candidate.path, record)
                     result = group._remove(budget)
                     group._held = False
-                return self._retire(group.path, group._identity, result)
+                return self._retire(group.path, group._identity, result, deadline=budget.deadline)
         except FileNotFoundError:
             return WorkResult(candidate.path, "absent", "already removed")
         except LockHeldError:
@@ -1108,7 +1207,7 @@ class WorkArea:
                 self._finish(group, dependencies)
 
     def _retire(
-        self, path: Path, identity: tuple[int, int], result: WorkResult
+        self, path: Path, identity: tuple[int, int], result: WorkResult, *, deadline: float | None = None,
     ) -> WorkResult:
         """Remove a drained lease only while the allocation guard excludes openers."""
         if result.status != "removed":
@@ -1126,8 +1225,7 @@ class WorkArea:
             (path / ".lease.lock").unlink()
             _rmdir(path, path.lstat())
             if self.root != self.home / 'work':
-                with self._publication_guard():
-                    self._retire_publication_root()
+                self._retire_publication_root(deadline=deadline)
             return result
         except LockHeldError as exc:
             return replace(result, status='deferred', reason=str(exc))
@@ -1143,7 +1241,7 @@ class WorkArea:
                 dependencies.close()
                 with self._lease(group.path.name):
                     result = group._remove(budget)
-                group.cleanup = self._retire(group.path, group._identity, result)
+                group.cleanup = self._retire(group.path, group._identity, result, deadline=budget.deadline)
         except LockHeldError:
             group.cleanup = WorkResult(group.path, 'deferred', 'a reader still depends on this work')
         except (OSError, WorkError) as exc:
@@ -1194,12 +1292,12 @@ class WorkArea:
     def _collect_one(self, path: Path, budget: _Budget) -> WorkResult:
         if _ATOMIC.fullmatch(path.name):
             with self._publication_guard(deadline=budget.deadline):
-                return self._remove_atomic(path)
+                return self._remove_atomic(path, deadline=budget.deadline)
         with self._guard(deadline=budget.deadline):
             identity = _directory_identity(path)
             with self._lease(path.name):
                 result = self._remove_contents(path, budget)
-            return self._retire(path, identity, result)
+            return self._retire(path, identity, result, deadline=budget.deadline)
 
     def _collect_registry_temporaries(self, budget: _Budget) -> tuple[WorkResult, ...]:
         """Registry publication shares the allocation guard with this sweep."""

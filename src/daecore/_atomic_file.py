@@ -24,8 +24,8 @@ def atomic_copy_file(source: Path, dest: Path) -> bool:
 def atomic_write_bytes(dest: Path, payload: bytes) -> bool:
     """Publish bytes atomically; interrupted publication remains collectable.
 
-    Home-owned files share home/work. External control/host files use a fixed
-    per-user temporary owner, so writing an uninstall receipt cannot recreate
+    Home-owned files share home/work. External control/host files use a private
+    OS-user owner, so writing an uninstall receipt cannot recreate
     the removed home. Cross-volume work retains the same atomic rename contract.
     """
     try:
@@ -71,24 +71,53 @@ def publication_area(destination: Path, *, owner_home: Path | None = None):
             # login home (for example in a service's scrubbed environment).
             owner = None
     if owner is None or not destination.is_relative_to(owner):
-        owner = _external_owner(create=True)
+        owner = _external_owner(create=True, removable_home=owner)
     return WorkArea.for_publication(owner, destination)
 
 
-def _external_owner(*, create: bool = False) -> Path:
-    """Use private per-user coordination even when POSIX temp is shared."""
+def _check_user_directory(path: Path, uid: int | None, *, private: bool) -> None:
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
+            or (uid is not None and (info.st_uid != uid or info.st_mode & (0o077 if private else 0o022)))):
+        raise OSError(f'external publication directory is not private and owned by this user: {path}')
+
+
+def _user_base(path: Path, uid: int | None, *, create: bool) -> None:
+    """Create missing descendants only beneath an existing user-controlled base."""
+    missing = []
+    ancestor = path
+    while not os.path.lexists(ancestor):
+        if ancestor.parent == ancestor:
+            raise OSError(f'external publication volume is unavailable: {path}')
+        missing.append(ancestor)
+        ancestor = ancestor.parent
+    _check_user_directory(ancestor, uid, private=False)
+    if create:
+        for directory in reversed(missing):
+            directory.mkdir(mode=0o700, exist_ok=True)
+            _check_user_directory(directory, uid, private=False)
+
+
+def _external_owner(*, create: bool = False, removable_home: Path | None = None) -> Path:
+    """Anchor publication where another OS user cannot reserve its directory."""
     uid = os.getuid() if hasattr(os, 'getuid') else None
-    name = f'daecore-atomic-{uid}' if uid is not None else 'daecore-atomic'
-    owner = Path(tempfile.gettempdir()) / name
+    if uid is None:
+        local = os.environ.get('LOCALAPPDATA')
+        base = Path(local) if local else Path.home() / 'AppData' / 'Local'
+    else:
+        # Registration must survive logout/reboot, unlike XDG_RUNTIME_DIR.
+        state = os.environ.get('XDG_STATE_HOME')
+        base = Path(state) if state and Path(state).is_absolute() else Path.home() / '.local' / 'state'
+    if not base.is_absolute():
+        raise OSError('external publication base must be absolute')
+    owner = base / 'daecore-atomic'
+    if removable_home is not None and (base.resolve() / owner.name).is_relative_to(removable_home.resolve()):
+        raise OSError('external publication directory is inside the removable home')
+    _user_base(base, uid, create=create)
     if create:
         owner.mkdir(mode=0o700, exist_ok=True)
-    try:
-        info = owner.lstat()
-    except FileNotFoundError:
-        return owner
-    if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
-            or (uid is not None and (info.st_uid != uid or info.st_mode & 0o077))):
-        raise OSError(f'external publication directory is not private and owned by this user: {owner}')
+    if os.path.lexists(owner):
+        _check_user_directory(owner, uid, private=True)
     return owner
 
 
@@ -97,7 +126,20 @@ def collect_publication_work():
     from daecore.work import WorkArea
 
     area = WorkArea(_external_owner())
-    return (*area.collect(), *area.collect_publications())
+    results = [*area.collect(), *area.collect_publications()]
+    # Earlier publishers used OS temp. Drain only a verified existing owner;
+    # never create it or treat a different user's directory as our failure.
+    uid = os.getuid() if hasattr(os, 'getuid') else None
+    legacy = Path(tempfile.gettempdir()) / (f'daecore-atomic-{uid}' if uid is not None else 'daecore-atomic')
+    if legacy != area.home:
+        try:
+            _check_user_directory(legacy, uid, private=True)
+        except OSError:
+            pass
+        else:
+            old = WorkArea(legacy)
+            results.extend((*old.collect(), *old.collect_publications()))
+    return tuple(results)
 
 
 __all__ = ['atomic_copy_file', 'atomic_write_bytes', 'collect_publication_work', 'publication_area', 'publish_bytes']

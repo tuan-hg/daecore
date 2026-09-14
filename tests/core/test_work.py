@@ -449,6 +449,60 @@ def test_an_external_root_must_be_supplied_by_the_owner(tmp_path):
     assert group.payload.read_bytes() == b"keep"
 
 
+@pytest.mark.parametrize('boundary', ['create', 'remove'])
+def test_external_io_cannot_hold_up_home_work(tmp_path, monkeypatch, boundary):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore._atomic_file import atomic_write_bytes
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    area = WorkArea(home, root=tmp_path / 'exports' / WorkArea._publication_name(home))
+    entered, release = threading.Event(), threading.Event()
+    mkdir, unlink = Path.mkdir, Path.unlink
+
+    def slow_mkdir(path, *args, **kwargs):
+        if boundary == 'create' and path == area.root:
+            entered.set()
+            assert release.wait(10), 'test did not release the external volume'
+        return mkdir(path, *args, **kwargs)
+
+    def slow_unlink(path, *args, **kwargs):
+        if boundary == 'remove' and path.parent.parent == area.root and path.name == 'payload':
+            entered.set()
+            assert release.wait(10), 'test did not release the external volume'
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'mkdir', slow_mkdir)
+    monkeypatch.setattr(Path, 'unlink', slow_unlink)
+
+    def external_work():
+        with area.allocate('snapshot', reason='external publication') as group:
+            group.payload.write_bytes(b'external bytes')
+        return group.cleanup
+
+    def home_work():
+        assert atomic_write_bytes(home / 'state.json', b'home remains available')
+        with WorkArea(home).allocate('snapshot', reason='independent home work', timeout=0.5) as group:
+            group.payload.write_bytes(b'independent')
+        return group.cleanup
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        external = pool.submit(external_work)
+        try:
+            assert entered.wait(5), 'foreign I/O was not reached'
+            independent = pool.submit(home_work)
+            assert independent.result(timeout=1).status == 'removed'
+            assert (home / 'state.json').read_bytes() == b'home remains available'
+        finally:
+            release.set()
+        assert external.result(timeout=5).status == 'removed'
+    assert not area.root.exists()
+    assert WorkArea(home).publication_areas() == ()
+
+
 def test_external_publication_crash_is_collected_without_repeating_the_export(tmp_path):
     result = _child(tmp_path / 'home', '''
 import hashlib
@@ -543,6 +597,82 @@ with WorkArea(home, root=root).allocate('checkpoint', reason='unpublished export
     area = WorkArea(tmp_path / 'home')
     assert area.collect_publications()[0].status == 'removed'
     assert area.collect_publications() == ()
+
+
+def test_external_registration_recovers_after_ownership_precedes_the_final_registry_write(tmp_path):
+    result = _child(tmp_path / 'home', '''
+import json
+root = home.parent / 'exports' / WorkArea._publication_name(home)
+replace = os.replace
+def interrupt_identity(source, destination):
+    if Path(destination).name == '.publication-roots.json':
+        roots = json.loads(Path(source).read_bytes())['roots']
+        if any(identity is not None for identity in roots.values()):
+            os._exit(78)
+    return replace(source, destination)
+os.replace = interrupt_identity
+with WorkArea(home, root=root).allocate('checkpoint', reason='unpublished export'):
+    raise AssertionError('registration interruption did not occur')
+''')
+    assert result.returncode == 78, result.stderr
+    area = WorkArea(tmp_path / 'home')
+    area.collect()
+    results = area.collect_publications()
+    assert all(item.status not in {'failed', 'deferred'} for item in results), results
+    assert area.publication_areas() == ()
+    assert not list((tmp_path / 'exports').iterdir())
+    assert not list(area.root.glob('publication-lock-*.tmp'))
+
+
+def test_full_external_registry_preserves_dependencies_and_home_publication(tmp_path, monkeypatch):
+    from daecore._atomic_file import atomic_write_bytes
+
+    home = tmp_path / 'home'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    groups = []
+    for index in range(64):
+        area = WorkArea(home, root=tmp_path / str(index) / WorkArea._publication_name(home))
+        with area.allocate('snapshot', state='retained', reason='required recovery copy') as group:
+            group.payload.write_bytes(b'keep')
+        groups.append(group)
+    extra = WorkArea(home, root=tmp_path / 'extra' / WorkArea._publication_name(home))
+    with pytest.raises(WorkError, match='too many unfinished publication'):
+        with extra.allocate('snapshot', reason='capacity exhausted'):
+            pytest.fail('a full registry admitted another root')
+    assert atomic_write_bytes(home / 'state.json', b'home is still available')
+    assert len(WorkArea(home).publication_areas()) == 64
+    assert not extra.root.exists()
+    assert all(group.payload.read_bytes() == b'keep' for group in groups)
+    assert all(item.status == 'removed' for item in WorkArea(home).collect())
+    assert not list((home / 'work').glob('publication-lock-*.tmp'))
+
+
+def test_published_external_bytes_do_not_wait_for_registry_cleanup(tmp_path, monkeypatch):
+    from contextlib import ExitStack
+    from time import monotonic
+
+    from daecore import work
+    from daecore._exclusive_lock import acquire_lease
+
+    home = tmp_path / 'home'
+    area = WorkArea(home, root=tmp_path / 'exports' / WorkArea._publication_name(home))
+    destination = area.root.parent / 'snapshot'
+    replace_file = work.replace_file
+    with ExitStack() as blocker:
+        def publish_then_contend(source, target):
+            replace_file(source, target)
+            if target == destination:
+                blocker.enter_context(acquire_lease(home / 'work' / '.publication.lock', exclusive=True))
+
+        monkeypatch.setattr(work, 'replace_file', publish_then_contend)
+        started = monotonic()
+        assert area.publish_bytes(destination, b'published')
+        assert monotonic() - started < 1.0
+        assert destination.read_bytes() == b'published'
+    outcomes = (*WorkArea(home).collect(), *WorkArea(home).collect_publications())
+    assert all(item.status not in {'failed', 'deferred'} for item in outcomes), outcomes
+    assert not area.root.exists()
+    assert not list((home / 'work').glob('publication-lock-*.tmp'))
 
 
 def test_a_replaced_external_publication_root_is_preserved(tmp_path):

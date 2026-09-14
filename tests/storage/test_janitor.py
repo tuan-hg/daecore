@@ -970,3 +970,65 @@ def test_legacy_audit_search_makes_persisted_progress_in_small_pages(pending_aud
     assert not pending.exists()
     assert positions and all(a < b for a, b in zip(positions, positions[1:], strict=False))
     assert audit.read_bytes() == history + original
+
+
+@pytest.mark.parametrize('change', ['replace', 'truncate'])
+def test_audit_relocation_or_truncation_cannot_strand_independent_cleanup(tmp_path, monkeypatch, change):
+    from daecore.work import WorkArea
+
+    audit = tmp_path / 'prune_audit.jsonl'
+    history = (json.dumps({'kind': 'earlier', 'reason': 'x' * 1024}) + '\n').encode()
+    audit.write_bytes(history)
+    target = _write(tmp_path / 'index.db.gen-0001.quarantined-1700000000000000000', 'old')
+    sync = os.fsync
+
+    def interrupted_delivery(descriptor):
+        info = os.fstat(descriptor)
+        if info.st_ino == audit.stat().st_ino and info.st_size > len(history):
+            raise OSError('delivery acknowledgement was interrupted')
+        return sync(descriptor)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, 'fsync', interrupted_delivery)
+        report = janitor.execute_prune(janitor.plan_prune(tmp_path), audit_path=audit)
+    assert report['deleted'] == 1 and report['errors'] and not target.exists()
+    old_identity = audit.stat().st_ino
+    delivered = audit.read_bytes()[len(history):]
+    if change == 'replace':
+        copied = tmp_path / 'copied-audit.jsonl'
+        copied.write_bytes(audit.read_bytes())
+        copied.replace(audit)
+        assert audit.stat().st_ino != old_identity
+    else:
+        audit.write_bytes(delivered)
+        assert audit.stat().st_ino == old_identity
+
+    area = WorkArea(tmp_path)
+    with area.allocate('snapshot', reason='independent disposable copy', cleanup_on_exit=False) as group:
+        group.payload.write_bytes(b'disposable')
+    for _ in range(2):
+        report = janitor.execute_prune([], audit_path=audit, owner_collections=((area.root, area.collect),))
+        assert not report['errors'] and report['deferred'] == 0, report
+        assert not group.path.exists(), 'pending audit work blocked the independent owner'
+    events = [json.loads(line) for line in audit.read_bytes().splitlines()]
+    receipts = [event for event in events if 'receipt_id' in event]
+    assert len(receipts) == len({event['receipt_id'] for event in receipts}) == 2
+    assert {event['path'] for event in receipts} == {str(target), str(group.path)}
+    assert audit.read_bytes().count(delivered) == 1
+    assert not list((tmp_path / 'work').glob('.prune-audit-*.json'))
+
+
+def test_audit_writer_and_reader_accept_the_same_bounded_owner_batch(tmp_path):
+    from daecore.work import WorkResult
+
+    count = 4097
+    audit = tmp_path / 'prune_audit.jsonl'
+    report = janitor.execute_prune([], audit_path=audit, owner_collections=((
+        tmp_path,
+        lambda: (WorkResult(Path(str(index)), 'removed', 'expired', 1) for index in range(count)),
+    ),))
+    assert not report['errors'] and report['deleted'] == count, report
+    receipts = [json.loads(line) for line in audit.read_bytes().splitlines()]
+    assert len(receipts) == len({event['receipt_id'] for event in receipts}) == count
+    assert sum(event['bytes'] for event in receipts) == count
+    assert not list((tmp_path / 'work').glob('.prune-audit-*.json'))

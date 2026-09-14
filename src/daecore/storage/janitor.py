@@ -745,6 +745,7 @@ def _save_audit_job(path, audit_path, phase, run_id, events):
 def _persist_audit_job(path, job):
     from daecore._atomic_file import publish_bytes
 
+    job = _validate_audit_job(job)
     payload = json.dumps(job, sort_keys=True).encode('utf-8')
     if len(payload) > _MAX_AUDIT_BYTES or not publish_bytes(path, payload, owner_home=path.parent.parent):
         raise WorkError('cleanup audit work could not be persisted')
@@ -758,6 +759,11 @@ def _read_audit_job(path):
         job = json.loads(path.read_bytes())
     except (ValueError, UnicodeError) as exc:
         raise WorkError('cleanup audit work is unreadable') from exc
+    return _validate_audit_job(job)
+
+
+def _validate_audit_job(job):
+    """One format for persisted results and their bounded replay."""
     if (
         not isinstance(job, dict) or type(job.get('schema')) is not int
         or job['schema'] not in {1, _AUDIT_SCHEMA_VERSION}
@@ -766,7 +772,7 @@ def _read_audit_job(path):
         or not isinstance(job['phase'], str) or job['phase'] not in {'prepared', 'completed'}
         or not isinstance(job['audit_file'], str) or not job['audit_file'] or Path(job['audit_file']).name != job['audit_file']
         or not isinstance(job['run_id'], str) or re.fullmatch(r'[0-9a-f]{32}', job['run_id']) is None
-        or not isinstance(job['events'], list) or len(job['events']) > 4096
+        or not isinstance(job['events'], list)
     ):
         raise WorkError('cleanup audit work has an invalid format')
     for index, event in enumerate(job['events']):
@@ -793,6 +799,7 @@ def _read_audit_job(path):
                 not isinstance(delivery['file'], list) or len(delivery['file']) != 2
                 or any(type(value) is not int or value < 0 for value in delivery['file']))
             or not isinstance(delivery['seen'], list)
+            or delivery['file'] is None and (delivery['offset'] != 0 or delivery['seen'])
             or any(type(value) is not int or not 0 <= value < len(job['events']) for value in delivery['seen'])
             or len(set(delivery['seen'])) != len(delivery['seen'])):
         raise WorkError('cleanup audit delivery position is invalid')
@@ -813,7 +820,11 @@ def _append_audit_events(audit_path, job, pending):
         identity = [info.st_dev, info.st_ino]
         if (delivery['file'] is not None and delivery['file'] != identity
                 or delivery['offset'] > info.st_size):
-            raise WorkError('prune audit changed before pending delivery completed')
+            # A home copy or log replacement invalidates only the saved
+            # position. Re-find this run's exact receipts in the new stream;
+            # progress is persisted in bounded pages just as for older jobs.
+            delivery = {'file': None, 'offset': 0, 'seen': []}
+            seen.clear()
         handle.seek(delivery['offset'])
         while len(seen) < len(encoded):
             if handle.tell() > delivery['offset'] and time.monotonic() >= deadline:
@@ -886,6 +897,8 @@ def _audited(audit_path, run):
                 job = _read_audit_job(pending)
             except FileNotFoundError:
                 pass
+            except (OSError, WorkError) as exc:
+                raise WorkError(f'preserved cleanup receipt requires review at {pending}: {exc}') from exc
             else:
                 if Path(job['audit_file']) != Path(audit_path.name):
                     raise WorkError('pending cleanup receipt belongs to another audit file')

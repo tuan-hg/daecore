@@ -48,7 +48,7 @@ def test_external_control_publication_never_recreates_an_uninstalled_home(tmp_pa
     assert _atomic_file.atomic_write_bytes(receipt, b'completed')
     assert receipt.read_bytes() == b'completed'
     assert not removed_home.exists()
-    assert not list((tmp_path / 'daecore-atomic' / 'work').glob('atomic-file-*'))
+    assert not list(_atomic_file.publication_area(receipt).root.glob('atomic-file-*'))
 
 
 def test_process_death_before_replace_preserves_old_bytes_and_scheduled_cleanup_finishes(tmp_path, monkeypatch):
@@ -116,6 +116,9 @@ def test_atomic_publication_does_not_wait_for_operation_collection(tmp_path, mon
 def test_external_publication_needs_no_user_home(tmp_path, monkeypatch):
     monkeypatch.delenv('DAECORE_HOME', raising=False)
     monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
+    state = tmp_path / 'private-state'
+    state.mkdir(mode=0o700)
+    monkeypatch.setenv('XDG_STATE_HOME', str(state))
 
     def absent_home():
         raise RuntimeError('Could not determine home directory.')
@@ -140,32 +143,93 @@ def test_dot_segments_do_not_turn_external_publication_into_home_work(tmp_path, 
 
 
 @pytest.mark.parametrize('uid,mode', [(42, 0o700), (43, 0o700), (42, 0o755)])
-def test_shared_temp_publication_checks_posix_user_and_permissions(tmp_path, monkeypatch, uid, mode):
+def test_private_publication_storage_checks_posix_user_and_permissions(tmp_path, monkeypatch, uid, mode):
     monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'absent-home'))
     monkeypatch.setattr(os, 'getuid', lambda: 42, raising=False)
-    owner = tmp_path / 'daecore-atomic-42'
+    state = tmp_path / 'user-state'
+    state.mkdir()
+    monkeypatch.setenv('XDG_STATE_HOME', str(state))
+    owner = state / 'daecore-atomic'
     owner.mkdir()
-    other_owner = tmp_path / 'daecore-atomic-43'
-    other_owner.mkdir()
     lstat = Path.lstat
 
     def metadata(path):
         if path == owner:
             # Model POSIX metadata on Windows too; the directory is real.
             return SimpleNamespace(st_uid=uid, st_mode=stat.S_IFDIR | mode)
-        if path == other_owner:
-            return SimpleNamespace(st_uid=43, st_mode=stat.S_IFDIR | 0o700)
+        if path == state:
+            return SimpleNamespace(st_uid=42, st_mode=stat.S_IFDIR | 0o700)
         return lstat(path)
 
     monkeypatch.setattr(Path, 'lstat', metadata)
     if uid == 42 and mode == 0o700:
         assert _atomic_file.publication_area(tmp_path / 'output').home == owner
-        monkeypatch.setattr(os, 'getuid', lambda: 43)
-        assert _atomic_file.publication_area(tmp_path / 'output').home == other_owner
     else:
         with pytest.raises(OSError, match='private and owned'):
             _atomic_file.publication_area(tmp_path / 'output')
+
+
+def test_shared_temp_squatting_cannot_refuse_external_publication(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'absent-home'))
+    monkeypatch.setattr(os, 'getuid', lambda: 42, raising=False)
+    squatted = tmp_path / 'daecore-atomic-42'
+    squatted.mkdir()
+    marker = squatted / 'unrelated'
+    marker.write_bytes(b'belongs to another user')
+    state = tmp_path / 'private-state'
+    state.mkdir()
+    monkeypatch.setenv('XDG_STATE_HOME', str(state))
+    lstat = Path.lstat
+
+    def metadata(path):
+        if path == squatted:
+            return SimpleNamespace(st_uid=43, st_mode=stat.S_IFDIR | 0o700)
+        if path in {state, state / 'daecore-atomic'}:
+            return SimpleNamespace(st_uid=42, st_mode=stat.S_IFDIR | 0o700)
+        return lstat(path)
+
+    monkeypatch.setattr(Path, 'lstat', metadata)
+    destination = tmp_path / 'host.json'
+    assert _atomic_file.atomic_write_bytes(destination, b'approved host configuration')
+    assert destination.read_bytes() == b'approved host configuration'
+    assert _atomic_file.publication_area(destination).home == state / 'daecore-atomic'
+    assert _atomic_file.collect_publication_work() == ()
+    assert marker.read_bytes() == b'belongs to another user'
+
+
+def test_old_private_temp_work_is_drained_without_creating_more_there(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
+    uid = os.getuid() if hasattr(os, 'getuid') else None
+    legacy = tmp_path / (f'daecore-atomic-{uid}' if uid is not None else 'daecore-atomic')
+    legacy.mkdir(mode=0o700)
+    old = work.WorkArea(legacy)
+    with old.allocate('snapshot', reason='earlier unpublished bytes', cleanup_on_exit=False) as group:
+        group.payload.write_bytes(b'old')
+    destination = tmp_path / 'host.json'
+    assert _atomic_file.atomic_write_bytes(destination, b'current')
+    assert _atomic_file.publication_area(destination).home != legacy
+    results = _atomic_file.collect_publication_work()
+    assert any(item.path == group.path and item.status == 'removed' for item in results)
+    assert not group.path.exists()
+    assert _atomic_file.collect_publication_work() == ()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='native POSIX directory ownership and link publication')
+def test_posix_publication_state_is_private_and_survives_runtime_directory_changes(tmp_path, monkeypatch):
+    state = tmp_path / 'state'
+    monkeypatch.setenv('XDG_STATE_HOME', str(state))
+    monkeypatch.setenv('XDG_RUNTIME_DIR', str(tmp_path / 'session-one'))
+    destination = tmp_path / 'host.json'
+    assert _atomic_file.publish_bytes(destination, b'first', overwrite=False)
+    owner = _atomic_file.publication_area(destination).home
+    info = owner.stat()
+    assert info.st_uid == os.getuid() and info.st_mode & 0o077 == 0
+    monkeypatch.setenv('XDG_RUNTIME_DIR', str(tmp_path / 'session-two'))
+    assert _atomic_file.publication_area(destination).home == owner
+    assert _atomic_file.publish_bytes(destination, b'rejected', overwrite=False) is False
+    assert destination.read_bytes() == b'first'
 
 
 def test_interrupted_publications_do_not_consume_operation_slots(tmp_path, monkeypatch):
