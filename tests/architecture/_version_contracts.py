@@ -541,7 +541,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='evaluation-artifact', compatibility='frozen-artifact',
         disposition='retrieval-evaluation', test_owner=None, rows={
-            'src/daecore/admission/decision_cache.py:_SCHEMA':
+            'src/daecore/admission/cache.py:_SCHEMA':
                 'admission.decision-cache',
             'src/daecore/admission/student.py:_SCHEMA': 'admission.student',
             'src/daecore/admission/student.py:_PROVENANCE_SCHEMA':

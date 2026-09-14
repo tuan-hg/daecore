@@ -4,15 +4,15 @@ import hashlib
 import json
 
 import daecore.admission.cascade as cascade
-from daecore.admission.decision_cache import (
+from daecore.admission.cache import (
     AdmissionCachedDecision,
     AdmissionDecisionCache,
     admission_policy_fingerprint,
     admission_route_fingerprint,
 )
+from daecore.admission.discovery import Candidate
 from daecore.admission.prototypes import RELEASE_BANDS, ProtoScore
 from daecore.admission.student import STAGE2_ELIGIBLE_PROSE_REASON, StudentScore
-from daecore.admission.discovery import Candidate
 
 
 def test_decision_cache_requires_exact_content_and_policy_identity(tmp_path):

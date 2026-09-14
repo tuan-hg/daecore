@@ -195,6 +195,28 @@ class _DirectionEmbedder:
         return np.asarray(out, dtype=np.float64)
 
 
+def test_an_unidentified_embedder_uses_memory_only_and_keeps_the_same_scores(tmp_path):
+    embedder = _DirectionEmbedder({'NORTH': _NORTH, 'SOUTH': _SOUTH}, _NORTH)
+    samples = ['NORTH sample', 'SOUTH sample']
+    identified = ProtoScorer(embedder, 'qualified-test-model', prototypes=_stub_prototypes(),
+                             cache_dir=tmp_path / 'qualified', bands=RELEASE_BANDS)
+    expected = identified.score_batch(samples)
+    for _ in range(2):
+        unidentified = ProtoScorer(embedder, None, prototypes=_stub_prototypes(), bands=RELEASE_BANDS)
+        assert unidentified.score_batch(samples) == expected
+        assert unidentified.score_batch(samples) == expected
+    assert set(tmp_path.iterdir()) == {tmp_path / 'qualified'}
+
+
+@pytest.mark.parametrize('fingerprint', [None, ''])
+def test_an_explicit_prototype_cache_requires_an_embedder_identity(tmp_path, fingerprint):
+    embedder = _DirectionEmbedder({'NORTH': _NORTH, 'SOUTH': _SOUTH}, _NORTH)
+    with pytest.raises(ValueError, match='embedder fingerprint is required'):
+        ProtoScorer(embedder, fingerprint, prototypes=_stub_prototypes(),
+                    cache_dir=tmp_path / 'unidentified', bands=RELEASE_BANDS)
+    assert not (tmp_path / 'unidentified').exists()
+
+
 def _vec_for_margin(margin: float) -> list[float]:
     """A 2D unit vector whose dot products against the orthonormal stub
     centroids ((1,0) for knowledge, (0,1) for junk -- guaranteed by every
@@ -304,6 +326,29 @@ def test_cache_hit_on_second_instance_never_reembeds_prototypes(tmp_path):
     assert result.band == 'admit'
 
 
+def test_managed_cache_eviction_recomputes_identical_scores():
+    import time
+
+    from daecore.admission.cache import MAX_IDLE_SECONDS, PrototypeCache
+
+    embedder = _DirectionEmbedder({'NORTH': _NORTH, 'SOUTH': _SOUTH}, default=_NORTH)
+    prototypes = _stub_prototypes()
+    def make_scorer():
+        return ProtoScorer(embed_fn=embedder, embedder_fingerprint='retention-proof',
+                           prototypes=prototypes, bands=RELEASE_BANDS)
+
+    samples = ['NORTH sample', 'SOUTH sample']
+    cold = make_scorer().score_batch(samples)
+    prototype_texts = [prototype.content for prototype in prototypes]
+    assert embedder.calls.count(prototype_texts) == 1
+    assert make_scorer().score_batch(samples) == cold
+    assert embedder.calls.count(prototype_texts) == 1
+    results = PrototypeCache().collect(now=time.time() + MAX_IDLE_SECONDS + 1)
+    assert any(result.status == 'removed' for result in results)
+    assert make_scorer().score_batch(samples) == cold
+    assert embedder.calls.count(prototype_texts) == 2
+
+
 def test_tampered_vector_cache_is_rebuilt_before_scoring(tmp_path):
     protos = _stub_prototypes()
     cache_dir = tmp_path / "cache"
@@ -318,9 +363,10 @@ def test_tampered_vector_cache_is_rebuilt_before_scoring(tmp_path):
         cache_dir=cache_dir, bands=RELEASE_BANDS,
     )
     first.score("x")
-    cached = json.loads(first._cache_path().read_text(encoding="utf-8"))
+    cache_path = next(cache_dir.glob("*.json"))
+    cached = json.loads(cache_path.read_text(encoding="utf-8"))
     cached["knowledge_vectors"][0][0] = 0.25
-    first._cache_path().write_text(json.dumps(cached), encoding="utf-8")
+    cache_path.write_text(json.dumps(cached), encoding="utf-8")
     calls_before = len(embedder.calls)
 
     second = ProtoScorer(

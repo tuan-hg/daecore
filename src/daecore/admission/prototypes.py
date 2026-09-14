@@ -36,9 +36,8 @@ from typing import Literal
 
 import numpy as np
 
-from daecore._atomic_file import atomic_write_bytes
+from daecore.admission.cache import PrototypeCache
 from daecore.model_ids import EMBEDDER_MODEL_ID
-from daecore.paths import home
 
 Label = Literal['knowledge', 'junk']
 Band = Literal['admit', 'exclude', 'uncertain']
@@ -313,17 +312,14 @@ def _mean_top_k(sims: np.ndarray, k: int) -> np.ndarray:
     return top.mean(axis=1)
 
 
-def _default_cache_dir() -> Path:
-    return home() / 'admission' / 'prototype_cache'
-
-
 class ProtoScorer:
     """Embed the in-wheel prototypes and score samples against each class.
 
     `embed_fn` is supplied by the caller; this class never loads a model.
     `embedder_fingerprint` identifies that embedder. The effective cache key
     also includes the exemplar content and admission budget, so callers do not
-    need to track package-data revisions themselves.
+    need to track package-data revisions themselves. Without an embedder
+    identity, vectors stay in this scorer's memory and no disk cache is used.
 
     `mode` is the default reduction. Scoring methods accept a per-call override
     so multiple reductions can reuse one set of embedded exemplars.
@@ -335,7 +331,7 @@ class ProtoScorer:
     def __init__(
         self,
         embed_fn: EmbedFn,
-        embedder_fingerprint: str,
+        embedder_fingerprint: str | None,
         *,
         mode: ScoringMode = DEFAULT_SCORING_MODE,
         embed_budget: int = ADMISSION_SAMPLE_MAX_TOKENS,
@@ -343,6 +339,10 @@ class ProtoScorer:
         cache_dir: Path | None = None,
         bands: AdmissionBands,
     ) -> None:
+        if embedder_fingerprint is not None and not isinstance(embedder_fingerprint, str):
+            raise ValueError('embedder fingerprint must be text')
+        if cache_dir is not None and not embedder_fingerprint:
+            raise ValueError('an embedder fingerprint is required for an explicit prototype cache')
         self._embed_fn = embed_fn
         self._embedder_fingerprint = embedder_fingerprint
         self._mode = mode
@@ -354,7 +354,7 @@ class ProtoScorer:
             prototypes if prototypes is not None else load_prototypes()
         )
         self._prototype_content_hash = _prototype_set_content_hash(self._prototypes)
-        self._cache_dir = cache_dir if cache_dir is not None else _default_cache_dir()
+        self._cache = PrototypeCache(cache_dir) if embedder_fingerprint else None
         self._knowledge_vectors: np.ndarray | None = None
         self._junk_vectors: np.ndarray | None = None
         self._knowledge_centroid: np.ndarray | None = None
@@ -370,13 +370,9 @@ class ProtoScorer:
         consumes the same vectors.
         """
         return (
-            f"{self._embedder_fingerprint}|{self._prototype_content_hash}"
+            f"{self._embedder_fingerprint or 'unverified-embedder'}|{self._prototype_content_hash}"
             f"|maxseq={self._embed_budget}"
         )
-
-    def _cache_path(self) -> Path:
-        digest = hashlib.sha256(self.fingerprint.encode('utf-8')).hexdigest()[:24]
-        return self._cache_dir / f'{digest}.json'
 
     def _ensure_loaded(self) -> None:
         """Lazy one-time embed of the prototype set, re-derived whenever
@@ -418,14 +414,10 @@ class ProtoScorer:
         return vectors[know_idx], vectors[junk_idx]
 
     def _read_cache(self) -> tuple[np.ndarray, np.ndarray] | None:
-        path = self._cache_path()
-        try:
-            raw = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
+        if self._cache is None:
             return None
-        if not isinstance(raw, dict):
-            return None
-        if raw.get('fingerprint') != self.fingerprint:
+        raw = self._cache.read(self.fingerprint)
+        if raw is None:
             return None
         try:
             know = np.asarray(raw['knowledge_vectors'], dtype=np.float64)
@@ -451,29 +443,14 @@ class ProtoScorer:
         return know, junk
 
     def _write_cache(self, know: np.ndarray, junk: np.ndarray) -> None:
-        path = self._cache_path()
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {
-                'fingerprint': self.fingerprint,
-                'knowledge_vectors': know.tolist(),
-                'junk_vectors': junk.tolist(),
-                'vectors_sha256': _vector_cache_sha256(know, junk),
-            }
-            atomic_write_bytes(
-                path,
-                json.dumps(
-                    payload,
-                    allow_nan=False,
-                    separators=(',', ':'),
-                    sort_keys=True,
-                ).encode('utf-8'),
-            )
-        except (OSError, ValueError):
-            # The cache is a pure optimization (lazy-embed-once). A write
-            # failure (read-only disk, permissions) must not break scoring --
-            # the vectors are already held in memory on `self`.
-            pass
+        if self._cache is None:
+            return
+        self._cache.write(self.fingerprint, {
+            'fingerprint': self.fingerprint,
+            'knowledge_vectors': know.tolist(),
+            'junk_vectors': junk.tolist(),
+            'vectors_sha256': _vector_cache_sha256(know, junk),
+        })
 
     def _class_sims(
         self, sample_vecs: np.ndarray, mode: ScoringMode,

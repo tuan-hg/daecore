@@ -4,10 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-# `_load_daemon_config` lives in `daecore.config` (not
-# here) so `daecore.server._get_config` can import them WITHOUT pulling in the
-# heavy `daecore.cli` package (which would risk an import cycle at server load).
-# Re-exported here for the CLI call-sites that already import from this module.
+# Configuration owns daemon resolution so serving can load it without
+# importing CLI dispatch. CLI callers share those same loaders here.
 from daecore.config import (
     _load_daemon_boot_state,
     _load_daemon_config,
@@ -33,7 +31,12 @@ class HostMemoryFloorRefusal:
 
 
 def artifact_cleanup_owners(home: Path):
-    """Share domain-owned cleanup between the command and daemon service."""
+    """Wire the same bounded owners into manual and daemon-service cleanup.
+
+    The CLI service adapter owns registration; each domain owns its deletion
+    rules, and the janitor owns execution and durable audit delivery.
+    """
+    from daecore.admission.cache import AdmissionDecisionCache, PrototypeCache
     from daecore.backup.checkpoint.engine import collect_checkpoint_artifacts
     from daecore.daemon.activation import collect_runtime_artifacts
     from daecore.daemon.maintenance.recovery import collect_completed_operation_work
@@ -42,12 +45,18 @@ def artifact_cleanup_owners(home: Path):
     from daecore.transfer.cleanup import collect_transfer_artifacts
 
     return (
-        (home / 'recovery', lambda: collect_checkpoint_artifacts(home)),
         (home / 'work', lambda: collect_completed_operation_work(home)),
         (home / 'runtime', lambda: collect_runtime_artifacts(home)),
         (home / 'recovery' / 'updates', lambda: collect_update_artifacts(home)),
-        (home / 'transfer', lambda: collect_transfer_artifacts(home)),
         (home / 'update-errors', lambda: collect_failure_logs(home)),
+        (home / 'recovery', lambda: collect_checkpoint_artifacts(home)),
+        (home / 'transfer', lambda: collect_transfer_artifacts(home)),
+        (home / 'admission' / 'decisions.sqlite3', lambda: (
+            AdmissionDecisionCache(home / 'admission' / 'decisions.sqlite3').collect(),
+        )),
+        (home / 'admission' / 'prototype_cache', lambda: (
+            PrototypeCache(owner_home=home).collect()
+        )),
     )
 
 

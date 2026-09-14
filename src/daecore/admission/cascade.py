@@ -52,7 +52,6 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -60,11 +59,20 @@ from itertools import islice
 from pathlib import Path
 from typing import Literal
 
-from daecore.admission.decision_cache import (
+from daecore.admission.cache import (
     AdmissionCachedDecision,
     AdmissionDecisionCache,
     admission_policy_fingerprint,
     admission_route_fingerprint,
+)
+from daecore.admission.discovery import (
+    Candidate,
+    CandidateFingerprint,
+    DiscoveryContentSnapshotStore,
+    DiscoveryInventory,
+    ExcludedPath,
+    consider_discovery_file,
+    discover_candidates_with_report,
 )
 from daecore.admission.prototypes import (
     ADMISSION_SAMPLE_MAX_CHARS,
@@ -77,15 +85,6 @@ from daecore.admission.student import (
     STAGE2_ELIGIBLE_PROSE_REASON,
     StudentModel,
     load_student_model,
-)
-from daecore.admission.discovery import (
-    Candidate,
-    CandidateFingerprint,
-    DiscoveryContentSnapshotStore,
-    DiscoveryInventory,
-    ExcludedPath,
-    consider_discovery_file,
-    discover_candidates_with_report,
 )
 from daecore.config.schema import SOURCE_CONFIG_SCHEMA_VERSION
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
@@ -1100,14 +1099,6 @@ def stage2_select_unsure(
 
 EmbedFn = Callable[[list[str]], list]
 
-# Sentinel embedder fingerprint for custom callers that supply none. The
-# fingerprint is untrusted, so `stage3_admit_unsure`
-# pairs this sentinel with an EPHEMERAL vector cache -- a guessed-key prototype
-# vector must never persist to (or be read back from) the shared home cache,
-# where a stale/foreign entry would silently corrupt every workspace's Stage-3.
-_UNVERIFIED_EMBEDDER_FP = 'unverified-embedder'
-
-
 def _read_admission_sample(path: Path) -> str | None:
     """Assemble the semantic admission sample: the document HEAD plus up to
     two INTERIOR windows, concatenated at the 2,048-character sampling
@@ -1154,8 +1145,7 @@ def _read_admission_sample(path: Path) -> str | None:
 def _score_prototypes(
     unsure_candidates: list[Candidate],
     embed_fn: EmbedFn,
-    embedder_fingerprint: str,
-    cache_dir: Path | None,
+    embedder_fingerprint: str | None,
     bands: AdmissionBands,
 ) -> tuple[list[FileVerdict], list[FileVerdict]]:
     """Score every UNSURE file's sample against the in-wheel prototypes and band
@@ -1202,7 +1192,6 @@ def _score_prototypes(
             embed_fn=embed_fn,
             embedder_fingerprint=embedder_fingerprint,
             mode=DEFAULT_SCORING_MODE,
-            cache_dir=cache_dir,
             bands=bands,
         )
         scores = scorer.score_batch(samples)
@@ -1260,17 +1249,12 @@ def stage3_admit_unsure(
 
     `embedder_fingerprint` keys the prototype-vector cache. Production passes
     the exact admission realization. A custom caller that leaves it None uses
-    an ephemeral per-call cache instead of persisting under a guessed identity.
+    only the scorer's in-memory vectors, without writing a guessed cache identity.
     """
     if not unsure_candidates:
         return [], []
-    if embedder_fingerprint is None:
-        with tempfile.TemporaryDirectory(prefix='daecore-protocache-') as tmp:
-            return _score_prototypes(
-                unsure_candidates, embed_fn, _UNVERIFIED_EMBEDDER_FP, Path(tmp), bands,
-            )
     return _score_prototypes(
-        unsure_candidates, embed_fn, embedder_fingerprint, None, bands,
+        unsure_candidates, embed_fn, embedder_fingerprint, bands,
     )
 
 

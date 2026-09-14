@@ -30,7 +30,7 @@ KNOWN_OPTIONAL_TOPLEVEL = frozenset({'scipy'})
 # Auto section: derivable full-path literals (kept exactly equal to the live
 # harvest so drift is loud).
 AUTO_PROVENANCE_REGISTER = frozenset({
-    'src/daecore/admission/cascade.py',
+    'src/daecore/admission/cascade.py', 'src/daecore/admission/cache.py',
     'src/daecore/admission/prototypes.py', 'src/daecore/admission/student.py',
     'src/daecore/admission/discovery.py', 'src/daecore/config/__init__.py',
     'src/daecore/config/loader.py', 'src/daecore/config/schema.py',
