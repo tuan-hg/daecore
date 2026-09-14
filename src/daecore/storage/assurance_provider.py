@@ -27,7 +27,7 @@ class StorageEncryptionProvider:
     """Bounded key/meta-store availability without walking project stores."""
 
     provider_id = "storage.encryption.provider"
-    provider_version = "1"
+    provider_version = "2"
 
     def __init__(
         self,

@@ -1,182 +1,135 @@
-"""Tests for the ``runtime-current`` repair probe and action.
-
-Both adapters consume ``daecore.daemon.runtime`` primitives: the probe via
-``runtime.health()`` and the action via ``runtime.find_repair_target`` plus
-``runtime.flip_to``.
-"""
+"""Runtime pointer repair is observed through its registered adapters."""
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import sys
-import time
-import unittest
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[3]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+import pytest
 
-from daecore.assurance.repair.actions.runtime import (  # noqa: E402
-    _remediate_repair_runtime_current,
-)
-from daecore.assurance.repair.probes.runtime import _check_runtime_current  # noqa: E402
+from daecore.assurance.repair.builtin import build_builtin_repair_registry
+from daecore.assurance.repair.contracts import StepObservation, VerificationVerdict
+from daecore.assurance.repair.registry import RepairInvocation
+from daecore.daemon import runtime
+from tests._helpers.runtime_targets import make_runtime_target
 
 
-class _Sandbox:
-    """Sandbox DAECORE_HOME to a temp dir for the duration of with-block."""
-
-    def __init__(self):
-        self._td = None
-        self._patch = None
-
-    def __enter__(self):
-        self._td = TemporaryDirectory()
-        path = Path(self._td.name).resolve()
-        self._patch = mock.patch.dict(
-            os.environ, {"DAECORE_HOME": str(path)}, clear=False
-        )
-        self._patch.start()
-        return path
-
-    def __exit__(self, *_):
-        self._patch.stop()
-        self._td.cleanup()
-
-
-def _make_target(home_dir: Path, name: str = "daecore-1.0.0") -> Path:
-    target = home_dir / "runtime" / name
-    py_dir = target / ("Scripts" if sys.platform == "win32" else "bin")
-    py_dir.mkdir(parents=True)
-    py = py_dir / ("python.exe" if sys.platform == "win32" else "python")
-    py.write_text("")
-    site = (
-        target / "Lib" / "site-packages"
-        if sys.platform == "win32"
-        else target / "lib" / "python3.12" / "site-packages"
-    )
-    package = site / "daecore"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text("")
-    dist = site / "daecore-1.0.0.dist-info"
-    dist.mkdir()
-    (dist / "METADATA").write_text("Name: daecore\nVersion: 1.0.0\n")
-    (dist / "RECORD").write_text("daecore/__init__.py,,\n")
-    return target
-
-
-class RuntimeCurrentCheckTests(unittest.TestCase):
-    def test_ok_when_no_pointer_exists(self):
-        with _Sandbox():
-            _finding_1 = _check_runtime_current()
-            name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
-            self.assertEqual(name, 'runtime-current')
-            self.assertEqual(status, 'OK')
-            self.assertIn('managed runtime not configured', msg)
-
-    def test_ok_when_pointer_targets_existing_dir(self):
-        with _Sandbox() as home_dir:
-            target = _make_target(home_dir)
-            (home_dir / "runtime" / "current").write_text(str(target) + "\n")
-            _finding_2 = _check_runtime_current()
-            _name, status, msg = _finding_2.name, _finding_2.status, _finding_2.message
-            self.assertEqual(status, 'OK')
-            self.assertIn(str(target), msg)
-
-    def test_fail_when_pointer_targets_missing_dir(self):
-        with _Sandbox() as home_dir:
-            (home_dir / "runtime").mkdir()
-            (home_dir / "runtime" / "current").write_text(
-                str(home_dir / "runtime" / "ghost") + "\n"
-            )
-            _finding_3 = _check_runtime_current()
-            _name, status, msg = _finding_3.name, _finding_3.status, _finding_3.message
-            self.assertEqual(status, 'FAIL')
-            self.assertIn('target missing', msg)
-
-    def test_fail_message_notes_repair_target_when_available(self):
-        with _Sandbox() as home_dir:
-            (home_dir / "runtime").mkdir()
-            (home_dir / "runtime" / "current").write_text(
-                str(home_dir / "runtime" / "ghost") + "\n"
-            )
-            _make_target(home_dir, "daecore-1.0.0")
-            _finding_4 = _check_runtime_current()
-            _name, status, msg = _finding_4.name, _finding_4.status, _finding_4.message
-            self.assertEqual(status, 'FAIL')
-            self.assertIn('repair target available', msg)
-
-    def test_fail_when_pointer_target_has_no_installed_distribution(self):
-        with _Sandbox() as home_dir:
-            target = home_dir / "runtime" / "daecore-incomplete"
-            py_dir = target / ("Scripts" if sys.platform == "win32" else "bin")
-            py_dir.mkdir(parents=True)
-            (py_dir / ("python.exe" if sys.platform == "win32" else "python")).write_text("")
-            (home_dir / "runtime" / "current").write_text(str(target) + "\n")
-
-            finding = _check_runtime_current()
-
-            self.assertEqual(finding.status, "FAIL")
-            self.assertIn("runtime incomplete", finding.message)
-
-
-class RemediateRepairRuntimeCurrentTests(unittest.TestCase):
-    def test_repoints_pointer_to_newest_valid_target(self):
-        with _Sandbox() as home_dir:
-            _make_target(home_dir, "daecore-1.0.0")
-            time.sleep(0.05)
-            t2 = _make_target(home_dir, "daecore-1.1.0")
-            outcome = _remediate_repair_runtime_current()
-            self.assertEqual(outcome.status, 'fixed')
-            self.assertIn(t2.name, outcome.detail)
-            # Verify the pointer was actually written.
-            from daecore.daemon import runtime
-            self.assertEqual(runtime.current_target(), t2)
-
-    def test_returns_skipped_when_no_repair_target(self):
-        with _Sandbox():
-            outcome = _remediate_repair_runtime_current()
-            self.assertEqual(outcome.status, 'skipped')
-            self.assertIn('daecore update', outcome.detail)
-
-    def test_does_not_promote_a_runtime_with_only_a_package_marker(self):
-        with _Sandbox() as home_dir:
-            target = home_dir / "runtime" / "daecore-corrupt"
-            py_dir = target / ("Scripts" if sys.platform == "win32" else "bin")
-            py_dir.mkdir(parents=True)
-            (py_dir / ("python.exe" if sys.platform == "win32" else "python")).write_text("")
-            site = (
-                target / "Lib" / "site-packages"
-                if sys.platform == "win32"
-                else target / "lib" / "python3.12" / "site-packages"
-            )
-            package = site / "daecore"
-            package.mkdir(parents=True)
-            (package / "__init__.py").write_text("")
-            outcome = _remediate_repair_runtime_current()
-
-            self.assertEqual(outcome.status, 'skipped')
-            from daecore.daemon import runtime
-            self.assertIsNone(runtime.current_target())
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-import pytest  # noqa: E402
-
-
-@pytest.fixture(autouse=True)
-def _ambient_operation_authority():
-    """Run direct action tests under the one registered repair operation."""
+@pytest.fixture
+def repair(tmp_path, monkeypatch):
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import REPAIR_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
 
-    with operation_scope(
-        REPAIR_OPERATION_TYPES["runtime.current-pointer.repair"],
-        initiator=Initiator.INTERNAL,
-    ):
-        yield
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    recipe_id = 'runtime.current-pointer.repair'
+    binding = build_builtin_repair_registry().require(recipe_id)
+    invocation = RepairInvocation('work-1', recipe_id, 'runtime.configuration:global', 'occ-1', 'global', 1)
+    with operation_scope(REPAIR_OPERATION_TYPES[recipe_id], initiator=Initiator.INTERNAL):
+        yield binding, invocation
+
+
+def digest(status, message):
+    # The established precondition identity includes these two null fields.
+    material = {'name': 'runtime-current', 'status': status, 'message': message,
+                'detail': None, 'payload': None}
+    return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(',', ':'),
+                                    ensure_ascii=True).encode()).hexdigest()
+
+
+@pytest.mark.parametrize('state', ['absent', 'valid', 'missing', 'incomplete', 'repairable'])
+def test_read_only_probe_and_verifier_preserve_evidence_identity(tmp_path, repair, state):
+    binding, invocation = repair
+    pointer = tmp_path / 'runtime' / 'current'
+    target = tmp_path / 'runtime' / 'ghost'
+    if state == 'absent':
+        message = 'managed runtime not configured -- the CLI runs its installed package directly'
+    elif state == 'valid':
+        target = make_runtime_target(tmp_path)
+        message = f'pointer -> {target}'
+    else:
+        if state == 'incomplete':
+            binaries = target / ('Scripts' if sys.platform == 'win32' else 'bin')
+            binaries.mkdir(parents=True)
+            (binaries / ('python.exe' if sys.platform == 'win32' else 'python')).write_bytes(b'')
+        condition = 'runtime incomplete' if state == 'incomplete' else 'target missing'
+        message = f'pointer -> {target} ({condition})'
+        if state == 'repairable':
+            make_runtime_target(tmp_path)
+            message += '; repair target available'
+    if state != 'absent':
+        pointer.parent.mkdir(parents=True, exist_ok=True)
+        pointer.write_text(str(target) + '\n')
+    expected = state in {'absent', 'valid'}
+    before = pointer.read_bytes() if pointer.exists() else None
+    result = binding.verifier.verify(invocation)
+    assert result.verdict is (VerificationVerdict.PASS if expected else VerificationVerdict.FAIL)
+    assert binding.steps['flip-current'].probe(invocation) is (
+        StepObservation.APPLIED if expected else StepObservation.NOT_APPLIED
+    )
+    assert result.evidence_digest == binding.precondition.fingerprint(invocation) == digest('OK' if expected else 'FAIL', message)
+    assert (pointer.read_bytes() if pointer.exists() else None) == before
+
+
+def test_repair_selects_newest_valid_target_and_verifies_real_readback(tmp_path, repair):
+    binding, invocation = repair
+    old = make_runtime_target(tmp_path, 'daecore-old')
+    new = make_runtime_target(tmp_path, 'daecore-new')
+    os.utime(old, (1_600_000_000,) * 2)
+    os.utime(new, (1_600_000_100,) * 2)
+    binding.steps['flip-current'].apply(invocation)
+    assert runtime.current_target() == new
+    result = binding.verifier.verify(invocation)
+    assert result.verdict is VerificationVerdict.PASS
+    assert result.evidence_digest == digest('OK', f'pointer -> {new}')
+
+
+@pytest.mark.parametrize('incomplete', [False, True])
+def test_repair_refuses_without_a_valid_installed_distribution(tmp_path, repair, incomplete):
+    binding, invocation = repair
+    if incomplete:
+        target = tmp_path / 'runtime' / 'daecore-corrupt'
+        binaries = target / ('Scripts' if sys.platform == 'win32' else 'bin')
+        binaries.mkdir(parents=True)
+        (binaries / ('python.exe' if sys.platform == 'win32' else 'python')).write_bytes(b'')
+        site = target / ('Lib/site-packages' if sys.platform == 'win32' else 'lib/python3.12/site-packages')
+        (site / 'daecore').mkdir(parents=True)
+        (site / 'daecore/__init__.py').write_bytes(b'')
+    with pytest.raises(RuntimeError, match='daecore update'):
+        binding.steps['flip-current'].apply(invocation)
+    assert runtime.current_target() is None
+
+
+def test_verifier_does_not_trust_a_successful_apply_return(tmp_path, monkeypatch, repair):
+    binding, invocation = repair
+    make_runtime_target(tmp_path)
+    (tmp_path / 'runtime/current').write_text(str(tmp_path / 'runtime/ghost'))
+    monkeypatch.setattr(runtime, 'flip_to', lambda _target: None)
+    binding.steps['flip-current'].apply(invocation)
+    assert binding.verifier.verify(invocation).verdict is VerificationVerdict.FAIL
+
+
+def test_verifier_unavailability_stays_inconclusive(monkeypatch, repair):
+    binding, invocation = repair
+    def unavailable():
+        raise OSError('state unavailable')
+    monkeypatch.setattr(runtime, 'health', unavailable)
+    result = binding.verifier.verify(invocation)
+    assert result.verdict is VerificationVerdict.INCONCLUSIVE
+    assert result.evidence_digest == hashlib.sha256(b'runtime-pointer-verifier-unavailable').hexdigest()
+
+
+def test_verification_verdict_and_digest_describe_the_same_read(tmp_path, monkeypatch, repair):
+    binding, invocation = repair
+    target = make_runtime_target(tmp_path)
+    pointer = tmp_path / 'runtime/current'
+    pointer.write_text(str(target) + '\n')
+    original_health = runtime.health
+    def change_after_observation():
+        observation = original_health()
+        pointer.write_text(str(tmp_path / 'runtime/ghost') + '\n')
+        return observation
+    monkeypatch.setattr(runtime, 'health', change_after_observation)
+    result = binding.verifier.verify(invocation)
+    assert result.verdict is VerificationVerdict.PASS
+    assert result.evidence_digest == digest('OK', f'pointer -> {target}')

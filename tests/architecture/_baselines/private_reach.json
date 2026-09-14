@@ -33,12 +33,6 @@
   "_canonical_sha256",
   "_verify_student_provenance"
  ],
- "daecore.assurance.repair.actions.runtime": [
-  "_remediate_repair_runtime_current"
- ],
- "daecore.assurance.repair.probes.runtime": [
-  "_check_runtime_current"
- ],
  "daecore.backup.checkpoint.engine": [
   "_inspect_project",
   "_inspect_source"

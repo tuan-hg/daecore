@@ -10,8 +10,7 @@ from daecore.assurance.contracts import HealthContract
 from daecore.assurance.deep import (
     DeepEstimate,
     digest_identity,
-    path_identity,
-    sqlite_wal_identity,
+    sqlite_subject_identity,
 )
 from daecore.assurance.providers import (
     ObservationVerdict,
@@ -426,11 +425,10 @@ class RetrievalProvider:
         from daecore.storage.index_generations import capture_generation_snapshot
 
         snapshot = capture_generation_snapshot(self._config.index_path)
-        main = path_identity(snapshot.path)
-        wal = sqlite_wal_identity(snapshot.path.with_name(snapshot.path.name + "-wal"))
+        subject = sqlite_subject_identity(snapshot.path)
         work = sum(
             int(item.get("size", 0))
-            for item in (main, wal)
+            for item in subject.values()
             if item.get("state") == "file"
         )
         return DeepEstimate(
@@ -439,8 +437,7 @@ class RetrievalProvider:
                     "schema": "daecore.retrieval-assurance-subject.v2",
                     "generation": snapshot.generation,
                     "token": list(snapshot.token),
-                    "main": main,
-                    "wal": wal,
+                    **subject,
                 }
             ),
             work_units=max(1, work),

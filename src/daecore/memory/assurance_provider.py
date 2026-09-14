@@ -11,8 +11,7 @@ from daecore.assurance.contracts import HealthContract
 from daecore.assurance.deep import (
     DeepEstimate,
     digest_identity,
-    path_identity,
-    sqlite_wal_identity,
+    sqlite_subject_identity,
 )
 from daecore.assurance.providers import (
     ObservationVerdict,
@@ -443,19 +442,17 @@ class MemoryLifecycleProvider:
     def deep_estimate(self, health: HealthContract) -> DeepEstimate:
         self._require_health(health)
         path = self._home / "projects" / "default" / "store.enc"
-        main = path_identity(path)
-        wal = sqlite_wal_identity(path.with_name(path.name + "-wal"))
+        subject = sqlite_subject_identity(path)
         work = sum(
             int(item.get("size", 0))
-            for item in (main, wal)
+            for item in subject.values()
             if item.get("state") == "file"
         )
         return DeepEstimate(
             identity_digest=digest_identity(
                 {
                     "schema": "daecore.memory-assurance-subject.v2",
-                    "main": main,
-                    "wal": wal,
+                    **subject,
                 }
             ),
             work_units=max(1, work),

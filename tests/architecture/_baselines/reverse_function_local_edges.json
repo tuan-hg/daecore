@@ -12,9 +12,8 @@
   "assurance/integrity/breach.py",
   "assurance/intent.py",
   "assurance/provider_set.py",
-  "assurance/repair/actions/runtime.py",
-  "assurance/repair/engine.py",
-  "assurance/repair/probes/runtime.py"
+  "assurance/repair/builtin.py",
+  "assurance/repair/engine.py"
  ],
  "assurance->inference": [
   "assurance/builtin.py",

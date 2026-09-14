@@ -620,7 +620,7 @@ ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
     'daecore.deep-subject.v2': 'assurance-maintenance',
     'daecore.deep-unsealed-subject.v1': 'assurance-maintenance',
     'daecore.embed-model.v1': 'current',
-    'daecore.encryption-assurance-subject.v1': 'assurance-maintenance',
+    'daecore.encryption-assurance-subject.v2': 'assurance-maintenance',
     'daecore.host-assurance.v1': 'assurance-maintenance',
     'daecore.memory-assurance-subject.v2': 'assurance-maintenance',
     'daecore.model-artifact-manifest.v1': 'current',
@@ -718,8 +718,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/setup/assurance.py:constructor:declaration_version=1': 1,
         "src/daecore/setup/assurance_provider.py:default:provider_version='2'": 1,
         'src/daecore/storage/assurance.py:constructor:declaration_version=1': 1,
-        "src/daecore/storage/assurance_provider.py:default:provider_version='1'": 1,
-        "src/daecore/storage/assurance_provider.py:default:provider_version='2'": 1,
+        "src/daecore/storage/assurance_provider.py:default:provider_version='2'": 2,
     }),
     **_literal_group(disposition='backup-custody', rows={
         'src/daecore/storage/janitor.py:reader:schema=1': 1,

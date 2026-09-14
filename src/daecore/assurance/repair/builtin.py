@@ -29,27 +29,39 @@ _RECIPE_ID = "runtime.current-pointer.repair"
 
 
 def _finding(_invocation: RepairInvocation):
-    from daecore.assurance.repair.probes.runtime import _check_runtime_current
+    from daecore.daemon import runtime
 
-    return _check_runtime_current()
+    health = runtime.health()
+    if health.state == runtime.RuntimeState.BROKEN:
+        target = health.current_target
+        condition = 'target missing' if target is None or not target.exists() else 'runtime incomplete'
+        message = f'pointer -> {target} ({condition})'
+        if health.has_repair_target:
+            message += '; repair target available'
+        status = 'FAIL'
+    elif health.current_target is None:
+        status = 'OK'
+        message = 'managed runtime not configured -- the CLI runs its installed package directly'
+    else:
+        status = 'OK'
+        message = f'pointer -> {health.current_target}'
+    # Preserve the existing evidence identity. The retired generic finding's
+    # workspace fields never participated in this recipe or its digest.
+    return {'name': 'runtime-current', 'status': status, 'message': message,
+            'detail': None, 'payload': None}
 
 
 def _finding_digest(invocation: RepairInvocation) -> str:
-    finding = _finding(invocation)
-    material = {
-        "name": finding.name,
-        "status": finding.status,
-        "message": finding.message,
-        "detail": finding.detail,
-        "payload": finding.payload,
-    }
+    return _digest(_finding(invocation))
+
+
+def _digest(material: dict) -> str:
     return hashlib.sha256(
         json.dumps(
             material,
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=True,
-            default=lambda value: type(value).__name__,
         ).encode("utf-8")
     ).hexdigest()
 
@@ -57,25 +69,25 @@ def _finding_digest(invocation: RepairInvocation) -> str:
 def _probe(invocation: RepairInvocation) -> StepObservation:
     return (
         StepObservation.APPLIED
-        if _finding(invocation).status in {"OK", "SKIP", "INFO"}
+        if _finding(invocation)['status'] == 'OK'
         else StepObservation.NOT_APPLIED
     )
 
 
 def _apply(invocation: RepairInvocation) -> None:
-    from daecore.assurance.repair.actions.runtime import (
-        _remediate_repair_runtime_current,
-    )
+    from daecore.daemon import runtime
 
-    outcome = _remediate_repair_runtime_current()
-    if outcome.status != "fixed":
-        raise RuntimeError("the runtime pointer could not be repaired")
+    target = runtime.find_repair_target()
+    if target is None:
+        raise RuntimeError('no valid managed runtime target exists; run daecore update')
+    runtime.flip_to(target)
 
 
 def _verify(invocation: RepairInvocation) -> VerificationResult:
     try:
-        applied = _probe(invocation) is StepObservation.APPLIED
-        digest = _finding_digest(invocation)
+        finding = _finding(invocation)
+        applied = finding['status'] == 'OK'
+        digest = _digest(finding)
     except Exception:
         return VerificationResult(
             VerificationVerdict.INCONCLUSIVE,

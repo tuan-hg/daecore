@@ -186,7 +186,7 @@ def _fake_ort(monkeypatch, tmp_path, *, realized, events):
         @staticmethod
         def InferenceSession(path, sess_options=None, providers=None):  # noqa: N802
             constructed.append((Path(path), sess_options, list(providers)))
-            return _FakeSession(realized, events, tmp_path)
+            return _FakeSession(realized, events, Path(sess_options.profile_file_prefix).parent)
 
     return _Ort, np, options, constructed
 
@@ -217,6 +217,7 @@ def test_a_strict_chain_is_proved_with_cpu_fallback_disabled(
     assert _execute_probe_graph(ort, np, tmp_path / 'model.onnx', [DML]) is None
     assert options.entries == {'session.disable_cpu_ep_fallback': '1'}
     assert options.log_severity_level == 3 and options.enable_profiling is True
+    assert not Path(options.profile_file_prefix).parent.exists()
 
 
 def test_a_fault_after_the_graph_ran_is_a_reason_not_a_traceback(
@@ -235,6 +236,7 @@ def test_a_fault_after_the_graph_ran_is_a_reason_not_a_traceback(
     reason = _execute_probe_graph(ort, np, tmp_path / 'model.onnx', [DML])
     assert reason is not None
     assert reason.startswith('the probe could not run: ValueError')
+    assert not Path(_options.profile_file_prefix).parent.exists()
 
 
 def test_a_chain_with_a_cpu_allowance_keeps_fallback_enabled(

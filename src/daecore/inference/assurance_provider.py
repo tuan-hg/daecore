@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import json
-import tempfile
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -235,112 +235,114 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> str | None:
     native session alive, and with it the profile file ONNX Runtime opened
     at construction, which Windows will not let the temp directory drop.
     """
-    accelerated = _placement_profiled_provider(chain)
-    options = None
-    profile_dir = None
-    if accelerated is not None:
-        from daecore.inference.providers import (
-            _ensure_cuda_ready,
-            resident_session_options,
-        )
+    with ExitStack() as work_lifetime:
+        accelerated = _placement_profiled_provider(chain)
+        options = None
+        if accelerated is not None:
+            from daecore.inference.providers import (
+                _ensure_cuda_ready,
+                resident_session_options,
+            )
 
-        _ensure_cuda_ready(chain)
-        profile_dir = tempfile.TemporaryDirectory(
-            prefix='daecore-placement-', ignore_cleanup_errors=True,
-        )
-        # The profile below proves CPU borrowing and provider loading directly.
-        # ORT's generic copy-node warnings add no diagnosis to this probe;
-        # construction/execution errors and placement failures stay visible.
-        options = resident_session_options(providers=chain, log_severity_level=3)
-        options.enable_profiling = True
-        options.profile_file_prefix = str(
-            Path(profile_dir.name) / 'onnxruntime-profile'
-        )
-        if _CPU_PROVIDER not in chain:
-            # The serving session of a realization without a CPU allowance
-            # refuses to build when any node needs CPU; the proof must be no
-            # looser than that session.
-            options.add_session_config_entry(
-                'session.disable_cpu_ep_fallback', '1',
-            )
-    from daecore.inference.providers import provider_entries
+            _ensure_cuda_ready(chain)
+            from daecore.paths import home
+            from daecore.work import WorkArea
 
-    session = None
-    profile_path = None
-    try:
-        try:
-            # The same provider entries the serving session is built with,
-            # so the proof covers the numerics the product serves.
-            session = ort.InferenceSession(
-                str(path),
-                sess_options=options,
-                providers=provider_entries(chain),
+            profile_work = work_lifetime.enter_context(WorkArea(home()).allocate(
+                'placement-probe', reason='temporary execution-provider profile',
+            ))
+            profile_work.payload.mkdir()
+            # The profile below proves CPU borrowing and provider loading directly.
+            # ORT's generic copy-node warnings add no diagnosis to this probe;
+            # construction/execution errors and placement failures stay visible.
+            options = resident_session_options(providers=chain, log_severity_level=3)
+            options.enable_profiling = True
+            options.profile_file_prefix = str(
+                profile_work.payload / 'onnxruntime-profile'
             )
-            if accelerated is not None:
-                # ONNX Runtime builds a working CPU session when a provider
-                # library fails to load; that is an environment fault, not
-                # misplaced work, and must not read as "no node ran on CUDA".
-                realized = list(session.get_providers())
-                if accelerated not in realized:
-                    return (
-                        f'{accelerated} did not load; the session fell back '
-                        f'to {realized}'
-                    )
-            dtypes = {
-                "tensor(bool)": np.bool_,
-                "tensor(double)": np.float64,
-                "tensor(float)": np.float32,
-                "tensor(float16)": np.float16,
-                "tensor(int32)": np.int32,
-                "tensor(int64)": np.int64,
-                "tensor(uint8)": np.uint8,
-            }
-            inputs = {}
-            for item in session.get_inputs():
-                dtype = next(
-                    (value for key, value in dtypes.items() if key in item.type),
-                    None,
+            if _CPU_PROVIDER not in chain:
+                # The serving session of a realization without a CPU allowance
+                # refuses to build when any node needs CPU; the proof must be no
+                # looser than that session.
+                options.add_session_config_entry(
+                    'session.disable_cpu_ep_fallback', '1',
                 )
-                if dtype is None:
-                    return (
-                        f'input {item.name} has the unsupported type {item.type}'
-                    )
-                shape = tuple(
-                    int(dimension)
-                    if isinstance(dimension, int) and dimension > 0
-                    else (8 if index == 1 else 1)
-                    for index, dimension in enumerate(item.shape)
-                )
-                fill = 1 if "attention_mask" in item.name.casefold() else 0
-                inputs[item.name] = np.full(shape, fill, dtype=dtype)
-            outputs = session.run(None, inputs)
-            if accelerated is not None:
-                profile_path = Path(session.end_profiling())
-                events = json.loads(profile_path.read_text(encoding='utf-8'))
-            outputs_ok = bool(outputs) and all(
-                np.asarray(output).size > 0
-                and np.isfinite(np.asarray(output, dtype=np.float64)).all()
-                for output in outputs
-            )
-            if not outputs_ok:
-                return 'the graph produced empty or non-finite outputs'
-            if accelerated is None:
-                return None
-            return _profile_placement_failure(events, accelerated)
-        except Exception as exc:  # noqa: BLE001 - the failed proof, as a reason
-            return f'the probe could not run: {type(exc).__name__}: {exc}'
-    finally:
-        # The session holds its profile file open until profiling ends, and
-        # Windows will not remove the directory while it is; every exit has
-        # to release both or the temp directories accumulate.
-        if session is not None and options is not None and profile_path is None:
-            try:
-                session.end_profiling()
-            except Exception:
-                pass
+        from daecore.inference.providers import provider_entries
+
         session = None
-        if profile_dir is not None:
-            profile_dir.cleanup()
+        profile_path = None
+        try:
+            try:
+                # The same provider entries the serving session is built with,
+                # so the proof covers the numerics the product serves.
+                session = ort.InferenceSession(
+                    str(path),
+                    sess_options=options,
+                    providers=provider_entries(chain),
+                )
+                if accelerated is not None:
+                    # ONNX Runtime builds a working CPU session when a provider
+                    # library fails to load; that is an environment fault, not
+                    # misplaced work, and must not read as "no node ran on CUDA".
+                    realized = list(session.get_providers())
+                    if accelerated not in realized:
+                        return (
+                            f'{accelerated} did not load; the session fell back '
+                            f'to {realized}'
+                        )
+                dtypes = {
+                    "tensor(bool)": np.bool_,
+                    "tensor(double)": np.float64,
+                    "tensor(float)": np.float32,
+                    "tensor(float16)": np.float16,
+                    "tensor(int32)": np.int32,
+                    "tensor(int64)": np.int64,
+                    "tensor(uint8)": np.uint8,
+                }
+                inputs = {}
+                for item in session.get_inputs():
+                    dtype = next(
+                        (value for key, value in dtypes.items() if key in item.type),
+                        None,
+                    )
+                    if dtype is None:
+                        return (
+                            f'input {item.name} has the unsupported type {item.type}'
+                        )
+                    shape = tuple(
+                        int(dimension)
+                        if isinstance(dimension, int) and dimension > 0
+                        else (8 if index == 1 else 1)
+                        for index, dimension in enumerate(item.shape)
+                    )
+                    fill = 1 if "attention_mask" in item.name.casefold() else 0
+                    inputs[item.name] = np.full(shape, fill, dtype=dtype)
+                outputs = session.run(None, inputs)
+                if accelerated is not None:
+                    profile_path = Path(session.end_profiling())
+                    events = json.loads(profile_path.read_text(encoding='utf-8'))
+                outputs_ok = bool(outputs) and all(
+                    np.asarray(output).size > 0
+                    and np.isfinite(np.asarray(output, dtype=np.float64)).all()
+                    for output in outputs
+                )
+                if not outputs_ok:
+                    return 'the graph produced empty or non-finite outputs'
+                if accelerated is None:
+                    return None
+                return _profile_placement_failure(events, accelerated)
+            except Exception as exc:  # noqa: BLE001 - the failed proof, as a reason
+                return f'the probe could not run: {type(exc).__name__}: {exc}'
+        finally:
+            # The session holds its profile file open until profiling ends, and
+            # Windows will not remove the directory while it is; every exit has
+            # to release both or the temp directories accumulate.
+            if session is not None and options is not None and profile_path is None:
+                try:
+                    session.end_profiling()
+                except Exception:
+                    pass
+            session = None
 
 
 def _profile_placement_failure(

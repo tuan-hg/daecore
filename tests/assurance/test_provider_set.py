@@ -77,6 +77,39 @@ def test_sqlite_wal_identity_keeps_a_linked_empty_sidecar_exact(tmp_path) -> Non
     assert identity["size"] == 0
 
 
+def test_encryption_subject_is_stable_across_a_real_read_only_open(tmp_path):
+    import sqlite3
+
+    from daecore.assurance.builtin import build_builtin_catalog
+    from daecore.assurance.provider_set import build_assurance_provider_set
+
+    database = tmp_path / 'meta.enc'
+    with sqlite3.connect(database) as connection:
+        connection.execute('PRAGMA journal_mode=WAL')
+        connection.execute('CREATE TABLE evidence (value INTEGER)')
+        connection.execute('INSERT INTO evidence VALUES (1)')
+    connection.close()
+    assert not database.with_name('meta.enc-wal').exists()
+    catalog = build_builtin_catalog()
+    providers = build_assurance_provider_set(
+        home=tmp_path, config=SimpleNamespace(index_path=tmp_path / 'index.db'),
+        master=SimpleNamespace(key=b'k' * 32), meta_store=SimpleNamespace(),
+        ledger=SimpleNamespace(), catalog=catalog, checkpoint_engine=SimpleNamespace(),
+        integrity_owner=SimpleNamespace(), workspace_count=0,
+    )
+    provider = providers.deep.require('storage.encryption.provider')
+    health = catalog.health_contracts['storage.encryption.health']
+    before = provider.plan(health)
+    with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True) as reader:
+        assert reader.execute('SELECT value FROM evidence').fetchall() == [(1,)]
+        assert database.with_name('meta.enc-wal').stat().st_size == 0
+        assert database.with_name('meta.enc-shm').stat().st_size > 0
+        after = provider.plan(health)
+    reader.close()
+    assert before.identity_digest == after.identity_digest
+    assert before.work_units == after.work_units
+
+
 def test_runtime_context_uses_registered_workspaces_independent_of_cwd(
     monkeypatch,
     tmp_path,

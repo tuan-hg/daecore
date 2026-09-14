@@ -92,9 +92,7 @@ def sqlite_wal_identity(path: Path | str) -> dict[str, object]:
     """
     target = Path(path)
     try:
-        if target.is_symlink():
-            return path_identity(target)
-        stat = target.stat()
+        stat = target.lstat()
     except FileNotFoundError:
         return {"state": "empty"}
     except OSError as exc:
@@ -103,9 +101,23 @@ def sqlite_wal_identity(path: Path | str) -> dict[str, object]:
         stat_module.S_ISREG(stat.st_mode)
         and stat.st_size == 0
         and stat.st_nlink == 1
+        and not getattr(stat, 'st_file_attributes', 0) & 0x400
     ):
         return {"state": "empty"}
     return path_identity(target)
+
+
+def sqlite_subject_identity(path: Path | str) -> dict[str, dict[str, object]]:
+    """Observe database data and WAL frames, excluding transient shared memory.
+
+    This is a file observation, not a database open or a content repair. The
+    provider retains its own schema, generation tokens and work estimate.
+    """
+    target = Path(path)
+    return {
+        'main': path_identity(target),
+        'wal': sqlite_wal_identity(target.with_name(target.name + '-wal')),
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,4 +260,5 @@ __all__ = [
     "digest_identity",
     "path_identity",
     "sqlite_wal_identity",
+    "sqlite_subject_identity",
 ]

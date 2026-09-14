@@ -1,27 +1,5 @@
-"""Tamper detection and cryptographic assurance proofs."""
+"""Tamper detection and cryptographic assurance proofs.
 
-from daecore.assurance.integrity.breach import (
-    BREACH_SENTINEL_FILENAME,
-    BreachKind,
-    BreachRefusedError,
-    BreachState,
-    BreachWatcher,
-)
-from daecore.assurance.integrity.proof import (
-    AssuranceIntegrityOwner,
-    IntegrityProof,
-    IntegrityProofLevel,
-    IntegrityProofVerdict,
-)
-
-__all__ = [
-    "BREACH_SENTINEL_FILENAME",
-    "BreachKind",
-    "BreachRefusedError",
-    "BreachState",
-    "BreachWatcher",
-    "AssuranceIntegrityOwner",
-    "IntegrityProof",
-    "IntegrityProofLevel",
-    "IntegrityProofVerdict",
-]
+Import each owner directly. Reading the breach sentinel must not initialize
+proof construction while another startup worker is importing that owner.
+"""

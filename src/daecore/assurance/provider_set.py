@@ -239,11 +239,12 @@ def build_assurance_provider_set(
         DeepProviderAdapter(
             by_id["storage.encryption.provider"],
             estimate=lambda _health: _path_estimate(
-                "daecore.encryption-assurance-subject.v1",
+                "daecore.encryption-assurance-subject.v2",
                 (
                     resolved_home / "meta.enc",
                     resolved_home / "meta.enc-wal",
                 ),
+                normalize_empty_sqlite_wals=True,
             ),
             action="Checking encryption authority . . .",
         ),
