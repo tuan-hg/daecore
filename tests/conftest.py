@@ -82,7 +82,7 @@ def _isolated_rolling_windows(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _allow_deterministic_test_key(monkeypatch):
+def _allow_deterministic_test_key(_daecore_env_isolation, monkeypatch):
     """Keep encrypted-storage tests independent of the host's key providers.
 
     Encryption remains mandatory. The suite opts into the documented
@@ -363,6 +363,7 @@ def offline_store_replacement_authority():
 def _isolate_external_control_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    _daecore_env_isolation,
 ) -> None:
     """Keep lifecycle and operation-control artifacts out of the live profile."""
     external = tmp_path.parent / f'{tmp_path.name}-external-control'
@@ -436,10 +437,11 @@ if _SRC in sys.path:
     sys.path.remove(_SRC)
 sys.path.insert(0, _SRC)
 
-# Hermetic-suite guard: explicit operator model/provider overrides must not
-# leak into collection. The per-test fixture above also isolates the staged
-# model root before test bodies run.
-for _ambient in ('DAECORE_CLASSIFIER_DIR', 'DAECORE_USE_GPU'):
+# Registered operator settings must not affect collection or test defaults.
+# Tests of environment precedence install their own values after isolation.
+from daecore.envconf import REGISTRY as _DAECORE_ENV_REGISTRY  # noqa: E402
+
+for _ambient in _DAECORE_ENV_REGISTRY:
     os.environ.pop(_ambient, None)
 
 # Collection-time hermetic home: test modules that import ``daecore.server``
@@ -470,7 +472,7 @@ del _daecore_bootstrap_probe
 
 @pytest.fixture(autouse=True)
 def _daecore_env_isolation(tmp_path):
-    """Isolate Daecore/user-home paths per test; restore on teardown.
+    """Isolate registered settings and user-home paths; restore on teardown.
 
     Tests must never write to the operator's real ``~/.daecore``. Server and
     memory tests exercise real logging/import paths, so sandbox the process
@@ -490,6 +492,9 @@ def _daecore_env_isolation(tmp_path):
         'LOCALAPPDATA',
         'XDG_RUNTIME_DIR',
         'XDG_STATE_HOME',
+        'TEMP',
+        'TMP',
+        'TMPDIR',
     }
     snapshot = {
         k: v for k, v in os.environ.items()
@@ -500,17 +505,20 @@ def _daecore_env_isolation(tmp_path):
     # events would otherwise become accidental corpus candidates.
     isolated = tmp_path.parent / 'daecore-env' / tmp_path.name
     isolated_home = isolated / 'user-home'
+    isolated_temp = isolated / 'temp'
+    isolated_temp.mkdir(parents=True, exist_ok=True)
+    previous_tempdir = _tempfile.tempdir
+    _tempfile.tempdir = str(isolated_temp)
     # The production control plane must remain outside every removable home.
     # Some tests deliberately model the whole ``tmp_path`` as DAECORE_HOME, so
     # place the per-test platform control base in a sibling, not beneath it.
     isolated_control = tmp_path.parent / 'daecore-control' / tmp_path.name
+    for key in _DAECORE_ENV_REGISTRY:
+        os.environ.pop(key, None)
     for key in (
-        'DAECORE_HOME',
         'DAECORE_MEMORY_HOME',
         'DAECORE_CONFIG',
         'DAECORE_INDEX',
-        'DAECORE_PROFILE_LOG_PATH',
-        'DAECORE_SEED_VENV',
         'CODEX_HOME',
         'COPILOT_HOME',
         'CLAUDE_CONFIG_DIR',
@@ -524,10 +532,29 @@ def _daecore_env_isolation(tmp_path):
         # real user-wide lifecycle or transaction record is never observed.
         'LOCALAPPDATA': str(isolated_control / 'local-app-data'),
         'XDG_STATE_HOME': str(isolated_control / 'xdg-state'),
+        'TEMP': str(isolated_temp),
+        'TMP': str(isolated_temp),
+        'TMPDIR': str(isolated_temp),
         'DAECORE_QUERY_LOG_PATH': str(isolated / 'queries.jsonl'),
         'DAECORE_REINDEX_LOG_PATH': str(isolated / 'reindex_events.jsonl'),
     })
     os.environ.pop('XDG_RUNTIME_DIR', None)
+    from daecore import paths, relay
+
+    resolve_home = paths.daecore_home
+    sandbox = tmp_path.parent.resolve()
+    escaped_homes = set()
+
+    def checked_home():
+        selected = resolve_home()
+        if not selected.resolve().is_relative_to(sandbox):
+            escaped_homes.add(str(selected))
+            raise AssertionError(f'Daecore home escaped the test sandbox: {selected}')
+        return selected
+
+    home_guard = pytest.MonkeyPatch()
+    home_guard.setattr(paths, 'daecore_home', checked_home)
+    home_guard.setattr(relay, 'daecore_home', checked_home)
     try:
         yield
     finally:
@@ -546,6 +573,7 @@ def _daecore_env_isolation(tmp_path):
         seal = sys.modules.get('daecore.observability.telemetry_seal')
         if seal is not None:
             seal.reset_telemetry_key()
+        home_guard.undo()
         # Remove keys added during the test.
         for k in [k for k in os.environ if k.startswith('DAECORE_')]:
             if k not in snapshot:
@@ -556,6 +584,10 @@ def _daecore_env_isolation(tmp_path):
         # Restore values that existed before the test.
         for k, v in snapshot.items():
             os.environ[k] = v
+        _tempfile.tempdir = previous_tempdir
+        # Telemetry is best-effort in production and may catch the immediate
+        # refusal. Such a catch must never make an unsafe test appear to pass.
+        assert not escaped_homes, f'Daecore home escaped the test sandbox: {sorted(escaped_homes)}'
 
 
 @pytest.fixture(autouse=True)

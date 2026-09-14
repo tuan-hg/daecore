@@ -13,16 +13,18 @@ pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
 def test_installed_runtime_environment_cannot_be_shadowed_by_source(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
 ) -> None:
     monkeypatch.setenv('PYTHONPATH', 'C:/source/src')
     monkeypatch.setenv('PYTHONHOME', 'C:/source/.venv')
-    monkeypatch.setenv('DAECORE_HOME', 'C:/operator/.daecore')
+    home = str(tmp_path / 'operator' / '.daecore')
+    monkeypatch.setenv('DAECORE_HOME', home)
 
     env = up._isolated_runtime_env()
 
     assert 'PYTHONPATH' not in env
     assert 'PYTHONHOME' not in env
-    assert env['DAECORE_HOME'] == 'C:/operator/.daecore'  # rest survives
+    assert env['DAECORE_HOME'] == home  # rest survives
 
 
 def test_template_probe_runs_the_selected_runtime_without_temporary_work(

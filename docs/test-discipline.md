@@ -87,6 +87,14 @@ distinct behavior.
 
 ## Validation cadence
 
+The root harness clears registered Daecore environment settings before collection
+and each test. Tests of operator overrides set their own values explicitly. User,
+control, and temporary directories stay inside the test run's temporary base;
+child processes inherit that temporary directory. Canonical Daecore home resolution
+refuses paths outside the run sandbox, including during operation teardown. A caught
+refusal still fails the test, so best-effort telemetry cannot hide escaped writes.
+This guards Daecore's home resolution; it is not an operating-system filesystem sandbox.
+
 For an implementation change:
 
 1. run the directly affected tests and credible cross-seam consumers;

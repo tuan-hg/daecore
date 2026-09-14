@@ -196,3 +196,46 @@ def test_full_suite_collection_guard_accepts_equivalent_root_spellings():
     assert not root_conftest._is_full_suite_selection(
         _config('tests/cli/test_machine_contract.py::test_json_capable'),
     )
+
+
+def test_temporary_file_custody_is_isolated_in_tests_and_their_children(tmp_path):
+    import os
+    import subprocess
+    import sys
+    import tempfile
+
+    temporary = Path(tempfile.gettempdir()).resolve()
+    assert temporary.is_relative_to(tmp_path.parent.resolve())
+    child = subprocess.run(
+        [sys.executable, '-c', 'import tempfile; print(tempfile.gettempdir())'],
+        env=dict(os.environ), capture_output=True, text=True, timeout=10, check=True,
+    )
+    assert Path(child.stdout.strip()).resolve() == temporary
+
+
+def test_operation_teardown_cannot_write_to_an_out_of_sandbox_home(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    leaked = tmp_path / 'outside-child-sandbox'
+    scenario = tmp_path / 'test_outside_home.py'
+    scenario.write_text(
+        'from daecore.operations.contract import Initiator\n'
+        'from daecore.operations.runtime import operation_scope\n'
+        'def test_operation(monkeypatch):\n'
+        f'    monkeypatch.setenv("DAECORE_HOME", {str(leaked)!r})\n'
+        '    with operation_scope("daecore.cli.update", initiator=Initiator.CLI):\n'
+        '        pass\n',
+        encoding='utf-8',
+    )
+    child = subprocess.run(
+        [sys.executable, '-m', 'pytest', '--noconftest', '-p', 'tests.conftest',
+         '-q', str(scenario), '--basetemp', str(tmp_path / 'child-sandbox')],
+        cwd=_census.REPO,
+        env={**os.environ, 'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1'},
+        capture_output=True, text=True, timeout=30,
+    )
+    assert child.returncode == 1, child.stdout + child.stderr
+    assert 'Daecore home escaped the test sandbox' in child.stdout
+    assert not leaked.exists()

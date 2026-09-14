@@ -31,9 +31,10 @@ class PathsHomeTests(unittest.TestCase):
             self.assertEqual(home(), Path.home() / ".daecore")
 
     def test_env_override(self):
-        with mock.patch.dict(os.environ, {"DAECORE_HOME": str(Path("/tmp/dae-test"))}, clear=False):
+        override = Path.home().parent / 'explicit-home'
+        with mock.patch.dict(os.environ, {"DAECORE_HOME": str(override)}, clear=False):
             resolved = home()
-            self.assertEqual(resolved, Path("/tmp/dae-test").resolve())
+            self.assertEqual(resolved, override.resolve())
 
     def test_empty_env_falls_through_to_default(self):
         with mock.patch.dict(os.environ, {"DAECORE_HOME": ""}, clear=False):
