@@ -27,16 +27,12 @@ class ProfileWarmupTests(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        from daecore.observability import profile_io as _profile_io
         self._orig = os.environ.pop('DAECORE_PROFILE_WARMUP', None)
         self._orig_log_path = os.environ.pop('DAECORE_PROFILE_LOG_PATH', None)
         self._tmpdir = tempfile.mkdtemp(prefix='daecore-profile-test-')
         os.environ['DAECORE_PROFILE_LOG_PATH'] = str(Path(self._tmpdir) / 'profile.log')
-        _profile_io._reset_for_tests()
 
     def tearDown(self) -> None:
-        from daecore.observability import profile_io as _profile_io
-        _profile_io._reset_for_tests()
         if self._orig is None:
             os.environ.pop('DAECORE_PROFILE_WARMUP', None)
         else:
@@ -117,18 +113,14 @@ class ProfileRecallInstrumentationTests(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        from daecore.observability import profile_io as _profile_io
         self._orig = os.environ.pop('DAECORE_PROFILE_RECALL', None)
         # Also clear warmup env so cross-talk can't masquerade as a pass.
         self._orig_warmup = os.environ.pop('DAECORE_PROFILE_WARMUP', None)
         self._orig_log_path = os.environ.pop('DAECORE_PROFILE_LOG_PATH', None)
         self._tmpdir = tempfile.mkdtemp(prefix='daecore-profile-test-')
         os.environ['DAECORE_PROFILE_LOG_PATH'] = str(Path(self._tmpdir) / 'profile.log')
-        _profile_io._reset_for_tests()
 
     def tearDown(self) -> None:
-        from daecore.observability import profile_io as _profile_io
-        _profile_io._reset_for_tests()
         if self._orig is None:
             os.environ.pop('DAECORE_PROFILE_RECALL', None)
         else:
@@ -275,7 +267,6 @@ class ProfileFileSinkTests(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        from daecore.observability import profile_io as _profile_io
         self._orig_warmup = os.environ.pop('DAECORE_PROFILE_WARMUP', None)
         self._orig_recall = os.environ.pop('DAECORE_PROFILE_RECALL', None)
         self._orig_disable = os.environ.pop('DAECORE_DISABLE_PROFILE_FILE', None)
@@ -283,11 +274,8 @@ class ProfileFileSinkTests(unittest.TestCase):
         self._tmpdir = tempfile.mkdtemp(prefix='daecore-profile-test-')
         self._log_path = Path(self._tmpdir) / 'profile.log'
         os.environ['DAECORE_PROFILE_LOG_PATH'] = str(self._log_path)
-        _profile_io._reset_for_tests()
 
     def tearDown(self) -> None:
-        from daecore.observability import profile_io as _profile_io
-        _profile_io._reset_for_tests()
         for key, val in [
             ('DAECORE_PROFILE_WARMUP', self._orig_warmup),
             ('DAECORE_PROFILE_RECALL', self._orig_recall),
@@ -342,8 +330,6 @@ class ProfileFileSinkTests(unittest.TestCase):
 
     def test_disable_env_skips_file_write(self):
         os.environ['DAECORE_DISABLE_PROFILE_FILE'] = '1'
-        from daecore.observability import profile_io as _profile_io
-        _profile_io._reset_for_tests()  # re-resolve path with disable flag
         server, _ = _load_server_with_config(_BASIC_TOML)
         server._profile_recall('query_embed', 145.3)
         # File should not exist (or be empty) since writes were skipped.
@@ -368,8 +354,6 @@ class ProfileFileSinkTests(unittest.TestCase):
         self._log_path.parent.mkdir(parents=True, exist_ok=True)
         with self._log_path.open('w', encoding='utf-8') as f:
             f.write('x' * (10 * 1024 * 1024 + 1))
-        from daecore.observability import profile_io as _profile_io
-        _profile_io._reset_for_tests()
         server, _ = _load_server_with_config(_BASIC_TOML)
         server._profile_recall('query_embed', 145.3)
         backup = Path(str(self._log_path) + '.1')

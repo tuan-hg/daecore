@@ -491,9 +491,6 @@
   "_pid_alive",
   "_read_json"
  ],
- "daecore.observability.profile_io": [
-  "_reset_for_tests"
- ],
  "daecore.observability.query_log": [
   "_build_entry",
   "_chunk_summary"
