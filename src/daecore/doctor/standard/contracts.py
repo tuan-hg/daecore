@@ -23,6 +23,17 @@ class DoctorVerdict(str, Enum):
     NOT_APPLICABLE = "not_applicable"
 
 
+class AreaPresentation(str, Enum):
+    """Human labels only; evidence gaps still fail the machine health contract."""
+
+    PASS = "pass"
+    ATTENTION = "attention"
+    FAILED = "failed"
+    NOT_APPLICABLE = "not_applicable"
+    UNVERIFIED = "unverified"
+    PAUSED = "paused"
+
+
 _OBSERVATION_VERDICTS = {
     ObservationVerdict.PASS: DoctorVerdict.PASS,
     ObservationVerdict.WARN: DoctorVerdict.ATTENTION,
@@ -67,6 +78,12 @@ class CheckResult:
             raise ValueError("Doctor checks require stable ids and public names")
         object.__setattr__(self, "counts", normalize_counts(self.counts))
 
+    @property
+    def evidence_gap(self) -> bool:
+        return self.verdict is DoctorVerdict.FAILED and self.reason_code in {
+            "evidence_missing", "evidence_stale",
+        }
+
     def as_dict(self) -> dict[str, object]:
         return {
             "id": self.check_id,
@@ -86,6 +103,19 @@ class AreaResult:
     name: str
     verdict: DoctorVerdict
     checks: tuple[CheckResult, ...]
+    presentation: AreaPresentation = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        presentation = AreaPresentation(self.verdict.value)
+        if self.verdict is DoctorVerdict.FAILED:
+            failures = tuple(check for check in self.checks if check.verdict is DoctorVerdict.FAILED)
+            if failures and all(check.evidence_gap for check in failures):
+                presentation = AreaPresentation.UNVERIFIED
+        elif self.verdict is DoctorVerdict.NOT_APPLICABLE and any(
+            check.reason_code == INSTALLATION_DISABLED for check in self.checks
+        ):
+            presentation = AreaPresentation.PAUSED
+        object.__setattr__(self, "presentation", presentation)
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -129,6 +159,7 @@ class DoctorResult:
 
 
 __all__ = [
+    "AreaPresentation",
     "AreaResult",
     "CheckResult",
     "DOCTOR_JSON_SCHEMA_VERSION",

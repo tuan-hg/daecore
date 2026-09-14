@@ -6,11 +6,12 @@ import json
 import sys
 
 from daecore import term
+from daecore.doctor.guidance import action_for_reason
 from daecore.doctor.rendering import (
     area_line,
     check_lines,
-    evidence_unproven,
     installation_paused,
+    summary_status,
     tally,
 )
 from daecore.doctor.standard.contracts import DoctorResult, DoctorVerdict
@@ -28,17 +29,20 @@ def _detail_lines(
 ) -> list[str]:
     width = min(term.term_width(stream), 80)
     lines: list[str] = []
+    refresh_actions: dict[str, None] = {}
     if installation_paused(result.areas):
         lines.append(term.style(_DISABLED_NOTICE, "dim", stream=stream))
     for area in result.areas:
-        unproven = evidence_unproven(area)
-        lines.append(area_line(area.name, area.verdict, stream=stream, unproven=unproven))
+        lines.append(area_line(area, stream=stream))
         if area.verdict is DoctorVerdict.PASS:
-            continue
-        if unproven and not verbose:
             continue
         for check in area.checks:
             if check.verdict is DoctorVerdict.PASS:
+                continue
+            if check.evidence_gap and not verbose:
+                action = check.action or action_for_reason(check.reason_code)
+                if action:
+                    refresh_actions[action] = None
                 continue
             lines.extend(
                 check_lines(
@@ -48,11 +52,10 @@ def _detail_lines(
                     stream=stream,
                 )
             )
-    if not verbose and any(evidence_unproven(area) for area in result.areas):
-        lines.extend(term._wrap_text(
-            'Health evidence needs refreshing. Run `daecore doctor --deep` for current checks.',
-            width,
-        ))
+    if refresh_actions:
+        lines.extend(term._wrap_text("Health evidence needs refreshing.", width))
+        for action in refresh_actions:
+            lines.extend(term._wrap_text(f"Action: {action}", width))
     return lines
 
 
@@ -67,26 +70,11 @@ def render_human(
         "\n".join(_detail_lines(result, verbose=verbose, stream=output)),
         stream=output,
     )
-    only_unproven = (
-        result.completed
-        and any(evidence_unproven(area) for area in result.areas)
-        and all(
-            area.verdict is not DoctorVerdict.FAILED or evidence_unproven(area)
-            for area in result.areas
-        )
-    )
+    status = summary_status(result.areas, result.verdict, completed=result.completed)
     term.summary(
         tally(result.areas),
         elapsed=term._fmt_secs(result.duration_ms / 1000),
-        ok=(
-            None
-            if result.verdict is DoctorVerdict.ATTENTION or only_unproven
-            else result.verdict
-            in {
-                DoctorVerdict.PASS,
-                DoctorVerdict.NOT_APPLICABLE,
-            }
-        ),
+        ok={"warn": None, "ok": True, "fail": False}[status],
         stream=output,
     )
 
@@ -99,13 +87,7 @@ def render_json(result: DoctorResult, *, stream=None) -> None:
 def render_connected(result: DoctorResult, *, stream=None) -> None:
     """Render Doctor as one subordinate row inside another lifecycle."""
     output = stream or sys.stdout
-    status = (
-        "fail"
-        if result.verdict is DoctorVerdict.FAILED or not result.completed
-        else "warn"
-        if result.verdict is DoctorVerdict.ATTENTION
-        else "ok"
-    )
+    status = summary_status(result.areas, result.verdict, completed=result.completed)
     term.step(
         status,
         "doctor",

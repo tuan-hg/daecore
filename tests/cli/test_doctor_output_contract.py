@@ -37,7 +37,7 @@ def _result(*, verdict: DoctorVerdict = DoctorVerdict.PASS):
     )
 
 
-def test_doctor_json_emits_schema_three_without_legacy_ok(monkeypatch, capsys) -> None:
+def test_doctor_json_emits_schema_four_without_legacy_ok(monkeypatch, capsys) -> None:
     monkeypatch.setattr(
         "daecore.cli.daemon_commands.doctor.run_standard_doctor",
         lambda **_kwargs: _result(),
@@ -112,11 +112,20 @@ def test_stale_evidence_is_explained_as_old_proof_not_a_detected_fault(
     rendered = capsys.readouterr().out
 
     assert code == exit_codes.FAILED
-    assert "does not mean this component is broken" in rendered
-    assert f"Last checked: {observed_at}" in rendered
+    assert "UNVERIFIED" in rendered
+    assert "Health evidence needs refreshing." in rendered
+    assert observed_at not in rendered
     assert "Action: Run daecore doctor --deep for current evidence." in rendered
     assert "1 component could not be proven current" in rendered
     assert "1 component failed" not in rendered
+
+    code = daemon_commands.cmd_doctor(_args(json=False, verbose=True))
+    detailed = capsys.readouterr().out
+    assert code == exit_codes.FAILED
+    assert "does not mean this component is broken" in detailed
+    assert f"Last checked: {observed_at}" in detailed
+    assert "Action: Run daecore doctor --deep for current evidence." in detailed
+    assert "1 component failed" not in detailed
 
 
 def test_a_disabled_installation_is_named_and_keeps_the_public_exit_zero(

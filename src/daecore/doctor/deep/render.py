@@ -7,8 +7,7 @@ import sys
 
 from daecore import term
 from daecore.doctor.deep.contracts import DeepDoctorResult
-from daecore.doctor.rendering import area_line, check_lines, evidence_unproven, tally
-from daecore.doctor.standard.contracts import DoctorVerdict
+from daecore.doctor.rendering import area_line, check_lines, summary_status, tally
 
 
 def activity_label(stream=None) -> str:
@@ -37,7 +36,7 @@ def render_human(result: DeepDoctorResult, *, verbose: bool = False, stream=None
     term.header("Deep diagnosis", stream=output)
     lines: list[str] = []
     for area in result.areas:
-        lines.append(area_line(area.name, area.verdict, stream=output, unproven=evidence_unproven(area)))
+        lines.append(area_line(area, stream=output))
         for check in area.checks:
             lines.extend(
                 check_lines(
@@ -62,18 +61,13 @@ def render_human(result: DeepDoctorResult, *, verbose: bool = False, stream=None
             stream=output,
         )
     parts = [tally(result.areas), f"scan {result.scan.completeness.value}"]
+    status = "fail" if result.blocker else summary_status(
+        result.areas, result.verdict, completed=result.completed,
+    )
     term.summary(
         " · ".join(parts),
         elapsed=term._fmt_secs(result.duration_ms / 1000),
-        ok=(
-            None
-            if result.verdict is DoctorVerdict.ATTENTION
-            else result.verdict
-            in {
-                DoctorVerdict.PASS,
-                DoctorVerdict.NOT_APPLICABLE,
-            }
-        ),
+        ok={"warn": None, "ok": True, "fail": False}[status],
         stream=output,
     )
 

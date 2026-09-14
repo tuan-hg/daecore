@@ -3,6 +3,8 @@ from __future__ import annotations
 import io
 from datetime import UTC, datetime
 
+import pytest
+
 
 class _Tty(io.StringIO):
     encoding = "utf-8"
@@ -107,3 +109,34 @@ def test_deep_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> 
     assert "\x1b[32m✓\x1b[0m" in rendered
     assert "The health proof returned invalid evidence." in rendered
     assert "✗ FAILED" in rendered
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_missing_evidence_does_not_hide_an_incomplete_scan_or_blocker(blocked):
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.deep.contracts import DeepDoctorResult, DeepScanResult, ScanCompleteness
+    from daecore.doctor.deep.render import render_human
+    from daecore.doctor.standard.contracts import CheckResult, DoctorVerdict
+    from daecore.doctor.standard.engine import assemble_standard_result
+
+    checks = tuple(
+        CheckResult(f"proof.{index}", "Proof", area, DoctorVerdict.FAILED,
+                    reason_code="evidence_missing")
+        for index, area in enumerate(AssuranceArea)
+    )
+    standard = assemble_standard_result(checks, completed=True, evidence_persisted=False, duration_ms=1)
+    now = datetime(2026, 9, 13, tzinfo=UTC)
+    result = DeepDoctorResult(
+        completed=blocked, verdict=standard.verdict, evidence_persisted=False,
+        areas=standard.areas, duration_ms=1,
+        scan=DeepScanResult("DS-stopped", ScanCompleteness.PARTIAL if blocked else ScanCompleteness.INTERRUPTED,
+                            "a" * 64, None, (), now, now),
+        blocker={"reason_code": "proof_persistence_failed", "owner": "storage", "action": "Restore access."}
+        if blocked else None,
+    )
+    output = _Tty()
+    render_human(result, stream=output)
+    assert "UNVERIFIED" in output.getvalue()
+    assert "✗" in output.getvalue().splitlines()[-1]
+    if blocked:
+        assert "Restore access." in output.getvalue()

@@ -28,6 +28,7 @@ def _check(
     counts=None,
     observed_at=None,
     evidence_digest=None,
+    action=None,
 ):
     from daecore.doctor.standard.contracts import CheckResult, DoctorVerdict
 
@@ -41,6 +42,7 @@ def _check(
         counts=counts or {},
         observed_at=observed_at,
         evidence_digest=evidence_digest,
+        action=action,
     )
 
 
@@ -103,6 +105,109 @@ def test_real_fault_stays_failed_beside_stale_evidence():
     assert text.count('FAILED') == 1
     assert 'Encrypted storage failed its structural integrity check.' in text
     assert '1 component failed' in text
+
+
+def test_missing_model_proof_with_an_inapplicable_accelerator_stays_unverified():
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.standard.engine import assemble_standard_result
+    from daecore.doctor.standard.render import render_connected, render_human
+
+    checks = [_check(area, check_id=f'test.{index}') for index, area in enumerate(AssuranceArea)]
+    area = AssuranceArea.MODELS_ACCELERATION
+    checks = [check for check in checks if check.area is not area]
+    checks.extend((
+        _check(area, check_id='model-proof', name='Model proof', verdict='failed', reason_code='evidence_missing'),
+        _check(area, check_id='accelerator', name='Accelerator', verdict='not_applicable', reason_code='acceleration_declined'),
+    ))
+    result = assemble_standard_result(checks, completed=True, evidence_persisted=True, duration_ms=1)
+    output = _Utf8Stream()
+    render_human(result, stream=output)
+    assert 'UNVERIFIED' in output.getvalue()
+    assert 'FAILED' not in output.getvalue()
+    assert '1 component could not be proven current' in output.getvalue()
+    connected = _Utf8Stream()
+    render_connected(result, stream=connected)
+    assert '✗' not in connected.getvalue()
+    assert result.verdict.value == 'failed'
+    assert result.as_dict()['schema_version'] == 4
+
+
+@pytest.mark.parametrize(
+    ("companion_verdict", "reason", "label", "mark"),
+    [
+        ("pass", None, "UNVERIFIED", "▲"),
+        ("attention", "acceleration_not_active", "UNVERIFIED", "▲"),
+        ("not_applicable", "installation_disabled", "UNVERIFIED", "▲"),
+        ("failed", "model_functional_probe_failed", "FAILED", "✗"),
+    ],
+)
+def test_mixed_evidence_preserves_findings_in_every_human_report(
+    companion_verdict, reason, label, mark,
+):
+    from datetime import UTC, datetime
+
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.deep.contracts import DeepDoctorResult, DeepScanResult, ScanCompleteness
+    from daecore.doctor.deep.render import render_human as render_deep
+    from daecore.doctor.standard.engine import assemble_standard_result
+    from daecore.doctor.standard.render import render_connected, render_human
+
+    area = AssuranceArea.MODELS_ACCELERATION
+    checks = tuple(
+        _check(member, check_id=f"test.{index}")
+        for index, member in enumerate(AssuranceArea) if member is not area
+    ) + (
+        _check(area, check_id="missing", verdict="failed", reason_code="evidence_missing",
+               action="Refresh model evidence."),
+        _check(area, check_id="stale", verdict="failed", reason_code="evidence_stale",
+               action="Refresh stored evidence."),
+        _check(area, check_id="companion", name="Companion check", verdict=companion_verdict,
+               reason_code=reason, action="Resolve the companion finding."),
+    )
+    result = assemble_standard_result(checks, completed=True, evidence_persisted=True, duration_ms=1)
+    now = datetime(2026, 9, 13, tzinfo=UTC)
+    deep = DeepDoctorResult(
+        completed=True, verdict=result.verdict, evidence_persisted=True,
+        areas=result.areas, duration_ms=1,
+        scan=DeepScanResult("DS-mixed", ScanCompleteness.PARTIAL, "a" * 64,
+                            "b" * 64, (), now, now),
+    )
+    for render, report, verbose in ((render_human, result, False), (render_human, result, True),
+                                     (render_deep, deep, False)):
+        output = _Utf8Stream()
+        render(report, stream=output, verbose=verbose)
+        text = output.getvalue()
+        assert f"{mark} {label}" in text
+        assert text.count("Refresh model evidence.") == 1
+        assert text.count("Refresh stored evidence.") == 1
+        if companion_verdict != "pass":
+            assert "Companion check" in text
+            assert "Resolve the companion finding." in text
+        assert text.splitlines()[-1].startswith(mark)
+    connected = _Utf8Stream()
+    render_connected(result, stream=connected)
+    assert connected.getvalue().strip().startswith(mark)
+    for report in (result, deep):
+        payload = report.as_dict()
+        assert payload["schema_version"] == 4
+        assert payload["verdict"] == "failed"
+        assert "presentation" not in payload["areas"][1]
+        assert payload["areas"][1]["verdict"] == "failed"
+
+
+def test_changing_checks_recomputes_presentation_without_changing_machine_shape():
+    from dataclasses import replace
+
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.standard.contracts import AreaPresentation, AreaResult, DoctorVerdict
+
+    area = AssuranceArea.RUNTIME_CONFIGURATION
+    gap = _check(area, verdict="failed", reason_code="evidence_stale")
+    original = AreaResult(area.value, DoctorVerdict.FAILED, (gap,))
+    changed = replace(original, checks=(replace(gap, reason_code="runtime_pointer_broken"),))
+    assert original.presentation is AreaPresentation.UNVERIFIED
+    assert changed.presentation is AreaPresentation.FAILED
+    assert tuple(changed.as_dict()) == ("name", "verdict", "checks")
 
 
 def test_area_rollup_is_fail_then_attention_then_pass_then_not_applicable() -> None:
@@ -365,14 +470,13 @@ def test_retrieval_failure_detail_names_the_broken_invariant() -> None:
 
 def test_narrow_area_truncation_uses_spaced_dots(monkeypatch) -> None:
     from daecore.doctor.rendering import area_line
-    from daecore.doctor.standard.contracts import DoctorVerdict
+    from daecore.doctor.standard.contracts import AreaResult, DoctorVerdict
 
     stream = _Utf8Tty()
     monkeypatch.setattr("daecore.term.term_width", lambda _stream=None: 24)
 
     rendered = area_line(
-        "An intentionally long diagnostic area name",
-        DoctorVerdict.FAILED,
+        AreaResult("An intentionally long diagnostic area name", DoctorVerdict.FAILED, ()),
         stream=stream,
     )
 

@@ -7,20 +7,23 @@ from collections.abc import Iterable, Mapping
 from daecore import term
 from daecore.doctor.standard.contracts import (
     INSTALLATION_DISABLED,
+    AreaPresentation,
     AreaResult,
     CheckResult,
     DoctorVerdict,
 )
 
 _PRESENTATION = {
-    DoctorVerdict.PASS: ("✓", "PASS", ("green",)),
-    DoctorVerdict.ATTENTION: (
+    AreaPresentation.PASS: ("✓", "PASS", ("green",)),
+    AreaPresentation.ATTENTION: (
         "▲",
         "ATTENTION",
         ("yellow", "bold"),
     ),
-    DoctorVerdict.FAILED: ("✗", "FAILED", ("red", "bold")),
-    DoctorVerdict.NOT_APPLICABLE: ("–", "N/A", ("dim",)),
+    AreaPresentation.FAILED: ("✗", "FAILED", ("red", "bold")),
+    AreaPresentation.NOT_APPLICABLE: ("–", "N/A", ("dim",)),
+    AreaPresentation.UNVERIFIED: ("▲", "UNVERIFIED", ("yellow", "bold")),
+    AreaPresentation.PAUSED: ("–", "PAUSED", ("dim",)),
 }
 
 _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
@@ -101,11 +104,9 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
 }
 
 
-def area_line(name: str, verdict: DoctorVerdict, *, stream, unproven: bool = False) -> str:
+def area_line(area: AreaResult, *, stream) -> str:
     """Render one area with a semantic label and an aligned verdict."""
-    raw_mark, label, verdict_styles = (
-        ("▲", "UNVERIFIED", ("yellow", "bold")) if unproven else _PRESENTATION[verdict]
-    )
+    raw_mark, label, verdict_styles = _PRESENTATION[area.presentation]
     raw_status = f"{term.glyph(raw_mark, stream)} {label}"
     row_width = min(term.term_width(stream), 80)
     status_width = term._visible_len(raw_status)
@@ -114,7 +115,7 @@ def area_line(name: str, verdict: DoctorVerdict, *, stream, unproven: bool = Fal
         1,
         row_width - status_width - minimum_leader_width - 2,
     )
-    visible_name = term._truncate(name, name_width, " . . .")
+    visible_name = term._truncate(area.name, name_width, " . . .")
     leader_width = max(
         minimum_leader_width,
         row_width - len(visible_name) - status_width - 2,
@@ -295,9 +296,9 @@ def check_lines(
 ) -> list[str]:
     """Render one nested proof with a left-edge status anchor."""
     presentation = (
-        DoctorVerdict.ATTENTION
-        if check.reason_code in {"evidence_missing", "evidence_stale"}
-        else check.verdict
+        AreaPresentation.UNVERIFIED
+        if check.evidence_gap
+        else AreaPresentation(check.verdict.value)
     )
     raw_mark, _label, verdict_styles = _PRESENTATION[presentation]
     mark = term.style(
@@ -357,26 +358,6 @@ def check_lines(
     return lines
 
 
-def evidence_unproven(area: AreaResult) -> bool:
-    if area.verdict is not DoctorVerdict.FAILED:
-        return False
-    nonpassing = tuple(
-        check for check in area.checks
-        if check.verdict is not DoctorVerdict.PASS
-    )
-    return bool(nonpassing) and all(
-        check.reason_code in {"evidence_missing", "evidence_stale"}
-        for check in nonpassing
-    )
-
-
-def _paused_by_disabled_installation(area: AreaResult) -> bool:
-    """True for a component the disable sentinel left unproven and nothing failed."""
-    return area.verdict is DoctorVerdict.NOT_APPLICABLE and any(
-        check.reason_code == INSTALLATION_DISABLED for check in area.checks
-    )
-
-
 def installation_paused(areas: Iterable[AreaResult]) -> bool:
     """True when Doctor explained at least one check by the disable sentinel."""
     return any(
@@ -386,17 +367,27 @@ def installation_paused(areas: Iterable[AreaResult]) -> bool:
     )
 
 
+def summary_status(
+    areas: Iterable[AreaResult], verdict: DoctorVerdict, *, completed: bool,
+) -> str:
+    """Use the same human failure distinction in full and connected reports."""
+    presentations = {area.presentation for area in areas}
+    if not completed or AreaPresentation.FAILED in presentations:
+        return "fail"
+    if verdict is DoctorVerdict.FAILED:
+        return "warn" if AreaPresentation.UNVERIFIED in presentations else "fail"
+    if verdict is DoctorVerdict.ATTENTION:
+        return "warn"
+    return "ok"
+
+
 def tally(areas: Iterable[AreaResult]) -> str:
     members = tuple(areas)
-    unproven = sum(evidence_unproven(area) for area in members)
-    failed = (
-        sum(area.verdict is DoctorVerdict.FAILED for area in members) - unproven
-    )
-    attention = sum(area.verdict is DoctorVerdict.ATTENTION for area in members)
-    paused = sum(_paused_by_disabled_installation(area) for area in members)
-    not_applicable = (
-        sum(area.verdict is DoctorVerdict.NOT_APPLICABLE for area in members) - paused
-    )
+    unproven = sum(area.presentation is AreaPresentation.UNVERIFIED for area in members)
+    failed = sum(area.presentation is AreaPresentation.FAILED for area in members)
+    attention = sum(area.presentation is AreaPresentation.ATTENTION for area in members)
+    paused = sum(area.presentation is AreaPresentation.PAUSED for area in members)
+    not_applicable = sum(area.presentation is AreaPresentation.NOT_APPLICABLE for area in members)
     parts: list[str] = []
     if failed:
         parts.append(f"{failed} {'component' if failed == 1 else 'components'} failed")
@@ -425,8 +416,8 @@ __all__ = [
     "area_line",
     "check_lines",
     "detail_for_counts",
-    "evidence_unproven",
     "installation_paused",
     "message_for_reason",
+    "summary_status",
     "tally",
 ]
