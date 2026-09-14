@@ -7,10 +7,8 @@ never serves — and a long-lived listen stream would pin the in-flight
 counter, wedging demand shutdown and drain. Daecore removes the handler at
 boot; these tests pin both the removal and the honest advertisement.
 
-The in-process conftest pre-loads a stub MCPServer, so the real-SDK
-assertions run in a SUBPROCESS (the same shape as the native-free relay
-probe): a fresh interpreter with no conftest imports daecore.server against
-the real ``mcp`` package and reports one JSON document.
+A fresh interpreter verifies the SDK advertisements and tool list without
+any test fixture patches to the application or its registrations.
 """
 from __future__ import annotations
 
@@ -20,13 +18,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 
 _TRUTH_PROBE = r"""
 import json, sys
 import anyio
-from daecore.server import _CACHE_HINTS, _CAPABILITY_TRUTH_MECHANISM, mcp
+from daecore.server.application import _CACHE_HINTS, _CAPABILITY_TRUTH_MECHANISM, mcp
 
 low = mcp._lowlevel_server
 modern = low.get_capabilities(protocol_version='2026-07-28')
@@ -112,8 +112,38 @@ class CapabilityTruthSubprocessTests:
 
 class CacheHintConstantTests:
     def test_hint_constants_in_process(self):
-        from daecore.server import _CACHE_HINTS
+        from daecore.server.application import _CACHE_HINTS
         assert set(_CACHE_HINTS) == {'tools/list', 'resources/list'}
         for hint in _CACHE_HINTS.values():
             assert hint.ttl_ms == 300_000
             assert hint.scope == 'private'
+
+
+@pytest.mark.parametrize('dispatch_state', ['inaccessible', 'partly-absent'])
+def test_application_requires_provable_capabilities_before_it_can_serve(tmp_path, dispatch_state):
+    code = '''
+import sys
+from mcp.server.mcpserver import MCPServer
+initialize = MCPServer.__init__
+def altered(self, *args, **kwargs):
+    initialize(self, *args, **kwargs)
+    if sys.argv[1] == 'inaccessible':
+        self._lowlevel_server._request_handlers = None
+    else:
+        self._lowlevel_server._request_handlers.pop('prompts/list')
+MCPServer.__init__ = altered
+try:
+    from daecore.server.application import mcp
+except RuntimeError as error:
+    assert sys.argv[1] == 'inaccessible' and 'capabilities' in str(error), error
+else:
+    assert sys.argv[1] == 'partly-absent'
+    assert {'subscriptions/listen', 'prompts/list', 'prompts/get'}.isdisjoint(
+        mcp._lowlevel_server._request_handlers
+    )
+'''
+    result = subprocess.run(
+        [sys.executable, '-c', code, dispatch_state], capture_output=True, text=True,
+        timeout=30, env={**os.environ, 'DAECORE_HOME': str(tmp_path)},
+    )
+    assert result.returncode == 0, result.stderr

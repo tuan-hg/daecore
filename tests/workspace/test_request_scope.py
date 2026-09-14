@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import daecore.server as server
+import daecore.server.scoping as server
 from daecore.workspace.registry import (
     WorkspaceEntry,
     register_workspace,
@@ -47,11 +47,6 @@ def _entry(wsid: str, root: Path, name: str) -> WorkspaceEntry:
     )
 
 
-def _fake_global_config():
-    return SimpleNamespace(
-        is_global=True,
-        embedder_model="m",
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -221,9 +216,8 @@ class TestCorpusSelectionFromRequest:
     def test_concurrent_requests_from_different_roots_stay_separate(self, tmp_path):
         for name in ('a', 'b', 'c'):
             register_workspace(_entry(f'ws-{name}', tmp_path / name, f'repo-{name}'))
-        config = _fake_global_config()
         def resolve(name):
-            return server._resolve_workspace_ids(config, cwd=str(tmp_path / name)).workspace_ids
+            return server.resolve_workspace_selection(cwd=str(tmp_path / name)).workspace_ids
         names = ['a', 'b', 'c'] * 12
         with ThreadPoolExecutor(max_workers=8) as pool:
             assert list(pool.map(resolve, names)) == [(f'ws-{name}',) for name in names]
@@ -233,7 +227,7 @@ class TestCorpusSelectionFromRequest:
         outside = tmp_path / 'outside'
         outside.mkdir()
         for cwd, reason in ((None, 'no_request_root'), (str(outside), 'outside_registered_roots')):
-            selection = server._resolve_workspace_ids(_fake_global_config(), cwd=cwd)
+            selection = server.resolve_workspace_selection(cwd=cwd)
             assert selection.state == 'unresolved'
             assert selection.workspace_ids == ()
             assert selection.reason == reason
@@ -241,7 +235,7 @@ class TestCorpusSelectionFromRequest:
     def test_disabled_current_workspace_excludes_corpus_and_names_the_cause(self, tmp_path):
         register_workspace(_entry('ws-a', tmp_path / 'a', 'repo-a'))
         set_workspace_disabled('ws-a', True)
-        selection = server._resolve_workspace_ids(_fake_global_config(), cwd=str(tmp_path / 'a'))
+        selection = server.resolve_workspace_selection(cwd=str(tmp_path / 'a'))
         assert selection.state == 'unresolved'
         assert selection.workspace_ids == ()
         assert selection.reason == 'workspace_disabled'
@@ -252,57 +246,9 @@ class TestCorpusSelectionFromRequest:
         from daecore.server import scoping
         monkeypatch.setattr(scoping, '_load_registry_or_none', lambda: None)
         with pytest.raises(ValueError, match='registry could not be read'):
-            server._resolve_workspace_ids(_fake_global_config(), selector)
+            server.resolve_workspace_selection(selector)
 
 
-class TestExtractRequestCwd:
-    def test_none_ctx(self):
-        assert server._extract_request_cwd(None) is None
-
-    def test_request_context_none(self):
-        ctx = SimpleNamespace(request_context=None)
-        assert server._extract_request_cwd(ctx) is None
-
-    def test_meta_model_extra_cwd(self):
-        meta = SimpleNamespace(model_extra={"cwd": "C:/projects/wsA"})
-        ctx = SimpleNamespace(request_context=SimpleNamespace(meta=meta))
-        assert server._extract_request_cwd(ctx) == "C:/projects/wsA"
-
-    def test_meta_attr_cwd(self):
-        meta = SimpleNamespace(model_extra=None, cwd="C:/projects/wsB")
-        ctx = SimpleNamespace(request_context=SimpleNamespace(meta=meta))
-        assert server._extract_request_cwd(ctx) == "C:/projects/wsB"
-
-    def test_meta_dict_cwd(self):
-        ctx = SimpleNamespace(request_context=SimpleNamespace(meta={"cwd": "C:/x"}))
-        assert server._extract_request_cwd(ctx) == "C:/x"
-
-    def test_meta_none(self):
-        ctx = SimpleNamespace(request_context=SimpleNamespace(meta=None))
-        assert server._extract_request_cwd(ctx) is None
-
-    def test_blank_cwd_is_none(self):
-        ctx = SimpleNamespace(request_context=SimpleNamespace(meta={"cwd": "   "}))
-        assert server._extract_request_cwd(ctx) is None
-
-    def test_request_context_raises_value_error(self):
-        class _Ctx:
-            @property
-            def request_context(self):
-                raise ValueError("Context is not available outside of a request")
-
-        assert server._extract_request_cwd(_Ctx()) is None
-
-    def test_real_request_params_meta_roundtrip(self):
-        # The daemon reads the relay's `_meta.cwd` off the real MCP request
-        # model. The SDK normalizes the open `_meta` object to a dict before
-        # exposing it as `ctx.request_context.meta`.
-        mcp_types = pytest.importorskip("mcp.types")
-        params = mcp_types.RequestParams.model_validate(
-            {"_meta": {"progressToken": 7, "cwd": "C:/projects/wsReal"}}
-        )
-        ctx = SimpleNamespace(request_context=SimpleNamespace(meta=params.meta))
-        assert server._extract_request_cwd(ctx) == "C:/projects/wsReal"
 
 
 # ---------------------------------------------------------------------------

@@ -1,21 +1,98 @@
-"""Server-wide cleanup for the process-global lifecycle latch."""
-from __future__ import annotations
+"""Server tests use the daemon's read-only model posture and owned shutdown."""
 
 import pytest
 
 
 @pytest.fixture(autouse=True)
-def _clear_lifecycle_stopping_latch():
-    """Unlatch the module-global shutdown flag after every test.
+def _serving_model_posture(_daecore_env_isolation, _reset_loaded_daemon_process_state, monkeypatch):
+    from daecore.inference.model.assets import enforce_read_only_model_home
+    from daecore.server.lifecycle import close_serving
 
-    ``_stop_file_watchers`` sets ``_state._lifecycle_stopping`` — a
-    ``threading.Event`` monkeypatch cannot restore — and only a daemon
-    transport start clears it. A test exercising shutdown would otherwise
-    leave every later watcher/queue test silently running the
-    shutting-down path, an order-dependent breakage the default
-    alphabetical collection happens to hide.
-    """
-    from daecore.server import _state
-
+    enforce_read_only_model_home()
     yield
-    _state._lifecycle_stopping.clear()
+    # Finish accepted work while its model posture and injected dependencies
+    # still apply, before the root fixture resets process state and paths.
+    close_serving()
+
+
+@pytest.fixture
+def watched_corpus(tmp_path, monkeypatch, request):
+    from contextlib import closing
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import watchdog.observers
+    from watchdog.observers.polling import PollingObserver
+
+    from daecore import storage
+    from daecore.daemon import sync_policy
+    from daecore.server.lifecycle import close_serving, get_context
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.serving_index import create_index
+    from tests._helpers.watching import CorpusHarness
+    from tests._server_test_helpers import configured_server
+
+    base = tmp_path / 'index.db'
+    quiet = getattr(request, 'param', 50)
+    configured_server(
+        'schema_version = 2\n'
+        '[index]\n'
+        f'path = "{base.as_posix()}"\n'
+        f'[live_reindex]\nquiet_window_ms = {quiet}\nmax_wait_ms = {quiet}\n'
+        '[[workspace."ws-test".sources]]\n'
+        'name = "docs"\npath = "docs"\nrecursive = true\n'
+        'exclude_globs = ["docs/drafts/*"]\n'
+        '[workspace."ws-test".discovery]\ncascade = false\n'
+    )
+    root = Path(load_registry().get('ws-test').root_path)
+    (root / 'docs').mkdir()
+    observers = []
+
+    def observer():
+        # Actual dispatcher, handlers, and worker; tests supply OS events so a
+        # polling cycle cannot duplicate or reorder their controlled inputs.
+        instance = PollingObserver(timeout=60)
+        observers.append(instance)
+        return instance
+
+    monkeypatch.setattr(watchdog.observers, 'Observer', observer)
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+    serving = get_context()
+    create_index(base)
+    with closing(storage.open_db(base)) as conn:
+        storage.set_meta(conn, 'config_hash', serving.config().registry_signature)
+        storage.set_meta(conn, 'authority_geometry_hash', serving.config().authority_geometry_hash)
+        conn.commit()
+    serving.watchers.start_corpus()
+    assert len(observers) == 1 and observers[0].is_alive()
+    yield CorpusHarness(serving, root, observers)
+    close_serving()
+    assert all(not item.is_alive() and not item.emitters for item in observers)
+
+
+@pytest.fixture
+def health(tmp_path):
+    import asyncio
+
+    import httpx
+
+    from daecore.daemon.attachments import AttachmentRegistry, install_registry
+    from daecore.server import application
+    from tests._server_test_helpers import _BASIC_TOML, configured_server
+    from tests.server._auth_support import ticket_header
+
+    base = tmp_path / 'relocated' / 'index.db'
+    configured_server(_BASIC_TOML + f'\n[index]\npath = "{base.as_posix()}"\n')
+    registry = install_registry(AttachmentRegistry())
+    registry.install_attach_token('health-test')
+    app = application.mcp.streamable_http_app()
+
+    def read():
+        async def request():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://localhost') as client:
+                response = await client.get('/health', headers=ticket_header(registry, 'health-test'))
+                assert response.status_code == 200
+                return response.json()
+        return asyncio.run(request())
+
+    return base, read

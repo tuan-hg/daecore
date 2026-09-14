@@ -1,11 +1,13 @@
 """Agent capability discovery through the real server registration seam."""
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
 import pytest
 
+import daecore.server.application as server_application
 from daecore.agent_use.capabilities import (
     MAX_CAPABILITY_RESOURCE_BYTES,
     AdoptionCatalogError,
@@ -18,7 +20,7 @@ from daecore.server.tool_inventory import (
     registered_mcp_tool_names,
     require_public_mcp_tool_inventory,
 )
-from tests._server_test_helpers import _BASIC_TOML, _load_server_with_config
+from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 
 def _string_values(value):
@@ -46,10 +48,10 @@ def test_capability_resource_is_content_free_and_intent_resolved(
     monkeypatch, tmp_path,
 ) -> None:
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    server, _ = _load_server_with_config(_BASIC_TOML)
+    server, _ = configured_server(_BASIC_TOML)
 
-    assert "daecore://capabilities" in server.mcp._resources
-    payload = json.loads(server.resource_capabilities())
+    assert 'daecore://capabilities' in {str(item.uri) for item in asyncio.run(server.mcp.list_resources())}
+    payload = json.loads(server_application.resource_capabilities())
     assert payload["intent_resolved"] is True
     assert payload["intent_status"] == "absent"
     assert payload["intent_revision"] == 0
@@ -57,7 +59,7 @@ def test_capability_resource_is_content_free_and_intent_resolved(
     assert payload["policy_identity"] == policy_identity()
     assert payload["catalog_digest"] == build_adoption_snapshot().catalog_digest
     assert len(payload["capabilities"]) == 11
-    encoded = server.resource_capabilities()
+    encoded = server_application.resource_capabilities()
     assert len(encoded.encode("utf-8")) <= MAX_CAPABILITY_RESOURCE_BYTES
     assert list(_string_values({"probe": [str(tmp_path)]})) == [str(tmp_path)]
     assert all(str(tmp_path) not in value for value in _string_values(payload))
@@ -77,8 +79,8 @@ def test_resource_posture_is_honest_when_optional_intent_is_absent(
     monkeypatch, tmp_path,
 ) -> None:
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    server, _ = _load_server_with_config(_BASIC_TOML)
-    payload = json.loads(server.resource_capabilities())
+    server, _ = configured_server(_BASIC_TOML)
+    payload = json.loads(server_application.resource_capabilities())
     by_family = {item["family_id"]: item for item in payload["capabilities"]}
 
     assert by_family["continuity.recall"]["posture"] == "callable"
@@ -93,10 +95,10 @@ def test_capability_resource_remains_diagnostic_and_honest_while_locked(
     from daecore.security.lock_state import clear_locked, set_locked
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    server, _ = _load_server_with_config(_BASIC_TOML)
+    server, _ = configured_server(_BASIC_TOML)
     set_locked("test-keychain-refusal")
     try:
-        payload = json.loads(server.resource_capabilities())
+        payload = json.loads(server_application.resource_capabilities())
     finally:
         clear_locked()
     assert payload["runtime_admission"] == {
@@ -108,8 +110,8 @@ def test_capability_resource_remains_diagnostic_and_honest_while_locked(
 
 
 def test_server_instructions_are_bounded_and_point_to_on_demand_detail() -> None:
-    server, _ = _load_server_with_config(_BASIC_TOML)
-    instructions = server._INSTRUCTIONS
+    server, _ = configured_server(_BASIC_TOML)
+    instructions = server.mcp.instructions
     # Claude Code was measured cutting the block at about 2,000 characters;
     # everything the model must see has to land inside that window.
     assert len(instructions.encode("utf-8")) <= server.MCP_INSTRUCTIONS_MAX_BYTES
@@ -124,8 +126,8 @@ def test_capability_resource_carries_the_complete_agent_use_policy(
     from daecore.agent_use.policy import AGENT_USE_POLICY
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    server, _ = _load_server_with_config(_BASIC_TOML)
-    payload = json.loads(server.resource_capabilities())
+    server, _ = configured_server(_BASIC_TOML)
+    payload = json.loads(server_application.resource_capabilities())
     policy = payload["agent_use_policy"]
     assert policy["policy_id"] == AGENT_USE_POLICY.policy_id
     assert [clause["clause_id"] for clause in policy["clauses"]] == [
@@ -137,14 +139,19 @@ def test_capability_resource_carries_the_complete_agent_use_policy(
 def test_broken_capability_guidance_degrades_instructions_not_the_server(
     monkeypatch,
 ) -> None:
-    import daecore.server as server
-    from daecore.agent_use import capabilities
+    import subprocess
+    import sys
 
-    def broken_snapshot(*args, **kwargs):
-        raise AdoptionCatalogError("test catalog break")
-
-    monkeypatch.setattr(capabilities, "build_adoption_snapshot", broken_snapshot)
-    instructions = server._build_instructions()
+    child = subprocess.run([sys.executable, '-c', '''
+from daecore.agent_use import capabilities
+def broken_snapshot(*args, **kwargs):
+    raise capabilities.AdoptionCatalogError('test catalog break')
+capabilities.build_adoption_snapshot = broken_snapshot
+from daecore.server.application import mcp
+print(mcp.instructions)
+'''], capture_output=True, text=True, timeout=30)
+    assert child.returncode == 0, child.stderr
+    instructions = child.stdout
     assert "DAECORE CAPABILITY MAP UNAVAILABLE" in instructions
     assert "registered tool descriptions" in instructions
     assert "test catalog break" not in instructions
@@ -153,7 +160,6 @@ def test_broken_capability_guidance_degrades_instructions_not_the_server(
 def test_capability_resource_budget_is_enforced_in_production(
     monkeypatch,
 ) -> None:
-    import daecore.server as server
     from daecore.agent_use import capabilities
 
     oversized = SimpleNamespace(
@@ -165,35 +171,29 @@ def test_capability_resource_budget_is_enforced_in_production(
         lambda *args, **kwargs: oversized,
     )
     with pytest.raises(AdoptionCatalogError, match="resource exceeds its byte budget"):
-        server.resource_capabilities()
+        server_application.resource_capabilities()
 
 
-def test_live_registration_is_validated_without_another_literal_inventory() -> None:
-    server, _ = _load_server_with_config(_BASIC_TOML)
-    assert registered_mcp_tool_names(server.mcp) == PUBLIC_MCP_TOOL_NAMES
-    assert require_public_mcp_tool_inventory(server.mcp) == PUBLIC_MCP_TOOL_NAMES
+def test_live_registration_is_validated_without_another_literal_inventory():
+    from mcp.server import MCPServer
 
-    server.mcp._tools.remove("remember")
-    with pytest.raises(RuntimeError, match="registered MCP tools differ"):
-        require_public_mcp_tool_inventory(server.mcp)
-
-
-def test_duplicate_test_seam_registration_is_refused() -> None:
-    class DuplicateRegistry:
-        _tools = ["health", "health"]
-
-    with pytest.raises(RuntimeError, match="duplicate names"):
-        registered_mcp_tool_names(DuplicateRegistry())
+    server = MCPServer('inventory-test')
+    for name in PUBLIC_MCP_TOOL_NAMES:
+        server.add_tool(lambda: 'ok', name=name)
+    assert registered_mcp_tool_names(server) == PUBLIC_MCP_TOOL_NAMES
+    assert require_public_mcp_tool_inventory(server) == PUBLIC_MCP_TOOL_NAMES
+    server.remove_tool('remember')
+    with pytest.raises(RuntimeError, match='registered MCP tools differ'):
+        require_public_mcp_tool_inventory(server)
 
 
-def test_real_manager_seam_uses_its_public_list_tools_method() -> None:
-    class PublicManager:
-        @property
-        def _tools(self):
-            raise AssertionError("private tool storage was read")
+def test_the_pinned_sdk_exposes_one_registration_per_name():
+    import asyncio
 
-        def list_tools(self):
-            return [SimpleNamespace(name="health"), SimpleNamespace(name="recall")]
+    from mcp.server import MCPServer
 
-    server = SimpleNamespace(_tool_manager=PublicManager())
-    assert registered_mcp_tool_names(server) == frozenset({"health", "recall"})
+    server = MCPServer('duplicate-test')
+    server.add_tool(lambda: 'first', name='health')
+    server.add_tool(lambda: 'second', name='health')
+    assert registered_mcp_tool_names(server) == frozenset({'health'})
+    assert [tool.name for tool in asyncio.run(server.list_tools())] == ['health']

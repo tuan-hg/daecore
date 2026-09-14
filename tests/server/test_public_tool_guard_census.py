@@ -10,41 +10,18 @@ does consult the limiter before it runs a tool body.
 """
 from __future__ import annotations
 
-import sys
-
 import pytest
 
+from daecore.server.lifecycle import get_context
 from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
-from tests._server_test_helpers import _BASIC_TOML, _load_server_with_config
+from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 
 @pytest.fixture
-def registered_tools(monkeypatch):
-    """Reload the server against a double that keeps the registered function.
-
-    The suite-wide MCPServer stub records tool NAMES only, and two recall tools
-    are factory-produced with no module attribute to reach them by — so the
-    registration seam itself is the only place their functions are observable.
-    """
-    mcpserver = sys.modules['mcp.server.mcpserver']
-
-    class _RecordingMCPServer(mcpserver.MCPServer):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            self._registered_tool_fns: dict = {}
-
-        def tool(self, name=None, *, structured_output=None):
-            register = super().tool(name=name)
-
-            def _decorator(fn):
-                self._registered_tool_fns[name or fn.__name__] = fn
-                return register(fn)
-
-            return _decorator
-
-    monkeypatch.setattr(mcpserver, 'MCPServer', _RecordingMCPServer)
-    server, _authority = _load_server_with_config(_BASIC_TOML)
-    return server.mcp._registered_tool_fns
+def registered_tools():
+    """Inspect the functions the actual pinned SDK will dispatch."""
+    server, _authority = configured_server(_BASIC_TOML)
+    return {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
 
 
 class PublicToolGuardCensusTests:
@@ -90,9 +67,9 @@ class GuardRateLimitEnforcementTests:
     """The cap is the guard's first act, ahead of every other gate."""
 
     def _run(self, monkeypatch, recorder):
-        from daecore.server import rate_limit, tool_runtime
+        from daecore.server import tool_runtime
 
-        monkeypatch.setattr(rate_limit, 'check_mcp_rate_limit', recorder)
+        monkeypatch.setattr(get_context().tool_limits, 'check', recorder)
         return tool_runtime
 
     def test_the_limiter_runs_once_with_the_tool_name_before_the_body(
@@ -115,17 +92,15 @@ class GuardRateLimitEnforcementTests:
     def test_the_cap_is_scoped_to_one_tool_at_a_time(self, monkeypatch, tmp_path):
         """One busy tool must not lock a client out of the whole surface."""
         from daecore.server import rate_limit
-        from daecore.server.tool_runtime import _enforce_public_tool_rate_limit
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setenv('DAECORE_MCP_RATE_LIMIT_PER_MIN', '1')
-        rate_limit._LIMITERS.clear()
 
-        _enforce_public_tool_rate_limit('recall', None)
-        _enforce_public_tool_rate_limit('remember', None)
+        get_context().tool_limits.check('recall', None)
+        get_context().tool_limits.check('remember', None)
 
-        with pytest.raises(rate_limit.McpError):
-            _enforce_public_tool_rate_limit('recall', None)
+        with pytest.raises(rate_limit.MCPError):
+            get_context().tool_limits.check('recall', None)
 
     def test_a_denied_call_never_reaches_the_tool_body(self, monkeypatch):
         from daecore.server.rate_limit import RATE_LIMIT_ERROR_CODE
@@ -133,18 +108,18 @@ class GuardRateLimitEnforcementTests:
         ran: list[int] = []
 
         def _denier(tool_name, _ctx, *, config=None):
-            from daecore.server.tool_runtime import ErrorData, McpError
+            from daecore.server.tool_runtime import MCPError
 
-            raise McpError(ErrorData(
+            raise MCPError(
                 code=RATE_LIMIT_ERROR_CODE,
                 message='Daecore MCP rate limit exceeded',
                 data={'tool': tool_name},
-            ))
+            )
 
         tool_runtime = self._run(monkeypatch, _denier)
 
-        with pytest.raises(tool_runtime.McpError) as excinfo:
+        with pytest.raises(tool_runtime.MCPError) as excinfo:
             tool_runtime.run_mcp_tool('health', None, lambda: ran.append(1))
 
-        assert excinfo.value.error.code == RATE_LIMIT_ERROR_CODE
+        assert excinfo.value.code == RATE_LIMIT_ERROR_CODE
         assert ran == []

@@ -166,6 +166,36 @@ def hard_refresh_required(config) -> bool:
     return applied != requested
 
 
+def startup_refresh_required(config) -> bool:
+    """Allow initial publication without accepting an unapplied geometry change.
+
+    A first boot has no runtime stamp. A later boot may retry the same missing
+    index, but changing its path or geometry still requires an explicit refresh.
+    The ordinary refresh/status comparison continues to report that missing
+    publication as pending work.
+    """
+    from daecore.storage.index_generations import index_exists
+
+    try:
+        if index_exists(config.index_path):
+            return hard_refresh_required(config)
+        stamp_path = runtime_stamp_path()
+        try:
+            stamp_path.lstat()
+        except FileNotFoundError:
+            return False
+        stamp = _read_json(stamp_path)
+        return (
+            stamp is None
+            or type(stamp.get('schema_version')) is not int
+            or stamp['schema_version'] != 1
+            or not config.authority_geometry_hash
+            or stamp.get('geometry_hash') != config.authority_geometry_hash
+        )
+    except (OSError, RuntimeError, ValueError):
+        return True
+
+
 def inspect_config_application(
     *, daemon_running: bool,
 ) -> ConfigApplicationStatus:

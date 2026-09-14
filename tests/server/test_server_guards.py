@@ -1,17 +1,15 @@
 """daecore.server regression tests."""
+
 import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tests._server_test_helpers import (  # noqa: E402
-    _BASIC_TOML,
-    _load_server_with_config,
-    _stub_deps,
-)
+import daecore.server.search.clamps as server_search_clamps
+from daecore.server.lifecycle import get_context as serving_context
+from tests._server_test_helpers import _BASIC_TOML, configured_server
 
-_stub_deps()
 
 class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
     """`_background_rebuild_and_swap` must not swap an empty temp DB.
@@ -22,7 +20,7 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
 
     def test_zero_chunks_against_populated_skips_swap(self):
         from unittest.mock import patch
-        server, _ = _load_server_with_config(_BASIC_TOML)
+        server, _ = configured_server(_BASIC_TOML)
         from daecore.retrieval import indexer
         from daecore.retrieval.indexer import EmptyRebuildError
         from daecore.storage import index_generations
@@ -42,14 +40,14 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
             # tests/server/conftest.py quiesces abandoned writers as well.
             patch.object(index_generations, '_durable_replace') as publish,
         ):
-            self.assertFalse(server._background_rebuild_and_swap())
+            self.assertFalse(serving_context().rebuild())
             publish.assert_not_called()
 
     def test_zero_chunks_with_override_env_proceeds(self):
         """`DAECORE_ALLOW_EMPTY_REBUILD=1` opts back into the original
         behavior (intentional clear). Mirrors `build_index`'s gate."""
         from unittest.mock import patch
-        server, _ = _load_server_with_config(_BASIC_TOML)
+        server, _ = configured_server(_BASIC_TOML)
         from daecore.retrieval import indexer
         os.environ['DAECORE_ALLOW_EMPTY_REBUILD'] = '1'
         try:
@@ -60,7 +58,7 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
                     return_value={'chunk_count': 0},
                 ) as build,
             ):
-                self.assertTrue(server._background_rebuild_and_swap())
+                self.assertTrue(serving_context().rebuild())
                 build.assert_called_once()
         finally:
             os.environ.pop('DAECORE_ALLOW_EMPTY_REBUILD', None)
@@ -76,7 +74,7 @@ class BackgroundRebuildKeyUnavailableTests(unittest.TestCase):
         from daecore.retrieval import indexer
         from daecore.storage.index_key import IndexKeyUnavailable
 
-        server, _ = _load_server_with_config(_BASIC_TOML)
+        server, _ = configured_server(_BASIC_TOML)
 
         with tempfile.TemporaryDirectory() as td:
             gen_file = Path(td) / 'index.db.gen-0001'
@@ -95,7 +93,7 @@ class BackgroundRebuildKeyUnavailableTests(unittest.TestCase):
                 ) as append_event,
                 contextlib.redirect_stderr(stderr),
             ):
-                result = server._background_rebuild_and_swap()
+                result = serving_context().rebuild()
 
             self.assertFalse(result)
             self.assertTrue(
@@ -140,24 +138,24 @@ class McpInputClampTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.server, _ = _load_server_with_config(_BASIC_TOML)
+        cls.server, _ = configured_server(_BASIC_TOML)
 
-    def test_clamp_query_rejects_non_string(self):
+    def testvalidate_query_rejects_non_string(self):
         with self.assertRaises(ValueError):
-            self.server._clamp_query(123)
+            server_search_clamps.validate_query(123)
         with self.assertRaises(ValueError):
-            self.server._clamp_query(None)
+            server_search_clamps.validate_query(None)
 
-    def test_clamp_query_rejects_empty(self):
+    def testvalidate_query_rejects_empty(self):
         with self.assertRaises(ValueError):
-            self.server._clamp_query('')
+            server_search_clamps.validate_query('')
         with self.assertRaises(ValueError):
-            self.server._clamp_query('   ')
+            server_search_clamps.validate_query('   ')
 
-    def test_clamp_query_refuses_long_input(self):
+    def testvalidate_query_refuses_long_input(self):
         with self.assertRaisesRegex(
-            self.server.QueryTooLongError, '4000-character request limit',
+            server_search_clamps.QueryTooLongError, '4000-character request limit',
         ):
-            self.server._clamp_query('x' * (self.server._MCP_MAX_QUERY_CHARS + 1))
-    def test_clamp_query_passes_short_through(self):
-        self.assertEqual(self.server._clamp_query('hello'), 'hello')
+            server_search_clamps.validate_query('x' * (server_search_clamps._MCP_MAX_QUERY_CHARS + 1))
+    def testvalidate_query_passes_short_through(self):
+        self.assertEqual(server_search_clamps.validate_query('hello'), 'hello')

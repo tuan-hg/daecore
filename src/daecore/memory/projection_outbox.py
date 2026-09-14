@@ -359,7 +359,6 @@ class OutboxDrainer:
         withdrawal_journal: IndexQueryWithdrawalJournal | None = None,
         withdraw_results: Callable[[tuple[str, ...]], None] | None = None,
         poll_seconds: float = 0.3,
-        start: bool = True,
     ) -> None:
         if (withdrawal_journal is None) != (withdraw_results is None):
             raise ValueError(
@@ -376,10 +375,10 @@ class OutboxDrainer:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        if start:
-            self.start()
 
     def start(self) -> None:
+        if self._stop.is_set():
+            raise RuntimeError('projection drainer has stopped')
         if self._thread is not None and self._thread.is_alive():
             return
         self._thread = threading.Thread(
@@ -387,16 +386,24 @@ class OutboxDrainer:
             name='daecore-projection-outbox',
             daemon=True,
         )
-        self._thread.start()
+        try:
+            self._thread.start()
+        except Exception:
+            if self._thread.ident is None:
+                self._thread = None
+            raise
 
     def notify(self) -> None:
         self._wake.set()
 
-    def stop(self, timeout: float = 2.0) -> None:
+    def stop(self, timeout: float | None = 2.0) -> None:
+        """Close only after the worker releases its connection and callbacks."""
         self._stop.set()
         self._wake.set()
         if self._thread is not None:
-            self._thread.join(timeout=max(0.0, timeout))
+            self._thread.join(timeout=None if timeout is None else max(0.0, timeout))
+            if self._thread.is_alive():
+                raise TimeoutError('projection drainer is still running; its backend remains open')
         close = getattr(self.backend, 'close', None)
         if callable(close):
             close()
@@ -564,12 +571,21 @@ class OutboxDrainer:
             return self.drain_once() if admitted else 0
 
     def _run(self) -> None:
+        retry_delay = max(1.0, self.poll_seconds)
         while not self._stop.is_set():
             self._wake.wait(self.poll_seconds)
             self._wake.clear()
             if self._stop.is_set():
                 break
-            self._drain_if_pending()
+            try:
+                self._drain_if_pending()
+            except Exception as exc:  # noqa: BLE001 - the durable outbox must survive a failed poll
+                print(f'daecore: projection polling failed; retrying ({exc})', file=sys.stderr)
+                if self._stop.wait(retry_delay):
+                    break
+                retry_delay = min(30.0, retry_delay * 2)
+            else:
+                retry_delay = max(1.0, self.poll_seconds)
 
 
 __all__ = [

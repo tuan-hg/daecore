@@ -389,6 +389,31 @@ class DaemonCommandSchedulerWiringTests:
         assert observed == [BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune']]
 
 
+def test_scheduler_stop_interrupts_its_idle_wait(monkeypatch, tmp_path):
+    from daecore.cli import daemon_commands
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('DAECORE_UPDATE_CHECK', '1')
+    monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
+    monkeypatch.setattr('daecore.daemon.update.start_release_notice_refresh', lambda: None)
+    create_thread = threading.Thread
+    threads = []
+
+    def thread(*args, **kwargs):
+        value = create_thread(*args, **kwargs)
+        threads.append(value)
+        return value
+
+    monkeypatch.setattr(threading, 'Thread', thread)
+    stop = threading.Event()
+    daemon_commands._start_scheduler(config=SimpleNamespace(maintenance=SimpleNamespace()),
+                                     stop_event=stop, wake_sec=9999)
+    stop.set()
+    assert len(threads) == 1
+    threads[0].join(timeout=1)
+    assert not threads[0].is_alive()
+
+
 class DefaultStatePathTests:
     def test_default_state_path_uses_daecore_home_env_when_set(self, tmp_path, monkeypatch):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))

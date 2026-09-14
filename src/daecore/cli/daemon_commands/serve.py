@@ -421,12 +421,12 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             # dispatch is refused before a backend can be selected.
             _PROJECT_KEY_CACHE.set_master(_master_key)
             if not _lock_state.snapshot().locked:
-                from daecore.config.application import hard_refresh_required
+                from daecore.config.application import startup_refresh_required
                 from daecore.workspace.registry import load_registry
 
                 if (
                     load_registry().enabled_workspaces()
-                    and hard_refresh_required(_daemon_cfg)
+                    and startup_refresh_required(_daemon_cfg)
                 ):
                     term.step(
                         'fail',
@@ -444,12 +444,9 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                     stream=sys.stderr,
                 )
                 return exit_codes.FAILED
-            # NOTE: the serving config (searcher, embedder, recall tools, and the
-            # intent instructions) is resolved by server.lifecycle._get_config(),
-            # which now loads daecore's own global config via _load_daemon_config.
-            # No explicit _state._config seed is needed here — and importing
-            # daecore.server this early would pull the heavy server package in
-            # before the bind/warmup path.
+            # The serving context resolves this installation's authority when
+            # needed. An absent index is built after binding, so first-run
+            # clients can receive the explicit building response.
 
             if host not in ('127.0.0.1', 'localhost', '::1'):
                 if not getattr(args, 'allow_remote', False):
@@ -1052,24 +1049,28 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
             stream=sys.stderr,
         )
         return False
+    started_mono = None
     try:
-        from daecore.server.watcher import _stop_file_watchers
+        from daecore.server.lifecycle import close_serving, existing_context
 
-        _stop_file_watchers()
-    except Exception:  # noqa: BLE001 - shutdown must reach the exit either way
-        pass
+        serving = existing_context()
+        if serving is not None:
+            started_mono = serving.snapshot().started_mono
+        close_serving()
+    except Exception as exc:  # the preceding quiescence check already protected writes
+        term.step('warn', 'daemon resource cleanup incomplete', detail=str(exc), stream=sys.stderr)
     try:
         from daecore.daemon.pidfile import remove_pidfile
 
         remove_pidfile(pidfile, expected_pid=_os.getpid())
     except OSError:
         pass
-    _record_daemon_stopped(reason)
+    _record_daemon_stopped(reason, started_mono=started_mono)
     (exit_process or _os._exit)(0)
     return True
 
 
-def _record_daemon_stopped(reason: str) -> None:
+def _record_daemon_stopped(reason: str, *, started_mono: float | None = None) -> None:
     """One content-free ``lifecycle.stopped`` record before the process exits.
 
     Carries the stop reason, how long demand had been at zero when the stop
@@ -1078,7 +1079,6 @@ def _record_daemon_stopped(reason: str) -> None:
     here is swallowed so shutdown always reaches the exit.
     """
     import os as _os
-    import sys as _sys
     import time as _time
 
     import daecore.cli.daemon_commands as _pkg
@@ -1100,8 +1100,6 @@ def _record_daemon_stopped(reason: str) -> None:
             detached = None
         if detached is not None:
             fields['detached_duration_ms'] = round(detached * 1000.0, 1)
-        server_mod = _sys.modules.get('daecore.server')
-        started_mono = getattr(server_mod, '_daemon_started_mono', None)
         if isinstance(started_mono, int | float) and not isinstance(started_mono, bool):
             fields['uptime_ms'] = round((_time.monotonic() - started_mono) * 1000.0, 1)
         append_daemon_event('lifecycle.stopped', 'info', **fields)
@@ -1161,6 +1159,9 @@ def _start_lifecycle_watcher(pidfile, *, baseline_doc=None):
     """Observe the durable user sentinel for the lifetime of the daemon."""
     import threading as _threading
 
+    from daecore.server.lifecycle import ServingClosed, get_context
+
+    serving = get_context()
     stop_event = _threading.Event()
     observer_slot: list = []
 
@@ -1168,49 +1169,49 @@ def _start_lifecycle_watcher(pidfile, *, baseline_doc=None):
         while not stop_event.is_set():
             if _shutdown_daemon_if_lifecycle_fenced(pidfile):
                 return
-            # Workspace availability reconciliation rides the same poll: a
-            # `daecore enable <workspace>` or a previously offline root
-            # returning schedules its watch and queues the canonical cached
-            # rebuild without a daemon restart. The quiet cost is one registry
-            # stat plus one directory-presence stat per enabled workspace.
             try:
-                from daecore.server.watcher import (
-                    _ensure_native_watch_coverage,
-                    reconcile_workspace_availability,
-                )
+                with serving.request():
+                    # Workspace availability reconciliation rides the same poll: a
+                    # `daecore enable <workspace>` or a previously offline root
+                    # returning schedules its watch and queues the canonical cached
+                    # rebuild without a daemon restart. The quiet cost is one registry
+                    # stat plus one directory-presence stat per enabled workspace.
+                    try:
+                        watcher = serving.watchers
+                        watcher.reconcile_corpus(
+                            on_available=(
+                                observer_slot[0].dispatch_scope
+                                if observer_slot and observer_slot[0] is not None
+                                else None
+                            ),
+                        )
+                        watcher.reconcile_native_coverage()
+                    except Exception:  # noqa: BLE001 - reconciliation must not kill the poller
+                        pass
+                    # The configuration authority rides the same one-second tick:
+                    # stable saves classify and reconcile, invalid saves pause,
+                    # absence restores from the recovery copy. A failed construction
+                    # retries on the next tick, while a poll failure keeps the observer
+                    # (and its stable-save baseline) alive. The boot path alone owns
+                    # the runtime-config stamp.
+                    if not observer_slot:
+                        try:
+                            from daecore.server.config_observer import (
+                                start_config_observer,
+                            )
 
-                reconcile_workspace_availability(
-                    on_available=(
-                        observer_slot[0].dispatch_scope
-                        if observer_slot and observer_slot[0] is not None
-                        else None
-                    ),
-                )
-                _ensure_native_watch_coverage()
-            except Exception:  # noqa: BLE001 - reconciliation must not kill the poller
-                pass
-            # The configuration authority rides the same one-second tick:
-            # stable saves classify and reconcile, invalid saves pause,
-            # absence restores from the recovery copy. A failed construction
-            # retries on the next tick, while a poll failure keeps the observer
-            # (and its stable-save baseline) alive. The boot path alone owns
-            # the runtime-config stamp.
-            if not observer_slot:
-                try:
-                    from daecore.server.config_observer import (
-                        start_config_observer,
-                    )
-
-                    observer_slot.append(
-                        start_config_observer(baseline_doc=baseline_doc)
-                    )
-                except Exception:  # noqa: BLE001 - construction retries next tick
-                    pass
-            if observer_slot and observer_slot[0] is not None:
-                try:
-                    observer_slot[0].poll()
-                except Exception:  # noqa: BLE001 - observation must not kill the poller
-                    pass
+                            observer_slot.append(
+                                start_config_observer(serving=serving, baseline_doc=baseline_doc)
+                            )
+                        except Exception:  # noqa: BLE001 - construction retries next tick
+                            pass
+                    if observer_slot and observer_slot[0] is not None:
+                        try:
+                            observer_slot[0].poll()
+                        except Exception:  # noqa: BLE001 - observation must not kill the poller
+                            pass
+            except ServingClosed:
+                return
             stop_event.wait(1.0)
 
     _threading.Thread(

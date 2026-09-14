@@ -78,6 +78,7 @@ class ConfigObserver:
     def __init__(
         self,
         *,
+        serving,
         baseline_doc,
         rebuild_workspace,
         rebuild_all,
@@ -89,6 +90,7 @@ class ConfigObserver:
         retry_base_seconds: float = 1.0,
         max_rebuild_attempts: int = 3,
     ) -> None:
+        self._serving = serving
         self._active_path = active_path or authority_config_path()
         self._recovery_path = recovery_path or recovery_copy_path()
         self._baseline = baseline_doc
@@ -595,12 +597,12 @@ class ConfigObserver:
         # Locked diagnostic mode intentionally serves health without opening
         # encrypted content. Keep rebuild intent pending until content access
         # returns instead of creating a failing retry loop.
-        if lock_snapshot().locked:
+        if self._serving.snapshot().stopping or lock_snapshot().locked:
             return
         if self._automatic_rebuild_is_paused():
             return
         if self._synchronous:
-            self._drain_rebuilds()
+            self._run_owned_rebuilds()
             return
         with self._dispatch_lock:
             if not self._pending_scopes:
@@ -608,11 +610,24 @@ class ConfigObserver:
             if self._worker is not None and self._worker.is_alive():
                 return
             self._worker = threading.Thread(
-                target=self._drain_rebuilds,
+                target=self._run_owned_rebuilds,
                 name='daecore-config-rebuild',
                 daemon=True,
             )
             self._worker.start()
+
+    def _run_owned_rebuilds(self) -> None:
+        """Keep the complete dispatch alive through its final receipt writes."""
+        from daecore.server.lifecycle import ServingClosed
+
+        try:
+            with self._serving.request():
+                self._drain_rebuilds()
+        except ServingClosed:
+            # Shutdown won before dispatch began. The next boot rechecks the
+            # authority against the published index; no partial build started.
+            with self._dispatch_lock:
+                self._worker = None
 
     def _retry_pending_if_due(self) -> None:
         if self._hard_refresh_pending or not self._sync_automatic():
@@ -714,7 +729,7 @@ class ConfigObserver:
         return False
 
 
-def start_config_observer(*, baseline_doc=None) -> ConfigObserver | None:
+def start_config_observer(*, serving, baseline_doc=None) -> ConfigObserver | None:
     """Construct the daemon's observer against the booted authority state."""
     baseline = baseline_doc
     registry = None
@@ -731,7 +746,7 @@ def start_config_observer(*, baseline_doc=None) -> ConfigObserver | None:
             # Observe from an empty baseline and let the first valid save (or
             # invalid-save pause) converge the state.
             baseline = None
-    from daecore.server import watcher as _watcher
+    watcher = serving.watchers
 
     hard_pending = False
     if baseline is not None:
@@ -747,9 +762,10 @@ def start_config_observer(*, baseline_doc=None) -> ConfigObserver | None:
         except Exception:  # noqa: BLE001 - the first valid poll rechecks
             hard_pending = True
     observer = ConfigObserver(
+        serving=serving,
         baseline_doc=baseline,
-        rebuild_workspace=_watcher._rebuild_workspace_for_policy_change,
-        rebuild_all=_watcher._rebuild_all_for_config_change,
+        rebuild_workspace=watcher.rebuild_workspace,
+        rebuild_all=watcher.rebuild_all,
         hard_refresh_pending=hard_pending,
     )
     enabled = bool(

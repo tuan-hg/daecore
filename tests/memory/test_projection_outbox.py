@@ -6,6 +6,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -71,6 +72,71 @@ def _backend(tmp_path) -> SqlcipherBackend:
     backend = SqlcipherBackend(tmp_path / 'memory', b'q' * 32)
     _OPEN_BACKENDS.append(backend)
     return backend
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_stopping_a_busy_drainer_keeps_its_backend_until_the_worker_finishes(tmp_path, monkeypatch):
+    from daecore.memory.projection_outbox import OutboxDrainer
+
+    backend = _backend(tmp_path)
+    record = _record()
+    backend.commit_remember(record, _event(record))
+    worker_backend = backend.projection_worker_backend()
+    entered, release, closed = threading.Event(), threading.Event(), threading.Event()
+    close = worker_backend.close
+
+    def observed_close():
+        closed.set()
+        close()
+
+    def project(_record):
+        entered.set()
+        assert release.wait(5), 'test did not release the active projection'
+
+    monkeypatch.setattr(worker_backend, 'close', observed_close)
+    drainer = OutboxDrainer(worker_backend, project=project, remove=lambda _id: None, poll_seconds=0.01)
+    drainer.start()
+    try:
+        assert entered.wait(5), 'real projection worker did not start'
+        with pytest.raises(TimeoutError, match='still running'):
+            drainer.stop(timeout=0)
+        assert not closed.is_set()
+    finally:
+        release.set()
+        drainer.stop(timeout=5)
+    assert closed.is_set()
+    assert backend.pending_projection() == []
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_background_projection_retries_a_transient_store_read_failure(tmp_path, monkeypatch, capsys):
+    from daecore.memory.projection_outbox import OutboxDrainer
+
+    backend = _backend(tmp_path)
+    record = _record()
+    backend.commit_remember(record, _event(record))
+    worker_backend = backend.projection_worker_backend()
+    pending = worker_backend.pending_projection
+    calls = 0
+    projected = threading.Event()
+
+    def interrupted_read(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls <= 2:  # Both the cheap probe and the actual batch read fail.
+            raise OSError('temporary projection read failure')
+        return pending(**kwargs)
+
+    monkeypatch.setattr(worker_backend, 'pending_projection', interrupted_read)
+    drainer = OutboxDrainer(worker_backend, project=lambda _record: projected.set(),
+                           remove=lambda _id: None, poll_seconds=0.01)
+    drainer.start()
+    try:
+        assert projected.wait(5), 'a transient store error permanently stopped projection'
+    finally:
+        drainer.stop(timeout=5)
+    assert backend.pending_projection() == []
+    assert 'temporary projection read failure' in capsys.readouterr().err
 
 
 _OPEN_BACKENDS: list[SqlcipherBackend] = []
@@ -366,7 +432,7 @@ def test_new_write_during_projection_cannot_be_acknowledged_as_old_work(
         backend,
         project=project,
         remove=lambda _record_id: None,
-        start=False,
+
     )
 
     assert drainer.drain_once() == 1
@@ -393,7 +459,7 @@ def test_outbox_drainer_replay_after_completion_crash_is_idempotent(
         backend,
         project=lambda rec: projected.__setitem__(rec.id, rec.content),
         remove=lambda record_id: projected.pop(record_id, None),
-        start=False,
+
     )
     real_complete = backend.complete_projection
     calls = {'n': 0}
@@ -426,7 +492,7 @@ def test_expected_generation_busy_does_not_age_the_obligation(tmp_path) -> None:
             ProjectionDeferred('generation build owns publication')
         ),
         remove=lambda _record_id: None,
-        start=False,
+
     )
 
     assert drainer.drain_once() == 0
@@ -460,7 +526,7 @@ def test_missing_native_index_lane_keeps_the_record_and_retries_after_rebuild(tm
                 conn.rollback()
                 raise
 
-        drainer = OutboxDrainer(backend, project=project, remove=lambda _id: None, start=False)
+        drainer = OutboxDrainer(backend, project=project, remove=lambda _id: None)
         assert drainer.drain_once() == 0
         obligation, = backend.pending_projection()
         assert obligation.attempts == 0
@@ -472,7 +538,7 @@ def test_missing_native_index_lane_keeps_the_record_and_retries_after_rebuild(tm
         conn = storage.open_db(tmp_path / 'rebuilt.db')
         storage.init_schema(conn, embed_dim=3)
         conn.commit()
-        restarted = OutboxDrainer(backend, project=project, remove=lambda _id: None, start=False)
+        restarted = OutboxDrainer(backend, project=project, remove=lambda _id: None)
         assert restarted.drain_once() == 1
         assert not backend.pending_projection()
         assert conn.execute('SELECT content FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0] == record.content
@@ -500,7 +566,7 @@ def test_model_staging_does_not_age_the_obligation(tmp_path) -> None:
             ModelStagingInProgress('embedder bundle is staging')
         ),
         remove=lambda _record_id: None,
-        start=False,
+
     )
 
     assert drainer.drain_once() == 0
@@ -524,7 +590,7 @@ def test_idle_outbox_poll_does_not_admit_or_trace_an_operation(monkeypatch) -> N
         EmptyBackend(),
         project=lambda _record: None,
         remove=lambda _record_id: None,
-        start=False,
+
     )
 
     def unexpected_scope(_name):
@@ -628,7 +694,7 @@ def test_query_withdrawal_replays_after_cleanup_commit_before_ack() -> None:
         remove=lambda _record_id: None,
         withdrawal_journal=journal,
         withdraw_results=lambda result_ids: withdrawn.update(result_ids),
-        start=False,
+
     )
 
     assert drainer.drain_once() == 0
@@ -710,7 +776,7 @@ def test_idle_query_withdrawal_probe_is_rate_limited() -> None:
         remove=lambda _record_id: None,
         withdrawal_journal=journal,
         withdraw_results=lambda _result_ids: None,
-        start=False,
+
     )
 
     assert drainer._has_pending_work() is False

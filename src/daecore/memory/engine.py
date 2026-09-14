@@ -142,6 +142,11 @@ def warm_write_classifier() -> None:
     except Exception:  # noqa: BLE001 — startup warmup must never abort serve
         pass
 
+
+def write_classifier_resident() -> bool:
+    """Observe a successfully prepared classifier without starting model work."""
+    return _write_classifier_loaded and _write_classifier is not None
+
 if TYPE_CHECKING:
     from daecore.memory.facet_restamp import FacetRestamp
     from daecore.memory.store import MemoryStore

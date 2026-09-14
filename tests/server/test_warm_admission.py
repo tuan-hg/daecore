@@ -1,478 +1,143 @@
-"""Warm-aware admission for recall-class MCP tools.
-
-A recall admitted while a model is cold pays the cold ONNX load inside the
-tool deadline; under CPU contention the load exceeds the deadline and the
-post-timeout watchdog hard-exits the daemon MID-LOAD — so the next call
-finds a cold daemon again and the crash-respawn cycle repeats without a
-single recall succeeding. The gate refuses fast with a retryable structured
-error and kicks the background warm instead.
-
-The gate is armed ONLY by the daemon serve path; CLI/direct/test callers run
-against stubbed or fast-loading state and must never be refused.
-"""
+"""Cold model work stays outside tool deadlines and preserves its refusals."""
 from __future__ import annotations
 
-import shutil
-import sys
-import tempfile
 import threading
-import unittest
-from pathlib import Path
-from unittest.mock import patch
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+import pytest
 
-
-class _FakeSearcher:
-    def __init__(
-        self,
-        *,
-        warmed: bool = False,
-        failed: bool = False,
-        rerank_requested: bool = True,
-        unserved: bool = False,
-    ) -> None:
-        self._reranker_warmed = warmed
-        self._reranker_failed_at = 123.0 if failed else None
-        self._reranker_unserved = unserved
-        self._rerank_requested_value = rerank_requested
-
-    def _rerank_requested(self) -> bool:
-        return self._rerank_requested_value
+from daecore.server import lifecycle, tool_runtime
+from tests._helpers.serving_index import create_index
+from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 
-class ContentServingColdTests(unittest.TestCase):
-    """The pure cold-component predicate over published daemon state."""
+@pytest.mark.parametrize('blocked_component', ['embedder', 'embedder-prime', 'reranker', 'completion'])
+def test_recall_admission_uses_completed_model_execution_and_health_stays_available(
+    monkeypatch, tmp_path, blocked_component,
+):
+    from daecore.inference import lora_reranker, profile, providers
+    from daecore.inference.model import assets, registry
+    from daecore.inference.profile import state
+    from daecore.memory import engine
 
-    def test_cold_when_singletons_missing(self) -> None:
-        from daecore.server import _state
-        from daecore.server.lifecycle import _content_serving_cold
-        with patch.object(_state, '_model', None), \
-                patch.object(_state, '_searcher', None):
-            self.assertEqual(_content_serving_cold(), 'recall-path')
+    base = tmp_path / 'index.db'
+    configured_server(_BASIC_TOML + f'\n[index]\npath = "{base.as_posix()}"\n')
+    create_index(base)
+    serving = lifecycle.get_context()
+    entered, release = threading.Event(), threading.Event()
+    native_threads = []
 
-    def test_reranker_cold_until_primed(self) -> None:
-        """Unprimed covers BOTH hazards: no attempt yet (inline session
-        construction) and constructed-but-unprimed (the first inference pays
-        the deferred graph/kernel work). Neither may run in-request."""
-        from daecore.server import _state
-        from daecore.server.lifecycle import _content_serving_cold
-        searcher = _FakeSearcher(warmed=False, failed=False)
-        with patch.object(_state, '_model', object()), \
-                patch.object(_state, '_searcher', searcher):
-            self.assertEqual(_content_serving_cold(), 'reranker')
+    def block(component):
+        native_threads.append(threading.current_thread().name)
+        if component == blocked_component:
+            entered.set()
+            assert release.wait(5)
 
-    def test_warm_once_reranker_primed(self) -> None:
-        from daecore.server import _state
-        from daecore.server.lifecycle import _content_serving_cold
-        searcher = _FakeSearcher(warmed=True)
-        with patch.object(_state, '_model', object()), \
-                patch.object(_state, '_searcher', searcher):
-            self.assertIsNone(_content_serving_cold())
+    class Embedder:
+        def embed(self, texts, **_kwargs):
+            block('embedder-prime')
+            return [[0.0] * 768 for _ in texts]
 
-    def test_failed_reranker_admits_fusion_only_serving(self) -> None:
-        """A failed reranker (torn down into backoff) admits recall: the
-        search path serves fusion-only — its designed fallback — and
-        `_init_reranker`'s backoff governs the retry."""
-        from daecore.server import _state
-        from daecore.server.lifecycle import _content_serving_cold
-        searcher = _FakeSearcher(warmed=False, failed=True)
-        with patch.object(_state, '_model', object()), \
-                patch.object(_state, '_searcher', searcher):
-            self.assertIsNone(_content_serving_cold())
+    def construct(**_kwargs):
+        block('embedder')
+        return Embedder()
 
-    def test_an_unserved_rerank_role_is_the_warm_fusion_posture(self) -> None:
-        """A profile that registers no rerank realization (the CPU profile)
-        never constructs a session, so "unprimed" would be permanent: every
-        MCP recall on such an installation was refused as models-warming
-        while the CLI, which never passes this gate, served fusion order."""
-        from daecore.server import _state
-        from daecore.server.lifecycle import _content_serving_cold
-        searcher = _FakeSearcher(warmed=False, failed=False, unserved=True)
-        with patch.object(_state, '_model', object()), \
-                patch.object(_state, '_searcher', searcher):
-            self.assertIsNone(_content_serving_cold())
+    class Reranker:
+        def rerank(self, _query, passages, **_kwargs):
+            block('reranker')
+            return [0.5] * len(passages)
 
-    def test_warm_when_rerank_disabled(self) -> None:
-        from daecore.server import _state
-        from daecore.server.lifecycle import _content_serving_cold
-        searcher = _FakeSearcher(warmed=False, rerank_requested=False)
-        with patch.object(_state, '_model', object()), \
-                patch.object(_state, '_searcher', searcher):
-            self.assertIsNone(_content_serving_cold())
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '3')
+    monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
+    monkeypatch.setattr(state, 'active_profile', lambda *_args: SimpleNamespace(provenance='record'))
+    monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: True)
+    monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(lifecycle, 'make_embedder', construct)
+    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile'))
+    monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(lora_reranker, 'make_reranker', lambda **_kwargs: Reranker())
+    monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
+    if blocked_component == 'completion':
+        warm = serving.warm
 
-    def test_introspection_surprise_reads_warm(self) -> None:
-        from daecore.server import _state
-        from daecore.server.lifecycle import _content_serving_cold
+        def finish_later():
+            warm()
+            entered.set()
+            assert release.wait(5)
 
-        class _Weird:
-            def _rerank_requested(self):
-                raise RuntimeError('exotic searcher')
+        monkeypatch.setattr(serving, 'warm', finish_later)
+    serving.readiness.begin()
+    executions = []
 
-        with patch.object(_state, '_model', object()), \
-                patch.object(_state, '_searcher', _Weird()):
-            self.assertIsNone(_content_serving_cold())
-
-    def test_failed_warm_thread_start_leaves_the_next_attempt_available(self) -> None:
-        from daecore.server import _state
-        from daecore.server.lifecycle import _start_recall_path_warm
-
-        with patch.object(_state, '_recall_warm_start_started', False), patch(
-            'daecore.server.lifecycle.threading.Thread',
-        ) as thread:
-            thread.return_value.start.side_effect = RuntimeError('thread unavailable')
-            with self.assertRaisesRegex(RuntimeError, 'thread unavailable'):
-                _start_recall_path_warm()
-            self.assertFalse(_state._recall_warm_start_started)
-
-
-class WarmAdmissionGateTests(unittest.TestCase):
-    """The guard-side refusal, scoped to armed daemons + recall-class tools."""
-
-    def setUp(self) -> None:
-        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-warm-gate-'))
-        self.addCleanup(shutil.rmtree, self._tmp, True)
-        import daecore.server.tool_runtime as tool_runtime
-        self._tool_runtime = tool_runtime
-        self._saved_flag = tool_runtime._WARM_GATE_ENABLED
-        self.addCleanup(self._restore_flag)
-        # Pin the module DEFAULT rather than inheriting process state: any
-        # earlier test that exercised the daemon serving path (transport
-        # startup arms the gate, sometimes from a background thread) would
-        # otherwise leak an armed gate into the disarmed-default assertions.
-        tool_runtime._WARM_GATE_ENABLED = False
-
-    def _restore_flag(self) -> None:
-        self._tool_runtime._WARM_GATE_ENABLED = self._saved_flag
-
-    def _recall_tool(self):
-        from daecore.server.tool_runtime import mcp_tool_guard
-
-        @mcp_tool_guard('recall', breach_check=True, content_readiness=True)
-        def _inner(query: str) -> str:
-            return f'hit:{query}'
-
-        return _inner
-
-    def test_gate_disarmed_by_default_admits_cold_state(self) -> None:
-        tool = self._recall_tool()
-        with patch(
-            'daecore.server.lifecycle._content_serving_cold',
-            return_value='recall-path',
-        ), patch('daecore.paths.home', return_value=self._tmp):
-            self.assertEqual(tool('q'), 'hit:q')
-
-    def test_armed_gate_refuses_cold_recall_and_kicks_warm(self) -> None:
-        from daecore.server.tool_runtime import (
-            MCP_TOOL_WARMING_ERROR_CODE,
-            McpError,
-            enable_warm_admission_gate,
-        )
-        enable_warm_admission_gate()
-        tool = self._recall_tool()
-        with patch(
-            'daecore.server.lifecycle._content_serving_cold',
-            return_value='recall-path',
-        ), patch(
-            'daecore.server.lifecycle._start_recall_path_warm',
-        ) as warm_kick, patch('daecore.paths.home', return_value=self._tmp):
-            with self.assertRaises(McpError) as ctx:
-                tool('q')
-        error = ctx.exception.error
-        self.assertEqual(error.code, MCP_TOOL_WARMING_ERROR_CODE)
-        self.assertIn('warming', error.message)
-        self.assertTrue(error.data.get('models_warming'))
-        self.assertTrue(error.data.get('retryable'))
-        self.assertEqual(error.data.get('cold_component'), 'recall-path')
-        warm_kick.assert_called_once_with()
-
-    def test_known_cold_path_still_refuses_if_background_warm_cannot_start(self) -> None:
-        """Thread exhaustion cannot convert known-cold into admitted work."""
-        from daecore.server.tool_runtime import (
-            McpError,
-            enable_warm_admission_gate,
+    def recall():
+        return tool_runtime.run_mcp_tool(
+            'recall', None, lambda: executions.append(threading.current_thread().name),
+            content_readiness=True,
         )
 
-        enable_warm_admission_gate()
-        tool = self._recall_tool()
-        with patch(
-            'daecore.server.lifecycle._content_serving_cold',
-            return_value='recall-path',
-        ), patch(
-            'daecore.server.lifecycle._start_recall_path_warm',
-            side_effect=RuntimeError('thread unavailable'),
-        ), patch('daecore.paths.home', return_value=self._tmp):
-            with self.assertRaises(McpError) as ctx:
-                tool('q')
+    with ThreadPoolExecutor(1) as clients:
+        try:
+            assert entered.wait(5)
+            if blocked_component == 'completion':
+                assert serving.is_warm()
+                monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '60')
+                clients.submit(recall).result(1)
+                import asyncio
 
-        self.assertTrue(ctx.exception.error.data.get('models_warming'))
-        self.assertEqual(
-            ctx.exception.error.data.get('cold_component'), 'recall-path',
-        )
-
-    def test_armed_gate_reports_reranker_component(self) -> None:
-        """UNPRIMED refuses (`_rerank` would prime inline on the request
-        path); FAILED admits fusion-only — the predicate says not-cold."""
-        from daecore.server.tool_runtime import McpError, enable_warm_admission_gate
-        enable_warm_admission_gate()
-        tool = self._recall_tool()
-        with patch(
-            'daecore.server.lifecycle._content_serving_cold',
-            return_value='reranker',
-        ), patch(
-            'daecore.server.lifecycle._start_recall_path_warm',
-        ), patch('daecore.paths.home', return_value=self._tmp):
-            with self.assertRaises(McpError) as ctx:
-                tool('q')
-        self.assertEqual(ctx.exception.error.data.get('cold_component'), 'reranker')
-
-    def test_armed_gate_admits_when_warm(self) -> None:
-        from daecore.server.tool_runtime import enable_warm_admission_gate
-        enable_warm_admission_gate()
-        tool = self._recall_tool()
-        with patch(
-            'daecore.server.lifecycle._content_serving_cold',
-            return_value=None,
-        ), patch('daecore.paths.home', return_value=self._tmp):
-            self.assertEqual(tool('q'), 'hit:q')
-
-    def test_armed_gate_fails_open_on_introspection_error(self) -> None:
-        """Availability gate, not security: undecidable warm state admits
-        (contrast the fail-closed breach gate)."""
-        from daecore.server.tool_runtime import enable_warm_admission_gate
-        enable_warm_admission_gate()
-        tool = self._recall_tool()
-        with patch(
-            'daecore.server.lifecycle._content_serving_cold',
-            side_effect=RuntimeError('introspection broke'),
-        ), patch('daecore.paths.home', return_value=self._tmp):
-            self.assertEqual(tool('q'), 'hit:q')
-
-    def test_non_recall_tool_never_gated(self) -> None:
-        from daecore.server.tool_runtime import (
-            enable_warm_admission_gate,
-            mcp_tool_guard,
-        )
-        enable_warm_admission_gate()
-
-        @mcp_tool_guard('health')
-        def _inner(arg: str) -> str:
-            return f'ok:{arg}'
-
-        with patch(
-            'daecore.server.lifecycle._content_serving_cold',
-            return_value='recall-path',
-        ), patch('daecore.paths.home', return_value=self._tmp):
-            self.assertEqual(_inner('x'), 'ok:x')
-
-
-class StagingAdmissionTests(unittest.TestCase):
-    """A first-run download is minutes, not seconds — the refusal must say so.
-
-    The gate already refuses a cold recall; without a staging signal its notice
-    reads identically to a two-second warm, so a client retries on the warm
-    cadence for the length of a 150 MB download.
-    """
-
-    def setUp(self) -> None:
-        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-staging-gate-'))
-        self.addCleanup(shutil.rmtree, self._tmp, True)
-        import daecore.server.tool_runtime as tool_runtime
-        self._tool_runtime = tool_runtime
-        self._saved_flag = tool_runtime._WARM_GATE_ENABLED
-        self.addCleanup(self._restore_flag)
-        # Pin the module default — see WarmAdmissionGateTests.setUp.
-        tool_runtime._WARM_GATE_ENABLED = False
-
-    def _restore_flag(self) -> None:
-        self._tool_runtime._WARM_GATE_ENABLED = self._saved_flag
-
-    def _recall_tool(self):
-        from daecore.server.tool_runtime import mcp_tool_guard
-
-        @mcp_tool_guard('recall', breach_check=True, content_readiness=True)
-        def _inner(query: str) -> str:
-            return f'hit:{query}'
-
-        return _inner
-
-    def test_call_during_staging_returns_the_staging_notice(self) -> None:
-        from daecore.inference.model import assets
-        from daecore.inference.model.registry import embed_bundle
-        from daecore.server.tool_runtime import (
-            MCP_TOOL_WARMING_ERROR_CODE,
-            McpError,
-            enable_warm_admission_gate,
-        )
-        enable_warm_admission_gate()
-        tool = self._recall_tool()
-        with patch(
-            'daecore.server.lifecycle._content_serving_cold',
-            return_value='recall-path',
-        ), patch(
-            'daecore.server.lifecycle._start_recall_path_warm',
-        ), patch('daecore.paths.home', return_value=self._tmp):
-            # Stand in for the preparation thread mid-download: it holds the
-            # per-bundle stage lock (keyed under the patched home) with the
-            # staging sibling it creates on disk. Must return, never queue.
-            bundle = embed_bundle('daecore/embeddinggemma-300m-memory-ft-v1')
-            assets.bundle_staging_dir(bundle.dir()).mkdir(parents=True)
-            lock = assets._thread_lock(bundle.dir())
-            self.assertTrue(lock.acquire(blocking=False))
-            try:
-                with self.assertRaises(McpError) as ctx:
-                    tool('q')
-            finally:
-                lock.release()
-        error = ctx.exception.error
-        self.assertEqual(error.code, MCP_TOOL_WARMING_ERROR_CODE)
-        self.assertIn('staging', error.message)
-        self.assertTrue(error.data.get('models_staging'))
-        self.assertTrue(error.data.get('retryable'))
-        # A retry cadence sized for a download, not for a warm.
-        self.assertGreater(error.data.get('retry_after_sec'), 5)
-
-    def test_no_staging_keeps_the_plain_warming_notice(self) -> None:
-        from daecore.server.tool_runtime import (
-            McpError,
-            enable_warm_admission_gate,
-        )
-        enable_warm_admission_gate()
-        tool = self._recall_tool()
-        with patch(
-            'daecore.server.lifecycle._content_serving_cold',
-            return_value='recall-path',
-        ), patch(
-            'daecore.server.lifecycle._start_recall_path_warm',
-        ), patch('daecore.paths.home', return_value=self._tmp):
-            with self.assertRaises(McpError) as ctx:
-                tool('q')
-        self.assertIsNone(ctx.exception.error.data.get('models_staging'))
-        self.assertIn('warming', ctx.exception.error.message)
-
-    def test_staging_reached_past_the_gate_still_refuses_structurally(self) -> None:
-        """An ungated tool, or a stage that started after the gate ran, must
-        still get the structured retryable answer — never a bare error."""
-        from daecore.inference.model.registry import ModelStagingInProgress
-        from daecore.server.tool_runtime import (
-            MCP_TOOL_WARMING_ERROR_CODE,
-            _known_tool_error,
-        )
-        error = _known_tool_error(
-            'recall_memory', 'runtime:session',
-            ModelStagingInProgress('gte is being staged by another thread'),
-        )
-        self.assertIsNotNone(error)
-        self.assertEqual(error.error.code, MCP_TOOL_WARMING_ERROR_CODE)
-        self.assertTrue(error.error.data.get('models_staging'))
-        self.assertTrue(error.error.data.get('retryable'))
-
-
-class ModelGetterStagingTests(unittest.TestCase):
-    """`_get_model` must neither block on a running stage nor hold the
-    singleton lock across one.
-
-    Staging under `_singleton_lock` is what turned a slow first run into a
-    hang: `make_embedder` re-enters staging, so the lock was held for the whole
-    download — and `_content_serving_cold`, the very check meant to refuse
-    fast, reads that same lock.
-    """
-
-    def test_refuses_fast_while_another_thread_stages(self) -> None:
-        from daecore.inference.model import assets
-        from daecore.inference.model import registry as model_registry
-        from daecore.server import _state
-        from daecore.server.lifecycle import _get_model
-
-        # An isolated home makes the bundle definitively not-ready, so the
-        # getter reaches the per-bundle stage lock (keyed by the bundle dir).
-        tmp = Path(tempfile.mkdtemp(prefix='daecore-getter-stage-'))
-        self.addCleanup(shutil.rmtree, tmp, True)
-        with patch('daecore.paths.home', return_value=tmp):
-            bundle = model_registry.embed_bundle('daecore/embeddinggemma-300m-memory-ft-v1')
-            lock = assets._thread_lock(bundle.dir())
-            self.assertTrue(lock.acquire(blocking=False))
-            try:
-                cfg = type('C', (), {'embedder_model': 'daecore/embeddinggemma-300m-memory-ft-v1'})()
-                with patch.object(_state, '_model', None), patch(
-                    'daecore.server.lifecycle._get_config', return_value=cfg,
-                ), patch('daecore.server.lifecycle.make_embedder') as make:
-                    with self.assertRaises(model_registry.ModelStagingInProgress):
-                        _get_model()
-                # Never reached construction — where the second (blocking)
-                # staging attempt lives — and the singleton lock stays free
-                # for ANOTHER thread (it is an RLock, so asking from this
-                # thread would always say yes) while the gate runs on the
-                # request thread.
-                make.assert_not_called()
-                self.assertTrue(self._acquirable_from_another_thread())
-            finally:
-                lock.release()
-
-    @staticmethod
-    def _acquirable_from_another_thread() -> bool:
-        from daecore.server import _state
-
-        result: list[bool] = []
-
-        def _probe() -> None:
-            acquired = _state._singleton_lock.acquire(blocking=False)
-            result.append(acquired)
-            if acquired:
-                _state._singleton_lock.release()
-
-        thread = threading.Thread(target=_probe)
-        thread.start()
-        thread.join(timeout=5)
-        return bool(result and result[0])
-
-    def test_admission_gate_answers_while_the_model_is_being_built(self) -> None:
-        """The regression this closes: embedder construction re-enters
-        staging, so running it under `_singleton_lock` held that lock for the
-        whole first-run download — and `_content_serving_cold` reads the same
-        lock, so the check meant to refuse fast blocked instead, every tool
-        call queued, and the deadline watchdog hard-exited mid-download."""
-        from daecore.server import _state
-        from daecore.server.lifecycle import _content_serving_cold, _get_model
-
-        building = threading.Event()
-        release = threading.Event()
-
-        def _slow_build(**_kwargs):
-            building.set()
-            release.wait(timeout=10)
-            return object()
-
-        cfg = type('C', (), {'embedder_model': 'BAAI/bge-base-en-v1.5'})()
-        with patch.object(_state, '_model', None), \
-                patch.object(_state, '_searcher', None), \
-                patch('daecore.server.lifecycle._get_config', return_value=cfg), \
-                patch('daecore.server.lifecycle.make_embedder', side_effect=_slow_build), \
-                patch('daecore.server.lifecycle.query_path_providers', return_value=None):
-            builder = threading.Thread(target=_get_model, daemon=True)
-            builder.start()
-            try:
-                self.assertTrue(
-                    building.wait(timeout=5), 'construction never started',
+                asyncio.run(asyncio.wait_for(
+                    tool_runtime._wait_content_path_ready_async(60), timeout=1,
+                ))
+            else:
+                with pytest.raises(tool_runtime.MCPError) as caught:
+                    clients.submit(recall).result(1)
+                assert caught.value.data['models_warming'] is True
+                assert caught.value.data['retryable'] is True
+                assert caught.value.data['cold_component'] == (
+                    'reranker' if blocked_component == 'reranker' else 'recall-path'
                 )
-                answered: list[str | None] = []
-                probe = threading.Thread(
-                    target=lambda: answered.append(_content_serving_cold()),
-                    daemon=True,
-                )
-                probe.start()
-                probe.join(timeout=5)
-                self.assertTrue(
-                    answered, 'the admission gate blocked behind model construction',
-                )
-                self.assertEqual(answered[0], 'recall-path')
-            finally:
-                release.set()
-                builder.join(timeout=10)
+                assert not executions
+            health = clients.submit(
+                tool_runtime.run_mcp_tool, 'health', None, serving.snapshot,
+            ).result(1)
+            assert not health.stopping
+            assert not serving.readiness.snapshot().terminal
+        finally:
+            release.set()
+    assert serving.readiness.wait(5).ready
+    recall()
+    assert len(executions) == (2 if blocked_component == 'completion' else 1)
+    assert executions[0] not in native_threads
 
 
-if __name__ == '__main__':  # pragma: no cover
-    unittest.main()
+def test_preparation_refusal_after_admission_keeps_its_structured_retry(monkeypatch):
+    from daecore.inference.model.registry import ModelStagingInProgress
+
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '3')
+
+    def body():
+        raise ModelStagingInProgress('model preparation is busy')
+
+    with pytest.raises(tool_runtime.MCPError) as caught:
+        tool_runtime.run_mcp_tool('recall', None, body, content_readiness=True)
+    error = caught.value
+    assert error.code == tool_runtime.MCP_TOOL_WARMING_ERROR_CODE
+    assert error.data['models_staging'] is True
+    assert error.data['retryable'] is True
+    assert error.data['retry_after_sec'] > 5
+    assert error.data['detail'] == 'model preparation is busy'
+
+
+def test_missing_bundle_refuses_direct_embedding_without_construction_or_download(monkeypatch):
+    from daecore import paths
+    from daecore.inference.model import assets
+
+    configured_server(_BASIC_TOML)
+    serving = lifecycle.get_context()
+    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kwargs: pytest.fail('construction after refusal'))
+    with pytest.raises(assets.ModelAssetsReadOnly):
+        serving.embed('unprepared query')
+    assert not serving.snapshot().embedder_resident
+    assert not paths.models_home().exists()

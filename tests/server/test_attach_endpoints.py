@@ -21,6 +21,7 @@ import types
 import pytest
 
 from daecore.server import auth_gate, transport
+from daecore.server.lifecycle import get_context as serving_context
 
 _TOKEN = 'attach-token-under-test'
 
@@ -74,16 +75,15 @@ def _pin_ready(monkeypatch) -> None:
     """Settle readiness on the model-free posture: no model assets touched."""
     from daecore.inference.profile import state as profile_state
     from daecore.memory import engine
-    from daecore.server import lifecycle, readiness
 
     monkeypatch.setattr(
         profile_state,
         'active_profile',
         lambda *_a, **_k: types.SimpleNamespace(provenance='unconfigured'),
     )
-    monkeypatch.setattr(lifecycle, '_warmup', lambda: None)
+    monkeypatch.setattr(serving_context(), 'warm', lambda: None)
     monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
-    readiness.get_coordinator().begin()
+    serving_context().readiness.begin()
 
 
 def _pin_failed(monkeypatch) -> None:
@@ -92,7 +92,6 @@ def _pin_failed(monkeypatch) -> None:
     from daecore.inference.model import registry as model_registry
     from daecore.inference.profile import state as profile_state
     from daecore.memory import engine
-    from daecore.server import lifecycle, readiness
 
     monkeypatch.setattr(
         profile_state,
@@ -100,14 +99,15 @@ def _pin_failed(monkeypatch) -> None:
         lambda *_a, **_k: types.SimpleNamespace(provenance='record'),
     )
     monkeypatch.setattr(
-        lifecycle,
-        '_get_config',
+        serving_context(),
+        'config',
         lambda: types.SimpleNamespace(embedder_model='test/embedder'),
     )
     monkeypatch.setattr(model_registry, 'embed_bundle', lambda _model: object())
     monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: False)
     monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
-    readiness.get_coordinator().begin()
+    serving_context().readiness.begin()
+    assert serving_context().readiness.wait(5).failure_class == 'models-missing'
 
 
 def _pin_warming(monkeypatch, request) -> None:
@@ -116,7 +116,6 @@ def _pin_warming(monkeypatch, request) -> None:
     from daecore.inference.model import registry as model_registry
     from daecore.inference.profile import state as profile_state
     from daecore.memory import engine
-    from daecore.server import lifecycle, readiness
 
     started = threading.Event()
     release = threading.Event()
@@ -131,36 +130,18 @@ def _pin_warming(monkeypatch, request) -> None:
         lambda *_a, **_k: types.SimpleNamespace(provenance='record'),
     )
     monkeypatch.setattr(
-        lifecycle,
-        '_get_config',
+        serving_context(),
+        'config',
         lambda: types.SimpleNamespace(embedder_model='test/embedder'),
     )
     monkeypatch.setattr(model_registry, 'embed_bundle', lambda _model: object())
     monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: True)
-    monkeypatch.setattr(lifecycle, '_warmup', _warmup)
+    monkeypatch.setattr(serving_context(), 'warm', _warmup)
     monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
     # A parked warm thread must never outlive its test.
     request.addfinalizer(release.set)
-    readiness.get_coordinator().begin()
+    serving_context().readiness.begin()
     assert started.wait(timeout=5)
-
-
-def _reset_process_singletons() -> None:
-    from daecore.daemon.attachments import reset_registry_for_tests
-    from daecore.daemon.drain import reset_controller_for_tests
-    from daecore.server.readiness import reset_coordinator_for_tests
-
-    reset_registry_for_tests()
-    reset_controller_for_tests()
-    reset_coordinator_for_tests()
-
-
-@pytest.fixture(autouse=True)
-def _clean_daemon_singletons():
-    """Registry, drain gate and readiness are process-wide; isolate each test."""
-    _reset_process_singletons()
-    yield
-    _reset_process_singletons()
 
 
 @pytest.fixture
@@ -218,21 +199,69 @@ class AttachAuthenticationTests:
         assert body['retryable'] is True
 
 
-def test_readiness_waits_cannot_starve_lease_control():
-    ready_pool = transport._attach_executor('ready')
-    control_pool = transport._attach_executor('acquire')
+def test_readiness_waits_cannot_starve_lease_control(registry):
+    serving = serving_context()
+    occupied, release = threading.Event(), threading.Event()
+    lock = threading.Lock()
+    count = 0
 
-    assert ready_pool is not control_pool
+    def wait():
+        nonlocal count
+        with lock:
+            count += 1
+            if count == 16:
+                occupied.set()
+        assert release.wait(5)
+
+    futures = [serving.submit_attachment('ready', wait) for _ in range(16)]
+    try:
+        assert occupied.wait(5)
+        body, status = _call('acquire', payload={'kind': 'conversation'})
+        assert status == 200 and body['attachment_id']
+        assert not release.is_set()
+    finally:
+        release.set()
+        for future in futures:
+            future.result(5)
 
 
-def test_attachment_worker_pools_are_joined_on_server_shutdown():
-    transport._attach_executor('ready')
-    transport._attach_executor('acquire')
+def test_attachment_workers_are_joined_on_server_shutdown():
+    from daecore.server.lifecycle import ServingClosed
 
-    transport._shutdown_attach_executors()
+    serving = serving_context()
+    workers = [serving.submit_attachment(action, threading.current_thread).result(5)
+               for action in ('ready', 'acquire')]
+    serving.close()
+    assert all(not worker.is_alive() for worker in workers)
+    with pytest.raises(ServingClosed):
+        serving.submit_attachment('acquire', lambda: None)
 
-    assert transport._ATTACH_READY_EXECUTOR is None
-    assert transport._ATTACH_CONTROL_EXECUTOR is None
+
+def test_shutdown_timeout_preserves_a_running_attachment_request(monkeypatch, registry):
+    from concurrent.futures import ThreadPoolExecutor
+
+    entered, release = threading.Event(), threading.Event()
+    acquire = registry.acquire
+
+    def blocked(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return acquire(*args, **kwargs)
+
+    monkeypatch.setattr(registry, 'acquire', blocked)
+    serving = serving_context()
+    with ThreadPoolExecutor(2) as workers:
+        request = workers.submit(_call, 'acquire', payload={'kind': 'conversation'})
+        try:
+            assert entered.wait(5)
+            closing = workers.submit(serving.close, timeout=0.01)
+            with pytest.raises(ExceptionGroup, match='shutdown is incomplete'):
+                closing.result(1)
+            assert not request.done()
+        finally:
+            release.set()
+        assert request.result(5)[1] == 200
+        serving.close()
 
 
 class AttachAcquireTests:
@@ -507,9 +536,8 @@ class AttachReadyWaitTests:
         assert time.monotonic() - started < 1.0
 
     def test_an_unbegun_coordinator_is_observed_without_waiting(self, monkeypatch):
-        from daecore.server import readiness
 
-        coordinator = readiness.get_coordinator()
+        coordinator = serving_context().readiness
         assert coordinator.begun is False
         monkeypatch.setattr(
             coordinator,

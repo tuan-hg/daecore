@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import ANY, patch
 
 import pytest
 
@@ -106,173 +105,12 @@ def test_repo_ignore_file_edit_is_inert(tmp_path, monkeypatch):
     assert watcher._corpus_event_route(config, policy) is None
 
 
-def test_ignore_policy_change_rebuilds_workspace_atomically(tmp_path, monkeypatch):
-    @dataclass(frozen=True)
-    class _Config:
-        repo_root: Path
-        workspace_id: str
-        embedder_model: str
-        index_path: Path
-        is_global: bool = False
-
-    global_config = _Config(
-        repo_root=tmp_path,
-        workspace_id='',
-        embedder_model='model',
-        index_path=tmp_path / 'index.db',
-        is_global=True,
-    )
-    fresh = _Config(
-        repo_root=tmp_path,
-        workspace_id='ws-a',
-        embedder_model='model',
-        index_path=tmp_path / '.daecore' / 'index.db',
-    )
-    entry = SimpleNamespace(workspace_id='ws-a', root_path=str(tmp_path))
-    registry = SimpleNamespace(
-        get=lambda workspace_id: entry if workspace_id == 'ws-a' else None,
-    )
-    events: list[dict] = []
-    monkeypatch.setattr(watcher._state, '_watcher_started', True)
-    monkeypatch.setattr(watcher, '_get_config', lambda: global_config)
-    monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
-    monkeypatch.setattr(
-        'daecore.retrieval.indexer._resolve_workspace_config',
-        lambda *_args, **_kwargs: fresh,
-    )
-    with (
-        patch(
-            'daecore.retrieval.indexer.build_workspace_index',
-            return_value={'chunk_count': 7, 'scoped': True},
-        ) as build,
-        patch.object(watcher, '_append_reindex_event', side_effect=events.append),
-    ):
-        assert watcher._rebuild_workspace_for_policy_change('ws-a') is True
-
-    override = build.call_args.kwargs['workspace_config_overrides']['ws-a']
-    assert override.index_path == global_config.index_path
-    assert override.is_global is True
-    assert events[-1]['kind'] == 'watcher_recovered'
-    assert events[-1]['recovery'] == 'workspace-policy-rebuild'
 
 
-def test_ignore_policy_withheld_publication_stays_paused(tmp_path, monkeypatch):
-    @dataclass(frozen=True)
-    class _Config:
-        repo_root: Path
-        workspace_id: str
-        embedder_model: str
-        index_path: Path
-        is_global: bool = False
-
-    global_config = _Config(
-        repo_root=tmp_path,
-        workspace_id='',
-        embedder_model='model',
-        index_path=tmp_path / 'index.db',
-        is_global=True,
-    )
-    prior = replace(global_config, workspace_id='ws-a')
-    fresh = replace(prior, is_global=False)
-    entry = SimpleNamespace(workspace_id='ws-a', root_path=str(tmp_path))
-    registry = SimpleNamespace(
-        get=lambda workspace_id: entry if workspace_id == 'ws-a' else None,
-    )
-    events: list[dict] = []
-    monkeypatch.setattr(watcher._state, '_watcher_started', True)
-    monkeypatch.setattr(watcher, '_get_config', lambda: global_config)
-    monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
-    monkeypatch.setattr(
-        'daecore.retrieval.indexer._resolve_workspace_config',
-        lambda *_args, **_kwargs: fresh,
-    )
-    with (
-        patch(
-            'daecore.retrieval.indexer.build_workspace_index',
-            return_value={
-                'chunk_count': 7,
-                'publication_incomplete': 'sources changed during publication',
-            },
-        ),
-        patch(
-            'daecore.server.watcher_state.clear_corpus_pause',
-        ) as clear_pause,
-        patch.object(watcher, '_append_reindex_event', side_effect=events.append),
-    ):
-        assert watcher._rebuild_workspace_for_policy_change('ws-a') is False
-
-    clear_pause.assert_not_called()
-    assert events[-1]['kind'] == 'watcher_rebuild_withheld'
-    assert events[-1]['detail'] == 'sources changed during publication'
 
 
-def test_global_policy_withheld_publication_uses_watcher_receipt(
-    tmp_path, monkeypatch,
-):
-    config = SimpleNamespace(index_path=tmp_path / 'index.db')
-    registry = SimpleNamespace()
-    events: list[dict] = []
-    monkeypatch.setattr(watcher, '_get_config', lambda: config)
-    monkeypatch.setattr(
-        watcher, '_automatic_corpus_config', lambda current, _registry: current,
-    )
-    monkeypatch.setattr(
-        'daecore.workspace.registry.load_registry', lambda: registry,
-    )
-    with (
-        patch(
-            'daecore.retrieval.indexer.build_global_index',
-            return_value={
-                'chunk_count': 7,
-                'publication_incomplete': 'config-revision-advanced',
-            },
-        ),
-        patch.object(watcher, '_append_reindex_event', side_effect=events.append),
-    ):
-        assert watcher._rebuild_all_for_config_change() is False
-
-    assert events == [{
-        'kind': 'watcher_rebuild_withheld',
-        'scope': '*',
-        'detail': 'config-revision-advanced',
-        'recovery': 'global-policy-rebuild',
-    }]
 
 
-def test_ignore_policy_recovery_reports_a_global_fallback(tmp_path, monkeypatch):
-    @dataclass(frozen=True)
-    class _Config:
-        repo_root: Path
-        workspace_id: str
-        embedder_model: str
-        index_path: Path
-        is_global: bool = False
-
-    global_config = _Config(tmp_path, '', 'model', tmp_path / 'index.db', True)
-    prior = replace(global_config, workspace_id='ws-a')
-    fresh = replace(prior, is_global=False)
-    entry = SimpleNamespace(workspace_id='ws-a', root_path=str(tmp_path))
-    registry = SimpleNamespace(
-        get=lambda workspace_id: entry if workspace_id == 'ws-a' else None,
-    )
-    events: list[dict] = []
-    monkeypatch.setattr(watcher._state, '_watcher_started', True)
-    monkeypatch.setattr(watcher, '_get_config', lambda: global_config)
-    monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
-    monkeypatch.setattr(
-        'daecore.retrieval.indexer._resolve_workspace_config',
-        lambda *_args, **_kwargs: fresh,
-    )
-    with (
-        patch(
-            'daecore.retrieval.indexer.build_workspace_index',
-            return_value={'chunk_count': 7},
-        ),
-        patch.object(watcher, '_append_reindex_event', side_effect=events.append),
-    ):
-        assert watcher._rebuild_workspace_for_policy_change('ws-a') is True
-
-    assert events[-1]['recovery'] == 'global-policy-rebuild'
 
 
 def test_routing_never_reads_repository_ignore_files(tmp_path, monkeypatch):
@@ -330,36 +168,6 @@ def test_declared_coverage_marker_does_not_transfer_deleted_path_to_discovery(
     ) is None
 
 
-def test_apply_event_dispatches_hybrid_discovery_without_normal_delta(tmp_path):
-    document = tmp_path / "wiki" / "new-guide.md"
-    document.parent.mkdir()
-    document.write_text("# Guide\n\nUseful notes.\n", encoding="utf-8")
-    config = SimpleNamespace(repo_root=tmp_path, workspace_id="ws", sources=())
-    updated = SimpleNamespace(repo_root=tmp_path, workspace_id="ws", sources=())
-    result = {
-        "action": "modified",
-        "source_path": "wiki/new-guide.md",
-        "inserted": 0,
-        "deleted": 0,
-        "unchanged": 1,
-        "chunk_count": 1,
-        "inserted_ids": [],
-        "deleted_ids": [],
-        "facets_restamped": False,
-    }
-
-    with patch.object(watcher, "_config_for_event_path", return_value=config), \
-         patch.object(watcher, "_corpus_event_route", return_value="discovered"), \
-         patch(
-             "daecore.retrieval.indexer.delta_update_discovered_file",
-             return_value=(result, updated),
-         ) as discovered, \
-         patch("daecore.retrieval.indexer.delta_update_for_file") as ordinary, \
-         patch.object(watcher, "_append_reindex_event"):
-        watcher._apply_delta_event(document)
-
-    discovered.assert_called_once_with(config, document, document_embedder=ANY)
-    ordinary.assert_not_called()
 
 
 @dataclass(frozen=True)
@@ -411,54 +219,10 @@ def test_discovery_delta_preserves_declared_sources(tmp_path, monkeypatch):
     assert seen["sources"] == updated.sources
 
 
-def test_watcher_prunes_unsupported_events_before_workspace_resolution(
-    tmp_path, monkeypatch,
-):
-    unsupported = tmp_path / "module.py"
-    unsupported.write_text("print('not a document')\n", encoding="utf-8")
-    monkeypatch.setattr(watcher, "_get_config", lambda: SimpleNamespace())
-    with patch.object(watcher, "_config_for_event_path") as config_for_path:
-        handler = watcher._make_watcher_handler()
-
-        assert handler._accept(str(unsupported)) is False
-
-    config_for_path.assert_not_called()
 
 
-def test_watcher_does_not_requeue_deleted_ignored_document(tmp_path, monkeypatch):
-    ignored = tmp_path / "docs" / "private.md"
-    config = SimpleNamespace(
-        repo_root=tmp_path, sources=(), admission_report=None,
-        ignore_patterns=("docs/**",),
-    )
-    monkeypatch.setattr(watcher, "_get_config", lambda: config)
-    monkeypatch.setattr(watcher, "_config_for_event_path", lambda _path: config)
-    monkeypatch.setattr(watcher, "_stored_corpus_route", lambda *_args: None)
-
-    handler = watcher._make_watcher_handler()
-
-    assert handler._accept_deleted(str(ignored)) is False
 
 
-def test_apply_deleted_ignored_document_is_a_noop(tmp_path):
-    ignored = tmp_path / "docs" / "private.md"
-    config = SimpleNamespace(
-        repo_root=tmp_path, sources=(), admission_report=None,
-        ignore_patterns=("docs/**",),
-    )
-
-    with (
-        patch.object(watcher, "_config_for_event_path", return_value=config),
-        patch.object(watcher, "_stored_corpus_route", return_value=None),
-        patch("daecore.retrieval.indexer.delta_update_discovered_file") as discovered,
-        patch("daecore.retrieval.indexer.delta_update_for_file") as ordinary,
-        patch.object(watcher, "_append_reindex_event") as append_event,
-    ):
-        watcher._apply_delta_event(ignored)
-
-    discovered.assert_not_called()
-    ordinary.assert_not_called()
-    append_event.assert_not_called()
 
 
 @pytest.mark.parametrize("name", ["data.csv", "records.ndjson"])
@@ -470,3 +234,90 @@ def test_repo_policy_file_is_not_a_corpus_event_candidate():
     # Repository `.daecoreignore` files are inert: the daemon's config
     # observer watches the configuration authority instead.
     assert watcher._is_corpus_event_candidate(Path(".daecoreignore")) is False
+
+
+@pytest.mark.parametrize('operation', ['workspace', 'all'])
+@pytest.mark.parametrize('outcome', ['scoped', 'global', 'withheld', 'preempted', 'failed'])
+def test_policy_rebuild_reports_the_actual_publication_outcome(watched_corpus, monkeypatch, operation, outcome):
+    from daecore.retrieval import rebuild
+    from daecore.retrieval.build.vectors import BuildCancelled
+    from daecore.server.watcher_state import latch_corpus_pause, read_corpus_pause
+
+    harness = watched_corpus
+    latch_corpus_pause(scope='ws-test', reason='global_config_invalid', detail='policy pending', required_action='repair policy')
+    builds = []
+
+    def build(config, registry, *args, **kwargs):
+        builds.append((config, registry, args, kwargs))
+        # The real builder owns its frozen input and releases it on every
+        # return, including cancellation; this cost substitute does the same.
+        override = kwargs.get('workspace_config_overrides', {}).get('ws-test')
+        if override is not None and override.discovery_content_snapshot_store is not None:
+            override.discovery_content_snapshot_store.close()
+        if outcome == 'preempted':
+            raise BuildCancelled('manual refresh has priority')
+        if outcome == 'failed':
+            raise OSError('index publication failed')
+        if outcome == 'withheld':
+            return {'chunk_count': 7, 'publication_incomplete': 'sources changed before publication'}
+        return {'chunk_count': 7, 'scoped': outcome == 'scoped'}
+
+    monkeypatch.setattr(rebuild, 'rebuild_index', build)
+    successful = outcome in {'scoped', 'global'}
+    if operation == 'workspace':
+        assert harness.serving.watchers.rebuild_workspace('ws-test') is successful
+    else:
+        assert harness.serving.watchers.rebuild_all() is successful
+    assert len(builds) == 1
+    config, registry, args, kwargs = builds[0]
+    assert config.index_path == harness.serving.config().index_path
+    assert kwargs['yield_to_manual_priority'] is True
+    if operation == 'workspace':
+        assert not args and kwargs['workspace_id'] == 'ws-test'
+        override = kwargs['workspace_config_overrides']['ws-test']
+        assert override.workspace_id == 'ws-test' and override.is_global
+        assert override.index_path == config.index_path
+        assert override.sources[0].exclude_globs == ('docs/drafts/*',)
+    kind = {'withheld': 'watcher_rebuild_withheld', 'preempted': 'watcher_rebuild_preempted',
+            'failed': 'watcher_policy_rebuild_failed'}.get(outcome, 'watcher_recovered')
+    rows = harness.receipts(kind)
+    assert len(rows) == 1 and rows[0]['scope'] == ('*' if operation == 'all' else 'ws-test')
+    if successful:
+        expected = 'workspace-policy-rebuild' if operation == 'workspace' and outcome == 'scoped' else 'global-policy-rebuild'
+        assert rows[0]['recovery'] == expected and rows[0]['path_count'] == 7
+    else:
+        assert not harness.receipts('watcher_recovered')
+        assert read_corpus_pause(scope='ws-test') is not None
+
+
+def test_deleted_non_admission_format_uses_a_read_only_report_lookup(watched_corpus, monkeypatch):
+    from watchdog.events import FileDeletedEvent
+
+    from daecore import storage
+    from tests._helpers.watching import wait_for
+
+    harness = watched_corpus
+    path = harness.root / 'docs' / 'data.csv'
+    reads, writes = [], []
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError('watch routing opened an index writer')
+
+    def entries(conn, **kwargs):
+        assert conn.execute('PRAGMA query_only').fetchone()[0] == 1
+        reads.append(kwargs)
+        return [SimpleNamespace(origin='declared')]
+
+    def delta(config, changed, **_kwargs):
+        writes.append((config.workspace_id, changed))
+        return {'action': 'deleted', 'source_path': 'docs/data.csv', 'inserted': 0,
+                'deleted': 1, 'unchanged': 0, 'chunk_count': 0}
+
+    monkeypatch.setattr(storage, 'open_db', forbidden)
+    monkeypatch.setattr(storage, 'read_ingestion_report_entries', entries)
+    monkeypatch.setattr(indexer, 'delta_update_for_file', delta)
+    harness.emit(FileDeletedEvent(str(path)))
+    wait_for(lambda: harness.receipts('deleted'))
+    assert writes == [('ws-test', path)]
+    assert reads and all(item['source_path'] == 'docs/data.csv' for item in reads)
+    assert all(item['workspace_id'] == 'ws-test' for item in reads)

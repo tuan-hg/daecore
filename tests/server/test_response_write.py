@@ -20,6 +20,64 @@ def _frame(body="evidence", request_id=7, **extra):
     }
 
 
+def test_late_write_uses_its_original_lifetime_without_opening_a_replacement(monkeypatch):
+    from daecore.server import lifecycle
+
+    lifecycle.get_context()
+    write = ResponseWrite()
+    write.prepare(7, 'evidence', 'bound evidence')
+    write.append(json.dumps(_frame()).encode())
+    lifecycle.close_serving()
+    monkeypatch.setattr(lifecycle, 'get_context', lambda: pytest.fail('late credit opened another serving lifetime'))
+    asyncio.run(write.finish())
+
+
+@pytest.mark.parametrize('previous_lifetime', [False, True])
+def test_response_construction_cannot_create_serving_resources(monkeypatch, previous_lifetime):
+    from daecore.server import lifecycle
+
+    if previous_lifetime:
+        lifecycle.get_context()
+    lifecycle.close_serving()
+    assert lifecycle.existing_context() is None
+    monkeypatch.setattr(lifecycle, 'ServingContext', lambda: pytest.fail('response construction started serving'))
+    write = ResponseWrite()
+    write.close()
+    assert lifecycle.existing_context() is None
+
+
+def test_credit_worker_keeps_resources_owned_until_the_write_finishes(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.server import lifecycle, return_credit
+
+    serving = lifecycle.get_context()
+    entered, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(serving, 'memory_store', lambda: object())
+
+    def record(**_kwargs):
+        entered.set()
+        assert release.wait(5)
+        return {'outcome': 'recorded', 'credited': []}
+
+    monkeypatch.setattr(return_credit, 'record_against_current_corpus', record)
+    write = ResponseWrite()
+    recalled = return_credit.ReturnedRecall(write.response_id, 'query', None, None, None, ())
+    write.prepare(7, 'evidence', recalled)
+    write.append(json.dumps(_frame()).encode())
+    with ThreadPoolExecutor(1) as workers:
+        future = workers.submit(lambda: asyncio.run(write.finish()))
+        try:
+            assert entered.wait(5)
+            with pytest.raises(ExceptionGroup, match='shutdown is incomplete'):
+                serving.close(timeout=0)
+        finally:
+            release.set()
+        future.result(5)
+    serving.close()
+
+
 @pytest.mark.parametrize(
     "wire, status, expected",
     [
@@ -35,7 +93,7 @@ def test_exact_success_consumes_credit_once(monkeypatch, wire, status, expected)
     from daecore.server import return_credit
 
     credits = []
-    monkeypatch.setattr(return_credit, "record_written", credits.append)
+    monkeypatch.setattr(return_credit, "record_written", lambda recalled, _serving: credits.append(recalled))
     write = ResponseWrite()
     write.prepare(7, "evidence", "bound evidence")
     write.append(json.dumps(wire).encode())
@@ -49,7 +107,7 @@ def test_split_sse_frame_and_notifications_preserve_the_exact_response(monkeypat
     from daecore.server import return_credit
 
     credits = []
-    monkeypatch.setattr(return_credit, "record_written", credits.append)
+    monkeypatch.setattr(return_credit, "record_written", lambda recalled, _serving: credits.append(recalled))
     write = ResponseWrite()
     write.prepare(7, "evidence", "bound evidence")
     wire = (
@@ -66,7 +124,7 @@ def test_cancelled_request_rejects_a_late_worker(monkeypatch):
     from daecore.server import return_credit
 
     credits = []
-    monkeypatch.setattr(return_credit, "record_written", credits.append)
+    monkeypatch.setattr(return_credit, "record_written", lambda recalled, _serving: credits.append(recalled))
     write = ResponseWrite()
     write.close()
     write.prepare(7, "evidence", "late")
@@ -80,7 +138,7 @@ def test_stdio_handoff_and_failed_flush_never_credit(monkeypatch, failure):
     from daecore.server import return_credit
 
     credits = []
-    monkeypatch.setattr(return_credit, "record_written", credits.append)
+    monkeypatch.setattr(return_credit, "record_written", lambda recalled, _serving: credits.append(recalled))
     requests = _StdioRequests(None)
     write = requests.pending[(int, 7)] = ResponseWrite()
     write.prepare(7, "evidence", "written")
@@ -119,7 +177,7 @@ def test_cancellation_after_success_cannot_skip_the_completed_response(monkeypat
     from daecore.server import return_credit
 
     credits = []
-    monkeypatch.setattr(return_credit, "record_written", credits.append)
+    monkeypatch.setattr(return_credit, "record_written", lambda recalled, _serving: credits.append(recalled))
     write = ResponseWrite()
     write.prepare(7, "evidence", "written")
     write.append(json.dumps(_frame()).encode())
@@ -140,7 +198,7 @@ def test_oversized_stdout_releases_pending_credit_without_retaining_the_frame(
     from daecore.server import response_write, return_credit
 
     credits = []
-    monkeypatch.setattr(return_credit, "record_written", credits.append)
+    monkeypatch.setattr(return_credit, "record_written", lambda recalled, _serving: credits.append(recalled))
     monkeypatch.setattr(response_write, "_MAX_WIRE_BYTES", cap)
     requests = _StdioRequests(None)
     write = requests.pending[(int, 7)] = ResponseWrite()

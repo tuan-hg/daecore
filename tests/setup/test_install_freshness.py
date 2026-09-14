@@ -95,6 +95,61 @@ def test_currentness_uses_the_published_discovery_manifest_without_running_admis
         plan.close()
 
 
+def test_a_published_hybrid_manifest_routes_live_edits_to_both_owners(discovered_index, monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    import watchdog.observers
+    from watchdog.events import FileModifiedEvent
+    from watchdog.observers.polling import PollingObserver
+
+    from daecore.daemon import sync_policy
+    from daecore.retrieval import indexer
+    from daecore.server.lifecycle import ServingContext
+    from tests._helpers.watching import wait_for
+
+    project, config = discovered_index
+    config = replace(config, live_reindex=replace(config.live_reindex, quiet_window_ms=50, max_wait_ms=50))
+    observers, routed = [], []
+
+    def observer_factory():
+        observer = PollingObserver(timeout=60)
+        observers.append(observer)
+        return observer
+
+    def delta(owner, changed, **_kwargs):
+        routed.append(('declared', changed.relative_to(project).as_posix(), owner))
+        return {'action': 'modified', 'source_path': changed.name, 'inserted': 0,
+                'deleted': 0, 'unchanged': 1, 'chunk_count': 1}
+
+    def discovered(owner, changed, **kwargs):
+        result = delta(owner, changed, **kwargs)
+        routed[-1] = ('discovered', *routed[-1][1:])
+        return result, owner
+
+    monkeypatch.setattr(watchdog.observers, 'Observer', observer_factory)
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+    monkeypatch.setattr(indexer, 'delta_update_for_file', delta)
+    monkeypatch.setattr(indexer, 'delta_update_discovered_file', discovered)
+    with ServingContext(config) as serving:
+        serving.watchers.start_corpus()
+        assert observers and observers[0].is_alive()
+        for relative in ('docs/guide.md', 'README.md'):
+            path = project / relative
+            path.write_text(path.read_text() + '\nNew live evidence.\n')
+            watch = next(emitter.watch for emitter in observers[0].emitters
+                         if path.is_relative_to(emitter.watch.path))
+            observers[0].event_queue.put((FileModifiedEvent(str(path)), watch))
+        wait_for(lambda: len(routed) >= 2)
+        assert {(route, path) for route, path, _ in routed} == {
+            ('declared', 'docs/guide.md'), ('discovered', 'README.md'),
+        }
+        assert all(owner.workspace_id == 'ws-install' and owner.admission_report is not None
+                   for _, _, owner in routed)
+        assert all({'declared', 'discovered'} <= {source.origin for source in owner.sources}
+                   for _, _, owner in routed)
+
+
 @pytest.mark.parametrize("change", ["added-old-mtime", "rejected-content"])
 def test_changed_discovery_inputs_require_new_admission_despite_unchanged_timestamps(
     discovered_index,

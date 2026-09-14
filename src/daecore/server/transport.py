@@ -4,15 +4,8 @@ Defines `run_http` and `run_stdio` (the two process-level entry points), the
 boot helpers shared by both transports, the drain-gate middleware, the
 `/health`, `/admin/*`, and `/attach*` routes, and the health snapshot builder.
 
-Process start anchors (`_daemon_started_mono`, `_daemon_started_wall`) are
-owned by `daecore.server` (the package `__init__`). Functions here that read
-or write those values fetch the live module object from `sys.modules` at call
-time so that test monkeypatches applied to `daecore.server.<name>` are visible
-without any extra indirection.
-
-This module must NOT import from `daecore.server` at module load time — doing
-so would create a circular import because `daecore.server.__init__` imports
-from here.
+ServingContext owns process timing, resources, and shutdown. Transport
+callbacks keep that lifetime until their actual work has ended.
 """
 from __future__ import annotations
 
@@ -23,7 +16,6 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from daecore.daemon.identity import (
@@ -45,6 +37,7 @@ from daecore.relay import (
     RELAY_PROTOCOL_VERSION,
     public_health_view,
 )
+from daecore.server.application import mcp
 from daecore.server.auth_gate import (
     PRINCIPAL_SCOPE_KEY,
     SCOPE_ATTACH,
@@ -52,16 +45,7 @@ from daecore.server.auth_gate import (
     AuthenticationGateASGI,
     refusal_snapshot,
 )
-
-# ---------------------------------------------------------------------------
-# Internal helpers — access server-owned state at call time via sys.modules
-# to stay compatible with monkeypatching in tests.
-# ---------------------------------------------------------------------------
-
-def _server_mod():
-    """Return the live ``daecore.server`` module object."""
-    return sys.modules['daecore.server']
-
+from daecore.server.lifecycle import ServingClosed, existing_context, get_context, serving_lifetime
 
 # ---------------------------------------------------------------------------
 # Boot sequence helpers
@@ -78,10 +62,6 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
     direct stdio process skips only the singleton lifecycle services.
     """
     from daecore.server.lifecycle import _profile
-    from daecore.server.watcher import (
-        _start_file_watcher,
-        _start_native_memory_sync,
-    )
 
     if start_lifecycle_services:
         # Hardware/provider discovery can spawn PowerShell, nvidia-smi, and
@@ -103,7 +83,7 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
             print(f"daecore: host sandbox recognition skipped ({exc})", file=sys.stderr)
         try:
             t = time.perf_counter()
-            _start_file_watcher()
+            get_context().watchers.start_corpus()
             _profile('file_watcher_start', (time.perf_counter() - t) * 1000)
         except Exception as exc:  # noqa: BLE001
             print(f"daecore: file watcher boot failed ({exc})", file=sys.stderr)
@@ -111,7 +91,7 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
         # failure must not strand mirrored native memory.
         try:
             t = time.perf_counter()
-            _start_native_memory_sync()
+            get_context().watchers.start_native()
             _profile('native_memory_sync_start', (time.perf_counter() - t) * 1000)
         except Exception as exc:  # noqa: BLE001
             print(f"daecore: native memory sync boot failed ({exc})", file=sys.stderr)
@@ -131,14 +111,14 @@ def _run_boot_housekeeping(profile) -> None:
             daecore_home_for,
             erasure_ledger_path,
         )
-        from daecore.server import _get_config, _get_memory_store
+
 
         t = time.perf_counter()
-        config = _get_config()
+        config = get_context().config()
         if erasure_ledger_path(daecore_home_for(config)).exists():
             # MemoryStore owns the one synchronous due-request + generation
             # convergence gate. Boot only activates that same boundary early.
-            _get_memory_store()
+            get_context().memory_store()
         profile('erasure_startup_convergence', (time.perf_counter() - t) * 1000)
     except Exception as exc:  # noqa: BLE001 — tool entry remains fail-closed
         print(
@@ -149,14 +129,14 @@ def _run_boot_housekeeping(profile) -> None:
     try:
         from daecore.daemon.drift_state import capture as _capture_drift
         from daecore.daemon.maintenance.quiescence import background_mutation_unit
-        from daecore.server import _get_config
+
 
         t = time.perf_counter()
         with background_mutation_unit('package-convergence') as admitted:
             if not admitted:
                 print('daecore: startup drift snapshot deferred by maintenance', file=sys.stderr)
                 return
-            _capture_drift(_get_config(), source='daemon', include_store_axis=True)
+            _capture_drift(get_context().config(), source='daemon', include_store_axis=True)
         profile('drift_snapshot', (time.perf_counter() - t) * 1000)
     except Exception as exc:  # noqa: BLE001 — boot must survive a detection hiccup
         print(f"daecore: startup drift snapshot skipped ({exc})", file=sys.stderr)
@@ -178,7 +158,6 @@ def _common_boot(*, start_lifecycle_services: bool = True) -> None:
     from daecore.security.lock_state import snapshot as _lock_snapshot
     enforce_read_only_model_home()
 
-    from daecore.server.readiness import get_coordinator
 
     # Locked startup is a content-blind diagnostic plane. Do not warm models,
     # inspect or prune query text, execute forgets, capture store drift, or
@@ -187,7 +166,7 @@ def _common_boot(*, start_lifecycle_services: bool = True) -> None:
     # reaches a terminal state so the attachment boundary fails clearly.
     lock_snap = _lock_snapshot()
     if lock_snap.locked:
-        get_coordinator().begin(
+        get_context().readiness.begin(
             locked_reason=str(getattr(lock_snap, 'reason', None) or 'store locked'),
         )
         return
@@ -203,11 +182,11 @@ def _common_boot(*, start_lifecycle_services: bool = True) -> None:
     # stores are only opened and validated.
     try:
         from daecore.daemon.maintenance.quiescence import background_mutation_unit
-        from daecore.server import _get_memory_store
+
 
         with background_mutation_unit("memory-store-initialize") as admitted:
             if admitted:
-                _get_memory_store().list_records(include_inactive=True)
+                get_context().memory_store().list_records(include_inactive=True)
     except Exception as exc:  # noqa: BLE001 - health reports an unavailable plane
         print(f"daecore: memory store initialization skipped ({exc})", file=sys.stderr)
 
@@ -216,8 +195,6 @@ def _common_boot(*, start_lifecycle_services: bool = True) -> None:
     # load that must never run inside a tool deadline (the post-timeout
     # watchdog would hard-exit the daemon mid-load and loop the next call
     # into the same fate). CLI/direct/test callers never arm it.
-    from daecore.server.tool_runtime import enable_warm_admission_gate
-    enable_warm_admission_gate()
 
     # Keep model staging silent for the whole server process. A warmup-thread
     # download writes to an undrained pipe; progress output there fills the OS
@@ -232,24 +209,16 @@ def _common_boot(*, start_lifecycle_services: bool = True) -> None:
     # model-free / integrity-failure resolution) off the request path.
     # Recall-class admission waits on its completion event; conversation
     # attachment remains independent so diagnostics stay resident.
-    get_coordinator().begin()
+    get_context().readiness.begin()
 
     # The boot thread owns the file watcher and native-memory sync of the
     # singleton HTTP daemon; readiness above owns model warm-up.
-    background = threading.Thread(
-        target=lambda: _background_boot(
-            start_lifecycle_services=start_lifecycle_services,
-        ),
-        name='daecore-boot',
-        daemon=True,
-    )
     try:
-        background.start()
+        get_context().run_background(
+            'daecore-boot',
+            lambda: _background_boot(start_lifecycle_services=start_lifecycle_services),
+        )
     except RuntimeError as exc:
-        # Watchers and startup catch-up are noncritical. A process that has
-        # already settled its store and readiness posture must still serve
-        # diagnostics/content rather than fail before binding because the OS
-        # could not allocate one housekeeping thread.
         print(f'daecore: background boot skipped ({exc})', file=sys.stderr)
     # Query telemetry is retained indefinitely; boot performs no telemetry
     # maintenance (rotation archives rolls at append time, nothing prunes).
@@ -312,12 +281,13 @@ def run_stdio() -> None:
         )
         return
 
-    _common_boot(start_lifecycle_services=False)
     import anyio
 
     from daecore.server.response_write import serve_stdio
 
-    anyio.run(serve_stdio, _server_mod().mcp)
+    with serving_lifetime():
+        _common_boot(start_lifecycle_services=False)
+        anyio.run(serve_stdio, mcp)
 
 
 def run_http(host: str = '127.0.0.1', port: int = 7424) -> None:
@@ -330,42 +300,28 @@ def run_http(host: str = '127.0.0.1', port: int = 7424) -> None:
     process open, and the final detach drives shutdown through the drain
     machinery.
     """
-    mod = _server_mod()
-    from daecore.server import _state as _server_state
-
-    _server_state._lifecycle_stopping.clear()
-    _register_admin_routes_once()
-    _common_boot(start_lifecycle_services=True)
-    try:
-        mod.mcp.run(transport='streamable-http', host=host, port=port)
-    finally:
-        # A direct signal/console stop may bypass the admin drain route. Close
-        # admission here as well so any readiness long-polls wake on their
-        # next one-second slice, then join the attachment executors before
-        # normal interpreter teardown (ThreadPoolExecutor workers are not
-        # daemon threads and otherwise can delay exit for the full 60s cap).
+    with serving_lifetime():
+        failure = None
         try:
+            _common_boot(start_lifecycle_services=True)
+            mcp.run(transport='streamable-http', host=host, port=port)
+        except BaseException as exc:
+            failure = exc
+            raise
+        finally:
             from daecore.daemon.drain import get_controller
 
-            get_controller().request_drain()
-        except Exception:  # noqa: BLE001 - shutdown still must continue
-            pass
-        _shutdown_attach_executors()
-        from daecore.server.watcher import _stop_file_watchers
-
-        _stop_file_watchers()
+            try:
+                get_controller().request_drain()
+            except Exception as exc:
+                if failure is None:
+                    raise
+                failure.add_note(f'Drain request also failed: {exc!r}')
 
 
 # ---------------------------------------------------------------------------
 # Daemon start-time helpers
 # ---------------------------------------------------------------------------
-
-def _ensure_daemon_start_times() -> None:
-    """Idempotent capture of the daemon's start instants."""
-    mod = _server_mod()
-    if mod._daemon_started_mono is None:
-        mod._daemon_started_mono = time.monotonic()
-        mod._daemon_started_wall = time.time()
 
 
 def _attachment_registry():
@@ -394,8 +350,8 @@ def _publish_pidfile_state_running() -> None:
 _PIDFILE_PATH: Path | None = None
 
 
-def set_pidfile_path(path: Path) -> None:
-    """Bind the daemon's published pidfile for state transitions."""
+def set_pidfile_path(path: Path | None) -> None:
+    """Bind or release the daemon's published pidfile for state transitions."""
     global _PIDFILE_PATH
     _PIDFILE_PATH = path
 
@@ -424,44 +380,6 @@ _ATTACH_READY_WAIT_CAP_SEC = 60.0
 # lease acquire/renew/release must stay prompt enough to cancel the 30-second
 # final-detach grace. Separate pools prevent a burst of readiness observers
 # from starving the lifetime-control calls that keep their sessions alive.
-_ATTACH_READY_EXECUTOR: ThreadPoolExecutor | None = None
-_ATTACH_CONTROL_EXECUTOR: ThreadPoolExecutor | None = None
-_ATTACH_EXECUTOR_LOCK = threading.Lock()
-
-
-def _attach_executor(action: str) -> ThreadPoolExecutor:
-    global _ATTACH_CONTROL_EXECUTOR, _ATTACH_READY_EXECUTOR
-    with _ATTACH_EXECUTOR_LOCK:
-        if action == 'ready':
-            if _ATTACH_READY_EXECUTOR is None:
-                _ATTACH_READY_EXECUTOR = ThreadPoolExecutor(
-                    max_workers=16, thread_name_prefix='daecore-attach-ready',
-                )
-            return _ATTACH_READY_EXECUTOR
-        if _ATTACH_CONTROL_EXECUTOR is None:
-            _ATTACH_CONTROL_EXECUTOR = ThreadPoolExecutor(
-                max_workers=4, thread_name_prefix='daecore-attach-control',
-            )
-        return _ATTACH_CONTROL_EXECUTOR
-
-
-def _shutdown_attach_executors() -> None:
-    """Join the two bounded attachment lanes during ordinary server exit."""
-    global _ATTACH_CONTROL_EXECUTOR, _ATTACH_READY_EXECUTOR
-    with _ATTACH_EXECUTOR_LOCK:
-        executors = (_ATTACH_CONTROL_EXECUTOR, _ATTACH_READY_EXECUTOR)
-        _ATTACH_CONTROL_EXECUTOR = None
-        _ATTACH_READY_EXECUTOR = None
-    for executor in executors:
-        if executor is not None:
-            executor.shutdown(wait=True, cancel_futures=True)
-
-
-def reset_transport_for_tests() -> None:
-    """Clear process-owned transport state between test examples."""
-    global _PIDFILE_PATH
-    _shutdown_attach_executors()
-    _PIDFILE_PATH = None
 
 
 def _coerce_wait_sec(raw, default: float) -> float:
@@ -488,24 +406,24 @@ def _attach_ready_wait(wait_sec: float) -> dict | None:
     daemon began draining while the observation was pending.
     """
     from daecore.daemon.drain import get_controller
-    from daecore.server.readiness import get_coordinator
 
-    coordinator = get_coordinator()
+
+    coordinator = get_context().readiness
     budget = max(0.0, min(float(wait_sec), _ATTACH_READY_WAIT_CAP_SEC))
-    if not get_controller().is_accepting_requests():
+    if get_context().snapshot().stopping or not get_controller().is_accepting_requests():
         return None
     initial = coordinator.snapshot()
     if not coordinator.begun or initial.terminal or budget <= 0:
         return initial.payload()
     deadline = time.monotonic() + budget
     while True:
-        if not get_controller().is_accepting_requests():
+        if get_context().snapshot().stopping or not get_controller().is_accepting_requests():
             return None
         remaining = deadline - time.monotonic()
         snap = coordinator.wait(min(1.0, max(0.0, remaining)))
         if snap.terminal or remaining <= 0:
             return snap.payload()
-        if not get_controller().is_accepting_requests():
+        if get_context().snapshot().stopping or not get_controller().is_accepting_requests():
             return None
 
 
@@ -549,11 +467,8 @@ async def _handle_attach_request(request, json_response, *, action: str):
     if not isinstance(payload, dict):
         payload = {}
 
-    import asyncio as _asyncio
-
     from daecore.operations.errors import OperationRefusedError
 
-    loop = _asyncio.get_running_loop()
     route = {
         'acquire': ATTACH_ROUTE_ACQUIRE,
         'renew': ATTACH_ROUTE_RENEW,
@@ -598,7 +513,7 @@ async def _handle_attach_request(request, json_response, *, action: str):
                 return {'error': f'unknown attachment kind: {kind!r}'}, 400
 
             def _acquire_admitted():
-                from daecore.server.readiness import get_coordinator
+
 
                 lease = registry.acquire(kind)
                 if lease is None:
@@ -608,7 +523,7 @@ async def _handle_attach_request(request, json_response, *, action: str):
                 # observation/tool-admission concern; coupling it to the
                 # lease would make the diagnostic daemon kill itself because
                 # no client could attach to a terminally failed posture.
-                readiness = get_coordinator().snapshot().payload()
+                readiness = get_context().readiness.snapshot().payload()
                 return {**lease, 'readiness': readiness}, 200
 
             return _run_http_operation(route, _acquire_admitted)
@@ -628,9 +543,11 @@ async def _handle_attach_request(request, json_response, *, action: str):
         return _run_http_operation(route, _lease_admitted)
 
     try:
-        body, status = await loop.run_in_executor(_attach_executor(action), _sync)
+        body, status = await asyncio.wrap_future(get_context().submit_attachment(action, _sync))
     except OperationRefusedError as exc:
         return _http_operation_refusal(exc)
+    except ServingClosed:
+        return json_response({'error': 'daemon is stopping'}, status_code=503)
     return json_response(body, status_code=status)
 
 
@@ -955,461 +872,438 @@ def reopen_after_failed_maintenance(
     finally:
         _maintenance_quiesce_cancel.clear()
 
-def _register_admin_routes_once() -> None:
-    """Install the gates plus the admin, health, and attachment routes.
+def wrap_http_app(app):
+    """Attach daemon routes, authentication, demand accounting, and drain gates.
 
-    Wraps `mcp.streamable_http_app` so every reconnect picks the routes up.
-    Idempotent — multiple calls leave the existing wrap in place.
-
-    Outermost is the authentication gate: every route except the public
-    health tier requires this run's attach secret, and a refused request is
-    answered before any span, drain accounting, or demand exists. Inside it
-    the drain gate runs on the request path so requests blocked during
-    DRAINING never register as in-flight work. The `/admin/*` prefix and
-    `/health` bypass the drain gate (the replace endpoint must remain
-    reachable mid-drain for idempotent updater retries), and neither counts
-    as demand toward the attachment lifetime: only admitted public content
-    requests and explicit attachment leases hold the daemon open.
+    Each SDK application gets its own routes and admission cache. Authentication
+    runs before request spans or demand; health and administration stay reachable
+    during drain without keeping the daemon alive.
     """
-    mod = _server_mod()
-    if mod._admin_routes_registered:
-        return
-    mod._admin_routes_registered = True
+    from starlette.middleware.base import BaseHTTPMiddleware
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
 
-    try:
-        original_app_builder = mod.mcp.streamable_http_app
-    except AttributeError:
-        return
+    from daecore.daemon.drain import (
+        _is_downgrade,
+        get_controller,
+    )
+    from daecore.operations.errors import OperationRefusedError
 
-    def _wrapped_app_builder(*a, **kw):
-        app = original_app_builder(*a, **kw)
-        from starlette.middleware.base import BaseHTTPMiddleware
-        from starlette.responses import JSONResponse
-        from starlette.routing import Route
+    maintenance_cache = _MaintenanceAdmissionCache(
+        maintenance_admission_refusal,
+    )
 
-        from daecore.daemon.drain import (
-            _is_downgrade,
-            get_controller,
-        )
-        from daecore.operations.errors import OperationRefusedError
-
-        maintenance_cache = _MaintenanceAdmissionCache(
-            maintenance_admission_refusal,
-        )
-
-        class _DrainGateMW(BaseHTTPMiddleware):
-            async def dispatch(self, request, call_next):
-                controller = get_controller()
-                path = request.url.path
-                # /admin/* and /health bypass the drain gate so the
-                # explicit updater and monitoring tools stay reachable
-                # while the daemon is shutting down.
-                if path.startswith('/admin/') or path in {
-                    HEALTH_ROUTE, ATTACH_ROUTE_READY, ATTACH_ROUTE_CHALLENGE,
-                }:
-                    # Health, readiness, and the credential challenge are
-                    # diagnostic or credential observations. None of them may
-                    # create demand or join the drain counter; only /attach
-                    # itself becomes a lease. A draining daemon still answers
-                    # challenges so an authenticated frame can reach its
-                    # drain refusal instead of an anonymous 401.
-                    return await call_next(request)
-                maintenance = await maintenance_cache.get()
-                if maintenance is not None or not controller.is_accepting_requests():
-                    if maintenance is not None:
-                        return JSONResponse(maintenance, status_code=503)
-                    return JSONResponse(
-                        {
-                            'error': DRAIN_REFUSAL_ERROR,
-                            'state': controller.state.value,
-                        },
-                        status_code=503,
-                    )
-                if request.method == 'GET':
-                    # A streamable-HTTP GET is the long-lived server->client
-                    # listen stream, not work: it must neither hold the
-                    # demand lifetime (an idle host with an open stream would
-                    # make the daemon resident) nor enter the drain counter
-                    # (a held stream would pin wait_for_drain to its force
-                    # timeout). Every content tool call is a POST and gets
-                    # the full admitted span. New streams are still refused
-                    # above once a drain begins.
-                    return await call_next(request)
-                if not controller.try_admit_request():
-                    return JSONResponse(
-                        {
-                            'error': DRAIN_REFUSAL_ERROR,
-                            'state': controller.state.value,
-                        },
-                        status_code=503,
-                    )
-                # Admission opens the request span; the OUTER pure-ASGI
-                # wrapper closes it once the response has fully completed.
-                # BaseHTTPMiddleware's call_next returns at response START
-                # (header time) — for the SSE tool surface that is BEFORE
-                # the tool body runs, so ending the span here would let the
-                # final-detach grace (and a drain) treat an executing tool
-                # as finished and shut the daemon down mid-call.
-                span = request.scope.get('daecore.request_span')
-                registry = _attachment_registry()
-                try:
-                    if registry is not None:
-                        registry.begin_request()
-                except BaseException:
-                    # Drain admission and lifetime admission form one span.
-                    # If lifetime accounting cannot open, release the drain
-                    # count immediately or every replacement will wait on a
-                    # request that never reached the application.
-                    controller.finish_request()
-                    raise
-                if isinstance(span, dict):
-                    span['admitted'] = True
-                    return await call_next(request)
-                # No outer wrapper (direct app use in tests): close inline.
-                try:
-                    return await call_next(request)
-                finally:
-                    controller.finish_request()
-                    if registry is not None:
-                        registry.end_request()
-
-        app.add_middleware(_DrainGateMW)
-
-        class _RequestSpanASGI:
-            """Outermost ASGI wrapper owning request-span RELEASE.
-
-            The span ends only when the response has fully completed — the
-            final body message is sent, or the request coroutine unwinds
-            (client disconnect, exception) — never at header time. Release
-            is idempotent and fires only for spans the drain gate admitted.
-            """
-
-            def __init__(self, app):
-                self._app = app
-
-            def __getattr__(self, name):
-                # Tests and tooling reach Starlette attributes (routes,
-                # add_middleware) through the wrapper.
-                return getattr(self._app, name)
-
-            async def __call__(self, scope, receive, send):
-                if scope.get('type') != 'http':
-                    await self._app(scope, receive, send)
-                    return
-                span = {'admitted': False, 'ended': False}
-                scope['daecore.request_span'] = span
-                from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite
-
-                written = ResponseWrite() if scope.get('path') in (MCP_ROUTE, '/retrieval') and scope.get('method') == 'POST' else None
-                if written is not None:
-                    scope[RESPONSE_WRITE_SCOPE_KEY] = written
-                response_status, content_type = 0, ''
-
-                def _end_span():
-                    if span['ended'] or not span['admitted']:
-                        return
-                    span['ended'] = True
-                    get_controller().finish_request()
-                    registry = _attachment_registry()
-                    if registry is not None:
-                        registry.end_request()
-
-                async def _send(message):
-                    nonlocal response_status, content_type
-                    await send(message)
-                    if written is not None:
-                        if message.get('type') == 'http.response.start':
-                            response_status = message['status']
-                            content_type = dict(message.get('headers', ())).get(b'content-type', b'').decode('ascii')
-                        elif message.get('type') == 'http.response.body':
-                            written.append(message.get('body', b''))
-                    if (
-                        message.get('type') == 'http.response.body'
-                        and not message.get('more_body', False)
-                    ):
-                        if written is not None:
-                            await written.finish(content_type=content_type, status=response_status)
-                        _end_span()
-
-                try:
-                    await self._app(scope, receive, _send)
-                finally:
-                    if written is not None:
-                        written.close()
-                    _end_span()
-
-        async def _admin_replace(request):
-            try:
-                payload = await request.json()
-            except Exception:  # noqa: BLE001
-                payload = {}
-            if not isinstance(payload, dict):
-                payload = {}
-            import asyncio as _asyncio
-            loop = _asyncio.get_running_loop()
-
-            def _replace_sync():
-                controller = get_controller()
-                # The versioned replacement request: schema 1 may carry the
-                # candidate runtime's validated identity, which is evidence
-                # this daemon verifies before honoring the drain — never
-                # authority to select a runtime. A body without a schema is
-                # the plain drain request restorations and shutdowns send.
-                # An unknown schema fails closed: this daemon cannot know
-                # what a future request shape obligates it to check.
-                schema = payload.get('schema')
-                if schema is not None and (
-                    type(schema) is not int
-                    or schema != REPLACEMENT_REQUEST_SCHEMA
-                ):
-                    return ({
-                        'error': 'unsupported replacement request schema',
-                        'schema': schema,
-                    }, 400)
-                target_version = payload.get('target_version')
-                if target_version is not None and not isinstance(
-                    target_version, str,
-                ):
-                    return ({
-                        'error': 'target_version must be a string',
-                    }, 400)
-                current = _daecore_version_inline()
-                if target_version and _is_downgrade(target_version, current):
-                    return ({
-                        'error': 'downgrade refused',
-                        'current': current,
-                        'target': target_version,
-                    }, 409)
-                triggered = controller.request_drain()
-                if triggered:
-                    _publish_pidfile_state_draining()
-                final = controller.wait_for_drain(
-                    timeout_sec=controller.force_close_timeout_sec,
-                )
-                return ({
-                    'state': final.value,
-                    'triggered': triggered,
-                    'current_version': current,
-                    'target_version': target_version,
-                }, 200)
-
-            try:
-                body, status = await loop.run_in_executor(
-                    None,
-                    lambda: _run_http_operation('/admin/replace', _replace_sync),
-                )
-            except OperationRefusedError as exc:
-                return _http_operation_refusal(exc)
-            return JSONResponse(body, status_code=status)
-
-        async def _admin_maintenance_quiesce(request):
-            try:
-                payload = await request.json()
-            except Exception:  # noqa: BLE001
-                payload = {}
-            import asyncio as _asyncio
-            loop = _asyncio.get_running_loop()
-            requested_timeout = payload.get('timeout_sec') if isinstance(payload, dict) else None
-            try:
-                timeout_sec = float(requested_timeout)
-            except (TypeError, ValueError):
-                timeout_sec = 30.0
-            timeout_sec = min(300.0, max(0.0, timeout_sec))
-            try:
-                body, status = await loop.run_in_executor(
-                    None,
-                    lambda: _run_http_operation(
-                        '/admin/maintenance/quiesce',
-                        lambda: quiesce_for_maintenance(
-                            payload,
-                            timeout_sec=timeout_sec,
-                        ),
-                    ),
-                )
-            except OperationRefusedError as exc:
-                return _http_operation_refusal(exc)
-            return JSONResponse(body, status_code=status)
-
-        async def _admin_maintenance_reopen(request):
-            try:
-                payload = await request.json()
-            except Exception:  # noqa: BLE001
-                payload = {}
-            import asyncio as _asyncio
-            loop = _asyncio.get_running_loop()
-            try:
-                body, status = await loop.run_in_executor(
-                    None,
-                    lambda: _run_http_operation(
-                        '/admin/maintenance/reopen',
-                        lambda: reopen_after_failed_maintenance(payload),
-                    ),
-                )
-            except OperationRefusedError as exc:
-                return _http_operation_refusal(exc)
-            return JSONResponse(body, status_code=status)
-
-        async def _health(request):
-            # Build the snapshot OFF the event loop (like the admin routes):
-            # even with the accelerator detection cached, the pidfile
-            # read + drain/update lookups are blocking I/O, and /health must
-            # stay responsive for concurrent /mcp requests + the drain gate.
-            import asyncio as _asyncio
-            import functools as _functools
-
-            # Two tiers of one document: an unauthenticated reader gets the
-            # identity fields the relay and launcher need to recognize a
-            # Daecore daemon; the credential unlocks everything else. The
-            # tier is decided first so the public read never computes the
-            # posture block it would discard.
-            authenticated = request.scope.get(PRINCIPAL_SCOPE_KEY) is not None
-            build = _functools.partial(_build_health_snapshot, include_posture=authenticated)
-            loop = _asyncio.get_running_loop()
-            try:
-                snap = await loop.run_in_executor(
-                    None,
-                    lambda: _run_http_operation(HEALTH_ROUTE, build),
-                )
-            except OperationRefusedError as exc:
-                return _http_operation_refusal(exc)
-            if not authenticated:
-                return JSONResponse(public_health_view(snap))
-            return JSONResponse(snap)
-
-        async def _attach_route(request):
-            return await _handle_attach_request(request, JSONResponse, action='acquire')
-
-        async def _attach_renew(request):
-            return await _handle_attach_request(request, JSONResponse, action='renew')
-
-        async def _attach_release(request):
-            return await _handle_attach_request(request, JSONResponse, action='release')
-
-        async def _attach_ready(request):
-            return await _handle_attach_request(request, JSONResponse, action='ready')
-
-        async def _attach_challenge(request):
-            """Answer a client nonce with this run's challenge answer.
-
-            Public by design: it carries no content, proves nothing about the
-            caller, and is how every credential is obtained. It bypasses the
-            drain gate so a draining daemon can still be addressed by an
-            authenticated frame, and it never counts as demand.
-            """
-            registry = _attachment_registry()
-            if registry is None:
+    class _DrainGateMW(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            controller = get_controller()
+            path = request.url.path
+            # /admin/* and /health bypass the drain gate so the
+            # explicit updater and monitoring tools stay reachable
+            # while the daemon is shutting down.
+            if path.startswith('/admin/') or path in {
+                HEALTH_ROUTE, ATTACH_ROUTE_READY, ATTACH_ROUTE_CHALLENGE,
+            }:
+                # Health, readiness, and the credential challenge are
+                # diagnostic or credential observations. None of them may
+                # create demand or join the drain counter; only /attach
+                # itself becomes a lease. A draining daemon still answers
+                # challenges so an authenticated frame can reach its
+                # drain refusal instead of an anonymous 401.
+                return await call_next(request)
+            maintenance = await maintenance_cache.get()
+            if maintenance is not None or not controller.is_accepting_requests():
+                if maintenance is not None:
+                    return JSONResponse(maintenance, status_code=503)
                 return JSONResponse(
-                    {'error': 'attachment registry unavailable', 'retryable': True},
+                    {
+                        'error': DRAIN_REFUSAL_ERROR,
+                        'state': controller.state.value,
+                    },
                     status_code=503,
                 )
-            # The only anonymous route that runs handler code reads a body,
-            # so the body is bounded while it is read.
+            if request.method == 'GET':
+                # A streamable-HTTP GET is the long-lived server->client
+                # listen stream, not work: it must neither hold the
+                # demand lifetime (an idle host with an open stream would
+                # make the daemon resident) nor enter the drain counter
+                # (a held stream would pin wait_for_drain to its force
+                # timeout). Every content tool call is a POST and gets
+                # the full admitted span. New streams are still refused
+                # above once a drain begins.
+                return await call_next(request)
+            if not controller.try_admit_request():
+                return JSONResponse(
+                    {
+                        'error': DRAIN_REFUSAL_ERROR,
+                        'state': controller.state.value,
+                    },
+                    status_code=503,
+                )
+            # Admission opens the request span; the OUTER pure-ASGI
+            # wrapper closes it once the response has fully completed.
+            # BaseHTTPMiddleware's call_next returns at response START
+            # (header time) — for the SSE tool surface that is BEFORE
+            # the tool body runs, so ending the span here would let the
+            # final-detach grace (and a drain) treat an executing tool
+            # as finished and shut the daemon down mid-call.
+            span = request.scope.get('daecore.request_span')
+            registry = _attachment_registry()
+            try:
+                if registry is not None:
+                    registry.begin_request()
+            except BaseException:
+                # Drain admission and lifetime admission form one span.
+                # If lifetime accounting cannot open, release the drain
+                # count immediately or every replacement will wait on a
+                # request that never reached the application.
+                controller.finish_request()
+                raise
+            if isinstance(span, dict):
+                span['admitted'] = True
+                return await call_next(request)
+            # No outer wrapper (direct app use in tests): close inline.
+            try:
+                return await call_next(request)
+            finally:
+                controller.finish_request()
+                if registry is not None:
+                    registry.end_request()
+
+    app.add_middleware(_DrainGateMW)
+
+    class _RequestSpanASGI:
+        """Outermost ASGI wrapper owning request-span RELEASE.
+
+        The span ends only when the response has fully completed — the
+        final body message is sent, or the request coroutine unwinds
+        (client disconnect, exception) — never at header time. Release
+        is idempotent and fires only for spans the drain gate admitted.
+        """
+
+        def __init__(self, app):
+            self._app = app
+
+        def __getattr__(self, name):
+            # Tests and tooling reach Starlette attributes (routes,
+            # add_middleware) through the wrapper.
+            return getattr(self._app, name)
+
+        async def __call__(self, scope, receive, send):
+            if scope.get('type') != 'http':
+                await self._app(scope, receive, send)
+                return
+            span = {'admitted': False, 'ended': False}
+            scope['daecore.request_span'] = span
+            from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite
+
+            written = ResponseWrite() if scope.get('path') in (MCP_ROUTE, '/retrieval') and scope.get('method') == 'POST' else None
+            if written is not None:
+                scope[RESPONSE_WRITE_SCOPE_KEY] = written
+            response_status, content_type = 0, ''
+
+            def _end_span():
+                if span['ended'] or not span['admitted']:
+                    return
+                span['ended'] = True
+                get_controller().finish_request()
+                registry = _attachment_registry()
+                if registry is not None:
+                    registry.end_request()
+
+            async def _send(message):
+                nonlocal response_status, content_type
+                await send(message)
+                if written is not None:
+                    if message.get('type') == 'http.response.start':
+                        response_status = message['status']
+                        content_type = dict(message.get('headers', ())).get(b'content-type', b'').decode('ascii')
+                    elif message.get('type') == 'http.response.body':
+                        written.append(message.get('body', b''))
+                if (
+                    message.get('type') == 'http.response.body'
+                    and not message.get('more_body', False)
+                ):
+                    if written is not None:
+                        await written.finish(content_type=content_type, status=response_status)
+                    _end_span()
+
+            try:
+                await self._app(scope, receive, _send)
+            finally:
+                if written is not None:
+                    written.close()
+                _end_span()
+
+    async def _admin_replace(request):
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        import asyncio as _asyncio
+        loop = _asyncio.get_running_loop()
+
+        def _replace_sync():
+            controller = get_controller()
+            # The versioned replacement request: schema 1 may carry the
+            # candidate runtime's validated identity, which is evidence
+            # this daemon verifies before honoring the drain — never
+            # authority to select a runtime. A body without a schema is
+            # the plain drain request restorations and shutdowns send.
+            # An unknown schema fails closed: this daemon cannot know
+            # what a future request shape obligates it to check.
+            schema = payload.get('schema')
+            if schema is not None and (
+                type(schema) is not int
+                or schema != REPLACEMENT_REQUEST_SCHEMA
+            ):
+                return ({
+                    'error': 'unsupported replacement request schema',
+                    'schema': schema,
+                }, 400)
+            target_version = payload.get('target_version')
+            if target_version is not None and not isinstance(
+                target_version, str,
+            ):
+                return ({
+                    'error': 'target_version must be a string',
+                }, 400)
+            current = _daecore_version_inline()
+            if target_version and _is_downgrade(target_version, current):
+                return ({
+                    'error': 'downgrade refused',
+                    'current': current,
+                    'target': target_version,
+                }, 409)
+            triggered = controller.request_drain()
+            if triggered:
+                _publish_pidfile_state_draining()
+            final = controller.wait_for_drain(
+                timeout_sec=controller.force_close_timeout_sec,
+            )
+            return ({
+                'state': final.value,
+                'triggered': triggered,
+                'current_version': current,
+                'target_version': target_version,
+            }, 200)
+
+        try:
+            body, status = await loop.run_in_executor(
+                None,
+                lambda: _run_http_operation('/admin/replace', _replace_sync),
+            )
+        except OperationRefusedError as exc:
+            return _http_operation_refusal(exc)
+        return JSONResponse(body, status_code=status)
+
+    async def _admin_maintenance_quiesce(request):
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            payload = {}
+        import asyncio as _asyncio
+        loop = _asyncio.get_running_loop()
+        requested_timeout = payload.get('timeout_sec') if isinstance(payload, dict) else None
+        try:
+            timeout_sec = float(requested_timeout)
+        except (TypeError, ValueError):
+            timeout_sec = 30.0
+        timeout_sec = min(300.0, max(0.0, timeout_sec))
+        try:
+            body, status = await loop.run_in_executor(
+                None,
+                lambda: _run_http_operation(
+                    '/admin/maintenance/quiesce',
+                    lambda: quiesce_for_maintenance(
+                        payload,
+                        timeout_sec=timeout_sec,
+                    ),
+                ),
+            )
+        except OperationRefusedError as exc:
+            return _http_operation_refusal(exc)
+        return JSONResponse(body, status_code=status)
+
+    async def _admin_maintenance_reopen(request):
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            payload = {}
+        import asyncio as _asyncio
+        loop = _asyncio.get_running_loop()
+        try:
+            body, status = await loop.run_in_executor(
+                None,
+                lambda: _run_http_operation(
+                    '/admin/maintenance/reopen',
+                    lambda: reopen_after_failed_maintenance(payload),
+                ),
+            )
+        except OperationRefusedError as exc:
+            return _http_operation_refusal(exc)
+        return JSONResponse(body, status_code=status)
+
+    async def _health(request):
+        # Build the snapshot OFF the event loop (like the admin routes):
+        # even with the accelerator detection cached, the pidfile
+        # read + drain/update lookups are blocking I/O, and /health must
+        # stay responsive for concurrent /mcp requests + the drain gate.
+        import asyncio as _asyncio
+        import functools as _functools
+
+        # Two tiers of one document: an unauthenticated reader gets the
+        # identity fields the relay and launcher need to recognize a
+        # Daecore daemon; the credential unlocks everything else. The
+        # tier is decided first so the public read never computes the
+        # posture block it would discard.
+        authenticated = request.scope.get(PRINCIPAL_SCOPE_KEY) is not None
+        build = _functools.partial(_build_health_snapshot, include_posture=authenticated)
+        loop = _asyncio.get_running_loop()
+        try:
+            snap = await loop.run_in_executor(
+                None,
+                lambda: _run_http_operation(HEALTH_ROUTE, build),
+            )
+        except OperationRefusedError as exc:
+            return _http_operation_refusal(exc)
+        if not authenticated:
+            return JSONResponse(public_health_view(snap))
+        return JSONResponse(snap)
+
+    async def _attach_route(request):
+        return await _handle_attach_request(request, JSONResponse, action='acquire')
+
+    async def _attach_renew(request):
+        return await _handle_attach_request(request, JSONResponse, action='renew')
+
+    async def _attach_release(request):
+        return await _handle_attach_request(request, JSONResponse, action='release')
+
+    async def _attach_ready(request):
+        return await _handle_attach_request(request, JSONResponse, action='ready')
+
+    async def _attach_challenge(request):
+        """Answer a client nonce with this run's challenge answer.
+
+        Public by design: it carries no content, proves nothing about the
+        caller, and is how every credential is obtained. It bypasses the
+        drain gate so a draining daemon can still be addressed by an
+        authenticated frame, and it never counts as demand.
+        """
+        registry = _attachment_registry()
+        if registry is None:
+            return JSONResponse(
+                {'error': 'attachment registry unavailable', 'retryable': True},
+                status_code=503,
+            )
+        # The only anonymous route that runs handler code reads a body,
+        # so the body is bounded while it is read.
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > CHALLENGE_BODY_LIMIT:
+                return JSONResponse({'error': 'invalid challenge nonce'}, status_code=400)
+        try:
+            payload = json.loads(bytes(body))
+        except ValueError:  # a malformed body is a bad nonce
+            payload = {}
+        nonce = payload.get('nonce') if isinstance(payload, dict) else None
+        answer = registry.issue_challenge(nonce)
+        if answer is None:
+            return JSONResponse({'error': 'invalid challenge nonce'}, status_code=400)
+        return JSONResponse({'nonce': answer, 'ttl_sec': CHALLENGE_TTL_SEC})
+
+    async def _retrieval(request):
+        """Authenticated one-shot CLI retrieval over the daemon authority."""
+        from daecore.retrieval.contracts import (
+            RetrievalContractError,
+            RetrievalRequest,
+            RetrievalResponse,
+        )
+
+        # Content routes accept exactly one credential shape: the gate's
+        # principal. There is no direct-call path into this handler.
+        if not _request_principal_has(request, SCOPE_CONTENT):
+            return JSONResponse(
+                RetrievalResponse.failure(
+                    None,
+                    mode='search',
+                    error='retrieval authentication failed',
+                    code='authentication_failed',
+                ).to_payload(),
+                status_code=403,
+            )
+        raw_length = request.headers.get('content-length')
+        try:
+            content_length = int(raw_length) if raw_length is not None else 0
+        except ValueError:
+            content_length = -1
+        if content_length < 0 or content_length > 65_536:
+            return JSONResponse(
+                RetrievalResponse.failure(
+                    None,
+                    mode='search',
+                    error='retrieval request body is too large',
+                    code='request_too_large',
+                ).to_payload(),
+                status_code=413,
+            )
+        try:
             body = bytearray()
             async for chunk in request.stream():
+                if len(body) + len(chunk) > 65_536:
+                    return JSONResponse(
+                        RetrievalResponse.failure(
+                            None,
+                            mode='search',
+                            error='retrieval request body is too large',
+                            code='request_too_large',
+                        ).to_payload(),
+                        status_code=413,
+                    )
                 body.extend(chunk)
-                if len(body) > CHALLENGE_BODY_LIMIT:
-                    return JSONResponse({'error': 'invalid challenge nonce'}, status_code=400)
-            try:
-                payload = json.loads(bytes(body))
-            except ValueError:  # a malformed body is a bad nonce
-                payload = {}
-            nonce = payload.get('nonce') if isinstance(payload, dict) else None
-            answer = registry.issue_challenge(nonce)
-            if answer is None:
-                return JSONResponse({'error': 'invalid challenge nonce'}, status_code=400)
-            return JSONResponse({'nonce': answer, 'ttl_sec': CHALLENGE_TTL_SEC})
+            payload = json.loads(bytes(body))
+        except (UnicodeError, ValueError):
+            payload = None
 
-        async def _retrieval(request):
-            """Authenticated one-shot CLI retrieval over the daemon authority."""
-            from daecore.retrieval.contracts import (
-                RetrievalContractError,
-                RetrievalRequest,
-                RetrievalResponse,
+        mode = (
+            'inspect'
+            if isinstance(payload, dict) and payload.get('mode') == 'inspect'
+            else 'search'
+        )
+        parsed = None
+        try:
+            parsed = RetrievalRequest.from_payload(payload)
+        except RetrievalContractError as exc:
+            return JSONResponse(
+                RetrievalResponse.failure(
+                    None,
+                    mode=mode,
+                    error=str(exc),
+                    code='invalid_request',
+                ).to_payload(),
+                status_code=400,
             )
 
-            # Content routes accept exactly one credential shape: the gate's
-            # principal. There is no direct-call path into this handler.
-            if not _request_principal_has(request, SCOPE_CONTENT):
-                return JSONResponse(
-                    RetrievalResponse.failure(
-                        None,
-                        mode='search',
-                        error='retrieval authentication failed',
-                        code='authentication_failed',
-                    ).to_payload(),
-                    status_code=403,
-                )
-            raw_length = request.headers.get('content-length')
-            try:
-                content_length = int(raw_length) if raw_length is not None else 0
-            except ValueError:
-                content_length = -1
-            if content_length < 0 or content_length > 65_536:
-                return JSONResponse(
-                    RetrievalResponse.failure(
-                        None,
-                        mode='search',
-                        error='retrieval request body is too large',
-                        code='request_too_large',
-                    ).to_payload(),
-                    status_code=413,
-                )
-            try:
-                body = bytearray()
-                async for chunk in request.stream():
-                    if len(body) + len(chunk) > 65_536:
-                        return JSONResponse(
-                            RetrievalResponse.failure(
-                                None,
-                                mode='search',
-                                error='retrieval request body is too large',
-                                code='request_too_large',
-                            ).to_payload(),
-                            status_code=413,
-                        )
-                    body.extend(chunk)
-                payload = json.loads(bytes(body))
-            except (UnicodeError, ValueError):
-                payload = None
+        import asyncio as _asyncio
 
-            mode = (
-                'inspect'
-                if isinstance(payload, dict) and payload.get('mode') == 'inspect'
-                else 'search'
-            )
-            parsed = None
-            try:
-                parsed = RetrievalRequest.from_payload(payload)
-            except RetrievalContractError as exc:
-                return JSONResponse(
-                    RetrievalResponse.failure(
-                        None,
-                        mode=mode,
-                        error=str(exc),
-                        code='invalid_request',
-                    ).to_payload(),
-                    status_code=400,
-                )
+        from daecore.evidence_identity import EvidenceIdentityError
+        from daecore.inference.model.registry import ModelStagingInProgress
+        from daecore.memory.evidence_inspection import (
+            InvalidContinuation,
+            StaleEvidenceReference,
+        )
+        from daecore.server.search.service import execute_retrieval
 
-            import asyncio as _asyncio
+        serving = get_context()
 
-            from daecore.evidence_identity import EvidenceIdentityError
-            from daecore.inference.model.registry import ModelStagingInProgress
-            from daecore.memory.evidence_inspection import (
-                InvalidContinuation,
-                StaleEvidenceReference,
-            )
-            from daecore.server.search.service import execute_retrieval
+        def _execute_retrieval():
+            from daecore.server.tool_runtime import check_content_access
 
-            def _execute_retrieval():
-                # Retrieval is a content boundary. Apply any due permanent
-                # erasure before either relevance or exact inspection can
-                # observe the store, matching the MCP tool guard.
-                from daecore.server.tool_runtime import (
-                    _dispatch_autonomous_forget_sweep,
-                )
-
-                _dispatch_autonomous_forget_sweep()
+            with serving.request():
+                check_content_access('retrieval', breach_check=True, content_readiness=parsed.mode == 'search')
                 execution = execute_retrieval(parsed)
                 from daecore.server.return_credit import prepare_return
 
@@ -1422,120 +1316,137 @@ def _register_admin_routes_once() -> None:
                               and execution.bundle['selection']['status'] == 'confident'),
                 )
 
-            try:
-                response_payload = await _asyncio.get_running_loop().run_in_executor(
-                    None,
-                    lambda: _run_http_operation(
-                        '/retrieval',
-                        _execute_retrieval,
-                    ),
-                )
-            except InvalidContinuation as exc:
-                response_payload = RetrievalResponse.failure(
-                    parsed,
-                    mode=parsed.mode,
-                    error=str(exc),
-                    code='invalid_continuation',
-                ).to_payload()
-                return JSONResponse(response_payload, status_code=400)
-            except EvidenceIdentityError as exc:
-                response_payload = RetrievalResponse.failure(
-                    parsed,
-                    mode=parsed.mode,
-                    error=str(exc),
-                    code='invalid_reference',
-                ).to_payload()
-                return JSONResponse(response_payload, status_code=400)
-            except StaleEvidenceReference as exc:
-                response_payload = RetrievalResponse.failure(
-                    parsed,
-                    mode=parsed.mode,
-                    error=str(exc),
-                    code='stale_reference',
-                ).to_payload()
-                return JSONResponse(response_payload, status_code=404)
-            except OperationRefusedError as exc:
-                response_payload = RetrievalResponse.failure(
-                    parsed,
-                    mode=parsed.mode,
-                    error=str(exc),
-                    code='operation_refused',
-                    retryable=True,
-                ).to_payload()
-                return JSONResponse(response_payload, status_code=503)
-            except ModelStagingInProgress as exc:
-                response_payload = RetrievalResponse.failure(
-                    parsed,
-                    mode=parsed.mode,
-                    error=str(exc),
-                    code='model_staging',
-                    retryable=True,
-                ).to_payload()
-                return JSONResponse(response_payload, status_code=503)
-            except Exception as exc:  # noqa: BLE001 - closed daemon envelope
-                response_payload = RetrievalResponse.failure(
-                    parsed,
-                    mode=parsed.mode,
-                    error=f'{type(exc).__name__}: {exc}',
-                    code='retrieval_failed',
-                ).to_payload()
-                return JSONResponse(response_payload, status_code=500)
-            return JSONResponse(response_payload)
+        try:
+            response_payload = await _asyncio.get_running_loop().run_in_executor(
+                None,
+                lambda: _run_http_operation(
+                    '/retrieval',
+                    _execute_retrieval,
+                ),
+            )
+        except InvalidContinuation as exc:
+            response_payload = RetrievalResponse.failure(
+                parsed,
+                mode=parsed.mode,
+                error=str(exc),
+                code='invalid_continuation',
+            ).to_payload()
+            return JSONResponse(response_payload, status_code=400)
+        except EvidenceIdentityError as exc:
+            response_payload = RetrievalResponse.failure(
+                parsed,
+                mode=parsed.mode,
+                error=str(exc),
+                code='invalid_reference',
+            ).to_payload()
+            return JSONResponse(response_payload, status_code=400)
+        except StaleEvidenceReference as exc:
+            response_payload = RetrievalResponse.failure(
+                parsed,
+                mode=parsed.mode,
+                error=str(exc),
+                code='stale_reference',
+            ).to_payload()
+            return JSONResponse(response_payload, status_code=404)
+        except OperationRefusedError as exc:
+            response_payload = RetrievalResponse.failure(
+                parsed,
+                mode=parsed.mode,
+                error=str(exc),
+                code='operation_refused',
+                retryable=True,
+            ).to_payload()
+            return JSONResponse(response_payload, status_code=503)
+        except ModelStagingInProgress as exc:
+            response_payload = RetrievalResponse.failure(
+                parsed,
+                mode=parsed.mode,
+                error=str(exc),
+                code='model_staging',
+                retryable=True,
+            ).to_payload()
+            return JSONResponse(response_payload, status_code=503)
+        except Exception as exc:  # noqa: BLE001 - closed daemon envelope
+            from daecore.server.tool_runtime import content_error
 
-        app.routes.append(
-            Route(ATTACH_ROUTE_ACQUIRE, _attach_route, methods=['POST']),
-        )
-        app.routes.append(
-            Route(ATTACH_ROUTE_RENEW, _attach_renew, methods=['POST']),
-        )
-        app.routes.append(
-            Route(ATTACH_ROUTE_RELEASE, _attach_release, methods=['POST']),
-        )
-        app.routes.append(
-            Route(ATTACH_ROUTE_READY, _attach_ready, methods=['POST']),
-        )
-        app.routes.append(
-            Route(ATTACH_ROUTE_CHALLENGE, _attach_challenge, methods=['POST']),
-        )
-        app.routes.append(
-            Route('/retrieval', _retrieval, methods=['POST']),
-        )
-        app.routes.append(
-            Route('/admin/replace', _admin_replace, methods=['POST']),
-        )
-        app.routes.append(
-            Route(
-                '/admin/maintenance/quiesce',
-                _admin_maintenance_quiesce,
-                methods=['POST'],
-            ),
-        )
-        app.routes.append(
-            Route(
-                '/admin/maintenance/reopen',
-                _admin_maintenance_reopen,
-                methods=['POST'],
-            ),
-        )
-        app.routes.append(
-            Route(HEALTH_ROUTE, _health, methods=['GET']),
-        )
+            refusal = content_error('retrieval', 'cli', exc)
+            if refusal is not None:
+                data = refusal.data or {}
+                code = next((code for flag, code in (
+                    ('breach_active', 'breach_active'),
+                    ('breach_gate_undecidable', 'breach_gate_undecidable'),
+                    ('store_locked', 'store_locked'),
+                    ('index_building', 'index_building'),
+                    ('models_missing', 'models_missing'),
+                    ('models_staging', 'model_staging'),
+                    ('models_warming', 'models_warming'),
+                    ('daemon_stopping', 'daemon_stopping'),
+                ) if data.get(flag)), data.get('failure_class') or 'content_refused')
+                return JSONResponse(RetrievalResponse.failure(
+                    parsed, mode=parsed.mode, error=refusal.message, code=code,
+                    retryable=bool(data.get('retryable', False)),
+                ).to_payload(), status_code=503)
+            response_payload = RetrievalResponse.failure(
+                parsed,
+                mode=parsed.mode,
+                error=f'{type(exc).__name__}: {exc}',
+                code='retrieval_failed',
+            ).to_payload()
+            return JSONResponse(response_payload, status_code=500)
+        return JSONResponse(response_payload)
 
-        # The authentication gate is outermost: a refused request never opens
-        # a request span, never enters the drain counter, and never becomes
-        # demand. Bearer tickets are verified by the registry against this
-        # run's secret and its accepted-ticket set. Outside a serve context
-        # there is no registry and every credential fails closed.
-        def _verify_ticket(ticket: str) -> bool:
-            registry = _attachment_registry()
-            return registry is not None and registry.ticket_valid(ticket)
+    app.routes.append(
+        Route(ATTACH_ROUTE_ACQUIRE, _attach_route, methods=['POST']),
+    )
+    app.routes.append(
+        Route(ATTACH_ROUTE_RENEW, _attach_renew, methods=['POST']),
+    )
+    app.routes.append(
+        Route(ATTACH_ROUTE_RELEASE, _attach_release, methods=['POST']),
+    )
+    app.routes.append(
+        Route(ATTACH_ROUTE_READY, _attach_ready, methods=['POST']),
+    )
+    app.routes.append(
+        Route(ATTACH_ROUTE_CHALLENGE, _attach_challenge, methods=['POST']),
+    )
+    app.routes.append(
+        Route('/retrieval', _retrieval, methods=['POST']),
+    )
+    app.routes.append(
+        Route('/admin/replace', _admin_replace, methods=['POST']),
+    )
+    app.routes.append(
+        Route(
+            '/admin/maintenance/quiesce',
+            _admin_maintenance_quiesce,
+            methods=['POST'],
+        ),
+    )
+    app.routes.append(
+        Route(
+            '/admin/maintenance/reopen',
+            _admin_maintenance_reopen,
+            methods=['POST'],
+        ),
+    )
+    app.routes.append(
+        Route(HEALTH_ROUTE, _health, methods=['GET']),
+    )
 
-        return AuthenticationGateASGI(
-            _RequestSpanASGI(app),
-            verify_ticket=_verify_ticket,
-        )
+    # The authentication gate is outermost: a refused request never opens
+    # a request span, never enters the drain counter, and never becomes
+    # demand. Bearer tickets are verified by the registry against this
+    # run's secret and its accepted-ticket set. Outside a serve context
+    # there is no registry and every credential fails closed.
+    def _verify_ticket(ticket: str) -> bool:
+        registry = _attachment_registry()
+        return registry is not None and registry.ticket_valid(ticket)
 
-    mod.mcp.streamable_http_app = _wrapped_app_builder
+    return AuthenticationGateASGI(
+        _RequestSpanASGI(app),
+        verify_ticket=_verify_ticket,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1786,12 +1697,17 @@ def _host_sandboxes_cached(
         _plan_host_sandboxes(stamp)
         with _HOST_SANDBOXES_LOCK:
             return _HOST_SANDBOXES_CACHE
-    threading.Thread(
-        target=_plan_host_sandboxes,
-        args=(stamp,),
-        name='daecore-host-sandboxes',
-        daemon=True,
-    ).start()
+    serving = existing_context()
+    try:
+        started = serving is not None and serving.run_background(
+            'daecore-host-sandboxes', lambda: _plan_host_sandboxes(stamp),
+        )
+    except Exception as exc:  # A later health read can retry an unavailable worker.
+        started = False
+        print(f'daecore: host sandbox planning deferred ({exc})', file=sys.stderr)
+    if not started:
+        with _HOST_SANDBOXES_LOCK:
+            _HOST_SANDBOXES_PLANNING = False
     return current
 
 
@@ -1846,7 +1762,7 @@ def _read_generation_state() -> tuple[int | None, float | None]:
     integrity check) on this path would stall the event loop.
 
     The index location comes from the already-published daemon config when
-    there is one, read WITHOUT ``_state._singleton_lock``. That lock is held
+    there is one, read WITHOUT the construction lock. That lock is held
     across the multi-second model/store construction in server/lifecycle, so
     acquiring it here would stall a /health GET through a cold load — the same
     lock-free discipline the model_residency block follows. The read is a
@@ -1864,9 +1780,7 @@ def _read_generation_state() -> tuple[int | None, float | None]:
     )
 
     try:
-        from daecore.server import _state
-        config = getattr(_state, '_config', None)
-        base = observed_index_base(config)
+        base = get_context().snapshot().index_path or observed_index_base()
     except Exception:  # noqa: BLE001 — /health must stay serializable
         return (None, None)
     return served_generation_state(base)
@@ -1883,10 +1797,9 @@ def _build_health_snapshot(*, include_posture: bool = True) -> dict:
     sub-components that raise degrade to ``None`` so /health stays
     serializable even when one subsystem is broken.
     """
-    _ensure_daemon_start_times()
-    mod = _server_mod()
-    started_wall = mod._daemon_started_wall or time.time()
-    started_mono = mod._daemon_started_mono or time.monotonic()
+    serving = get_context().snapshot()
+    started_wall = serving.started_wall
+    started_mono = serving.started_mono
     now_mono = time.monotonic()
     uptime = max(0.0, now_mono - started_mono)
 
@@ -1914,34 +1827,29 @@ def _build_health_snapshot(*, include_posture: bool = True) -> dict:
 
     models_warm: bool
     try:
-        from daecore.server.lifecycle import _recall_path_is_warm as _warm_pred
-        models_warm = bool(_warm_pred())
+
+        models_warm = bool(get_context().is_warm())
     except Exception:  # noqa: BLE001
         models_warm = False
 
     # Component residency booleans — purely explanatory visibility for the
     # status and doctor surfaces. These must NEVER feed a resource budget: the
     # free-memory probe (daecore.operations.resource_posture) is the sole
-    # authority on whether a build fits. Read WITHOUT _state._singleton_lock: that
+    # authority on whether a build fits. Read WITHOUT the construction lock: that
     # lock is held across the multi-second model/store construction in
     # server/lifecycle, so acquiring it here would stall a /health GET through a
     # cold load. Each read is a single atomic `is not None` check on
     # already-published state, safe to observe lock-free — the same lock-free
     # shape as the models_warm read above.
     try:
-        from daecore.server import _state as _residency_state
-        _embedder_resident = _residency_state._model is not None
-        _searcher = _residency_state._searcher
-        _searcher_resident = _searcher is not None
-        _reranker_resident = (
-            _searcher is not None
-            and bool(getattr(_searcher, '_reranker_warmed', False))
-        )
+        _embedder_resident = serving.embedder_resident
+        _searcher_resident = serving.searcher_resident
+        _reranker_resident = serving.reranker_resident
     except Exception:  # noqa: BLE001 — /health must stay serializable if state is broken
         _embedder_resident = _reranker_resident = _searcher_resident = False
     try:
         from daecore.memory import engine as _mem_engine
-        _write_classifier_resident = bool(_mem_engine._write_classifier_loaded)
+        _write_classifier_resident = _mem_engine.write_classifier_resident()
     except Exception:  # noqa: BLE001 — independent path; a broken read degrades to False
         _write_classifier_resident = False
     model_residency = {
@@ -1965,9 +1873,7 @@ def _build_health_snapshot(*, include_posture: bool = True) -> dict:
     generation, last_flip = _read_generation_state()
 
     try:
-        from daecore.server.watcher import watcher_health_snapshot
-
-        live_updates = watcher_health_snapshot()
+        live_updates = get_context().watchers.snapshot()
     except Exception:  # noqa: BLE001 - health remains available if watcher state is broken
         live_updates = None
 
@@ -1988,8 +1894,8 @@ def _build_health_snapshot(*, include_posture: bool = True) -> dict:
 
     readiness_block: dict | None
     try:
-        from daecore.server.readiness import get_coordinator as _readiness_get
-        readiness_block = _readiness_get().snapshot().payload()
+
+        readiness_block = get_context().readiness.snapshot().payload()
     except Exception:  # noqa: BLE001
         readiness_block = None
 
@@ -2006,9 +1912,9 @@ def _build_health_snapshot(*, include_posture: bool = True) -> dict:
         trusted_principals: tuple[str, ...] = ()
         try:
             from daecore.security.posture import configured_trusted_principals
-            from daecore.server import _get_config
 
-            trusted_principals = configured_trusted_principals(_get_config())
+
+            trusted_principals = configured_trusted_principals(get_context().config())
         except Exception:  # noqa: BLE001 - a declared grant then reads as exposure
             pass
         try:
@@ -2116,8 +2022,7 @@ def _read_last_index_duration_ms(
     if _lock_snapshot().locked:
         return None
     try:
-        mod = _server_mod()
-        config = mod._get_config()
+        config = get_context().config()
         index_path = Path(config.index_path)
     except Exception:  # noqa: BLE001 — /health must survive broken index/config state.
         return None

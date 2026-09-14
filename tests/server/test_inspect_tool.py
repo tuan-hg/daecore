@@ -8,17 +8,15 @@ from tests._helpers.evidence_ids import mem_ref
 
 
 def test_inspect_memory_records_the_read_and_requester(monkeypatch) -> None:
-    import daecore.server as server
     from daecore.server.search import service
     from daecore.server.tools import inspect as inspect_tools
 
     reference = mem_ref('inspection audit')
     events = []
-    monkeypatch.setattr(
-        server,
-        '_extract_agent_attribution',
-        lambda _ctx: ('codex', 'session'),
-    )
+    ctx = SimpleNamespace(session=SimpleNamespace(
+        client_params=SimpleNamespace(client_info=SimpleNamespace(name='Codex')),
+        _connection=SimpleNamespace(protocol_version='2025-06-18', state={}),
+    ))
     monkeypatch.setattr(
         service,
         'execute_inspection',
@@ -31,7 +29,7 @@ def test_inspect_memory_records_the_read_and_requester(monkeypatch) -> None:
         lambda *args, **kwargs: events.append((args, kwargs)),
     )
 
-    result = inspect_tools.inspect_memory.__wrapped__(reference, ctx=object()).serialize(time.perf_counter())
+    result = inspect_tools.inspect_memory.__wrapped__(reference, ctx=ctx).serialize(time.perf_counter())
 
     assert json.loads(result.content[0].text)['reference'] == reference
     assert len(result.content) == 1 and result.structured_content is None
@@ -42,15 +40,9 @@ def test_inspect_memory_records_the_read_and_requester(monkeypatch) -> None:
 
 
 def test_inspect_memory_returns_a_bounded_invalid_reference_result(monkeypatch) -> None:
-    import daecore.server as server
     from daecore.server.search import service
     from daecore.server.tools import inspect as inspect_tools
 
-    monkeypatch.setattr(
-        server,
-        '_extract_agent_attribution',
-        lambda _ctx: (None, None),
-    )
     monkeypatch.setattr(
         service,
         'execute_inspection',

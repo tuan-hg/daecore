@@ -64,10 +64,8 @@ def _fixture_spec(*, onnx_file: str = "onnx/model_int8.onnx", **overrides):
 
 class _ModelHome:
     def __enter__(self):
-        # ignore_cleanup_errors: the profile side-channel may hold
-        # `<home>/profile.log` open past the test on Windows.
         self._td = tempfile.TemporaryDirectory(
-            prefix="rr-home-", ignore_cleanup_errors=True,
+            prefix="rr-home-",
         )
         self._patch = mock.patch.dict(
             "os.environ", {"DAECORE_HOME": self._td.name}, clear=False,

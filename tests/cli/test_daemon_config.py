@@ -51,20 +51,15 @@ class TestLoadDaemonConfig:
 
 class TestGetConfigComposition:
     def test_get_config_serves_daemon_config_in_global_mode(self, tmp_path, monkeypatch):
-        # The SERVER's _get_config (which backs _INSTRUCTIONS + recall-tool
-        # registration AND the searcher) must resolve daecore's OWN global config
-        # in global mode, not the launching workspace — the seam the unit tests on
-        # _load_daemon_config alone don't exercise.
+        # Serving must use the installation's authority, independent of the
+        # workspace from which the daemon was launched.
         _make_registry()
-        from daecore.server import _state, lifecycle
+        from daecore.server.lifecycle import get_context
 
-        monkeypatch.setattr(_state, "_config", None, raising=False)
-        try:
-            cfg = lifecycle._get_config()
-            assert cfg.is_global is True
-            assert cfg.index_path == home() / "index.db"
-        finally:
-            _state._config = None  # don't leak the seeded singleton into other tests
+        monkeypatch.chdir(tmp_path)
+        cfg = get_context().config()
+        assert cfg.is_global is True
+        assert cfg.index_path == home() / "index.db"
 
 
 class TestEffectiveConfigIdentity:

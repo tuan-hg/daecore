@@ -11,6 +11,7 @@ import json
 
 import pytest
 
+import daecore.server.tools.admin as server_tools_admin
 from daecore.health_readiness import (
     HEALTH_READINESS_META_KEY,
     HEALTH_READINESS_SCHEMA,
@@ -48,7 +49,7 @@ class TestParsing:
         assert parse_health_readiness(_valid(chunk_count=1)).index_populated
 
     def test_a_building_index_may_report_progress_but_is_never_populated(self):
-        """A first build writes real chunks while still serving empty.
+        """A first build can report progress before its serving generation is ready.
 
         Refusing the count here would force the producer to zero it, making
         the metadata disagree with the text beside it.
@@ -105,17 +106,25 @@ class TestProducer:
     """Agent output and private installation metadata share one observation."""
 
     def _health(self, monkeypatch, *, posture='ready', text='  memory_path: x'):
-        import daecore.server as server
-        from daecore.server._utils import MemoryHealth
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+
+        from daecore.server.lifecycle import get_context
 
         calls = []
 
-        def _observe():
+        def counts():
             calls.append(1)
-            return MemoryHealth(posture=posture, error=text if posture != 'ready' else None)
+            if posture != 'ready':
+                raise RuntimeError(text)
+            return {}
 
-        monkeypatch.setattr(server, '_memory_health_block', _observe)
-        return server.health(), calls
+        @contextmanager
+        def inspection_store():
+            yield SimpleNamespace(backend=SimpleNamespace(health_counts=counts))
+
+        monkeypatch.setattr(get_context(), 'inspection_store', inspection_store)
+        return server_tools_admin.health(), calls
 
     def test_the_memory_plane_is_observed_exactly_once_per_call(self, monkeypatch):
         """Two probes could race and disagree; there must be only one."""
@@ -156,14 +165,13 @@ class TestProducer:
         self, monkeypatch,
     ):
         """A locked store cannot speak for its index either way."""
-        import daecore.server as server
         from daecore.security import lock_state
 
         monkeypatch.setattr(
             lock_state, 'snapshot',
             lambda: lock_state.LockSnapshot(locked=True, reason='no master key'),
         )
-        result = server.health()
+        result = server_tools_admin.health()
         block = result.meta[HEALTH_READINESS_META_KEY]
         assert block['memory'] == 'locked'
         assert block['index'] == 'unavailable'

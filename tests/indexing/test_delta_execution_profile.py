@@ -182,50 +182,63 @@ class TestBoundedDeltaBatches:
 
 class TestResidentDeltaEmbedder:
     def test_daemon_reuses_one_session_until_the_placement_changes(
-        self, monkeypatch,
+        self, monkeypatch, tmp_path,
     ):
-        from daecore.server import _state, lifecycle
+        from daecore.inference import profile, providers
+        from daecore.server import lifecycle
+        from tests._helpers.serving_index import config_for_index
 
         constructed = []
-        monkeypatch.setattr(_state, '_delta_embedder', None)
-        monkeypatch.setattr(_state, '_delta_embedder_key', None)
-        monkeypatch.setattr(
-            lifecycle, '_get_config',
-            lambda: type('C', (), {'embedder_model': 'release/embedder'})(),
-        )
+        active = [profile.profile_for_mode('cpu')]
+        monkeypatch.setattr(profile, 'placement', lambda role: active[0].placement(role))
+        monkeypatch.setattr(providers, 'placement', lambda role: active[0].placement(role))
         monkeypatch.setattr(
             lifecycle, 'make_embedder',
-            lambda **kw: constructed.append(kw) or object(),
+            lambda **kw: constructed.append(kw) or _RecordingEmbedder(),
         )
-        first = lifecycle._resident_delta_embedder()
-        second = lifecycle._resident_delta_embedder()
-        assert first is second
-        assert len(constructed) == 1
+        with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
+            handle = serving.delta_embedder
+            assert handle.embed(['a'], batch_size=1, parallel=None) == [[0.0, 1.0]]
+            assert handle.embed(['b'], batch_size=1, parallel=None) == [[0.0, 1.0]]
+            assert len(constructed) == 1
+            active[0] = profile.profile_for_mode('cuda')
+            assert handle.embed(['c'], batch_size=1, parallel=None) == [[0.0, 1.0]]
+            assert len(constructed) == 2
+            assert constructed[0]['providers'] != constructed[1]['providers']
 
     def test_suspended_corpus_role_refuses_and_drops_the_session(
-        self, monkeypatch,
+        self, monkeypatch, tmp_path,
     ):
-        from daecore.server import _state, lifecycle
+        import weakref
 
-        monkeypatch.setattr(_state, '_delta_embedder', object())
-        monkeypatch.setattr(_state, '_delta_embedder_key', ('stale',))
-        for index in range(circuit.LATCH_AFTER_CONSECUTIVE_FAILURES):
-            circuit.note_failure(ModelRole.CORPUS_EMBEDDING, f'boom {index}')
-        with pytest.raises(RuntimeError, match='deferring live updates'):
-            lifecycle._resident_delta_embedder()
-        assert _state._delta_embedder is None
+        from daecore.server import lifecycle
+        from tests._helpers.serving_index import config_for_index
+
+        sessions = []
+
+        def construct(**_kw):
+            model = _RecordingEmbedder()
+            sessions.append(weakref.ref(model))
+            return model
+
+        monkeypatch.setattr(lifecycle, 'make_embedder', construct)
+        with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
+            serving.delta_embedder.embed(['a'], batch_size=1, parallel=None)
+            assert sessions[0]() is not None
+            for index in range(circuit.LATCH_AFTER_CONSECUTIVE_FAILURES):
+                circuit.note_failure(ModelRole.CORPUS_EMBEDDING, f'boom {index}')
+            with pytest.raises(RuntimeError, match='deferring live updates'):
+                serving.delta_embedder.embed(['b'], batch_size=1, parallel=None)
+            assert sessions[0]() is None
+            circuit.reset(ModelRole.CORPUS_EMBEDDING)
+            serving.delta_embedder.embed(['c'], batch_size=1, parallel=None)
+            assert len(sessions) == 2
 
     def test_construction_failure_counts_against_the_breaker(
-        self, monkeypatch,
+        self, monkeypatch, tmp_path,
     ):
-        from daecore.server import _state, lifecycle
-
-        monkeypatch.setattr(_state, '_delta_embedder', None)
-        monkeypatch.setattr(_state, '_delta_embedder_key', None)
-        monkeypatch.setattr(
-            lifecycle, '_get_config',
-            lambda: type('C', (), {'embedder_model': 'release/embedder'})(),
-        )
+        from daecore.server import lifecycle
+        from tests._helpers.serving_index import config_for_index
 
         def _boom(**_kw):
             raise RuntimeError('no provider')
@@ -233,17 +246,22 @@ class TestResidentDeltaEmbedder:
         monkeypatch.setattr(lifecycle, 'make_embedder', _boom)
         # ResidencyRefused = "already accounted": the embed path must not
         # count this a second time.
-        with pytest.raises(circuit.ResidencyRefused, match='no provider'):
-            lifecycle._resident_delta_embedder()
+        with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
+            with pytest.raises(circuit.ResidencyRefused, match='no provider'):
+                indexer._embed_delta_texts(
+                    ['a'], document_embedder=serving.delta_embedder,
+                    model_id=serving.config().embedder_model,
+                )
         assert (
             circuit.snapshot(ModelRole.CORPUS_EMBEDDING).consecutive_failures
             == 1
         )
 
     def test_lazy_handle_resolves_the_session_only_on_embed(
-        self, monkeypatch,
+        self, monkeypatch, tmp_path,
     ):
         from daecore.server import lifecycle
+        from tests._helpers.serving_index import config_for_index
 
         resolutions: list[list[str]] = []
 
@@ -251,13 +269,14 @@ class TestResidentDeltaEmbedder:
             def embed(self, texts, **_kw):
                 return [[0.0] for _ in texts]
 
-        def _resolve():
+        def _resolve(**_kw):
             resolutions.append(['resolved'])
             return _Session()
 
-        monkeypatch.setattr(lifecycle, '_resident_delta_embedder', _resolve)
-        handle = lifecycle.ResidentDeltaEmbedderHandle()
-        assert resolutions == []
-        out = handle.embed(['a', 'b'], batch_size=2, parallel=None)
-        assert len(out) == 2
-        assert len(resolutions) == 1
+        monkeypatch.setattr(lifecycle, 'make_embedder', _resolve)
+        with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
+            handle = serving.delta_embedder
+            assert resolutions == []
+            out = handle.embed(['a', 'b'], batch_size=2, parallel=None)
+            assert len(out) == 2
+            assert len(resolutions) == 1

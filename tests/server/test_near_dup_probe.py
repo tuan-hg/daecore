@@ -1,166 +1,161 @@
-"""Production near-duplicate probe -- rowid -> memory_id + raw-cosine + fail-soft.
-
-The probe factory (``lifecycle._make_near_dup_probe``) is what the daemon wires
-into the engine when ``[memory] near_dup_dedup`` is on. These tests drive it with
-a FAKE searcher + FAKE model installed on the daemon singletons (no ONNX, no real
-index) to pin three things the engine-level stub tests cannot:
-
-  1. it selects the highest-cosine MEMORY row (corpus rows excluded) and returns
-     its RAW cosine -- not the RRF-fused recall score;
-  2. it is WARMTH-GATED -- a cold daemon (``_state._searcher`` / ``_state._model``
-     unset) returns None instead of forcing a multi-minute cold ONNX build on the
-     drainer thread inside the store lock;
-  3. every degraded path (empty index, no memory rows, no in-set hit, no
-     memory_id, embed error) returns None so the engine inserts as new.
-
-The probe swallows every exception by design, so a fake whose signature drifts
-from the production searcher would turn a real TypeError into a silent "no
-duplicate exists" and pass. ``test_the_fake_matches_the_production_signature``
-is what keeps that from happening again.
-"""
+"""Remember uses only warm, projected memory for duplicate suppression."""
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+import threading
+from contextlib import closing
+from dataclasses import replace
 from types import SimpleNamespace
 
-from tests._helpers.evidence_ids import mem_ref
+import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+from daecore import storage
+from daecore.inference.model import registry
+from daecore.inference.profile import state
+from daecore.inference.profile.registry import FLOOR_PROFILE
+from daecore.memory import engine
+from daecore.memory.index_projection import record_to_chunk
+from daecore.memory.store import MemoryStore
+from daecore.server import lifecycle
+from tests._helpers.chunks import make_chunk, project_chunks
+from tests._helpers.records import commit_test_records, make_record
+from tests._helpers.serving_index import config_for_index, create_index
 
-import pytest  # noqa: E402
-
-from daecore.server import lifecycle as L  # noqa: E402
-
-
-class _FakeSearcher:
-    """No-ONNX stand-in exposing only the surface the probe touches."""
-    chunk_count = 3
-
-    conn = SimpleNamespace(execute=lambda *_args: SimpleNamespace(fetchone=lambda: (1,)))
-
-    def read_snapshot(self, **_kwargs):
-        from contextlib import nullcontext
-
-        return nullcontext()
-
-    def _dense_retrieve(self, query_embedding, top_n, *, selection=None):
-        # Ranked WITHIN the memory set: 12 is corpus and cannot appear at all.
-        pairs = [(11, 0.95), (10, 0.40)]
-        return pairs if top_n is None else pairs[:top_n]
-
-    def _fetch_rows(self, atom_ids, *, selection=None):
-        assert atom_ids == [11]
-        return [{'memory_id': mem_ref('target_11')}]
-
-    def _row_get(self, row, key):
-        return row.get(key)
-
-
-class _FakeModel:
-    def embed(self, texts, **kw):
-        assert kw.get('input_role') == 'passage'
-        return [[0.1, 0.2, 0.3] for _ in texts]
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 @pytest.fixture
-def warm(monkeypatch):
-    """Install warm singletons so the probe's warmth gate passes."""
-    monkeypatch.setattr(L._state, '_searcher', _FakeSearcher())
-    monkeypatch.setattr(L._state, '_model', _FakeModel())
-    return monkeypatch
+def duplicate_context(tmp_path, monkeypatch):
+    def prepare(*, project_memory=True, canonical_memory=True, corpus=0, threshold=0.94, vectors=True):
+        config = config_for_index(tmp_path / 'index.db')
+        config = replace(config, memory=replace(config.memory, near_dup_threshold=threshold))
+        record = make_record('existing durable memory')
+        with closing(MemoryStore(config)) as store:
+            store.has_records()
+            if canonical_memory:
+                commit_test_records(store.backend, [record])
+        create_index(config.index_path)
+        from tests._helpers.execution_profile import stamp_embedding_execution
+
+        with closing(storage.open_db(config.index_path)) as conn:
+            stamp_embedding_execution(conn)
+            for i in range(corpus):
+                chunk = project_chunks([make_chunk(f'nearer corpus {i}', source='docs', source_path=f'{i}.md', section_path='A', workspace_id='ws-test')], source_name='docs')[0]
+                storage.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
+            if project_memory:
+                chunk = record_to_chunk(record)
+                if vectors:
+                    storage.upsert_memory_chunk(conn, chunk=chunk, embedding=[0.8, 0.2] + [0.0] * 766, now_epoch=1)
+                else:
+                    storage.stage_chunk(conn, chunk=chunk, now_epoch=1)
+            conn.commit()
+        context = lifecycle.ServingContext(config)
+        contexts.append(context)
+        return context, context.memory_store(prepare=False), record
+
+    contexts = []
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
+    monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
+    monkeypatch.setattr(registry, 'embed_bundle', lambda _model: None)
+    monkeypatch.setattr(state, 'active_profile', lambda *_a: state.ActiveProfile(FLOOR_PROFILE, 'record', None, None))
+    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
+    yield prepare
+    for context in contexts:
+        context.close()
 
 
-def _set_searcher(monkeypatch, searcher):
-    monkeypatch.setattr(L._state, '_searcher', searcher)
-    monkeypatch.setattr(L._state, '_model', _FakeModel())
-
-
-def test_probe_returns_best_memory_row_raw_cosine(warm):
-    probe = L._make_near_dup_probe()
-    # Scoped ranking over memory rows only; best is 11 with RAW cosine 0.95.
-    assert probe('incoming content') == (mem_ref('target_11'), 0.95)
-
-
-def test_cold_daemon_warmth_gate_returns_none(monkeypatch):
-    # Neither singleton built (cold daemon). The probe must NOT force a build.
-    monkeypatch.setattr(L._state, '_searcher', None)
-    monkeypatch.setattr(L._state, '_model', None)
-    # If the probe tried to auto-build, this would explode loudly.
-    monkeypatch.setattr(
-        L, '_get_searcher',
-        lambda: (_ for _ in ()).throw(AssertionError('probe forced a build')),
+@pytest.mark.parametrize('case', ['cold', 'reader-only', 'empty', 'corpus-only', 'missing-canonical', 'no-vectors', 'embed-fails', 'above-threshold', 'below-threshold'])
+def test_write_uses_raw_memory_cosine_and_keeps_degraded_paths_available(duplicate_context, monkeypatch, case):
+    context, store, record = duplicate_context(
+        project_memory=case not in ('empty', 'corpus-only'),
+        canonical_memory=case != 'missing-canonical',
+        corpus=70 if case in ('above-threshold', 'corpus-only') else 0,
+        threshold=0.98 if case == 'below-threshold' else 0.94,
+        vectors=case != 'no-vectors',
     )
-    monkeypatch.setattr(
-        L, '_get_model',
-        lambda: (_ for _ in ()).throw(AssertionError('probe forced a build')),
-    )
-    assert L._make_near_dup_probe()('x') is None
+    calls = []
+    failed = False
+
+    def embed(texts, **kwargs):
+        calls.append((tuple(texts), kwargs.get('input_role')))
+        if failed:
+            raise RuntimeError('provider execution failed')
+        return [[1.0] + [0.0] * 767 for _ in texts]
+
+    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    if case == 'reader-only':
+        context.searcher(allow_build=False)
+    elif case != 'cold':
+        context.readiness.begin()
+        assert context.readiness.wait(5).ready
+    calls.clear()
+    failed = case == 'embed-fails'
+    result = store.remember('a different phrasing', content_types=['observation'])
+    matched = case == 'above-threshold'
+    assert (result.record.id == record.id) is matched
+    assert result.disposition.value == ('near_duplicate' if matched else 'created')
+    if case in ('cold', 'reader-only', 'empty', 'corpus-only'):
+        assert calls == [], 'no native inference is needed for this write'
+    else:
+        assert calls == [(('a different phrasing',), 'passage')]
 
 
-def test_model_cold_but_searcher_warm_returns_none(monkeypatch):
-    monkeypatch.setattr(L._state, '_searcher', _FakeSearcher())
-    monkeypatch.setattr(L._state, '_model', None)
-    assert L._make_near_dup_probe()('x') is None
+def test_write_does_not_run_inference_during_initial_warmup(duplicate_context, monkeypatch):
+    context, store, _record = duplicate_context()
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def embed(texts, **kwargs):
+        calls.append((tuple(texts), threading.current_thread().name))
+        if texts == ['warmup']:
+            started.set()
+            assert release.wait(5)
+        return [[1.0] + [0.0] * 767 for _ in texts]
+
+    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    context.readiness.begin()
+    try:
+        assert started.wait(5)
+        assert not context.is_warm()
+        result = store.remember('write during warm-up', content_types=['observation'])
+        assert result.disposition.value == 'created'
+        assert [texts for texts, _thread in calls] == [('warmup',)]
+    finally:
+        release.set()
+    assert context.readiness.wait(5).ready and context.is_warm()
 
 
-def test_empty_index_returns_none(monkeypatch):
-    class Empty(_FakeSearcher):
-        conn = SimpleNamespace(execute=lambda *_args: SimpleNamespace(fetchone=lambda: None))
-    _set_searcher(monkeypatch, Empty())
-    assert L._make_near_dup_probe()('x') is None
+def test_write_suppresses_a_duplicate_while_only_the_reranker_is_cold(duplicate_context, monkeypatch):
+    context, store, record = duplicate_context()
+    entered, release, embedded = threading.Event(), threading.Event(), threading.Event()
 
+    def embed(texts, **_kwargs):
+        if texts == ['warmup']:
+            embedded.set()
+        return [[1.0] + [0.0] * 767 for _ in texts]
 
-def test_no_memory_rows_returns_none(monkeypatch):
-    class NoMem(_FakeSearcher):
-        conn = None
-    _set_searcher(monkeypatch, NoMem())
-    assert L._make_near_dup_probe()('x') is None
+    def prepare_reranker(_searcher):
+        entered.set()
+        assert release.wait(5)
 
-
-def test_no_in_set_dense_hit_returns_none(monkeypatch):
-    class OnlyCorpus(_FakeSearcher):
-        def _dense_retrieve(self, query_embedding, top_n, *, selection=None):
-            return []  # no member of the memory set is dense-reachable
-    _set_searcher(monkeypatch, OnlyCorpus())
-    assert L._make_near_dup_probe()('x') is None
-
-
-def test_missing_memory_id_returns_none(monkeypatch):
-    class NoId(_FakeSearcher):
-        def _fetch_rows(self, atom_ids, *, selection=None):
-            return [{'memory_id': None}]
-    _set_searcher(monkeypatch, NoId())
-    assert L._make_near_dup_probe()('x') is None
-
-
-def test_embed_error_fails_soft_to_none(monkeypatch):
-    class BoomModel:
-        def embed(self, texts, **kw):
-            raise RuntimeError('embed boom')
-    monkeypatch.setattr(L._state, '_searcher', _FakeSearcher())
-    monkeypatch.setattr(L._state, '_model', BoomModel())
-    assert L._make_near_dup_probe()('x') is None
-
-
-def test_the_fake_matches_the_production_signature():
-    """The fake must not model a searcher the production code cannot call.
-
-    The probe returns None on ANY exception, so a signature the real searcher
-    does not have degrades to "no near-duplicate exists" — and the engine
-    inserts a twin — with no error anywhere. That is exactly the failure this
-    file's fakes must never be able to hide.
-    """
-    import inspect
-
-    from daecore.retrieval.searcher import SemanticSearcher
-
-    # Parameters only: the return annotation is documentation, not a
-    # call-compatibility fact, and pinning it would fail on a pure re-typing.
-    for name in ('_dense_retrieve', '_fetch_rows'):
-        assert list(inspect.signature(getattr(_FakeSearcher, name)).parameters) == list(
-            inspect.signature(getattr(SemanticSearcher, name)).parameters,
-        )
+    searcher = context.searcher(allow_build=False)
+    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
+    monkeypatch.setattr(type(searcher), 'prepare_reranker', prepare_reranker)
+    monkeypatch.setattr(type(searcher), 'warm_reranker', lambda _self: None)
+    monkeypatch.setattr(type(searcher), 'reranker_status', property(lambda _self: 'cold'))
+    context.readiness.begin()
+    try:
+        assert entered.wait(5) and embedded.wait(5)
+        # Wait for actual embedder warm-up completion, without releasing rerank.
+        for thread in threading.enumerate():
+            if thread.name == 'daecore-embedder-warmup':
+                thread.join(timeout=2)
+                assert not thread.is_alive()
+        assert not context.is_warm()
+        result = store.remember('a different phrasing', content_types=['observation'])
+        assert result.disposition.value == 'near_duplicate'
+        assert result.record.id == record.id
+    finally:
+        release.set()
+    context.readiness.wait(5)

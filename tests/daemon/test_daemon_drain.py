@@ -13,7 +13,6 @@ import json
 import sys
 import threading
 import time
-import types
 from pathlib import Path
 
 import pytest
@@ -245,11 +244,6 @@ def _build_replace_app(monkeypatch, events: list):
         return PlainTextResponse('served')
 
     inner = Starlette(routes=[Route('/mcp', _content_route, methods=['POST'])])
-    stub = types.SimpleNamespace(
-        _admin_routes_registered=False,
-        mcp=types.SimpleNamespace(streamable_http_app=lambda *_a, **_kw: inner),
-    )
-    monkeypatch.setattr(transport, '_server_mod', lambda: stub)
     monkeypatch.setattr(transport, 'maintenance_admission_refusal', lambda: None)
     monkeypatch.setattr(transport, '_daecore_version_inline', lambda: _DAEMON_VERSION)
     # The authentication gate wraps the app; every driven request presents
@@ -262,8 +256,7 @@ def _build_replace_app(monkeypatch, events: list):
         '_publish_pidfile_state_draining',
         lambda: events.append('pidfile-draining'),
     )
-    transport._register_admin_routes_once()
-    return stub.mcp.streamable_http_app()
+    return transport.wrap_http_app(inner)
 
 
 def _fresh_ticket() -> tuple[bytes, bytes]:

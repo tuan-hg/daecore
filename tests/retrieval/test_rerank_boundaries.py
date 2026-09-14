@@ -54,9 +54,9 @@ class RegisteredRerankerBoundaryTests(unittest.TestCase):
 
         instance._reranker = _Registered()
         instance._reranker_warmed = False
-        instance._init_reranker = lambda: None
+        instance.prepare_reranker = lambda: None
 
-        self.assertTrue(instance._warm_reranker())
+        self.assertTrue(instance.warm_reranker())
         query, passages, batch_size = calls[0]
         self.assertEqual(query, 'registered long-shape query')
         self.assertEqual(passages, ['registered long-shape passage'] * 4)

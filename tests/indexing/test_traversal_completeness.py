@@ -9,11 +9,11 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.admission.cascade import classify_workspace
-from daecore.admission.prototypes import RELEASE_BANDS
 from daecore.admission.discovery import (
     DiscoveryContentSnapshotStore,
     discover_candidates_with_report,
 )
+from daecore.admission.prototypes import RELEASE_BANDS
 from daecore.filesystem_walk import (
     TraversalIncompleteError,
     TraversalLimits,

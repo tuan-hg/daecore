@@ -106,10 +106,10 @@ def test_server_instructions_carry_identity_procedure_and_capability_map() -> No
         constitution_identity,
         render_procedure_summary,
     )
-    from daecore.server import MCP_INSTRUCTIONS_MAX_BYTES, _build_instructions
+    from daecore.server.application import MCP_INSTRUCTIONS_MAX_BYTES, mcp
 
     snapshot = build_adoption_snapshot()
-    instructions = _build_instructions()
+    instructions = mcp.instructions
     assert constitution_identity() in instructions
     assert render_procedure_summary() in instructions
     for sentence in PROCEDURE_SENTENCES:
@@ -130,31 +130,36 @@ def test_instruction_budget_leaves_room_for_the_full_summary_budget() -> None:
     """The two budgets are one contract: the fixed prefix plus the largest
     summary the renderer accepts must still fit the block."""
     from daecore.agent_use.capabilities import MAX_COMPACT_SUMMARY_BYTES
-    from daecore.server import MCP_INSTRUCTIONS_MAX_BYTES, _build_instructions
+    from daecore.server.application import MCP_INSTRUCTIONS_MAX_BYTES, mcp
 
-    prefix = _build_instructions().split("DAECORE CAPABILITY MAP")[0]
+    prefix = mcp.instructions.split("DAECORE CAPABILITY MAP")[0]
     assert (
         len(prefix.encode("utf-8")) + MAX_COMPACT_SUMMARY_BYTES
         <= MCP_INSTRUCTIONS_MAX_BYTES
     )
 
 
-def test_oversized_summary_degrades_to_the_resource_pointer(monkeypatch) -> None:
+def test_oversized_summary_degrades_to_the_resource_pointer() -> None:
     """A map that outgrows the window is replaced by a pointer, never shipped
     for the host to cut silently."""
-    from daecore.agent_use import capabilities
+    import subprocess
+    import sys
+
     from daecore.agent_use.constitution import (
         constitution_identity,
         render_procedure_summary,
     )
-    from daecore.server import MCP_INSTRUCTIONS_MAX_BYTES, _build_instructions
+    from daecore.server.application import MCP_INSTRUCTIONS_MAX_BYTES
 
-    monkeypatch.setattr(
-        capabilities,
-        "render_compact_capability_summary",
-        lambda snapshot: "x" * 1_500 + "\n",
-    )
-    instructions = _build_instructions()
+    child = subprocess.run([sys.executable, '-c', '''
+import json
+from daecore.agent_use import capabilities
+capabilities.render_compact_capability_summary = lambda snapshot: 'x' * 1500
+from daecore.server.application import mcp
+print(json.dumps(mcp.instructions))
+'''], capture_output=True, text=True, timeout=30)
+    assert child.returncode == 0, child.stderr
+    instructions = json.loads(child.stdout)
     assert len(instructions.encode("utf-8")) <= MCP_INSTRUCTIONS_MAX_BYTES
     assert "exceeds the instruction budget" in instructions
     assert "daecore://capabilities" in instructions

@@ -12,12 +12,12 @@ channel-status telemetry, and it is never cached.
 """
 from __future__ import annotations
 
-import time
 from types import SimpleNamespace
 
 import pytest
 
-import daecore.server as server
+import daecore.server.search.service as server_search_service
+from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
 from tests._helpers.evidence_ids import corp_ref
@@ -52,20 +52,17 @@ def _empty_memory() -> dict:
 
 @pytest.fixture
 def recall_boundary(monkeypatch):
+    from tests._server_test_helpers import _BASIC_TOML, configured_server
+
+    configured_server(_BASIC_TOML)
     """The recall tool with every seam stubbed except the embed call."""
     seen: dict = {"embeddings": [], "channel_status": None}
 
-    monkeypatch.setattr(server, "_extract_agent_attribution", lambda _c: (None, None))
-    monkeypatch.setattr(server, "_extract_request_cwd", lambda _c: None)
     monkeypatch.setattr(
-        server, "_resolve_workspace_ids",
+        server_search_service, 'resolve_workspace_selection',
         lambda *_a, **_kw: CorpusWorkspaceSelection.pinned('test'),
     )
-    monkeypatch.setattr(server, "_get_config", lambda: SimpleNamespace())
-    monkeypatch.setattr(server, "_get_memory_store", lambda: SimpleNamespace(backend=SimpleNamespace(has_records=lambda: True)))
-    monkeypatch.setattr(server, "_get_searcher", lambda: SimpleNamespace(backend=SimpleNamespace(has_records=lambda: True)))
-    monkeypatch.setattr(server, "_configured_source_entries", lambda *_a, **_kw: [])
-    monkeypatch.setattr(server, "_profile_recall", lambda *_a: None)
+    monkeypatch.setattr(serving_context(), 'memory_store', lambda: SimpleNamespace(backend=SimpleNamespace(has_records=lambda: True)))
     monkeypatch.setattr(
         "daecore.observability.event_log.append_mcp_event",
         lambda *_a, **_kw: None,
@@ -84,17 +81,15 @@ def recall_boundary(monkeypatch):
     def _channels(_query, embedding, **_kwargs):
         seen["embeddings"].append(embedding)
         return [_corpus_item()], None, {}
-    monkeypatch.setattr(server, "_search_recall_channels", _channels)
+    monkeypatch.setattr(server_search_service, 'search_channels', _channels)
 
-    # The unwrapped function: the tool runtime would convert a staging refusal
-    # into its structured McpError, which is exactly what one test asserts on.
-    return (lambda *args, **kwargs: _text(recall_tools.recall.__wrapped__(*args, **kwargs).serialize(time.perf_counter()))), seen
+    return (lambda *args, **kwargs: _text(recall_tools.recall(*args, **kwargs))), seen
 
 
 def _break_embedder(monkeypatch):
     def _raise(_query):
         raise RuntimeError('embedder bundle is missing or incomplete')
-    monkeypatch.setattr(server, "_embed", _raise)
+    monkeypatch.setattr(serving_context(), 'embed', _raise)
 
 
 def test_embedder_failure_still_returns_corpus_results(
@@ -143,7 +138,7 @@ def test_a_degraded_recall_is_not_cached(recall_boundary, monkeypatch):
     strongest form of this guarantee rather than a weaker branch of it.
     """
     tool, seen = recall_boundary
-    monkeypatch.setattr(server, "_embed", lambda _q: [(_q, [0.1])])
+    monkeypatch.setattr(serving_context(), 'embed', lambda _q: [(_q, [0.1])])
     tool("deployment rollback", ctx=None)
 
     _break_embedder(monkeypatch)
@@ -153,7 +148,7 @@ def test_a_degraded_recall_is_not_cached(recall_boundary, monkeypatch):
 
 def test_healthy_embedder_is_unchanged(recall_boundary, monkeypatch):
     tool, seen = recall_boundary
-    monkeypatch.setattr(server, "_embed", lambda _q: [(_q, [0.1])])
+    monkeypatch.setattr(serving_context(), 'embed', lambda _q: [(_q, [0.1])])
 
     body = tool("deployment rollback", ctx=None)
 
@@ -175,7 +170,11 @@ def test_partial_query_batch_failure_is_an_embedder_fault_and_keeps_lexical_reca
             yield [0.1]
             raise RuntimeError('provider failed after the first query row')
 
-    monkeypatch.setattr(lifecycle, '_get_model', lambda: Model())
+    from daecore.inference.model import registry
+
+    monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
+    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: Model())
+    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     body = tool(query, ctx=None)
     assert calls == [([query, 'Why did deployment fail', 'How should rollback work'], 'query')]
     assert seen['embeddings'] == [[(query, None)]]
@@ -200,10 +199,14 @@ def test_model_staging_in_progress_reraises_instead_of_degrading(
 
     def _staging(_query):
         raise ModelStagingInProgress("embedder bundle is staging")
-    monkeypatch.setattr(server, "_embed", _staging)
+    monkeypatch.setattr(serving_context(), 'embed', _staging)
 
-    with pytest.raises(ModelStagingInProgress):
-        tool("deployment rollback", ctx=None)
+    from mcp.shared.exceptions import MCPError
+
+    with pytest.raises(MCPError) as caught:
+        tool('deployment rollback', ctx=None)
+    assert caught.value.data['models_staging'] is True
+    assert caught.value.data['retryable'] is True
 
 
 def test_embedder_outage_also_marks_the_memory_channel_degraded(

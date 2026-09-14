@@ -9,8 +9,10 @@ import time
 
 from mcp.server.mcpserver import Context
 
-from daecore.server import mcp  # mcp is bound before tools is imported
-from daecore.server.attribution import telemetry_client_id
+from daecore.server.application import mcp
+
+# mcp is bound before tools is imported
+from daecore.server.attribution import extract_agent_attribution, telemetry_client_id
 from daecore.server.packets import InspectionPacket, inspection_result
 from daecore.server.tool_runtime import mcp_tool_guard
 
@@ -64,7 +66,7 @@ def inspect_memory(
             same reference and options only when more events matter. On an
             invalid continuation restart without it.
     """
-    import daecore.server as _s
+
     from daecore.evidence_identity import EvidenceIdentityError
     from daecore.memory.evidence_inspection import (
         InvalidContinuation,
@@ -77,7 +79,7 @@ def inspect_memory(
     )
     from daecore.server.search.service import execute_inspection
     t0 = time.perf_counter()
-    agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
+    agent_runtime, agent_session = extract_agent_attribution(ctx)
     stale = False
     failure = None
 

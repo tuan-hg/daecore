@@ -19,27 +19,14 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from contextvars import ContextVar
 from typing import Any, TypeVar
 
-try:
-    from mcp.shared.exceptions import McpError
-    from mcp.types import ErrorData
-except ImportError:  # pragma: no cover - exercised only under lightweight test stubs
-    class ErrorData:  # type: ignore[no-redef]
-        def __init__(self, *, code: int, message: str, data: Any | None = None):
-            self.code = code
-            self.message = message
-            self.data = data
-
-    class McpError(Exception):  # type: ignore[no-redef]
-        def __init__(self, error: ErrorData):
-            super().__init__(error.message)
-            self.error = error
+from mcp.shared.exceptions import MCPError
 
 from daecore import envconf  # noqa: E402
 from daecore.server.attribution import (  # noqa: E402
-    _PROCESS_SESSION_ID,  # noqa: F401 — shared ctx-less identity, one per process
     extract_agent_attribution,
     telemetry_client_id,
 )
+from daecore.server.lifecycle import ServingClosed, ServingWarming, get_context
 
 _T = TypeVar('_T')
 
@@ -64,17 +51,10 @@ _ACTIVE_TIMED_WORKERS = 0
 # in-process, and test callers run tools against stubbed or fast-loading
 # state where a cold singleton is not a multi-second ONNX load, so the gate
 # must never fire for them.
-_WARM_GATE_ENABLED = False
 _CONTENT_READINESS_TOOLS: set[str] = set()
 _TOOL_REQUEST: ContextVar[tuple[float, float] | None] = ContextVar(
     'daecore_tool_request', default=None,
 )
-
-
-def enable_warm_admission_gate() -> None:
-    """Arm the cold-model admission gate for recall-class tools."""
-    global _WARM_GATE_ENABLED
-    _WARM_GATE_ENABLED = True
 
 
 def _readiness_wait_budget(tool_timeout_sec: float) -> float:
@@ -85,18 +65,18 @@ def _readiness_wait_budget(tool_timeout_sec: float) -> float:
 
 async def _wait_content_path_ready_async(tool_timeout_sec: float) -> None:
     """Wait for daemon readiness without occupying the SDK thread pool."""
-    if not _WARM_GATE_ENABLED:
+    serving = get_context()
+    if not serving.readiness.begun:
         return
     try:
-        from daecore.server.readiness import get_coordinator
-
-        coordinator = get_coordinator()
+        coordinator = serving.readiness
+        coordinator.begin()
         snap = coordinator.snapshot()
-        if snap.terminal or not coordinator.begun:
+        if snap.terminal or not coordinator.begun or serving.is_warm():
             return
         budget = _readiness_wait_budget(tool_timeout_sec)
         deadline = asyncio.get_running_loop().time() + budget
-        while not snap.terminal:
+        while not snap.terminal and not serving.is_warm():
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 return
@@ -113,6 +93,9 @@ class ToolRequestMiddleware:
         params = ctx.params if isinstance(ctx.params, Mapping) else {}
         tool_name = params.get('name') if ctx.method == 'tools/call' else None
         if tool_name is None:
+            if ctx.method == 'resources/read':
+                with get_context().request():
+                    return await call_next(ctx)
             return await call_next(ctx)
 
         started = time.perf_counter()
@@ -246,7 +229,7 @@ def mcp_tool_guard(
                 except Exception:  # Observability cannot alter the completed tool result.
                     outcome = 'outcome_unavailable'
             except BaseException as exc:
-                # Every refusal the runtime raises is an `McpError`; its code
+                # Every refusal the runtime raises is an `MCPError`; its code
                 # is what tells a throttled or fenced call from a failure.
                 code = getattr(getattr(exc, 'error', None), 'code', None)
                 outcome = f'error:{type(exc).__name__}' + (
@@ -280,6 +263,22 @@ def mcp_tool_guard(
     return _decorate
 
 
+def check_content_access(tool_name: str, *, breach_check: bool = False, content_readiness: bool = False) -> None:
+    """Apply the same content guards in each transport's admitted operation."""
+    _assert_tool_store_unlocked(tool_name)
+    if breach_check:
+        _assert_recall_breach_gate(tool_name)
+    if content_readiness:
+        coordinator = get_context().readiness
+        if coordinator.begun:
+            coordinator.begin()  # A repaired initial generation may now be ready.
+        _assert_content_path_warm(tool_name)
+    from daecore.storage.fs_safety import ensure_active_config_filesystems
+
+    ensure_active_config_filesystems(get_context().config())
+    _dispatch_autonomous_forget_sweep()
+
+
 def _assert_tool_store_unlocked(tool_name: str) -> None:
     """Keep health available and refuse all content before any other probe."""
     if tool_name == 'health':
@@ -289,14 +288,14 @@ def _assert_tool_store_unlocked(tool_name: str) -> None:
     try:
         assert_unlocked()
     except StoreLockedError as exc:
-        raise McpError(ErrorData(
+        raise MCPError(
             code=MCP_TOOL_STORE_LOCKED_ERROR_CODE,
             message=str(exc),
             data={
                 'store_locked': True,
                 'recovery': 'check the OS keychain, then run `daecore doctor`',
             },
-        )) from exc
+        ) from exc
 
 
 def _assert_recall_breach_gate(tool_name: str) -> None:
@@ -310,33 +309,35 @@ def _assert_recall_breach_gate(tool_name: str) -> None:
     Fail-CLOSED on every exception path. If the breach module cannot be
     imported, the home path cannot be resolved, or the watcher raises
     an unexpected error, recall is refused via a structured
-    :class:`McpError` rather than bypassed. Bypassing the gate when its
+    :class:`MCPError` rather than bypassed. Bypassing the gate when its
     state is undecidable would let a corrupt-venv or partial-install
     state silently serve recall past tamper detection — the exact
     failure mode the gate exists to prevent.
     """
+    breach_error_type = None
     try:
-        from daecore.assurance.integrity.breach import BreachRefusedError, BreachWatcher
+        from daecore.assurance.integrity.breach import BreachRefusedError as breach_error_type
+        from daecore.assurance.integrity.breach import BreachWatcher
         from daecore.paths import home as _home
         watcher = BreachWatcher(_home())
         watcher.assert_recall_allowed()
-    except BreachRefusedError as exc:
-        raise McpError(ErrorData(
-            code=MCP_TOOL_CONFIG_ERROR_CODE,
-            message=(
-                f'{tool_name}: recall refused — integrity breach active. '
-                'Run `daecore doctor --deep` to review it. '
-                f'Detail: {exc.state.detail!r}'
-            ),
-            data={
-                'breach_active': True,
-                'kind': exc.state.kind,
-                'stream': exc.state.stream,
-                'detected_at': exc.state.detected_at,
-            },
-        )) from exc
-    except Exception as exc:  # noqa: BLE001 — fail-closed on undecidable gate
-        raise McpError(ErrorData(
+    except Exception as exc:  # Fail closed even if the integrity module cannot load.
+        if breach_error_type is not None and isinstance(exc, breach_error_type):
+            raise MCPError(
+                code=MCP_TOOL_CONFIG_ERROR_CODE,
+                message=(
+                    f'{tool_name}: recall refused — integrity breach active. '
+                    'Run `daecore doctor --deep` to review it. '
+                    f'Detail: {exc.state.detail!r}'
+                ),
+                data={
+                    'breach_active': True,
+                    'kind': exc.state.kind,
+                    'stream': exc.state.stream,
+                    'detected_at': exc.state.detected_at,
+                },
+            ) from exc
+        raise MCPError(
             code=MCP_TOOL_CONFIG_ERROR_CODE,
             message=(
                 f'{tool_name}: recall refused — breach gate could not be '
@@ -347,7 +348,7 @@ def _assert_recall_breach_gate(tool_name: str) -> None:
                 'breach_gate_undecidable': True,
                 'reason': type(exc).__name__,
             },
-        )) from exc
+        ) from exc
 
 
 # Execution reserve subtracted from the tool deadline to size the readiness
@@ -375,14 +376,14 @@ def _wait_content_path_ready(tool_timeout_sec: float) -> None:
     budget once readiness is terminal, and waits only on a coordinator the
     boot path actually began — one nobody began will never complete.
     """
-    if not _WARM_GATE_ENABLED:
+    serving = get_context()
+    if not serving.readiness.begun:
         return
     try:
-        from daecore.server.readiness import get_coordinator
-
-        coordinator = get_coordinator()
+        coordinator = serving.readiness
+        coordinator.begin()
         snap = coordinator.snapshot()
-        if not snap.terminal and coordinator.begun:
+        if not snap.terminal and coordinator.begun and not serving.is_warm():
             budget = _readiness_wait_budget(tool_timeout_sec)
             coordinator.wait(budget)
     except Exception:  # noqa: BLE001 — fail-open availability gate
@@ -404,7 +405,7 @@ def _assert_content_path_warm(tool_name: str) -> None:
     a security gate (contrast ``_assert_recall_breach_gate``) — an
     undecidable warm state must degrade to admission, never block recall.
     """
-    if not _WARM_GATE_ENABLED:
+    if not get_context().readiness.begun:
         return
     try:
         from daecore.server.readiness import (
@@ -413,10 +414,9 @@ def _assert_content_path_warm(tool_name: str) -> None:
             PHASE_FAILED,
             PHASE_READY,
             POSTURE_MODEL_FREE,
-            get_coordinator,
         )
 
-        coordinator = get_coordinator()
+        coordinator = get_context().readiness
         snap = coordinator.snapshot()
     except Exception:  # noqa: BLE001 — fail-open availability gate
         return
@@ -439,11 +439,8 @@ def _assert_content_path_warm(tool_name: str) -> None:
         # structured models-missing refusal.
         return
     try:
-        from daecore.server.lifecycle import (
-            _content_serving_cold,
-            _start_recall_path_warm,
-        )
-        cold_component = _content_serving_cold()
+
+        cold_component = get_context().cold_component()
     except Exception:  # noqa: BLE001 — fail-open availability observation
         return
     if cold_component is None:
@@ -451,19 +448,28 @@ def _assert_content_path_warm(tool_name: str) -> None:
         # (the predicate reports neither as cold): admit. An UNPRIMED reranker
         # stays a refusal because `_rerank` would prime it inline.
         return
-    if snap.phase == PHASE_READY or not coordinator.begun:
+    if snap.phase == PHASE_READY:
         # Post-readiness cold state (an index swap window, a torn-down
-        # session) — or an armed gate with no readiness owner at all: attempt
-        # a background warm. Failure to allocate that helper must not turn a
+        # session): attempt a background warm. Failure to allocate that helper must not turn a
         # known-cold path into an admitted request; the refusal below remains
         # the truthful result.
         try:
-            _start_recall_path_warm()
+            get_context().start_warm()
         except Exception:  # noqa: BLE001 — refusal still owns availability
             pass
+    raise _warming_error(tool_name, cold_component)
+
+
+def _warming_error(tool_name: str, cold_component: str) -> MCPError:
+    if cold_component == 'index':
+        return MCPError(
+            code=MCP_TOOL_WARMING_ERROR_CODE,
+            message=f'{tool_name}: the index is building; retry shortly',
+            data={'index_building': True, 'retryable': True, 'retry_after_sec': 5},
+        )
     if _models_staging():
-        raise _staging_refusal_error(tool_name, cold_component=cold_component)
-    raise McpError(ErrorData(
+        return _staging_refusal_error(tool_name, cold_component=cold_component)
+    return MCPError(
         code=MCP_TOOL_WARMING_ERROR_CODE,
         message=(
             f'{tool_name}: models are warming ({cold_component} cold); '
@@ -475,7 +481,7 @@ def _assert_content_path_warm(tool_name: str) -> None:
             'retryable': True,
             'retry_after_sec': 5,
         },
-    ))
+    )
 
 
 def _models_missing_error(
@@ -483,10 +489,10 @@ def _models_missing_error(
     *,
     detail: str | None,
     repair: str | None,
-) -> McpError:
+) -> MCPError:
     """Terminal integrity refusal: required model bytes are absent or broken."""
     repair_command = repair or 'daecore models prepare'
-    return McpError(ErrorData(
+    return MCPError(
         code=MCP_TOOL_WARMING_ERROR_CODE,
         message=(
             f'{tool_name}: required model assets are missing or failed '
@@ -499,7 +505,7 @@ def _models_missing_error(
             'repair': repair_command,
             **({'detail': detail} if detail else {}),
         },
-    ))
+    )
 
 
 def _readiness_failed_error(
@@ -508,11 +514,11 @@ def _readiness_failed_error(
     failure_class: str | None,
     detail: str | None,
     repair: str | None,
-) -> McpError:
+) -> MCPError:
     """Terminal non-model readiness refusal with its owning repair."""
     failure = failure_class or 'readiness-failed'
     repair_command = repair or 'daecore doctor'
-    return McpError(ErrorData(
+    return MCPError(
         code=MCP_TOOL_WARMING_ERROR_CODE,
         message=(
             f'{tool_name}: daemon readiness failed ({failure}); '
@@ -526,7 +532,7 @@ def _readiness_failed_error(
             'repair': repair_command,
             **({'detail': detail} if detail else {}),
         },
-    ))
+    )
 
 
 def _models_staging() -> bool:
@@ -548,7 +554,7 @@ def _staging_refusal_error(
     *,
     cold_component: str | None = None,
     detail: str | None = None,
-) -> McpError:
+) -> MCPError:
     """The one structured "models staging" refusal, from either entry point.
 
     The admission gate raises it before any singleton is touched (and knows
@@ -557,7 +563,7 @@ def _staging_refusal_error(
     retry contract, so a client handles one shape.
     """
     scope = f', {cold_component} cold' if cold_component else ''
-    return McpError(ErrorData(
+    return MCPError(
         code=MCP_TOOL_WARMING_ERROR_CODE,
         message=(
             f'{tool_name}: models staging (first-run model download in '
@@ -573,20 +579,20 @@ def _staging_refusal_error(
             **({'cold_component': cold_component} if cold_component else {}),
             **({'detail': detail} if detail else {}),
         },
-    ))
+    )
 
 
 def _dispatch_autonomous_forget_sweep() -> None:
     """Converge due erasure before the current MCP tool may read content."""
 
-    import daecore.server as _server
+
     from daecore.memory.forget import (
         due_forget_mutation_unit,
         forget_watermark,
         maybe_sweep_due,
     )
 
-    config = _server._get_config()
+    config = get_context().config()
     if not forget_watermark(config):
         return
     with due_forget_mutation_unit() as admitted:
@@ -596,10 +602,10 @@ def _dispatch_autonomous_forget_sweep() -> None:
             )
         swept = maybe_sweep_due(
             config,
-            store_factory=_server._get_memory_store,
+            store_factory=get_context().memory_store,
         )
     if swept:
-        _server._notify_projection_drainer()
+        get_context().notify_projection()
 
 
 def _enforce_public_tool_rate_limit(tool_name: str, ctx: Any | None) -> None:
@@ -609,16 +615,14 @@ def _enforce_public_tool_rate_limit(tool_name: str, ctx: Any | None) -> None:
     the limiter must keep protecting the daemon even when the authority
     cannot load.
     """
-    from daecore.server.rate_limit import check_mcp_rate_limit
-
     config = None
     try:
-        from daecore.server.lifecycle import _get_config
 
-        config = _get_config()
+
+        config = get_context().config()
     except Exception:  # noqa: BLE001 — the cap still applies with the default
         config = None
-    check_mcp_rate_limit(tool_name, ctx, config=config)
+    get_context().tool_limits.check(tool_name, ctx, config=config)
 
 
 def run_mcp_tool(
@@ -648,6 +652,7 @@ def run_mcp_tool(
         # relay give up while the daemon later completed the call.
         _wait_content_path_ready(timeout_sec)
 
+    serving = get_context()
     execution_started_at: list[float] = []
 
     def _run_body() -> _T:
@@ -666,7 +671,7 @@ def run_mcp_tool(
             f'daecore.mcp.unknown.{tool_name}',
         )
         try:
-            with operation_scope(operation_type, initiator=Initiator.MCP):
+            with serving.request(), operation_scope(operation_type, initiator=Initiator.MCP):
                 if tool_name == 'health':
                     return _run_body()
 
@@ -677,19 +682,9 @@ def run_mcp_tool(
                 with background_mutation_unit("mcp-tool-execution") as admitted:
                     if not admitted:
                         raise _mcp_admission_refused_error()
-                    _assert_tool_store_unlocked(tool_name)
-                    if breach_check:
-                        _assert_recall_breach_gate(tool_name)
-                    if content_readiness:
-                        _assert_content_path_warm(tool_name)
-                    import daecore.server as _server
-                    from daecore.storage.fs_safety import (
-                        ensure_active_config_filesystems,
+                    check_content_access(
+                        tool_name, breach_check=breach_check, content_readiness=content_readiness,
                     )
-
-                    config = _server._get_config()
-                    ensure_active_config_filesystems(config)
-                    _dispatch_autonomous_forget_sweep()
                     return _run_body()
         except OperationRefusedError as exc:
             raise _operation_refusal_error(exc) from exc
@@ -699,9 +694,9 @@ def run_mcp_tool(
         try:
             return _run_guarded()
         except Exception as exc:
-            if isinstance(exc, McpError):
+            if isinstance(exc, MCPError):
                 raise
-            known_error = _known_tool_error(tool_name, client_id, exc)
+            known_error = content_error(tool_name, client_id, exc)
             if known_error is not None:
                 raise known_error from exc
             raise
@@ -784,9 +779,9 @@ def run_mcp_tool(
     except Exception as exc:
         executor.shutdown(wait=False, cancel_futures=True)
         _release_worker_slot()
-        if isinstance(exc, McpError):
+        if isinstance(exc, MCPError):
             raise
-        known_error = _known_tool_error(tool_name, client_id, exc)
+        known_error = content_error(tool_name, client_id, exc)
         if known_error is not None:
             raise known_error from exc
         raise
@@ -800,7 +795,7 @@ def run_mcp_tool(
     return result
 
 
-def _mcp_admission_refused_error() -> McpError:
+def _mcp_admission_refused_error() -> MCPError:
     """Name the actual cause of a refused MCP admission.
 
     The mutation unit yields a bare False for two distinct causes: the
@@ -816,7 +811,7 @@ def _mcp_admission_refused_error() -> McpError:
     except Exception:  # noqa: BLE001 - the message probe must not mask the refusal
         disabled = False
     if disabled:
-        return McpError(ErrorData(
+        return MCPError(
             code=MCP_TOOL_MAINTENANCE_ERROR_CODE,
             message=(
                 'Daecore is disabled by the operator; run `daecore enable` '
@@ -826,29 +821,29 @@ def _mcp_admission_refused_error() -> McpError:
                 'disabled': True,
                 'retryable': False,
             },
-        ))
-    return McpError(ErrorData(
+        )
+    return MCPError(
         code=MCP_TOOL_MAINTENANCE_ERROR_CODE,
         message='Daecore content work is paused for installation maintenance',
         data={
             'maintenance_active': True,
             'retryable': True,
         },
-    ))
+    )
 
 
-def _operation_refusal_error(exc) -> McpError:
+def _operation_refusal_error(exc) -> MCPError:
     refusal = exc.refusal
     code = (
         MCP_TOOL_MAINTENANCE_ERROR_CODE
         if refusal.code in {"operation.maintenance_active", "operation.admission_busy"}
         else MCP_TOOL_OPERATION_REFUSED_ERROR_CODE
     )
-    return McpError(ErrorData(
+    return MCPError(
         code=code,
         message=refusal.reason,
         data=refusal.as_dict(),
-    ))
+    )
 
 
 def _resolve_timeout_seconds() -> float:
@@ -860,9 +855,9 @@ def _resolve_timeout_seconds() -> float:
             return float(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default)
 
     try:
-        import daecore.server as _server
 
-        config = _server._get_config()
+
+        config = get_context().config()
         mcp_section = getattr(config, 'mcp', None)
         cfg_timeout = getattr(mcp_section, 'tool_timeout_sec', None)
         if cfg_timeout is not None:
@@ -1019,9 +1014,8 @@ def _timeout_error(
     client_id: str,
     timeout_sec: float,
     elapsed_ms: float,
-) -> McpError:
-    return McpError(
-        ErrorData(
+) -> MCPError:
+    return MCPError(
             code=MCP_TOOL_TIMEOUT_ERROR_CODE,
             message='Daecore MCP tool timed out',
             data={
@@ -1036,15 +1030,13 @@ def _timeout_error(
                 ),
             },
         )
-    )
 
 
-def _busy_error(tool_name: str, client_id: str) -> McpError:
+def _busy_error(tool_name: str, client_id: str) -> MCPError:
     # Saturation is an immediate structured refusal (never a wait or an
     # automatic repost); the honest retry class for a full worker pool is a
     # short backoff, distinct from maintenance/build refusals.
-    return McpError(
-        ErrorData(
+    return MCPError(
             code=MCP_TOOL_BUSY_ERROR_CODE,
             message='Daecore MCP tool worker pool is saturated',
             data={
@@ -1059,10 +1051,18 @@ def _busy_error(tool_name: str, client_id: str) -> McpError:
                 ),
             },
         )
-    )
 
 
-def _known_tool_error(tool_name: str, client_id: str, exc: Exception) -> McpError | None:
+def content_error(tool_name: str, client_id: str, exc: Exception) -> MCPError | None:
+    if isinstance(exc, MCPError):
+        return exc
+    if isinstance(exc, ServingClosed):
+        return MCPError(
+            code=MCP_TOOL_MAINTENANCE_ERROR_CODE, message=str(exc),
+            data={'daemon_stopping': True, 'retryable': True},
+        )
+    if isinstance(exc, ServingWarming):
+        return _warming_error(tool_name, exc.component)
     try:
         from daecore import storage
         from daecore.inference.model.assets import ModelAssetsReadOnly
@@ -1085,8 +1085,7 @@ def _known_tool_error(tool_name: str, client_id: str, exc: Exception) -> McpErro
 
     if isinstance(exc, StoreFsUnsafeError):
         detail = ' '.join(str(exc).splitlines())
-        return McpError(
-            ErrorData(
+        return MCPError(
                 code=MCP_TOOL_CONFIG_ERROR_CODE,
                 message=f'{tool_name}: {detail}',
                 data={
@@ -1100,12 +1099,10 @@ def _known_tool_error(tool_name: str, client_id: str, exc: Exception) -> McpErro
                     ),
                 },
             )
-        )
 
     if isinstance(exc, storage.SchemaMismatchError | storage.EmbedderMismatchError):
         _emit_tool_config_error_event(tool_name, client_id, exc)
-        return McpError(
-            ErrorData(
+        return MCPError(
                 code=MCP_TOOL_CONFIG_ERROR_CODE,
                 message='Daecore MCP tool cannot use the current index',
                 data={
@@ -1119,7 +1116,6 @@ def _known_tool_error(tool_name: str, client_id: str, exc: Exception) -> McpErro
                     ),
                 },
             )
-        )
     return None
 
 
@@ -1236,13 +1232,6 @@ def _active_worker_count() -> int:
         return _ACTIVE_TIMED_WORKERS
 
 
-def _reset_tool_runtime_for_tests() -> None:
-    global _ACTIVE_TIMED_WORKERS, _WARM_GATE_ENABLED
-    with _ACTIVE_LOCK:
-        _ACTIVE_TIMED_WORKERS = 0
-    _WARM_GATE_ENABLED = False
-
-
 __all__ = [
     'MCP_TOOL_BUSY_ERROR_CODE',
     'MCP_TOOL_CONFIG_ERROR_CODE',
@@ -1250,6 +1239,8 @@ __all__ = [
     'MCP_TOOL_OPERATION_REFUSED_ERROR_CODE',
     'MCP_TOOL_TIMEOUT_HARD_EXIT_CODE',
     'MCP_TOOL_TIMEOUT_ERROR_CODE',
+    'check_content_access',
+    'content_error',
     'mcp_tool_guard',
     'run_mcp_tool',
 ]

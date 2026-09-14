@@ -10,12 +10,11 @@ corpus channel does once membership is decided.
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
-import daecore.server as server
+import daecore.server.scoping as server
 from daecore.config import ConfigError
 from daecore.retrieval import indexer
 from daecore.retrieval.searcher import SemanticSearcher
@@ -67,11 +66,6 @@ def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
 # workspaces= -> workspace_ids resolver
 # ---------------------------------------------------------------------------
 
-def _fake_global_config():
-    return SimpleNamespace(
-        is_global=True,
-        embedder_model="m",
-    )
 
 
 class TestResolveWorkspaceIds:
@@ -79,40 +73,40 @@ class TestResolveWorkspaceIds:
         root = tmp_path / 'a'
         root.mkdir()
         register_workspace(_entry('ws-a', root, 'repo-a'))
-        selection = server._resolve_workspace_ids(_fake_global_config(), cwd=str(root))
+        selection = server.resolve_workspace_selection(cwd=str(root))
         assert (selection.state, selection.workspace_ids) == ('pinned', ('ws-a',))
 
     @pytest.mark.parametrize('selector', [None, '', ' ', 'active', 'global', 'ws-a', 'repo-a', 'ws-a,ws-b', '*', [], ['']])
     def test_retired_or_malformed_scope_forms_are_refused(self, tmp_path, selector):
         register_workspace(_entry('ws-a', tmp_path / 'a', 'repo-a'))
         with pytest.raises(ValueError):
-            server._resolve_workspace_ids(_fake_global_config(), selector)
+            server.resolve_workspace_selection(selector)
 
     def test_all_compiles_only_enabled_members_including_an_empty_registry(self, tmp_path):
         from daecore.workspace.registry import set_workspace_disabled
 
-        empty = server._resolve_workspace_ids(_fake_global_config(), 'all')
+        empty = server.resolve_workspace_selection('all')
         assert (empty.state, empty.workspace_ids) == ('pinned', ())
         register_workspace(_entry('ws-a', tmp_path / 'a', 'repo-a'))
         register_workspace(_entry('ws-b', tmp_path / 'b', 'repo-b'))
-        assert server._resolve_workspace_ids(_fake_global_config(), 'all').workspace_ids == ('ws-a', 'ws-b')
+        assert server.resolve_workspace_selection('all').workspace_ids == ('ws-a', 'ws-b')
         set_workspace_disabled('ws-b', True)
-        assert server._resolve_workspace_ids(_fake_global_config(), 'all').workspace_ids == ('ws-a',)
+        assert server.resolve_workspace_selection('all').workspace_ids == ('ws-a',)
         set_workspace_disabled('ws-a', True)
-        assert server._resolve_workspace_ids(_fake_global_config(), 'all').workspace_ids == ()
+        assert server.resolve_workspace_selection('all').workspace_ids == ()
 
     def test_exact_public_names_resolve_and_partial_errors_never_widen(self, tmp_path):
         from daecore.workspace.registry import set_workspace_disabled
 
         register_workspace(_entry('ws-a', tmp_path / 'a', 'repo-a'))
         register_workspace(_entry('ws-b', tmp_path / 'b', 'repo-b'))
-        assert server._resolve_workspace_ids(_fake_global_config(), ['repo-b', 'repo-a']).workspace_ids == ('ws-a', 'ws-b')
+        assert server.resolve_workspace_selection(['repo-b', 'repo-a']).workspace_ids == ('ws-a', 'ws-b')
         for names in (['repo-a', 'unknown'], ['Repo-a'], ['ws-a'], ['repo-a', 'repo-a']):
             with pytest.raises(ValueError):
-                server._resolve_workspace_ids(_fake_global_config(), names)
+                server.resolve_workspace_selection(names)
         set_workspace_disabled('ws-b', True)
         with pytest.raises(ValueError, match='disabled'):
-            server._resolve_workspace_ids(_fake_global_config(), ['repo-a', 'repo-b'])
+            server.resolve_workspace_selection(['repo-a', 'repo-b'])
 
     def test_ambiguous_names_require_the_exact_displayed_label(self, tmp_path):
         from daecore.workspace.scope import display_label
@@ -120,10 +114,10 @@ class TestResolveWorkspaceIds:
         register_workspace(_entry('ws-a', tmp_path / 'a', 'same-name'))
         register_workspace(_entry('ws-b', tmp_path / 'b', 'same-name'))
         with pytest.raises(ValueError, match='ambiguous'):
-            server._resolve_workspace_ids(_fake_global_config(), ['same-name'])
+            server.resolve_workspace_selection(['same-name'])
         registry = load_registry()
         label = display_label(registry.get('ws-a'), registry)
-        assert server._resolve_workspace_ids(_fake_global_config(), [label]).workspace_ids == ('ws-a',)
+        assert server.resolve_workspace_selection([label]).workspace_ids == ('ws-a',)
 
 
 # ---------------------------------------------------------------------------

@@ -46,8 +46,17 @@ FAILURE_MODELS_MISSING = 'models-missing'
 FAILURE_LOCKED = 'locked'
 FAILURE_PROFILE_INVALID = 'profile-invalid'
 FAILURE_STARTUP = 'startup-failed'
+FAILURE_INDEX_UNAVAILABLE = 'index-unavailable'
 
 MODELS_MISSING_REPAIR = 'daecore models prepare'
+
+
+class IndexUnavailable(RuntimeError):
+    """No valid index was published by the initial build."""
+
+    def __init__(self, generation_token):
+        super().__init__('the first index build did not publish an index; run `daecore refresh`')
+        self.generation_token = generation_token
 
 
 @dataclass(frozen=True)
@@ -81,7 +90,9 @@ class ReadinessSnapshot:
 class ReadinessCoordinator:
     """Shared readiness state with one completion event."""
 
-    def __init__(self) -> None:
+    def __init__(self, serving) -> None:
+        self._serving = serving
+        self._stopped = False
         self._lock = threading.Lock()
         self._complete = threading.Event()
         self._phase = PHASE_PENDING
@@ -92,6 +103,7 @@ class ReadinessCoordinator:
         self._started_at: float | None = None
         self._warm_ms: int | None = None
         self._begun = False
+        self._index_failure_token = None
 
     # ------------------------------------------------------------- results
 
@@ -145,18 +157,41 @@ class ReadinessCoordinator:
         self._complete.wait(timeout=timeout_sec)
         return self.snapshot()
 
+    def stop(self) -> None:
+        """Wake pending callers without claiming a successful warm-up."""
+        with self._lock:
+            self._stopped = True
+        self._finish(
+            PHASE_FAILED, failure_class=FAILURE_STARTUP,
+            detail='the daemon is stopping',
+        )
+
     # -------------------------------------------------------------- driver
 
     def begin(self, *, locked_reason: str | None = None) -> None:
         """Resolve posture and drive the critical warm-up off the request path.
 
-        Called once by the daemon boot path after the store plane resolved.
+        Called by boot after the store plane resolved. A content request can
+        retry a failed first build after an operator publishes a new generation.
         ``locked_reason`` marks the content-blind locked mode: the boundary
         must fail with the keychain repair rather than admit recall clients.
         """
         with self._lock:
-            if self._begun:
+            if self._stopped:
                 return
+            if self._begun:
+                if self._failure_class != FAILURE_INDEX_UNAVAILABLE:
+                    return
+                from daecore.storage import index_generations as gens
+
+                index_path = self._serving.config().index_path
+                if (not gens.index_exists(index_path)
+                        or gens.generation_token(index_path) == self._index_failure_token):
+                    return
+                self._complete.clear()
+                self._phase = PHASE_PENDING
+                self._posture = self._failure_class = self._detail = self._repair = None
+                self._warm_ms = None
             self._begun = True
             self._started_at = time.monotonic()
 
@@ -191,10 +226,10 @@ class ReadinessCoordinator:
             return
 
         if not required:
-            # Never-prepared installation: memory and lexical evidence serve
-            # without model assets, so the boundary is usable now. The warm
-            # thread still runs the index-side preparation below.
+            # No prepared model contract: observation cannot begin model loads
+            # or index builds. The existing lexical/store paths remain usable.
             self._finish(PHASE_READY, posture=POSTURE_MODEL_FREE, detail=blocking_detail)
+            return
         else:
             with self._lock:
                 self._phase = PHASE_WARMING
@@ -207,7 +242,7 @@ class ReadinessCoordinator:
                     # and that time belongs to the WARMING phase — the port
                     # bind and pidfile publication must not wait on it.
                     try:
-                        missing = _missing_required_bundles()
+                        missing = _missing_required_bundles(self._serving.config().embedder_model)
                     except Exception as exc:  # noqa: BLE001 - integrity is undecidable
                         self._finish(
                             PHASE_FAILED,
@@ -228,11 +263,9 @@ class ReadinessCoordinator:
                         )
                         return
 
-                from daecore.server.lifecycle import _content_serving_cold, _warmup
-
-                _warmup()
+                self._serving.warm()
                 if required:
-                    cold = _content_serving_cold()
+                    cold = self._serving.cold_component()
                     if cold == 'recall-path':
                         # Verified bundles are installed but a critical session
                         # did not open; this is an integrity condition, not a
@@ -250,7 +283,15 @@ class ReadinessCoordinator:
                             detail='reranker unprimed after warm-up; serving fusion-only',
                         )
                     else:
-                        self._finish(PHASE_READY, posture=_warmed_posture())
+                        self._finish(PHASE_READY, posture=self._serving.warmed_posture())
+            except IndexUnavailable as exc:
+                with self._lock:
+                    self._index_failure_token = exc.generation_token
+                self._finish(
+                    PHASE_FAILED, failure_class=FAILURE_INDEX_UNAVAILABLE,
+                    detail=str(exc), repair='daecore refresh',
+                )
+                return
             except Exception as exc:  # noqa: BLE001 — classify, never crash the daemon
                 # Error classification is diagnostic and may itself cross a
                 # damaged import boundary in a partially replaced runtime.
@@ -308,13 +349,16 @@ class ReadinessCoordinator:
             except Exception:  # noqa: BLE001 — classifier warmth is best-effort
                 pass
 
-        warm_thread = threading.Thread(
-            target=_warm,
-            name='daecore-readiness-warm',
-            daemon=True,
-        )
         try:
-            warm_thread.start()
+            started = self._serving.run_background('daecore-readiness-warm', _warm)
+            if not started:
+                # A repaired generation can arrive while the previous failed
+                # driver is returning. Keep retry authority until it has left.
+                self._finish(
+                    PHASE_FAILED, failure_class=FAILURE_INDEX_UNAVAILABLE,
+                    detail='previous index warm-up is still finishing',
+                    repair='daecore refresh',
+                )
         except Exception as exc:
             # Required-model readiness must always settle. If the worker
             # cannot even start, leaving WARMING published forever would make
@@ -363,7 +407,7 @@ def _profile_state_repair() -> str:
     return PROFILE_STATE_REPAIR
 
 
-def _missing_required_bundles() -> str | None:
+def _missing_required_bundles(model_id: str) -> str | None:
     """Name the missing or unverified required bundle, or None when ready.
 
     Runs on the readiness warm thread: a stamp-miss forces a full re-hash of
@@ -374,9 +418,6 @@ def _missing_required_bundles() -> str | None:
     """
     from daecore.inference.model.assets import bundle_ready
     from daecore.inference.model.registry import embed_bundle
-    from daecore.server.lifecycle import _get_config
-
-    model_id = _get_config().embedder_model
     bundle = embed_bundle(model_id)
     if bundle is None:
         # A native/unmanaged embedder has no staged bundle to verify; the
@@ -390,21 +431,6 @@ def _missing_required_bundles() -> str | None:
     return None
 
 
-def _warmed_posture() -> str:
-    """Distinguish a fully warmed path from the qualified reranker fallback."""
-    from daecore.server import _state
-
-    with _state._singleton_lock:
-        searcher = _state._searcher
-    try:
-        if searcher is not None and searcher._rerank_requested():
-            if getattr(searcher, '_reranker_failed_at', None) is not None:
-                return POSTURE_RERANKER_FALLBACK
-    except Exception:  # noqa: BLE001 — posture detail only
-        pass
-    return POSTURE_FULL
-
-
 def _is_staging_refusal(exc: Exception) -> bool:
     """True when a warm-up failure means model bytes are absent or unstageable.
 
@@ -416,21 +442,3 @@ def _is_staging_refusal(exc: Exception) -> bool:
     from daecore.inference.model.registry import ModelStagingInProgress
 
     return isinstance(exc, ModelAssetsReadOnly | ModelStagingInProgress)
-
-
-_coordinator: ReadinessCoordinator | None = None
-_coordinator_lock = threading.Lock()
-
-
-def get_coordinator() -> ReadinessCoordinator:
-    global _coordinator
-    with _coordinator_lock:
-        if _coordinator is None:
-            _coordinator = ReadinessCoordinator()
-        return _coordinator
-
-
-def reset_coordinator_for_tests() -> None:
-    global _coordinator
-    with _coordinator_lock:
-        _coordinator = None

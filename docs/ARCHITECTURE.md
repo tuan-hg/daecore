@@ -28,15 +28,20 @@ markdown corpus (per authority workspace stanza)
        │  (distinct from config.authority.AUTHORITY_SCHEMA_VERSION)
        ▼
    retrieval.searcher.hybrid_search()  → BM25 + dense → RRF fusion → optional rerank → selected prefix
-       │                                 → optional cross-encoder rerank
        ▼
-   server.py  → MCPServer stdio
+   server.application → MCPServer HTTP and stdio
                 + fixed, hand-built recall tools (relevance + chronology +
                   recency + inspection); NO per-source tools
                 + generated-memory write/lifecycle tools
                 + diagnostic health
                 + read-only inventory resources
 ```
+
+`server.lifecycle.ServingContext` owns each daemon's models, index readers,
+memory store, watchers, and background work. Shutdown stops new work and waits
+for accepted work before closing its resources. A missed deadline keeps those
+resources available for a later close attempt. First-run search reports that
+the index is building until a valid generation is ready; health stays available.
 
 ## Execution profiles
 
@@ -150,7 +155,7 @@ root leaves   relay · paths · envconf · document_formats · filesystem_walk
               · json_records · evidence_identity · health_readiness · model_ids
               · sqlite_identity · time_utils · term · _version · _branding
               · schema_versions · subprocesses · _atomic_file · _exclusive_lock
-              (import zero daecore code; freely importable by anyone.
+              (avoid feature-package imports at module load.
               `relay` is the stdlib-only owner of the relay/daemon wire
               contract; `paths` and `time_utils` import it so the published
               relay copy and the package share one definition)
@@ -167,6 +172,16 @@ control       operations               (operation registry, admission,
                                         probe + residency decision to classify
                                         a refresh's residency — see exceptions)
 
+work          work                     (allocation, shared readers, writer
+                                        ownership, retention, bounded removal;
+                                        uses file publication and lock helpers)
+              backup · storage · transfer · setup ─→ work
+                                        (each producer decides when its final
+                                        dependency has ended)
+              CLI and service entry points supply recovery collectors and the
+              canonical-store lease to the storage janitor. The janitor runs
+              these independent owners without importing their packages.
+
 assurance     assurance ─→ operations  (durable health contracts, ledger,
                                         monitoring, and admitted repair)
               config · daemon · inference · memory · observability · retrieval
@@ -177,12 +192,13 @@ assurance     assurance ─→ operations  (durable health contracts, ledger,
                                         (canonical checkpoints include health
                                         state; restore owns the offline fence;
                                         checkpoint inspection derives keys)
-              transfer ─→ memory, operations
+              transfer ─→ daemon, memory, operations, work
                                        (continuity transfer between two
                                         installations; publication runs
                                         through the offline fence on the
                                         journal-bound rollback primitives and
-                                        validates memory's canonical records)
+                                        validates memory's canonical records;
+                                        cleanup shares the producer's locks)
 
 domain        memory ⇄ inference       (documented pair — see exceptions)
               memory ─→ assurance, inference, operations, storage, workspace
@@ -193,6 +209,8 @@ retrieval     retrieval ─→ memory, inference, storage, config, parsers,
                                         geometry)
               chunking ─→ storage      (geometry identity anchors to
                                         storage.schema hash primitives)
+              admission ─→ config      (discovery and admission share one
+                                        package and the configured ignore rules)
 
 policy        agent_use  (continuity constitution + stable policy + compiled
                            feature-owned capability guidance)
@@ -219,7 +237,6 @@ operator      doctor ─→ assurance, backup
                                         recorded in the function-local ratchet,
                                         never admitted at module level, so the
                                         cli → setup direction stays acyclic)
-
               setup ─→ security         (uninstall verifies key custody before
                                         removing canonical state and keys)
 

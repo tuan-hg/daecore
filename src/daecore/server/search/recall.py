@@ -1,13 +1,9 @@
-"""Recall retrieval: one fused corpus+memory pass over everything.
-
-Collaborators that tests patch through the ``daecore.server.search`` namespace
-(``attach_evidence``, ``_resolve_workspace_ids``, ``_workspace_selection_for``)
-are resolved through the package at call time so
-those patches keep intercepting.
-"""
+"""Rank corpus and memory in one snapshot and retain its canonical records."""
 from __future__ import annotations
 
-from daecore.server.search.corpus import _memory_hits_from_rows
+from daecore.retrieval.evidence import attach_evidence
+from daecore.server.lifecycle import get_context
+from daecore.server.scoping import resolve_workspace_selection
 from daecore.server.search.degradation import optional_observation
 
 _RECALL_CORPUS_PIPELINE = 'hybrid_rerank'
@@ -38,7 +34,7 @@ class RecallCorpusResults(list):
         self.stages = dict(stages or {})
 
 
-def _search_recall_channels(
+def search_channels(
     query_text: str,
     query_pairs,
     *,
@@ -52,27 +48,29 @@ def _search_recall_channels(
     Canonical memory remains global. Unprojected memory is reported as absent,
     and cannot enter the ranked prefix through a second retrieval.
     """
-    import daecore.server as _s
-    import daecore.server.search as _pkg
+
+
     from daecore.memory.backend_errors import MemoryQueryChanged, MemoryStoreReadError
     from daecore.retrieval.channel_fusion import RerankChannel
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.retrieval.selection import ChunkSelection
 
-    config = _s._get_config()
-    searcher = _s._get_searcher()
+    config = get_context().config()
     if result_type not in {None, 'memory', 'corpus'}:
         raise ValueError("result_type must be 'memory', 'corpus', or None")
     if result_type == 'memory':
         workspace_scope = ChunkSelection.none()
     else:
         if resolved_scoping is None:
-            resolved_scoping = _pkg._resolve_workspace_ids(config, workspace_selector, cwd=cwd)
-        workspace_scope = _pkg._workspace_selection_for(resolved_scoping, config)
+            resolved_scoping = resolve_workspace_selection(workspace_selector, cwd=cwd)
+        workspace_scope = resolved_scoping.predicate()
     query_embedding = query_pairs[0][1]
     memory_unavailable = False
     for attempt in range(2):
         try:
+            searcher = get_context().query_searcher()
+            if searcher is None:
+                raise FileNotFoundError('the search index has not been built')
             with searcher.read_snapshot(
                 workspace_ids=resolved_scoping.workspace_ids if result_type != 'memory' else (),
                 include_memory=result_type != 'corpus',
@@ -92,7 +90,7 @@ def _search_recall_channels(
                     memory_scope = ChunkSelection.none()
                 elif has_memory:
                     try:
-                        memory_backend = _s._get_memory_store().backend
+                        memory_backend = get_context().memory_store().backend
                         memory_backend.has_records()
                     except Exception:
                         # Canonical-store failure removes memory eligibility before rank.
@@ -112,7 +110,7 @@ def _search_recall_channels(
                 # The full channel headroom is handed to the Composer; the single shared
                 # budget cut happens there, on the combined relevance order.
                 corpus_results = RecallCorpusResults(
-                    _pkg.attach_evidence(
+                    attach_evidence(
                         corpus_results,
                         config,
                         pipeline=_RECALL_CORPUS_PIPELINE,
@@ -130,8 +128,6 @@ def _search_recall_channels(
                 )
 
                 if memory_unavailable:
-                    from daecore.server.search.corpus import MEMORY_STORE_UNAVAILABLE
-
                     return corpus_results, MEMORY_STORE_UNAVAILABLE, {}
                 if not has_memory:
                     # Nothing was projected for the memory channel to rank, so the fused
@@ -154,3 +150,45 @@ def _search_recall_channels(
             if attempt:
                 raise
             memory_unavailable = True
+
+
+class _MemoryStoreUnavailable:
+    """Sentinel: memory rows were RANKED but the store could not be opened.
+
+    Distinct from ``None`` (nothing projected for the memory channel to rank)
+    on purpose: the two used to share ``None``, so a transient store fault was
+    reported to the caller as ``no_memory_index_rows`` with a false instruction
+    to refresh the index.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:  # pragma: no cover — debugging aid only
+        return '<MEMORY_STORE_UNAVAILABLE>'
+
+
+MEMORY_STORE_UNAVAILABLE = _MemoryStoreUnavailable()
+
+
+def _memory_hits_from_rows(rows: list[dict], *, records: dict):
+    """Present ranked records retained by the canonical query snapshot.
+
+    Hydration cannot discover new identities, change text, or query live state
+    after ranking. A missing record is an internal invariant failure.
+    """
+    from daecore.memory.search import MemorySearchHit
+
+    hits = []
+    rank_metadata = {}
+    for row in rows:
+        memory_id = row['memory_id']
+        record = records[memory_id]
+        score = float(row['score'])
+        rank_metadata[memory_id] = {
+            key: row[key] for key in (
+                'fused_rank', 'hybrid_rank', 'rerank_score', 'search_text_id',
+                'provenance', 'provenance_count', 'score_kind',
+            ) if key in row
+        }
+        hits.append(MemorySearchHit(record=record, score=score, reasons=[f'hybrid={score:.4f}']))
+    return hits, rank_metadata

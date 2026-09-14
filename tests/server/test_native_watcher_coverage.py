@@ -1,161 +1,91 @@
+"""Consent changes update live OS watches without replacing the serving process."""
 from __future__ import annotations
 
-from daecore.workspace.identity import root_key
+import json
+from types import SimpleNamespace
+
+import pytest
+import watchdog.observers
+from watchdog.observers.polling import PollingObserver
+
+from daecore.daemon import sync_policy
+from daecore.memory import native_import
+from daecore.memory.native_import.providers import SOURCE_CLAUDE
+from daecore.observability import query_log
+from daecore.server.lifecycle import ServingContext
+from tests._helpers.serving_index import config_for_index
 
 
-def test_running_daemon_adds_a_new_native_watch_without_restart(
-    monkeypatch,
-    tmp_path,
-):
-    from daecore.server import watcher
+@pytest.fixture
+def native(tmp_path, monkeypatch):
+    roots = [tmp_path / name for name in ('existing', 'added')]
+    for root in roots:
+        root.mkdir()
+    sources = [native_import.NativeMemorySource(SOURCE_CLAUDE, root, (), f'imported:{SOURCE_CLAUDE}:test-{i}') for i, root in enumerate(roots)]
+    routes, observers = [], []
 
-    existing = tmp_path / 'existing'
-    added = tmp_path / 'added'
-    existing.mkdir()
-    added.mkdir()
-    scheduled = []
+    def observer():
+        instance = PollingObserver(timeout=0.05)
+        observers.append(instance)
+        return instance
 
-    class Observer:
-        def schedule(self, handler, path, *, recursive):
-            scheduled.append((handler, path, recursive))
-            return f'watch:{path}'
-
-        def unschedule(self, _watch):
-            raise AssertionError('no active watch should be removed')
-
-    handler = object()
-    config = object()
-    monkeypatch.setattr(watcher, '_automatic_sync_enabled', lambda: True)
-    monkeypatch.setattr(watcher._state._lifecycle_stopping, 'is_set', lambda: False)
-    monkeypatch.setattr(watcher._state, '_native_watcher_started', True)
-    monkeypatch.setattr(watcher._state, '_native_watcher_observer', Observer())
-    monkeypatch.setattr(watcher._state, '_native_watcher_handler', handler)
-    monkeypatch.setattr(watcher._state, '_native_watcher_root_config', config)
-    monkeypatch.setattr(
-        watcher._state,
-        '_native_watcher_watches',
-        {root_key(existing): 'watch:existing'},
-    )
-    monkeypatch.setattr(watcher._state, '_native_watcher_watch_count', 1)
-    monkeypatch.setattr(
-        watcher,
-        '_resolve_native_watch_specs',
-        lambda current: [(existing, True), (added, True)] if current is config else [],
-    )
-
-    watcher._ensure_native_watch_coverage()
-
-    assert scheduled == [(handler, str(added), True)]
-    assert watcher._state._native_watcher_watches == {
-        root_key(existing): 'watch:existing',
-        root_key(added): f'watch:{added}',
-    }
-    assert watcher._state._native_watcher_watch_count == 2
-    assert watcher._state._native_watcher_requested_watch_count == 2
+    monkeypatch.setattr(watchdog.observers, 'Observer', observer)
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+    monkeypatch.setattr(native_import, 'consented_native_memory_routes', lambda: list(routes))
+    with ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
+        yield serving.watchers, routes, sources, observers
+    assert all(not item.is_alive() and not item.emitters for item in observers)
 
 
-def test_first_consent_starts_the_native_observer_on_the_next_tick(
-    monkeypatch,
-):
-    from daecore.server import watcher
-
-    config = object()
-    started = []
-    monkeypatch.setattr(watcher, '_automatic_sync_enabled', lambda: True)
-    monkeypatch.setattr(watcher._state._lifecycle_stopping, 'is_set', lambda: False)
-    monkeypatch.setattr(watcher._state, '_native_watcher_started', False)
-    monkeypatch.setattr(watcher, '_get_config', lambda: config)
-    monkeypatch.setattr(
-        watcher,
-        '_start_native_memory_watcher',
-        lambda current: started.append(current),
-    )
-
-    watcher._ensure_native_watch_coverage()
-
-    assert started == [config]
+@pytest.mark.parametrize('initial_consent', [True, False])
+def test_next_tick_adds_consented_roots_to_one_live_observer(native, initial_consent):
+    watchers, routes, sources, observers = native
+    if initial_consent:
+        routes.append(sources[0])
+    watchers.reconcile_native_coverage()
+    assert len(observers) == (1 if initial_consent else 0)
+    routes[:] = sources
+    watchers.reconcile_native_coverage()
+    assert len(observers) == 1 and observers[0].is_alive()
+    assert {emitter.watch.path for emitter in observers[0].emitters} == {str(source.path) for source in sources}
+    snap = watchers.snapshot()['native_memory']
+    assert snap['watch_count'] == snap['requested_watch_count'] == 2
 
 
-def test_failed_new_watch_stays_visible_as_partial_coverage(
-    monkeypatch,
-    tmp_path,
-):
-    from daecore.server import watcher
+def test_failed_new_watch_remains_visible_and_retries(native, monkeypatch):
+    watchers, routes, sources, observers = native
+    routes.append(sources[0])
+    watchers.reconcile_native_coverage()
+    schedule = PollingObserver.schedule
 
-    root = tmp_path / 'new-source'
-    root.mkdir()
-
-    class Observer:
-        def schedule(self, _handler, _path, *, recursive):
-            assert recursive is True
+    def denied(observer, handler, path, **kwargs):
+        if path == str(sources[1].path):
             raise OSError('watch denied')
+        return schedule(observer, handler, path, **kwargs)
 
-    monkeypatch.setattr(watcher, '_automatic_sync_enabled', lambda: True)
-    monkeypatch.setattr(watcher._state._lifecycle_stopping, 'is_set', lambda: False)
-    monkeypatch.setattr(watcher._state, '_native_watcher_started', True)
-    monkeypatch.setattr(watcher._state, '_native_watcher_observer', Observer())
-    monkeypatch.setattr(watcher._state, '_native_watcher_handler', object())
-    monkeypatch.setattr(watcher._state, '_native_watcher_root_config', object())
-    monkeypatch.setattr(watcher._state, '_native_watcher_watches', {})
-    monkeypatch.setattr(watcher._state, '_native_watcher_watch_count', 0)
-    monkeypatch.setattr(watcher, '_append_native_watcher_failed', lambda _error: None)
-    monkeypatch.setattr(
-        watcher,
-        '_resolve_native_watch_specs',
-        lambda _config: [(root, True)],
-    )
-
-    watcher._ensure_native_watch_coverage()
-
-    assert watcher._state._native_watcher_watch_count == 0
-    assert watcher._state._native_watcher_requested_watch_count == 1
+    monkeypatch.setattr(PollingObserver, 'schedule', denied)
+    routes[:] = sources
+    watchers.reconcile_native_coverage()
+    snap = watchers.snapshot()['native_memory']
+    assert snap['watch_count'] == 1 and snap['requested_watch_count'] == 2
+    events = [json.loads(line) for line in query_log.reindex_log_path().read_text(encoding='utf-8').splitlines()]
+    assert any(row['kind'] == 'native_watcher_failed' and 'watch denied' in row['error'] for row in events)
+    monkeypatch.setattr(PollingObserver, 'schedule', schedule)
+    watchers.reconcile_native_coverage()
+    snap = watchers.snapshot()['native_memory']
+    assert snap['watch_count'] == snap['requested_watch_count'] == 2
+    assert len(observers) == 1
 
 
-def test_disconnected_native_root_is_unscheduled_without_a_restart(
-    monkeypatch,
-    tmp_path,
-):
-    from daecore.server import watcher
-
-    retained = tmp_path / 'retained'
-    removed = tmp_path / 'removed'
-    retained.mkdir()
-    removed.mkdir()
-    removed_watches = []
-
-    class Observer:
-        def schedule(self, _handler, _path, *, recursive):
-            raise AssertionError('every desired watch already exists')
-
-        def unschedule(self, watch):
-            removed_watches.append(watch)
-
-    config = object()
-    monkeypatch.setattr(watcher, '_automatic_sync_enabled', lambda: True)
-    monkeypatch.setattr(watcher._state._lifecycle_stopping, 'is_set', lambda: False)
-    monkeypatch.setattr(watcher._state, '_native_watcher_started', True)
-    monkeypatch.setattr(watcher._state, '_native_watcher_observer', Observer())
-    monkeypatch.setattr(watcher._state, '_native_watcher_handler', object())
-    monkeypatch.setattr(watcher._state, '_native_watcher_root_config', config)
-    monkeypatch.setattr(
-        watcher._state,
-        '_native_watcher_watches',
-        {
-            root_key(retained): 'watch:retained',
-            root_key(removed): 'watch:removed',
-        },
-    )
-    monkeypatch.setattr(
-        watcher,
-        '_resolve_native_watch_specs',
-        lambda current: [(retained, True)] if current is config else [],
-    )
-
-    watcher._ensure_native_watch_coverage()
-
-    assert removed_watches == ['watch:removed']
-    assert watcher._state._native_watcher_watches == {
-        root_key(retained): 'watch:retained',
-    }
-    assert watcher._state._native_watcher_watch_count == 1
-    assert watcher._state._native_watcher_requested_watch_count == 1
+def test_disconnected_root_stops_its_emitter_on_the_next_tick(native):
+    watchers, routes, sources, observers = native
+    routes[:] = sources
+    watchers.reconcile_native_coverage()
+    old = {emitter.watch.path: emitter for emitter in observers[0].emitters}
+    routes.pop()
+    watchers.reconcile_native_coverage()
+    assert old[str(sources[0].path)].is_alive()
+    assert not old[str(sources[1].path)].is_alive()
+    assert len(observers) == 1
+    snap = watchers.snapshot()['native_memory']
+    assert snap['watch_count'] == snap['requested_watch_count'] == 1

@@ -101,12 +101,7 @@ class TestStopped:
             'daecore.daemon.attachments.get_registry',
             lambda: types.SimpleNamespace(detached_duration_sec=lambda: 31.25),
         )
-        monkeypatch.setitem(
-            __import__('sys').modules, 'daecore.server',
-            types.SimpleNamespace(_daemon_started_mono=time.monotonic() - 2.0),
-        )
-
-        serve._record_daemon_stopped('final-detach')
+        serve._record_daemon_stopped('final-detach', started_mono=time.monotonic() - 2.0)
 
         (kind, level, fields), = emitted
         assert kind == 'lifecycle.stopped' and level == 'info'
@@ -117,14 +112,13 @@ class TestStopped:
         assert isinstance(fields['runtime_fingerprint'], str) and fields['runtime_fingerprint']
         assert isinstance(fields['pid'], int)
 
-    def test_stop_record_survives_a_missing_registry_and_server_module(self, emitted, monkeypatch):
+    def test_stop_record_survives_a_missing_registry_and_start_time(self, emitted, monkeypatch):
         from daecore.cli.daemon_commands import serve
 
         def no_registry():
             raise RuntimeError('no registry installed')
 
         monkeypatch.setattr('daecore.daemon.attachments.get_registry', no_registry)
-        monkeypatch.setitem(__import__('sys').modules, 'daecore.server', None)
 
         serve._record_daemon_stopped('user disable sentinel')
 

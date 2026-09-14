@@ -606,7 +606,6 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
             )
         with pytest.raises(StaleEvidenceReference, match='disconnected native source'):
             inspect_memory(record.id, store=store)
-        monkeypatch.setattr('daecore.server._get_memory_store', lambda: store)
         from daecore.memory.native_import import consent_state
         with store.backend.query_snapshot() as reader:
             assert _memory_page(reader, consent_state(), _terms('revoked'),

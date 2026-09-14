@@ -112,9 +112,9 @@ class RerankerWarmupTests(unittest.TestCase):
 
         s._reranker = _Stub()
         s._reranker_warmed = False
-        s._init_reranker = lambda: None
+        s.prepare_reranker = lambda: None
 
-        self.assertTrue(s._warm_reranker())
+        self.assertTrue(s.warm_reranker())
         self.assertTrue(s._reranker_warmed)
         self.assertEqual(len(calls), 1)
         query, passages, batch_size = calls[0]
@@ -138,9 +138,9 @@ class RerankerWarmupTests(unittest.TestCase):
         s._reranker = _Broken()
         s._reranker_warmed = False
         s._reranker_failed_at = None
-        s._init_reranker = lambda: None
+        s.prepare_reranker = lambda: None
 
-        self.assertFalse(s._warm_reranker())
+        self.assertFalse(s.warm_reranker())
         self.assertFalse(s._reranker_warmed)
         self.assertIsNone(s._reranker)
         self.assertIsNotNone(s._reranker_failed_at)
@@ -157,9 +157,9 @@ class RerankerWarmupTests(unittest.TestCase):
         s._reranker = _Truncated()
         s._reranker_warmed = False
         s._reranker_failed_at = None
-        s._init_reranker = lambda: None
+        s.prepare_reranker = lambda: None
 
-        self.assertFalse(s._warm_reranker())
+        self.assertFalse(s.warm_reranker())
         self.assertFalse(s._reranker_warmed)
         self.assertIsNone(s._reranker)
         self.assertIsNotNone(s._reranker_failed_at)

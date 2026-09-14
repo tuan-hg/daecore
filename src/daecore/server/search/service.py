@@ -10,6 +10,9 @@ from typing import Any
 
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.retrieval.presentation import evidence_kind, evidence_reference
+from daecore.server.lifecycle import ServingWarming, get_context
+from daecore.server.scoping import resolve_workspace_selection
+from daecore.server.search.clamps import validate_query
 from daecore.server.search.degradation import (
     CORPUS_EMBEDDER_UNAVAILABLE as _CORPUS_EMBEDDER_DEGRADATION,
 )
@@ -28,6 +31,7 @@ from daecore.server.search.degradation import (
 from daecore.server.search.degradation import (
     embed_query_or_degrade as _embed_query_or_degrade,
 )
+from daecore.server.search.recall import search_channels
 
 
 @dataclass(slots=True)
@@ -89,9 +93,9 @@ def _memory_context(
     index_degradation: str | None = None,
 ) -> dict[str, Any]:
     """Hydrate the fused memory rows and run live store-side eligibility."""
-    import daecore.server as server
+
     from daecore.retrieval.context_composer import prepare_memory_context
-    from daecore.server.search import MEMORY_STORE_UNAVAILABLE
+    from daecore.server.search.recall import MEMORY_STORE_UNAVAILABLE
 
     if request.result_type == 'corpus':
         return {
@@ -122,7 +126,7 @@ def _memory_context(
             'attempted': True,
         }
     try:
-        store = server._get_memory_store()
+        store = get_context().memory_store()
     except Exception as exc:  # noqa: BLE001 - corpus can still answer
         context = _memory_unavailable(
             'memory_store_unavailable',
@@ -289,23 +293,23 @@ def execute_search(
     """Run one current-state relevance request through the fused authority."""
     if request.mode != 'search':
         raise ValueError('execute_search requires search mode')
-    import daecore.server as server
+
     from daecore.retrieval.context_composer import (
         compose_context_bundle,
     )
     from daecore.time_utils import utc_now
 
     started = time.perf_counter()
-    query = server._clamp_query(request.query or '')
+    query = validate_query(request.query or '')
     operation_now = utc_now()
-    config = server._get_config()
+    config = get_context().config()
     if request.result_type == 'memory':
         corpus_selection = None
         resolved_scoping = None
     else:
         try:
-            resolved_scoping = server._resolve_workspace_ids(
-                config, request.workspaces, cwd=request.cwd,
+            resolved_scoping = resolve_workspace_selection(
+                request.workspaces, cwd=request.cwd,
             )
         except ValueError as exc:
             return RetrievalExecution(
@@ -332,7 +336,7 @@ def execute_search(
 
     try:
         corpus_results, memory_hits, memory_rank_metadata = (
-            server._search_recall_channels(
+            search_channels(
                 query,
                 query_pairs,
                 cwd=request.cwd,
@@ -341,6 +345,10 @@ def execute_search(
                 result_type=request.result_type,
             )
         )
+    except ServingWarming:
+        # The request adapter publishes the same retryable refusal as startup
+        # admission. Cold resources do not mean a search found no evidence.
+        raise
     except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolUnavailable) as exc:
         return RetrievalExecution(
             request=request, query=query, operation_now=operation_now,
@@ -545,11 +553,10 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
     """Resolve one exact typed reference without models, logs, or mutation."""
     if request.mode != 'inspect':
         raise ValueError('execute_inspection requires inspect mode')
-    import daecore.server as server
+
     from daecore import storage
     from daecore.evidence_identity import EvidenceKind, require_kind
     from daecore.memory.evidence_inspection import inspect_memory
-    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.storage.index_generations import index_exists
 
     started = time.perf_counter()
@@ -561,36 +568,23 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
     )
 
     store = None
-    owned_store = None
-    index_connection = None
-    try:
-        if parsed.kind in {EvidenceKind.MEMORY, EvidenceKind.IMPORTED}:
-            # Reuse an already-open daemon store without constructing anything.
-            # If it has not been opened, use the store's explicit recovery-ro
-            # mode: no key minting, schema writes, due-work sweep, or hold write.
-            from daecore.server import _state
+    from contextlib import ExitStack
 
-            store = _state._memory_store
-            if store is None:
-                try:
-                    owned_store = MemoryStore(
-                        server._get_config(),
-                        create=False,
-                        recovery_ro=True,
-                    )
-                except StoreNotProvisionedError:
-                    owned_store = None
-                store = owned_store
+    index_connection = None
+    with ExitStack() as readers:
+        if parsed.kind in {EvidenceKind.MEMORY, EvidenceKind.IMPORTED}:
+            store = readers.enter_context(get_context().inspection_store())
         else:
-            # Never call `_get_searcher()` here. Its first-access path may
-            # publish a placeholder and start a rebuild. Inspection opens only
+            # Never construct a searcher here. Its first-access path may
+            # start a rebuild. Inspection opens only
             # the already-published generation through the read-only boundary.
-            config = server._get_config()
+            config = get_context().config()
             if index_exists(config.index_path):
                 index_connection = storage.open_db_readonly(
                     config.index_path,
                     allow_wal=True,
                 )
+                readers.callback(index_connection.close)
         payload = inspect_memory(
             reference,
             store=store,
@@ -598,11 +592,6 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
             include_bodies=request.include_bodies,
             cursor=request.cursor,
         )
-    finally:
-        if index_connection is not None:
-            index_connection.close()
-        if owned_store is not None:
-            owned_store.close()
     response = RetrievalResponse.success_inspection(request, payload)
     return RetrievalExecution(
         request=request,

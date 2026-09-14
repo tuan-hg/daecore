@@ -17,8 +17,12 @@ import time
 
 from mcp.server.mcpserver import Context
 
-from daecore.server import mcp  # mcp is bound before tools is imported
-from daecore.server.attribution import telemetry_client_id
+from daecore.server.application import mcp
+
+# mcp is bound before tools is imported
+from daecore.server.attribution import extract_agent_attribution, telemetry_client_id
+from daecore.server.attribution import request_cwd as extract_request_cwd
+from daecore.server.lifecycle import get_context
 from daecore.server.packets import (
     ActivityPacket,
     PendingToolResult,
@@ -29,6 +33,8 @@ from daecore.server.packets import (
     recall_packet,
     timeline_packet,
 )
+from daecore.server.scoping import resolve_request_workspace, resolve_workspace_selection
+from daecore.server.search.clamps import validate_query
 from daecore.server.tool_runtime import mcp_tool_guard
 
 # Codes a caller can act on by retrying (after restarting without a cursor,
@@ -136,7 +142,7 @@ def recall(
             old source bytes. Unsupported periods are disclosed as gaps.
             Omit for current evidence; use the timeline for dated browsing.
     """
-    import daecore.server as _s
+
     from daecore.observability import query_log
     from daecore.retrieval.context_composer import (
         DEFAULT_FOCUS,
@@ -149,7 +155,7 @@ def recall(
 
     operation_now = utc_now()
     try:
-        query = _s._clamp_query(query)
+        query = validate_query(query)
     except ValueError as e:
         return _invalid_request(str(e), started=t0)
     resolved_focus = str(focus or DEFAULT_FOCUS).strip().lower()
@@ -161,8 +167,8 @@ def recall(
     # resolve to the default yet would read as declared intent, while a caller
     # who deliberately typed `"general"` would read as having declared none.
     focus_explicit = focus is not None and resolved_focus != DEFAULT_FOCUS
-    agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
-    request_cwd = _s._extract_request_cwd(ctx)
+    agent_runtime, agent_session = extract_agent_attribution(ctx)
+    request_cwd = extract_request_cwd(ctx)
 
     as_of_dt = None
     if as_of is not None:
@@ -204,7 +210,7 @@ def recall(
         try:
             selected, outside = resolve_selected_as_of(
                 execution.selected_items, as_of_dt,
-                lambda: _s._get_memory_store(prepare=False), now=operation_now,
+                lambda: get_context().memory_store(prepare=False), now=operation_now,
             )
             bundle = compose_context_bundle(
                 query, selected,
@@ -248,7 +254,7 @@ def recall(
     try:
         packet = recall_packet(
             response=execution.response, bundle=bundle, as_of_status=as_of_status,
-            index_building=not bundle['items'] and _s.index_build_in_progress(),
+            index_building=not bundle['items'] and get_context().index_build_in_progress(),
             duration_ms=(time.perf_counter() - t0) * 1000,
         )
     except CompositionBudgetExceeded:
@@ -414,7 +420,6 @@ def recall(
     return result
 
 
-
 def _make_timeline_recall_tool():
     """Build chronological keyword pagination independently of relevance recall."""
     @mcp_tool_guard('recall_timeline', breach_check=True, content_readiness=True)
@@ -429,7 +434,6 @@ def _make_timeline_recall_tool():
     ) -> TimelinePacket:
         import dataclasses
 
-        import daecore.server as server
         from daecore.memory.native_import import consent_state
         from daecore.server.scoping import _load_registry_or_none
         from daecore.server.search.timeline import TimelineError, timeline_page
@@ -441,21 +445,20 @@ def _make_timeline_recall_tool():
                                                code=code, error=message, retryable=code in _RETRYABLE_CODES))
 
         try:
-            cwd = server._extract_request_cwd(ctx)
-            config = server._get_config()
-            selection = server._resolve_workspace_ids(config, workspaces, cwd=cwd)
+            cwd = extract_request_cwd(ctx)
+            selection = resolve_workspace_selection(workspaces, cwd=cwd)
 
             def policy_snapshot():
                 registry = _load_registry_or_none()
                 if registry is None:
                     raise TimelineError('timeline_unavailable', 'the workspace registry could not be read')
-                if server._resolve_workspace_ids(config, workspaces, cwd=cwd) != selection:
+                if resolve_workspace_selection(workspaces, cwd=cwd) != selection:
                     raise TimelineError('cursor_stale', 'workspace access changed; restart without a cursor')
                 return {'registry': dataclasses.asdict(registry), 'consent': consent_state()}
 
-            store = server._get_memory_store(prepare=False)
+            store = get_context().memory_store(prepare=False)
             page = timeline_page(
-                query, searcher=server._get_searcher(allow_build=False), memory_backend=store.backend if store else None,
+                query, searcher=get_context().searcher(allow_build=False), memory_backend=store.backend if store else None,
                 selection=selection, policy_snapshot=policy_snapshot, from_date=from_date,
                 to_date=to_date, direction=direction, cursor=cursor,
             )
@@ -517,7 +520,6 @@ def _make_recent_context_tool():
     def _tool(ctx: Context | None = None) -> ActivityPacket:
         import dataclasses
 
-        import daecore.server as server
         from daecore.memory.native_import import consent_state
         from daecore.server.scoping import CorpusWorkspaceSelection, _load_registry_or_none
         from daecore.server.search.recent_context import ActivityChanged, recent_context_snapshot
@@ -532,23 +534,23 @@ def _make_recent_context_tool():
                                                code=code, error=message, retryable=code in _RETRYABLE_CODES))
 
         try:
-            cwd = server._extract_request_cwd(ctx)
-            scope = server._resolve_request_workspace(cwd)
+            cwd = extract_request_cwd(ctx)
+            scope = resolve_request_workspace(cwd)
             selection = (CorpusWorkspaceSelection.pinned(scope.workspace_id) if scope.resolved
                          else CorpusWorkspaceSelection.unresolved(scope.reason, scope.display_name))
 
             def policy_snapshot():
-                if server._resolve_request_workspace(cwd) != scope:
+                if resolve_request_workspace(cwd) != scope:
                     raise ActivityChanged('workspace access changed; retry the request')
                 registry = _load_registry_or_none()
                 return {'registry': dataclasses.asdict(registry) if registry is not None else None,
                         'consent': consent_state()}
 
-            store = server._get_memory_store(prepare=False)
+            store = get_context().memory_store(prepare=False)
             searcher = None
             if selection.workspace_ids:
                 try:
-                    searcher = server._get_searcher(allow_build=False)
+                    searcher = get_context().searcher(allow_build=False)
                 except (OSError, EncryptedDbUnavailable, SchemaMismatchError, EmbedderMismatchError, *DB_ERRORS):
                     # Current activity can still read canonical memory when
                     # the independently derived corpus index cannot be opened.

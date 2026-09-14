@@ -6,10 +6,8 @@ census covers autonomous work that can outlive a request or start without one.
 
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
 
-from daecore.server import lifecycle
 from tests.architecture import _census
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -79,38 +77,25 @@ def test_erasure_entrypoints_share_the_memory_owned_quiescence_unit():
         encoding='utf-8'
     )
     assert 'erasure_startup_convergence' in transport
-    assert '_get_memory_store()' in transport
-
-
-def test_both_automatic_index_build_workers_use_the_guarded_runner():
-    for worker in (
-        lifecycle._background_rebuild_worker,
-        lifecycle._background_first_build,
-    ):
-        assert "_run_automatic_index_build()" in inspect.getsource(worker)
+    assert 'get_context().memory_store()' in transport
 
 
 def test_maintenance_quiescence_route_remains_registered():
-    source = (ROOT / "src/daecore/server/transport.py").read_text(encoding="utf-8")
-    assert "Route(\n                '/admin/maintenance/quiesce'" in source
-    assert "Route(\n                '/admin/maintenance/reopen'" in source
-    assert "quiescence.request_quiescence(" in source
-    assert "quiescence.wait_for_quiescence(" in source
-    assert source.index("maintenance = await maintenance_cache.get()") < source.index(
-        "controller.is_accepting_requests()"
-    )
+    from starlette.applications import Starlette
+
+    from daecore.server.transport import wrap_http_app
+
+    base = Starlette()
+    wrap_http_app(base)
+    routes = {route.path: route for route in base.routes}
+    for path in ('/admin/maintenance/quiesce', '/admin/maintenance/reopen'):
+        assert routes[path].methods == {'POST'}
+        assert callable(routes[path].endpoint)
 
 
-def test_boot_mutations_finish_before_http_bind_can_accept_maintenance():
-    source = (ROOT / "src/daecore/server/transport.py").read_text(encoding="utf-8")
-    run_http = inspect.getsource(__import__("daecore.server.transport", fromlist=["run_http"]).run_http)
-
-    assert run_http.index(
-        "_common_boot(start_lifecycle_services=True)"
-    ) < run_http.index("mod.mcp.run(")
-    assert source.index(
-        "def _common_boot(*, start_lifecycle_services: bool = True)"
-    ) < source.index("def run_http(")
+# Execution and ordering are proved through serving in test_first_build_async,
+# test_boot_wiring and test_maintenance_quiesce_route; source spellings do not
+# establish that a worker or an HTTP request actually respects admission.
 
 
 def test_maintenance_fence_uses_only_public_launcher_control_surface():

@@ -493,7 +493,7 @@ class ReembedOnlyTests(unittest.TestCase):
 class RerankerImportPathTests(unittest.TestCase):
     """Reranker module path uses `daecore.<name>`, not bare `<name>`.
 
-    `searcher._init_reranker` (and adjacent paths) once used bare
+    `searcher.prepare_reranker` (and adjacent paths) once used bare
     `from indexer import ...` and `from lora_reranker import ...`
     imports. That works in source-tree dev runs (where the package
     dir is on `sys.path`) and silently fails under

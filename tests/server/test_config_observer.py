@@ -28,6 +28,7 @@ from daecore.server.config_observer import (
     ConfigObserver,
     start_config_observer,
 )
+from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.watcher_state import read_corpus_pause
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 from tests._authority_fixtures import write_authority
@@ -82,6 +83,7 @@ class _Recorder:
 
 def _observer(recorder: _Recorder) -> ConfigObserver:
     return ConfigObserver(
+        serving=serving_context(),
         baseline_doc=load_authority_document(),
         rebuild_workspace=recorder.rebuild_workspace,
         rebuild_all=recorder.rebuild_all,
@@ -92,6 +94,44 @@ def _observer(recorder: _Recorder) -> ConfigObserver:
 def _settle(observer: ConfigObserver, ticks: int = 3) -> None:
     for _ in range(ticks):
         observer.poll()
+
+
+def test_a_running_configuration_rebuild_holds_its_serving_lifetime(_home, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    from daecore.server.lifecycle import close_serving
+
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    monkeypatch.setattr('daecore.daemon.sync_policy.read_sync_policy', lambda: SimpleNamespace(automatic=True))
+    serving = serving_context()
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def rebuild(_scope):
+        entered.set()
+        assert release.wait(5)
+        # Shutdown cannot close this configuration while the accepted worker
+        # still uses it and completes its bookkeeping.
+        assert serving.config().authority_geometry_hash
+        finished.set()
+        return True
+
+    observer = ConfigObserver(
+        serving=serving, baseline_doc=load_authority_document(),
+        rebuild_workspace=rebuild, rebuild_all=lambda: True,
+    )
+    observer.dispatch_scope('ws-a')
+    try:
+        assert entered.wait(5)
+        with pytest.raises(ExceptionGroup, match='shutdown is incomplete'):
+            serving.close(timeout=0.01)
+        assert not finished.is_set()
+    finally:
+        release.set()
+        observer.wait_idle(5)
+        close_serving()
+    assert finished.is_set()
 
 
 def _receipts() -> list[dict]:
@@ -165,6 +205,7 @@ def test_boot_baseline_does_not_consume_a_file_that_advanced_before_observer_sta
     )
     recorder = _Recorder()
     observer = ConfigObserver(
+        serving=serving_context(),
         baseline_doc=boot_doc,
         rebuild_workspace=recorder.rebuild_workspace,
         rebuild_all=recorder.rebuild_all,
@@ -183,7 +224,6 @@ def test_daemon_start_queues_offline_policy_drift_for_cached_rebuild(
     cold-start convergence must compare it with the served generation rather
     than wait for another editor save that may never come."""
     from daecore.config import application
-    from daecore.server import watcher
 
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))
@@ -195,17 +235,17 @@ def test_daemon_start_queues_offline_policy_drift_for_cached_rebuild(
         lambda _self, _doc, _registry: False,
     )
     monkeypatch.setattr(
-        watcher,
-        '_rebuild_workspace_for_policy_change',
+        serving_context().watchers,
+        'rebuild_workspace',
         recorder.rebuild_workspace,
     )
     monkeypatch.setattr(
-        watcher,
-        '_rebuild_all_for_config_change',
+        serving_context().watchers,
+        'rebuild_all',
         recorder.rebuild_all,
     )
 
-    observer = start_config_observer()
+    observer = start_config_observer(serving=serving_context())
     assert observer is not None
     observer.wait_idle()
 
@@ -223,7 +263,6 @@ def test_daemon_config_rebuild_owns_registered_watcher_authority(
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
-    from daecore.server import watcher
 
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))
@@ -244,13 +283,13 @@ def test_daemon_config_rebuild_owns_registered_watcher_authority(
         return True
 
     monkeypatch.setattr(
-        watcher,
-        '_rebuild_workspace_for_policy_change',
+        serving_context().watchers,
+        'rebuild_workspace',
         lambda _scope: pytest.fail('boot drift must use one global build'),
     )
-    monkeypatch.setattr(watcher, '_rebuild_all_for_config_change', _rebuild_all)
+    monkeypatch.setattr(serving_context().watchers, 'rebuild_all', _rebuild_all)
 
-    observer = start_config_observer()
+    observer = start_config_observer(serving=serving_context())
     assert observer is not None
     observer.wait_idle()
 
@@ -277,6 +316,7 @@ def test_expected_rebuild_admission_refusal_defers_without_latching(
 
     monkeypatch.setattr(quiescence, 'background_mutation_unit', _refused)
     observer = ConfigObserver(
+        serving=serving_context(),
         baseline_doc=load_authority_document(),
         rebuild_workspace=lambda scope: calls.append(scope) or True,
         rebuild_all=lambda: calls.append('*') or True,
@@ -305,7 +345,7 @@ def test_daemon_start_custodies_the_exact_valid_offline_edit(
         lambda _self, _doc, _registry: True,
     )
 
-    observer = start_config_observer()
+    observer = start_config_observer(serving=serving_context())
 
     assert observer is not None
     assert (home() / 'daecore.toml.last-valid').read_bytes() == payload
@@ -319,7 +359,6 @@ def test_daemon_start_does_not_auto_build_current_or_hard_staged_config(
     _home, monkeypatch, hard_pending, corpus_applied, expected_builds,
 ):
     from daecore.config import application
-    from daecore.server import watcher
 
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))
@@ -333,17 +372,17 @@ def test_daemon_start_does_not_auto_build_current_or_hard_staged_config(
         lambda _self, _doc, _registry: corpus_applied,
     )
     monkeypatch.setattr(
-        watcher,
-        '_rebuild_workspace_for_policy_change',
+        serving_context().watchers,
+        'rebuild_workspace',
         recorder.rebuild_workspace,
     )
     monkeypatch.setattr(
-        watcher,
-        '_rebuild_all_for_config_change',
+        serving_context().watchers,
+        'rebuild_all',
         recorder.rebuild_all,
     )
 
-    observer = start_config_observer()
+    observer = start_config_observer(serving=serving_context())
     assert observer is not None
     observer.wait_idle()
 
@@ -664,6 +703,7 @@ def test_invalid_file_at_startup_is_observed_from_empty_baseline(_home):
     active.write_text('schema_version = 2\nthis is [not toml', encoding='utf-8')
     recorder = _Recorder()
     observer = ConfigObserver(
+        serving=serving_context(),
         baseline_doc=None,
         rebuild_workspace=recorder.rebuild_workspace,
         rebuild_all=recorder.rebuild_all,
@@ -686,6 +726,7 @@ def test_failed_rebuild_remains_pending_and_retries(_home):
         return len(attempts) > 1
 
     observer = ConfigObserver(
+        serving=serving_context(),
         baseline_doc=load_authority_document(),
         rebuild_workspace=rebuild,
         rebuild_all=lambda: True,
@@ -714,6 +755,7 @@ def test_failed_automatic_rebuild_stops_at_a_durable_manual_boundary(_home):
     attempts: list[str] = []
 
     observer = ConfigObserver(
+        serving=serving_context(),
         baseline_doc=load_authority_document(),
         rebuild_workspace=lambda scope: attempts.append(scope) or False,
         rebuild_all=lambda: False,
@@ -753,6 +795,7 @@ def test_sync_off_parks_a_failed_retry_until_automatic_sync_resumes(_home):
         return len(attempts) > 1
 
     observer = ConfigObserver(
+        serving=serving_context(),
         baseline_doc=load_authority_document(),
         rebuild_workspace=rebuild,
         rebuild_all=lambda: True,

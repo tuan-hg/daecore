@@ -15,6 +15,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.server.lifecycle import get_context
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -104,7 +106,9 @@ class ServerWrapperTests:
 
     def test_mcp_v2_client_info_gets_its_own_bucket(self):
         info = SimpleNamespace(client_info=SimpleNamespace(name='Codex CLI'))
-        session = SimpleNamespace(client_params=info, _daecore_session_id='session-1')
+        session = SimpleNamespace(client_params=info, _connection=SimpleNamespace(
+            protocol_version='2025-06-18', state={'daecore_episode': 'session-1'},
+        ))
         ctx = SimpleNamespace(session=session)
 
         assert server_rate_limit._client_id(ctx) == 'codex-cli:session-1'
@@ -113,28 +117,31 @@ class ServerWrapperTests:
         from daecore.server.tool_runtime import run_mcp_tool
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setenv('DAECORE_MCP_RATE_LIMIT_PER_MIN', '1')
-        server_rate_limit._LIMITERS.clear()
         assert run_mcp_tool('health', None, lambda: 'ok') == 'ok'
 
-        with pytest.raises(server_rate_limit.McpError) as exc_info:
+        with pytest.raises(server_rate_limit.MCPError) as exc_info:
             run_mcp_tool('health', None, lambda: 'ok')
 
-        err = exc_info.value.error
+        err = exc_info.value
         assert err.code == server_rate_limit.RATE_LIMIT_ERROR_CODE
         assert err.data['tool'] == 'health'
         assert err.data['retry_after_ms'] > 0
         events = (tmp_path / 'mcp_events.jsonl').read_text(encoding='utf-8')
         assert 'rate_limited' in events
 
+        from daecore.server.lifecycle import close_serving
+
+        close_serving()
+        assert run_mcp_tool('health', None, lambda: 'new serving lifetime') == 'new serving lifetime'
+
     def test_wrapper_uses_config_limit_when_env_absent(self, monkeypatch):
         monkeypatch.delenv('DAECORE_MCP_RATE_LIMIT_PER_MIN', raising=False)
-        server_rate_limit._LIMITERS.clear()
         cfg = SimpleNamespace(mcp=SimpleNamespace(rate_limit_per_min=2))
 
-        server_rate_limit.check_mcp_rate_limit('recall', None, config=cfg)
-        server_rate_limit.check_mcp_rate_limit('recall', None, config=cfg)
-        with pytest.raises(server_rate_limit.McpError):
-            server_rate_limit.check_mcp_rate_limit('recall', None, config=cfg)
+        get_context().tool_limits.check('recall', None, config=cfg)
+        get_context().tool_limits.check('recall', None, config=cfg)
+        with pytest.raises(server_rate_limit.MCPError):
+            get_context().tool_limits.check('recall', None, config=cfg)
 
 
 class BucketLifecycleTests:

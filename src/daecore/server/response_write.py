@@ -30,6 +30,9 @@ class ResponseWrite:
     """One request, bound before serialization and consumed after its final write."""
 
     def __init__(self):
+        from daecore.server.lifecycle import existing_context
+
+        self._serving = existing_context()
         self.response_id = "resp_" + uuid.uuid4().hex
         self._lock = threading.Lock()
         self._closed = False
@@ -120,13 +123,12 @@ class ResponseWrite:
             return
         await self._record(prepared[2])
 
-    @staticmethod
-    async def _record(recalled):
+    async def _record(self, recalled):
         from daecore.server.return_credit import record_written
 
         try:
             with anyio.CancelScope(shield=True):
-                await anyio.to_thread.run_sync(record_written, recalled)
+                await anyio.to_thread.run_sync(record_written, recalled, self._serving)
         except Exception:
             # A failed worker admission cannot retract the transport write.
             pass

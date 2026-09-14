@@ -1,122 +1,104 @@
-"""Session-identity precedence for MCP request attribution."""
+"""Attribution stays stable across real SDK request proxies and concurrency."""
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
+import pytest
+from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSIONS
+
 from daecore.server import attribution
+from tests._helpers.mcp_context import request_context
 
 
-def _meta_ctx(episode=None, extra_cls=True):
-    """ctx whose request_context.meta carries daecore/episode in model_extra."""
-    extra = {} if episode is None else {attribution.EPISODE_META_KEY: episode}
-    meta = SimpleNamespace(model_extra=extra) if extra_cls else extra
-    request_context = SimpleNamespace(meta=meta)
+@pytest.mark.parametrize('version', HANDSHAKE_PROTOCOL_VERSIONS + MODERN_PROTOCOL_VERSIONS)
+def test_relay_episode_takes_precedence_on_every_supported_protocol(version):
+    ctx, connection = request_context('Claude  Code', version=version, meta={attribution.EPISODE_META_KEY: 'ep-a'})
+    assert attribution.extract_agent_attribution(ctx) == ('claude-code', 'ep-a')
+    assert attribution.CONNECTION_STATE_KEY not in connection.state
+
+
+@pytest.mark.parametrize('episode,expected', [('ep-dict', 'ep-dict'), ('x' * 500, 'x' * 128), ('  ', attribution.UNATTRIBUTED_SESSION)])
+def test_episode_dict_bounds_and_absence(episode, expected):
+    ctx, _ = request_context(version=MODERN_PROTOCOL_VERSIONS[0])
+    ctx.request_context.meta = {attribution.EPISODE_META_KEY: episode}
+    assert attribution.extract_agent_attribution(ctx)[1] == expected
+
+
+@pytest.mark.parametrize('meta,expected', [
+    ({attribution.CWD_META_KEY: 'C:/work/project'}, 'C:/work/project'),
+    ({attribution.CWD_META_KEY: '  '}, None),
+    ({attribution.CWD_META_KEY: 42}, None),
+    ({}, None),
+    (None, None),
+    (SimpleNamespace(model_extra={attribution.CWD_META_KEY: 'C:/not-request-metadata'}), None),
+])
+def test_workspace_path_comes_only_from_the_sdk_request_metadata(meta, expected):
+    ctx, _ = request_context()
+    ctx.request_context.meta = meta
+    assert attribution.request_cwd(ctx) == expected
+
+
+def test_workspace_path_without_an_active_sdk_request_is_unresolved():
+    from mcp.server.mcpserver import Context
+
+    assert attribution.request_cwd(None) is None
+    assert attribution.request_cwd(Context()) is None
+
+
+def test_workspace_path_survives_real_request_metadata_decoding():
+    from mcp.types import RequestParams
+
+    params = RequestParams.model_validate({'_meta': {'progressToken': 7, 'cwd': 'C:/projects/workspace'}})
+    ctx, _ = request_context(meta=params.meta)
+    assert attribution.request_cwd(ctx) == 'C:/projects/workspace'
+
+
+@pytest.mark.parametrize('version', HANDSHAKE_PROTOCOL_VERSIONS)
+def test_handshake_identity_survives_new_request_proxies(version):
+    first, connection = request_context(version=version)
+    second, _ = request_context(version=version, connection=connection)
+    other, _ = request_context(version=version)
+    identity = attribution.extract_agent_attribution(first)[1]
+    assert attribution.extract_agent_attribution(second)[1] == identity
+    assert connection.state[attribution.CONNECTION_STATE_KEY] == identity
+    assert attribution.extract_agent_attribution(other)[1] != identity
+
+
+@pytest.mark.parametrize('version', MODERN_PROTOCOL_VERSIONS + ('future-version',))
+def test_non_handshake_requests_never_mint_a_connection_episode(version):
+    ctx, connection = request_context(version=version)
+    assert attribution.extract_agent_attribution(ctx)[1] == attribution.UNATTRIBUTED_SESSION
+    assert attribution.CONNECTION_STATE_KEY not in connection.state
+
+
+def test_missing_connection_fails_closed_without_stamping_the_proxy():
     session = SimpleNamespace(client_params=None)
-    return SimpleNamespace(session=session, request_context=request_context)
+    ctx = SimpleNamespace(session=session, request_context=None)
+    assert attribution.extract_agent_attribution(ctx) == ('unknown', attribution.UNATTRIBUTED_SESSION)
+    assert vars(session) == {'client_params': None}
 
 
-def _conn_ctx(protocol_version, state=None, episode=None):
-    conn = SimpleNamespace(protocol_version=protocol_version, state=state)
-    session = SimpleNamespace(client_params=None, _connection=conn)
-    ctx = _meta_ctx(episode=episode)
-    ctx.session = session
-    return ctx
+def test_ctx_less_identity_is_process_scoped():
+    first = attribution.extract_agent_attribution(None)
+    assert first[0] == 'unknown'
+    assert first == attribution.extract_agent_attribution(None)
+    assert first[1] != attribution.UNATTRIBUTED_SESSION
 
 
-class EpisodePrecedenceTests:
-    def test_relay_episode_wins_over_everything(self):
-        ctx = _conn_ctx('2025-06-18', state={}, episode='ep-abc')
-        _, session = attribution.extract_agent_attribution(ctx)
-        assert session == 'ep-abc'
+def test_concurrent_requests_mint_one_connection_episode(monkeypatch):
+    first, connection = request_context()
+    second, _ = request_context(connection=connection)
+    barrier = threading.Barrier(2)
+    generate = uuid.uuid4
 
-    def test_episode_read_from_plain_dict_meta(self):
-        ctx = _meta_ctx(episode='ep-dict', extra_cls=False)
-        _, session = attribution.extract_agent_attribution(ctx)
-        assert session == 'ep-dict'
+    def competing():
+        result = generate()
+        barrier.wait(5)
+        return result
 
-    def test_blank_episode_ignored(self):
-        ctx = _conn_ctx('2026-07-28', state={}, episode='   ')
-        _, session = attribution.extract_agent_attribution(ctx)
-        assert session == attribution.UNATTRIBUTED_SESSION
-
-    def test_overlong_episode_truncated(self):
-        ctx = _meta_ctx(episode='x' * 500)
-        _, session = attribution.extract_agent_attribution(ctx)
-        assert session == 'x' * 128
-
-
-class ConnectionScratchTests:
-    def test_legacy_connection_state_is_stamped_once(self):
-        state = {}
-        ctx = _conn_ctx('2025-06-18', state=state)
-        _, first = attribution.extract_agent_attribution(ctx)
-        _, second = attribution.extract_agent_attribution(ctx)
-        assert first == second
-        assert state[attribution.CONNECTION_STATE_KEY] == first
-
-    def test_two_legacy_connections_get_distinct_sessions(self):
-        _, a = attribution.extract_agent_attribution(_conn_ctx('2025-06-18', state={}))
-        _, b = attribution.extract_agent_attribution(_conn_ctx('2025-06-18', state={}))
-        assert a != b
-
-    def test_modern_connection_never_uses_scratch(self):
-        state = {}
-        ctx = _conn_ctx('2026-07-28', state=state)
-        _, session = attribution.extract_agent_attribution(ctx)
-        assert session == attribution.UNATTRIBUTED_SESSION
-        assert attribution.CONNECTION_STATE_KEY not in state
-
-    def test_unusable_state_falls_closed(self):
-        ctx = _conn_ctx('2025-06-18', state=None)
-        _, session = attribution.extract_agent_attribution(ctx)
-        assert session == attribution.UNATTRIBUTED_SESSION
-
-
-class StubCompatibilityTests:
-    """Test doubles without _connection keep pre-v2 stamp-once semantics."""
-
-    def test_stub_session_stamped_once(self):
-        ctx = _meta_ctx()
-        _, first = attribution.extract_agent_attribution(ctx)
-        _, second = attribution.extract_agent_attribution(ctx)
-        assert first == second
-
-    def test_unsettable_stub_falls_back_to_process_id(self):
-        class Frozen:
-            __slots__ = ('client_params',)
-
-            def __init__(self):
-                self.client_params = None
-
-        ctx = SimpleNamespace(session=Frozen(), request_context=None)
-        _, session = attribution.extract_agent_attribution(ctx)
-        assert session == attribution._PROCESS_SESSION_ID
-
-
-class ProcessIdentityTests:
-    def test_ctx_less_uses_process_session(self):
-        runtime, session = attribution.extract_agent_attribution(None)
-        assert runtime == 'unknown'
-        assert session == attribution._PROCESS_SESSION_ID
-
-    def test_process_session_shared_across_consumers(self):
-        from daecore.server import rate_limit, search, tool_runtime
-        assert search._PROCESS_SESSION_ID == attribution._PROCESS_SESSION_ID
-        assert rate_limit._PROCESS_SESSION_ID == attribution._PROCESS_SESSION_ID
-        assert tool_runtime._PROCESS_SESSION_ID == attribution._PROCESS_SESSION_ID
-
-
-class RuntimeNameTests:
-    def test_client_info_name_normalised(self):
-        info = SimpleNamespace(name='Claude  Code')
-        params = SimpleNamespace(client_info=info)
-        session = SimpleNamespace(client_params=params)
-        ctx = SimpleNamespace(session=session, request_context=None)
-        runtime, _ = attribution.extract_agent_attribution(ctx)
-        assert runtime == 'claude-code'
-
-    def test_wire_alias_clientinfo_tolerated(self):
-        info = SimpleNamespace(name='codex')
-        params = SimpleNamespace(client_info=None, clientInfo=info)
-        session = SimpleNamespace(client_params=params)
-        ctx = SimpleNamespace(session=session, request_context=None)
-        runtime, _ = attribution.extract_agent_attribution(ctx)
-        assert runtime == 'codex'
+    monkeypatch.setattr(uuid, 'uuid4', competing)
+    with ThreadPoolExecutor(2) as pool:
+        futures = [pool.submit(attribution.extract_agent_attribution, ctx) for ctx in (first, second)]
+        values = [future.result(5)[1] for future in futures]
+    assert values[0] == values[1] == connection.state[attribution.CONNECTION_STATE_KEY]

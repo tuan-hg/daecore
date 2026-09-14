@@ -1,6 +1,10 @@
 """Bounded watcher queue contract: coalescing, overload recovery, and lifecycle."""
 from __future__ import annotations
 
+import threading
+
+import pytest
+
 from daecore.server.change_queue import (
     CoalescingChangeQueue,
     QueueOutcome,
@@ -14,6 +18,77 @@ class _Clock:
 
     def __call__(self) -> float:
         return self.now
+
+
+def test_shutdown_timeout_keeps_one_worker_and_retains_late_retry():
+    entered, release = threading.Event(), threading.Event()
+    applied, blocked = [], []
+
+    def apply(key, _scope, _payload):
+        applied.append(key)
+        if key == 'first.md':
+            entered.set()
+            assert release.wait(5)
+            return QueueOutcome.RETRY
+        return QueueOutcome.APPLIED
+
+    queue = CoalescingChangeQueue(
+        name='bounded-close', quiet_seconds=0, max_wait_seconds=0, limit=4,
+        apply=apply, recover=lambda *_a: QueueOutcome.APPLIED,
+        on_exhausted=lambda *args: blocked.append(args),
+    )
+    try:
+        queue.enqueue('first.md', scope='one', payload=None)
+        assert entered.wait(5)
+        queue.enqueue('second.md', scope='two', payload=None)
+        with pytest.raises(TimeoutError, match='still running'):
+            queue.close(drain=True, timeout=0.01)
+        assert applied == ['first.md'], 'shutdown ran a second batch beside the live worker'
+        assert not queue.enqueue('new.md', scope='three', payload=None)
+        assert queue.snapshot().worker_running
+    finally:
+        release.set()
+        queue.close(drain=True, timeout=5)
+    assert applied == ['first.md', 'second.md']
+    assert len(blocked) == 1 and blocked[0][0] == 'one'
+    assert queue.snapshot().blocked_scopes == ('one',)
+    assert not queue.snapshot().worker_running
+
+
+def test_failed_worker_start_retains_pending_changes_and_allows_retry(monkeypatch):
+    real_start = threading.Thread.start
+    attempts = 0
+    applied = []
+    done = threading.Event()
+
+    def start(thread):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError('thread unavailable')
+        real_start(thread)
+
+    def apply(key, _scope, _payload):
+        applied.append(key)
+        if len(applied) == 2:
+            done.set()
+        return QueueOutcome.APPLIED
+
+    monkeypatch.setattr(threading.Thread, 'start', start)
+    queue = CoalescingChangeQueue(
+        name='start-retry', quiet_seconds=0, max_wait_seconds=0, limit=4,
+        apply=apply, recover=lambda *_a: QueueOutcome.APPLIED,
+    )
+    try:
+        with pytest.raises(RuntimeError, match='unavailable'):
+            queue.enqueue('first.md', scope='workspace', payload=None)
+        assert queue.snapshot().pending_paths == 1
+        assert not queue.snapshot().worker_running
+        queue.enqueue('second.md', scope='workspace', payload=None)
+        assert done.wait(5), 'retained changes never reached a replacement worker'
+        assert applied == ['first.md', 'second.md']
+    finally:
+        queue.close(drain=True)
 
 
 def _queue(*, limit=4):

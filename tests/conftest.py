@@ -416,15 +416,14 @@ def _reset_loaded_daemon_process_state():
                 'daecore.daemon.maintenance.quiescence',
                 'reset_quiescence_controller_for_tests',
             ),
-            ('daecore.server.transport', 'reset_transport_for_tests'),
-            ('daecore.server.readiness', 'reset_coordinator_for_tests'),
-            ('daecore.server.rate_limit', 'reset_rate_limiters_for_tests'),
-            ('daecore.server.tool_runtime', '_reset_tool_runtime_for_tests'),
         ):
             module = sys.modules.get(module_name)
             reset = None if module is None else getattr(module, reset_name, None)
             if reset is not None:
                 reset()
+        transport = sys.modules.get('daecore.server.transport')
+        if transport is not None:
+            transport.set_pidfile_path(None)
 
     _reset()
     yield
@@ -467,63 +466,6 @@ if not str(_daecore_file).startswith(str(_expected_prefix)):
         f"package instead of the working tree. Check sys.path bootstrap."
     )
 del _daecore_bootstrap_probe
-
-
-# Pre-load an MCPServer stub into sys.modules['mcp.server.mcpserver'] so test_server.py
-# (which asserts on `server.mcp._tools` — a stub-only attribute) can run AFTER
-# any other test file that triggers a real `mcp.server.mcpserver` import. Without
-# this preload, the first file to import wins: if a non-server test causes
-# daecore.server to be loaded under the real MCPServer, `server.mcp._tools`
-# AttributeError fires throughout test_server.py's registration assertions.
-#
-# The stub mirrors _server_test_helpers.py:_FakeMCPServer so reload-driven
-# re-registration produces the expected _tools/_prompts/_resources lists.
-import types as _types  # noqa: E402
-
-if 'mcp.server.mcpserver' not in sys.modules:
-    _mcpserver = _types.ModuleType('mcp.server.mcpserver')
-
-    class _FakeMCPServer:
-        def __init__(self, *_args, **_kwargs):
-            self._tools: list = []
-            self._prompts: list = []
-            self._resources: list = []
-            self.middleware = list(_kwargs.get('middleware', ()))
-
-        def tool(self, name=None, *, structured_output=None):
-            def _decorator(fn):
-                self._tools.append(name or fn.__name__)
-                return fn
-            return _decorator
-
-        def prompt(self, name=None, **_kwargs):
-            def _decorator(fn):
-                self._prompts.append(name or fn.__name__)
-                return fn
-            return _decorator
-
-        def resource(self, uri, **_kwargs):
-            def _decorator(fn):
-                self._resources.append(uri)
-                return fn
-            return _decorator
-
-        def run(self, transport='stdio', **_kwargs):
-            pass
-
-    class _FakeContext:
-        session = None
-        request_context = None
-
-    _mcpserver.MCPServer = _FakeMCPServer
-    _mcpserver.Context = _FakeContext
-    _ms = _types.ModuleType('mcp.server')
-    _ms.mcpserver = _mcpserver
-    import mcp as _m  # Keep the real client and protocol package available.
-    _m.server = _ms
-    sys.modules['mcp'] = _m
-    sys.modules['mcp.server'] = _ms
-    sys.modules['mcp.server.mcpserver'] = _mcpserver
 
 
 @pytest.fixture(autouse=True)
@@ -595,13 +537,9 @@ def _daecore_env_isolation(tmp_path):
         # sandbox is being removed. Stop and drop the paired store singleton
         # before restoring the environment so every test owns all of its
         # background writes.
-        server_state = sys.modules.get('daecore.server._state')
-        if server_state is not None:
-            drainer = getattr(server_state, '_outbox_drainer', None)
-            if drainer is not None:
-                drainer.stop()
-            server_state._outbox_drainer = None
-            server_state._memory_store = None
+        lifecycle = sys.modules.get('daecore.server.lifecycle')
+        if lifecycle is not None:
+            lifecycle.close_serving()
         # Telemetry sealing caches its key per process; a test that pinned an
         # explicit key (or explicit unavailability) must not leak that state
         # into the next test's lazy resolution.
@@ -631,22 +569,6 @@ def _disarm_mcp_tool_watchdog(_daecore_env_isolation, monkeypatch):
     which applies after this fixture and wins.
     """
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
-
-
-@pytest.fixture(autouse=True)
-def _no_abandoned_index_writers(_daecore_env_isolation):
-    """Charge abandoned index writers to the test that abandoned them.
-
-    Depends on ``_daecore_env_isolation`` so this teardown runs BEFORE the
-    environment restore: server workers resolve home paths late, so a worker
-    abandoned by this test must finish inside the sandbox it was spawned
-    under, never against the restored environment or a later test's sandbox.
-    """
-    from tests._server_test_helpers import quiesce_abandoned_index_writers
-
-    quiesce_abandoned_index_writers()
-    yield
-    quiesce_abandoned_index_writers()
 
 
 _visited_test_files: set[str] = set()
@@ -717,7 +639,7 @@ def native_text_searcher(tmp_path):
     instance.resolved_db_path = str(path)
     instance._drift = None
     instance._reranker = None
-    instance._init_reranker = lambda: None
+    instance.prepare_reranker = lambda: None
     yield instance
     instance.close()
 

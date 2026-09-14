@@ -10,9 +10,6 @@ Store-owned memory is installation-global under every corpus selection. A
 workspace on a memory record is provenance, never containment and never ranking
 evidence.
 
-Singleton accessors (`_get_config`, `_get_searcher`, ...) and sibling scoping
-helpers resolve through `daecore.server` at call time, so test-side assignments
-patch the live binding these functions observe.
 """
 from __future__ import annotations
 
@@ -59,6 +56,14 @@ class CorpusWorkspaceSelection:
     ) -> CorpusWorkspaceSelection:
         return cls('unresolved', (), reason or 'no_request_root', display_name)
 
+    def predicate(self):
+        """Compile membership without materializing one ID per indexed chunk."""
+        from daecore.retrieval.selection import ChunkSelection
+
+        if self.state == 'unresolved':
+            return ChunkSelection.none()
+        return ChunkSelection.workspaces(self.workspace_ids)
+
 
 def _load_registry_or_none():
     from daecore.workspace.registry import load_registry_cached
@@ -69,7 +74,7 @@ def _load_registry_or_none():
         return None
 
 
-def _resolve_request_workspace(cwd: str | None = None) -> WorkspaceScope:
+def resolve_request_workspace(cwd: str | None = None) -> WorkspaceScope:
     """The workspace this request belongs to, as a typed outcome.
 
     ``cwd`` is the working directory the transport stamped on the request
@@ -88,24 +93,13 @@ def _resolve_request_workspace(cwd: str | None = None) -> WorkspaceScope:
     return resolve_request_scope(_load_registry_or_none(), cwd)
 
 
-def _workspace_selection_for(workspace_ids, config):
-    """Compile corpus scope without materializing one ID per indexed chunk."""
-    from daecore.retrieval.selection import ChunkSelection
-
-    if isinstance(workspace_ids, CorpusWorkspaceSelection):
-        if workspace_ids.state == 'unresolved':
-            return ChunkSelection.none()
-        return ChunkSelection.workspaces(workspace_ids.workspace_ids)
-    raise TypeError('corpus eligibility requires a resolved workspace selection')
-
-
-def _resolve_workspace_ids(config, workspaces='current', *, cwd=None) -> CorpusWorkspaceSelection:
+def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWorkspaceSelection:
     """Resolve exact public names; current/all never borrow another request's scope."""
-    import daecore.server as _s
+
     from daecore.workspace.scope import display_label
 
     if workspaces == 'current':
-        scope = _s._resolve_request_workspace(cwd)
+        scope = resolve_request_workspace(cwd)
         if not scope.resolved:
             return CorpusWorkspaceSelection.unresolved(scope.reason, scope.display_name)
         return CorpusWorkspaceSelection.pinned(scope.workspace_id)

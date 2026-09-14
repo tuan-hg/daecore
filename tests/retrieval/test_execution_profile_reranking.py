@@ -46,7 +46,7 @@ def test_provider_failure_warns_and_keeps_fusion_order(profile):
         'daecore.inference.providers.rerank_providers',
         return_value=['CPUExecutionProvider'],
     ), mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
-        instance._init_reranker()
+        instance.prepare_reranker()
 
     assert instance._reranker is None
     assert instance._reranker_unserved is False
@@ -60,7 +60,7 @@ def test_cpu_fusion_only_profile_is_designed_posture_not_degradation():
     with mock.patch('sys.stderr', new_callable=io.StringIO) as stderr, mock.patch(
         'daecore.inference.profile.placement', CPU_PROFILE.placement,
     ), mock.patch('daecore.inference.lora_reranker.make_reranker') as factory:
-        instance._init_reranker()
+        instance.prepare_reranker()
 
     assert instance._reranker is None
     # The warm-admission gate reads this: an unserved role is warm, not a
@@ -93,14 +93,14 @@ def test_mid_rerank_execution_failure_returns_the_existing_fusion_order(native_t
 @pytest.mark.parametrize('profile', [CUDA_PROFILE, DML_PROFILE], ids=lambda profile: profile.mode)
 def test_a_new_searcher_reads_the_rerank_placement_from_the_profile(profile):
     """A searcher republished after an index swap has not run
-    `_init_reranker`; it must still answer the warm-admission gate."""
+    `prepare_reranker`; it must still answer the warm-admission gate."""
     assert searcher._reranking_unserved() is True
     with mock.patch('daecore.inference.profile.placement', profile.placement):
         assert searcher._reranking_unserved() is False
 
 
 def test_an_unreadable_profile_reads_as_served():
-    """The gate then refuses once and the background warm's `_init_reranker`
+    """The gate then refuses once and the background warm's `prepare_reranker`
     reports the profile fault on its own path."""
     with mock.patch(
         'daecore.inference.profile.placement',
@@ -138,9 +138,9 @@ def test_concurrent_warmers_construct_and_probe_one_session(monkeypatch):
     monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr('daecore.inference.lora_reranker.make_reranker', factory)
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix='warm') as pool:
-        one = pool.submit(instance._warm_reranker)
+        one = pool.submit(instance.warm_reranker)
         assert first.wait(5)
-        two = pool.submit(instance._warm_reranker)
+        two = pool.submit(instance.warm_reranker)
         assert one.result(5) is True
         assert two.result(5) is True
     assert factory.call_count == session.rerank.call_count == 1
@@ -174,7 +174,7 @@ def test_failure_does_not_replace_an_active_session_or_relabel_another_call(nati
     instance._reranker_failed_at = None
     instance._embedder_model = None
     instance._reranker_model = None
-    instance._init_reranker = searcher.SemanticSearcher._init_reranker.__get__(instance)
+    instance.prepare_reranker = searcher.SemanticSearcher.prepare_reranker.__get__(instance)
     factory = mock.Mock(return_value=object())
     monkeypatch.setattr('daecore.inference.profile.placement', CUDA_PROFILE.placement)
     monkeypatch.setattr('daecore.inference.profile.circuit.should_attempt', lambda _role: True)
@@ -187,7 +187,7 @@ def test_failure_does_not_replace_an_active_session_or_relabel_another_call(nati
             assert failed.rerank_degradation.code == 'rerank-failed'
             assert failed.calibration_binding is None
             assert instance._reranker_active == 1
-            instance._init_reranker()
+            instance.prepare_reranker()
             factory.assert_not_called()
             failure_state = circuit.snapshot(ModelRole.RERANKING)
         finally:
@@ -198,5 +198,5 @@ def test_failure_does_not_replace_an_active_session_or_relabel_another_call(nati
     assert succeeded.rerank_degradation is None
     assert circuit.snapshot(ModelRole.RERANKING) == failure_state
     assert instance._reranker is None
-    instance._init_reranker()
+    instance.prepare_reranker()
     factory.assert_called_once()

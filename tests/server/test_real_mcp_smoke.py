@@ -48,10 +48,9 @@ class RealMcpImportTests:
         """daecore.server.mcp must be the real MCPServer, not the test fake."""
         probe = (
             "import daecore.server as srv; "
+            "from mcp.server.mcpserver import MCPServer; "
             "cls = type(srv.mcp); "
-            "assert cls.__name__ == 'MCPServer', f'wrong class name: {cls.__name__}'; "
-            "assert cls.__module__ == 'mcp.server.mcpserver.server', "
-            "    f'wrong module: {cls.__module__}'; "
+            "assert isinstance(srv.mcp, MCPServer), f'wrong server: {cls}'; "
             "print('OK', cls.__module__, cls.__name__)"
         )
         result = _run(probe)
@@ -96,12 +95,7 @@ class RealMcpImportTests:
         probe = (
             "import asyncio\n"
             "import daecore.server as srv\n"
-            "if hasattr(srv.mcp, 'list_tools'):\n"
-            "    tools = asyncio.run(srv.mcp.list_tools())\n"
-            "elif hasattr(srv.mcp, '_tool_manager'):\n"
-            "    tools = list(getattr(srv.mcp._tool_manager, '_tools', {}).values())\n"
-            "else:\n"
-            "    raise AssertionError(f'no listable tool surface on MCPServer {dir(srv.mcp)}')\n"
+            "tools = asyncio.run(srv.mcp.list_tools())\n"
             "assert len(tools) > 0, f'no tools registered on real MCPServer: {tools}'\n"
             "print('OK', len(tools))\n"
         )
@@ -202,12 +196,10 @@ class RealMcpImportTests:
             "    ))\n"
             "    body = result.content[0].text\n"
             "    assert json.loads(result.content[0].text)['outcome'] == 'created', result\n"
-            "    record = srv._get_memory_store().list_records()[0]\n"
+            "    from daecore.server.lifecycle import get_context, close_serving\n"
+            "    record = get_context().memory_store().list_records()[0]\n"
             "    assert record.origin_subtype == 'host-agent'\n"
-            "    drainer = srv._state._outbox_drainer\n"
-            "    if drainer is not None:\n"
-            "        drainer.stop()\n"
-            "    srv._get_memory_store().close()\n"
+            "    close_serving()\n"
             "print('OK')\n"
         )
         result = _run(probe)

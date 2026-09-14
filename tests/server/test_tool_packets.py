@@ -1,13 +1,10 @@
 """Public MCP responses keep validated metadata and exact evidence in one JSON block."""
 from __future__ import annotations
 
-import importlib
 import json
 import os
-import sys
 import tempfile
 import time
-import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import get_type_hints
@@ -15,15 +12,11 @@ from typing import get_type_hints
 import pytest
 from pydantic import TypeAdapter
 
+import daecore.server.tools.admin as server_tools_admin
+from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.packets import RememberPacket
 from tests._helpers.evidence_ids import corp_ref, mem_ref
-from tests._server_test_helpers import (
-    _BASIC_TOML,
-    _load_server_with_config,
-    _stub_deps,
-)
-
-_stub_deps()
+from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 ENVELOPE = {'tool', 'duration_ms', 'outcome', 'ok'}
 
@@ -52,28 +45,10 @@ def test_packet_credit_matches_the_durable_return_rule(monkeypatch, confidence):
         assert 'credit_eligible' not in item
 
 
-def _func_metadata():
-    """The real SDK's metadata builder, whichever seam this process runs under.
-
-    The suite-wide stub replaces ``mcp.server.mcpserver`` with a light double
-    for cheap server imports. The boundary conversion under test lives in the
-    real package, so it is imported around the stub and the stub names are
-    put back afterwards.
-    """
-    name = 'mcp.server.mcpserver.utilities.func_metadata'
-    module = sys.modules.get(name)
-    if module is None:
-        stubbed = {key: sys.modules.pop(key) for key in ('mcp', 'mcp.server', 'mcp.server.mcpserver')
-                   if key in sys.modules and not hasattr(sys.modules[key], '__path__')}
-        try:
-            module = importlib.import_module(name)
-        finally:
-            sys.modules.update(stubbed)
-    return module.func_metadata
-
-
 def _metadata(fn):
-    return _func_metadata()(fn, structured_output=False)
+    from mcp.server.mcpserver.utilities.func_metadata import func_metadata
+
+    return func_metadata(fn, structured_output=False)
 
 
 def _checked(fn, result, *, tool: str) -> dict:
@@ -107,25 +82,33 @@ def _text(result) -> str:
 
 @pytest.fixture
 def harness():
-    """The server module over a temp canonical store, torn down in order."""
-    server, toml_path = _load_server_with_config(_BASIC_TOML)
-    td = tempfile.TemporaryDirectory()
-    root = Path(td.name)
-    server._state._config = types.SimpleNamespace(repo_root=root, index_path=root / 'index.db', sources=())
-    server._get_memory_store().list_events()
-    try:
-        yield server
-    finally:
-        drainer = getattr(server._state, '_outbox_drainer', None)
-        if drainer is not None:
-            drainer.stop()
-        server._state._outbox_drainer = None
-        store = getattr(server._state, '_memory_store', None)
-        if store is not None:
-            store.close()
-        server._state._memory_store = None
-        td.cleanup()
-        os.unlink(toml_path)
+    """The functions actually registered with the pinned SDK, over a real store."""
+    server, _ = configured_server(_BASIC_TOML)
+    serving_context().memory_store().list_events()
+    return {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
+
+
+@pytest.fixture
+def projected_memory_index(harness, monkeypatch):
+    from contextlib import closing
+
+    from daecore import storage
+    from daecore.storage import index_generations as gens
+    from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
+    from tests._helpers.execution_profile import stamp_embedding_execution
+
+    base = serving_context().config().index_path
+    with closing(storage.open_db(base)) as conn:
+        storage.init_schema(conn, embed_dim=3)
+        stamp_geometry_meta(conn, character_geometry())
+        stamp_embedding_execution(conn)
+        conn.commit()
+    monkeypatch.setattr(storage, 'infer_embed_dim', lambda _model: 3)
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
+    # A real publication lease defers the projector while canonical writes
+    # continue, leaving stale rows for the two independent read guards.
+    with gens.generation_lease(base):
+        yield serving_context().searcher(allow_build=False)
 
 
 # --------------------------------------------------------------------------- #
@@ -138,10 +121,10 @@ def test_every_public_tool_has_one_internal_schema_and_no_structured_mirror(harn
     from daecore.server.tools import recall as recall_tools
 
     functions = {
-        'recall': harness.recall, 'health': harness.health, 'remember': harness.remember,
-        'inspect_memory': harness.inspect_memory, 'supersede_memory': harness.supersede_memory,
-        'merge_memories': harness.merge_memories, 'revert_correction': harness.revert_correction,
-        'annotate_memory': harness.annotate_memory,
+        'recall': harness['recall'], 'health': harness['health'], 'remember': harness['remember'],
+        'inspect_memory': harness['inspect_memory'], 'supersede_memory': harness['supersede_memory'],
+        'merge_memories': harness['merge_memories'], 'revert_correction': harness['revert_correction'],
+        'annotate_memory': harness['annotate_memory'],
         'recall_timeline': recall_tools._make_timeline_recall_tool(),
         'recent_context': recall_tools._make_recent_context_tool(),
     }
@@ -159,10 +142,10 @@ def test_guard_outcome_reads_the_packet(harness):
     from daecore.observability.rolling import MCP_CALLS
     from daecore.server.tool_runtime import _result_outcome
 
-    refused = harness.supersede_memory(target_memory_id='', correction_reason='x')
+    refused = harness['supersede_memory'](target_memory_id='', correction_reason='x')
     assert _result_outcome(refused) == 'error:invalid_request'
     assert MCP_CALLS.entries()[-1]['outcome'] == 'error:invalid_request'
-    created = harness.remember(content='guard outcome reads the packet', ctx=None)
+    created = harness['remember'](content='guard outcome reads the packet', ctx=None)
     assert _result_outcome(created) == 'completed'
     assert MCP_CALLS.entries()[-1]['outcome'] == 'completed'
     assert _result_outcome(SimpleNamespace(is_error=True, content=[SimpleNamespace(text=json.dumps({'outcome': 'refused', 'code': 'x'}))])) == 'refused:x'
@@ -178,24 +161,24 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
     from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
     from daecore.memory.store import MemoryStoreWriteError
 
-    created = _checked(harness.remember, harness.remember(content='the retry limit is three', ctx=None),
+    created = _checked(harness['remember'], harness['remember'](content='the retry limit is three', ctx=None),
                        tool='remember')
     assert created['outcome'] == 'created' and created['reference'].startswith('mem_')
-    record = harness._get_memory_store().get(created['reference'])
+    record = serving_context().memory_store().get(created['reference'])
     assert record.content == 'the retry limit is three' and record.is_current
     assert any(n['code'] == 'workspace_unattributed' for n in created['notices'])
     assert not {'memory_id', 'committed', 'disposition', 'lifecycle', 'classification'} & created.keys()
 
-    reaffirmed = _checked(harness.remember, harness.remember(content='the retry limit is three', ctx=None),
+    reaffirmed = _checked(harness['remember'], harness['remember'](content='the retry limit is three', ctx=None),
                           tool='remember')
     assert reaffirmed['outcome'] == 'reaffirmed' and reaffirmed['reference'] == created['reference']
 
-    refused = _checked(harness.remember, harness.remember(content='x' * (MAX_MEMORY_CONTENT_BYTES + 1), ctx=None),
+    refused = _checked(harness['remember'], harness['remember'](content='x' * (MAX_MEMORY_CONTENT_BYTES + 1), ctx=None),
                        tool='remember')
     assert refused['outcome'] == 'refused' and refused['code'] and refused['retryable'] is False
     assert 'reference' not in refused
 
-    store = harness._get_memory_store()
+    store = serving_context().memory_store()
     for exc, code, retryable in (
         (MemoryStoreWriteError('disk full'), 'write_not_persisted', False),
         (StoreAccessBusyError('another process owns the store'), 'write_not_persisted', True),
@@ -204,7 +187,7 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
         def failing(*_args, _exc=exc, **_kwargs):
             raise _exc
         monkeypatch.setattr(store, 'remember', failing)
-        failed = _checked(harness.remember, harness.remember(content='a write that cannot land', ctx=None),
+        failed = _checked(harness['remember'], harness['remember'](content='a write that cannot land', ctx=None),
                           tool='remember')
         assert failed['outcome'] == 'error' and failed['code'] == code and failed['retryable'] is retryable
         assert failed['error'] and 'reference' not in failed
@@ -216,65 +199,65 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
 
 
 def test_correction_packets_on_every_branch(harness):
-    store = harness._get_memory_store()
+    store = serving_context().memory_store()
     first = store.remember('Staff portal is on port 3001.').record
     second = store.remember('Staff portal is on port 3002.').record
 
-    invalid = _checked(harness.supersede_memory, harness.supersede_memory(target_memory_id='', correction_reason='x'),
+    invalid = _checked(harness['supersede_memory'], harness['supersede_memory'](target_memory_id='', correction_reason='x'),
                        tool='supersede_memory')
     assert invalid['outcome'] == 'error' and invalid['code'] == 'invalid_request' and invalid['tool'] == 'supersede_memory'
     assert invalid['error'] == 'target_memory_id must be a non-empty string.'
 
-    missing = _checked(harness.supersede_memory, harness.supersede_memory(
+    missing = _checked(harness['supersede_memory'], harness['supersede_memory'](
         target_memory_id=mem_ref('phantom'), correction_reason='x'), tool='supersede_memory')
     assert missing['outcome'] == 'refused' and 'target_missing' in missing['code']
     assert missing['targets'] == [mem_ref('phantom')]
 
-    identical = _checked(harness.supersede_memory, harness.supersede_memory(
+    identical = _checked(harness['supersede_memory'], harness['supersede_memory'](
         target_memory_id=first.id, correction_reason='same words', new_content=first.content),
         tool='supersede_memory')
     assert identical['ok'] is False and identical['targets'] == [first.id]
 
-    retired = _checked(harness.supersede_memory, harness.supersede_memory(
+    retired = _checked(harness['supersede_memory'], harness['supersede_memory'](
         target_memory_id=first.id, correction_reason='Staff portal is 3002, not 3001.'), tool='supersede_memory')
     assert retired['outcome'] == 'retired' and not store.get(first.id).is_current
     assert retired['correction_id'].startswith('corr_') and retired['retired'] == [first.id]
     assert 'reference' not in retired and 'mode' not in retired
 
-    again = _checked(harness.supersede_memory, harness.supersede_memory(
+    again = _checked(harness['supersede_memory'], harness['supersede_memory'](
         target_memory_id=first.id, correction_reason='twice'), tool='supersede_memory')
     assert again['ok'] is False and again['outcome'] in {'refused', 'error'}
 
-    reverted = _checked(harness.revert_correction, harness.revert_correction(correction_id=retired['correction_id']),
+    reverted = _checked(harness['revert_correction'], harness['revert_correction'](correction_id=retired['correction_id']),
                         tool='revert_correction')
     assert reverted['outcome'] == 'reverted' and reverted['restored'] == [first.id]
     assert 'retired' not in reverted and store.get(first.id).is_current
     assert reverted['correction_id'] == retired['correction_id'] and 'target_ids' not in reverted
 
-    unknown = _checked(harness.revert_correction, harness.revert_correction(correction_id='corr_' + 'f' * 32),
+    unknown = _checked(harness['revert_correction'], harness['revert_correction'](correction_id='corr_' + 'f' * 32),
                        tool='revert_correction')
     assert unknown['ok'] is False
-    bad = _checked(harness.revert_correction, harness.revert_correction(correction_id=''), tool='revert_correction')
+    bad = _checked(harness['revert_correction'], harness['revert_correction'](correction_id=''), tool='revert_correction')
     assert bad['code'] == 'invalid_request'
 
-    replaced = _checked(harness.supersede_memory, harness.supersede_memory(
+    replaced = _checked(harness['supersede_memory'], harness['supersede_memory'](
         target_memory_id=first.id, correction_reason='port moved', new_content='Staff portal is on port 3003.'),
         tool='supersede_memory')
     assert replaced['outcome'] == 'replaced' and replaced['reference'].startswith('mem_')
     assert replaced['reference'] != first.id and replaced['retired'] == [first.id]
 
-    lonely = _checked(harness.merge_memories, harness.merge_memories(
+    lonely = _checked(harness['merge_memories'], harness['merge_memories'](
         target_memory_ids=[second.id], new_content='one', correction_reason='x'), tool='merge_memories')
     assert lonely['code'] == 'invalid_request' and lonely['tool'] == 'merge_memories'
 
     third = store.remember('Staff portal moved to 3004 last week.').record
-    merged = _checked(harness.merge_memories, harness.merge_memories(
+    merged = _checked(harness['merge_memories'], harness['merge_memories'](
         target_memory_ids=[third.id, second.id], new_content='Staff portal is on port 3004.',
         correction_reason='duplicates'), tool='merge_memories')
     assert merged['outcome'] == 'merged' and merged['retired'] == sorted([second.id, third.id])
     assert merged['reference'].startswith('mem_') and merged['correction_id'].startswith('corr_')
 
-    merge_reverted = _checked(harness.revert_correction, harness.revert_correction(
+    merge_reverted = _checked(harness['revert_correction'], harness['revert_correction'](
         correction_id=merged['correction_id']), tool='revert_correction')
     assert merge_reverted['outcome'] == 'reverted' and set(merge_reverted['restored']) == {second.id, third.id}
     assert merge_reverted['retired'] == [merged['reference']]
@@ -283,25 +266,25 @@ def test_correction_packets_on_every_branch(harness):
 def test_annotation_packets_on_every_branch(harness):
     from daecore.memory.schema import ANNOTATION_CONTENT_MAX
 
-    record = harness._get_memory_store().remember('The staging cluster has no GPU.').record
-    empty = _checked(harness.annotate_memory, harness.annotate_memory(target_memory_id=record.id, content=''),
+    record = serving_context().memory_store().remember('The staging cluster has no GPU.').record
+    empty = _checked(harness['annotate_memory'], harness['annotate_memory'](target_memory_id=record.id, content=''),
                      tool='annotate_memory')
     assert empty['code'] == 'invalid_request' and empty['reference'] == record.id
 
-    long_note = _checked(harness.annotate_memory, harness.annotate_memory(
+    long_note = _checked(harness['annotate_memory'], harness['annotate_memory'](
         target_memory_id=record.id, content='n' * (ANNOTATION_CONTENT_MAX + 1)), tool='annotate_memory')
     assert long_note['outcome'] == 'refused' and long_note['reference'] == record.id
 
-    missing = _checked(harness.annotate_memory, harness.annotate_memory(
+    missing = _checked(harness['annotate_memory'], harness['annotate_memory'](
         target_memory_id=mem_ref('phantom'), content='context'), tool='annotate_memory')
     assert missing['ok'] is False and 'annotation_count' not in missing
 
-    noted = _checked(harness.annotate_memory, harness.annotate_memory(
+    noted = _checked(harness['annotate_memory'], harness['annotate_memory'](
         target_memory_id=record.id, content='Verified against the cluster inventory on 2026-09-09.'),
         tool='annotate_memory')
     assert noted['outcome'] == 'annotated' and noted['reference'] == record.id
     assert set(noted) == ENVELOPE | {'reference'}
-    notes = harness._get_memory_store().get(record.id).metadata['annotations']
+    notes = serving_context().memory_store().get(record.id).metadata['annotations']
     assert len(notes) == 1 and notes[0]['content'] == 'Verified against the cluster inventory on 2026-09-09.'
 
 
@@ -314,7 +297,7 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
     from daecore.memory import correction
     from daecore.memory.access_lock import StoreAccessBusyError
 
-    store = harness._get_memory_store()
+    store = serving_context().memory_store()
     first = store.remember('The service listens on port 3001.').record
     second = store.remember('The replacement service listens on port 3002.').record
     kwargs = {
@@ -325,7 +308,7 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
         'annotate_memory': dict(target_memory_id=first.id, content='Verified today.'),
     }
     if operation == 'revert_correction':
-        retired = _checked(harness.supersede_memory, harness.supersede_memory(
+        retired = _checked(harness['supersede_memory'], harness['supersede_memory'](
             target_memory_id=first.id, correction_reason='retired'), tool='supersede_memory')
         kwargs[operation] = dict(correction_id=retired['correction_id'])
     before = {record.id: record.is_current for record in store.list_records(include_inactive=True)}
@@ -339,7 +322,7 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
         entry = {'supersede_memory': 'supersede_record', 'merge_memories': 'merge_records',
                  'annotate_memory': 'annotate_record', 'revert_correction': 'revert_correction'}[operation]
         monkeypatch.setattr(correction, entry, busy)
-    call = getattr(harness, operation)
+    call = harness[operation]
     packet = _checked(call, call(**kwargs[operation]), tool=operation)
     assert packet['outcome'] == 'error' and packet['ok'] is False
     assert packet['retryable'] is True and packet['code'] == 'correction_failed'
@@ -352,10 +335,10 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
 
 
 def test_inspection_packets_on_every_branch(harness):
-    record = harness._get_memory_store().remember('An inspected decision about caching.').record
+    record = serving_context().memory_store().remember('An inspected decision about caching.').record
 
-    result = harness.inspect_memory(reference=record.id)
-    served = _checked(harness.inspect_memory, result, tool='inspect_memory')
+    result = harness['inspect_memory'](reference=record.id)
+    served = _checked(harness['inspect_memory'], result, tool='inspect_memory')
     assert served['outcome'] == 'served' and served['reference'] == record.id
     assert 'reference' not in served['inspection'] and served['inspection']['lane'] == 'owned_memory'
     assert served['inspection']['kind'] == 'evidence_inspection' and 'action' not in served
@@ -367,16 +350,16 @@ def test_inspection_packets_on_every_branch(harness):
     assert served['inspection']['lineage']['chain_head'] == record.id
     assert not {'memory_id', 'reference'} & served['inspection']['record'].keys()
 
-    stale = _checked(harness.inspect_memory, harness.inspect_memory(reference=mem_ref('phantom')),
+    stale = _checked(harness['inspect_memory'], harness['inspect_memory'](reference=mem_ref('phantom')),
                      tool='inspect_memory')
     assert stale['outcome'] == 'stale' and stale['code'] == 'stale_reference' and 'stale_reference' not in stale
     assert 'inspection' not in stale and stale['action'] == 'run recall again for a current reference'
 
-    invalid = _checked(harness.inspect_memory, harness.inspect_memory(reference=''), tool='inspect_memory')
+    invalid = _checked(harness['inspect_memory'], harness['inspect_memory'](reference=''), tool='inspect_memory')
     assert invalid['outcome'] == 'invalid' and invalid['code'] == 'invalid_reference'
     assert invalid['action'] == 'use an exact reference returned by recall'
 
-    continuation = _checked(harness.inspect_memory, harness.inspect_memory(reference=record.id, cursor='not-a-cursor'),
+    continuation = _checked(harness['inspect_memory'], harness['inspect_memory'](reference=record.id, cursor='not-a-cursor'),
                             tool='inspect_memory')
     assert continuation['outcome'] == 'invalid_continuation' and continuation['code'] == 'invalid_continuation'
     assert 'invalid_continuation' not in continuation
@@ -400,9 +383,9 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
     }
     before = deepcopy(payload)
     result = inspection_result(reference=reference, outcome='served', duration_ms=0., inspection=payload).serialize(time.perf_counter())
-    packet = _checked(harness.inspect_memory, result, tool='inspect_memory')
+    packet = _checked(harness['inspect_memory'], result, tool='inspect_memory')
     details = packet['inspection']
-    schema = TypeAdapter(get_type_hints(harness.inspect_memory)['return']).json_schema()
+    schema = TypeAdapter(get_type_hints(harness['inspect_memory'])['return']).json_schema()
     assert 'occurrence' in schema['$defs']['InspectionPayload']['properties']
     assert packet['reference'] == reference and 'reference' not in details[field]
     assert details['expanded_bodies'][related] == bodies[1]
@@ -423,19 +406,16 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
 @pytest.mark.parametrize('operation', ['retire', 'replace', 'merge'])
 @pytest.mark.parametrize('candidate_guard', [True, False], ids=['native-guard', 'hydration-guard'])
 def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them(
-    harness, native_text_searcher, monkeypatch, operation, candidate_guard,
+    harness, projected_memory_index, monkeypatch, operation, candidate_guard,
 ):
     from daecore import storage
     from daecore.memory import policy
     from daecore.memory.index_projection import record_to_chunk
 
-    store = harness._get_memory_store()
-    # Leave the projection worker unavailable while canonical writes succeed.
-    harness._state._outbox_drainer.stop()
-    monkeypatch.setattr(harness, '_get_memory_store', lambda **_kwargs: store)
-    monkeypatch.setattr(harness, '_notify_projection_drainer', lambda: False)
-    monkeypatch.setattr(harness, '_get_searcher', lambda **_kwargs: native_text_searcher)
-    monkeypatch.setattr(harness, '_embed', lambda query: [(query, [1., 0., 0.])])
+    store = serving_context().memory_store()
+    monkeypatch.setattr(serving_context(), 'memory_store', lambda **_kwargs: store)
+    monkeypatch.setattr(serving_context(), 'searcher', lambda **_kwargs: projected_memory_index)
+    monkeypatch.setattr(serving_context(), 'embed', lambda query: [(query, [1., 0., 0.])])
     logged = []
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **kwargs: logged.append(kwargs))
     originals = [store.remember('anchor retry interval is ten seconds.').record]
@@ -444,49 +424,49 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
     healthy = store.remember('anchor unrelated current procedure.').record
 
     def project(record):
-        storage.upsert_memory_chunk(native_text_searcher.conn, chunk=record_to_chunk(record),
+        storage.upsert_memory_chunk(projected_memory_index.conn, chunk=record_to_chunk(record),
                                     embedding=[1., 0., 0.], now_epoch=1)
-        native_text_searcher.conn.commit()
+        projected_memory_index.conn.commit()
 
     for record in [*originals, healthy]:
         project(record)
-    initial = _checked(harness.recall, harness.recall('anchor', workspaces='all'), tool='recall')
+    initial = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
     assert {item['reference'] for item in initial['items']} == {record.id for record in [*originals, healthy]}
 
     reason = 'Retry behavior changed after deployment.'
     replacement = 'anchor retry interval is two seconds with three attempts.'
     if operation == 'merge':
-        result = harness.merge_memories(target_memory_ids=[record.id for record in originals],
+        result = harness['merge_memories'](target_memory_ids=[record.id for record in originals],
                                         new_content=replacement, correction_reason=reason)
-        changed = _checked(harness.merge_memories, result, tool='merge_memories')
+        changed = _checked(harness['merge_memories'], result, tool='merge_memories')
     else:
-        result = harness.supersede_memory(target_memory_id=originals[0].id, correction_reason=reason,
+        result = harness['supersede_memory'](target_memory_id=originals[0].id, correction_reason=reason,
                                           **({'new_content': replacement} if operation == 'replace' else {}))
-        changed = _checked(harness.supersede_memory, result, tool='supersede_memory')
+        changed = _checked(harness['supersede_memory'], result, tool='supersede_memory')
     assert changed['ok']
     winner = store.get(changed['reference']) if operation != 'retire' else None
     if winner is not None:
         project(winner)
         note = 'Applies from the next deployment.\nKeep the rollback setting until then.'
-        annotated = _checked(harness.annotate_memory, harness.annotate_memory(
+        annotated = _checked(harness['annotate_memory'], harness['annotate_memory'](
             target_memory_id=winner.id, content=note), tool='annotate_memory')
         assert annotated['ok']
 
     # The index still says the old copies are active, including on a warm query.
     for record in originals:
-        row = native_text_searcher.conn.execute(
+        row = projected_memory_index.conn.execute(
             'SELECT invalid_at, served_to FROM chunks WHERE memory_id=?', (record.id,),
         ).fetchone()
         assert tuple(row) == (None, None)
         assert not store.get(record.id).is_current
-        inspected = _checked(harness.inspect_memory, harness.inspect_memory(reference=record.id), tool='inspect_memory')
+        inspected = _checked(harness['inspect_memory'], harness['inspect_memory'](reference=record.id), tool='inspect_memory')
         assert inspected['inspection']['record']['content'] == record.content
     if not candidate_guard:
         original_predicate = policy.canonical_selection_sql
         monkeypatch.setattr(policy, 'canonical_selection_sql',
                             lambda consent, **kwargs: original_predicate(consent, **{**kwargs, 'current': False}))
 
-    packet = _checked(harness.recall, harness.recall('anchor', workspaces='all'), tool='recall')
+    packet = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
     assert {item['reference'] for item in packet['items']} == {healthy.id, *([winner.id] if winner else [])}
     assert all(record.content not in json.dumps(packet) for record in originals)
     if winner is not None:
@@ -496,10 +476,10 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
         assert 'replace earlier memories' in packet['inspection_hint']
     assert logged[-1]['inspection_hint_reasons'] == (['correction_lineage'] if winner else [])
 
-    reverted = _checked(harness.revert_correction, harness.revert_correction(
+    reverted = _checked(harness['revert_correction'], harness['revert_correction'](
         correction_id=changed['correction_id']), tool='revert_correction')
     assert reverted['ok']
-    restored = _checked(harness.recall, harness.recall('anchor', workspaces='all'), tool='recall')
+    restored = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
     assert {item['reference'] for item in restored['items']} == {record.id for record in [*originals, healthy]}
     if winner is not None:
         assert replacement not in json.dumps(restored)
@@ -517,13 +497,9 @@ def _corpus_item() -> dict:
 def stubbed_recall(harness, monkeypatch):
     from daecore.server.scoping import CorpusWorkspaceSelection
 
-    monkeypatch.setattr(harness, '_extract_agent_attribution', lambda _ctx: (None, None))
-    monkeypatch.setattr(harness, '_extract_request_cwd', lambda _ctx: None)
-    monkeypatch.setattr(harness, '_resolve_workspace_ids',
+    monkeypatch.setattr('daecore.server.search.service.resolve_workspace_selection',
                         lambda *_args, **_kwargs: CorpusWorkspaceSelection.pinned('test'))
-    monkeypatch.setattr(harness, '_configured_source_entries', lambda *_a, **_kw: [])
-    monkeypatch.setattr(harness, '_profile_recall', lambda *_args: None)
-    monkeypatch.setattr(harness, '_embed', lambda query: [(query, [0.1])])
+    monkeypatch.setattr(serving_context(), 'embed', lambda query: [(query, [0.1])])
     monkeypatch.setattr('daecore.retrieval.context_composer.prepare_memory_context',
                         lambda *_a, **_kw: {'items': [], 'ranking_pipeline': 'memory_hybrid',
                                             'score_kind': 'hybrid_fused', 'degraded': False,
@@ -532,7 +508,7 @@ def stubbed_recall(harness, monkeypatch):
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **_kwargs: None)
     monkeypatch.setattr('daecore.observability.event_log.append_mcp_event', lambda *_a, **_kw: None)
     channels = {'rows': [_corpus_item()]}
-    monkeypatch.setattr(harness, '_search_recall_channels',
+    monkeypatch.setattr('daecore.server.search.service.search_channels',
                         lambda *_args, **_kwargs: (list(channels['rows']), [], {}))
     return harness, channels
 
@@ -540,8 +516,8 @@ def stubbed_recall(harness, monkeypatch):
 def test_recall_packets_on_every_branch(stubbed_recall):
     harness, channels = stubbed_recall
 
-    result = harness.recall('why did the deployment fail', ctx=None)
-    served = _checked(harness.recall, result, tool='recall')
+    result = harness['recall']('why did the deployment fail', ctx=None)
+    served = _checked(harness['recall'], result, tool='recall')
     assert served['outcome'] == 'served' and served['items'][0]['reference'] == corp_ref('packet')
     assert served['items'][0]['rank'] == 1 and served['items'][0]['kind'] == 'corpus'
     assert served['focus'] == 'general'
@@ -554,14 +530,14 @@ def test_recall_packets_on_every_branch(stubbed_recall):
     assert _text(result).count('Use inspect_memory(reference) for full text, metadata, and available history.') == 1
 
     channels['rows'] = []
-    result = harness.recall('nothing here', ctx=None)
-    empty = _checked(harness.recall, result, tool='recall')
+    result = harness['recall']('nothing here', ctx=None)
+    empty = _checked(harness['recall'], result, tool='recall')
     assert empty['outcome'] == 'empty' and empty['items'] == [] and empty['ok'] is True
     assert empty['returned'] == 0 and 'selection' not in empty
     assert _text(result).count('inspect_memory(reference)') == 1
 
-    focus = harness.recall('q', focus='nonsense', ctx=None)
-    invalid = _checked(harness.recall, focus, tool='recall')
+    focus = harness['recall']('q', focus='nonsense', ctx=None)
+    invalid = _checked(harness['recall'], focus, tool='recall')
     assert invalid['code'] == 'invalid_request' and invalid['retryable'] is False
     assert invalid['error'].startswith('focus must be one of')
     assert invalid['items'] == [] and invalid['returned'] == 0 and 'selection' not in invalid
@@ -571,9 +547,9 @@ def test_recall_packets_on_every_branch(stubbed_recall):
 def test_empty_recall_discloses_an_ongoing_source_build(stubbed_recall, monkeypatch, building):
     harness, channels = stubbed_recall
     channels['rows'] = []
-    monkeypatch.setattr(harness, 'index_build_in_progress', lambda: building)
-    result = harness.recall('nothing here', ctx=None)
-    _checked(harness.recall, result, tool='recall')
+    monkeypatch.setattr(serving_context(), 'index_build_in_progress', lambda: building)
+    result = harness['recall']('nothing here', ctx=None)
+    _checked(harness['recall'], result, tool='recall')
     assert ('The source index is being built; source coverage is incomplete.' in _text(result)) is building
     assert 'corpus_size_in_zone' not in _text(result)
     assert _text(result).count('inspect_memory(reference)') == 1
@@ -590,8 +566,8 @@ def test_recall_execution_failures_keep_their_coded_text(stubbed_recall, monkeyp
         return service.RetrievalExecution(request=request, response=response, bundle=None)
 
     monkeypatch.setattr(service, 'execute_search', refused)
-    result = harness.recall('q', ctx=None)
-    packet = _checked(harness.recall, result, tool='recall')
+    result = harness['recall']('q', ctx=None)
+    packet = _checked(harness['recall'], result, tool='recall')
     assert packet['code'] == 'retrieval_busy' and packet['retryable'] is True
     assert json.loads(_text(result)) == packet and packet['error'] == 'readers saturated'
 
@@ -606,8 +582,8 @@ def test_empty_degraded_recall_is_reported_as_degraded(stubbed_recall, monkeypat
     def unavailable(*_args, **_kwargs):
         raise OSError('index could not be read')
 
-    monkeypatch.setattr(harness, '_search_recall_channels', unavailable)
-    packet = _checked(harness.recall, harness.recall('missing evidence', ctx=None), tool='recall')
+    monkeypatch.setattr('daecore.server.search.service.search_channels', unavailable)
+    packet = _checked(harness['recall'], harness['recall']('missing evidence', ctx=None), tool='recall')
     assert packet['items'] == [] and packet['outcome'] == 'degraded'
     assert packet['notices']
     assert observations[-1]['state'] == 'degraded'
@@ -757,7 +733,7 @@ def test_timeline_packets_on_every_branch(harness, monkeypatch):
     from daecore.server.tools import recall as recall_tools
 
     tool = recall_tools._make_timeline_recall_tool()
-    monkeypatch.setattr(harness, '_get_searcher', lambda **_kwargs: SimpleNamespace())
+    monkeypatch.setattr(serving_context(), 'searcher', lambda **_kwargs: SimpleNamespace())
     page = {'items': [{'reference': corp_ref('t'), 'kind': 'source_projection', 'text': 'retry limit',
                        'timeline_at': '2026-09-01', 'time_basis': 'corpus_date', 'time_precision': 'day',
                        'source_path': 'docs/a.md', 'section_path': None, 'workspace_id': 'ws'}],
@@ -840,12 +816,14 @@ def test_recent_context_packets_on_every_branch(harness, monkeypatch):
 
 
 def _health_server(index_present: bool):
+    from contextlib import closing
+
     from daecore import storage
-    from daecore.server._utils import MemoryHealth
+    from daecore.memory.store import MemoryStore
 
     tmp = tempfile.TemporaryDirectory()
     index_path = Path(tmp.name) / 'index.db'
-    server, toml_path = _load_server_with_config(_BASIC_TOML + f'\n[index]\npath = "{index_path.as_posix()}"\n')
+    server, toml_path = configured_server(_BASIC_TOML + f'\n[index]\npath = "{index_path.as_posix()}"\n')
     if index_present:
         conn = storage.open_db(index_path)
         try:
@@ -856,7 +834,8 @@ def _health_server(index_present: bool):
             conn.commit()
         finally:
             conn.close()
-    server._memory_health_block = lambda: MemoryHealth(posture='ready', counts={'current_memories': 0, 'pending_updates': 0, 'failed_updates': 0})
+    with closing(MemoryStore(serving_context().config())) as store:
+        assert not store.has_records()
     return server, tmp, toml_path
 
 
@@ -866,8 +845,8 @@ def test_health_packets_report_state_without_failing_the_call(index_present, mon
 
     server, tmp, toml_path = _health_server(index_present)
     try:
-        result = server.health()
-        packet = _checked(server.health, result, tool='health')
+        result = server_tools_admin.health()
+        packet = _checked(server_tools_admin.health, result, tool='health')
         readiness = parse_health_readiness(result.meta[HEALTH_READINESS_META_KEY])
         assert packet['ok'] is True and result.is_error is False
         assert packet['readiness'] == {'memory': 'ready', 'index': readiness.index}
@@ -899,8 +878,8 @@ def test_health_locked_store_is_a_completed_diagnosis(monkeypatch):
     server, tmp, toml_path = _health_server(True)
     try:
         monkeypatch.setattr(lock_state, 'snapshot', lambda: lock_state.LockSnapshot(True, 'keychain unavailable'))
-        result = server.health()
-        packet = _checked(server.health, result, tool='health')
+        result = server_tools_admin.health()
+        packet = _checked(server_tools_admin.health, result, tool='health')
         assert packet['ok'] is True and packet['outcome'] == 'unavailable'
         assert packet['models'] == {} and 'index' not in packet
         assert packet['readiness'] == {'memory': 'locked', 'index': 'unavailable'}

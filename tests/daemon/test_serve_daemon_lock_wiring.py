@@ -107,6 +107,8 @@ class CmdServeLockWiringTests:
         from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
         from daecore.cli import exit_codes
+        from daecore.config.application import write_runtime_config_stamp
+        from daecore.config.authority import load_authority_document
         from daecore.workspace.registry import WorkspaceEntry, register_workspace
         from tests._authority_fixtures import write_authority
 
@@ -116,6 +118,11 @@ class CmdServeLockWiringTests:
             workspace_id='ws-a', display_name='a', root_path=str(root),
         ))
         write_authority(tmp_path, workspace_ids=('ws-a',))
+        assert write_runtime_config_stamp(load_authority_document())
+        stamp_path = tmp_path / 'runtime-config-stamp.json'
+        accepted = stamp_path.read_bytes()
+        write_authority(tmp_path, workspace_ids=('ws-a',),
+                        top_level="[index]\npath = 'relocated/index.db'")
         from daecore.security.key_material import MasterKey, ProviderId
 
         monkeypatch.setattr(
@@ -130,7 +137,7 @@ class CmdServeLockWiringTests:
         assert rc == exit_codes.FAILED
         rendered = capsys.readouterr().err
         assert 'daecore refresh' in rendered
-        assert not (tmp_path / 'runtime-config-stamp.json').exists()
+        assert stamp_path.read_bytes() == accepted
 
     def test_cmd_serve_acquires_daemon_lock(self, monkeypatch, tmp_path, capsys):
         """cmd_serve must call acquire_exclusive on $DAECORE_HOME/daemon.lock."""

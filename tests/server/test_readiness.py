@@ -20,19 +20,15 @@ module flag explicitly and lets ``monkeypatch`` restore it.
 from __future__ import annotations
 
 import asyncio
-import shutil
-import tempfile
 import threading
 import time
 import types
-import unittest
-from pathlib import Path
-from unittest.mock import patch
 
 import anyio
 import pytest
 
 from daecore.server import readiness, tool_runtime
+from daecore.server.lifecycle import get_context as serving_context
 
 _BUNDLE = object()
 """Opaque stand-in for a resolved embedder bundle; only identity matters."""
@@ -70,6 +66,7 @@ class _Warm:
         self.calls = 0
         self.raises: Exception | None = None
         self.blocking = False
+        self.ready = False
 
     def warmup(self) -> None:
         self.calls += 1
@@ -78,6 +75,7 @@ class _Warm:
             self.release.wait(timeout=10)
         if self.raises is not None:
             raise self.raises
+        self.ready = True
 
 
 def _pin_profile(monkeypatch, provenance: str) -> None:
@@ -92,11 +90,10 @@ def _pin_profile(monkeypatch, provenance: str) -> None:
 def _pin_bundle(monkeypatch, *, ready: bool, bundle: object = _BUNDLE) -> None:
     """Resolve the required embedder to a verified/unverified/native bundle."""
     from daecore.inference.model import assets, registry
-    from daecore.server import lifecycle
 
     monkeypatch.setattr(
-        lifecycle,
-        '_get_config',
+        serving_context(),
+        'config',
         lambda: types.SimpleNamespace(embedder_model='test/embedder'),
     )
     monkeypatch.setattr(registry, 'embed_bundle', lambda _model: bundle)
@@ -116,7 +113,7 @@ def test_required_readiness_settles_if_warm_worker_cannot_start(monkeypatch):
         'start',
         lambda _thread: (_ for _ in ()).throw(RuntimeError('thread unavailable')),
     )
-    coordinator = readiness.ReadinessCoordinator()
+    coordinator = serving_context().readiness
 
     coordinator.begin()
 
@@ -126,24 +123,17 @@ def test_required_readiness_settles_if_warm_worker_cannot_start(monkeypatch):
     assert snapshot.repair == 'daecore doctor'
 
 
-@pytest.fixture(autouse=True)
-def _fresh_coordinator():
-    """Readiness is a process singleton; no test may inherit another's."""
-    readiness.reset_coordinator_for_tests()
-    yield
-    readiness.reset_coordinator_for_tests()
-
-
 @pytest.fixture
 def warm(monkeypatch, request):
     """Replace the warm thread's real work with a test-driven harness."""
     from daecore.memory import engine
-    from daecore.server import lifecycle
 
     harness = _Warm()
-    monkeypatch.setattr(lifecycle, '_warmup', harness.warmup)
-    monkeypatch.setattr(lifecycle, '_content_serving_cold', lambda: None)
-    monkeypatch.setattr(readiness, '_warmed_posture', lambda: readiness.POSTURE_FULL)
+    monkeypatch.setattr(serving_context(), 'warm', harness.warmup)
+    monkeypatch.setattr(
+        serving_context(), 'cold_component', lambda: None if harness.ready else 'recall-path',
+    )
+    monkeypatch.setattr(serving_context(), 'warmed_posture', lambda: readiness.POSTURE_FULL)
     # Classifier warmth is deliberately noncritical background work; keeping it
     # out means no test pays for (or hangs on) a real ONNX session open.
     monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
@@ -152,63 +142,35 @@ def warm(monkeypatch, request):
     return harness
 
 
-class PostureResolutionTests:
-    """`_required_model_posture` reads provenance alone — cheap on boot."""
-
-    def test_an_installation_with_no_profile_record_requires_no_models(
-        self, monkeypatch,
-    ):
-        _pin_profile(monkeypatch, 'unconfigured')
-
-        assert readiness._required_model_posture() == (False, None)
-
-    def test_a_stamped_record_requires_models(self, monkeypatch):
-        _pin_profile(monkeypatch, 'record')
-
-        assert readiness._required_model_posture() == (True, None)
-
-    def test_a_staged_candidate_runtime_still_requires_models(self, monkeypatch):
-        """`daecore update` runs through the candidate; a prepared install
-        must never be served cold during an ordinary update."""
-        _pin_profile(monkeypatch, 'pending-candidate')
-
-        assert readiness._required_model_posture() == (True, None)
-
-    def test_a_corrupt_profile_record_fails_closed(self, monkeypatch):
-        _pin_profile(monkeypatch, 'corrupt')
-
-        required, detail = readiness._required_model_posture()
-
-        assert required is True
-        assert 'unreadable' in detail
-
-    def test_an_unknown_future_provenance_fails_toward_required(self, monkeypatch):
-        _pin_profile(monkeypatch, 'novel-state')
-
-        assert readiness._required_model_posture() == (True, None)
+@pytest.mark.parametrize('provenance,failure', [
+    ('unconfigured', None), ('record', readiness.FAILURE_MODELS_MISSING),
+    ('pending-candidate', readiness.FAILURE_MODELS_MISSING),
+    ('novel-state', readiness.FAILURE_MODELS_MISSING),
+    ('corrupt', readiness.FAILURE_PROFILE_INVALID),
+])
+def test_profile_provenance_controls_model_requirements(monkeypatch, warm, provenance, failure):
+    _pin_profile(monkeypatch, provenance)
+    _pin_bundle(monkeypatch, ready=False)
+    coordinator = serving_context().readiness
+    coordinator.begin()
+    snapshot = coordinator.wait(5)
+    assert snapshot.failure_class == failure
+    assert snapshot.ready is (failure is None)
+    if failure is None:
+        assert snapshot.posture == readiness.POSTURE_MODEL_FREE
+    assert warm.calls == 0
 
 
-class BundleVerificationTests:
-    """`_missing_required_bundles` runs on the warm thread, never on boot."""
+def test_unmanaged_model_proves_itself_by_opening_without_a_bundle_check(monkeypatch, warm):
+    from daecore.inference.model import assets
 
-    def test_a_verified_bundle_owes_nothing(self, monkeypatch):
-        _pin_bundle(monkeypatch, ready=True)
-
-        assert readiness._missing_required_bundles() is None
-
-    def test_an_unverified_bundle_names_the_model_that_is_owed(self, monkeypatch):
-        _pin_bundle(monkeypatch, ready=False)
-
-        detail = readiness._missing_required_bundles()
-
-        assert 'test/embedder' in detail
-        assert 'verification' in detail
-
-    def test_an_unmanaged_embedder_has_no_staged_bundle_to_verify(self, monkeypatch):
-        """A native embedder proves itself by opening, under read-only rules."""
-        _pin_bundle(monkeypatch, ready=False, bundle=None)
-
-        assert readiness._missing_required_bundles() is None
+    _pin_profile(monkeypatch, 'record')
+    _pin_bundle(monkeypatch, ready=False, bundle=None)
+    monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: pytest.fail('unmanaged model has no bundle'))
+    coordinator = serving_context().readiness
+    coordinator.begin()
+    assert coordinator.wait(5).ready
+    assert warm.calls == 1
 
 
 class CoordinatorPostureTests:
@@ -218,7 +180,7 @@ class CoordinatorPostureTests:
         self, monkeypatch, warm,
     ):
         _pin_profile(monkeypatch, 'unconfigured')
-        coordinator = readiness.get_coordinator()
+        coordinator = serving_context().readiness
 
         coordinator.begin()
 
@@ -226,15 +188,15 @@ class CoordinatorPostureTests:
         assert snap.phase == readiness.PHASE_READY
         assert snap.posture == readiness.POSTURE_MODEL_FREE
         assert snap.failure_class is None
-        # The boundary opened first; index-side warm work still runs behind it.
-        assert warm.started.wait(timeout=5)
+        assert not warm.started.is_set()
+        assert warm.calls == 0
 
     def test_missing_required_bytes_fail_readiness_with_the_prepare_repair(
         self, monkeypatch, warm,
     ):
         _pin_profile(monkeypatch, 'record')
         _pin_bundle(monkeypatch, ready=False)
-        coordinator = readiness.get_coordinator()
+        coordinator = serving_context().readiness
 
         coordinator.begin()
 
@@ -250,7 +212,7 @@ class CoordinatorPostureTests:
         self, monkeypatch, warm,
     ):
         _pin_profile(monkeypatch, 'corrupt')
-        coordinator = readiness.get_coordinator()
+        coordinator = serving_context().readiness
 
         coordinator.begin()
 
@@ -268,7 +230,7 @@ class CoordinatorPostureTests:
         _pin_profile(monkeypatch, 'record')
         _pin_bundle(monkeypatch, ready=False)
 
-        readiness.get_coordinator().begin()
+        serving_context().readiness.begin()
 
         assert not warm.started.wait(timeout=0.2)
         assert warm.calls == 0
@@ -277,13 +239,13 @@ class CoordinatorPostureTests:
         self, monkeypatch, warm,
     ):
         _pin_profile(monkeypatch, 'record')
-        monkeypatch.setattr(
-            readiness,
-            '_missing_required_bundles',
-            lambda: (_ for _ in ()).throw(OSError('bundle manifest unreadable')),
-        )
+        from daecore.inference.model import assets
 
-        coordinator = readiness.get_coordinator()
+        _pin_bundle(monkeypatch, ready=True)
+        monkeypatch.setattr(assets, 'bundle_ready',
+                            lambda _bundle: (_ for _ in ()).throw(OSError('bundle manifest unreadable')))
+
+        coordinator = serving_context().readiness
         coordinator.begin()
         snap = coordinator.wait(5.0)
 
@@ -297,7 +259,7 @@ class CoordinatorPostureTests:
         self, monkeypatch, warm,
     ):
         _pin_profile(monkeypatch, 'record')
-        coordinator = readiness.get_coordinator()
+        coordinator = serving_context().readiness
 
         coordinator.begin(locked_reason='master key unavailable')
 
@@ -319,9 +281,9 @@ class CoordinatorPostureTests:
 
         monkeypatch.setattr(profile_state, 'active_profile', _boom)
 
-        readiness.get_coordinator().begin()
+        serving_context().readiness.begin()
 
-        snap = readiness.get_coordinator().snapshot()
+        snap = serving_context().readiness.snapshot()
         assert snap.phase == readiness.PHASE_FAILED
         assert snap.failure_class == readiness.FAILURE_PROFILE_INVALID
         assert snap.posture is None
@@ -347,7 +309,7 @@ class CoordinatorPostureTests:
         self, monkeypatch, warm,
     ):
         _pin_profile(monkeypatch, 'unconfigured')
-        coordinator = readiness.get_coordinator()
+        coordinator = serving_context().readiness
         coordinator.begin()
 
         coordinator.begin(locked_reason='a second boot caller')
@@ -362,7 +324,7 @@ class WarmOutcomeTests:
 
     def _begin_required(self, monkeypatch) -> readiness.ReadinessCoordinator:
         _require_models(monkeypatch)
-        coordinator = readiness.get_coordinator()
+        coordinator = serving_context().readiness
         coordinator.begin()
         return coordinator
 
@@ -396,7 +358,7 @@ class WarmOutcomeTests:
             lambda _exc: (_ for _ in ()).throw(ImportError('partial runtime')),
         )
 
-        coordinator = readiness.get_coordinator()
+        coordinator = serving_context().readiness
         coordinator.begin()
         snap = coordinator.wait(5)
 
@@ -411,9 +373,8 @@ class WarmOutcomeTests:
         self, monkeypatch, warm,
     ):
         """Verified bytes plus an unopened session is corruption, not warmth."""
-        from daecore.server import lifecycle
 
-        monkeypatch.setattr(lifecycle, '_content_serving_cold', lambda: 'recall-path')
+        monkeypatch.setattr(serving_context(), 'cold_component', lambda: 'recall-path')
         coordinator = self._begin_required(monkeypatch)
 
         snap = coordinator.wait(5)
@@ -426,9 +387,8 @@ class WarmOutcomeTests:
     def test_an_unprimed_reranker_is_ready_in_the_fusion_only_fallback(
         self, monkeypatch, warm,
     ):
-        from daecore.server import lifecycle
 
-        monkeypatch.setattr(lifecycle, '_content_serving_cold', lambda: 'reranker')
+        monkeypatch.setattr(serving_context(), 'cold_component', lambda: 'reranker')
         coordinator = self._begin_required(monkeypatch)
 
         snap = coordinator.wait(5)
@@ -499,45 +459,35 @@ class WarmOutcomeTests:
         assert elapsed < 2.0
 
 
-def test_first_readiness_finisher_publishes_fields_and_event_atomically():
-    coordinator = readiness.ReadinessCoordinator()
-    entered = threading.Event()
-    release = threading.Event()
+def test_first_readiness_finisher_publishes_fields_and_event_atomically(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
 
-    class _BlockingEvent:
-        def __init__(self):
-            self.settled = False
+    _pin_profile(monkeypatch, 'unconfigured')
+    coordinator = serving_context().readiness
+    entered, release = threading.Event(), threading.Event()
+    event_set = threading.Event.set
 
-        def is_set(self):
-            return self.settled
+    def blocking_set(event):
+        if threading.current_thread().name.startswith('ready-finisher') and event not in (entered, release):
+            event_set(entered)
+            assert release.wait(5)
+        event_set(event)
 
-        def set(self):
-            entered.set()
-            release.wait(timeout=5.0)
-            self.settled = True
-
-    coordinator._complete = _BlockingEvent()
-    first = threading.Thread(
-        target=lambda: coordinator._finish(
-            readiness.PHASE_READY,
-            posture=readiness.POSTURE_MODEL_FREE,
-        ),
-    )
-    second = threading.Thread(
-        target=lambda: coordinator._finish(
-            readiness.PHASE_FAILED,
-            failure_class=readiness.FAILURE_STARTUP,
-        ),
-    )
-
-    first.start()
-    assert entered.wait(timeout=5.0)
-    second.start()
-    release.set()
-    first.join(timeout=5.0)
-    second.join(timeout=5.0)
-
-    snapshot = coordinator.snapshot()
+    with ThreadPoolExecutor(1, thread_name_prefix='ready-finisher') as first, ThreadPoolExecutor(1) as second:
+        # Start the pool threads before delaying Event.set; Thread.start uses
+        # its own startup event, which must remain outside this scheduling fault.
+        first.submit(lambda: None).result(5)
+        second.submit(lambda: None).result(5)
+        monkeypatch.setattr(threading.Event, 'set', blocking_set)
+        ready = first.submit(coordinator.begin)
+        try:
+            assert entered.wait(5)
+            stopped = second.submit(coordinator.stop)
+        finally:
+            release.set()
+        ready.result(5)
+        stopped.result(5)
+    snapshot = coordinator.wait(0)
     assert snapshot.phase == readiness.PHASE_READY
     assert snapshot.posture == readiness.POSTURE_MODEL_FREE
     assert snapshot.failure_class is None
@@ -628,41 +578,6 @@ def test_middleware_prewait_is_charged_once_and_skips_the_sync_wait(monkeypatch)
     assert anyio.run(_scenario) == 'ok'
 
 
-class WarmedPostureTests:
-    """The full/fallback distinction is a detail read off published state."""
-
-    def _posture(self, monkeypatch, searcher) -> str:
-        from daecore.server import _state
-
-        monkeypatch.setattr(_state, '_searcher', searcher)
-        return readiness._warmed_posture()
-
-    def test_a_torn_down_reranker_reports_the_qualified_fallback(self, monkeypatch):
-        assert self._posture(
-            monkeypatch, _Searcher(failed=True),
-        ) == readiness.POSTURE_RERANKER_FALLBACK
-
-    def test_a_healthy_reranking_searcher_reports_the_full_posture(self, monkeypatch):
-        assert self._posture(
-            monkeypatch, _Searcher(),
-        ) == readiness.POSTURE_FULL
-
-    def test_a_searcher_that_never_requested_reranking_is_full(self, monkeypatch):
-        assert self._posture(
-            monkeypatch, _Searcher(requested=False, failed=True),
-        ) == readiness.POSTURE_FULL
-
-    def test_no_searcher_at_all_reports_the_full_posture(self, monkeypatch):
-        assert self._posture(monkeypatch, None) == readiness.POSTURE_FULL
-
-    def test_an_introspection_surprise_reports_the_full_posture(self, monkeypatch):
-        class _Weird:
-            def _rerank_requested(self):
-                raise RuntimeError('exotic searcher')
-
-        assert self._posture(monkeypatch, _Weird()) == readiness.POSTURE_FULL
-
-
 class SnapshotContractTests:
     """`/health` serializes this payload; its shape is a published contract."""
 
@@ -705,7 +620,7 @@ class SnapshotContractTests:
         assert snap.terminal is terminal
 
     def test_a_fresh_coordinator_starts_pending_with_nothing_decided(self):
-        snap = readiness.get_coordinator().snapshot()
+        snap = serving_context().readiness.snapshot()
 
         assert snap.phase == readiness.PHASE_PENDING
         assert not snap.terminal
@@ -713,71 +628,96 @@ class SnapshotContractTests:
         assert snap.warm_ms is None
 
 
-class StagingRefusalClassificationTests:
-    """Absent bytes surface as typed refusals, never as a download."""
+@pytest.mark.usefixtures('generation_publication_authority')
+@pytest.mark.parametrize('outcome', ['healthy', 'construction-failed', 'prime-failed', 'unserved', 'off'])
+def test_warmed_posture_follows_the_real_reranker_outcome(monkeypatch, tmp_path, outcome):
+    from daecore.inference import lora_reranker, profile, providers
+    from daecore.inference.model import registry
+    from daecore.server import lifecycle
+    from tests._helpers.serving_index import config_for_index, create_index
 
-    def test_a_read_only_refusal_is_a_staging_refusal(self):
-        from daecore.inference.model.assets import ModelAssetsReadOnly
+    index = tmp_path / 'index.db'
+    create_index(index)
+    constructed, primed = [], []
 
-        assert readiness._is_staging_refusal(ModelAssetsReadOnly('read-only'))
+    class Embedder:
+        def embed(self, texts, **_kwargs):
+            return [[0.0] * 768 for _ in texts]
 
-    def test_a_busy_stager_is_a_staging_refusal(self):
-        from daecore.inference.model.registry import ModelStagingInProgress
+    class Reranker:
+        def rerank(self, query, passages, **_kwargs):
+            primed.append((query, len(passages)))
+            if outcome == 'prime-failed':
+                return []
+            return [0.5] * len(passages)
 
-        assert readiness._is_staging_refusal(ModelStagingInProgress('busy'))
+    def construct(**_kwargs):
+        constructed.append(True)
+        if outcome == 'construction-failed':
+            raise RuntimeError('reranker session failed to open')
+        return Reranker()
 
-    def test_an_ordinary_fault_is_not_a_staging_refusal(self):
-        assert not readiness._is_staging_refusal(RuntimeError('index fault'))
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'off' if outcome == 'off' else 'replace')
+    monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
+    monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kwargs: Embedder())
+    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(profile, 'placement', lambda _role: types.SimpleNamespace(served=outcome != 'unserved', detail='test profile'))
+    monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
+    with lifecycle.ServingContext(config_for_index(index)) as serving:
+        serving.warm()
+        assert serving.cold_component() is None
+        failed = outcome in ('construction-failed', 'prime-failed')
+        assert serving.warmed_posture() == (
+            readiness.POSTURE_RERANKER_FALLBACK if failed else readiness.POSTURE_FULL
+        )
+        assert (serving.rerank_degradation() is not None) is failed
+        assert len(constructed) == (0 if outcome in ('off', 'unserved') else 1)
+        assert len(primed) == (1 if outcome in ('healthy', 'prime-failed') else 0)
 
 
 class ReadinessGateTests:
     """`_assert_content_path_warm` waits on the coordinator, then classifies."""
 
-    @pytest.fixture(autouse=True)
-    def _arm_gate(self, monkeypatch):
-        """Arm the serve-path-only gate; monkeypatch restores the default."""
-        monkeypatch.setattr(tool_runtime, '_WARM_GATE_ENABLED', True)
-
     def _begin_failed(self, monkeypatch) -> None:
         _pin_profile(monkeypatch, 'record')
         _pin_bundle(monkeypatch, ready=False)
-        readiness.get_coordinator().begin()
+        serving_context().readiness.begin()
+        assert serving_context().readiness.wait(5).failure_class == readiness.FAILURE_MODELS_MISSING
 
     def test_failed_readiness_is_a_terminal_repair_naming_refusal(
         self, monkeypatch, warm,
     ):
         self._begin_failed(monkeypatch)
 
-        with pytest.raises(tool_runtime.McpError) as excinfo:
+        with pytest.raises(tool_runtime.MCPError) as excinfo:
             tool_runtime._assert_content_path_warm('recall')
 
-        error = excinfo.value.error
+        error = excinfo.value
         assert error.code == tool_runtime.MCP_TOOL_WARMING_ERROR_CODE
         assert error.data['models_missing'] is True
         assert error.data['retryable'] is False
         assert error.data['repair'] == 'daecore models prepare'
         assert 'daecore models prepare' in error.message
 
-    def test_a_disarmed_gate_admits_even_a_failed_readiness(self, monkeypatch, warm):
-        """CLI and in-process callers run against state the gate cannot judge."""
-        monkeypatch.setattr(tool_runtime, '_WARM_GATE_ENABLED', False)
-        self._begin_failed(monkeypatch)
-
+    def test_unbegun_readiness_does_not_park_direct_calls(self):
+        assert not serving_context().readiness.begun
         assert tool_runtime._assert_content_path_warm('recall') is None
 
     def test_a_locked_failure_is_left_to_the_store_gate(self, monkeypatch, warm):
-        readiness.get_coordinator().begin(locked_reason='master key unavailable')
+        serving_context().readiness.begin(locked_reason='master key unavailable')
 
         assert tool_runtime._assert_content_path_warm('recall') is None
 
     def test_invalid_profile_names_its_own_terminal_repair(self, monkeypatch, warm):
         _pin_profile(monkeypatch, 'corrupt')
-        readiness.get_coordinator().begin()
+        serving_context().readiness.begin()
 
-        with pytest.raises(tool_runtime.McpError) as excinfo:
+        with pytest.raises(tool_runtime.MCPError) as excinfo:
             tool_runtime._assert_content_path_warm('recall')
 
-        error = excinfo.value.error
+        error = excinfo.value
         assert error.data['readiness_failed'] is True
         assert error.data['failure_class'] == readiness.FAILURE_PROFILE_INVALID
         assert error.data['retryable'] is False
@@ -786,14 +726,13 @@ class ReadinessGateTests:
     def test_the_model_free_posture_serves_without_probing_model_state(
         self, monkeypatch, warm,
     ):
-        from daecore.server import lifecycle
 
         probes: list[int] = []
         monkeypatch.setattr(
-            lifecycle, '_content_serving_cold', lambda: probes.append(1),
+            serving_context(), 'cold_component', lambda: probes.append(1),
         )
         _pin_profile(monkeypatch, 'unconfigured')
-        readiness.get_coordinator().begin()
+        serving_context().readiness.begin()
 
         assert tool_runtime._assert_content_path_warm('recall') is None
         assert probes == []
@@ -806,7 +745,7 @@ class ReadinessGateTests:
         warm.blocking = True
         monkeypatch.setattr(tool_runtime, '_resolve_timeout_seconds', lambda: 12.0)
         _require_models(monkeypatch)
-        coordinator = readiness.get_coordinator()
+        coordinator = serving_context().readiness
         coordinator.begin()
         assert warm.started.wait(timeout=5)
         threading.Timer(0.1, warm.release.set).start()
@@ -818,54 +757,37 @@ class ReadinessGateTests:
     def test_a_warm_up_that_outlives_the_budget_hands_back_a_retryable_refusal(
         self, monkeypatch, warm,
     ):
-        from daecore.server import lifecycle
 
         warm.blocking = True
         # 10.1 s deadline minus the 10 s execution reserve leaves ~0.1 s of
         # readiness wait, so the bounded budget is observable in a unit test.
         monkeypatch.setattr(tool_runtime, '_resolve_timeout_seconds', lambda: 10.1)
-        monkeypatch.setattr(lifecycle, '_content_serving_cold', lambda: 'recall-path')
+        monkeypatch.setattr(serving_context(), 'cold_component', lambda: 'recall-path')
         _require_models(monkeypatch)
-        readiness.get_coordinator().begin()
+        serving_context().readiness.begin()
         assert warm.started.wait(timeout=5)
 
         started = time.monotonic()
         tool_runtime._wait_content_path_ready(10.1)
-        with pytest.raises(tool_runtime.McpError) as excinfo:
+        with pytest.raises(tool_runtime.MCPError) as excinfo:
             tool_runtime._assert_content_path_warm('recall')
         elapsed = time.monotonic() - started
 
-        error = excinfo.value.error
+        error = excinfo.value
         assert error.code == tool_runtime.MCP_TOOL_WARMING_ERROR_CODE
         assert (error.data['models_warming'], error.data['retryable']) == (True, True)
         assert elapsed < 2.0
 
 
-def test_unlimited_tool_deadline_uses_a_finite_transport_safe_readiness_budget(
-    monkeypatch,
-):
-    waits: list[float | None] = []
-
-    class _Snapshot:
-        terminal = False
-
-    class _Coordinator:
-        begun = True
-
-        def snapshot(self):
-            return _Snapshot()
-
-        def wait(self, timeout_sec):
-            waits.append(timeout_sec)
-            return _Snapshot()
-
-    monkeypatch.setattr(tool_runtime, '_WARM_GATE_ENABLED', True)
-    monkeypatch.setattr(
-        'daecore.server.readiness.get_coordinator', lambda: _Coordinator(),
-    )
-
+def test_unlimited_tool_deadline_uses_a_finite_transport_safe_readiness_budget(monkeypatch, warm):
+    _require_models(monkeypatch)
+    warm.blocking = True
+    coordinator = serving_context().readiness
+    coordinator.begin()
+    assert warm.started.wait(5)
+    waits = []
+    monkeypatch.setattr(coordinator, 'wait', lambda timeout: (waits.append(timeout), coordinator.snapshot())[1])
     tool_runtime._wait_content_path_ready(0.0)
-
     assert waits == [tool_runtime._UNLIMITED_DEADLINE_WARM_WAIT_SEC]
     assert waits[0] < 90.0
 
@@ -876,7 +798,6 @@ def test_readiness_wait_and_tool_body_share_one_deadline(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.10')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '1')
-    tool_runtime._reset_tool_runtime_for_tests()
     waits: list[float] = []
     budgets: list[float] = []
     clock = [10.0]
@@ -903,15 +824,14 @@ def test_readiness_wait_and_tool_body_share_one_deadline(monkeypatch, tmp_path):
     monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
     monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', BudgetExecutor)
     try:
-        with pytest.raises(tool_runtime.McpError) as exc_info:
+        with pytest.raises(tool_runtime.MCPError) as exc_info:
             tool_runtime.run_mcp_tool('health', None, lambda: release.wait(timeout=2), content_readiness=True)
     finally:
         release.set()
 
     assert waits == [0.10]
-    assert exc_info.value.error.code == tool_runtime.MCP_TOOL_TIMEOUT_ERROR_CODE
+    assert exc_info.value.code == tool_runtime.MCP_TOOL_TIMEOUT_ERROR_CODE
     assert budgets == pytest.approx([0.03]), 'the worker receives only the remaining deadline'
-    tool_runtime._reset_tool_runtime_for_tests()
 
 
 def test_late_finish_duration_starts_when_the_tool_body_starts(
@@ -924,7 +844,6 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.08')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '1')
-    tool_runtime._reset_tool_runtime_for_tests()
     release = threading.Event()
     observed: dict[str, float] = {}
     clock = [10.0]
@@ -959,13 +878,12 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
     monkeypatch.setattr(tool_runtime, '_wait_content_path_ready', _wait)
     monkeypatch.setattr(tool_runtime, '_release_slot_when_done', _capture_release)
 
-    with pytest.raises(tool_runtime.McpError):
+    with pytest.raises(tool_runtime.MCPError):
         tool_runtime.run_mcp_tool(
             'health', None, _body, content_readiness=True,
         )
 
     assert observed['reported_start'] == observed['body_started'] == 11.0
-    tool_runtime._reset_tool_runtime_for_tests()
 
 
 def test_breach_protected_model_free_read_does_not_wait_for_readiness(
@@ -984,7 +902,7 @@ def test_breach_protected_model_free_read_does_not_wait_for_readiness(
         'daecore.storage.fs_safety.ensure_active_config_filesystems',
         lambda _config: None,
     )
-    monkeypatch.setattr('daecore.server.lifecycle._get_config', lambda: object())
+    monkeypatch.setattr(serving_context(), 'config', lambda: object())
     monkeypatch.setattr(tool_runtime, '_dispatch_autonomous_forget_sweep', lambda: None)
 
     assert tool_runtime.run_mcp_tool(
@@ -992,65 +910,50 @@ def test_breach_protected_model_free_read_does_not_wait_for_readiness(
     ) == 'evidence'
 
 
-class WarmWaitSlotDisciplineTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-warm-slot-'))
-        self.addCleanup(shutil.rmtree, self._tmp, True)
-        self._tool_runtime = tool_runtime
-        self._saved_flag = tool_runtime._WARM_GATE_ENABLED
-        self.addCleanup(self._restore_flag)
-        tool_runtime._WARM_GATE_ENABLED = False
+def test_readiness_wait_precedes_worker_admission(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
 
-    def _restore_flag(self) -> None:
-        self._tool_runtime._WARM_GATE_ENABLED = self._saved_flag
+    parked = threading.Barrier(5)
+    release = threading.Event()
 
-    def _recall_tool(self):
-        from daecore.server.tool_runtime import mcp_tool_guard
+    def wait(_timeout):
+        parked.wait(5)
+        assert release.wait(10)
 
-        @mcp_tool_guard('recall', breach_check=True, content_readiness=True)
-        def _inner(query: str) -> str:
-            return f'hit:{query}'
+    monkeypatch.setattr(tool_runtime, '_MAX_ACTIVE_TIMED_WORKERS', 4)
+    monkeypatch.setattr(tool_runtime, '_wait_content_path_ready', wait)
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '30')
+    with ThreadPoolExecutor(4) as callers:
+        pending = [callers.submit(tool_runtime.run_mcp_tool, 'health', None, lambda: 'evidence',
+                                  content_readiness=True) for _ in range(4)]
+        try:
+            parked.wait(5)
+            assert tool_runtime.run_mcp_tool('health', None, lambda: 'available') == 'available'
+        finally:
+            release.set()
+        assert [call.result(10) for call in pending] == ['evidence'] * 4
 
-        return _inner
 
-    def test_readiness_wait_runs_before_the_worker_slot(self) -> None:
-        from daecore.server.tool_runtime import enable_warm_admission_gate
+def test_settled_admission_never_waits_on_readiness(monkeypatch, warm):
+    _pin_profile(monkeypatch, 'unconfigured')
+    coordinator = serving_context().readiness
+    coordinator.begin()
+    monkeypatch.setattr(coordinator, 'wait', lambda _timeout: pytest.fail('settled admission waited'))
+    tool_runtime._assert_content_path_warm('recall')
 
-        enable_warm_admission_gate()
-        order: list[str] = []
-        tr = self._tool_runtime
-        real_acquire = tr._acquire_worker_slot
 
-        def _recording_acquire() -> bool:
-            order.append('slot')
-            return real_acquire()
-
-        tool = self._recall_tool()
-        with patch.object(
-            tr, '_wait_content_path_ready',
-            side_effect=lambda _timeout: order.append('wait'),
-        ), patch.object(
-            tr, '_acquire_worker_slot', side_effect=_recording_acquire,
-        ), patch.object(
-            tr, '_resolve_timeout_seconds', return_value=30.0,
-        ), patch(
-            'daecore.server.lifecycle._content_serving_cold', return_value=None,
-        ), patch('daecore.paths.home', return_value=self._tmp):
-            self.assertEqual(tool('q'), 'hit:q')
-        self.assertEqual(order[:2], ['wait', 'slot'])
-
-    def test_settled_check_never_waits_on_the_coordinator(self) -> None:
-        from daecore.server.tool_runtime import enable_warm_admission_gate
-
-        enable_warm_admission_gate()
-        readiness.reset_coordinator_for_tests()
-        self.addCleanup(readiness.reset_coordinator_for_tests)
-        coordinator = readiness.get_coordinator()
-        coordinator._begun = True
-        with patch.object(
-            type(coordinator), 'wait',
-            side_effect=AssertionError('the settled check must not wait'),
-        ), patch(
-            'daecore.server.lifecycle._content_serving_cold', return_value=None,
-        ), patch('daecore.paths.home', return_value=self._tmp):
-            self._tool_runtime._assert_content_path_warm('recall')
+def test_first_inference_still_pending_refuses_after_bounded_wait(monkeypatch, warm):
+    _require_models(monkeypatch)
+    warm.blocking = True
+    monkeypatch.setattr(serving_context(), 'cold_component', lambda: 'recall-path')
+    coordinator = serving_context().readiness
+    coordinator.begin()
+    assert warm.started.wait(5)
+    assert serving_context().cold_component() == 'recall-path'
+    # The warm wait has exhausted its slice, but first-inference proof is still
+    # pending. Real model construction and priming are covered by warm_admission.
+    tool_runtime._wait_content_path_ready(1.0)
+    with pytest.raises(tool_runtime.MCPError) as caught:
+        tool_runtime._assert_content_path_warm('recall')
+    assert caught.value.data['models_warming'] is True
+    assert caught.value.data['retryable'] is True

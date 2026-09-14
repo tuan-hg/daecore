@@ -2,15 +2,15 @@
 from __future__ import annotations
 
 import json
-import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 
-import daecore.server as server
+import daecore.server.search.service as server_search_service
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
+from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
 from tests._helpers.evidence_ids import corp_ref, mem_ref
@@ -47,22 +47,19 @@ def _memory_item(*, memory_id: str, content_type: str) -> dict:
 
 @pytest.fixture
 def recall_boundary(monkeypatch):
-    monkeypatch.setattr(server, "_extract_agent_attribution", lambda _ctx: (None, None))
-    monkeypatch.setattr(server, "_extract_request_cwd", lambda _ctx: None)
+    from tests._server_test_helpers import _BASIC_TOML, configured_server
+
+    configured_server(_BASIC_TOML)
     monkeypatch.setattr(
-        server,
-        "_resolve_workspace_ids",
+        server_search_service,
+        'resolve_workspace_selection',
         lambda *_args, **_kwargs: CorpusWorkspaceSelection.pinned('test'),
     )
-    monkeypatch.setattr(server, "_get_config", lambda: SimpleNamespace())
-    monkeypatch.setattr(server, "_configured_source_entries", lambda *_a, **_kw: [])
-    monkeypatch.setattr(server, "_get_memory_store", lambda: SimpleNamespace(backend=SimpleNamespace(has_records=lambda: True)))
-    monkeypatch.setattr(server, "_get_searcher", lambda: SimpleNamespace(backend=SimpleNamespace(has_records=lambda: True)))
-    monkeypatch.setattr(server, "_profile_recall", lambda *_args: None)
-    monkeypatch.setattr(server, "_embed", lambda _query: [(_query, [0.1])])
+    monkeypatch.setattr(serving_context(), 'memory_store', lambda: SimpleNamespace(backend=SimpleNamespace(has_records=lambda: True)))
+    monkeypatch.setattr(serving_context(), 'embed', lambda _query: [(_query, [0.1])])
     monkeypatch.setattr(
-        server,
-        "_search_recall_channels",
+        server_search_service,
+        'search_channels',
         lambda *_args, **_kwargs: ([_corpus_item()], [], {}),
     )
     monkeypatch.setattr(
@@ -73,7 +70,7 @@ def recall_boundary(monkeypatch):
         "daecore.observability.event_log.append_mcp_event",
         lambda *_args, **_kwargs: None,
     )
-    return (lambda *args, **kwargs: _text(recall_tools.recall.__wrapped__(*args, **kwargs).serialize(time.perf_counter())))
+    return (lambda *args, **kwargs: _text(recall_tools.recall(*args, **kwargs)))
 
 
 def test_memory_channel_is_relevance_ranked_not_facet_filtered(
@@ -140,8 +137,8 @@ def test_unavailable_store_is_visible_while_corpus_survives(
     recall_boundary, monkeypatch,
 ) -> None:
     monkeypatch.setattr(
-        server,
-        "_get_memory_store",
+        serving_context(),
+        'memory_store',
         lambda: (_ for _ in ()).throw(PermissionError("store lock denied")),
     )
     logged: dict = {}
@@ -245,14 +242,14 @@ def test_absent_memory_projection_is_handed_through_as_absence(
 ) -> None:
     """An unavailable memory channel must not read as "nothing relevant".
 
-    `_search_recall_channels` returns None when the index carries no projected
+    `search_channels` returns None when the index carries no projected
     memory rows. The recall tool has to pass that through unchanged so the
     presentation can report missing coverage, rather than flatten
     it into an empty list and report a healthy hybrid result.
     """
     monkeypatch.setattr(
-        server,
-        "_search_recall_channels",
+        server_search_service,
+        'search_channels',
         lambda *_args, **_kwargs: ([_corpus_item()], None, {}),
     )
     seen: dict = {}
@@ -280,8 +277,8 @@ def test_scored_memory_hits_are_handed_through_as_presence(
 ) -> None:
     """The ordinary path still says "the channel ran"."""
     monkeypatch.setattr(
-        server,
-        "_search_recall_channels",
+        server_search_service,
+        'search_channels',
         lambda *_args, **_kwargs: ([_corpus_item()], [], {}),
     )
     seen: dict = {}
@@ -311,8 +308,8 @@ def test_query_log_records_memory_delivery_and_drop_dispositions(
     memory_cut = _memory_item(memory_id=mem_ref("cut"), content_type="trap")
     middle = [_memory_item(memory_id=mem_ref(f'middle-{i}'), content_type='trap') for i in range(3)]
     monkeypatch.setattr(
-        server,
-        "_search_recall_channels",
+        server_search_service,
+        'search_channels',
         lambda *_args, **_kwargs: (
             corpus,
             [],
@@ -371,8 +368,8 @@ def test_delivered_ranks_describe_the_delivered_order(
     ]
     memory = _memory_item(memory_id=mem_ref("best"), content_type="trap")
     monkeypatch.setattr(
-        server,
-        "_search_recall_channels",
+        server_search_service,
+        'search_channels',
         lambda *_args, **_kwargs: (
             corpus,
             [],

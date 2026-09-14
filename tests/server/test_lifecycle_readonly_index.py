@@ -1,351 +1,224 @@
+"""Real index readers under the serving lifetime, including generation changes."""
 from __future__ import annotations
 
+import hashlib
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
 from daecore import storage
+from daecore.config import Config
 from daecore.server import lifecycle
+from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
 
-@pytest.fixture(autouse=True)
-def reset_lifecycle_state():
-    with lifecycle._state._singleton_lock:
-        lifecycle._state._config = None
-        lifecycle._state._searcher = None
-        lifecycle._state._model = None
-        lifecycle._state._memory_store = None
-        lifecycle._state._outbox_drainer = None
-        lifecycle._state._stale_check_done = False
-        lifecycle._state._background_rebuild_in_progress = False
-        lifecycle._state._searcher_generation_token = None
-    yield
-    with lifecycle._state._singleton_lock:
-        lifecycle._state._config = None
-        lifecycle._state._searcher = None
-        lifecycle._state._model = None
-        lifecycle._state._memory_store = None
-        lifecycle._state._outbox_drainer = None
-        lifecycle._state._stale_check_done = False
-        lifecycle._state._background_rebuild_in_progress = False
-        lifecycle._state._searcher_generation_token = None
+def _config(index_path: Path) -> Config:
+    return Config(index_path.parent, None, index_path, storage.EMBED_MODEL, storage.RERANKER_MODEL, ())
 
 
-def _config(index_path: Path) -> MagicMock:
-    cfg = MagicMock()
-    cfg.index_path = str(index_path)
-    cfg.embedder_model = "BAAI/bge-base-en-v1.5"
-    cfg.reranker_model = "jinaai/jina-reranker-v1-turbo-en"
-    return cfg
-
-
-def _sqlite_index(path: Path, *, rows: int) -> None:
+def _index(path: Path) -> None:
     conn = storage.open_db(path)
     try:
-        conn.execute("CREATE TABLE chunks (id TEXT PRIMARY KEY)")
-        conn.executemany(
-            "INSERT INTO chunks (id) VALUES (?)",
-            [(f"chunk-{i}",) for i in range(rows)],
-        )
-        conn.commit()
+        storage.init_schema(conn)
+        stamp_geometry_meta(conn, character_geometry())
     finally:
         conn.close()
+
+
+def _forbid_worker_start(_thread):
+    pytest.fail('reading this index started a worker')
 
 
 @pytest.mark.parametrize('index_exists', [False, True])
-def test_queryless_searcher_never_schedules_build_or_checks_model_drift(monkeypatch, tmp_path, index_exists):
-    index_path = tmp_path / 'index.db'
+def test_queryless_searcher_does_not_schedule_or_check_build_debt(monkeypatch, tmp_path, index_exists):
+    path = tmp_path / 'index.db'
     if index_exists:
-        _sqlite_index(index_path, rows=1)
-    cfg = _config(index_path)
-    searcher = object()
+        _index(path)
     monkeypatch.setenv('DAECORE_AUTO_REFRESH_ON_STALE', '1')
-    monkeypatch.setattr(lifecycle, '_get_config', lambda: cfg)
-    monkeypatch.setattr(lifecycle, '_index_is_stale', lambda *_: pytest.fail('queryless read checked build debt'))
-    monkeypatch.setattr(lifecycle, '_kick_off_first_build_locked', lambda *_: pytest.fail('queryless read started a build'))
-    monkeypatch.setattr(lifecycle, '_start_background_rebuild', lambda *_: pytest.fail('queryless read started a rebuild'))
-    monkeypatch.setattr(lifecycle, 'SemanticSearcher', lambda *args, **kwargs: searcher)
-    assert lifecycle._get_searcher(allow_build=False) is (searcher if index_exists else None)
-    assert index_path.exists() is index_exists
-    assert lifecycle._state._stale_check_done is False
+    monkeypatch.setattr(lifecycle, '_index_is_stale', lambda _cfg: pytest.fail('queryless read checked build debt'))
+    monkeypatch.setattr(threading.Thread, 'start', _forbid_worker_start)
+    with lifecycle.ServingContext(_config(path)) as serving:
+        reader = serving.searcher(allow_build=False)
+        assert (reader is not None) is index_exists
+        if reader is not None:
+            assert reader.chunk_count == 0
+            assert serving.searcher(allow_build=False) is reader
+        assert not serving.snapshot().embedder_resident
+    assert path.exists() is index_exists
 
 
-def test_queryless_memory_open_does_not_provision_keys_or_start_projection(monkeypatch, tmp_path):
-    from types import SimpleNamespace
-
-    from daecore.memory.store import resolve_memory_store_location
-
-    home = tmp_path / 'new-home'
-    monkeypatch.setenv('DAECORE_HOME', str(home))
-    cfg = SimpleNamespace(repo_root=tmp_path, memory=SimpleNamespace(near_dup_dedup=False))
-    monkeypatch.setattr(lifecycle, '_get_config', lambda: cfg)
-    location = resolve_memory_store_location(cfg)
-    assert lifecycle._get_memory_store(prepare=False) is None
-    assert not (location.store_dir / 'store.enc').exists()
-    assert lifecycle._state._memory_store is None
-    assert lifecycle._state._outbox_drainer is None
-    assert not home.exists()
+def test_stale_index_is_served_without_rebuild_by_default(monkeypatch, tmp_path):
+    path = tmp_path / 'index.db'
+    _index(path)
+    checks = []
+    monkeypatch.setattr(lifecycle, '_index_is_stale', lambda config: (checks.append(config), True)[1])
+    monkeypatch.setattr(threading.Thread, 'start', _forbid_worker_start)
+    monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
+    with lifecycle.ServingContext(_config(path)) as serving:
+        reader = serving.searcher()
+        observed = len(checks)
+        assert serving.searcher() is reader
+        assert reader.chunk_count == 0
+        assert len(checks) == observed, 'a warm read repeated the build-debt inspection'
 
 
-def test_get_searcher_serves_stale_index_without_rebuild_by_default(monkeypatch, tmp_path):
-    index_path = tmp_path / "index.db"
-    _sqlite_index(index_path, rows=1)
-    cfg = _config(index_path)
-    searcher = object()
-    scheduled = []
-
-    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
-    monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: True)
-    monkeypatch.setattr(lifecycle, "_start_background_rebuild", scheduled.append)
-    monkeypatch.setattr(lifecycle, "SemanticSearcher", lambda *args, **kwargs: searcher)
-    monkeypatch.delenv("DAECORE_AUTO_REFRESH_ON_STALE", raising=False)
-
-    assert lifecycle._get_searcher() is searcher
-    assert scheduled == []
-    assert lifecycle._state._stale_check_done is True
-
-
-def test_get_searcher_does_not_restore_retired_in_place_backup(monkeypatch, tmp_path):
-    index_path = tmp_path / "index.db"
-    backup_path = index_path.with_suffix(index_path.suffix + ".bak")
-    _sqlite_index(index_path, rows=0)
-    _sqlite_index(backup_path, rows=2)
-    cfg = _config(index_path)
-    searcher = object()
-
-    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
-    monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: False)
-    monkeypatch.setattr(lifecycle, "SemanticSearcher", lambda *args, **kwargs: searcher)
-
-    assert lifecycle._get_searcher() is searcher
-
-    conn = storage.open_db(index_path)
+def test_reading_does_not_restore_a_retired_in_place_backup(monkeypatch, tmp_path):
+    path = tmp_path / 'index.db'
+    _index(path)
+    backup = path.with_suffix('.db.bak')
+    conn = storage.open_db(backup)
     try:
-        restored_count = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        conn.execute('CREATE TABLE chunks(id TEXT PRIMARY KEY)')
+        conn.executemany('INSERT INTO chunks VALUES (?)', [('old-one',), ('old-two',)])
+        conn.commit()
     finally:
         conn.close()
-    # Runtime compatibility for the retired in-place rebuild is deliberately
-    # gone. The encrypted-only runtime inventories this plaintext artifact;
-    # normal serving must not revive it.
-    assert restored_count == 0
+    before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in (path, backup)}
+    monkeypatch.setattr(threading.Thread, 'start', _forbid_worker_start)
+    with lifecycle.ServingContext(_config(path)) as serving:
+        assert serving.searcher(allow_build=False).chunk_count == 0
+    assert {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in before} == before
 
 
-def test_get_searcher_preserves_embedder_mismatch_without_rebuild(monkeypatch, tmp_path):
-    from daecore import storage
+@pytest.mark.parametrize('error_type', [storage.EmbedderMismatchError, storage.SchemaMismatchError])
+def test_real_drift_errors_are_preserved_without_rebuilding(monkeypatch, tmp_path, error_type):
+    path = tmp_path / 'index.db'
+    _index(path)
 
-    index_path = tmp_path / "index.db"
-    index_path.write_bytes(b"existing")
-    cfg = _config(index_path)
-    scheduled = []
+    def unavailable(*_args, **_kwargs):
+        raise error_type('the index does not match')
 
-    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
-    monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: False)
-    monkeypatch.setattr(lifecycle, "_start_background_rebuild", scheduled.append)
-
-    def fake_searcher(*args, **kwargs):
-        raise storage.EmbedderMismatchError("wrong embedder")
-
-    monkeypatch.setattr(lifecycle, "SemanticSearcher", fake_searcher)
-
-    with pytest.raises(storage.EmbedderMismatchError, match="wrong embedder"):
-        lifecycle._get_searcher()
-    assert scheduled == []
+    monkeypatch.setattr(lifecycle, 'SemanticSearcher', unavailable)
+    monkeypatch.setattr(lifecycle, '_index_is_stale', lambda _cfg: False)
+    monkeypatch.setattr(threading.Thread, 'start', _forbid_worker_start)
+    with lifecycle.ServingContext(_config(path)) as serving:
+        with pytest.raises(error_type, match='does not match'):
+            serving.searcher()
 
 
-def test_get_searcher_preserves_reloaded_embedder_mismatch_without_rebuild(
-    monkeypatch,
-    tmp_path,
-):
-    """Full-suite reloads can leave lifecycle holding an older storage module.
-
-    The recovery path must recognize the storage drift exception by stable
-    module/name too, not only by class identity.
-    """
-
-    index_path = tmp_path / "index.db"
-    index_path.write_bytes(b"existing")
-    cfg = _config(index_path)
-    scheduled = []
-    ReloadedEmbedderMismatchError = type("EmbedderMismatchError", (Exception,), {})
-    ReloadedEmbedderMismatchError.__module__ = "daecore.storage"
-
-    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
-    monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: False)
-    monkeypatch.setattr(lifecycle, "_start_background_rebuild", scheduled.append)
-
-    def fake_searcher(*args, **kwargs):
-        raise ReloadedEmbedderMismatchError("wrong embedder")
-
-    monkeypatch.setattr(lifecycle, "SemanticSearcher", fake_searcher)
-
-    with pytest.raises(ReloadedEmbedderMismatchError, match="wrong embedder"):
-        lifecycle._get_searcher()
-    assert scheduled == []
-
-
-def test_real_drift_exceptions_carry_the_package_module_identity():
-    """The module/name fallback must match the REAL classes, not only fakes.
-
-    `_is_index_drift_error` compares ``cls.__module__`` against the string
-    ``'daecore.storage'``; the classes are defined in ``storage/profiles.py``
-    and restamped by the facade. A move or rename that drops the restamp
-    makes the fallback dead while the fake-class test above still passes.
-    """
-    from daecore import storage
-
-    for cls in (storage.EmbedderMismatchError, storage.SchemaMismatchError):
-        assert cls.__module__ == "daecore.storage"
-        assert lifecycle._is_index_drift_error(cls("drift"))
-
-
-def test_get_searcher_deduplicates_opt_in_stale_background_rebuild(monkeypatch, tmp_path):
-    index_path = tmp_path / "index.db"
-    _sqlite_index(index_path, rows=1)
-    cfg = _config(index_path)
-    searcher = object()
+def test_opted_in_background_rebuild_is_dispatched_once(monkeypatch, tmp_path):
+    path = tmp_path / 'index.db'
+    _index(path)
+    entered, release = threading.Event(), threading.Event()
     starts = []
 
-    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
-    monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: True)
-    monkeypatch.setattr(lifecycle, "SemanticSearcher", lambda *args, **kwargs: searcher)
-    monkeypatch.setenv("DAECORE_AUTO_REFRESH_ON_STALE", "1")
+    def rebuild():
+        starts.append(threading.current_thread().name)
+        entered.set()
+        assert release.wait(5)
+        return True
 
-    class _FakeThread:
-        def __init__(self, target=None, name=None, daemon=None):
-            starts.append((target, name, daemon))
+    monkeypatch.setattr(lifecycle, '_index_is_stale', lambda _cfg: True)
+    monkeypatch.setenv('DAECORE_AUTO_REFRESH_ON_STALE', '1')
+    with lifecycle.ServingContext(_config(path)) as serving:
+        monkeypatch.setattr(serving, 'rebuild', rebuild)
+        try:
+            first = serving.searcher()
+            assert entered.wait(5)
+            assert serving.searcher() is first
+            assert starts == ['daecore-rebuild']
+        finally:
+            release.set()
 
-        def start(self):
-            starts.append("started")
 
-    monkeypatch.setattr(lifecycle.threading, "Thread", _FakeThread)
-
-    assert lifecycle._get_searcher() is searcher
-    assert lifecycle._get_searcher() is searcher
-    assert starts == [(lifecycle._background_rebuild_worker, "daecore-rebuild", True), "started"]
-
-
-def test_get_searcher_reopens_when_pointer_flips_during_construction(
-    monkeypatch,
-    tmp_path,
-):
+@pytest.mark.parametrize('during_open', [True, False])
+def test_generation_changes_retire_the_old_reader_and_publish_the_exact_new_one(monkeypatch, tmp_path, during_open):
     from daecore.storage import index_generations as gens
 
-    index_base = tmp_path / "index.db"
-    generation_one = gens.begin_generation(index_base)
-    _sqlite_index(generation_one, rows=1)
-    gens.commit_generation(index_base, generation_one)
-    generation_two = gens.begin_generation(index_base)
-    _sqlite_index(generation_two, rows=2)
-
-    cfg = _config(index_base)
+    base = tmp_path / 'index.db'
+    first_path = gens.begin_generation(base)
+    _index(first_path)
+    gens.commit_generation(base, first_path)
+    second_path = gens.begin_generation(base)
+    _index(second_path)
+    real_searcher = lifecycle.SemanticSearcher
     opened = []
-    opened_generations = []
-
-    class _Searcher:
-        def __init__(self, path):
-            self.path = Path(path)
-            self.closed = False
-
-        def close(self):
-            self.closed = True
 
     def construct(path, **kwargs):
-        searcher = _Searcher(path)
-        opened.append(searcher)
-        opened_generations.append(kwargs.get('generation'))
-        if len(opened) == 1:
-            gens.commit_generation(index_base, generation_two)
-        return searcher
+        reader = real_searcher(path, **kwargs)
+        opened.append(reader)
+        if during_open and len(opened) == 1:
+            gens.commit_generation(base, second_path)
+        return reader
 
-    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
-    monkeypatch.setattr(lifecycle, "SemanticSearcher", construct)
-    lifecycle._state._stale_check_done = True
-
-    current = lifecycle._get_searcher()
-
-    assert len(opened) == 2
-    assert opened[0].path == generation_one
-    assert opened[0].closed is True
-    assert current.path == generation_two
-    assert opened_generations == [1, 2]
-    assert lifecycle._get_searcher() is current
-
-
-def test_get_searcher_adopts_published_generation_on_the_next_request(
-    monkeypatch,
-    tmp_path,
-):
-    """A successful catch-up/refresh pointer flip is visible without restart."""
-    from daecore.storage import index_generations as gens
-
-    index_base = tmp_path / "index.db"
-    generation_one = gens.begin_generation(index_base)
-    _sqlite_index(generation_one, rows=1)
-    gens.commit_generation(index_base, generation_one)
-
-    cfg = _config(index_base)
-    opened = []
-    opened_generations = []
-
-    class _Searcher:
-        def __init__(self, path):
-            self.path = Path(path)
-            self.closed = False
-
-        def close(self):
-            self.closed = True
-
-    def construct(path, **kwargs):
-        searcher = _Searcher(path)
-        opened.append(searcher)
-        opened_generations.append(kwargs.get('generation'))
-        return searcher
-
-    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
-    monkeypatch.setattr(lifecycle, "SemanticSearcher", construct)
-    lifecycle._state._stale_check_done = True
-
-    first = lifecycle._get_searcher()
-    assert first.path == generation_one
-    assert lifecycle._get_searcher() is first
-
-    generation_two = gens.begin_generation(index_base)
-    _sqlite_index(generation_two, rows=2)
-    gens.commit_generation(index_base, generation_two)
-
-    adopted = lifecycle._get_searcher()
-    assert first.closed is True
-    assert adopted is not first
-    assert adopted.path == generation_two
-    assert opened_generations == [1, 2]
-    assert lifecycle._get_searcher() is adopted
+    monkeypatch.setattr(lifecycle, 'SemanticSearcher', construct)
+    with lifecycle.ServingContext(_config(base)) as serving:
+        first = serving.searcher(allow_build=False)
+        if not during_open:
+            assert Path(first.resolved_db_path) == first_path
+            assert serving.searcher(allow_build=False) is first
+            gens.commit_generation(base, second_path)
+        current = serving.searcher(allow_build=False)
+        assert len(opened) == 2
+        assert opened[0].conn is None, 'the old generation reader remained open'
+        assert [reader.generation for reader in opened] == [1, 2]
+        assert Path(current.resolved_db_path) == second_path
+        assert serving.searcher(allow_build=False) is current
 
 
-def test_get_searcher_preserves_embedder_mismatch_even_if_rebuild_helper_exists(
-    monkeypatch,
-    tmp_path,
-):
-    from daecore import storage
+def test_generation_retirement_during_reader_acquisition_is_retryable(monkeypatch, tmp_path):
+    from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.storage.read_pool import ReadPool
+    from tests._helpers.serving_index import publish_index
 
-    index_path = tmp_path / "index.db"
-    index_path.write_bytes(b"existing")
-    cfg = _config(index_path)
-    scheduled = []
+    base = tmp_path / 'index.db'
+    publish_index(base)
+    entered, release = threading.Event(), threading.Event()
+    acquire = ReadPool.acquire
 
-    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
-    monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: False)
-    monkeypatch.setattr(lifecycle, "_start_background_rebuild", scheduled.append)
-    monkeypatch.setattr(
-        lifecycle,
-        "SemanticSearcher",
-        lambda *args, **kwargs: (_ for _ in ()).throw(
-            storage.EmbedderMismatchError("wrong embedder")
-        ),
-    )
+    @contextmanager
+    def blocked_acquire(pool):
+        entered.set()
+        assert release.wait(5)
+        with acquire(pool) as connection:
+            yield connection
 
-    with pytest.raises(storage.EmbedderMismatchError, match="wrong embedder"):
-        lifecycle._get_searcher()
-    assert scheduled == []
+    with lifecycle.ServingContext(_config(base)) as serving, ThreadPoolExecutor(1) as workers:
+        reader = serving.searcher(allow_build=False)
+        monkeypatch.setattr(ReadPool, 'acquire', blocked_acquire)
+
+        def read():
+            with reader.read_snapshot(workspace_ids=()):
+                pytest.fail('a retired generation entered retrieval')
+
+        future = workers.submit(read)
+        try:
+            assert entered.wait(5)
+            publish_index(base)
+            assert serving.searcher(allow_build=False).generation == 2
+        finally:
+            release.set()
+        with pytest.raises(RetrievalStateChanged, match='retired'):
+            future.result(5)
+
+
+def test_reader_saturation_stays_busy_instead_of_retrying_a_generation(tmp_path):
+    from daecore.storage.read_pool import READ_POOL_CAPACITY, ReadPoolUnavailable
+
+    base = tmp_path / 'index.db'
+    _index(base)
+    entered = threading.Barrier(READ_POOL_CAPACITY + 1)
+    release = threading.Event()
+    with lifecycle.ServingContext(_config(base)) as serving, ThreadPoolExecutor(READ_POOL_CAPACITY) as workers:
+        reader = serving.searcher(allow_build=False)
+
+        def read():
+            with reader.read_snapshot(workspace_ids=()):
+                entered.wait(timeout=5)
+                assert release.wait(5)
+
+        futures = [workers.submit(read) for _ in range(READ_POOL_CAPACITY)]
+        try:
+            entered.wait(timeout=5)
+            with pytest.raises(ReadPoolUnavailable):
+                with reader.read_snapshot(workspace_ids=()):
+                    pytest.fail('a saturated reader admitted more work')
+        finally:
+            release.set()
+        for future in futures:
+            future.result(5)

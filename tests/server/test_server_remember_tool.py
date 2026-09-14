@@ -1,434 +1,151 @@
-"""The `remember` write surface and the recall visibility it produces."""
+"""Actual memory writes, caller provenance, and their recall visibility."""
+from __future__ import annotations
+
+import asyncio
 import json
-import tempfile
-import time
-import types
-import unittest
-from pathlib import Path
+from contextlib import closing
+from datetime import timedelta
 
+import pytest
+
+from daecore import paths, storage
+from daecore.memory.access_lock import StoreAccessBusyError
+from daecore.memory.coordinates import Attention
+from daecore.memory.lifecycle import TierMode
+from daecore.memory.projection_outbox import OutboxDrainer
+from daecore.server.lifecycle import get_context
+from daecore.server.tools import memory, recall
+from daecore.time_utils import utc_now
+from tests._helpers.mcp_context import request_context
 from tests._helpers.memory_state import set_exact_record_state
-from tests._server_test_helpers import (  # noqa: E402
-    _BASIC_TOML,
-    _load_server_with_config,
-    _stub_deps,
-)
-from tests._server_test_helpers import text_of as _text  # noqa: E402
-
-_stub_deps()
+from tests._helpers.serving_index import create_index
+from tests._server_test_helpers import _BASIC_TOML, configured_server, text_of
 
 
-class McpRememberTests(unittest.TestCase):
-    """Memory-write policy regression coverage. The `remember` MCP tool is the
-    agent-reachable write surface — a new record starts in `auto` tier mode,
-    effectively short and ACTIVE, stamps the authored origin subtype from MCP
-    `clientInfo.name`, and stamps `workspace_id` from the resolved active
-    workspace (request cwd against the workspace registry).
-    """
-
-    def _temp_store_config(self, td):
-        root = Path(td)
-        return types.SimpleNamespace(repo_root=root, index_path=root / 'index.db')
-
-    def _ctx_with_client(self, client_name):
-        info = types.SimpleNamespace(name=client_name)
-        params = types.SimpleNamespace(clientInfo=info)
-        sess = types.SimpleNamespace()
-        sess.client_params = params
-        return types.SimpleNamespace(session=sess)
-
-    def _reset_store(self, server):
-        drainer = server._state._outbox_drainer
-        if drainer is not None:
-            drainer.stop()
-        server._state._outbox_drainer = None
-        store = server._state._memory_store
-        if store is not None:
-            # SQLCipher holds an open handle; close before the tempdir goes.
-            store.close()
-        server._state._memory_store = None
-
-    def test_remember_registered_as_mcp_tool(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        self.assertIn('remember', set(server.mcp._tools))
-
-    def test_memory_store_singleton_tracks_active_config(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        with tempfile.TemporaryDirectory() as td:
-            server._state._config = self._temp_store_config(td)
-            self._reset_store(server)
-            try:
-                store = server._get_memory_store()
-                self.assertEqual(
-                    store.backend.memory_dir,
-                    Path(td) / '.daecore' / 'projects' / 'default',
-                )
-                self.assertIs(store, server._get_memory_store())
-            finally:
-                self._reset_store(server)
-
-    def test_remember_writes_an_active_auto_tier_record(self):
-        from daecore.memory.coordinates import Attention
-        from daecore.memory.lifecycle import TierMode
-
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        with tempfile.TemporaryDirectory() as td:
-            server._state._config = self._temp_store_config(td)
-            self._reset_store(server)
-            try:
-                ctx = self._ctx_with_client('claude-code')
-                body = _text(server.remember(
-                    content="trap: cosine threshold mis-tuned for BGE",
-                    ctx=ctx,
-                ))
-                self.assertEqual(json.loads(body)['outcome'], 'created')
-                self.assertTrue(json.loads(body)['reference'].startswith('mem_'))
-                self.assertNotIn('lifecycle', json.loads(body))
-                store = server._get_memory_store()
-                records = list(store.list_records())
-                self.assertEqual(len(records), 1)
-                # Creation is itself the first qualifying anchor, so the new
-                # record is ACTIVE with a derived deadline — never a
-                # probationary state a caller has to earn its way out of.
-                self.assertIs(records[0].tier_mode, TierMode.AUTO)
-                self.assertIs(records[0].attention_state(), Attention.ACTIVE)
-                self.assertIsNotNone(records[0].dormant_at)
-            finally:
-                # Stop the live-projection drainer before the tempdir is
-                # removed — it projects into the index under td.
-                self._reset_store(server)
-
-    def test_remember_refuses_content_above_the_real_ceiling(self):
-        from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
-
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        with tempfile.TemporaryDirectory() as td:
-            server._state._config = self._temp_store_config(td)
-            self._reset_store(server)
-            try:
-                ctx = self._ctx_with_client('claude-code')
-                body = _text(server.remember(
-                    content='x' * (MAX_MEMORY_CONTENT_BYTES + 1),
-                    ctx=ctx,
-                ))
-
-                self.assertTrue(
-                    json.loads(body)['code'] == 'action_preflight.invalid_content' and not json.loads(body)['ok'],
-                    f'oversize remember must refuse cleanly, got: {body[:200]}',
-                )
-                self.assertIn('memory content limit', body)
-                self.assertEqual(
-                    list(server._get_memory_store().list_records(include_inactive=True)),
-                    [],
-                )
-            finally:
-                self._reset_store(server)
-
-    def test_remember_success_output_is_compact_and_actionable(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        with tempfile.TemporaryDirectory() as td:
-            server._state._config = self._temp_store_config(td)
-            self._reset_store(server)
-            try:
-                ctx = self._ctx_with_client('Codex CLI')
-                body = _text(server.remember(
-                    content="pattern: compact MCP output keeps the useful fields",
-                    ctx=ctx,
-                ))
-
-                self.assertEqual(json.loads(body)['outcome'], 'created')
-                self.assertTrue(json.loads(body)['reference'].startswith('mem_'))
-                self.assertNotIn('lifecycle', json.loads(body))
-                self.assertNotIn('classification', json.loads(body))
-                self.assertIn(
-                    'classification_unavailable',
-                    body,
-                )
-                self.assertIn(
-                    'daecore memory reclassify',
-                    body,
-                )
-                self.assertNotIn('async', body)
-                self.assertNotIn('WAL', body)
-            finally:
-                self._reset_store(server)
-
-    def test_projection_wakeup_failure_does_not_recast_a_durable_write(self):
-        import unittest.mock
-
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        with tempfile.TemporaryDirectory() as td:
-            server._state._config = self._temp_store_config(td)
-            self._reset_store(server)
-            try:
-                ctx = self._ctx_with_client('codex-cli')
-                with unittest.mock.patch.object(
-                    server,
-                    '_notify_projection_drainer',
-                    side_effect=RuntimeError('wake failed'),
-                ):
-                    body = _text(server.remember(
-                        content='durable write survives a missed worker wakeup',
-                        ctx=ctx,
-                    ))
-
-                self.assertNotIn('ERROR', body)
-                self.assertIn('"outcome":"created"', body)
-                self.assertIn('projection_wakeup_deferred', body)
-                self.assertEqual(
-                    len(server._get_memory_store().list_records()),
-                    1,
-                )
-            finally:
-                self._reset_store(server)
-
-    def test_remember_describes_whole_passages_without_a_per_record_recall_cap(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        doc = server.remember.__doc__
-        self.assertIn('Recall preserves selected passages', doc)
-        self.assertIn('One decision or finding per call', doc)
-        self.assertNotIn('1,200', doc)
-
-    def test_remember_does_not_claim_a_fixed_per_record_excerpt_limit(self):
-        from daecore.memory.remember import RememberDisposition, RememberWriteResult
-        from tests._helpers.records import make_record
-
-        _load_server_with_config(_BASIC_TOML)
-        from daecore.server.tools.memory import _remember_result
-
-        body = _remember_result(
-            RememberWriteResult(record=make_record('a coherent decision ' * 80),
-                                disposition=RememberDisposition.CREATED),
-        ).serialize(time.perf_counter()).content[0].text
-        self.assertIn('"outcome":"created"', body)
-        self.assertNotIn('recall shows the first', body)
-        self.assertNotIn('length:', body)
-
-    def test_near_duplicate_output_points_at_supersede(self):
-        """The existing text was kept, so the caller must learn its wording was
-        not stored as the body and where a real correction goes."""
-        from daecore.memory.remember import RememberDisposition, RememberWriteResult
-        from tests._helpers.records import make_record
-
-        _load_server_with_config(_BASIC_TOML)
-        from daecore.server.tools.memory import _remember_result
-
-        kept = make_record('the existing memory text')
-        body = _remember_result(
-            RememberWriteResult(
-                record=kept, disposition=RememberDisposition.NEAR_DUPLICATE,
-            ),
-        ).serialize(time.perf_counter()).content[0].text
-        self.assertIn('"outcome":"near_duplicate"', body)
-        self.assertIn('Existing memory retained', body)
-        self.assertEqual(body.count(kept.id), 1)
-        self.assertIn('alternate phrasing', body)
-        self.assertIn('Use supersede_memory', body)
-        self.assertNotIn('length:', body)
-
-    def test_remember_stamps_origin_subtype_from_clientinfo(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        with tempfile.TemporaryDirectory() as td:
-            server._state._config = self._temp_store_config(td)
-            self._reset_store(server)
-            try:
-                ctx = self._ctx_with_client('Codex CLI')
-                _text(server.remember(content="observation a", ctx=ctx))
-                store = server._get_memory_store()
-                r = list(store.list_records())[0]
-                # `Codex CLI` normalises to `codex-cli` per `_extract_agent_attribution`
-                # and lands as the server-stamped authored origin subtype.
-                self.assertEqual(r.origin_subtype, 'codex-cli')
-            finally:
-                self._reset_store(server)
-
-    def test_remember_stamps_authored_origin(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        with tempfile.TemporaryDirectory() as td:
-            server._state._config = self._temp_store_config(td)
-            self._reset_store(server)
-            try:
-                ctx = self._ctx_with_client('claude-code')
-                _text(server.remember(content="observation for origin stamping", ctx=ctx))
-                store = server._get_memory_store()
-                r = list(store.list_records())[0]
-                # daecore_remember writes are agent-authored, not the imported
-                # catch-all default. Guards write-path -> flush -> store stamping.
-                self.assertEqual(r.origin.value, 'authored')
-                self.assertEqual(r.origin_subtype, 'claude-code')
-            finally:
-                self._reset_store(server)
-
-    def test_remember_reports_unpersisted_write_failure(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        import unittest.mock
-        with tempfile.TemporaryDirectory() as td:
-            server._state._config = self._temp_store_config(td)
-            self._reset_store(server)
-            ctx = self._ctx_with_client('claude-code')
-            fake_store = types.SimpleNamespace(
-                remember=unittest.mock.Mock(
-                    side_effect=OSError('timed out waiting for memory store lock')
-                )
-            )
-            with unittest.mock.patch.object(
-                server, '_get_memory_store', return_value=fake_store,
-            ):
-                body = _text(server.remember(
-                    content="write should not claim success",
-                    ctx=ctx,
-                ))
-            self.assertFalse(json.loads(body)['ok'])
-            self.assertIn('timed out waiting for memory store lock', body)
-            self.assertIn('memory write was not persisted', body)
-
-    def test_remember_reports_unpersisted_write_os_errors(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        import unittest.mock
-        with tempfile.TemporaryDirectory() as td:
-            server._state._config = self._temp_store_config(td)
-            self._reset_store(server)
-            ctx = self._ctx_with_client('claude-code')
-            fake_store = types.SimpleNamespace(
-                remember=unittest.mock.Mock(side_effect=OSError('disk write failed'))
-            )
-            with unittest.mock.patch.object(
-                server, '_get_memory_store', return_value=fake_store,
-            ):
-                body = _text(server.remember(
-                    content="write should not claim success",
-                    ctx=ctx,
-                ))
-            self.assertFalse(json.loads(body)['ok'])
-            self.assertIn('disk write failed', body)
-            self.assertIn('memory write was not persisted', body)
-
-    def test_remember_reports_store_replacement_contention(self):
-        from daecore.memory.access_lock import StoreAccessBusyError
-
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        import unittest.mock
-        with tempfile.TemporaryDirectory() as td:
-            server._state._config = self._temp_store_config(td)
-            self._reset_store(server)
-            ctx = self._ctx_with_client('claude-code')
-            fake_store = types.SimpleNamespace(
-                remember=unittest.mock.Mock(
-                    side_effect=StoreAccessBusyError('store replacement owns the lease')
-                )
-            )
-            with unittest.mock.patch.object(
-                server, '_get_memory_store', return_value=fake_store,
-            ):
-                body = _text(server.remember(
-                    content='contention must return a tool result',
-                    ctx=ctx,
-                ))
-            self.assertFalse(json.loads(body)['ok'])
-            self.assertIn('store replacement owns the lease', body)
-            self.assertIn('memory write was not persisted', body)
+@pytest.fixture(autouse=True)
+def server():
+    application, _ = configured_server(_BASIC_TOML)
+    return application
 
 
-class DormantRecallVisibilityTests(unittest.TestCase):
-    """A fresh write is immediately recallable, and a dormant one stays
-    recallable, end to end. Retrieval itself commits no lifecycle credit:
-    only a completed recall response write can move a record's deadline.
-    """
+def write(content, name='claude-code'):
+    ctx, _ = request_context(name)
+    return json.loads(text_of(memory.remember(content, ctx=ctx)))
 
-    def _temp_store_config(self, td):
-        # `recall` counts configured sources for its banner, so the stand-in
-        # config declares an empty source set rather than omitting the field.
-        # The real server configuration always names the generational index
-        # consumed by the projection worker, even when no generation exists.
-        root = Path(td)
-        return types.SimpleNamespace(
-            repo_root=root,
-            index_path=root / 'index.db',
-            sources=(),
-        )
 
-    def _recall(self, server, query):
-        """Drive the real store through recall with no projected index rows.
+def test_remember_is_registered_and_describes_the_current_contract(server):
+    assert 'remember' in {tool.name for tool in asyncio.run(server.mcp.list_tools())}
+    description = memory.remember.__doc__
+    assert 'Recall preserves selected passages' in description
+    assert 'One decision or finding per call' in description
+    assert '1,200' not in description
 
-        `memory_hits is None` is the fresh-install shape: the composer falls
-        back to the lexical scorer over the store, so this exercises the live
-        record's own lifecycle gating rather than a stubbed context.
-        """
-        from unittest.mock import patch
-        with patch.object(server, '_search_recall_channels',
-                          return_value=([], None, {})), \
-             patch.object(server, '_embed', side_effect=lambda query: [(query, [0.0] * 8)]):
-            return _text(server.recall(query, workspaces='all'))
 
-    def _close(self, server, store):
-        drainer = server._state._outbox_drainer
-        if drainer is not None:
-            drainer.stop()
-        server._state._outbox_drainer = None
-        singleton = server._state._memory_store
-        if singleton is not None:
-            singleton.close()
-        server._state._memory_store = None
-        store.close()
+def test_one_store_belongs_to_the_active_serving_home():
+    serving = get_context()
+    store = serving.memory_store()
+    assert store is serving.memory_store()
+    assert store.backend.memory_dir == paths.home() / 'projects' / 'default'
 
-    def test_a_fresh_write_is_recallable_and_recall_grants_no_credit(self):
-        from daecore.memory.coordinates import Attention
-        from daecore.memory.store import MemoryStore
 
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        with tempfile.TemporaryDirectory() as td:
-            cfg = self._temp_store_config(td)
-            server._state._config = cfg
-            store = MemoryStore(cfg)
-            try:
-                seeded = store.remember(
-                    "circuit breaker timeout retry policy stripe",
-                ).record
-                self.assertIs(seeded.attention_state(), Attention.ACTIVE)
+@pytest.mark.parametrize('name,subtype', [('Claude Code', 'claude-code'), ('Codex CLI', 'codex-cli')])
+def test_remember_creates_an_active_auto_record_with_request_provenance(name, subtype):
+    packet = write('A durable observation with known authorship.', name)
+    assert packet['ok'] and packet['outcome'] == 'created'
+    assert packet['reference'].startswith('mem_')
+    assert 'lifecycle' not in packet and 'classification' not in packet
+    records = get_context().memory_store().list_records()
+    assert len(records) == 1
+    record = records[0]
+    assert record.tier_mode is TierMode.AUTO and record.attention_state() is Attention.ACTIVE
+    assert record.dormant_at is not None
+    assert (record.origin.value, record.origin_subtype) == ('authored', subtype)
 
-                body_one = self._recall(server, 'circuit breaker timeout')
-                body_two = self._recall(server, 'retry policy stripe')
-                self.assertIn(seeded.id, body_one)
-                self.assertIn(seeded.id, body_two)
 
-                after = store.get(seeded.id)
-                # Two delivered recalls, no acknowledgement: the deadline and
-                # its basis event are exactly where the write left them.
-                self.assertEqual(after.dormant_at, seeded.dormant_at)
-                self.assertEqual(
-                    after.dormancy_basis_event_id, seeded.dormancy_basis_event_id,
-                )
-                self.assertEqual(after.auto_long_until, seeded.auto_long_until)
-            finally:
-                self._close(server, store)
+def test_content_above_the_real_ceiling_is_refused_without_a_write():
+    from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
 
-    def test_a_dormant_record_still_surfaces_on_recall(self):
-        """Dormancy bounds unsolicited delivery, never searchability.
+    packet = write('x' * (MAX_MEMORY_CONTENT_BYTES + 1))
+    assert not packet['ok'] and packet['code'] == 'action_preflight.invalid_content'
+    assert 'memory content limit' in packet['error']
+    assert get_context().memory_store().list_records(include_inactive=True) == []
 
-        A caller-facing visibility toggle would make "outside the working set"
-        behave like "not searchable" and lose evidence explicitly requested.
-        """
-        from datetime import timedelta
 
-        from daecore.memory.coordinates import Attention
-        from daecore.memory.schema import utc_now
-        from daecore.memory.store import MemoryStore
+def test_success_is_compact_and_names_unavailable_classification():
+    packet = write('A coherent decision ' * 80, 'Codex CLI')
+    assert packet['outcome'] == 'created'
+    body = json.dumps(packet)
+    assert 'classification_unavailable' in body and 'daecore memory reclassify' in body
+    for absent in ('lifecycle', 'classification', 'async', 'WAL', 'recall shows the first', 'length:'):
+        assert absent not in packet
+    assert 'recall shows the first' not in body and 'length:' not in body
 
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        with tempfile.TemporaryDirectory() as td:
-            cfg = self._temp_store_config(td)
-            server._state._config = cfg
-            store = MemoryStore(cfg)
-            try:
-                seeded = store.remember("dormant content about zebra protocol").record
-                aged = store.get(seeded.id)
-                aged.dormant_at = utc_now() - timedelta(days=1)
-                set_exact_record_state(store, [aged])
-                self.assertIs(
-                    store.get(seeded.id).attention_state(), Attention.DORMANT,
-                )
-                body = self._recall(server, 'zebra protocol')
 
-                self.assertIn(seeded.id, body)
-                self.assertIn('dormant content about zebra protocol', body)
-            finally:
-                self._close(server, store)
+def test_projection_wakeup_failure_keeps_the_successful_write(monkeypatch):
+    def fail(_drainer):
+        raise RuntimeError('wake failed')
+    monkeypatch.setattr(OutboxDrainer, 'notify', fail)
+    packet = write('A durable write survives a missed worker wakeup.', 'codex-cli')
+    assert packet['ok'] and packet['outcome'] == 'created'
+    assert 'projection_wakeup_deferred' in json.dumps(packet)
+    assert len(get_context().memory_store().list_records()) == 1
+
+
+def test_duplicate_result_points_to_the_retained_text_and_correction_tool():
+    store = get_context().memory_store()
+    kept = store.remember('the existing memory text', content_types=['observation']).record
+    store.configure_near_duplicate_probe(threshold=0.94, probe=lambda _content: (kept.id, 0.99))
+    packet = write('An alternate phrasing of the existing memory.')
+    assert packet['outcome'] == 'near_duplicate'
+    body = json.dumps(packet)
+    assert body.count(kept.id) == 1
+    assert 'Existing memory retained' in body and 'alternate phrasing' in body
+    assert 'Use supersede_memory' in body and 'length:' not in body
+    assert len(store.list_records()) == 1
+
+
+@pytest.mark.parametrize('failure', [
+    OSError('timed out waiting for memory store lock'),
+    OSError('disk write failed'),
+    StoreAccessBusyError('store replacement owns the lease'),
+])
+def test_unpersisted_write_errors_cannot_claim_success(monkeypatch, failure):
+    store = get_context().memory_store()
+    def fail(*_args, **_kwargs):
+        raise failure
+    monkeypatch.setattr(store, 'remember', fail)
+    packet = write('An unpersisted write must be reported.')
+    assert not packet['ok']
+    body = json.dumps(packet)
+    assert str(failure) in body and 'memory write was not persisted' in body
+    assert store.list_records() == []
+
+
+@pytest.mark.parametrize('dormant', [False, True])
+def test_explicit_recall_finds_current_memory_without_granting_credit(monkeypatch, dormant):
+    from daecore.memory.index_projection import record_to_chunk
+
+    serving = get_context()
+    store = serving.memory_store()
+    record = store.remember('circuit breaker timeout retry policy zebra', content_types=['observation']).record
+    if dormant:
+        record.dormant_at = utc_now() - timedelta(days=1)
+        set_exact_record_state(store, [record])
+        assert store.get(record.id).attention_state() is Attention.DORMANT
+    before = store.get(record.id)
+    base = serving.config().index_path
+    create_index(base)
+    with closing(storage.open_db(base)) as conn:
+        storage.upsert_memory_chunk(conn, chunk=record_to_chunk(before), embedding=[0.0] * 768, now_epoch=1)
+        conn.commit()
+    def unavailable(_query):
+        raise RuntimeError('embedding unavailable')
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
+    monkeypatch.setattr(serving, 'embed', unavailable)
+    for query in ('circuit breaker timeout', 'retry policy zebra'):
+        body = text_of(recall.recall(query, workspaces='all'))
+        assert record.id in body and before.content in body
+    after = store.get(record.id)
+    assert (after.dormant_at, after.dormancy_basis_event_id, after.auto_long_until) == (
+        before.dormant_at, before.dormancy_basis_event_id, before.auto_long_until,
+    )

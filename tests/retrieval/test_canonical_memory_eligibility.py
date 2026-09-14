@@ -365,26 +365,27 @@ def test_canonical_change_before_attachment_retries_before_reranking(native_text
 
 @pytest.mark.parametrize('failure_at', ['open', 'attach', 'hydrate', 'close'])
 def test_canonical_reader_failure_preserves_native_corpus_recall(
-    native_text_searcher, backend, monkeypatch, failure_at,
+    native_text_searcher, backend, monkeypatch, request, failure_at,
 ):
+    from pathlib import Path
     from types import SimpleNamespace
 
-    import daecore.server as server
-    import daecore.server.search as server_search
+    from daecore.server.lifecycle import ServingContext
     from daecore.server.scoping import CorpusWorkspaceSelection
-    from daecore.server.search.corpus import MEMORY_STORE_UNAVAILABLE
+    from daecore.server.search import recall as server_search
+    from daecore.server.search.recall import MEMORY_STORE_UNAVAILABLE
     from daecore.storage.encrypted import _sqlcipher
+    from tests._helpers.serving_index import config_for_index
 
     record = make_record('anchor memory reader fails')
     commit_test_records(backend, [record])
     _project(native_text_searcher, record)
     _put(native_text_searcher, 'a.md', 'anchor healthy corpus')
-    monkeypatch.setattr(server, '_get_config', lambda: SimpleNamespace())
-    monkeypatch.setattr(server, '_get_searcher', lambda: native_text_searcher)
-    monkeypatch.setattr(server, '_get_memory_store', lambda: SimpleNamespace(backend=backend))
-    monkeypatch.setattr(server_search, '_resolve_workspace_ids', lambda *_a, **_kw: CorpusWorkspaceSelection.pinned('a'))
-    monkeypatch.setattr(server_search, '_workspace_selection_for', lambda *_a: ChunkSelection.workspaces(('a',)))
-    monkeypatch.setattr(server_search, 'attach_evidence', lambda rows, *_a, **_kw: rows)
+    serving = ServingContext(config_for_index(Path(native_text_searcher.resolved_db_path)))
+    request.addfinalizer(serving.close)
+    monkeypatch.setattr(server_search, 'get_context', lambda: serving)
+    monkeypatch.setattr(serving, 'query_searcher', lambda: native_text_searcher)
+    monkeypatch.setattr(serving, 'memory_store', lambda: SimpleNamespace(backend=backend))
     method_name = {
         'open': '_open_query_reader', 'attach': 'attach_query_snapshot',
         'hydrate': 'get_record', 'close': 'query_revision',
@@ -409,8 +410,9 @@ def test_canonical_reader_failure_preserves_native_corpus_recall(
         monkeypatch.setattr(backend._query_readers, '_factory', lambda: fail(backend))
     else:
         monkeypatch.setattr(SqlcipherBackend, method_name, fail)
-    corpus, memory_hits, metadata = server_search._search_recall_channels(
+    corpus, memory_hits, metadata = server_search.search_channels(
         'anchor', [('anchor', [1.0, 0.0, 0.0])],
+        resolved_scoping=CorpusWorkspaceSelection.pinned('a'),
     )
     assert [row['text'] for row in corpus] == ['anchor healthy corpus']
     assert memory_hits is MEMORY_STORE_UNAVAILABLE

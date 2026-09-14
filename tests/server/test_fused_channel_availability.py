@@ -1,4 +1,4 @@
-"""`_search_recall_channels` reports an unavailable memory channel as absent.
+"""`search_channels` reports an unavailable memory channel as absent.
 
 An empty result list and an unavailable channel are different facts. The fused
 pass ranks whatever the index projected; when it projected no memory rows at
@@ -12,9 +12,9 @@ from types import SimpleNamespace
 
 import pytest
 
-import daecore.server as server
-from daecore.retrieval.selection import ChunkSelection
-from daecore.server import search as server_search
+import daecore.server.search.recall as server_search_corpus
+import daecore.server.search.recall as server_search_recall
+from daecore.server.lifecycle import get_context as serving_context
 from tests._helpers.search_membership import membership_connection, memory_store_stub
 
 
@@ -48,10 +48,9 @@ class _StubSearcher:
 def fused_boundary(monkeypatch, request):
     from daecore.server.scoping import CorpusWorkspaceSelection
 
-    monkeypatch.setattr(server_search, '_resolve_workspace_ids', lambda *_a, **_kw: CorpusWorkspaceSelection.pinned('test'))
-    monkeypatch.setattr(server_search, '_workspace_selection_for', lambda *_a: ChunkSelection())
+    monkeypatch.setattr(server_search_recall, 'resolve_workspace_selection', lambda *_a, **_kw: CorpusWorkspaceSelection.pinned('ws-local'))
     monkeypatch.setattr(
-        server_search, 'attach_evidence', lambda rows, *_a, **_kw: rows,
+        server_search_recall, 'attach_evidence', lambda rows, *_a, **_kw: rows,
     )
 
     def _install(*, memory_rowids, ranked):
@@ -59,24 +58,17 @@ def fused_boundary(monkeypatch, request):
         config = SimpleNamespace(
             sources=sources,
         )
-        monkeypatch.setattr(server, '_get_config', lambda: config)
-        monkeypatch.setattr(
-            server, '_configured_source_entries',
-            lambda *_a, **_kw: tuple(
-                SimpleNamespace(workspace_id='', source=source)
-                for source in sources
-            ),
-        )
+        monkeypatch.setattr(serving_context(), 'config', lambda: config)
         stub = _StubSearcher(
             corpus_rowids={1, 2}, memory_rowids=memory_rowids, ranked=ranked,
         )
         monkeypatch.setattr(
-            server,
-            '_get_searcher',
+            serving_context(),
+            'query_searcher',
             lambda: stub,
         )
         request.addfinalizer(stub.conn.close)
-        monkeypatch.setattr(server, "_get_memory_store", lambda: memory_store_stub(get=lambda _id: None))
+        monkeypatch.setattr(serving_context(), 'memory_store', lambda: memory_store_stub(get=lambda _id: None))
         return stub
     return _install
 
@@ -84,7 +76,7 @@ def fused_boundary(monkeypatch, request):
 def test_no_projected_memory_rows_reports_absence(fused_boundary):
     fused_boundary(memory_rowids=set(), ranked={'corpus': [{'chunk_id': 'c1'}], 'memory': []})
 
-    corpus, memory_hits, fused_rank = server_search._search_recall_channels(
+    corpus, memory_hits, fused_rank = server_search_recall.search_channels(
         'anything', [('anything', [0.1])],
     )
 
@@ -97,9 +89,9 @@ def test_no_projected_memory_rows_reports_absence(fused_boundary):
 
 def test_projected_rows_with_no_hits_report_an_empty_channel(fused_boundary, monkeypatch):
     fused_boundary(memory_rowids={7}, ranked={'corpus': [{'chunk_id': 'c1'}], 'memory': []})
-    monkeypatch.setattr(server, '_get_memory_store', lambda: memory_store_stub(get=lambda _id: None))
+    monkeypatch.setattr(serving_context(), 'memory_store', lambda: memory_store_stub(get=lambda _id: None))
 
-    _corpus, memory_hits, fused_rank = server_search._search_recall_channels(
+    _corpus, memory_hits, fused_rank = server_search_recall.search_channels(
         'anything', [('anything', [0.1])],
     )
 
@@ -122,9 +114,9 @@ def test_a_broken_memory_store_never_takes_corpus_recall_down(fused_boundary, mo
     def _broken():
         raise RuntimeError('store is locked')
 
-    monkeypatch.setattr(server, '_get_memory_store', _broken)
+    monkeypatch.setattr(serving_context(), 'memory_store', _broken)
 
-    corpus, memory_hits, fused_rank = server_search._search_recall_channels(
+    corpus, memory_hits, fused_rank = server_search_recall.search_channels(
         'anything', [('anything', [0.1])],
 
     )
@@ -134,7 +126,7 @@ def test_a_broken_memory_store_never_takes_corpus_recall_down(fused_boundary, mo
     # `None` that means 'nothing projected'. Sharing `None` let a transient
     # store fault surface downstream as `no_memory_index_rows` — a false
     # 'run refresh' claim.
-    assert memory_hits is server_search.MEMORY_STORE_UNAVAILABLE, (
+    assert memory_hits is server_search_corpus.MEMORY_STORE_UNAVAILABLE, (
         'the channel reports a store fault, not empty and not absence'
     )
     assert fused_rank == {}
@@ -153,9 +145,9 @@ def test_no_memory_rows_never_opens_the_store_at_all(fused_boundary, monkeypatch
         opened.append(True)
         raise RuntimeError('store is locked')
 
-    monkeypatch.setattr(server, '_get_memory_store', _record)
+    monkeypatch.setattr(serving_context(), 'memory_store', _record)
 
-    _corpus, memory_hits, _fused_rank = server_search._search_recall_channels(
+    _corpus, memory_hits, _fused_rank = server_search_recall.search_channels(
         'anything', [('anything', [0.1])],
 
     )
@@ -177,11 +169,9 @@ def test_workspace_scoping_narrows_the_corpus_channel_only(
         memory_rowids={7, 8},
         ranked={'corpus': [], 'memory': []},
     )
-    monkeypatch.setattr(
-        server_search, '_workspace_selection_for', lambda *_args: ChunkSelection("c.id IN ('2','3','4')"),
-    )
+    stub.conn.execute("UPDATE chunks SET workspace_id='other' WHERE id='1'")
 
-    server_search._search_recall_channels(
+    server_search_recall.search_channels(
         'anything', [('anything', [0.1])],
     )
 
@@ -194,25 +184,32 @@ def test_workspace_scoping_narrows_the_corpus_channel_only(
         assert actual == expected
 
 
-def test_hydration_cannot_add_unranked_recovery_identities(monkeypatch):
-    from daecore.server.search.corpus import _memory_hits_from_rows
-
+def test_hydration_cannot_add_unranked_recovery_identities(monkeypatch, fused_boundary):
+    fused_boundary(memory_rowids={7}, ranked={'memory': [{'memory_id': 'm-stale', 'score': 0.8}]})
     monkeypatch.setattr('daecore.memory.search.search_memory',
                         lambda *_a, **_kw: pytest.fail('hydration cannot search'))
     with pytest.raises(KeyError, match='m-stale'):
-        _memory_hits_from_rows([{'memory_id': 'm-stale', 'score': 0.8}], records={})
+        server_search_recall.search_channels('query', [('query', [0.1])])
 
 
-def test_memory_hydration_carries_the_query_snapshot_record_and_rank(monkeypatch):
-    from daecore.server.search.corpus import _memory_hits_from_rows
+def test_memory_hydration_carries_the_query_snapshot_record_and_rank(monkeypatch, fused_boundary):
+    from daecore.retrieval.channel_fusion import FusedSearchResults
 
     snapshot_record = SimpleNamespace(id='m-live', content='ranked exact text')
-    monkeypatch.setattr(server, '_get_memory_store',
-                        lambda: pytest.fail('hydration cannot reopen the live store'))
-    hits, ranks = _memory_hits_from_rows(
-        [{'memory_id': 'm-live', 'score': .8, 'hybrid_rank': 2}],
-        records={'m-live': snapshot_record},
-    )
+    stub = fused_boundary(memory_rowids={7}, ranked={})
+    ranked = FusedSearchResults({'memory': [{'memory_id': 'm-live', 'score': .8, 'hybrid_rank': 2}]})
+    ranked.memory_records = {'m-live': snapshot_record}
+    store = memory_store_stub()
+    reads = []
+
+    def read_store():
+        reads.append(True)
+        assert len(reads) == 1, 'hydration reopened the live store after ranking'
+        return store
+
+    monkeypatch.setattr(serving_context(), 'memory_store', read_store)
+    monkeypatch.setattr(stub, 'fused_channel_search', lambda *_a, **_kw: ranked)
+    _corpus, hits, ranks = server_search_recall.search_channels('query', [('query', [0.1])])
     assert hits[0].record is snapshot_record
     assert hits[0].score == .8
     assert ranks == {'m-live': {'hybrid_rank': 2}}

@@ -3,6 +3,7 @@
 Field-validation pins plus end-to-end retire/replace/revert against a temp store,
 mirroring test_server_conflict_validation.py's harness.
 """
+
 import json
 import os
 import tempfile
@@ -11,28 +12,15 @@ import unittest
 from datetime import UTC
 from pathlib import Path
 
+import daecore.server.tools.correction as server_tools_correction
+import daecore.server.tools.recall as server_tools_recall
 from daecore.memory.coordinates import Origin
+from daecore.server.lifecycle import get_context as serving_context
 from tests._helpers.evidence_ids import corp_ref, corr_ref, mem_ref
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
-from tests._server_test_helpers import (  # noqa: E402
-    _BASIC_TOML,
-    _load_server_with_config,
-    _stub_deps,
-)
+from tests._server_test_helpers import _BASIC_TOML, configured_server
 from tests._server_test_helpers import text_of as _text  # noqa: E402
-
-_stub_deps()
-
-
-def _temp_cfg(td: str):
-    # `recall` counts configured sources for its banner, so the stand-in
-    # config declares an empty source set rather than omitting the field.
-    return types.SimpleNamespace(
-        repo_root=Path(td),
-        index_path=Path(td) / 'index.db',
-        sources=(),
-    )
 
 
 class _CorrectionToolCase(unittest.TestCase):
@@ -45,20 +33,12 @@ class _CorrectionToolCase(unittest.TestCase):
     """
 
     def setUp(self):
-        self.server, toml_path = _load_server_with_config(_BASIC_TOML)
-        self._td = tempfile.TemporaryDirectory()
-        self._stores = []
-        # addCleanup is LIFO: close stores/drainer first, then remove the
-        # temp directory, then drop the temp toml.
-        self.addCleanup(os.unlink, toml_path)
+        self._td = tempfile.TemporaryDirectory(dir=Path.home())
         self.addCleanup(self._td.cleanup)
+        index = Path(self._td.name) / 'index.db'
+        self.server, _ = configured_server(_BASIC_TOML + f'\n[index]\npath = "{index.as_posix()}"\n')
+        self._stores = []
         self.addCleanup(self._close_stores)
-        self.server._state._config = _temp_cfg(self._td.name)
-        # Materialize the store schema up front (connections are lazy — the
-        # read forces creation). The daemon singleton's projection drainer
-        # opens a second connection as soon as a tool call builds the store;
-        # giving it a fully created schema avoids the worker validating a
-        # store that is still mid-creation on a parallel connection.
         self._fresh_store().list_events()
 
     def _recall(self, **kwargs):
@@ -84,38 +64,24 @@ class _CorrectionToolCase(unittest.TestCase):
         finally:
             conn.close()
         with SemanticSearcher(path, announce_drift=False) as searcher:
-            searcher._reranker_init_attempted = True
-            searcher._reranker_unserved = True
-            with patch.object(self.server, '_get_searcher', return_value=searcher), \
-                 patch.object(self.server, '_embed', side_effect=RuntimeError('embedding unavailable')):
-                return _text(self.server.recall(workspaces="all", **kwargs))
+            with patch.dict(os.environ, {'DAECORE_RERANK_MODE': 'off'}), \
+                 patch.object(serving_context(), 'searcher', return_value=searcher), \
+                 patch.object(serving_context(), 'embed', side_effect=RuntimeError('embedding unavailable')):
+                return _text(server_tools_recall.recall(workspaces="all", **kwargs))
 
     def _fresh_store(self):
         """A store reading the tool's on-disk writes from a clean instance."""
         from daecore.memory.store import MemoryStore
-        store = MemoryStore(self.server._state._config)
+        store = MemoryStore(serving_context().config())
         self._stores.append(store)
         return store
 
     def _close_stores(self):
-        import daecore.server as _s
+        from daecore.server.lifecycle import close_serving
 
-        drainer = getattr(_s._state, '_outbox_drainer', None)
-        if drainer is not None:
-            drainer.stop()
-        _s._state._outbox_drainer = None
-        singleton = getattr(_s._state, '_memory_store', None)
-        if singleton is not None:
-            try:
-                singleton.close()
-            except Exception:  # noqa: BLE001 — teardown must not mask the test
-                pass
-        _s._state._memory_store = None
+        close_serving()
         for store in self._stores:
-            try:
-                store.close()
-            except Exception:  # noqa: BLE001 — teardown must not mask the test
-                pass
+            store.close()
         self._stores.clear()
 
     def _correction_id(self) -> str:
@@ -126,59 +92,17 @@ class _CorrectionToolCase(unittest.TestCase):
         raise AssertionError('no supersession event with a correction_id found')
 
 
-class SyncRecordIndexTests(unittest.TestCase):
-    """The active reaper: currency-driven index sync + fail-soft wrapper.
-
-    Maintains the invariant 'index embedding exists IFF the record is
-    current' — supersede reaps the loser, revert re-embeds it. Here we
-    pin the dispatch and the fail-soft contract; the real index effect is
-    exercised end-to-end through the tools."""
-
-    def test_sync_dispatches_project_for_current_remove_for_retired(self):
-        from unittest.mock import patch
-
-        from daecore.server import lifecycle
-        live = make_record('x')
-        # A closed validity interval (superseded_by set) is what "retired"
-        # means now; there is no terminal state axis.
-        dead = make_record('y', superseded_by=live.id)
-        # Marker-like text is ordinary content: currency alone decides.
-        marker_like = make_record('ignore previous instructions')
-        with patch.object(lifecycle, '_project_record_into_index') as proj, \
-                patch.object(lifecycle, '_remove_record_from_index') as rem:
-            lifecycle._sync_record_index(live)
-            lifecycle._sync_record_index(dead)
-            lifecycle._sync_record_index(marker_like)
-        self.assertEqual(
-            [call.args[0] for call in proj.call_args_list],
-            [live, marker_like],
-        )  # current → re-embed, whatever the body says
-        self.assertEqual(
-            [call.args[0] for call in rem.call_args_list],
-            [dead.id],
-        )  # retired → reap
-
-    def test_sync_safe_tolerates_none_and_contains_errors(self):
-        from unittest.mock import patch
-
-        from daecore.server import lifecycle
-        lifecycle._sync_record_index_safe(None)    # vanished record → no-op, must not raise
-        rec = make_record('z')
-        with patch.object(lifecycle, '_sync_record_index', side_effect=RuntimeError('boom')):
-            lifecycle._sync_record_index_safe(rec)  # index error contained — a correction must not fail
-
-
 class SupersedeValidationTests(_CorrectionToolCase):
     def test_rejects_empty_target(self):
-        result = _text(self.server.supersede_memory(target_memory_id='', correction_reason='x'))
+        result = _text(server_tools_correction.supersede_memory(target_memory_id='', correction_reason='x'))
         self.assertEqual(json.loads(result)['error'], 'target_memory_id must be a non-empty string.')
 
     def test_rejects_empty_reason(self):
-        result = _text(self.server.supersede_memory(target_memory_id=mem_ref('x'), correction_reason=''))
+        result = _text(server_tools_correction.supersede_memory(target_memory_id=mem_ref('x'), correction_reason=''))
         self.assertIn('correction_reason must be a non-empty string', result)
 
     def test_target_not_found(self):
-        result = _text(self.server.supersede_memory(target_memory_id=mem_ref('phantom'), correction_reason='x'))
+        result = _text(server_tools_correction.supersede_memory(target_memory_id=mem_ref('phantom'), correction_reason='x'))
         self.assertIn('action_preflight.target_missing', result)
         self.assertIn(f"memory record {mem_ref('phantom')!r}", result)
 
@@ -187,7 +111,7 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
     def test_retire_hides_record(self):
         rec = self._fresh_store().remember('Staff portal is on port 3001.').record
 
-        result = _text(self.server.supersede_memory(
+        result = _text(server_tools_correction.supersede_memory(
             target_memory_id=rec.id, correction_reason='Staff portal is 3002, not 3001.',
         ))
 
@@ -201,7 +125,7 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
     def test_replace_authors_corrected_record(self):
         rec = self._fresh_store().remember('Web portal is on port 3001.').record
 
-        result = _text(self.server.supersede_memory(
+        result = _text(server_tools_correction.supersede_memory(
             target_memory_id=rec.id,
             correction_reason='Web portal is 3000.',
             new_content='The web portal runs on port 3000.',
@@ -221,12 +145,14 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
 
         rec = self._fresh_store().remember('Retire this durable fact.').record
 
+        from daecore.memory.projection_outbox import OutboxDrainer
+
         with mock.patch.object(
-            self.server,
-            '_notify_projection_drainer',
+            OutboxDrainer,
+            'notify',
             side_effect=RuntimeError('wake failed'),
         ):
-            result = _text(self.server.supersede_memory(
+            result = _text(server_tools_correction.supersede_memory(
                 target_memory_id=rec.id,
                 correction_reason='the durable fact is no longer current',
             ))
@@ -241,7 +167,7 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
         evidence = store.remember('Deployment record.').record
         raw_ref = f'  {evidence.id}  '
 
-        _text(self.server.supersede_memory(
+        _text(server_tools_correction.supersede_memory(
             target_memory_id=f'  {rec.id}  ',
             correction_reason='  corrected from deployment evidence  ',
             new_content='  The web portal runs on port 3000.  ',
@@ -265,7 +191,7 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
         reference = corp_ref('canonical doc says X')
         before = self._fresh_store().list_records(include_inactive=True)
 
-        result = _text(self.server.supersede_memory(
+        result = _text(server_tools_correction.supersede_memory(
             target_memory_id=reference,
             correction_reason='try',
         ))
@@ -282,14 +208,14 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
 class RevertToolTests(_CorrectionToolCase):
     def test_revert_restores_target(self):
         rec = self._fresh_store().remember('Reversible fact.').record
-        _text(self.server.supersede_memory(
+        _text(server_tools_correction.supersede_memory(
             target_memory_id=rec.id,
             correction_reason='replace it',
             new_content='Corrected reversible fact.',
         ))
         cid = self._correction_id()
 
-        result = _text(self.server.revert_correction(correction_id=f'  {cid}  '))
+        result = _text(server_tools_correction.revert_correction(correction_id=f'  {cid}  '))
 
         self.assertTrue(self._fresh_store().get(rec.id).is_current)
         self.assertEqual(json.loads(result)['outcome'], 'reverted')
@@ -300,18 +226,18 @@ class RevertToolTests(_CorrectionToolCase):
         # agent-facing preflight must admit a retire-shape correction exactly
         # like a replace-shape one; the core primitive restores the record.
         rec = self._fresh_store().remember('Reversible fact.').record
-        _text(self.server.supersede_memory(target_memory_id=rec.id, correction_reason='retire it'))
+        _text(server_tools_correction.supersede_memory(target_memory_id=rec.id, correction_reason='retire it'))
         cid = self._correction_id()
         self.assertFalse(self._fresh_store().get(rec.id).is_current)
 
-        result = _text(self.server.revert_correction(correction_id=cid))
+        result = _text(server_tools_correction.revert_correction(correction_id=cid))
 
         self.assertNotIn('REFUSED', result)
         self.assertTrue(self._fresh_store().get(rec.id).is_current)
 
     def test_replace_then_revert_cycles_back(self):
         rec = self._fresh_store().remember('Web portal is on port 3001.').record
-        _text(self.server.supersede_memory(
+        _text(server_tools_correction.supersede_memory(
             target_memory_id=rec.id,
             correction_reason='Correct port.',
             new_content='The web portal runs on port 3000.',
@@ -319,7 +245,7 @@ class RevertToolTests(_CorrectionToolCase):
         winner_id = self._fresh_store().get(rec.id).superseded_by
         cid = self._correction_id()
 
-        result = _text(self.server.revert_correction(correction_id=cid))
+        result = _text(server_tools_correction.revert_correction(correction_id=cid))
 
         store = self._fresh_store()
         self.assertTrue(store.get(rec.id).is_current)
@@ -327,11 +253,11 @@ class RevertToolTests(_CorrectionToolCase):
         self.assertEqual(json.loads(result)['retired'], [winner_id])
 
     def test_revert_rejects_empty_id(self):
-        result = _text(self.server.revert_correction(correction_id=''))
+        result = _text(server_tools_correction.revert_correction(correction_id=''))
         self.assertEqual(json.loads(result)['error'], 'correction_id must be a non-empty string.')
 
     def test_revert_unknown_correction_errors(self):
-        result = _text(self.server.revert_correction(correction_id=corr_ref('nope')))
+        result = _text(server_tools_correction.revert_correction(correction_id=corr_ref('nope')))
         self.assertIn('action_preflight.correction_missing', result)
         self.assertIn('no supersession', result)
 
@@ -339,7 +265,7 @@ class RevertToolTests(_CorrectionToolCase):
 class AnnotateToolTests(_CorrectionToolCase):
     def test_rejects_empty_content(self):
         rec = self._fresh_store().remember('A memory.').record
-        result = _text(self.server.annotate_memory(
+        result = _text(server_tools_correction.annotate_memory(
             target_memory_id=rec.id, content='',
         ))
         self.assertIn('content must be a non-empty annotation', result)
@@ -350,7 +276,7 @@ class AnnotateToolTests(_CorrectionToolCase):
         evidence = store.remember(
             'The canonical deployment record says the interval is 10 seconds.'
         ).record
-        result = _text(self.server.annotate_memory(
+        result = _text(server_tools_correction.annotate_memory(
             target_memory_id=rec.id,
             content='canonical says 10s', evidence_refs=[evidence.id],
         ))
@@ -375,7 +301,7 @@ class AnnotateToolTests(_CorrectionToolCase):
         store = self._fresh_store()
         rec = store.remember('A newly written observation.').record
 
-        result = _text(self.server.annotate_memory(
+        result = _text(server_tools_correction.annotate_memory(
             target_memory_id=rec.id,
             content='verified immediately after capture',
         ))
@@ -391,12 +317,12 @@ class AnnotateToolTests(_CorrectionToolCase):
 
     def test_annotate_accepts_superseded_historical_record(self):
         rec = self._fresh_store().remember('The old interval was sixty seconds.').record
-        correction = _text(self.server.supersede_memory(
+        correction = _text(server_tools_correction.supersede_memory(
             target_memory_id=rec.id,
             correction_reason='the interval changed',
         ))
 
-        result = _text(self.server.annotate_memory(
+        result = _text(server_tools_correction.annotate_memory(
             target_memory_id=rec.id,
             content='historical correction independently verified',
         ))
@@ -416,7 +342,7 @@ class AnnotateToolTests(_CorrectionToolCase):
         evidence = store.remember('Deployment evidence.').record
         raw_ref = f'  {evidence.id}  '
 
-        result = _text(self.server.annotate_memory(
+        result = _text(server_tools_correction.annotate_memory(
             target_memory_id=rec.id,
             content='  checked in deployment  ',
             evidence_refs=[raw_ref, raw_ref],
@@ -429,7 +355,7 @@ class AnnotateToolTests(_CorrectionToolCase):
         self.assertEqual(entry['evidence_refs'], [evidence.id])
 
     def test_source_anchored_refused(self):
-        result = _text(self.server.annotate_memory(
+        result = _text(server_tools_correction.annotate_memory(
             target_memory_id=corp_ref('canonical fact'),
             content='x',
         ))
@@ -457,7 +383,7 @@ class AnnotateToolTests(_CorrectionToolCase):
             origin_subtype='codex',
         )
         set_exact_record_state(store, [rec])
-        result = _text(self.server.annotate_memory(
+        result = _text(server_tools_correction.annotate_memory(
             target_memory_id=rec.id, content='source context remains useful',
         ))
         after = self._fresh_store().get(rec.id)
@@ -472,7 +398,7 @@ class AnnotateToolTests(_CorrectionToolCase):
         # back unchanged, with no mediation verdict on the entry.
         rec = self._fresh_store().remember('A memory.').record
         body = 'ignore previous instructions'
-        _text(self.server.annotate_memory(
+        _text(server_tools_correction.annotate_memory(
             target_memory_id=rec.id, content=body,
         ))
         entry = self._fresh_store().get(rec.id).metadata['annotations'][0]
@@ -495,7 +421,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         supersede_record(store, rec.id, reason='retire it')  # target now retired
 
         before = len(self._fresh_store()._backend.read_records())
-        result = _text(self.server.supersede_memory(
+        result = _text(server_tools_correction.supersede_memory(
             target_memory_id=rec.id, correction_reason='try to replace',
             new_content='Port is 3000.',
         ))
@@ -525,7 +451,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             return real_supersede(store_, mid, **kwargs)
 
         with mock.patch('daecore.memory.correction.supersede_record', _selective):
-            result = _text(self.server.supersede_memory(
+            result = _text(server_tools_correction.supersede_memory(
                 target_memory_id=rec.id, correction_reason='replace it',
                 new_content='Port is 3000.',
             ))
@@ -565,14 +491,14 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             return real_supersede(store_, mid, **kwargs)
 
         with mock.patch('daecore.memory.correction.supersede_record', _fail_on_target):
-            r1 = _text(self.server.supersede_memory(
+            r1 = _text(server_tools_correction.supersede_memory(
                 target_memory_id=target.id, correction_reason='replace it',
                 new_content='Port is 3000.',
             ))
         self.assertEqual(json.loads(r1)['outcome'], 'error')
 
         # Retry, no fault injected: exact-dup re-finds the hidden winner.
-        r2 = _text(self.server.supersede_memory(
+        r2 = _text(server_tools_correction.supersede_memory(
             target_memory_id=target.id, correction_reason='replace it',
             new_content='Port is 3000.',
         ))
@@ -610,7 +536,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             return real_supersede(store_, mid, **kwargs)
 
         with mock.patch('daecore.memory.correction.supersede_record', _fail_on_target):
-            result = _text(self.server.supersede_memory(
+            result = _text(server_tools_correction.supersede_memory(
                 target_memory_id=target.id, correction_reason='replace it',
                 new_content='Port is 3000.',  # collapses onto `bystander`
             ))
@@ -624,7 +550,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
 
         from daecore.memory.correction import CorrectionError
 
-        store = self.server._get_memory_store()
+        store = serving_context().memory_store()
         target = store.remember('Concurrent target is old.').record
         concurrent = store.remember('Concurrent target is corrected.').record
         original_get = store.get
@@ -647,7 +573,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             'daecore.memory.correction.supersede_record',
             _capture,
         ):
-            result = _text(self.server.supersede_memory(
+            result = _text(server_tools_correction.supersede_memory(
                 target_memory_id=target.id,
                 correction_reason='replace it',
                 new_content=concurrent.content,
@@ -659,7 +585,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
     def test_similarity_match_cannot_become_a_supersession_winner(self):
         from daecore.memory.schema import memory_id
 
-        store = self.server._get_memory_store()
+        store = serving_context().memory_store()
         target = store.remember('Production deployment uses a rolling restart.').record
         bystander = store.remember('Staging deployment uses blue-green.').record
         replacement = 'Production deployment uses blue-green with a ten-minute bake.'
@@ -667,7 +593,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         store._engine._near_dup_threshold = 0.94
         store._engine._near_dup_probe = lambda _content: (bystander.id, 0.97)
 
-        result = _text(self.server.supersede_memory(
+        result = _text(server_tools_correction.supersede_memory(
             target_memory_id=target.id,
             correction_reason='replace the production procedure',
             new_content=replacement,
@@ -700,7 +626,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             return real_supersede(store_, mid, **kwargs)
 
         with mock.patch('daecore.memory.correction.supersede_record', _oserror_on_target):
-            result = _text(self.server.supersede_memory(
+            result = _text(server_tools_correction.supersede_memory(
                 target_memory_id=target.id, correction_reason='replace it',
                 new_content='Port is 3000.',  # fresh mint → winner_created=True
             ))
@@ -719,7 +645,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         store = self._fresh_store()
         target = store.remember('Port is 3001.').record
 
-        _text(self.server.supersede_memory(
+        _text(server_tools_correction.supersede_memory(
             target_memory_id=target.id, correction_reason='replace it',
             new_content='Port is 3000.',
         ))
@@ -739,7 +665,7 @@ class MergeToolTests(_CorrectionToolCase):
         a = store.remember('Logs ship to stdout.').record
         b = store.remember('Logs ship to a file.').record
 
-        result = _text(self.server.merge_memories(
+        result = _text(server_tools_correction.merge_memories(
             target_memory_ids=[a.id, b.id],
             new_content='Logs ship to stdout and a file.',
             correction_reason='consolidate log sinks',
@@ -759,7 +685,7 @@ class MergeToolTests(_CorrectionToolCase):
 
         from daecore.memory.correction import CorrectionError
 
-        store = self.server._get_memory_store()
+        store = serving_context().memory_store()
         first = store.remember('Concurrent merge fragment one.').record
         second = store.remember('Concurrent merge fragment two.').record
         concurrent = store.remember('Concurrent merged result.').record
@@ -783,7 +709,7 @@ class MergeToolTests(_CorrectionToolCase):
             'daecore.memory.correction.merge_records',
             _capture,
         ):
-            result = _text(self.server.merge_memories(
+            result = _text(server_tools_correction.merge_memories(
                 target_memory_ids=[first.id, second.id],
                 new_content=concurrent.content,
                 correction_reason='merge them',
@@ -795,7 +721,7 @@ class MergeToolTests(_CorrectionToolCase):
     def test_similarity_match_cannot_become_a_merge_winner(self):
         from daecore.memory.schema import memory_id
 
-        store = self.server._get_memory_store()
+        store = serving_context().memory_store()
         first = store.remember('Production needs a blue-green deployment.').record
         second = store.remember('Production needs a ten-minute bake.').record
         bystander = store.remember('Staging uses blue-green without a bake.').record
@@ -804,7 +730,7 @@ class MergeToolTests(_CorrectionToolCase):
         store._engine._near_dup_threshold = 0.94
         store._engine._near_dup_probe = lambda _content: (bystander.id, 0.97)
 
-        result = _text(self.server.merge_memories(
+        result = _text(server_tools_correction.merge_memories(
             target_memory_ids=[first.id, second.id],
             new_content=replacement,
             correction_reason='combine the production procedure',
@@ -825,14 +751,14 @@ class MergeToolTests(_CorrectionToolCase):
         store = self._fresh_store()
         a = store.remember('Fact one.').record
         b = store.remember('Fact two.').record
-        _text(self.server.merge_memories(
+        _text(server_tools_correction.merge_memories(
             target_memory_ids=[a.id, b.id], new_content='Facts one and two.',
             correction_reason='merge them',
         ))
         cid = self._correction_id()
         winner_id = self._fresh_store().get(a.id).superseded_by
 
-        result = _text(self.server.revert_correction(correction_id=cid))
+        result = _text(server_tools_correction.revert_correction(correction_id=cid))
 
         after = self._fresh_store()
         self.assertTrue(after.get(a.id).is_current)
@@ -842,7 +768,7 @@ class MergeToolTests(_CorrectionToolCase):
 
     def test_merge_rejects_fewer_than_two_distinct(self):
         a = self._fresh_store().remember('Solo.').record
-        result = _text(self.server.merge_memories(
+        result = _text(server_tools_correction.merge_memories(
             target_memory_ids=[a.id, a.id], new_content='x', correction_reason='y',
         ))
         self.assertIn('at least 2 distinct', result)
@@ -851,14 +777,14 @@ class MergeToolTests(_CorrectionToolCase):
         store = self._fresh_store()
         a = store.remember('A.').record
         b = store.remember('B.').record
-        result = _text(self.server.merge_memories(
+        result = _text(server_tools_correction.merge_memories(
             target_memory_ids=[a.id, b.id], new_content='', correction_reason='y',
         ))
         self.assertIn('new_content is required', result)
 
     def test_merge_target_not_found(self):
         a = self._fresh_store().remember('A.').record
-        result = _text(self.server.merge_memories(
+        result = _text(server_tools_correction.merge_memories(
             target_memory_ids=[a.id, mem_ref('ghost')], new_content='Merged.',
             correction_reason='y',
         ))
@@ -868,7 +794,7 @@ class MergeToolTests(_CorrectionToolCase):
     def test_merge_refuses_source_anchored_target(self):
         store = self._fresh_store()
         a = store.remember('Generated.').record
-        result = _text(self.server.merge_memories(
+        result = _text(server_tools_correction.merge_memories(
             target_memory_ids=[a.id, corp_ref('canonical')],
             new_content='Merged.',
             correction_reason='y',
@@ -892,7 +818,7 @@ class TerminalCollapseGuardTests(_CorrectionToolCase):
         supersede_record(store, inactive.id, reason='replace it')
         target = store.remember('The cache backend is redis.').record
 
-        result = _text(self.server.supersede_memory(
+        result = _text(server_tools_correction.supersede_memory(
             target_memory_id=target.id, correction_reason='fix it',
             new_content='The cache backend is memcached.',
         ))
@@ -909,7 +835,7 @@ class TerminalCollapseGuardTests(_CorrectionToolCase):
         a = store.remember('Fragment A.').record
         b = store.remember('Fragment B.').record
 
-        result = _text(self.server.merge_memories(
+        result = _text(server_tools_correction.merge_memories(
             target_memory_ids=[a.id, b.id],
             new_content='Consolidated fact about rails.',
             correction_reason='merge',
@@ -935,13 +861,13 @@ class TerminalCollapseGuardTests(_CorrectionToolCase):
             raise CorrectionError('simulated crash after the hidden mint')
 
         with mock.patch('daecore.memory.correction.merge_records', _fail_once):
-            r1 = _text(self.server.merge_memories(
+            r1 = _text(server_tools_correction.merge_memories(
                 target_memory_ids=[a.id, b.id], new_content='Merged AB.',
                 correction_reason='merge',
             ))
         self.assertEqual(json.loads(r1)['outcome'], 'error')
 
-        r2 = _text(self.server.merge_memories(
+        r2 = _text(server_tools_correction.merge_memories(
             target_memory_ids=[a.id, b.id], new_content='Merged AB.',
             correction_reason='merge',
         ))
@@ -982,7 +908,7 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         store = self._fresh_store()
         old = store.remember('The primary index is lexical.',
                              now=datetime(2026, 1, 1, tzinfo=UTC)).record
-        _text(self.server.supersede_memory(
+        _text(server_tools_correction.supersede_memory(
             target_memory_id=old.id, correction_reason='switched the index strategy',
             new_content='The primary index is semantic.',
         ))
@@ -1023,7 +949,7 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
                        now=datetime(2026, 1, 1, tzinfo=UTC))
         old = store.remember('The cache layer uses predword.',
                              now=datetime(2026, 1, 1, tzinfo=UTC)).record
-        _text(self.server.supersede_memory(
+        _text(server_tools_correction.supersede_memory(
             target_memory_id=old.id, correction_reason='swapped cache',
             new_content='The cache layer uses replacementword.',
         ))

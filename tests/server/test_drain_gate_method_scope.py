@@ -14,7 +14,6 @@ against a stub server module, and driven directly with a minimal ASGI scope.
 from __future__ import annotations
 
 import asyncio
-import types
 
 import pytest
 
@@ -49,15 +48,9 @@ def _build_wrapped_app(monkeypatch, observed: dict):
         Route('/mcp', _get_stream, methods=['GET']),
         Route('/mcp', _post_call, methods=['POST']),
     ])
-    stub = types.SimpleNamespace(
-        _admin_routes_registered=False,
-        mcp=types.SimpleNamespace(streamable_http_app=lambda *a, **kw: inner),
-    )
-    monkeypatch.setattr(transport, '_server_mod', lambda: stub)
     # Keep the maintenance admission probe off the ambient installation.
     monkeypatch.setattr(transport, 'maintenance_admission_refusal', lambda: None)
-    transport._register_admin_routes_once()
-    return stub.mcp.streamable_http_app()
+    return transport.wrap_http_app(inner)
 
 
 def _authenticated_registry(registry: AttachmentRegistry | None = None):

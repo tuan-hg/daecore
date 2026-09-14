@@ -35,14 +35,16 @@ def test_candidate_import_is_config_pure_but_boot_requires_current_authority(tmp
     env = {'DAECORE_HOME': str(established_home), 'PYTHONPATH': str(SRC)}
 
     imported = _probe(
-        'import daecore.server as server; print(type(server.mcp).__name__)',
+        'from mcp.server.mcpserver import MCPServer; '
+        'import daecore.server as server; '
+        'assert isinstance(server.mcp, MCPServer); print("OK")',
         env=env,
     )
     assert imported.returncode == 0, imported.stderr
-    assert imported.stdout.strip() == 'MCPServer'
+    assert imported.stdout.strip() == 'OK'
 
     booted = _probe(
-        'import daecore.server as server; server._get_config()', env=env,
+        'from daecore.server.lifecycle import get_context; get_context().config()', env=env,
     )
     assert booted.returncode != 0
     assert 'AuthorityMissingError' in booted.stderr

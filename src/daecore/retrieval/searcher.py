@@ -68,7 +68,7 @@ def _reranking_unserved() -> bool:
 
     An unreadable profile reads as served: the searcher then looks cold to
     the warm-admission gate, which refuses once and starts the background
-    warm whose `_init_reranker` owns the profile's own error path.
+    warm whose `prepare_reranker` owns the profile's own error path.
     """
     try:
         from daecore.inference.profile import ModelRole, placement
@@ -81,9 +81,7 @@ def _reranking_unserved() -> bool:
 def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
     """Per-call recall profile — recall path, not warmup.
 
-    Same dual-sink shape as `server._profile_recall`; duplicated here so
-    `searcher.py` (library code) stays free of `server.py` imports
-    (`server` depends on `searcher`, not the reverse). Stderr emission is
+    Stderr emission is
     gated on `DAECORE_PROFILE_RECALL=1`; the line is also appended to
     `~/.daecore/profile.log` unconditionally — see `_profile_io` for the
     rationale (`/mcp` reconnect doesn't propagate post-launch env vars).
@@ -265,33 +263,38 @@ class SemanticSearcher:
         if readers is None:
             raise FileNotFoundError('the search index has not been built')
         changed = None
-        with readers.acquire() as connection:
-            try:
-                connection.execute('BEGIN')
-                self._query_connections.connection = connection
-                self._query_connections.dense_owner = self._dense_cache_owner
+        try:
+            with readers.acquire() as connection:
                 try:
-                    revision_scope = dict(workspace_ids=workspace_ids, include_memory=include_memory,
-                                          include_vectors=include_vectors)
-                    before = search_revision(connection, **revision_scope)
-                    withdrawals = withdrawal_revision(connection, workspace_ids=workspace_ids,
-                                                       include_memory=include_memory)
-                    yield before
-                except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolUnavailable) as exc:
-                    # A canonical-store or policy change invalidates the
-                    # result, not this handle after successful cleanup.
-                    changed = exc
+                    connection.execute('BEGIN')
+                    self._query_connections.connection = connection
+                    self._query_connections.dense_owner = self._dense_cache_owner
+                    try:
+                        revision_scope = dict(workspace_ids=workspace_ids, include_memory=include_memory,
+                                              include_vectors=include_vectors)
+                        before = search_revision(connection, **revision_scope)
+                        withdrawals = withdrawal_revision(connection, workspace_ids=workspace_ids,
+                                                           include_memory=include_memory)
+                        yield before
+                    except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolUnavailable) as exc:
+                        # A canonical-store or policy change invalidates the
+                        # result, not this handle after successful cleanup.
+                        changed = exc
+                    finally:
+                        connection.rollback()
+                        # An attachment shares the outer transaction and cannot
+                        # be detached while SQLite still holds its read snapshot.
+                        if any(row[1] == 'canonical_memory' for row in connection.execute('PRAGMA database_list')):
+                            connection.execute('DETACH DATABASE canonical_memory')
+                    after_withdrawals = withdrawal_revision(connection, workspace_ids=workspace_ids,
+                                                             include_memory=include_memory)
                 finally:
-                    connection.rollback()
-                    # An attachment shares the outer transaction and cannot
-                    # be detached while SQLite still holds its read snapshot.
-                    if any(row[1] == 'canonical_memory' for row in connection.execute('PRAGMA database_list')):
-                        connection.execute('DETACH DATABASE canonical_memory')
-                after_withdrawals = withdrawal_revision(connection, workspace_ids=workspace_ids,
-                                                         include_memory=include_memory)
-            finally:
-                self._query_connections.connection = None
-                self._query_connections.dense_owner = None
+                    self._query_connections.connection = None
+                    self._query_connections.dense_owner = None
+        except ReadPoolUnavailable as exc:
+            if self._closed or readers is not self._query_readers:
+                raise RetrievalStateChanged('the reader generation retired during acquisition') from exc
+            raise
         # SQLite already gave this call one consistent WAL snapshot. Later
         # additions and vector updates belong to the next request, whose cache
         # key observes their revision. Withdrawals must still stop an old
@@ -339,7 +342,7 @@ class SemanticSearcher:
         # realization: fusion order is then the served behavior, not a cold
         # or failed reranker. Read from the profile authority at construction
         # so a searcher republished after an index swap carries the answer
-        # before `_init_reranker` has run on it; that method refreshes it.
+        # before `prepare_reranker` has run on it; that method refreshes it.
         # The answer cannot go stale inside one process: the activation
         # transaction stops the daemon before the profile record moves, so
         # no serving process outlives a profile change.
@@ -367,6 +370,23 @@ class SemanticSearcher:
         fusion-only is the profile's designed posture. Sticky while the shared
         breaker holds failures; cleared by the next successful rerank."""
         return self._rerank_degradation
+
+    @property
+    def reranker_status(self) -> str:
+        """Observe warm, cold, fallback, or off without waiting for model work."""
+        if self._reranker_warmed:
+            return 'warm'
+        if self._reranker_failed_at is not None:
+            return 'fallback'
+        if self._reranker_unserved or not self._rerank_requested():
+            return 'off'
+        return 'cold'
+
+    def capacity(self):
+        """Report the memory allowance and use owned by this reader."""
+        from daecore.retrieval.dense import capacity_snapshot
+
+        return capacity_snapshot(self._dense_cache_owner)
 
 
     # ------------------------------------------------------------------
@@ -498,7 +518,7 @@ class SemanticSearcher:
     # Reranker (lazy)
     # ------------------------------------------------------------------
 
-    def _init_reranker(self):
+    def prepare_reranker(self):
         with self._reranker_lock:
             # Retired sessions remain resident until their last in-flight call
             # returns. Loading a replacement sooner can double device memory.
@@ -598,7 +618,7 @@ class SemanticSearcher:
     def _reranker_session(self):
         """Retain one session for a call without locking native inference."""
         with self._reranker_lock:
-            self._init_reranker()
+            self.prepare_reranker()
             session = self._reranker
             degradation = self._rerank_degradation if session is None else None
             if session is not None:
@@ -638,10 +658,10 @@ class SemanticSearcher:
                 self._reranker_warmed = True
                 self._rerank_degradation = None
 
-    def _warm_reranker(self) -> bool:
+    def warm_reranker(self) -> bool:
         """Load and warm once; the lock covers only this cold transition."""
         with self._reranker_lock:
-            self._init_reranker()
+            self.prepare_reranker()
             session = self._reranker
             if session is None:
                 return False
@@ -667,6 +687,26 @@ class SemanticSearcher:
     # ------------------------------------------------------------------
     # Retrieval primitives — return ordered lists of chunk rowids
     # ------------------------------------------------------------------
+
+    def probe_memory_duplicate(self, content: str, embedder) -> tuple[str, float] | None:
+        """Find the closest projected memory using raw dense similarity.
+
+        Corpus rows cannot crowd a memory out of this ranking. The caller owns
+        the already-resident embedder; empty memory membership skips inference.
+        Canonical eligibility is rechecked by the memory writer before reuse.
+        """
+        selection = ChunkSelection.memory()
+        with self.read_snapshot(workspace_ids=()):
+            if not selection.exists(self.conn):
+                return None
+            embedding = next(iter(embedder.embed([content], input_role='passage')))
+            dense = self._dense_retrieve(embedding, top_n=1, selection=selection)
+            if not dense:
+                return None
+            rowid, cosine = dense[0]
+            rows = self._fetch_rows([int(rowid)], selection=selection)
+            memory_id = self._row_get(rows[0], 'memory_id') if rows else None
+            return (memory_id, float(cosine)) if memory_id else None
 
     def _dense_retrieve(self, query_embedding, top_n, *, selection=None):
         return self._dense_retrieve_many([query_embedding], top_n, selection=selection)[0]

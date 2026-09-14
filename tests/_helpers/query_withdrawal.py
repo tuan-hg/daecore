@@ -25,7 +25,7 @@ def drain_query_withdrawals(config) -> int:
         remove=lambda _record_id: None,
         withdrawal_journal=IndexQueryWithdrawalJournal(config.index_path),
         withdraw_results=worker.commit_query_result_link_removal,
-        start=False,
+
     )
     try:
         return drainer.drain_once()

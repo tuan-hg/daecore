@@ -157,7 +157,7 @@ def test_waiting_exclusive_lease_prevents_new_shared_work_from_overtaking(
     writer_acquired = threading.Event()
     release_writer = threading.Event()
     outcome: list[object | None] = []
-    real_lock_ops = lease_module._lock_ops
+    real_lock_ops = lease_module.lock_operations
 
     def observed_lock_ops(*, exclusive: bool):
         lock, unlock = real_lock_ops(exclusive=exclusive)
@@ -173,7 +173,7 @@ def test_waiting_exclusive_lease_prevents_new_shared_work_from_overtaking(
 
         return observed_lock, unlock
 
-    monkeypatch.setattr(lease_module, "_lock_ops", observed_lock_ops)
+    monkeypatch.setattr(lease_module, "lock_operations", observed_lock_ops)
 
     def writer() -> None:
         lease = acquire_operation_admission_lease(

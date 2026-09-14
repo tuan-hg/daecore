@@ -391,8 +391,7 @@
  ],
  "daecore.inference.model.assets": [
   "_bundle_stamp",
-  "_staging_output_guard",
-  "_thread_lock"
+  "_staging_output_guard"
  ],
  "daecore.inference.model.blob_store": [
   "_verified_under_guard",
@@ -445,7 +444,6 @@
   "_utc_now"
  ],
  "daecore.memory.native_import.consent": [
-  "_consent_path",
   "_consent_write_guard",
   "_save_consent_entries",
   "_state_write_guard",
@@ -497,9 +495,6 @@
  ],
  "daecore.observability.rolling": [
   "_percentile"
- ],
- "daecore.operations.lease": [
-  "_lock_ops"
  ],
  "daecore.operations.recovery": [
   "_adapter_for"
@@ -694,8 +689,7 @@
  ],
  "daecore.retrieval.searcher": [
   "_DenseCacheOwner",
-  "_first_stage",
-  "_profile_recall"
+  "_first_stage"
  ],
  "daecore.retrieval.workspace_resolution": [
   "_cached_authority_document",
@@ -730,91 +724,13 @@
   "_principal_is_configured",
   "_windows_security"
  ],
- "daecore.server": [
-  "_build_health_snapshot",
-  "_build_instructions",
-  "_configured_source_entries",
-  "_daemon_started_mono",
-  "_daemon_started_wall",
-  "_embed",
-  "_extract_agent_attribution",
-  "_extract_request_cwd",
-  "_get_config",
-  "_get_memory_store",
-  "_get_searcher",
-  "_memory_health_block",
-  "_profile_recall",
-  "_resolve_workspace_ids",
-  "_search_recall_channels",
-  "_state"
- ],
- "daecore.server._state": [
-  "_background_rebuild_in_progress",
-  "_change_queues_lock",
-  "_config",
-  "_corpus_blocked_identities",
-  "_delta_embedder",
-  "_delta_embedder_key",
-  "_first_build_in_progress",
-  "_lifecycle_stopping",
-  "_memory_store",
-  "_model",
-  "_outbox_drainer",
-  "_recall_warm_start_started",
-  "_searcher",
-  "_searcher_generation_token",
-  "_singleton_lock",
-  "_stale_check_done",
-  "_watcher_handler",
-  "_watcher_observer",
-  "_watcher_root_config",
-  "_watcher_scheduled_paths",
-  "_watcher_started",
-  "_watcher_started_lock"
- ],
  "daecore.server.config_observer": [
   "_corpus_revision_is_applied"
  ],
  "daecore.server.lifecycle": [
-  "_background_first_build",
-  "_background_rebuild_and_swap",
-  "_background_rebuild_and_swap_leased",
-  "_background_rebuild_worker",
-  "_content_serving_cold",
-  "_embed",
-  "_get_config",
-  "_get_memory_store",
-  "_get_model",
-  "_get_searcher",
   "_index_is_stale",
-  "_is_index_drift_error",
-  "_kick_off_first_build_locked",
-  "_make_near_dup_probe",
   "_profile",
-  "_profile_io",
-  "_project_record_into_index",
-  "_recall_path_is_warm",
-  "_remove_record_from_index",
-  "_resident_delta_embedder",
-  "_run_automatic_index_build",
-  "_start_background_first_build",
-  "_start_background_rebuild",
-  "_start_recall_path_warm",
-  "_state",
-  "_sync_record_index",
-  "_sync_record_index_safe",
-  "_warmup"
- ],
- "daecore.server.lifecycle._state": [
-  "_background_rebuild_in_progress",
-  "_config",
-  "_memory_store",
-  "_model",
-  "_outbox_drainer",
-  "_searcher",
-  "_searcher_generation_token",
-  "_singleton_lock",
-  "_stale_check_done"
+  "_profile_io"
  ],
  "daecore.server.packets": [
   "_packet_validator"
@@ -823,12 +739,8 @@
   "_client_id"
  ],
  "daecore.server.readiness": [
-  "_coordinator",
   "_is_staging_refusal",
-  "_missing_required_bundles",
-  "_profile_state_repair",
-  "_required_model_posture",
-  "_warmed_posture"
+  "_profile_state_repair"
  ],
  "daecore.server.response_write": [
   "_StdioRequests",
@@ -836,19 +748,6 @@
  ],
  "daecore.server.scoping": [
   "_load_registry_or_none"
- ],
- "daecore.server.search": [
-  "_MemoryStoreUnavailable",
-  "_resolve_workspace_ids",
-  "_search_recall_channels",
-  "_workspace_selection_for"
- ],
- "daecore.server.search.clamps": [
-  "_extract_request_cwd"
- ],
- "daecore.server.search.corpus": [
-  "_MemoryStoreUnavailable",
-  "_memory_hits_from_rows"
  ],
  "daecore.server.search.recent_context": [
   "_corpus_activity",
@@ -873,10 +772,8 @@
   "_emit_write_audit",
   "_enforce_public_tool_rate_limit",
   "_hard_exit",
-  "_known_tool_error",
   "_release_slot_when_done",
   "_release_worker_slot",
-  "_reset_tool_runtime_for_tests",
   "_resolve_timeout_seconds",
   "_result_outcome",
   "_schedule_timeout_hard_exit",
@@ -893,7 +790,6 @@
  "daecore.server.transport": [
   "_MaintenanceAdmissionCache",
   "_accelerator_info_cached",
-  "_attach_executor",
   "_attach_ready_wait",
   "_attachment_registry",
   "_background_boot",
@@ -909,91 +805,16 @@
   "_publish_pidfile_state_running",
   "_read_last_index_duration_ms",
   "_reassert_execution_profile",
-  "_register_admin_routes_once",
-  "_run_boot_housekeeping",
-  "_server_mod",
-  "_shutdown_attach_executors"
+  "_run_boot_housekeeping"
  ],
  "daecore.server.watcher": [
-  "_CorpusRecoveryRequest",
-  "_StartupSweep",
-  "_append_native_watcher_failed",
   "_append_reindex_event",
-  "_append_watcher_failed",
-  "_apply_corpus_queued_event",
-  "_apply_delta_event",
-  "_apply_native_memory_event",
-  "_apply_native_queued_event",
   "_automatic_corpus_config",
-  "_automatic_sync_enabled",
-  "_automatic_sync_state",
-  "_availability_memo",
-  "_cached_registry",
-  "_close_change_queues",
-  "_config_for_event_path",
-  "_consented_native_memory_routes",
-  "_corpus_change_queue",
   "_corpus_event_route",
-  "_corpus_index_identity",
-  "_corpus_queue_exhausted",
-  "_enqueue_event",
-  "_ensure_corpus_watch_coverage",
-  "_ensure_native_watch_coverage",
-  "_get_config",
   "_is_corpus_event_candidate",
-  "_is_excluded_by_globs",
-  "_is_native_memory_event_path",
-  "_make_watcher_handler",
-  "_matching_native_memory_source",
-  "_maybe_unblock_corpus_scope",
   "_narrow_windows_notify_flags",
-  "_native_change_queue",
-  "_native_import_mutation_scope",
-  "_native_queue_exhausted",
-  "_native_routes_memo",
-  "_rebuild_all_for_config_change",
-  "_rebuild_workspace_for_policy_change",
-  "_recover_corpus_scope",
-  "_recover_native_scope",
   "_refused_queue_outcome",
-  "_release_replay_claims",
-  "_resolve_native_watch_specs",
-  "_resolve_watch_specs",
-  "_run_periodic_native_memory_sync",
-  "_start_file_watcher",
-  "_start_native_memory_sync",
-  "_start_native_memory_watcher",
-  "_start_periodic_native_memory_sync",
-  "_startup_changed_paths",
-  "_stat_identity",
-  "_state",
-  "_stop_file_watchers",
-  "_stored_corpus_route",
-  "_sync_native_memory_on_startup",
-  "_sync_native_memory_owned",
-  "_watcher_supervisor",
-  "_workspace_config_map",
-  "_workspace_inventory_paths"
- ],
- "daecore.server.watcher._state": [
-  "_first_build_in_progress",
-  "_lifecycle_stopping",
-  "_native_watcher_handler",
-  "_native_watcher_observer",
-  "_native_watcher_requested_watch_count",
-  "_native_watcher_root_config",
-  "_native_watcher_started",
-  "_native_watcher_watch_count",
-  "_native_watcher_watches",
-  "_searcher",
-  "_startup_replay_pending",
-  "_watcher_handler",
-  "_watcher_observer",
-  "_watcher_root_config",
-  "_watcher_scheduled_paths",
-  "_watcher_started",
-  "_watcher_watch_count",
-  "_watcher_workspace_configs"
+  "_stored_corpus_route"
  ],
  "daecore.setup.assurance_provider": [
   "_plan_host_inventory"

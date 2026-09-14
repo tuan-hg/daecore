@@ -1,7 +1,6 @@
 """Cross-process shared/exclusive admission lease."""
 from __future__ import annotations
 
-import ctypes
 import errno
 import os
 import time
@@ -9,6 +8,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
+
+from daecore._exclusive_lock import lock_operations
 
 
 def operation_admission_lock_path() -> Path:
@@ -30,68 +31,6 @@ def _is_contention(exc: OSError) -> bool:
     ) in {32, 33}
 
 
-def _lock_ops(*, exclusive: bool) -> tuple[Callable[[int], None], Callable[[int], None]]:
-    if os.name != "nt":
-        import fcntl
-
-        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-
-        def lock(fd: int) -> None:
-            fcntl.flock(fd, mode | fcntl.LOCK_NB)
-
-        def unlock(fd: int) -> None:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-
-        return lock, unlock
-
-    import msvcrt
-    from ctypes import wintypes
-
-    class OVERLAPPED(ctypes.Structure):
-        _fields_ = [
-            ("Internal", ctypes.c_void_p),
-            ("InternalHigh", ctypes.c_void_p),
-            ("Offset", wintypes.DWORD),
-            ("OffsetHigh", wintypes.DWORD),
-            ("hEvent", wintypes.HANDLE),
-        ]
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    lock_file = kernel32.LockFileEx
-    lock_file.argtypes = [
-        wintypes.HANDLE,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        ctypes.POINTER(OVERLAPPED),
-    ]
-    lock_file.restype = wintypes.BOOL
-    unlock_file = kernel32.UnlockFileEx
-    unlock_file.argtypes = [
-        wintypes.HANDLE,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        ctypes.POINTER(OVERLAPPED),
-    ]
-    unlock_file.restype = wintypes.BOOL
-    flags = 0x1 | (0x2 if exclusive else 0x0)
-    overlapped = OVERLAPPED()
-
-    def lock(fd: int) -> None:
-        handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
-        if not lock_file(handle, flags, 0, 1, 0, ctypes.byref(overlapped)):
-            code = ctypes.get_last_error()
-            raise OSError(code, "operation admission lock is held", None, code)
-
-    def unlock(fd: int) -> None:
-        handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
-        if not unlock_file(handle, 0, 1, 0, ctypes.byref(overlapped)):
-            code = ctypes.get_last_error()
-            raise OSError(code, "operation admission unlock failed", None, code)
-
-    return lock, unlock
 
 
 @dataclass
@@ -166,7 +105,7 @@ def acquire_operation_admission_lease(
         while True:
             flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
             handle = os.fdopen(os.open(lock_path, flags, 0o600), "r+b")
-            lock, unlock = _lock_ops(exclusive=lock_exclusive)
+            lock, unlock = lock_operations(exclusive=lock_exclusive)
             try:
                 lock(handle.fileno())
                 return handle, unlock

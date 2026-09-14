@@ -574,8 +574,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'external.mcp-host-protocol',
             'src/daecore/relay.py:_DAEMON_MCP_PROTOCOL_VERSION':
                 'external.mcp-daemon-protocol',
-            'src/daecore/server/attribution.py:_MODERN_VERSIONS':
-                'external.mcp-modern-client-versions',
         },
     ),
 }
@@ -748,8 +746,8 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/retrieval/prefix_selection.py:reader:schema=3': 1,
         'src/daecore/retrieval/prefix_selection.py:writer:schema=3': 1,
         'src/daecore/observability/semconv.py:reader:version=2': 1,
-        'src/daecore/server/__init__.py:writer:schema_version=1': 1,
-        'src/daecore/server/__init__.py:writer:schema_version=2': 3,
+        'src/daecore/server/application.py:writer:schema_version=1': 1,
+        'src/daecore/server/application.py:writer:schema_version=2': 3,
     }),
     **_literal_group(disposition='retrieval-evaluation', rows={
         "src/daecore/inference/classifier.py:constructor:classifier_version='gliclass-std-base-v3-daecore-5facet-qint8-v2'": 1,
@@ -761,6 +759,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     }),
     **_literal_group(disposition='source-sync', rows={
         'src/daecore/cli/retrieval_commands/refresh.py:writer:schema_version=1': 4,
+        'src/daecore/config/application.py:reader:schema_version=1': 1,
         'src/daecore/config/application.py:writer:schema_version=1': 2,
         'src/daecore/setup/install/planning.py:reader:schema_version=2': 2,
         'src/daecore/setup/plan_file.py:default:version=1': 1,

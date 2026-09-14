@@ -7,18 +7,13 @@ Starlette plumbing is a thin layer over JSONResponse.
 """
 from __future__ import annotations
 
-import sys
 import types
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore import server  # noqa: E402
+import daecore.server.transport as server_transport
+from daecore.server.lifecycle import get_context as serving_context
 
 
 class TestHealthTiers:
@@ -28,10 +23,8 @@ class TestHealthTiers:
         from daecore import relay
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setattr(server, '_daemon_started_mono', None)
-        monkeypatch.setattr(server, '_daemon_started_wall', None)
 
-        snap = server._build_health_snapshot()
+        snap = server_transport._build_health_snapshot()
         view = relay.public_health_view(snap)
 
         assert set(view) == set(relay.PUBLIC_HEALTH_FIELDS)
@@ -45,11 +38,9 @@ class TestHealthTiers:
         from daecore.server import auth_gate
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setattr(server, '_daemon_started_mono', None)
-        monkeypatch.setattr(server, '_daemon_started_wall', None)
         auth_gate.reset_refusal_counters()
 
-        snap = server._build_health_snapshot()
+        snap = server_transport._build_health_snapshot()
 
         assert snap['transport'] == auth_gate.refusal_snapshot()
         assert snap['transport']['legacy_relay_suspected'] is False
@@ -67,8 +58,6 @@ class TestHealthTiers:
         from daecore.server import transport
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setattr(server, '_daemon_started_mono', None)
-        monkeypatch.setattr(server, '_daemon_started_wall', None)
         codex = (('CodexSandboxUsers', 'Codex sandbox'),)
         monkeypatch.setattr(transport, '_host_sandboxes_cached', lambda: codex)
         seen: dict[str, object] = {}
@@ -79,7 +68,7 @@ class TestHealthTiers:
 
         monkeypatch.setattr(posture, 'inspect_posture', recording_inspect)
 
-        snap = server._build_health_snapshot()
+        snap = server_transport._build_health_snapshot()
 
         assert snap['posture'] == {'platform': 'test', 'private': True, 'items': []}
         assert seen['host_sandboxes'] == codex
@@ -113,6 +102,7 @@ class TestHostSandboxCache:
             return state.result
 
         monkeypatch.setattr(assurance_provider, 'managed_host_sandboxes', plan)
+        serving_context()
         return state
 
     def _settled(self, transport, timeout=5.0):
@@ -157,6 +147,48 @@ class TestHostSandboxCache:
         cache.result = RuntimeError('template missing')
         assert transport._host_sandboxes_cached(wait=True, platform='nt') == ()
 
+    def test_shutdown_retains_a_running_host_plan(self, cache, monkeypatch):
+        import threading
+
+        from daecore.server import transport
+        from daecore.setup import assurance_provider
+
+        entered, release = threading.Event(), threading.Event()
+        serving = serving_context()
+
+        def plan():
+            entered.set()
+            assert release.wait(5)
+            return cache.result
+
+        monkeypatch.setattr(assurance_provider, 'managed_host_sandboxes', plan)
+        try:
+            assert transport._host_sandboxes_cached(platform='nt') == ()
+            assert entered.wait(5)
+            with pytest.raises(ExceptionGroup, match='resources remain owned'):
+                serving.close(timeout=0.01)
+        finally:
+            release.set()
+        serving.close()
+        assert not transport._HOST_SANDBOXES_PLANNING
+
+    def test_failed_worker_start_allows_the_next_read_to_retry(self, cache, monkeypatch):
+        import threading
+
+        from daecore.server import transport
+
+        def unavailable(_thread):
+            raise RuntimeError('thread unavailable')
+
+        with monkeypatch.context() as stopped:
+            stopped.setattr(threading.Thread, 'start', unavailable)
+            assert transport._host_sandboxes_cached(platform='nt') == ()
+        assert not transport._HOST_SANDBOXES_PLANNING
+        assert cache.plans == 0
+        assert transport._host_sandboxes_cached(platform='nt') == ()
+        self._settled(transport)
+        assert cache.plans == 1
+
     def test_a_never_planned_process_and_posix_trust_no_sandbox(self, cache):
         from daecore.server import transport
 
@@ -172,11 +204,8 @@ class TestHostSandboxCache:
 class TestHealthSnapshot:
     def test_snapshot_carries_required_top_level_fields(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        # Reset start anchors so each test gets a fresh capture.
-        monkeypatch.setattr(server, '_daemon_started_mono', None)
-        monkeypatch.setattr(server, '_daemon_started_wall', None)
 
-        snap = server._build_health_snapshot()
+        snap = server_transport._build_health_snapshot()
         assert set(snap.keys()) >= {
             'version', 'started_at', 'uptime_sec', 'in_flight',
             'attachments', 'readiness', 'drain',
@@ -196,7 +225,7 @@ class TestHealthSnapshot:
             'native_memory': {'state': 'active', 'queue_depth': 0},
         }
         monkeypatch.setattr(
-            'daecore.server.watcher.watcher_health_snapshot',
+            serving_context().watchers, 'snapshot',
             lambda: expected,
         )
 
@@ -205,7 +234,7 @@ class TestHealthSnapshot:
     def test_snapshot_exposes_relay_protocol_version(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         from daecore.daemon.identity import RELAY_PROTOCOL_VERSION
-        snap = server._build_health_snapshot()
+        snap = server_transport._build_health_snapshot()
         # The launcher relay reads this to decide it can ADOPT a post-update
         # daemon of the same wire protocol without the host re-spawning it.
         assert snap['protocol_version'] == RELAY_PROTOCOL_VERSION
@@ -249,8 +278,8 @@ class TestHealthSnapshot:
             conn.close()
 
         monkeypatch.setattr(
-            server,
-            '_get_config',
+            serving_context(),
+            'config',
             lambda: types.SimpleNamespace(index_path=index_path),
         )
 
@@ -278,8 +307,8 @@ class TestHealthSnapshot:
             conn.close()
 
         monkeypatch.setattr(
-            server,
-            '_get_config',
+            serving_context(),
+            'config',
             lambda: types.SimpleNamespace(index_path=index_path),
         )
         real_open = storage.open_db_readonly
@@ -319,8 +348,8 @@ class TestHealthSnapshot:
             conn.close()
 
         monkeypatch.setattr(
-            server,
-            '_get_config',
+            serving_context(),
+            'config',
             lambda: types.SimpleNamespace(index_path=index_path),
         )
 
@@ -328,9 +357,7 @@ class TestHealthSnapshot:
 
     def test_uptime_is_non_negative(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setattr(server, '_daemon_started_mono', None)
-        monkeypatch.setattr(server, '_daemon_started_wall', None)
-        snap = server._build_health_snapshot()
+        snap = server_transport._build_health_snapshot()
         assert snap['uptime_sec'] >= 0.0
 
     def test_in_flight_reflects_the_drain_controllers_count(self, monkeypatch, tmp_path):
@@ -339,14 +366,14 @@ class TestHealthSnapshot:
         monkeypatch.setattr('daecore.daemon.drain._global_controller', None)
         controller = get_controller()
         assert controller.try_admit_request()
-        assert server._build_health_snapshot()['in_flight'] == 1
+        assert server_transport._build_health_snapshot()['in_flight'] == 1
         controller.finish_request()
-        assert server._build_health_snapshot()['in_flight'] == 0
+        assert server_transport._build_health_snapshot()['in_flight'] == 0
 
     def test_attachments_is_none_outside_a_serve_context(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setattr('daecore.daemon.attachments._registry', None)
-        assert server._build_health_snapshot()['attachments'] is None
+        assert server_transport._build_health_snapshot()['attachments'] is None
 
     def test_attachments_carries_the_registry_snapshot(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
@@ -354,17 +381,15 @@ class TestHealthSnapshot:
         # Patch first so teardown restores whatever registry was installed.
         monkeypatch.setattr(attachments, '_registry', None)
         attachments.install_registry(attachments.AttachmentRegistry()).acquire('conversation')
-        block = server._build_health_snapshot()['attachments']
+        block = server_transport._build_health_snapshot()['attachments']
         # Content-free lifetime facts: counts and posture, never lease ids.
         assert block['attachments'] == {'conversation': 1, 'operation': 0}
         assert block['shutdown_pending'] is False
 
     def test_drain_block_includes_state(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setattr(server, '_daemon_started_mono', None)
-        monkeypatch.setattr(server, '_daemon_started_wall', None)
         monkeypatch.setattr('daecore.daemon.drain._global_controller', None)
-        snap = server._build_health_snapshot()
+        snap = server_transport._build_health_snapshot()
         assert 'state' in snap['drain']
         assert snap['drain']['state'] in ('active', 'draining', 'drained', 'forced')
 
@@ -372,16 +397,12 @@ class TestHealthSnapshot:
         # Update history left the product surface: /health carries no
         # last-update presentation, and events stay diagnostic-log-only.
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setattr(server, '_daemon_started_mono', None)
-        monkeypatch.setattr(server, '_daemon_started_wall', None)
-        snap = server._build_health_snapshot()
+        snap = server_transport._build_health_snapshot()
         assert 'last_update' not in snap
 
     def test_version_is_string(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setattr(server, '_daemon_started_mono', None)
-        monkeypatch.setattr(server, '_daemon_started_wall', None)
-        snap = server._build_health_snapshot()
+        snap = server_transport._build_health_snapshot()
         assert isinstance(snap['version'], str)
 
 
@@ -390,8 +411,6 @@ class TestHealthSnapshotVisibilityFields:
 
     def _reset(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setattr(server, '_daemon_started_mono', None)
-        monkeypatch.setattr(server, '_daemon_started_wall', None)
         # The accelerator probe is memoized per process; reset it (on the module
         # where the cache globals live) so each test exercises a cold detection
         # and the monkeypatched raise/counter actually fires.
@@ -420,7 +439,7 @@ class TestHealthSnapshotVisibilityFields:
             raise RuntimeError('warm predicate exploded')
 
         monkeypatch.setattr(
-            'daecore.server.lifecycle._recall_path_is_warm',
+            serving_context(), 'is_warm',
             _boom,
             raising=False,
         )
@@ -484,19 +503,15 @@ class TestHealthSnapshotVisibilityFields:
 
     def test_readiness_carries_the_coordinator_payload(self, monkeypatch, tmp_path):
         self._reset(monkeypatch, tmp_path)
-        from daecore.server import readiness
         from daecore.server import transport as server_daemon
-        monkeypatch.setattr(readiness, '_coordinator', None)
         block = server_daemon._build_health_snapshot()['readiness']
         assert set(block) == {'phase', 'posture', 'failure_class', 'detail', 'repair', 'warm_ms'}
         assert block['phase'] == 'pending'
 
     def test_readiness_reports_a_terminal_failure_and_its_repair(self, monkeypatch, tmp_path):
         self._reset(monkeypatch, tmp_path)
-        from daecore.server import readiness
         from daecore.server import transport as server_daemon
-        monkeypatch.setattr(readiness, '_coordinator', None)
-        readiness.get_coordinator().begin(locked_reason='master key unavailable')
+        serving_context().readiness.begin(locked_reason='master key unavailable')
         block = server_daemon._build_health_snapshot()['readiness']
         assert block['phase'] == 'failed'
         assert block['failure_class'] == 'locked'
@@ -508,5 +523,5 @@ class TestHealthSnapshotVisibilityFields:
 
         def _boom():
             raise RuntimeError('readiness state broken')
-        monkeypatch.setattr('daecore.server.readiness.get_coordinator', _boom)
+        monkeypatch.setattr(serving_context().readiness, 'snapshot', _boom)
         assert server_daemon._build_health_snapshot()['readiness'] is None

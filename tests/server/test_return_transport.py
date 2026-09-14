@@ -24,7 +24,7 @@ server = MCPServer('return-probe')
 credit_started, release_credit = threading.Event(), threading.Event()
 tool_started = asyncio.Event()
 credits = []
-def credit(value):
+def credit(value, serving):
     credit_started.set()
     assert release_credit.wait(8), 'test never released canonical credit'
     credits.append(value)
@@ -136,6 +136,7 @@ from tests.server._auth_support import ticket_header_bytes
 from daecore.server.search import service
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 import daecore.server as server
+from daecore.server.lifecycle import get_context, close_serving
 
 home = Path(sys.argv[1])
 os.environ['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
@@ -143,8 +144,9 @@ key_material.provisioning_order = tuple
 store = MemoryStore(SimpleNamespace(repo_root=home, memory_root=home/'memory'))
 record = store.remember('a response through the authenticated daemon').record
 weak_record = store.remember('best available evidence below the cutoff').record
-server._get_memory_store = lambda: store
-server._get_config = lambda: SimpleNamespace(index_path=home/'index.db')
+serving = get_context()
+serving.memory_store = lambda: store
+serving.config = lambda: SimpleNamespace(index_path=home/'index.db')
 registry = install_registry(AttachmentRegistry())
 registry.install_attach_token('test-token')
 body = 'the exact visible evidence'
@@ -175,7 +177,6 @@ def controlled_recall(ctx: Context) -> ToolPacket:
     return_credit.prepare_return(result, bundle=bundle, request=ctx.request_context.request,
         request_id=ctx.request_context.request_id, requester='probe', retrieval_identity='test-ranking', eligible=True)
     return result.serialize(__import__('time').perf_counter())
-transport._register_admin_routes_once()
 app = server.mcp.streamable_http_app()
 
 async def drive(*, fail=False):
@@ -239,6 +240,7 @@ assert conn.execute('SELECT count(*) FROM query_result_links WHERE lifecycle_cre
 assert conn.execute("SELECT count(*) FROM events WHERE event_type='returned'").fetchone()[0]==1
 assert store.get(record.id).dormancy_basis_event_type=='returned'
 assert store.get(weak_record.id).dormancy_basis_event_type=='created'
+close_serving()
 store.close()
 print('http-return-ok')
 """
@@ -261,7 +263,7 @@ from mcp.server.mcpserver import MCPServer, Context
 from daecore.server import return_credit
 from daecore.server.response_write import serve_stdio, RESPONSE_WRITE_SCOPE_KEY
 server = MCPServer('pipe-probe')
-def credit(value):
+def credit(value, serving):
     Path(sys.argv[1], 'completed').write_text(value)
 return_credit.record_written = credit
 @server.tool()

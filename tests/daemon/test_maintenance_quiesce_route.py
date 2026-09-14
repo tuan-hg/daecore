@@ -230,7 +230,7 @@ def test_background_quiescence_timeout_reopens_content_admission(
                 },
                 controller=controller,
                 quiescence_controller=quiescence,
-                timeout_sec=0.01,
+                timeout_sec=0.0,
             )
         finally:
             lease.release()

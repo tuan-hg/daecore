@@ -1,6 +1,8 @@
 """Shared, fail-soft observations for retrieval serving."""
 from __future__ import annotations
 
+from daecore.server.lifecycle import get_context
+
 CORPUS_EMBEDDER_UNAVAILABLE = 'corpus_embedder_unavailable'
 CORPUS_INDEX_UNAVAILABLE = 'corpus_index_unavailable'
 MEMORY_EMBEDDER_UNAVAILABLE = 'memory_embedder_unavailable'
@@ -15,11 +17,11 @@ def embed_query_or_degrade(
     staging_as_degradation: bool = False,
 ):
     """Encode all forms once, or retain the original lexical query and its fault."""
-    import daecore.server as server
+
     from daecore.inference.model.registry import ModelStagingInProgress
 
     try:
-        return server._embed(query), None
+        return get_context().embed(query), None
     except ModelStagingInProgress:
         if not staging_as_degradation:
             raise

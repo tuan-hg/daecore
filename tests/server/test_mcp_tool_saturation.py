@@ -39,7 +39,6 @@ def test_saturated_worker_pool_refuses_fast_with_the_short_backoff_class(
 ):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '30')
-    tool_runtime._reset_tool_runtime_for_tests()
     release = threading.Event()
     results: list[str] = []
 
@@ -67,7 +66,7 @@ def test_saturated_worker_pool_refuses_fast_with_the_short_backoff_class(
             pytest.fail('a saturated pool must refuse before executing the tool')
 
         probe = tool_runtime.mcp_tool_guard('recall_timeline')(_never_runs)
-        with pytest.raises(tool_runtime.McpError) as exc_info:
+        with pytest.raises(tool_runtime.MCPError) as exc_info:
             probe()
 
         # Structural immediacy: the refusal arrived while every slot was still
@@ -75,7 +74,7 @@ def test_saturated_worker_pool_refuses_fast_with_the_short_backoff_class(
         assert not release.is_set()
         assert tool_runtime._active_worker_count() == 4
 
-        err = exc_info.value.error
+        err = exc_info.value
         assert err.code == tool_runtime.MCP_TOOL_BUSY_ERROR_CODE
         assert err.message == 'Daecore MCP tool worker pool is saturated'
         assert err.data['tool'] == 'recall_timeline'
@@ -96,4 +95,3 @@ def test_saturated_worker_pool_refuses_fast_with_the_short_backoff_class(
     assert _wait_until(lambda: tool_runtime._active_worker_count() == 0)
     follow_up = tool_runtime.mcp_tool_guard('recall')(lambda ctx=None: 'after')
     assert follow_up() == 'after'
-    tool_runtime._reset_tool_runtime_for_tests()

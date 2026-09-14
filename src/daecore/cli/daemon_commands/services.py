@@ -190,9 +190,11 @@ def _start_scheduler(
         while True:
             if stop_event is not None and stop_event.is_set():
                 return
-            _time.sleep(_loop_cadence)
-            if stop_event is not None and stop_event.is_set():
-                return
+            if stop_event is not None:
+                if stop_event.wait(_loop_cadence):
+                    return
+            else:
+                _time.sleep(_loop_cadence)
             _replay_scheduler_if_due(scheduler)
 
     t = _threading.Thread(target=_loop, name='daecore-scheduler', daemon=True)

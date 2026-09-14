@@ -1,152 +1,164 @@
-"""Daemon live-projection path must resolve the pointer, not the bare path.
-
-`_project_record_into_index` (a live ``remember()``) and
-`_remove_record_from_index` (a ``forget()`` / SAC-supersession reap) gate on the
-index path before touching it. Under the generational layout the bare
-``index.db`` is retired once a pointer exists (see
-tests/storage/test_index_generations.py), so a raw
-``Path(config.index_path).exists()`` gate is False and the record is silently
-dropped from the SERVING generation — a new remember is not recallable, and a
-forgotten/superseded record keeps surfacing — until the next full rebuild.
-
-These pin that both functions reach the projection under a generational index.
-The projection collaborator is spied (not the index schema) so the test
-isolates the gate, which is the regressed surface.
-"""
+"""Canonical outbox work reaches the serving generation and survives absence."""
 from __future__ import annotations
 
-import types
-from contextlib import contextmanager
-from unittest.mock import patch
+import threading
+import time
+from contextlib import closing, contextmanager
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
-from tests._helpers.crypto import TEST_KEY
-from tests._server_test_helpers import _stub_deps
-
-_stub_deps()
-
-from daecore.storage import index_generations as ig  # noqa: E402
-from daecore.storage.index_generations import index_exists  # noqa: E402
+from daecore import storage
+from daecore.inference.model import registry
+from daecore.memory import index_projection
+from daecore.server import lifecycle
+from daecore.storage import index_generations as gens
+from daecore.time_utils import utc_now
+from tests._helpers.records import commit_test_records, make_record
+from tests._helpers.serving_index import config_for_index, publish_index
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
-_EMBED_DIM = 768
+
+@pytest.fixture
+def serving(tmp_path, monkeypatch):
+    monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
+    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(
+        embed=lambda texts, **_kw: [[1.0] + [0.0] * 767 for _ in texts],
+    ))
+    with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as context:
+        context.memory_store()  # Provision the one key before publishing an index.
+        yield context
 
 
-class _FakeEmbedder:
-    def embed(self, texts, batch_size=1, parallel=None):  # noqa: ARG002
-        for _ in texts:
-            yield [0.0] * _EMBED_DIM
+def persist(store, record):
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope('daecore.internal.canonical.store.mutation', initiator=Initiator.INTERNAL):
+        commit_test_records(store.backend, [record])
 
 
-def _make_generational_index(tmp_path, monkeypatch):
-    """A committed encrypted generation with NO bare index.db — steady state.
+def wait_for_projection(store):
+    deadline = time.monotonic() + 5
+    while store.backend.pending_projection() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert store.backend.pending_projection() == []
 
-    Encrypted generations are mandatory: `commit_generation` verifies the
-    artifact with the key and refuses plaintext. The ambient index-key
-    resolution is pinned to the same fixture key so the lifecycle path's
-    keyless `storage.open_db(config.index_path)` opens this generation.
-    """
-    from daecore import storage
-    from daecore.storage import index_key
 
-    monkeypatch.setattr(
-        index_key,
-        'resolve_index_key',
-        lambda *, index_path=None, home_dir=None: TEST_KEY,
-    )
-    base = tmp_path / 'index.db'
-    gen = ig.generation_path(base, 1)
-    conn = storage.open_db(gen, encryption_key=TEST_KEY)
+def projected_ids(base):
+    with closing(storage.open_db_readonly(base, allow_wal=True)) as conn:
+        return {row[0] for row in conn.execute('SELECT memory_id FROM chunks WHERE memory_id IS NOT NULL')}
+
+
+def test_shutdown_keeps_a_busy_projection_owned_and_can_finish_after_it_returns(serving, monkeypatch):
+    base = serving.config().index_path
+    publish_index(base)
+    entered, release = threading.Event(), threading.Event()
+    project = index_projection.project_record
+
+    def blocked(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return project(*args, **kwargs)
+
+    monkeypatch.setattr(index_projection, 'project_record', blocked)
+    store = serving.memory_store()
+    record = make_record('projection still owns this write during shutdown')
+    persist(store, record)
+    serving.notify_projection()
     try:
-        storage.init_schema(conn)
-        conn.execute('CREATE TABLE proof(value TEXT)')
-        conn.commit()
+        assert entered.wait(5)
+        with pytest.raises(ExceptionGroup, match='shutdown is incomplete') as caught:
+            serving.close(timeout=0)
+        assert any(isinstance(exc, TimeoutError) for exc in caught.value.exceptions)
+        assert store.get(record.id) is not None
+        assert store.backend.pending_projection()
     finally:
-        conn.close()
-    ig.commit_generation(base, gen, encryption_key=TEST_KEY)
-    assert not base.exists(), 'fixture: bare index.db must be absent'
-    assert index_exists(base), 'fixture: the generation must resolve as existing'
-    return base
+        release.set()
+        serving.close(timeout=5)
+    assert projected_ids(base) == {record.id}
 
 
-def test_project_record_reaches_index_under_generational_layout(tmp_path, monkeypatch):
-    from daecore.memory.lifecycle import TierMode
-    from daecore.memory.schema import MemoryRecord, memory_id
-    from daecore.server import _state, lifecycle
-
-    base = _make_generational_index(tmp_path, monkeypatch)
-    rec = MemoryRecord(id=memory_id('hello world'), content='hello world',
-                       tier_mode=TierMode.PINNED_LONG)
-    monkeypatch.setattr(_state, '_config', types.SimpleNamespace(index_path=base))
-    monkeypatch.setattr(_state, '_searcher', None)
-
-    with patch.object(lifecycle, '_get_model', return_value=_FakeEmbedder()), \
-            patch('daecore.memory.index_projection.project_record') as proj:
-        lifecycle._project_record_into_index(rec)
-
-    proj.assert_called_once()  # gate passed → the remember reached the serving generation
-
-
-def test_remove_record_reaches_index_under_generational_layout(tmp_path, monkeypatch):
-    from daecore.memory.schema import memory_id
-    from daecore.server import _state, lifecycle
-
-    base = _make_generational_index(tmp_path, monkeypatch)
-    monkeypatch.setattr(_state, '_config', types.SimpleNamespace(index_path=base))
-    monkeypatch.setattr(_state, '_searcher', None)
-
-    with patch('daecore.memory.index_projection.remove_record') as rem:
-        lifecycle._remove_record_from_index(memory_id('hello world'))
-
-    rem.assert_called_once()  # gate passed → the forget reached the serving generation
+def test_live_projection_adds_and_retires_records_in_the_serving_generation(serving):
+    base = serving.config().index_path
+    published = publish_index(base)
+    assert not base.exists() and published.exists()
+    store = serving.memory_store()
+    record = make_record('projection survives a generation pointer')
+    persist(store, record)
+    assert serving.notify_projection()
+    wait_for_projection(store)
+    assert projected_ids(base) == {record.id}
+    persist(store, replace(record, invalid_at=utc_now()))
+    assert serving.notify_projection()
+    wait_for_projection(store)
+    assert projected_ids(base) == set()
+    assert store.get(record.id) is not None, 'retirement must retain canonical history'
 
 
-def test_projection_commit_is_inside_generation_lease(tmp_path, monkeypatch):
-    from daecore.memory.lifecycle import TierMode
-    from daecore.memory.schema import MemoryRecord, memory_id
-    from daecore.server import _state, lifecycle
-
-    base = _make_generational_index(tmp_path, monkeypatch)
-    rec = MemoryRecord(
-        id=memory_id('hello world'), content='hello world',
-        tier_mode=TierMode.PINNED_LONG,
-    )
-    monkeypatch.setattr(_state, '_config', types.SimpleNamespace(index_path=base))
-    monkeypatch.setattr(_state, '_searcher', None)
-    inside = {'lease': False}
+def test_projection_commits_before_releasing_the_generation_lease(serving, monkeypatch):
+    base = serving.config().index_path
+    publish_index(base)
+    record = make_record('one leased projection')
+    original_lease, original_project = gens.generation_lease, index_projection.project_record
+    local = threading.local()
+    verified = threading.Event()
 
     @contextmanager
-    def lease(_base):
-        inside['lease'] = True
-        try:
-            yield
-        finally:
-            inside['lease'] = False
+    def observed_lease(path):
+        with original_lease(path):
+            local.leased = True
+            local.projected = False
+            try:
+                yield
+                if local.projected:
+                    assert projected_ids(base) == {record.id}, 'lease ended before SQL commit'
+                    verified.set()
+            finally:
+                local.leased = False
 
-    def project(*_args, **_kwargs):
-        assert inside['lease']
+    def project(*args, **kwargs):
+        assert getattr(local, 'leased', False), 'projection wrote outside publication lease'
+        original_project(*args, **kwargs)
+        local.projected = True
 
-    with patch.object(lifecycle, '_get_model', return_value=_FakeEmbedder()), \
-            patch.object(ig, 'generation_lease', lease), \
-            patch('daecore.memory.index_projection.project_record', side_effect=project):
-        lifecycle._project_record_into_index(rec)
+    monkeypatch.setattr(gens, 'generation_lease', observed_lease)
+    monkeypatch.setattr(index_projection, 'project_record', project)
+    store = serving.memory_store()
+    persist(store, record)
+    serving.notify_projection()
+    assert verified.wait(5)
+    wait_for_projection(store)
 
 
-def test_projection_without_index_is_deferred_not_acknowledged(tmp_path, monkeypatch):
-    from daecore.memory.lifecycle import TierMode
-    from daecore.memory.projection_outbox import ProjectionDeferred
-    from daecore.memory.schema import MemoryRecord, memory_id
-    from daecore.server import _state, lifecycle
+def test_absent_index_keeps_the_obligation_until_a_valid_generation_exists(serving, monkeypatch):
+    from daecore.daemon.maintenance import quiescence
 
-    base = tmp_path / 'index.db'
-    rec = MemoryRecord(
-        id=memory_id('hello world'), content='hello world',
-        tier_mode=TierMode.PINNED_LONG,
-    )
-    monkeypatch.setattr(_state, '_config', types.SimpleNamespace(index_path=base))
+    base = serving.config().index_path
+    completed_attempt = threading.Event()
+    original = quiescence.background_mutation_unit
 
-    with patch.object(lifecycle, '_get_model', return_value=_FakeEmbedder()), \
-            pytest.raises(ProjectionDeferred, match='no serving index'):
-        lifecycle._project_record_into_index(rec)
+    @contextmanager
+    def observe_attempt(label):
+        with original(label) as admitted:
+            yield admitted
+        if label == 'projection-outbox':
+            completed_attempt.set()
+
+    monkeypatch.setattr(quiescence, 'background_mutation_unit', observe_attempt)
+    store = serving.memory_store()
+    record = make_record('pending while the first index is absent')
+    persist(store, record)
+    serving.notify_projection()
+    assert completed_attempt.wait(5)
+    pending = store.backend.pending_projection()
+    assert len(pending) == 1 and pending[0].record_id == record.id
+    assert pending[0].attempts == 0
+    assert not gens.index_exists(base)
+    publish_index(base)
+    serving.notify_projection()
+    wait_for_projection(store)
+    assert projected_ids(base) == {record.id}

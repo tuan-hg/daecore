@@ -1,419 +1,286 @@
-"""Background boot wiring: what is optional, and what is not.
-
-Model warm-up belongs to the readiness coordinator (its own thread, begun in
-`_common_boot`); `_background_boot` owns the file watcher, native-memory sync,
-and noncritical catch-up housekeeping. The two synchronization services are
-not optimizations and never depend on model readiness.
-
-Two defects lived here historically. The whole boot thread was once gated on
-the retired eager-load flag, so a default install started neither subsystem;
-and native-memory sync ran at the tail of `_start_file_watcher`, behind that
-function's early returns, so any corpus-side problem silently stranded
-mirrored native memory too.
-"""
+"""Transport and watcher startup through owned lifetimes and real SDK boundaries."""
 from __future__ import annotations
 
+import json
 import os
-import unittest
+import threading
+import time
+from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock
 
 import pytest
+from watchdog import observers
+from watchdog.observers.polling import PollingObserver
 
-from tests._server_test_helpers import _stub_deps
+from daecore import paths
+from daecore.daemon import sync_policy
+from daecore.observability.query_log import reindex_log_path
+from daecore.server import lifecycle, transport
+from tests._helpers.serving_index import config_for_index, create_index
 
-_stub_deps()
+
+def _events():
+    path = reindex_log_path()
+    return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()] if path.exists() else []
 
 
-class BackgroundBootWiring(unittest.TestCase):
-    def _run_boot(
-        self,
-        *,
-        watcher_side_effect=None,
-        start_lifecycle_services: bool = True,
-    ):
-        from daecore.server import transport
+def _event(kind):
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        matches = [item for item in _events() if item['kind'] == kind]
+        if matches:
+            return matches[-1]
+        time.sleep(0.01)
+    pytest.fail(f'no {kind} event was published: {_events()}')
 
-        calls: list[str] = []
-        with (
-            patch.dict(os.environ, {}, clear=False),
-            patch('daecore.server.lifecycle._warmup',
-                  side_effect=lambda: calls.append('warmup')),
-            patch('daecore.server.watcher._start_file_watcher',
-                  side_effect=watcher_side_effect
-                  or (lambda: calls.append('watcher'))),
-            patch('daecore.server.watcher._start_native_memory_sync',
-                  side_effect=lambda: calls.append('native')),
-            patch.object(
-                transport, '_accelerator_info_cached',
-                side_effect=lambda: calls.append('accelerator'),
-            ),
-            patch.object(transport, '_run_boot_housekeeping'),
-        ):
-            transport._background_boot(
-                start_lifecycle_services=start_lifecycle_services,
-            )
-        return calls
 
-    def test_watcher_and_native_sync_boot_and_warmup_is_not_here(self):
-        """Warm-up moved to the readiness coordinator; the boot thread owns
-        only the synchronization services and starts both."""
-        calls = self._run_boot()
-        self.assertEqual(calls, ['accelerator', 'watcher', 'native'])
+@pytest.mark.parametrize('primary_site,drain_fails,close_fails', [
+    ('boot', True, False), ('transport', True, True),
+    (None, True, False), (None, False, True),
+])
+def test_shutdown_keeps_the_original_failure_and_reports_cleanup_faults(
+    monkeypatch, primary_site, drain_fails, close_fails,
+):
+    from daecore.daemon.drain import get_controller
 
-    def test_native_sync_boots_even_when_the_watcher_fails(self):
-        """Native memory is mirrored state; corpus watching must not strand it."""
-        def _boom():
-            raise RuntimeError('no watchdog / no specs / Observer.start failed')
+    serving = lifecycle.get_context()
+    primary = ValueError('original serving failure')
+    drain_error = OSError('drain controller unavailable')
 
-        calls = self._run_boot(watcher_side_effect=_boom)
-        self.assertIn('native', calls)
+    def boot(**_kwargs):
+        if primary_site == 'boot':
+            raise primary
 
-    def test_non_daemon_boot_never_starts_singleton_lifecycle_services(self):
-        calls = self._run_boot(start_lifecycle_services=False)
-        self.assertEqual(calls, [])
+    def run(**_kwargs):
+        if primary_site == 'transport':
+            raise primary
 
-    def test_boot_services_are_independent_of_model_readiness(self):
-        """A FAILED readiness (missing model bytes) must not strand corpus or
-        native-memory synchronization: the services boot regardless."""
-        from daecore.server.readiness import (
-            get_coordinator,
-            reset_coordinator_for_tests,
-        )
+    def drain():
+        if drain_fails:
+            raise drain_error
 
-        reset_coordinator_for_tests()
-        try:
-            get_coordinator().begin(locked_reason='keychain unavailable')
-            calls = self._run_boot()
-            self.assertEqual(calls, ['accelerator', 'watcher', 'native'])
-        finally:
-            reset_coordinator_for_tests()
+    def close(**_kwargs):
+        raise OSError('observer cleanup interrupted')
 
-    def test_stdio_starts_without_singleton_lifecycle_services(self):
-        from daecore.server import transport
-
-        mcp = SimpleNamespace(run=Mock())
-        module = SimpleNamespace(mcp=mcp)
-        with (
-            patch('daecore.server.response_write.serve_stdio', new_callable=AsyncMock) as serve,
-            patch.object(transport, '_server_mod', return_value=module),
-            patch.object(transport, '_common_boot') as boot,
-            patch(
-                'daecore.daemon.spawn_guard.maintenance_artifact_spawn_refusal',
-                return_value=None,
-            ),
-            patch('daecore.sentinel.lifecycle.sentinel_state_any', return_value='enabled'),
-        ):
-            transport.run_stdio()
-
-        boot.assert_called_once_with(start_lifecycle_services=False)
-        serve.assert_awaited_once_with(mcp)
-
-    def test_http_passes_bind_address_to_mcp_v2_run(self):
-        """MCP v2 moved host/port off ``settings`` and onto ``run``."""
-        from daecore.server import transport
-
-        mcp = SimpleNamespace(run=Mock())
-        module = SimpleNamespace(mcp=mcp)
-        with (
-            patch.object(transport, '_server_mod', return_value=module),
-            patch.object(transport, '_register_admin_routes_once'),
-            patch.object(transport, '_common_boot') as boot,
-        ):
-            transport.run_http(host='127.0.0.2', port=8123)
-
-        boot.assert_called_once_with(start_lifecycle_services=True)
-        mcp.run.assert_called_once_with(
-            transport='streamable-http',
-            host='127.0.0.2',
-            port=8123,
-        )
-
-    def test_http_always_stops_watcher_services_when_transport_unwinds(self):
-        """A clean return or transport failure cannot leave watchdog threads alive."""
-        from daecore.server import transport
-
-        mcp = SimpleNamespace(run=Mock(side_effect=RuntimeError('transport stopped')))
-        module = SimpleNamespace(mcp=mcp)
-        with (
-            patch.object(transport, '_server_mod', return_value=module),
-            patch.object(transport, '_register_admin_routes_once'),
-            patch.object(transport, '_common_boot'),
-            patch('daecore.server.watcher._stop_file_watchers') as stop_watchers,
-            pytest.raises(RuntimeError, match='transport stopped'),
-        ):
+    with monkeypatch.context() as faults:
+        faults.setattr(transport, '_common_boot', boot)
+        faults.setattr(transport.mcp, 'run', run)
+        faults.setattr(get_controller(), 'request_drain', drain)
+        if close_fails:
+            faults.setattr(serving.watchers, 'close', close)
+        expected = ValueError if primary_site else OSError if drain_fails else ExceptionGroup
+        with pytest.raises(expected) as caught:
             transport.run_http()
-
-        stop_watchers.assert_called_once_with()
-
-
-class NativeSyncIsNotNestedInTheWatcher(unittest.TestCase):
-    def test_native_sync_boots_its_own_observer(self):
-        from daecore.server import watcher
-
-        config = SimpleNamespace()
-        with (
-            patch.object(watcher, '_get_config', return_value=config),
-            patch.object(watcher, '_sync_native_memory_on_startup') as startup,
-            patch.object(watcher, '_start_periodic_native_memory_sync') as periodic,
-            patch.object(watcher, '_start_native_memory_watcher') as native_watcher,
-            patch.object(watcher._state._lifecycle_stopping, 'is_set', return_value=False),
-        ):
-            watcher._start_native_memory_sync()
-
-        startup.assert_called_once_with(config)
-        periodic.assert_called_once_with(config)
-        native_watcher.assert_called_once_with(config)
-
-    def test_native_observer_respects_live_reindex_disabled(self):
-        from daecore.server import watcher
-
-        config = SimpleNamespace()
-        with (
-            patch.object(watcher, '_automatic_sync_enabled', return_value=False),
-            patch.object(watcher, '_resolve_native_watch_specs') as resolve,
-            patch.object(watcher._state._lifecycle_stopping, 'is_set', return_value=False),
-        ):
-            watcher._start_native_memory_watcher(config)
-
-        resolve.assert_not_called()
-
-    def test_sync_off_skips_native_startup_periodic_and_observer(self):
-        from daecore.server import watcher
-
-        config = SimpleNamespace()
-        with (
-            patch.object(watcher, '_get_config', return_value=config),
-            patch.object(watcher, '_automatic_sync_enabled', return_value=False),
-            patch.object(watcher, '_sync_native_memory_on_startup') as startup,
-            patch.object(watcher, '_start_periodic_native_memory_sync') as periodic,
-            patch.object(watcher, '_start_native_memory_watcher') as native_watcher,
-            patch.object(watcher._state._lifecycle_stopping, 'is_set', return_value=False),
-        ):
-            watcher._start_native_memory_sync()
-
-        startup.assert_not_called()
-        periodic.assert_not_called()
-        native_watcher.assert_not_called()
+        if primary_site:
+            assert caught.value is primary
+            notes = '\n'.join(primary.__notes__)
+            assert 'drain controller unavailable' in notes
+            if close_fails:
+                assert 'observer cleanup interrupted' in notes
+        elif drain_fails:
+            assert caught.value is drain_error
+    lifecycle.close_serving()
 
 
-def test_sync_off_skips_corpus_watcher(monkeypatch):
-    from daecore.server import watcher
+@pytest.mark.parametrize('lifecycle_services,corpus_fails,readiness_fails', [
+    (True, False, False), (True, True, False), (True, False, True), (False, False, False),
+])
+def test_background_services_are_independent_of_readiness_and_each_other(monkeypatch, lifecycle_services, corpus_fails, readiness_fails):
+    serving = lifecycle.get_context()
+    calls = []
+    if readiness_fails:
+        serving.readiness.begin(locked_reason='keychain unavailable')
 
-    monkeypatch.setattr(watcher._state, '_watcher_started', False)
-    monkeypatch.setattr(watcher, '_automatic_sync_enabled', lambda: False)
-    monkeypatch.setattr(
-        watcher,
-        '_get_config',
-        lambda: SimpleNamespace(live_reindex=SimpleNamespace()),
-    )
-    resolve = unittest.mock.Mock()
-    monkeypatch.setattr(watcher, '_resolve_watch_specs', resolve)
-    watcher._state._lifecycle_stopping.clear()
+    def corpus():
+        calls.append('corpus')
+        if corpus_fails:
+            raise RuntimeError('observer unavailable')
 
-    watcher._start_file_watcher()
-
-    resolve.assert_not_called()
-
-
-def test_observer_start_oserror_records_lifecycle_failure(
-    monkeypatch, tmp_path,
-):
-    """Every failed enabled boot must supersede a prior healthy event."""
-    from watchdog import observers
-
-    from daecore.server import watcher
-
-    class _Observer:
-        def schedule(self, *_args, **_kwargs):
-            return None
-
-        def start(self):
-            raise OSError('thread resource unavailable')
-
-    events: list[dict] = []
-    monkeypatch.setattr(observers, 'Observer', _Observer)
-    monkeypatch.setattr(
-        watcher,
-        '_get_config',
-        lambda: SimpleNamespace(
-            live_reindex=SimpleNamespace(),
-        ),
-    )
-    monkeypatch.setattr(
-        watcher,
-        '_resolve_watch_specs',
-        lambda _config: [(tmp_path, True)],
-    )
-    monkeypatch.setattr(watcher, '_make_watcher_handler', lambda: object())
-    monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
-    monkeypatch.setattr(watcher._state, '_watcher_started', False)
-    watcher._state._lifecycle_stopping.clear()
-
-    watcher._start_file_watcher()
-
-    assert events[-1]['kind'] == 'watcher_failed'
-    assert 'thread resource unavailable' in events[-1]['error']
+    monkeypatch.setattr(serving, 'warm', lambda: pytest.fail('housekeeping performed model warm-up'))
+    monkeypatch.setattr(serving.watchers, 'start_corpus', corpus)
+    monkeypatch.setattr(serving.watchers, 'start_native', lambda: calls.append('native'))
+    monkeypatch.setattr(transport, '_accelerator_info_cached', lambda: calls.append('hardware'))
+    monkeypatch.setattr(transport, '_host_sandboxes_cached', lambda **_kw: None)
+    monkeypatch.setattr(transport, '_run_boot_housekeeping', lambda _profile: calls.append('housekeeping'))
+    transport._background_boot(start_lifecycle_services=lifecycle_services)
+    assert calls == (['hardware', 'corpus', 'native', 'housekeeping'] if lifecycle_services else ['housekeeping'])
 
 
-def test_partial_watch_scheduling_records_requested_coverage(
-    monkeypatch, tmp_path,
-):
-    """A started observer must not make a skipped source root invisible."""
-    from watchdog import observers
+@pytest.mark.parametrize('kind', ['http', 'stdio'])
+@pytest.mark.parametrize('failed', [False, True])
+def test_transport_owns_startup_and_cleanup(monkeypatch, kind, failed):
+    serving = lifecycle.get_context()
+    boot = []
+    monkeypatch.setattr(transport, '_common_boot', lambda **kwargs: boot.append(kwargs))
+    monkeypatch.setattr('daecore.daemon.spawn_guard.maintenance_artifact_spawn_refusal', lambda: None)
+    monkeypatch.setattr('daecore.sentinel.lifecycle.sentinel_state_any', lambda **_kwargs: 'enabled')
+    network_calls = []
 
-    from daecore.server import watcher
+    def run(**kwargs):
+        assert boot == [{'start_lifecycle_services': True}], 'HTTP bound before boot completed'
+        network_calls.append(kwargs)
+        if failed:
+            raise RuntimeError('transport stopped')
 
-    watched = tmp_path / 'watched'
-    missed = tmp_path / 'missed'
-    watched.mkdir()
-    missed.mkdir()
-
-    class _Observer:
-        def schedule(self, _handler, path, *, recursive):
-            del recursive
-            if path == str(missed):
-                raise OSError('handle limit')
-
-        def start(self):
-            return None
-
-    class _Thread:
-        def __init__(self, **_kwargs):
-            pass
-
-        def start(self):
-            pass
-
-    events: list[dict] = []
-    monkeypatch.setattr(observers, 'Observer', _Observer)
-    monkeypatch.setattr(
-        watcher,
-        '_get_config',
-        lambda: SimpleNamespace(
-            live_reindex=SimpleNamespace(
-                quiet_window_ms=10,
-                max_wait_ms=20,
-            ),
-        ),
-    )
-    monkeypatch.setattr(
-        watcher,
-        '_resolve_watch_specs',
-        lambda _config: [(watched, True), (missed, True)],
-    )
-    monkeypatch.setattr(watcher, '_make_watcher_handler', lambda: object())
-    monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
-    monkeypatch.setattr(watcher.threading, 'Thread', _Thread)
-    monkeypatch.setattr(watcher._state, '_watcher_started', False)
-    watcher._state._lifecycle_stopping.clear()
-
-    watcher._start_file_watcher()
-
-    started = next(event for event in events if event['kind'] == 'watcher_started')
-    assert started['watch_count'] == 1
-    assert started['requested_watch_count'] == 2
+    stdio = AsyncMock(side_effect=RuntimeError('transport stopped') if failed else None)
+    monkeypatch.setattr(transport.mcp, 'run', run)
+    monkeypatch.setattr('daecore.server.response_write.serve_stdio', stdio)
+    operation = (lambda: transport.run_http(host='127.0.0.2', port=8123)) if kind == 'http' else transport.run_stdio
+    if failed:
+        with pytest.raises(RuntimeError, match='transport stopped'):
+            operation()
+    else:
+        operation()
+    assert boot == [{'start_lifecycle_services': kind == 'http'}]
+    if kind == 'http':
+        assert network_calls == [{'transport': 'streamable-http', 'host': '127.0.0.2', 'port': 8123}]
+    else:
+        stdio.assert_awaited_once_with(transport.mcp)
+    assert serving.snapshot().stopping
+    with pytest.raises(lifecycle.ServingClosed):
+        serving.config()
 
 
-def test_startup_sweep_records_substages_and_tags_its_replays(
-    monkeypatch, tmp_path,
-):
-    """The boot sweep publishes its cost and marks the paths it re-enqueued."""
-    from watchdog import observers
+@pytest.mark.parametrize('lane', ['corpus', 'native'])
+def test_disabled_sync_starts_no_observer_or_discovery(monkeypatch, tmp_path, lane):
+    from daecore.memory import native_import
 
-    from daecore.server import watcher
-
-    watched = tmp_path / 'watched'
-    watched.mkdir()
-    replayed = watched / 'late-edit.md'
-    replayed.write_text('# late', encoding='utf-8')
-
-    class _Observer:
-        def schedule(self, _handler, path, *, recursive):
-            del path, recursive
-
-        def start(self):
-            return None
-
-    class _Thread:
-        def __init__(self, **_kwargs):
-            pass
-
-        def start(self):
-            pass
-
-    events: list[dict] = []
-    enqueued: list[str] = []
-    monkeypatch.setattr(observers, 'Observer', _Observer)
-    monkeypatch.setattr(
-        watcher,
-        '_get_config',
-        lambda: SimpleNamespace(
-            live_reindex=SimpleNamespace(quiet_window_ms=10, max_wait_ms=20),
-        ),
-    )
-    monkeypatch.setattr(
-        watcher, '_resolve_watch_specs', lambda _config: [(watched, True)],
-    )
-    monkeypatch.setattr(watcher, '_make_watcher_handler', lambda: object())
-    monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
-    monkeypatch.setattr(watcher, '_enqueue_event', enqueued.append)
-    monkeypatch.setattr(
-        watcher,
-        '_startup_changed_paths',
-        lambda _config: watcher._StartupSweep(
-            paths=(replayed,),
-            workspace_count=2,
-            enumerated=7,
-            substages={'enumeration_ms': 3.0, 'stat_ms': 1.0, 'compare_ms': 0.5},
-            claims={os.path.normcase(str(replayed)): 'ws-a'},
-            skipped=1,
-            degraded=1,
-        ),
-    )
-    monkeypatch.setattr(watcher.threading, 'Thread', _Thread)
-    monkeypatch.setattr(watcher._state, '_watcher_started', False)
-    monkeypatch.setattr(watcher._state, '_startup_replay_pending', {})
-    watcher._state._lifecycle_stopping.clear()
-
-    watcher._start_file_watcher()
-
-    assert enqueued == [str(replayed)]
-    sweep = next(event for event in events if event['kind'] == 'watcher_sweep')
-    # The sweep's own counts pass through; the event adds the enqueue cost
-    # the watcher paid and publishes the replay claims for the worker.
-    assert sweep['workspace_count'] == 2
-    assert sweep['skipped'] == 1
-    assert sweep['degraded'] == 1
-    assert sweep['enumerated'] == 7
-    assert sweep['replay_count'] == 1
-    assert set(sweep['substages']) == {
-        'enumeration_ms', 'stat_ms', 'compare_ms', 'enqueue_ms',
-    }
-    assert sweep['substages']['enqueue_ms'] >= 0.0
-    assert watcher._state._startup_replay_pending == {
-        os.path.normcase(str(replayed)): 'ws-a',
-    }
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=False))
+    monkeypatch.setattr(observers, 'Observer', lambda: pytest.fail('disabled sync constructed an observer'))
+    monkeypatch.setattr(native_import, 'refresh_consented_native_memory_sources', lambda: pytest.fail('disabled sync scanned native memory'))
+    monkeypatch.setattr(threading.Thread, 'start', lambda _thread: pytest.fail('disabled sync started background work'))
+    with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
+        if lane == 'corpus':
+            serving.watchers.start_corpus()
+        else:
+            serving.watchers.start_native()
 
 
-def test_watcher_supervisor_failure_is_bound_to_this_daemon(monkeypatch):
-    from daecore.server import watcher
+@pytest.mark.parametrize('startup_fails,periodic_fails', [(False, False), (True, False), (False, True), (True, True)])
+def test_native_observer_survives_independent_startup_failures(monkeypatch, tmp_path, startup_fails, periodic_fails):
+    from daecore.memory import native_import
+    from daecore.sync import discovery
 
-    class _DeadObserver:
-        @staticmethod
-        def is_alive():
-            return False
+    root = tmp_path / 'native'
+    root.mkdir()
+    route = native_import.NativeMemorySource('claude', root, (), 'test-consent')
+    original_start = threading.Thread.start
 
-    events: list[dict] = []
-    monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
-    monkeypatch.setattr(watcher._state, '_watcher_started', True)
-    watcher._state._lifecycle_stopping.clear()
+    def refresh():
+        if startup_fails:
+            raise OSError('native source temporarily unreadable')
+        return []
 
-    watcher._watcher_supervisor(_DeadObserver())
+    def start(thread):
+        if periodic_fails and thread.name == 'daecore-native-memory-sync':
+            raise RuntimeError('periodic worker unavailable')
+        original_start(thread)
 
-    assert events[-1]['kind'] == 'watcher_failed'
-    assert events[-1]['pid'] > 0
+    monkeypatch.setattr(observers, 'Observer', PollingObserver)
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+    monkeypatch.setattr(native_import, 'refresh_consented_native_memory_sources', refresh)
+    monkeypatch.setattr(native_import, 'consented_native_memory_routes', lambda: [route])
+    monkeypatch.setattr(discovery, 'seconds_until_native_discovery', lambda: 3600)
+    monkeypatch.setattr(threading.Thread, 'start', start)
+    with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
+        serving.watchers.start_native()
+        event = _event('native_watcher_started')
+        assert event['watch_count'] == event['requested_watch_count'] == 1
+        assert event['pid'] == os.getpid()
 
 
-if __name__ == '__main__':
-    unittest.main()
+def _workspaces(tmp_path, names):
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    home = paths.home()
+    home.mkdir(parents=True, exist_ok=True)
+    stanzas = ['schema_version = 2']
+    roots = []
+    for name in names:
+        root = tmp_path / name
+        root.mkdir()
+        roots.append(root)
+        register_workspace(WorkspaceEntry(workspace_id=f'ws-{name}', display_name=name, root_path=str(root)))
+        stanzas.extend([f'[[workspace."ws-{name}".sources]]', 'name = "docs"', 'path = "docs"',
+                        'recursive = true', f'[workspace."ws-{name}".discovery]', 'cascade = false'])
+    (home / 'daecore.toml').write_text('\n'.join(stanzas), encoding='utf-8')
+    return roots
+
+
+def test_partial_watch_scheduling_reports_actual_and_requested_coverage(monkeypatch, tmp_path):
+    watched, missed = _workspaces(tmp_path, ['watched', 'missed'])
+    schedule = PollingObserver.schedule
+
+    def limited(observer, handler, path, **kwargs):
+        if path == str(missed):
+            raise OSError('watch handle limit')
+        return schedule(observer, handler, path, **kwargs)
+
+    monkeypatch.setattr(observers, 'Observer', PollingObserver)
+    monkeypatch.setattr(PollingObserver, 'schedule', limited)
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+    with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
+        serving.watchers.start_corpus()
+        event = _event('watcher_started')
+        assert event['watch_count'] == 1
+        assert event['requested_watch_count'] == 2
+        assert event['pid'] == os.getpid()
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_startup_replays_an_offline_edit_and_publishes_its_real_counts(monkeypatch, tmp_path):
+    from daecore.config import LiveReindexConfig
+    from daecore.retrieval import indexer
+
+    root, = _workspaces(tmp_path, ['watched'])
+    (root / 'docs').mkdir()
+    document = root / 'docs' / 'offline.md'
+    document.write_text('# Offline edit\nEvidence changed while the daemon was stopped.', encoding='utf-8')
+    index = tmp_path / 'index.db'
+    create_index(index)
+    applied = []
+
+    def delta(config, path, **_kwargs):
+        applied.append((config.workspace_id, path))
+        return {'action': 'created', 'source_path': 'docs/offline.md', 'inserted': 1,
+                'deleted': 0, 'unchanged': 0, 'chunk_count': 1}
+
+    monkeypatch.setattr(observers, 'Observer', PollingObserver)
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+    monkeypatch.setattr(indexer, 'delta_update_for_file', delta)
+    config = replace(config_for_index(index), live_reindex=LiveReindexConfig(quiet_window_ms=10, max_wait_ms=20))
+    with lifecycle.ServingContext(config) as serving:
+        serving.watchers.start_corpus()
+        replay = _event('created')
+        assert replay['replay'] is True
+        assert replay['source_path'] == 'docs/offline.md'
+        assert applied == [('ws-watched', document)]
+        sweep = _event('watcher_sweep')
+        assert sweep['workspace_count'] == sweep['enumerated'] == sweep['replay_count'] == 1
+        assert sweep['skipped'] == sweep['degraded'] == 0
+        assert set(sweep['substages']) == {'enumeration_ms', 'stat_ms', 'compare_ms', 'enqueue_ms'}
+        assert all(value >= 0 for value in sweep['substages'].values())
+
+
+def test_dead_dispatcher_reports_failure_and_retires_its_emitters(monkeypatch, tmp_path):
+    created = []
+
+    class DeadObserver(PollingObserver):
+        def __init__(self):
+            super().__init__()
+            created.append(self)
+
+        def run(self):
+            return
+
+    monkeypatch.setattr(observers, 'Observer', DeadObserver)
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+    with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
+        serving.watchers.start_corpus()
+        event = _event('watcher_failed')
+        assert event['error'] == 'observer thread terminated'
+        assert event['pid'] == os.getpid()
+    assert len(created) == 1
+    assert not created[0].is_alive()
+    assert not any(emitter.is_alive() for emitter in created[0].emitters)

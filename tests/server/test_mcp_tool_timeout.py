@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.server import tool_runtime
+from daecore.server.lifecycle import get_context as serving_context
 
 
 def _events(tmp_path):
@@ -33,7 +34,6 @@ def _wait_for_worker_entry(monkeypatch, entered):
 def test_guard_returns_success_before_deadline(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.5')
-    tool_runtime._reset_tool_runtime_for_tests()
 
     wrapped = tool_runtime.mcp_tool_guard('recall')(lambda ctx=None: 'ok')
 
@@ -47,7 +47,6 @@ def test_observation_failure_preserves_the_tools_error_packet(monkeypatch, tmp_p
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
-    tool_runtime._reset_tool_runtime_for_tests()
     monkeypatch.setattr(rolling, 'MCP_CALLS', rolling.RollingWindow())
     result = PendingToolResult(envelope('recall', outcome='failed', duration_ms=1.0,
                          ok=False, code='test_failure', error='The lookup failed.')).serialize(time.perf_counter())
@@ -65,7 +64,6 @@ def test_observation_failure_preserves_the_tools_error_packet(monkeypatch, tmp_p
 def test_guard_raises_mcp_error_and_logs_when_tool_exceeds_deadline(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.05')
-    tool_runtime._reset_tool_runtime_for_tests()
     entered, release, completed = threading.Event(), threading.Event(), threading.Event()
     _wait_for_worker_entry(monkeypatch, entered)
 
@@ -77,19 +75,18 @@ def test_guard_raises_mcp_error_and_logs_when_tool_exceeds_deadline(monkeypatch,
 
     wrapped = tool_runtime.mcp_tool_guard('recall')(_slow)
     try:
-        with pytest.raises(tool_runtime.McpError) as exc_info:
+        with pytest.raises(tool_runtime.MCPError) as exc_info:
             wrapped()
         # The response must precede the running body's completion. This
         # detects a blocking executor shutdown without a machine-speed bound.
         assert not completed.is_set()
-        err = exc_info.value.error
+        err = exc_info.value
         assert err.code == tool_runtime.MCP_TOOL_TIMEOUT_ERROR_CODE
         assert err.data['tool'] == 'recall'
         assert any(ev['kind'] == 'mcp_tool_timed_out' for ev in _events(tmp_path))
     finally:
         release.set()
         assert completed.wait(timeout=2)
-    tool_runtime._reset_tool_runtime_for_tests()
 
 
 def test_timed_out_worker_remains_in_maintenance_quiescence_until_it_finishes(
@@ -105,7 +102,6 @@ def test_timed_out_worker_remains_in_maintenance_quiescence_until_it_finishes(
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.01')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '2')
-    tool_runtime._reset_tool_runtime_for_tests()
     reset_quiescence_controller_for_tests()
     release = threading.Event()
     entered = threading.Event()
@@ -122,7 +118,7 @@ def test_timed_out_worker_remains_in_maintenance_quiescence_until_it_finishes(
 
     wrapped = tool_runtime.mcp_tool_guard('recall')(_blocked)
     try:
-        with pytest.raises(tool_runtime.McpError):
+        with pytest.raises(tool_runtime.MCPError):
             wrapped()
         controller = get_quiescence_controller()
         assert dict(controller.snapshot().active_units) == {'mcp-tool-execution': 1}
@@ -133,14 +129,12 @@ def test_timed_out_worker_remains_in_maintenance_quiescence_until_it_finishes(
         time.sleep(0.01)
 
     assert controller.snapshot().active_units == ()
-    tool_runtime._reset_tool_runtime_for_tests()
 
 
 def test_timed_out_worker_schedules_hard_exit_when_still_running(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.01')
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '0.03')
-    tool_runtime._reset_tool_runtime_for_tests()
     exits: list[int] = []
     release = threading.Event()
 
@@ -152,7 +146,7 @@ def test_timed_out_worker_schedules_hard_exit_when_still_running(monkeypatch, tm
 
     wrapped = tool_runtime.mcp_tool_guard('recall')(_stuck)
 
-    with pytest.raises(tool_runtime.McpError):
+    with pytest.raises(tool_runtime.MCPError):
         wrapped()
 
     deadline = time.monotonic() + 0.5
@@ -163,7 +157,6 @@ def test_timed_out_worker_schedules_hard_exit_when_still_running(monkeypatch, tm
     assert exits == [tool_runtime.MCP_TOOL_TIMEOUT_HARD_EXIT_CODE]
     events = _events(tmp_path)
     assert any(ev['kind'] == 'mcp_tool_timeout_hard_exit' for ev in events)
-    tool_runtime._reset_tool_runtime_for_tests()
 
 
 def test_watchdog_start_failure_contains_the_timed_out_worker(monkeypatch):
@@ -195,7 +188,6 @@ def test_watchdog_start_failure_contains_the_timed_out_worker(monkeypatch):
 def test_guard_can_be_disabled_with_zero_timeout(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
-    tool_runtime._reset_tool_runtime_for_tests()
 
     wrapped = tool_runtime.mcp_tool_guard('recall')(
         lambda ctx=None: time.sleep(0.02) or 'ok',
@@ -208,7 +200,6 @@ def test_guard_can_be_disabled_with_zero_timeout(monkeypatch, tmp_path):
 def test_guard_converts_embedder_mismatch_to_actionable_mcp_error(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.5')
-    tool_runtime._reset_tool_runtime_for_tests()
 
     from daecore import storage
 
@@ -217,10 +208,10 @@ def test_guard_converts_embedder_mismatch_to_actionable_mcp_error(monkeypatch, t
 
     wrapped = tool_runtime.mcp_tool_guard('recall')(_broken)
 
-    with pytest.raises(tool_runtime.McpError) as exc_info:
+    with pytest.raises(tool_runtime.MCPError) as exc_info:
         wrapped()
 
-    err = exc_info.value.error
+    err = exc_info.value
     assert err.code == tool_runtime.MCP_TOOL_CONFIG_ERROR_CODE
     assert err.data['error_type'] == 'EmbedderMismatchError'
     assert 'daecore refresh' in err.data['action_hint']
@@ -232,7 +223,6 @@ def test_guard_converts_store_fs_refusal_when_timeout_is_disabled(monkeypatch, t
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
-    tool_runtime._reset_tool_runtime_for_tests()
 
     def _unsafe(_ctx=None):
         raise StoreFsUnsafeError(
@@ -242,10 +232,10 @@ def test_guard_converts_store_fs_refusal_when_timeout_is_disabled(monkeypatch, t
 
     wrapped = tool_runtime.mcp_tool_guard('remember')(_unsafe)
 
-    with pytest.raises(tool_runtime.McpError) as exc_info:
+    with pytest.raises(tool_runtime.MCPError) as exc_info:
         wrapped()
 
-    err = exc_info.value.error
+    err = exc_info.value
     assert err.code == tool_runtime.MCP_TOOL_CONFIG_ERROR_CODE
     assert err.data['error_type'] == 'StoreFsUnsafeError'
     assert 'drive-remote' in err.message
@@ -256,7 +246,6 @@ def test_guard_rechecks_active_filesystems_on_every_tool_operation(
     monkeypatch,
     tmp_path,
 ):
-    from daecore import server
     from daecore.storage.fs_safety import StoreFsUnsafeError
 
     system_home = tmp_path / 'system'
@@ -265,7 +254,7 @@ def test_guard_rechecks_active_filesystems_on_every_tool_operation(
     calls = []
 
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
-    monkeypatch.setattr(server, '_get_config', lambda: config)
+    monkeypatch.setattr(serving_context(), 'config', lambda: config)
     monkeypatch.setattr('daecore.paths.home', lambda: system_home)
     monkeypatch.setattr(tool_runtime, '_dispatch_autonomous_forget_sweep', lambda: None)
 
@@ -280,12 +269,12 @@ def test_guard_rechecks_active_filesystems_on_every_tool_operation(
     )
 
     assert wrapped() == 'ok'
-    with pytest.raises(tool_runtime.McpError) as exc_info:
+    with pytest.raises(tool_runtime.MCPError) as exc_info:
         wrapped()
 
     assert calls == ['called']
     assert probes == [system_home, system_home]
-    assert 'drive-remote' in exc_info.value.error.message
+    assert 'drive-remote' in exc_info.value.message
 
 
 def test_health_tool_remains_available_without_active_store_preflight(
@@ -312,12 +301,12 @@ def test_locked_store_refuses_every_content_tool_structurally(monkeypatch):
         wrapped = tool_runtime.mcp_tool_guard('recall')(
             lambda ctx=None: pytest.fail('locked content handler must not run')
         )
-        with pytest.raises(tool_runtime.McpError) as exc_info:
+        with pytest.raises(tool_runtime.MCPError) as exc_info:
             wrapped()
     finally:
         lock_state.clear_locked()
 
-    err = exc_info.value.error
+    err = exc_info.value
     assert err.code == tool_runtime.MCP_TOOL_STORE_LOCKED_ERROR_CODE
     assert err.data['store_locked'] is True
     assert 'OS keychain' in err.message
@@ -353,16 +342,15 @@ def test_locked_store_precedes_recall_breach_probe(monkeypatch):
     )(lambda ctx=None: 'must not run')
     lock_state.set_locked('test keychain unavailable')
     try:
-        with pytest.raises(tool_runtime.McpError) as raised:
+        with pytest.raises(tool_runtime.MCPError) as raised:
             wrapped()
     finally:
         lock_state.clear_locked()
-    assert raised.value.error.data['store_locked'] is True
+    assert raised.value.data['store_locked'] is True
 
 
 def test_worker_start_failure_releases_the_reserved_slot(monkeypatch):
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '1')
-    tool_runtime._reset_tool_runtime_for_tests()
     monkeypatch.setattr(
         tool_runtime,
         '_enforce_public_tool_rate_limit',

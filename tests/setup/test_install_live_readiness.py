@@ -1,0 +1,47 @@
+"""The public installer proves readiness through a real daemon and MCP session."""
+
+from __future__ import annotations
+
+import socket
+
+import pytest
+
+
+@pytest.mark.smoke
+def test_install_readiness_uses_a_real_http_mcp_session(
+    request, monkeypatch, apply_install_plan,
+):
+    import mcp
+    from mcp.client import streamable_http
+
+    from daecore.daemon import process_control
+
+    session = mcp.ClientSession
+    transport = streamable_http.streamable_http_client
+    trusted = process_control.daemon_trusted
+    commands = request.getfixturevalue('install_commands')
+    monkeypatch.setattr(mcp, 'ClientSession', session)
+    monkeypatch.setattr(streamable_http, 'streamable_http_client', transport)
+    monkeypatch.setattr(process_control, 'daemon_trusted', trusted)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    monkeypatch.setenv('DAECORE_DAEMON_MODE', 'auto')
+    monkeypatch.setenv('DAECORE_DAEMON_PORT', str(port))
+    monkeypatch.setenv('DAECORE_SPAWN_TIMEOUT', '20')
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
+    monkeypatch.delenv('DAECORE_DAEMON_URL', raising=False)
+    try:
+        _, result = apply_install_plan()
+        assert result.exit_code == 0, result
+        assert result.readiness.verified, result.readiness
+        assert result.readiness.status == 'memory-ready', result.readiness
+        assert process_control.daemon_trusted('127.0.0.1', port, explicit_url=False)
+        # No controlled SDK response supplied this evidence.
+        assert not {'connect', 'initialize', 'tools', 'health'}.intersection(
+            call[0] for call in commands['calls']
+        )
+    finally:
+        pid = process_control.owned_daemon_pid('127.0.0.1', port)
+        if pid is not None:
+            assert process_control.terminate(pid)

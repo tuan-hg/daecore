@@ -267,11 +267,11 @@ class ServingPathFailClosedTests(_SentinelTestBase):
 
         err = io.StringIO()
         with mock.patch.object(transport, '_common_boot') as boot, \
-                mock.patch.object(transport, '_server_mod') as server_mod, \
+                mock.patch('daecore.server.response_write.serve_stdio') as serve, \
                 self._unreadable(), contextlib.redirect_stderr(err):
             transport.run_stdio()
         boot.assert_not_called()
-        server_mod.assert_not_called()
+        serve.assert_not_called()
         self.assertIn('failing closed', err.getvalue())
 
     def test_stdio_transport_never_boots_while_disabled(self) -> None:
@@ -284,12 +284,12 @@ class ServingPathFailClosedTests(_SentinelTestBase):
         lifecycle.disable(scope='user')
         err = io.StringIO()
         with mock.patch.object(transport, '_common_boot') as boot, \
-                mock.patch.object(transport, '_server_mod') as server_mod, \
+                mock.patch('daecore.server.response_write.serve_stdio') as serve, \
                 mock.patch.dict(os.environ, {'CLAUDE_PROJECT_DIR': str(self._project_root)}), \
                 contextlib.redirect_stderr(err):
             transport.run_stdio()
         boot.assert_not_called()
-        server_mod.assert_not_called()
+        serve.assert_not_called()
         self.assertIn('disabled by lifecycle sentinel', err.getvalue())
 
 

@@ -18,14 +18,8 @@ def _build_app(monkeypatch):
     from starlette.applications import Starlette
 
     inner = Starlette()
-    stub = types.SimpleNamespace(
-        _admin_routes_registered=False,
-        mcp=types.SimpleNamespace(streamable_http_app=lambda *a, **kw: inner),
-    )
-    monkeypatch.setattr(transport, '_server_mod', lambda: stub)
     monkeypatch.setattr(transport, 'maintenance_admission_refusal', lambda: None)
-    transport._register_admin_routes_once()
-    return stub.mcp.streamable_http_app()
+    return transport.wrap_http_app(inner)
 
 
 def _drive(
@@ -90,23 +84,85 @@ def _drive(
     return status, json.loads(raw)
 
 
-@pytest.fixture(autouse=True)
-def _isolated_daemon_state():
-    from daecore.daemon.attachments import reset_registry_for_tests
-    from daecore.daemon.drain import reset_controller_for_tests
-
-    reset_registry_for_tests()
-    reset_controller_for_tests()
-    yield
-    reset_registry_for_tests()
-    reset_controller_for_tests()
-
-
 @pytest.fixture
 def registry():
     installed = install_registry(AttachmentRegistry())
     installed.install_attach_token(_TOKEN)
     return installed
+
+
+def test_http_retrieval_refuses_an_active_integrity_breach(monkeypatch, registry):
+    from daecore.assurance.integrity.breach import BreachWatcher
+    from daecore.paths import home
+    from daecore.server.lifecycle import get_context
+    from daecore.server.search import service
+
+    get_context().config()
+    BreachWatcher(home()).record_page_integrity_failure('storage_breach_detected')
+    executed = []
+
+    def execute(parsed):
+        executed.append(parsed.mode)
+        return service.RetrievalExecution(
+            request=parsed, response=RetrievalResponse.failure(parsed, mode=parsed.mode, error='read executed', code='test_read'),
+        )
+
+    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    status, payload = _drive(_build_app(monkeypatch), RetrievalRequest.search('query').to_payload())
+    assert executed == [], 'the HTTP content path bypassed the integrity gate'
+    assert status == 503
+    assert payload['code'] == 'breach_active'
+    assert 'doctor --deep' in payload['error']
+
+
+@pytest.mark.parametrize('mode', ['search', 'inspect'])
+def test_http_readiness_gate_precedes_model_work_and_allows_inspection(monkeypatch, registry, mode):
+    import threading
+
+    from daecore.inference.model import registry as model_registry
+    from daecore.inference.profile import state
+    from daecore.memory import engine
+    from daecore.server.lifecycle import get_context
+    from daecore.server.search import service
+    from tests._helpers.evidence_ids import mem_ref
+
+    serving = get_context()
+    serving.config()
+    entered, release = threading.Event(), threading.Event()
+    executed = []
+
+    def warm():
+        entered.set()
+        assert release.wait(5)
+
+    def execute(parsed):
+        executed.append(parsed.mode)
+        return service.RetrievalExecution(
+            request=parsed, response=RetrievalResponse.failure(parsed, mode=parsed.mode, error='read executed', code='test_read'),
+        )
+
+    monkeypatch.setattr(state, 'active_profile', lambda *_args: types.SimpleNamespace(provenance='record'))
+    monkeypatch.setattr(model_registry, 'embed_bundle', lambda _model: None)
+    monkeypatch.setattr(engine, 'warm_write_classifier', lambda: None)
+    monkeypatch.setattr(serving, 'warm', warm)
+    monkeypatch.setattr(
+        serving, 'cold_component', lambda: None if release.is_set() else 'recall-path',
+    )
+    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    serving.readiness.begin()
+    try:
+        assert entered.wait(5)
+        request = RetrievalRequest.search('query') if mode == 'search' else RetrievalRequest.inspect(mem_ref('example'))
+        status, payload = _drive(_build_app(monkeypatch), request.to_payload())
+        if mode == 'search':
+            assert executed == [], 'the HTTP search ran before model warm-up finished'
+            assert status == 503 and payload['code'] == 'models_warming'
+            assert payload['retryable'] is True
+        else:
+            assert status == 200, payload
+            assert executed == ['inspect']
+    finally:
+        release.set()
 
 
 def test_route_runs_one_typed_request_inside_the_public_request_span(

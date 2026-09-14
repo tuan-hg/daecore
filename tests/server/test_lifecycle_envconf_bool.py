@@ -1,233 +1,84 @@
-"""Regression tests for Finding #4 — envconf.get() returns bool, not str.
-
-``DAECORE_WARMUP_SKIP_REBUILD`` is registered with ``type_=bool`` in envconf;
-calling ``.lower()`` on the returned bool raises ``AttributeError`` that
-propagates outside the try block in ``_warmup``, killing daemon warmup
-entirely. Fix: drop ``.lower()`` and the string-tuple comparison; use the
-bool directly.
-"""
+"""Warm-up honors the configured rebuild policy and proves model execution."""
 from __future__ import annotations
 
-import os
-import sys
-import unittest
-from pathlib import Path
-from unittest.mock import MagicMock, patch
+import threading
+from types import SimpleNamespace
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+import pytest
 
-
-from daecore.server import lifecycle  # noqa: E402
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _make_config(tmp_path: Path) -> object:
-    """Return a minimal config-like object with the fields lifecycle reads."""
-    cfg = MagicMock()
-    cfg.memory_root = None
-    cfg.repo_root = None
-    cfg.index_path = str(tmp_path / "nonexistent_index")
-    return cfg
+from daecore.inference import lora_reranker, profile, providers
+from daecore.inference.model import registry
+from daecore.server import lifecycle
+from tests._helpers.serving_index import config_for_index, create_index
 
 
-class TestWarmupSkipRebuildEnvconfBool(unittest.TestCase):
-    """_warmup reads DAECORE_WARMUP_SKIP_REBUILD via envconf.get() which
-    returns bool. Calling .lower() on the result raises AttributeError
-    that propagates outside the try/except — daemon startup is killed.
-
-    These tests mock out all the heavy work inside _warmup so only the
-    env-var-reading codepath is exercised.
-    """
-
-    # Actual callables confirmed by reading lifecycle.py source.
-    # _get_reranker does NOT exist; reranker init is via searcher._init_reranker.
-    _HEAVY_PATCHES = [
-        "daecore.server.lifecycle._get_config",           # index 0
-        "daecore.server.lifecycle._profile",              # index 1
-        "daecore.server.lifecycle._profile_state",        # index 2
-        "daecore.server.lifecycle._get_searcher",         # index 3
-        "daecore.server.lifecycle._resolve_rerank_eager", # index 4
-        "daecore.server.lifecycle._index_is_stale",       # index 5
-        "daecore.server.lifecycle._embed",                # index 6
-        "daecore.server.lifecycle._start_background_rebuild",  # index 7
-    ]
-
-    def _patch_all_heavy(self, tmp_path: Path):
-        """Return a list of (patchers, mocks) for all heavy callables."""
-        patchers = []
-        for target in self._HEAVY_PATCHES:
-            p = patch(target)
-            patchers.append(p)
-        mocks = [p.start() for p in patchers]
-        return patchers, mocks
-
-    def _stop_all(self, patchers):
-        for p in patchers:
-            try:
-                p.stop()
-            except RuntimeError:
-                pass
-
-    def _configure_mocks(self, mocks, cfg_mock):
-        """Wire up the standard return values for warmup mocks."""
-        mocks[0].return_value = cfg_mock    # _get_config
-        mocks[3].return_value = MagicMock() # _get_searcher → fake SemanticSearcher
-        mocks[4].return_value = (None, False)  # _resolve_rerank_eager → (mode, eager)
-        mocks[5].return_value = False       # _index_is_stale → not stale
-
-    def test_warmup_skip_flag_default_does_not_crash(self):
-        """With DAECORE_WARMUP_SKIP_REBUILD unset, _warmup must not raise AttributeError.
-
-        The bug: ``envconf.get('DAECORE_WARMUP_SKIP_REBUILD').lower()`` raises
-        AttributeError (returns False, not a str) and propagates outside the
-        try/except in _warmup, killing daemon startup.
-        """
-        import tempfile
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            # Fake index exists so is_first_build=False; stale=False so no rebuild
-            index_file = tmp / "daecore.index"
-            index_file.write_text("fake")
-
-            patchers, mocks = self._patch_all_heavy(tmp)
-            try:
-                cfg_mock = _make_config(tmp)
-                cfg_mock.index_path = str(index_file)
-                self._configure_mocks(mocks, cfg_mock)
-
-                env_without_flag = {k: v for k, v in os.environ.items()
-                                    if k != "DAECORE_WARMUP_SKIP_REBUILD"}
-                with patch.dict(os.environ, env_without_flag, clear=True):
-                    # Must not raise AttributeError
-                    lifecycle._warmup()
-            finally:
-                self._stop_all(patchers)
-
-    def test_warmup_skip_rebuild_true_skips_rebuild(self):
-        """When DAECORE_WARMUP_SKIP_REBUILD=1, the background rebuild must not start.
-
-        Specifically: _start_background_rebuild must not be called when
-        skip=True even if the index is stale (is_stale=True, is_first_build=False).
-        """
-        import tempfile
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            # Index exists (not first-build) but IS stale
-            index_file = tmp / "daecore.index"
-            index_file.write_text("fake")
-
-            patchers, mocks = self._patch_all_heavy(tmp)
-            try:
-                cfg_mock = _make_config(tmp)
-                cfg_mock.index_path = str(index_file)
-                self._configure_mocks(mocks, cfg_mock)
-                mocks[5].return_value = True  # _index_is_stale → stale
-
-                rebuild_mock = mocks[7]  # _start_background_rebuild
-
-                with patch.dict(os.environ,
-                                {"DAECORE_WARMUP_SKIP_REBUILD": "1"},
-                                clear=False):
-                    lifecycle._warmup()
-
-                # With skip=True, background rebuild must NOT be dispatched
-                rebuild_mock.assert_not_called()
-            finally:
-                self._stop_all(patchers)
-
-    def test_warmup_stale_default_serves_existing_without_rebuild(self):
-        """Stale warmup does not rebuild unless AUTO_REFRESH is explicitly set."""
-        import tempfile
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            index_file = tmp / "daecore.index"
-            index_file.write_text("fake")
-
-            patchers, mocks = self._patch_all_heavy(tmp)
-            try:
-                cfg_mock = _make_config(tmp)
-                cfg_mock.index_path = str(index_file)
-                self._configure_mocks(mocks, cfg_mock)
-                mocks[5].return_value = True  # _index_is_stale -> stale
-
-                rebuild_mock = mocks[7]  # _start_background_rebuild
-
-                env = {
-                    k: v for k, v in os.environ.items()
-                    if k not in {"DAECORE_AUTO_REFRESH_ON_STALE", "DAECORE_WARMUP_SKIP_REBUILD"}
-                }
-                with patch.dict(os.environ, env, clear=True):
-                    lifecycle._warmup()
-
-                rebuild_mock.assert_not_called()
-            finally:
-                self._stop_all(patchers)
-
-    def test_warmup_primes_eager_reranker_with_real_inference(self):
-        """Eager warmup executes the model after embedder warmup has settled."""
-        import tempfile
-        import threading
-        import time
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            index_file = tmp / "daecore.index"
-            index_file.write_text("fake")
-
-            patchers, mocks = self._patch_all_heavy(tmp)
-            try:
-                cfg_mock = _make_config(tmp)
-                cfg_mock.index_path = str(index_file)
-                self._configure_mocks(mocks, cfg_mock)
-                mocks[4].return_value = ('replace', True)
-                searcher_mock = mocks[3].return_value
-                embed_finished = threading.Event()
-                prime_observations = []
-
-                def finish_embed(_text):
-                    # Keep the parallel init window open long enough to prove
-                    # reranker inference is not competing with embed inference.
-                    time.sleep(0.05)
-                    embed_finished.set()
-
-                mocks[6].side_effect = finish_embed
-                searcher_mock._warm_reranker.side_effect = (
-                    lambda: prime_observations.append(embed_finished.is_set())
-                )
-
-                lifecycle._warmup()
-
-                searcher_mock._warm_reranker.assert_called_once_with()
-                self.assertEqual(prime_observations, [True])
-            finally:
-                self._stop_all(patchers)
-
-    def test_warmup_surfaces_a_failed_embedder_execution(self):
-        """A constructed model that cannot embed is not a ready recall path."""
-        import tempfile
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            index_file = tmp / "daecore.index"
-            index_file.write_text("fake")
-
-            patchers, mocks = self._patch_all_heavy(tmp)
-            try:
-                cfg_mock = _make_config(tmp)
-                cfg_mock.index_path = str(index_file)
-                self._configure_mocks(mocks, cfg_mock)
-                mocks[6].side_effect = RuntimeError("provider execution failed")
-
-                with self.assertRaisesRegex(
-                    RuntimeError, "critical embedder warm-up failed",
-                ):
-                    lifecycle._warmup()
-            finally:
-                self._stop_all(patchers)
+@pytest.fixture
+def warm_context(tmp_path, monkeypatch):
+    path = tmp_path / 'index.db'
+    create_index(path)
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
+    monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
+    monkeypatch.setattr(lifecycle, 'query_path_providers', lambda: ['CPUExecutionProvider'])
+    with lifecycle.ServingContext(config_for_index(path)) as serving:
+        yield serving
 
 
-if __name__ == "__main__":
-    unittest.main()
+@pytest.mark.parametrize(('skip', 'auto', 'expected'), [
+    (None, None, False), ('1', '1', False), ('0', '1', True),
+])
+def test_stale_index_rebuild_requires_explicit_opt_in(warm_context, monkeypatch, skip, auto, expected):
+    for name, value in [('DAECORE_WARMUP_SKIP_REBUILD', skip), ('DAECORE_AUTO_REFRESH_ON_STALE', auto)]:
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    # Staleness and native model work are independent cost boundaries here.
+    monkeypatch.setattr(lifecycle, '_index_is_stale', lambda _c: True)
+    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(
+        embed=lambda texts, **_kw: [[0.0] * 768 for _ in texts],
+    ))
+    built = threading.Event()
+    monkeypatch.setattr(warm_context, 'rebuild', lambda: built.set())
+    warm_context.warm()
+    assert warm_context.cold_component() is None
+    if expected:
+        assert built.wait(5)
+    else:
+        assert not built.is_set()
+
+
+def test_reranker_executes_after_embedder_execution_finishes(warm_context, monkeypatch):
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
+    embed_started, embed_finished = threading.Event(), threading.Event()
+    reranker_opened = threading.Event()
+    prime_observations = []
+
+    def embed(texts, **_kwargs):
+        embed_started.set()
+        assert reranker_opened.wait(5)
+        embed_finished.set()
+        return [[0.0] * 768 for _ in texts]
+
+    def construct(**_kwargs):
+        assert embed_started.wait(5)
+        reranker_opened.set()
+        return SimpleNamespace(rerank=lambda _q, passages, **_kw: (
+            prime_observations.append(embed_finished.is_set()) or [0.5] * len(passages)
+        ))
+
+    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile'))
+    monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
+    warm_context.warm()
+    assert prime_observations == [True]
+    assert warm_context.cold_component() is None
+
+
+def test_failed_embedder_execution_cannot_become_ready(warm_context, monkeypatch):
+    def embed(*_a, **_kw):
+        raise RuntimeError('provider execution failed')
+    monkeypatch.setattr(lifecycle, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    with pytest.raises(RuntimeError, match='critical embedder warm-up failed'):
+        warm_context.warm()
+    assert not warm_context.is_warm()

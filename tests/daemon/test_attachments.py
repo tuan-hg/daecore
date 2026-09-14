@@ -325,7 +325,14 @@ def _write_owned_pidfile(path) -> None:
     })
 
 
-def test_final_detach_publishes_draining_before_wait_and_exit(monkeypatch, tmp_path):
+@pytest.fixture
+def serving():
+    from daecore.server.lifecycle import get_context
+
+    return get_context()
+
+
+def test_final_detach_publishes_draining_before_wait_and_exit(monkeypatch, tmp_path, serving):
     events: list[str] = []
     pidfile = tmp_path / 'daemon.pid'
     _write_owned_pidfile(pidfile)
@@ -358,8 +365,8 @@ def test_final_detach_publishes_draining_before_wait_and_exit(monkeypatch, tmp_p
         lambda: events.append('publish-draining'),
     )
     monkeypatch.setattr(
-        'daecore.server.watcher._stop_file_watchers',
-        lambda: events.append('stop-watchers'),
+        'daecore.server.watcher.WatcherService.close',
+        lambda *_a, **_k: events.append('stop-watchers'),
     )
     monkeypatch.setattr(serve.term, 'step', lambda *_a, **_k: None)
 
@@ -382,7 +389,7 @@ def test_final_detach_publishes_draining_before_wait_and_exit(monkeypatch, tmp_p
 
 
 def test_final_detach_reopens_and_retries_when_durable_work_is_active(
-    monkeypatch, tmp_path,
+    monkeypatch, tmp_path, serving,
 ):
     events: list[str] = []
     pidfile = tmp_path / 'daemon.pid'
@@ -433,8 +440,8 @@ def test_final_detach_reopens_and_retries_when_durable_work_is_active(
         lambda: events.append('publish-running'),
     )
     monkeypatch.setattr(
-        'daecore.server.watcher._stop_file_watchers',
-        lambda: events.append('watchers-stopped'),
+        'daecore.server.watcher.WatcherService.close',
+        lambda *_a, **_k: events.append('watchers-stopped'),
     )
     monkeypatch.setattr(serve.term, 'step', lambda *_a, **_k: events.append('waiting'))
 
@@ -449,10 +456,11 @@ def test_final_detach_reopens_and_retries_when_durable_work_is_active(
         'reopen-quiescence', 'reopen-drain', 'publish-running', 'waiting',
     ]
     assert pidfile.exists()
+    assert not serving.snapshot().stopping
 
 
 def test_final_detach_reopens_instead_of_killing_a_forced_request(
-    monkeypatch, tmp_path,
+    monkeypatch, tmp_path, serving,
 ):
     events: list[str] = []
     pidfile = tmp_path / 'daemon.pid'
@@ -478,8 +486,8 @@ def test_final_detach_reopens_instead_of_killing_a_forced_request(
         lambda: events.append('publish-running'),
     )
     monkeypatch.setattr(
-        'daecore.server.watcher._stop_file_watchers',
-        lambda: events.append('watchers-stopped'),
+        'daecore.server.watcher.WatcherService.close',
+        lambda *_a, **_k: events.append('watchers-stopped'),
     )
     monkeypatch.setattr(serve.term, 'step', lambda *_a, **_k: None)
 
@@ -491,3 +499,4 @@ def test_final_detach_reopens_instead_of_killing_a_forced_request(
     assert completed is False
     assert events == ['reopen-drain', 'publish-running']
     assert pidfile.exists()
+    assert not serving.snapshot().stopping

@@ -81,16 +81,16 @@ def test_guarded_write_tool_records_the_error_outcome_and_reraises(
 
 
 def test_a_runtime_refusal_records_its_error_code(tmp_path, monkeypatch) -> None:
-    """Every refusal the runtime raises is an ``McpError``; the code is what
+    """Every refusal the runtime raises is an ``MCPError``; the code is what
     separates a throttled or fenced call from a failure in the audit."""
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     from daecore.server import tool_runtime
 
     def refuse(name, ctx, fn, **kw):
-        raise tool_runtime.McpError(tool_runtime.ErrorData(
+        raise tool_runtime.MCPError(
             code=tool_runtime.MCP_TOOL_OPERATION_REFUSED_ERROR_CODE,
             message='operation refused',
-        ))
+        )
 
     monkeypatch.setattr(tool_runtime, 'run_mcp_tool', refuse)
 
@@ -98,11 +98,11 @@ def test_a_runtime_refusal_records_its_error_code(tmp_path, monkeypatch) -> None
     def merge_memories(ctx=None) -> str:
         return 'never reached'
 
-    with pytest.raises(tool_runtime.McpError):
+    with pytest.raises(tool_runtime.MCPError):
         merge_memories(ctx=None)
     [row] = _rows(tmp_path)
     assert row['outcome'] == (
-        f'error:McpError:{tool_runtime.MCP_TOOL_OPERATION_REFUSED_ERROR_CODE}'
+        f'error:MCPError:{tool_runtime.MCP_TOOL_OPERATION_REFUSED_ERROR_CODE}'
     )
 
 

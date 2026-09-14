@@ -2,7 +2,7 @@
 
 This module bridges the import-light limiter in ``daecore.mcp.rate_limit``
 to the MCP surface. The common tool guard (``tool_runtime.run_mcp_tool``)
-calls ``check_mcp_rate_limit(...)`` before any other gate, so every
+checks the serving lifetime's limiter before any other gate, so every
 registered public tool is limited by construction; over-cap requests
 return a structured JSON-RPC error. Tool bodies carry no enforcement.
 """
@@ -12,56 +12,49 @@ import os
 import threading
 from typing import Any
 
-try:
-    from mcp.shared.exceptions import McpError
-    from mcp.types import ErrorData
-except ImportError:  # pragma: no cover - exercised only under lightweight test stubs
-    class ErrorData:  # type: ignore[no-redef]
-        def __init__(self, *, code: int, message: str, data: Any | None = None):
-            self.code = code
-            self.message = message
-            self.data = data
-
-    class McpError(Exception):  # type: ignore[no-redef]
-        def __init__(self, error: ErrorData):
-            super().__init__(error.message)
-            self.error = error
+from mcp.shared.exceptions import MCPError
 
 from daecore.mcp.rate_limit import DEFAULT_CALLS_PER_MINUTE, RateLimiter
 from daecore.server.attribution import (
-    _PROCESS_SESSION_ID,  # noqa: F401 — shared ctx-less identity, one per process
     extract_agent_attribution,
 )
 
 RATE_LIMIT_ERROR_CODE = -32029
 
-_LIMITER_LOCK = threading.Lock()
-_LIMITERS: dict[int, RateLimiter] = {}
+class MCPRateLimiter:
+    """Own one serving lifetime's buckets and its structured refusals."""
 
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._limiters: dict[int, RateLimiter] = {}
 
-def check_mcp_rate_limit(
-    tool_name: str,
-    ctx: Any | None,
-    *,
-    config: Any | None = None,
-) -> None:
-    """Raise ``McpError`` when the caller exceeds the configured cap."""
-    limit = _resolve_limit(config)
-    limiter = _limiter_for(limit)
-    client_id = _client_id(ctx)
-    decision = limiter.check(client_id, tool_name)
-    if decision.allowed:
-        return
+    def check(
+        self,
+        tool_name: str,
+        ctx: Any | None,
+        *,
+        config: Any | None = None,
+    ) -> None:
+        """Raise ``MCPError`` when the caller exceeds the configured cap."""
+        limit = _resolve_limit(config)
+        with self._lock:
+            limiter = self._limiters.get(limit)
+            if limiter is None:
+                limiter = RateLimiter(calls_per_minute=limit)
+                self._limiters[limit] = limiter
+        client_id = _client_id(ctx)
+        decision = limiter.check(client_id, tool_name)
+        if decision.allowed:
+            return
 
-    _emit_rate_limited_event(
-        tool_name=tool_name,
-        client_id=client_id,
-        limit=limit,
-        retry_after_ms=decision.retry_after_ms,
-        current_count=decision.current_count,
-    )
-    raise McpError(
-        ErrorData(
+        _emit_rate_limited_event(
+            tool_name=tool_name,
+            client_id=client_id,
+            limit=limit,
+            retry_after_ms=decision.retry_after_ms,
+            current_count=decision.current_count,
+        )
+        raise MCPError(
             code=RATE_LIMIT_ERROR_CODE,
             message='Daecore MCP rate limit exceeded',
             data={
@@ -72,7 +65,6 @@ def check_mcp_rate_limit(
                 'current_count': decision.current_count,
             },
         )
-    )
 
 
 def _resolve_limit(config: Any | None = None) -> int:
@@ -91,21 +83,6 @@ def _resolve_limit(config: Any | None = None) -> int:
             if cfg_value is not None and int(cfg_value) >= 1:
                 return int(cfg_value)
     return DEFAULT_CALLS_PER_MINUTE
-
-
-def _limiter_for(limit: int) -> RateLimiter:
-    with _LIMITER_LOCK:
-        limiter = _LIMITERS.get(limit)
-        if limiter is None:
-            limiter = RateLimiter(calls_per_minute=limit)
-            _LIMITERS[limit] = limiter
-        return limiter
-
-
-def reset_rate_limiters_for_tests() -> None:
-    """Clear process buckets so one pytest example cannot rate-limit another."""
-    with _LIMITER_LOCK:
-        _LIMITERS.clear()
 
 
 def _client_id(ctx: Any | None) -> str:
@@ -147,6 +124,5 @@ def _emit_rate_limited_event(
 
 __all__ = [
     'RATE_LIMIT_ERROR_CODE',
-    'check_mcp_rate_limit',
-    'reset_rate_limiters_for_tests',
+    'MCPRateLimiter',
 ]

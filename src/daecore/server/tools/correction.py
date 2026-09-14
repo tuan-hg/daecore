@@ -21,8 +21,11 @@ from daecore.evidence_identity import EvidenceIdentityError
 from daecore.memory.access_lock import StoreAccessBusyError
 from daecore.memory.backend_errors import MemoryStoreWriteError
 from daecore.memory.reference import resolve_evidence_reference
-from daecore.server import mcp  # mcp is bound before tools is imported
-from daecore.server.attribution import memory_producer_id
+from daecore.server.application import mcp
+
+# mcp is bound before tools is imported
+from daecore.server.attribution import extract_agent_attribution, memory_producer_id
+from daecore.server.lifecycle import get_context
 from daecore.server.packets import (
     AnnotationPacket,
     CorrectionPacket,
@@ -52,33 +55,29 @@ def _preflight_refusal(factory, refusal, **fields):
 
 
 def _resolve_corpus_evidence_ref(ref: str) -> str | None:
-    """Return the canonical current corpus reference ``ref`` names."""
-    try:
-        import daecore.server as _s
+    """Validate a current corpus reference without constructing an index."""
+    from daecore.retrieval.searcher import RetrievalStateChanged
 
-        searcher = _s._get_searcher()
-        canonical = resolve_evidence_reference(
-            ref,
-            index_conn=searcher.conn,
-        )
-        row = searcher.conn.execute(
-            "SELECT 1 FROM chunks WHERE id = ? AND memory_id IS NULL "
-            "AND invalid_at IS NULL AND served_to IS NULL LIMIT 1",
-            (canonical,),
-        ).fetchone()
-        return canonical if row is not None else None
-    except EvidenceIdentityError:
-        return None
-    except Exception:  # noqa: BLE001 - unavailable generation fails closed
-        return None
-
-
-def _projection_wakeup_deferred(server_module) -> bool:
-    """Wake derived publication without recasting a committed correction."""
-    try:
-        return server_module._notify_projection_drainer() is False
-    except Exception:  # noqa: BLE001 -- patched/older host boundary
-        return True
+    for _attempt in range(2):
+        try:
+            searcher = get_context().searcher(allow_build=False)
+            if searcher is None:
+                return None
+            with searcher.read_snapshot(include_memory=False, include_vectors=False):
+                canonical = resolve_evidence_reference(ref, index_conn=searcher.conn)
+                row = searcher.conn.execute(
+                    'SELECT 1 FROM chunks WHERE id = ? AND memory_id IS NULL '
+                    'AND invalid_at IS NULL AND served_to IS NULL LIMIT 1',
+                    (canonical,),
+                ).fetchone()
+                return canonical if row is not None else None
+        except RetrievalStateChanged:
+            continue
+        except EvidenceIdentityError:
+            return None
+        except Exception:  # noqa: BLE001 - unavailable generation fails closed
+            return None
+    return None
 
 
 @mcp.tool(structured_output=False)
@@ -131,7 +130,7 @@ def supersede_memory(
     Returns: a confirmation with the correction id (needed to revert), the
     mode (retire/replace), and the replacement id when one was authored.
     """
-    import daecore.server as _s
+
     from daecore.memory.action_preflight import (
         MemoryActionIntent,
         MemoryActionRefusal,
@@ -156,7 +155,7 @@ def supersede_memory(
                        "correction_reason must be a non-empty string explaining the correction.")
     packet = functools.partial(packet, target_ids=[target_memory_id])
 
-    store = _s._get_memory_store()
+    store = get_context().memory_store()
     prepared = prepare_memory_action(
         MemoryActionIntent.SUPERSEDE,
         store=store,
@@ -195,7 +194,7 @@ def supersede_memory(
         return _failed(packet, 'already_retired',
                        f"`{target_memory_id}` is already retired; nothing to supersede.")
 
-    agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
+    agent_runtime, agent_session = extract_agent_attribution(ctx)
     now = utc_now()
 
     winner = None
@@ -314,7 +313,7 @@ def supersede_memory(
 
     # SQLCipher commits the canonical correction and its reference-only
     # projection obligations atomically. Projection is derived and retryable.
-    wakeup_deferred = _projection_wakeup_deferred(_s)
+    wakeup_deferred = (get_context().notify_projection() is False)
 
     from daecore.server.notices import tool_notices
 
@@ -375,7 +374,7 @@ def merge_memories(
     Returns: a confirmation with the correction id (needed to revert), the new
     consolidated memory id, and the merged target ids.
     """
-    import daecore.server as _s
+
     from daecore.memory.action_preflight import (
         MemoryActionIntent,
         MemoryActionRefusal,
@@ -413,7 +412,7 @@ def merge_memories(
         return _failed(packet, 'invalid_request',
                        "correction_reason must be a non-empty string explaining the merge.")
 
-    store = _s._get_memory_store()
+    store = get_context().memory_store()
     prepared = prepare_memory_action(
         MemoryActionIntent.MERGE,
         store=store,
@@ -468,7 +467,7 @@ def merge_memories(
         ))
     winner_workspace_id = next(iter(attributed), None)
 
-    agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
+    agent_runtime, agent_session = extract_agent_attribution(ctx)
     now = utc_now()
 
     # Mirror supersede_memory's content-addressed id derivation to detect (a)
@@ -573,7 +572,7 @@ def merge_memories(
         return _failed(packet, 'correction_failed', str(e),
                        retryable=isinstance(e, StoreAccessBusyError))
 
-    wakeup_deferred = _projection_wakeup_deferred(_s)
+    wakeup_deferred = (get_context().notify_projection() is False)
 
     from daecore.server.notices import tool_notices
 
@@ -608,7 +607,7 @@ def revert_correction(
     Returns: a confirmation with the restored target ids and whether a
     replacement was retired.
     """
-    import daecore.server as _s
+
     from daecore.memory.action_preflight import (
         MemoryActionIntent,
         MemoryActionRefusal,
@@ -625,7 +624,7 @@ def revert_correction(
         return _failed(packet, 'invalid_request', "correction_id must be a non-empty string.")
     packet = functools.partial(packet, correction_id=correction_id)
 
-    store = _s._get_memory_store()
+    store = get_context().memory_store()
     prepared = prepare_memory_action(
         MemoryActionIntent.REVERT,
         store=store,
@@ -636,7 +635,7 @@ def revert_correction(
     assert prepared.correction_id is not None
     correction_id = prepared.correction_id
     packet = functools.partial(packet, correction_id=correction_id)
-    agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
+    agent_runtime, agent_session = extract_agent_attribution(ctx)
 
     try:
         result = _revert_correction(
@@ -651,7 +650,7 @@ def revert_correction(
                        retryable=isinstance(e, StoreAccessBusyError))
 
     restored_ids = result.get('target_ids') or [result['target_id']]
-    wakeup_deferred = _projection_wakeup_deferred(_s)
+    wakeup_deferred = (get_context().notify_projection() is False)
 
     from daecore.server.notices import tool_notices
 
@@ -696,7 +695,7 @@ def annotate_memory(
 
     Returns: a confirmation with the exact annotated reference.
     """
-    import daecore.server as _s
+
     from daecore.memory.action_preflight import (
         MemoryActionIntent,
         MemoryActionRefusal,
@@ -715,7 +714,7 @@ def annotate_memory(
     if not content or not isinstance(content, str):
         return _failed(packet, 'invalid_request', "content must be a non-empty annotation.")
 
-    store = _s._get_memory_store()
+    store = get_context().memory_store()
     prepared = prepare_memory_action(
         MemoryActionIntent.ANNOTATE,
         store=store,
@@ -742,7 +741,7 @@ def annotate_memory(
             "source via evidence_refs instead."
         ), refused=True)
 
-    agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
+    agent_runtime, agent_session = extract_agent_attribution(ctx)
 
     try:
         annotate_record(

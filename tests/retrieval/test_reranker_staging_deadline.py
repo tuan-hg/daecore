@@ -43,7 +43,7 @@ def test_recall_initializes_the_reranker_without_waiting(monkeypatch) -> None:
         lambda **kwargs: calls.append(kwargs) or sentinel,
     )
 
-    searcher._init_reranker()
+    searcher.prepare_reranker()
 
     assert searcher._reranker is sentinel
     assert calls[0]["wait"] is False

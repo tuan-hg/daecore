@@ -1,4 +1,4 @@
-"""Acceptance proof for the suite-wide abandoned-writer quiesce.
+"""Acceptance proof for suite-wide shutdown of owned serving workers.
 
 Deliberately a NON-server directory: the quiesce used to be scoped to
 ``tests/server/conftest.py``; these tests prove the root-conftest fixture
@@ -31,10 +31,9 @@ def test_spawn_abandoned_writer_under_sandbox():
         seen['userprofile'] = os.environ.get('USERPROFILE')
         seen['home'] = os.environ.get('HOME')
 
-    thread = threading.Thread(
-        target=_worker, name='daecore-rebuild-quiesce-proof', daemon=True,
-    )
-    thread.start()
+    from daecore.server.lifecycle import get_context
+
+    get_context().run_background('daecore-rebuild-quiesce-proof', _worker)
     _RECORDS.append(
         (os.environ.get('USERPROFILE'), os.environ.get('HOME'), seen),
     )

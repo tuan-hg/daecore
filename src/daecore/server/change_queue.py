@@ -137,6 +137,7 @@ class CoalescingChangeQueue:
         self._worker: threading.Thread | None = None
         self._worker_running = False
         self._closing = False
+        self._drain_on_close = False
         self._closed = False
 
     def enqueue(self, key: str, *, scope: str, payload: Any) -> bool:
@@ -344,6 +345,7 @@ class CoalescingChangeQueue:
         finally:
             with self._condition:
                 self._inflight -= len(ready_paths) + len(ready_scopes)
+                self._condition.notify_all()
         return len(ready_paths) + len(ready_scopes)
 
     def drain_now(self) -> int:
@@ -359,29 +361,30 @@ class CoalescingChangeQueue:
         finally:
             with self._condition:
                 self._inflight -= len(ready_paths) + len(ready_scopes)
+                self._condition.notify_all()
         return len(ready_paths) + len(ready_scopes)
 
     def close(self, *, drain: bool = False, timeout: float = 2.0) -> None:
-        if drain:
-            # Stop admission and the deadline worker before taking the final
-            # synchronous snapshot. A callback already in flight may finish
-            # after ``timeout``; keeping ``_closing`` latched lets its retry be
-            # surfaced as blocked work instead of disappearing after close.
-            with self._condition:
-                if self._closed:
-                    return
-                self._closing = True
-                worker = self._worker
-                self._condition.notify_all()
-            if worker is not None and worker is not threading.current_thread():
-                worker.join(timeout=max(0.0, timeout))
-            self.drain_now()
+        """Stop admission and let the owned worker finish within one deadline.
+
+        A timeout leaves that worker and its pending changes owned for a later
+        close. A late retry becomes a blocked scope with its recovery receipt.
+        """
+        deadline = time.monotonic() + max(0.0, timeout)
         with self._condition:
-            self._closed = True
-            worker = self._worker
+            if self._closed:
+                return
+            self._closing = True
+            self._drain_on_close = self._drain_on_close or drain
+            if self._drain_on_close and (self._pending or self._dirty):
+                self._ensure_worker_locked(for_shutdown=True)
             self._condition.notify_all()
-        if worker is not None and worker is not threading.current_thread():
-            worker.join(timeout=max(0.0, timeout))
+            while self._worker_running or self._inflight:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or self._worker is threading.current_thread():
+                    raise TimeoutError(f'{self.name} queue is still running')
+                self._condition.wait(remaining)
+            self._closed = True
 
     def _deadline(self, item: _Pending) -> float:
         return max(
@@ -392,8 +395,10 @@ class CoalescingChangeQueue:
             ),
         )
 
-    def _ensure_worker_locked(self) -> None:
-        if self._closing or self._closed or not self._autostart or self._worker_running:
+    def _ensure_worker_locked(self, *, for_shutdown: bool = False) -> None:
+        if self._closed or self._worker_running:
+            return
+        if not for_shutdown and (self._closing or not self._autostart):
             return
         self._worker_running = True
         self._worker = threading.Thread(
@@ -401,27 +406,38 @@ class CoalescingChangeQueue:
             name=f'daecore-{self.name}-queue',
             daemon=True,
         )
-        self._worker.start()
+        try:
+            self._worker.start()
+        except Exception:
+            if self._worker.ident is None:
+                self._worker_running = False
+                self._worker = None
+            raise
 
     def _worker_loop(self) -> None:
         try:
             while True:
                 with self._condition:
-                    if self._closing or self._closed:
+                    if self._closed or (self._closing and not self._drain_on_close):
                         return
                     items = [*self._pending.values(), *self._dirty.values()]
                     if not items:
                         return
                     deadline = min(self._deadline(item) for item in items)
                     delay = max(0.0, deadline - self._clock())
-                    if delay > 0:
+                    if delay > 0 and not self._closing:
                         self._condition.wait(timeout=delay)
                         continue
-                self.drain_ready()
+                    closing = self._closing
+                if closing:
+                    self.drain_now()
+                else:
+                    self.drain_ready()
         finally:
             with self._condition:
                 self._worker_running = False
                 self._worker = None
+                self._condition.notify_all()
                 # An enqueue can land while the worker is leaving its final
                 # iteration.  Re-arm under the same lock so buffered work never
                 # waits for an unrelated future event.

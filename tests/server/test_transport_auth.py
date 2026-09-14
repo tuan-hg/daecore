@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import types
 
 import pytest
 
@@ -76,15 +75,9 @@ def _build_app(monkeypatch, observed: dict):
             await PlainTextResponse('served')(scope, receive, send)
 
     inner = Starlette(routes=[Route('/mcp', _Content())])
-    stub = types.SimpleNamespace(
-        _admin_routes_registered=False,
-        mcp=types.SimpleNamespace(streamable_http_app=lambda *a, **kw: inner),
-    )
-    monkeypatch.setattr(transport, '_server_mod', lambda: stub)
     monkeypatch.setattr(transport, 'maintenance_admission_refusal', lambda: None)
     monkeypatch.setattr(transport, '_build_health_snapshot', lambda **_kw: dict(_FULL_HEALTH))
-    transport._register_admin_routes_once()
-    return stub.mcp.streamable_http_app()
+    return transport.wrap_http_app(inner)
 
 
 def _registry(clock: _Clock | None = None) -> AttachmentRegistry:

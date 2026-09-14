@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import pytest
+
 from daecore.config import load_config
 from daecore.config.application import (
     hard_refresh_required,
     inspect_config_application,
+    startup_refresh_required,
     write_runtime_config_stamp,
     write_setup_config_stamp,
 )
@@ -79,6 +82,22 @@ def test_missing_requested_index_is_a_manual_refresh_boundary(
     assert status.hard_refresh_required is True
     assert status.corpus_pending is True
     assert status.actions == ('daecore refresh',)
+
+
+@pytest.mark.parametrize('previous', ['absent', 'same', 'relocated', 'malformed'])
+def test_startup_distinguishes_initial_build_from_unapplied_geometry(monkeypatch, tmp_path, previous):
+    install_home = _install(tmp_path, monkeypatch)
+    if previous != 'absent':
+        _stamp_runtime_and_setup()
+    if previous == 'relocated':
+        write_authority(install_home, workspace_ids=('ws-a',),
+                        top_level="[index]\npath = 'relocated/index.db'")
+    elif previous == 'malformed':
+        (install_home / 'runtime-config-stamp.json').write_text('null')
+    config = load_config()
+    assert not config.index_path.exists()
+    assert hard_refresh_required(config)
+    assert startup_refresh_required(config) is (previous in {'relocated', 'malformed'})
 
 
 def test_process_change_requires_restart_only_while_daemon_is_running(

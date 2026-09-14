@@ -10,13 +10,17 @@ import logging
 
 from mcp.server.mcpserver import Context
 
-from daecore.server import mcp  # mcp is bound before tools is imported
-from daecore.server.attribution import memory_producer_id
+from daecore.server.application import mcp
+
+# mcp is bound before tools is imported
+from daecore.server.attribution import extract_agent_attribution, memory_producer_id, request_cwd
+from daecore.server.lifecycle import get_context
 from daecore.server.packets import (
     PendingToolResult,
     RememberPacket,
     remember_packet,
 )
+from daecore.server.scoping import resolve_request_workspace
 from daecore.server.tool_runtime import mcp_tool_guard
 
 logger = logging.getLogger(__name__)
@@ -73,7 +77,7 @@ def remember(
     outcome, exact memory reference, and any actionable notices. Full provenance
     and lifecycle details are available through inspect_memory.
     """
-    import daecore.server as _s
+
     from daecore.memory.action_preflight import (
         MemoryActionIntent,
         MemoryActionRefusal,
@@ -82,18 +86,18 @@ def remember(
     from daecore.memory.remember import RememberWriteResult
     from daecore.memory.store import MemoryStoreWriteError
 
-    agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
+    agent_runtime, _agent_session = extract_agent_attribution(ctx)
     # Write provenance comes from the SAME per-request working directory the
     # transport stamps for recall. The daemon is a singleton serving concurrent
     # sessions from different checkouts; anything resolved outside this request
     # -- at drain time, or from a shared pointer -- attributes the write to
     # whichever session happened to run last. A request whose directory names
     # no registered workspace stores the memory unattributed, visibly.
-    _request_cwd = _s._extract_request_cwd(ctx)
-    _scope = _s._resolve_request_workspace(cwd=_request_cwd)
+    _request_cwd = request_cwd(ctx)
+    _scope = resolve_request_workspace(cwd=_request_cwd)
     resolved_workspace_id = _scope.workspace_id if _scope.resolved else None
 
-    store = _s._get_memory_store()
+    store = get_context().memory_store()
     prepared = prepare_memory_action(
         MemoryActionIntent.REMEMBER,
         store=store,
@@ -121,7 +125,7 @@ def remember(
         return _remember_failed('invalid_request', f"ERROR: {e}")
 
     try:
-        wakeup_deferred = _s._notify_projection_drainer() is False
+        wakeup_deferred = get_context().notify_projection() is False
     except Exception:  # noqa: BLE001 -- patched/older host boundary
         wakeup_deferred = True
     if wakeup_deferred:

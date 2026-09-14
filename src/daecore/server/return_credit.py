@@ -70,15 +70,15 @@ def prepare_return(
     return body
 
 
-def record_written(recalled: ReturnedRecall) -> None:
+def record_written(recalled: ReturnedRecall, serving) -> None:
     """Best-effort canonical write after transport success, never agent-use proof."""
     from daecore.daemon.maintenance.quiescence import background_mutation_unit
 
     outcome, credited = "unavailable", 0
     try:
-        import daecore.server as server
 
-        with background_mutation_unit("recall-return") as admitted:
+
+        with serving.request(), background_mutation_unit("recall-return") as admitted:
             if admitted:
                 at = utc_now()
                 occurrence = {
@@ -91,8 +91,8 @@ def record_written(recalled: ReturnedRecall) -> None:
                     "retrieval_identity": recalled.retrieval_identity,
                 }
                 result = record_against_current_corpus(
-                    store=server._get_memory_store(),
-                    index_path=server._get_config().index_path,
+                    store=serving.memory_store(),
+                    index_path=serving.config().index_path,
                     response_id=recalled.response_id,
                     occurrence=occurrence,
                     links=list(recalled.links),

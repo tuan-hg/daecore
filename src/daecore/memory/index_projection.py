@@ -287,7 +287,7 @@ def converge_projection(
 
     withdrawals = IndexQueryWithdrawalJournal(config.index_path)
     drainer = OutboxDrainer(
-        store.backend, project=project, remove=remove, start=False,
+        store.backend, project=project, remove=remove,
         withdrawal_journal=withdrawals, withdraw_results=store.backend.commit_query_result_link_removal,
     )
     completed = 0

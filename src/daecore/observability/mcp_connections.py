@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
@@ -192,26 +191,13 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
-    tmp_path: Path | None = None
+    from daecore._atomic_file import atomic_write_bytes
+
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f'.{path.name}-',
-            suffix='.tmp',
-            dir=str(path.parent),
-        )
-        os.close(fd)
-        tmp_path = Path(tmp_name)
-        tmp_path.write_text(
-            json.dumps(payload, indent=2, sort_keys=True),
-            encoding='utf-8',
-        )
-        os.replace(tmp_path, path)
+        atomic_write_bytes(path, json.dumps(payload, indent=2, sort_keys=True).encode('utf-8'))
     except OSError:
         pass
-    finally:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
 
 
 def _normalise_state(raw: dict[str, Any]) -> dict[str, Any]:

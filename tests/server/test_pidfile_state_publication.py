@@ -85,13 +85,14 @@ def test_missing_pidfile_is_left_unpublished(
     transport._publish_pidfile_state_draining()
 
     assert not (default_home / 'daemon.pid').exists()
-def test_transport_reset_clears_pidfile_path_and_attachment_executors(tmp_path):
-    transport.set_pidfile_path(tmp_path / 'custom.pid')
-    transport._attach_executor('control')
-    transport._attach_executor('ready')
-
-    transport.reset_transport_for_tests()
-
-    assert transport._PIDFILE_PATH is None
-    assert transport._ATTACH_CONTROL_EXECUTOR is None
-    assert transport._ATTACH_READY_EXECUTOR is None
+def test_releasing_the_binding_restores_default_pidfile_publication(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    default = tmp_path / 'daemon.pid'
+    override = tmp_path / 'custom.pid'
+    for path in (default, override):
+        pidfile_mod.write_pidfile(path, _record(pid=os.getpid()))
+    transport.set_pidfile_path(override)
+    transport.set_pidfile_path(None)
+    transport._publish_pidfile_state_draining()
+    assert json.loads(default.read_text(encoding='utf-8'))['state'] == 'draining'
+    assert json.loads(override.read_text(encoding='utf-8'))['state'] == 'running'

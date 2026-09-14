@@ -6,7 +6,9 @@ from dataclasses import asdict
 from mcp.server.mcpserver import Context
 
 from daecore.health_readiness import HEALTH_READINESS_META_KEY, HealthReadiness
-from daecore.server import mcp
+from daecore.server._utils import _memory_health_block
+from daecore.server.application import mcp
+from daecore.server.lifecycle import get_context
 from daecore.server.notices import tool_notice
 from daecore.server.packets import HealthPacket, PendingToolResult, envelope
 from daecore.server.tool_runtime import mcp_tool_guard
@@ -31,12 +33,12 @@ def health(ctx: Context | None = None) -> HealthPacket:
     unverified here; use daecore doctor --deep for integrity checks and
     daecore reports stats for source breakdowns.
     """
-    import daecore.server as server
+
     from daecore import storage
     from daecore.observability.rolling import FAULTS, health_windows
     from daecore.security.lock_state import snapshot as lock_snapshot
 
-    config = server._get_config()
+    config = get_context().config()
     notices = []
     profile = None
     memory_counts = {}
@@ -47,14 +49,14 @@ def health(ctx: Context | None = None) -> HealthPacket:
         notices.append({'code': 'store_locked', 'message': locked.reason or 'The memory store is locked.',
                         'action': 'Check the OS keychain, then run daecore doctor.'})
     else:
-        memory = server._memory_health_block()
+        memory = _memory_health_block()
         memory_state, memory_counts = memory.posture, memory.counts
         if memory.error:
             notices.append({**tool_notice('memory_store_unavailable', reason=memory.error),
                             'action': 'Run daecore doctor --deep.'})
         try:
             profile = storage.read_index_profile(config.index_path)
-            index_state = ('building' if server.index_build_in_progress()
+            index_state = ('building' if get_context().index_build_in_progress()
                            else 'ready' if profile.exists else 'missing')
             if profile.exists and (profile.schema_version != str(storage.SCHEMA_VERSION)
                                    or profile.corpus_chunk_count is None):
@@ -131,10 +133,8 @@ def health(ctx: Context | None = None) -> HealthPacket:
 
     if profile is not None and profile.exists:
         from daecore.retrieval.capacity import assess_capacity
-        from daecore.retrieval.dense import capacity_snapshot
 
-        owner = getattr(server._state._searcher, '_dense_cache_owner', None)
-        capacity = assess_capacity(profile.chunk_count, observation=capacity_snapshot(owner))
+        capacity = assess_capacity(profile.chunk_count, observation=get_context().search_capacity())
         packet['capacity'] = asdict(capacity)
         packet['capacity'].pop('chunk_count')
         packet['index'] = {
@@ -146,7 +146,7 @@ def health(ctx: Context | None = None) -> HealthPacket:
         if capacity.state == 'capacity_blocked':
             notices.append({'code': 'capacity_blocked', 'message': capacity.notice,
                             'action': 'Reduce the served population or increase the search cache budget.'})
-    live_rerank = getattr(server._state._searcher, 'rerank_degradation', None)
+    live_rerank = get_context().rerank_degradation()
     if live_rerank is not None and packet['models'].get('reranker'):
         packet['models']['reranker']['state'] = 'degraded'
         notices.append({'code': str(live_rerank.code), 'message': str(live_rerank.message)})

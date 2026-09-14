@@ -29,7 +29,7 @@ def test_schema_error_is_saved_without_spending_a_record_retry(
         backend,
         project=project,
         remove=lambda _record_id: None,
-        start=False,
+
     )
 
     assert drainer.drain_once() == 0
@@ -79,7 +79,7 @@ def test_schema_retry_succeeds_after_the_index_is_rebuilt(
         backend,
         project=project,
         remove=lambda _record_id: None,
-        start=False,
+
     )
 
     assert drainer.drain_once() == 0
@@ -106,7 +106,7 @@ def test_record_error_that_quotes_schema_text_still_spends_a_retry(tmp_path) -> 
             )
         ),
         remove=lambda _record_id: None,
-        start=False,
+
     )
 
     assert drainer.drain_once() == 0
