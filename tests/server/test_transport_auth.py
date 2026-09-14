@@ -123,6 +123,38 @@ def _ticket(registry) -> dict[str, str]:
     return ticket_header(registry, _SECRET)
 
 
+def test_public_health_does_not_wait_for_private_resource_construction(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from daecore.server.lifecycle import get_context
+
+    _registry()
+    real_snapshot = transport._build_health_snapshot
+    app = _build_app(monkeypatch, {})
+    monkeypatch.setattr(transport, '_build_health_snapshot', real_snapshot)
+    context = get_context()
+    read_config = context.config
+    consulted_config = Event()
+
+    def config():
+        consulted_config.set()
+        return read_config()
+
+    monkeypatch.setattr(context, 'config', config)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with context._singleton_lock:
+            response = worker.submit(_drive, app, 'GET', relay.HEALTH_ROUTE)
+            # The identity needed to authorize process control must remain
+            # readable while another thread constructs the private resources.
+            status, body = response.result(timeout=1.0)
+    assert status == 200
+    payload = json.loads(body)
+    assert set(payload) == set(relay.PUBLIC_HEALTH_FIELDS)
+    assert relay.health_identifies_daecore(payload)
+    assert not consulted_config.is_set()
+
+
 _STREAMABLE_HTTP_VERBS = frozenset({'GET', 'POST', 'DELETE'})
 
 

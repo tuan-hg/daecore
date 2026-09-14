@@ -1159,7 +1159,7 @@ def wrap_http_app(app):
         # tier is decided first so the public read never computes the
         # posture block it would discard.
         authenticated = request.scope.get(PRINCIPAL_SCOPE_KEY) is not None
-        build = _functools.partial(_build_health_snapshot, include_posture=authenticated)
+        build = _functools.partial(_build_health_snapshot, include_private=authenticated)
         loop = _asyncio.get_running_loop()
         try:
             snap = await loop.run_in_executor(
@@ -1786,11 +1786,11 @@ def _read_generation_state() -> tuple[int | None, float | None]:
     return served_generation_state(base)
 
 
-def _build_health_snapshot(*, include_posture: bool = True) -> dict:
+def _build_health_snapshot(*, include_private: bool = True) -> dict:
     """Compose the /health response payload.
 
-    ``include_posture`` is False for the public tier, whose projection drops
-    the posture block; the filesystem inspection is then skipped entirely.
+    Public process identity must not wait for private configuration, model,
+    or index work. Only authenticated readers build those diagnostics.
 
     Pulls demand-lifetime and drain state from their singletons, plus the last
     update event via the update-history reader. Failure-tolerant: optional
@@ -1798,10 +1798,6 @@ def _build_health_snapshot(*, include_posture: bool = True) -> dict:
     serializable even when one subsystem is broken.
     """
     serving = get_context().snapshot()
-    started_wall = serving.started_wall
-    started_mono = serving.started_mono
-    now_mono = time.monotonic()
-    uptime = max(0.0, now_mono - started_mono)
 
     drain_block: dict
     try:
@@ -1810,6 +1806,18 @@ def _build_health_snapshot(*, include_posture: bool = True) -> dict:
         drain_block = {'state': controller.state.value}
     except Exception as exc:  # noqa: BLE001
         drain_block = {'state': 'unknown', 'error': str(exc)}
+
+    identity = {
+        'pid': os.getpid(),
+        'version': _daecore_version_inline(),
+        'runtime_fingerprint': runtime_fingerprint(),
+        'protocol_version': RELAY_PROTOCOL_VERSION,
+        'started_at': serving.started_wall,
+        'drain': drain_block,
+    }
+    if not include_private:
+        return identity
+    uptime = max(0.0, time.monotonic() - serving.started_mono)
 
     # daecore_home exposes the daemon's resolved DAECORE_HOME so external
     # callers (notably the shadow-replay smoke harness) can defend against the
@@ -1901,48 +1909,37 @@ def _build_health_snapshot(*, include_posture: bool = True) -> dict:
 
     # Private filesystem posture of the home, relay directory, and pidfile.
     # Observed on authenticated reads so Doctor and ``status`` see an exposure
-    # the moment it appears; never repaired from here. The public tier drops
-    # the block, so an anonymous read never pays for it.
+    # the moment it appears; never repaired from here.
     posture_block: dict | None = None
-    if include_posture:
-        # The declared principals come from configuration and the recognised
-        # host sandboxes from the managed-host plan. A fault in either must
-        # not hide an exposure, so it leaves the built-in trusted set in
-        # place and the posture is still reported.
-        trusted_principals: tuple[str, ...] = ()
-        try:
-            from daecore.security.posture import configured_trusted_principals
+    # The declared principals come from configuration and the recognised
+    # host sandboxes from the managed-host plan. A fault in either must
+    # not hide an exposure, so it leaves the built-in trusted set in
+    # place and the posture is still reported.
+    trusted_principals: tuple[str, ...] = ()
+    try:
+        from daecore.security.posture import configured_trusted_principals
 
+        trusted_principals = configured_trusted_principals(get_context().config())
+    except Exception:  # noqa: BLE001 - a declared grant then reads as exposure
+        pass
+    try:
+        from daecore.security.posture import inspect_posture
 
-            trusted_principals = configured_trusted_principals(get_context().config())
-        except Exception:  # noqa: BLE001 - a declared grant then reads as exposure
-            pass
-        try:
-            from daecore.security.posture import inspect_posture
-
-            posture_block = inspect_posture(
-                _daecore_home_path(),
-                trusted_principals=trusted_principals,
-                host_sandboxes=_host_sandboxes_cached(),
-            ).as_dict()
-        except Exception as exc:  # noqa: BLE001
-            posture_block = {'error': str(exc)}
+        posture_block = inspect_posture(
+            _daecore_home_path(),
+            trusted_principals=trusted_principals,
+            host_sandboxes=_host_sandboxes_cached(),
+        ).as_dict()
+    except Exception as exc:  # noqa: BLE001
+        posture_block = {'error': str(exc)}
 
     return {
-        'pid': os.getpid(),
-        'version': _daecore_version_inline(),
-        'runtime_fingerprint': runtime_fingerprint(),
-        # Relay <-> daemon wire-protocol version. The launcher relay adopts a
-        # post-update daemon of the SAME protocol without the host re-spawning
-        # it; a bump signals an incompatible relay that must be replaced.
-        'protocol_version': RELAY_PROTOCOL_VERSION,
+        **identity,
         'daecore_home': str(_daecore_home_path()),
-        'started_at': started_wall,
         'uptime_sec': uptime,
         'in_flight': in_flight,
         'attachments': attachments_block,
         'readiness': readiness_block,
-        'drain': drain_block,
         # Content-free refusal tallies from the authentication gate; a
         # non-zero unauthenticated MCP count means a host relay predates
         # transport authentication and that host must reconnect.
