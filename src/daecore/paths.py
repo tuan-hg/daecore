@@ -8,6 +8,7 @@ resolve the same directory while importing nothing from this package.
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 from daecore.relay import daecore_home
@@ -174,6 +175,96 @@ def memory_store_present(home: Path) -> bool:
     return (home / "projects" / "default" / "store.enc").exists()
 
 
+TRANSFER_WORK_KIND = 'transfer-receive'
+
+
+def _transfer_directory(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400 or not stat.S_ISDIR(info.st_mode):
+        raise OSError(f'transfer directory is linked or replaced: {path}')
+    return True
+
+
+def transfer_request_directory(home: Path, request_id: str) -> Path:
+    """Resolve the current request group or its still-supported original path."""
+    if len(request_id) != 64 or any(c not in '0123456789abcdef' for c in request_id):
+        raise ValueError('transfer request id is invalid')
+    home = Path(home).resolve()
+    current_root, legacy_root = home / 'work', home / 'transfer'
+    current = current_root / f'{TRANSFER_WORK_KIND}-{request_id}'
+    legacy = legacy_root / request_id
+    has_current = _transfer_directory(current_root) and _transfer_directory(current)
+    if _transfer_directory(legacy_root) and _transfer_directory(legacy):
+        if has_current:
+            raise ValueError('transfer request has two conflicting storage locations')
+        return legacy
+    if has_current:
+        _transfer_directory(current / 'payload')
+    return current / 'payload'
+
+
+def transfer_state_paths(home: Path, *, on_error=None) -> list[Path]:
+    """Recognize request ciphertext without loading transfer code.
+
+    Custody and resume require a complete census and raise on uncertainty.
+    Cleanup may collect failures through on_error(path, reason), preserving
+    damaged candidates while inspecting independent, valid requests.
+    """
+    home = Path(home).resolve()
+    found: dict[str, Path] = {}
+    seen: set[str] = set()
+
+    def failed(path, exc):
+        if on_error is None:
+            raise exc
+        on_error(path, str(exc))
+
+    for root, prefix in ((home / 'transfer', ''), (home / 'work', f'{TRANSFER_WORK_KIND}-')):
+        try:
+            if not _transfer_directory(root):
+                continue
+            with os.scandir(root) as children:
+                count = 0
+                for child in children:
+                    if prefix and not child.name.startswith(prefix):
+                        continue
+                    request_id = child.name.removeprefix(prefix) if prefix else child.name
+                    if len(request_id) != 64 or any(c not in '0123456789abcdef' for c in request_id):
+                        continue
+                    # Unrelated work and fixed coordination do not use this cap.
+                    if count >= 4096:
+                        raise OSError(f'transfer inventory exceeds its bounded census: {root}')
+                    count += 1
+                    group = root / child.name
+                    try:
+                        if not _transfer_directory(group):
+                            continue
+                        payload = group / 'payload' if prefix else group
+                        if prefix and not _transfer_directory(payload):
+                            continue
+                        path = payload / 'state.enc'
+                        try:
+                            info = path.lstat()
+                        except FileNotFoundError:
+                            continue
+                        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                                or getattr(info, 'st_file_attributes', 0) & 0x400):
+                            raise OSError(f'transfer ciphertext is linked or replaced: {path}')
+                        if request_id in seen:
+                            found.pop(request_id, None)
+                            raise OSError(f'transfer request has two conflicting storage locations: {request_id}')
+                        seen.add(request_id)
+                        found[request_id] = path
+                    except OSError as exc:
+                        failed(group, exc)
+        except OSError as exc:
+            failed(root, exc)
+    return list(found.values())
+
+
 def retired_plaintext_memory_residues(home: Path) -> list[Path]:
     """Return active-store paths left by the retired plaintext backend.
 
@@ -250,6 +341,9 @@ __all__ = [
     "paths_equal",
     "memory_store_present",
     "memory_store_dirs",
+    "TRANSFER_WORK_KIND",
+    "transfer_request_directory",
+    "transfer_state_paths",
     "retired_plaintext_memory_residues",
     "store_on_disk",
     "store_presence",

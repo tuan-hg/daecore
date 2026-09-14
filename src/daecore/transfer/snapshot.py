@@ -91,18 +91,6 @@ class SenderStaging:
             self._conn.close()
             self._conn = None
 
-    def remove(self) -> tuple[str, ...]:
-        self.close()
-        failures: list[str] = []
-        for candidate in (self.path, Path(str(self.path) + '-wal'), Path(str(self.path) + '-shm')):
-            try:
-                candidate.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                failures.append(str(candidate))
-        return tuple(failures)
-
     def append_member(
         self,
         kind: str,
@@ -503,24 +491,23 @@ def capture_source_snapshot(
             incarnations=dict(validator.incarnations),
             withheld_native_records=conversion.withheld_native_records,
         )
-    except RecursionError as exc:
-        staging.remove()
-        raise TransferRefusal(
-            'source_state_inconsistent',
-            'a source payload is nested too deeply to transfer safely',
-            repair=REPAIR_DOCTOR,
-        ) from exc
-    except TransferRefusal:
-        staging.remove()
-        raise
-    except Exception as exc:
-        staging.remove()
-        refusal = _staging_refusal(exc)
-        if refusal is not None:
-            raise refusal from exc
-        raise
-    except BaseException:
-        staging.remove()
+    except BaseException as exc:
+        # The caller owns the scratch lifetime; this function owns only its
+        # connection. Preserve the original failure if connection close fails.
+        try:
+            staging.close()
+        except Exception as cleanup_failure:
+            exc.add_note(f'source snapshot connection cleanup failed ({type(cleanup_failure).__name__})')
+        if isinstance(exc, RecursionError):
+            raise TransferRefusal(
+                'source_state_inconsistent',
+                'a source payload is nested too deeply to transfer safely',
+                repair=REPAIR_DOCTOR,
+            ) from exc
+        if isinstance(exc, Exception):
+            refusal = _staging_refusal(exc)
+            if refusal is not None:
+                raise refusal from exc
         raise
 
 

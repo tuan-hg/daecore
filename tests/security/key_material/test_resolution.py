@@ -15,6 +15,66 @@ from daecore.security import key_material as km
 pytestmark = pytest.mark.usefixtures('key_material_provision_authority')
 
 
+@pytest.mark.parametrize('legacy', [False, True])
+def test_transfer_ciphertext_is_a_key_witness_and_blocks_reprovisioning(
+    isolated_home, keychain_only, legacy,
+):
+    import os
+
+    from daecore.transfer.contracts import Endpoint
+    from daecore.transfer.request import ReceiveRequestState, new_receive_request
+    from daecore.work import WorkArea
+
+    master = km.bootstrap_master()
+    request, private_key = new_receive_request(endpoint=Endpoint('127.0.0.1', 8765))
+    state = ReceiveRequestState.create(
+        isolated_home, km.derive_transfer_key(master.key), request=request,
+        private_key_pem=private_key, receive_file=isolated_home / 'receive.json',
+        receive_file_sha256='a' * 64,
+    )
+    try:
+        # The proof can borrow this actor's held request lease, without deadlock.
+        assert km.encrypted_artifacts_present(isolated_home)
+        assert km.resolve_master().key == master.key
+    finally:
+        state.close()
+    if legacy:
+        current_group = state.path.parent.parent
+        old_path = isolated_home / 'transfer' / request.request_id
+        old_path.parent.mkdir()
+        assert old_path.is_relative_to(isolated_home)
+        with WorkArea(isolated_home).open(current_group) as group:
+            os.replace(group.payload, old_path)
+            group.release()
+    before = len(keychain_only.writes)
+    km.provider_record_path().unlink()
+    keychain_only.entries.clear()  # The record and its durable key were both lost.
+    assert km.encrypted_artifacts_present(isolated_home)
+    with pytest.raises(km.KeyMaterialUnavailableError, match='no valid provider'):
+        km.bootstrap_master()
+    assert len(keychain_only.writes) == before
+
+
+def test_transfer_only_home_rejects_a_wrong_candidate_key(isolated_home, keychain_only):
+    from daecore.transfer.contracts import Endpoint
+    from daecore.transfer.request import ReceiveRequestState, new_receive_request
+
+    master = km.bootstrap_master()
+    request, private_key = new_receive_request(endpoint=Endpoint('127.0.0.1', 8765))
+    with ReceiveRequestState.create(
+        isolated_home, km.derive_transfer_key(master.key), request=request,
+        private_key_pem=private_key, receive_file=isolated_home / 'receive.json',
+        receive_file_sha256='a' * 64,
+    ):
+        assert km.resolve_master().key == master.key
+        writes = len(keychain_only.writes)
+        for account in keychain_only.entries:
+            keychain_only.entries[account] = (b'w' * 32).hex()
+        with pytest.raises(km.KeyMaterialUnavailableError, match='does not open'):
+            km.resolve_master()
+        assert len(keychain_only.writes) == writes
+
+
 def _write_meta(home, master: bytes) -> None:
     """Create a real encrypted meta store under ``master``."""
     from daecore.storage.encrypted import open_encrypted_db
@@ -23,6 +83,49 @@ def _write_meta(home, master: bytes) -> None:
     connection.execute('CREATE TABLE IF NOT EXISTS probe (id INTEGER PRIMARY KEY)')
     connection.commit()
     connection.close()
+
+
+def test_key_proof_reports_reader_contention_without_rejecting_the_key(isolated_home, keychain_only):
+    from daecore._exclusive_lock import acquire_lease
+    from daecore.transfer.contracts import Endpoint
+    from daecore.transfer.request import ReceiveRequestState, new_receive_request
+
+    master = km.bootstrap_master()
+    request, private_key = new_receive_request(endpoint=Endpoint('127.0.0.1', 8765))
+    with ReceiveRequestState.create(
+        isolated_home, km.derive_transfer_key(master.key), request=request,
+        private_key_pem=private_key, receive_file=isolated_home / 'receive.json',
+        receive_file_sha256='a' * 64,
+    ) as state:
+        group = state.path.parent.parent
+    before = len(keychain_only.writes)
+    with acquire_lease(group / '.lease.lock', exclusive=True, create=False):
+        with pytest.raises(km.KeyMaterialUnavailableError, match='could not access retained ciphertext'):
+            km.resolve_master()
+    assert km.resolve_master().key == master.key
+    assert len(keychain_only.writes) == before
+
+
+def test_witness_close_failure_preserves_the_proved_key(isolated_home, keychain_only, monkeypatch, caplog):
+    from daecore.storage import encrypted
+
+    master = km.bootstrap_master()
+    _write_meta(isolated_home, master.key)
+    original = encrypted.open_encrypted_db
+
+    class CloseFailure:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def close(self):
+            self.connection.close()
+            raise OSError('connection teardown failed after page verification')
+
+    monkeypatch.setattr(encrypted, 'open_encrypted_db', lambda *args, **kwargs: CloseFailure(original(*args, **kwargs)))
+    before = len(keychain_only.writes)
+    assert km.resolve_master().key == master.key
+    assert len(keychain_only.writes) == before
+    assert 'key witness connection cleanup failed (OSError)' in caplog.text
 
 
 def _write_index_generation(home, master: bytes):

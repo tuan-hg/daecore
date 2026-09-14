@@ -46,13 +46,6 @@ def short_lifetime(monkeypatch):
     monkeypatch.setattr('daecore.transfer.request.REQUEST_LIFETIME', timedelta(seconds=12))
 
 
-def _no_source_staging(homes: TransferHomes) -> bool:
-    transfer_dir = homes.source / 'transfer'
-    return not transfer_dir.exists() or not any(
-        path for path in transfer_dir.iterdir() if path.name != 'source-send.lock'
-    )
-
-
 def test_destination_with_memory_refuses_before_publishing_any_request(homes) -> None:
     homes.prepare_destination()
     homes.seed_destination_record()
@@ -132,7 +125,7 @@ def test_sender_decline_reads_nothing_and_the_request_expires(homes, short_lifet
 
     assert sent['ok'] is False and sent['refusal_code'] == 'approval_declined'
     assert '[snapshot]' not in sent['_stderr']
-    assert _no_source_staging(homes)
+    assert (not homes.source_staging_paths())
     assert outcome.refusal_code == 'request_expired'
     assert not homes.receive_file.exists()
     assert homes.pending_requests() == []
@@ -176,7 +169,7 @@ def test_modified_receive_file_is_refused_without_reading_the_source(homes, shor
 
     assert sent['refusal_code'] == 'receive_file_modified'
     assert '[validated]' not in sent['_stderr']
-    assert _no_source_staging(homes)
+    assert (not homes.source_staging_paths())
     assert outcome.refusal_code == 'request_expired'
     # The edited file is no longer the product-owned one, so it stays.
     assert homes.receive_file.exists()
@@ -199,7 +192,7 @@ def test_consumed_request_cannot_be_replayed(homes, tmp_path, short_lifetime) ->
     assert replay['refusal_code'] == 'endpoint_unreachable'
     assert '[snapshot]' in replay['_stderr']
     assert homes.store_sha256(homes.source) == source_before
-    assert _no_source_staging(homes)
+    assert (not homes.source_staging_paths())
 
     # A fresh destination listening on the same port holds a different
     # request key: the stale file pins the old certificate and never
@@ -216,7 +209,7 @@ def test_consumed_request_cannot_be_replayed(homes, tmp_path, short_lifetime) ->
     replayed = homes.finish_sender(second._replay)
     assert replayed['refusal_code'] == 'recipient_mismatch'
     assert '[snapshot]' in replayed['_stderr']
-    assert _no_source_staging(homes)
+    assert (not homes.source_staging_paths())
     assert late.refusal_code == 'request_expired'
 
 
@@ -258,7 +251,7 @@ def test_receive_file_naming_a_foreign_listener_is_refused_before_any_read(homes
 
     assert asked == [request.recipient_fingerprint]
     assert outcome.refusal_code in {'recipient_mismatch', 'endpoint_unreachable'}
-    assert _no_source_staging(homes)
+    assert (not homes.source_staging_paths())
 
 
 def test_source_staging_io_failure_is_a_typed_refusal(homes, monkeypatch) -> None:
@@ -291,7 +284,38 @@ def test_source_staging_io_failure_is_a_typed_refusal(homes, monkeypatch) -> Non
     assert outcome.refusal_code == 'source_not_ready'
     assert 'OSError' in outcome.detail
     assert outcome.recovery_command == 'daecore doctor --verbose'
-    assert _no_source_staging(homes)
+    assert (not homes.source_staging_paths())
+
+
+def test_request_close_failure_still_releases_the_receiver_lock(homes, monkeypatch):
+    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.transfer import receive_continuity
+    from daecore.transfer.request import ReceiveRequestState
+    from tests.transfer._harness import cli_operation
+
+    homes.prepare_destination()
+    original = ReceiveRequestState.close
+
+    def close_failure(state):
+        original(state)
+        raise OSError('request connection close failed')
+
+    def stop_after_publication(*_args):
+        monkeypatch.setattr(ReceiveRequestState, 'close', close_failure)
+        raise KeyboardInterrupt()
+
+    with homes.as_destination(), cli_operation('store import'):
+        from daecore.config import load_config
+
+        with pytest.raises(OSError, match='request connection close failed'):
+            receive_continuity(
+                load_config(), receive_file=homes.receive_file,
+                listen_host='127.0.0.1', listen_port=None,
+                approve_transfer=lambda _: True, on_request_ready=stop_after_publication,
+            )
+        lease = acquire_held_lock(homes.destination / 'transfer' / 'receive.lock')
+        assert lease is not None, 'request teardown left the receiver locked'
+        lease.release()
 
 
 def _interrupted_receiver(homes: TransferHomes) -> None:

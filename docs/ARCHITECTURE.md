@@ -121,6 +121,10 @@ Canonical restore and transfer keep rollback copies until verified completion.
 Reopening saves its verified maintenance manifest before clearing the startup
 barrier; cleanup uses that record and retries independently. The checkpoint
 engine owns canonical restoration; there is no separate raw-store restore path.
+Transfer request state retains encrypted resumable data under a reader lease.
+TLS files and source snapshots have separate short lifetimes. The same cleanup
+owner serves command and scheduled collection, preserving complete or published
+requests and refusing linked or conflicting storage locations.
 
 The dependency structure is an enforced invariant, not a convention:
 `tests/core/test_architecture_layering.py` walks every module-level import,

@@ -124,10 +124,9 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
         'ok': False,
         'detail': 'converted_records: expected 2, store holds 1',
     }
-    source_transfer_dir = homes.source / 'transfer'
-    assert not source_transfer_dir.exists() or {
-        path.name for path in source_transfer_dir.iterdir()
-    } <= {'source-send.lock'}
+    assert homes.source_staging_paths() == []
+    for kind in ('transfer-receive', 'transfer-tls', 'transfer-discard'):
+        assert not list((homes.destination / 'work').glob(f'{kind}-*'))
     assert homes.maintenance_status().active is False
 
     # Nothing under either home, the exchange directory, or the workspace

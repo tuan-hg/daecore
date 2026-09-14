@@ -1026,9 +1026,8 @@ class TransferHomes:
     def wait_for_listening(self, *, timeout: float = 60.0) -> str:
         """Block until the receiver's private state records the listening phase.
 
-        The receive file is published a moment before the encrypted state
-        commits, so a test that kills a listening receiver must wait for the
-        state, not merely for the file, or it kills the process mid-create.
+        Inspect the committed state through a reader lease. The live receiver
+        remains its writer until the attempt ends.
         """
         from daecore.security.key_material import derive_transfer_key
         from daecore.transfer.request import (
@@ -1042,7 +1041,7 @@ class TransferHomes:
         while time.monotonic() < deadline:
             for request_id in find_request_states(self.destination):
                 try:
-                    state = ReceiveRequestState.open(self.destination, key, request_id)
+                    state = ReceiveRequestState.open(self.destination, key, request_id, read_only=True)
                 except Exception:  # noqa: BLE001 - the state is still being created
                     continue
                 try:
@@ -1141,22 +1140,23 @@ class TransferHomes:
         from daecore.config import load_config
         from daecore.security.key_material import derive_transfer_key, resolve_master
         from daecore.transfer.snapshot import capture_source_snapshot
+        from daecore.work import WorkArea
 
         with self.as_source():
             config = load_config()
             master = resolve_master(config=config, home=self.source)
-            staging = self.root / 'rogue-staging.enc'
-            snapshot = capture_source_snapshot(
-                config,
-                request=request,
-                staging_path=staging,
-                transfer_key=derive_transfer_key(bytes(master.key)),
-                master_key=bytes(master.key),
-            )
-            try:
-                bodies = [body for _index, body in snapshot.staging.iter_chunks(0)]
-            finally:
-                snapshot.staging.remove()
+            with WorkArea(self.source).allocate('transfer-send', reason='test client captured its snapshot') as group:
+                snapshot = capture_source_snapshot(
+                    config,
+                    request=request,
+                    staging_path=group.payload,
+                    transfer_key=derive_transfer_key(bytes(master.key)),
+                    master_key=bytes(master.key),
+                )
+                try:
+                    bodies = [body for _index, body in snapshot.staging.iter_chunks(0)]
+                finally:
+                    snapshot.staging.close()
         return snapshot.manifest, bodies
 
     # -- inspection --------------------------------------------------------
@@ -1240,6 +1240,11 @@ class TransferHomes:
         from daecore.transfer.request import find_request_states
 
         return find_request_states(self.destination)
+
+    def source_staging_paths(self) -> list[Path]:
+        root = self.source / 'transfer'
+        legacy = [path for path in root.iterdir() if path.name != 'source-send.lock'] if root.exists() else []
+        return sorted([*legacy, *(self.source / 'work').glob('transfer-send-*')])
 
     @staticmethod
     def store_sha256(home: Path) -> str:

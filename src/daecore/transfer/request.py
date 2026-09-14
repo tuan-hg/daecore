@@ -14,13 +14,14 @@ import ipaddress
 import json
 import os
 import secrets
-import shutil
 import stat
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from daecore._exclusive_lock import LockHeldError
+from daecore.paths import TRANSFER_WORK_KIND, transfer_request_directory, transfer_state_paths
 from daecore.transfer.contracts import (
     RECEIVE_REQUEST_FORMAT,
     RECEIVE_REQUEST_VERSION,
@@ -37,6 +38,7 @@ from daecore.transfer.contracts import (
     parse_utc,
     sha256_hex,
 )
+from daecore.work import WorkArea, WorkError, WorkResult
 
 TRANSFER_DIRNAME = 'transfer'
 STATE_FILENAME = 'state.enc'
@@ -45,13 +47,23 @@ _MAX_RECEIVE_FILE_BYTES = 16 * 1024
 
 
 def transfer_root(home: Path) -> Path:
-    return Path(home) / TRANSFER_DIRNAME
+    root = Path(home).resolve() / TRANSFER_DIRNAME
+    try:
+        info = root.lstat()
+    except FileNotFoundError:
+        return root
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+        raise OSError('transfer root was linked or replaced')
+    return root
 
 
 def request_dir(home: Path, request_id: str) -> Path:
     if not is_hex64(request_id):
         raise TransferError('transfer request id is invalid')
-    return transfer_root(home) / request_id
+    try:
+        return transfer_request_directory(home, request_id)
+    except (ValueError, OSError) as exc:
+        raise TransferRefusal('destination_not_ready', str(exc)) from exc
 
 
 def state_path(home: Path, request_id: str) -> Path:
@@ -374,6 +386,7 @@ class ReceiveRequestState:
         from daecore.storage.encrypted import open_encrypted_db
 
         self.path = Path(path)
+        self._work_context = None
         self._conn = open_encrypted_db(
             self.path,
             key,
@@ -398,87 +411,138 @@ class ReceiveRequestState:
         receive_file: Path,
         receive_file_sha256: str,
     ) -> ReceiveRequestState:
-        target = state_path(home, request.request_id)
-        if target.exists():
+        area = WorkArea(home)
+        legacy = transfer_root(home) / request.request_id
+        request_dir(home, request.request_id)  # Refuse linked or conflicting locations.
+        if legacy.exists() or (area.root / f'{TRANSFER_WORK_KIND}-{request.request_id}').exists():
             raise TransferError('transfer request state already exists')
-        target.parent.mkdir(parents=True, exist_ok=False)
+        context = area.allocate(
+            TRANSFER_WORK_KIND, work_id=request.request_id,
+            reason='incomplete receive-state creation', reference=request.request_id,
+        )
         try:
-            os.chmod(target.parent, 0o700)
-        except OSError:
-            pass
-        state = cls(target, key, initialize=True)
-        state._set_many({
-            'schema_version': str(TRANSFER_STATE_SCHEMA),
-            'request_id': request.request_id,
-            'expires_at': format_utc(request.expires_at),
-            'host': request.endpoint.host,
-            'port': str(request.endpoint.port),
-            'certificate_der': base64.b64encode(request.certificate_der).decode('ascii'),
-            'certificate_sha256': request.certificate_sha256,
-            'recipient_fingerprint': request.recipient_fingerprint,
-            'private_key_pem': private_key_pem.decode('ascii'),
-            'receive_file_path': str(Path(receive_file).resolve(strict=False)),
-            'receive_file_sha256': receive_file_sha256,
-            'phase': PHASE_LISTENING,
-        })
-        return state
+            group = context.__enter__()
+        except LockHeldError as exc:
+            raise TransferRefusal('destination_busy', 'receive work is in use; retry when its owner is idle') from exc
+        except (WorkError, OSError) as exc:
+            raise TransferRefusal('destination_not_ready', 'receive work could not be allocated') from exc
+        state = None
+        try:
+            target = group.payload / STATE_FILENAME
+            target.parent.mkdir(mode=0o700)
+            state = cls(target, key, initialize=True)
+            state._set_many({
+                'schema_version': str(TRANSFER_STATE_SCHEMA),
+                'request_id': request.request_id,
+                'expires_at': format_utc(request.expires_at),
+                'host': request.endpoint.host,
+                'port': str(request.endpoint.port),
+                'certificate_der': base64.b64encode(request.certificate_der).decode('ascii'),
+                'certificate_sha256': request.certificate_sha256,
+                'recipient_fingerprint': request.recipient_fingerprint,
+                'private_key_pem': private_key_pem.decode('ascii'),
+                'receive_file_path': str(Path(receive_file).resolve(strict=False)),
+                'receive_file_sha256': receive_file_sha256,
+                'phase': PHASE_LISTENING,
+            })
+            group.retain('resumable', reason='receive request is pending', reference=request.request_id, deadline=request.expires_at.timestamp())
+            state._work_context = context
+            return state
+        except BaseException:
+            try:
+                if state is not None:
+                    state.close()
+            finally:
+                context.__exit__(None, None, None)
+            raise
 
     @classmethod
-    def open(cls, home: Path, key: bytes, request_id: str) -> ReceiveRequestState:
-        target = state_path(home, request_id)
-        if not target.is_file():
-            raise TransferRefusal(
-                'request_unknown',
-                'this installation holds no private state for that receive request',
-            )
-        # Read the version without applying writable PRAGMAs or current DDL.
-        # An older runtime must not alter a newer request merely by refusing it.
-        state = cls(target, key, mode='recovery-ro')
+    def open(cls, home: Path, key: bytes, request_id: str, *, read_only: bool = False,
+             timeout: float = 10.0) -> ReceiveRequestState:
+        if not is_hex64(request_id):
+            raise TransferError('transfer request id is invalid')
+        area = WorkArea(home)
+        target = state_path(area.home, request_id)
+        group_path = area.root / f'{TRANSFER_WORK_KIND}-{request_id}'
+        context = area.pin('transfer-read', request_id, reason='legacy request reader finished', timeout=timeout)
+        if group_path.exists():
+            context = (area.read_payload(group_path, timeout=timeout) if read_only
+                       else area.open(group_path, timeout=timeout))
         try:
-            stamp = state._get('schema_version')
-        except Exception as exc:
-            state.close()
-            raise TransferError(
-                'transfer request state is incomplete and has no readable schema stamp'
-            ) from exc
-        if stamp is None:
-            state.close()
-            raise TransferError('transfer request state is incomplete and has no schema stamp')
-        if stamp != str(TRANSFER_STATE_SCHEMA):
-            state.close()
-            raise TransferRefusal(
-                'request_state_version_unsupported',
-                f'transfer request state schema {stamp!r} is not supported; '
-                'the private state was left unchanged',
-            )
-        objects = {
-            (str(row['type']), str(row['name']))
-            for row in state._conn.execute(
-                "SELECT type, name FROM sqlite_master "
-                "WHERE name NOT LIKE 'sqlite_%'"
-            )
-        }
-        expected_objects = {('table', 'transfer_meta'), ('table', 'chunks')}
-        if objects != expected_objects:
-            state.close()
-            raise TransferError('transfer request state schema objects are incomplete or unexpected')
-        state.close()
-        state = cls(target, key)
-        if state._get('schema_version') != str(TRANSFER_STATE_SCHEMA):
-            state.close()
-            raise TransferRefusal(
-                'request_state_version_unsupported',
-                'transfer request state changed while it was opened; it was left unchanged',
-            )
-        if state._get('request_id') != request_id:
-            state.close()
-            raise TransferError('transfer request state names another request')
-        return state
+            context.__enter__()
+        except LockHeldError as exc:
+            raise TransferRefusal('destination_busy', 'another operation is using this receive request') from exc
+        except WorkError as exc:
+            raise TransferRefusal('destination_not_ready', f'the receive request ownership could not be verified: {exc}') from exc
+        state = None
+        try:
+            if state_path(area.home, request_id) != target:
+                raise TransferRefusal('destination_not_ready', 'receive state changed locations while being opened')
+            try:
+                info = target.lstat()
+            except FileNotFoundError:
+                raise TransferRefusal(
+                    'request_unknown',
+                    'this installation holds no private state for that receive request',
+                ) from None
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or getattr(info, 'st_file_attributes', 0) & 0x400):
+                raise TransferRefusal('destination_not_ready', 'receive state was linked or replaced')
+            # Read the version without applying writable PRAGMAs or current DDL.
+            # An older runtime must not alter a newer request merely by refusing it.
+            state = cls(target, key, mode='recovery-ro')
+            try:
+                stamp = state._get('schema_version')
+            except Exception as exc:
+                raise TransferError(
+                    'transfer request state is incomplete and has no readable schema stamp'
+                ) from exc
+            if stamp is None:
+                raise TransferError('transfer request state is incomplete and has no schema stamp')
+            if stamp != str(TRANSFER_STATE_SCHEMA):
+                raise TransferRefusal(
+                    'request_state_version_unsupported',
+                    f'transfer request state schema {stamp!r} is not supported; '
+                    'the private state was left unchanged',
+                )
+            objects = {
+                (str(row['type']), str(row['name']))
+                for row in state._conn.execute(
+                    "SELECT type, name FROM sqlite_master "
+                    "WHERE name NOT LIKE 'sqlite_%'"
+                )
+            }
+            expected_objects = {('table', 'transfer_meta'), ('table', 'chunks')}
+            if objects != expected_objects:
+                raise TransferError('transfer request state schema objects are incomplete or unexpected')
+            if not read_only:
+                state.close()
+                state = cls(target, key)
+            if state._get('schema_version') != str(TRANSFER_STATE_SCHEMA):
+                raise TransferRefusal(
+                    'request_state_version_unsupported',
+                    'transfer request state changed while it was opened; it was left unchanged',
+                )
+            if state._get('request_id') != request_id:
+                raise TransferError('transfer request state names another request')
+            state._work_context = context
+            return state
+        except BaseException:
+            try:
+                if state is not None:
+                    state.close()
+            finally:
+                if context is not None:
+                    context.__exit__(None, None, None)
+            raise
 
     def close(self) -> None:
         if self._conn is not None:
             self._conn.close()
             self._conn = None
+        if self._work_context is not None:
+            context, self._work_context = self._work_context, None
+            context.__exit__(None, None, None)
 
     def __enter__(self) -> ReceiveRequestState:
         return self
@@ -612,20 +676,87 @@ class ReceiveRequestState:
         return int(self._conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0])
 
 
-def remove_request_state(home: Path, request_id: str) -> None:
-    """Delete one request's private directory (key, staging, phase)."""
-    shutil.rmtree(request_dir(home, request_id), ignore_errors=False)
+class RequestCleanupPending(OSError):
+    """Keep the retry status and measured removals when request cleanup stops."""
+
+    def __init__(self, outcome: WorkResult):
+        self.outcome = outcome
+        super().__init__(f'receive cleanup remains pending: {outcome.reason}')
 
 
-def find_request_states(home: Path) -> list[str]:
-    root = transfer_root(home)
-    if not root.is_dir():
-        return []
-    return sorted(
-        entry.name
-        for entry in root.iterdir()
-        if entry.is_dir() and is_hex64(entry.name) and (entry / STATE_FILENAME).is_file()
-    )
+def remove_request_state(home: Path, request_id: str, *, timeout: float = 10.0) -> WorkResult:
+    """Release the final dependency; failed deletion remains scheduled work."""
+    if not is_hex64(request_id):
+        raise TransferError('transfer request id is invalid')
+    area = WorkArea(home)
+    try:
+        directory = request_dir(area.home, request_id)
+    except TransferRefusal as exc:
+        raise OSError(f'receive cleanup ownership could not be verified: {exc}') from exc
+    group_path = area.root / f'{TRANSFER_WORK_KIND}-{request_id}'
+    if group_path.exists():
+        try:
+            if area.retention(group_path) == 'ready':
+                outcome = area.collect_released(group_path)
+            else:
+                with area.open(group_path, timeout=timeout) as group:
+                    group.release(reason='receive request was consumed or explicitly abandoned')
+                outcome = group.cleanup
+            if outcome is None:
+                raise OSError('receive cleanup produced no removal result')
+            if outcome.status not in {'removed', 'absent'}:
+                raise RequestCleanupPending(WorkResult(directory, outcome.status, outcome.reason, outcome.bytes_removed))
+        except LockHeldError as exc:
+            raise RequestCleanupPending(WorkResult(directory, 'deferred', 'a request owner is active')) from exc
+        except WorkError as exc:
+            raise OSError(f'receive cleanup ownership could not be verified: {exc}') from exc
+        return WorkResult(directory, outcome.status, outcome.reason, outcome.bytes_removed)
+    # Existing request directories remain at their journal-bound paths until
+    # consumed. Their receive-lock owner authorizes this one final move.
+    legacy = transfer_root(area.home) / request_id
+    if not legacy.exists():
+        raise FileNotFoundError(legacy)
+    if legacy.is_symlink() or getattr(legacy.lstat(), 'st_file_attributes', 0) & 0x400:
+        raise OSError('legacy receive directory was replaced or linked')
+    # Do not borrow a reader pin here: removing needs a fresh exclusive lease.
+    try:
+        with area.pin('transfer-read', request_id, exclusive=True, reason='legacy request removal finished', timeout=timeout):
+            if request_dir(area.home, request_id) != directory:
+                raise OSError('legacy receive location changed during cleanup')
+            with area.allocate('transfer-discard', reason='legacy receive request released', reference=request_id, timeout=timeout) as group:
+                os.replace(legacy, group.payload)
+    except LockHeldError as exc:
+        raise RequestCleanupPending(WorkResult(directory, 'deferred', 'a request reader is active')) from exc
+    except (WorkError, TransferRefusal) as exc:
+        raise OSError(f'receive cleanup ownership could not be verified: {exc}') from exc
+    if group.cleanup is None:
+        raise OSError('receive cleanup produced no removal result')
+    if group.cleanup.status not in {'removed', 'absent'}:
+        raise RequestCleanupPending(WorkResult(directory, group.cleanup.status, group.cleanup.reason, group.cleanup.bytes_removed))
+    return WorkResult(directory, group.cleanup.status, group.cleanup.reason, group.cleanup.bytes_removed)
+
+
+def find_request_states(home: Path, *, on_error=None) -> list[str]:
+    requests = set()
+    area = WorkArea(home)
+    for state in transfer_state_paths(area.home, on_error=on_error):
+        try:
+            if state.parent.parent.parent == area.root:
+                group = state.parent.parent
+                if area.retention(group) == 'ready':
+                    continue
+                request_id = group.name.removeprefix(f'{TRANSFER_WORK_KIND}-')
+            else:
+                request_id = state.parent.name
+            # Resolve duplicates explicitly rather than picking one copy's phase.
+            if request_dir(area.home, request_id) / STATE_FILENAME != state:
+                raise TransferError('transfer request location changed during inspection')
+            requests.add(request_id)
+        except (OSError, RuntimeError, TransferRefusal) as exc:
+            if on_error is None:
+                raise
+            on_error(state, str(exc))
+    return sorted(requests)
 
 
 def remove_receive_file_if_owned(path: Path, expected_sha256: str) -> bool:
@@ -654,6 +785,7 @@ __all__ = [
     'STATE_FILENAME',
     'TRANSFER_DIRNAME',
     'ReceiveRequestState',
+    'RequestCleanupPending',
     'certificate_pem',
     'find_request_states',
     'generate_request_identity',

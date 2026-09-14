@@ -156,7 +156,7 @@ ALLOWED: dict[str, set[str]] = {
     # Continuity transfer publishes through the offline fence; its recovery
     # adapter binds the journal-bound rollback-snapshot primitives, while its
     # wire validator uses memory's canonical record/reference rules.
-    "transfer": {"memory", "operations"},
+    "transfer": {"memory", "operations", "work"},
     # operations: canonical-store and recovery-artifact guards on writers.
     "storage": {"assurance", "operations", "work"},
 }

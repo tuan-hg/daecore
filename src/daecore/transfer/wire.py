@@ -7,15 +7,14 @@ and chunk sizes are bounded before any allocation.
 """
 from __future__ import annotations
 
-import os
 import re
-import secrets
 import socket
 import ssl
 import struct
 from pathlib import Path
 from typing import Any
 
+from daecore._exclusive_lock import LockHeldError
 from daecore.transfer.contracts import (
     MAX_CHUNK_BYTES,
     MAX_FRAME_BYTES,
@@ -26,6 +25,7 @@ from daecore.transfer.contracts import (
     is_hex64,
     sha256_hex,
 )
+from daecore.work import WorkError
 
 FRAME_TYPES_FROM_SOURCE = frozenset({'hello', 'manifest', 'chunk', 'complete', 'refuse'})
 FRAME_TYPES_FROM_DESTINATION = frozenset({'welcome', 'accept', 'ack', 'receipt', 'refuse'})
@@ -45,7 +45,6 @@ _FRAME_FIELDS = {
 }
 _LENGTH = struct.Struct('>I')
 _IO_CHUNK = 64 * 1024
-_PRIVATE_TEMP = re.compile(r'^\.request-(?:key|cert)-[0-9a-f]{16}\.pem$')
 _REFUSAL_CODE = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _MAX_REFUSAL_REASON_CHARS = 512
 _MAX_REFUSAL_REPAIR_CHARS = 256
@@ -67,97 +66,25 @@ class PeerRefusal(TransferRefusal):
 # ---------------------------------------------------------------------------
 
 
-def server_context(certificate_pem: bytes, private_key_pem: bytes, *, private_dir: Path) -> ssl.SSLContext:
-    """Build the destination's TLS 1.3 server context.
+def server_context(
+    certificate_pem: bytes, private_key_pem: bytes, *, home: Path, request_id: str,
+) -> ssl.SSLContext:
+    """Load TLS 1.3 credentials under the request's separate scratch lifetime."""
+    from daecore.transfer.cleanup import temporary_tls_files
 
-    Python's TLS server context can load a private key only from a file, so
-    the key is materialized under ``private_dir`` with owner-only permissions
-    for the duration of one ``load_cert_chain`` call and unlinked immediately
-    afterwards. The durable copy stays inside the encrypted request state.
-    The mode bits are advisory on Windows, where the file relies on the access
-    control the Daecore home inherits from the user profile.
-    """
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.verify_mode = ssl.CERT_NONE
-    private_dir = Path(private_dir)
-    private_dir.mkdir(parents=True, exist_ok=True)
-    _remove_private_temp_residue(private_dir)
-    suffix = secrets.token_hex(8)
-    key_path = private_dir / f'.request-key-{suffix}.pem'
-    cert_path = private_dir / f'.request-cert-{suffix}.pem'
-    cleanup_failures: list[Path] = []
-    load_failure: BaseException | None = None
     try:
-        _write_private_file(key_path, private_key_pem)
-        _write_private_file(cert_path, certificate_pem)
-        context.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
-    except (OSError, ssl.SSLError, ValueError) as exc:
-        load_failure = exc
-    finally:
-        for path in (key_path, cert_path):
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                continue
-            except OSError:
-                cleanup_failures.append(path)
-    if cleanup_failures:
+        with temporary_tls_files(home, request_id, certificate_pem, private_key_pem) as (cert_path, key_path):
+            context.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+    except (OSError, ValueError, WorkError, LockHeldError) as exc:
         raise TransferRefusal(
             'destination_not_ready',
-            'the temporary TLS private material could not be removed; '
-            'the listener was not started'
-        )
-    if load_failure is not None:
-        raise TransferRefusal(
-            'destination_not_ready',
-            f'the request certificate could not be loaded ({type(load_failure).__name__}); '
+            f'the request certificate could not be loaded ({type(exc).__name__}); '
             'the listener was not started',
-        ) from load_failure
-    return context
-
-
-def _remove_private_temp_residue(private_dir: Path) -> None:
-    """Remove only exact product-owned TLS temp names left by a dead process."""
-    failures: list[Path] = []
-    try:
-        candidates = list(Path(private_dir).iterdir())
-    except OSError as exc:
-        raise TransferRefusal(
-            'destination_not_ready',
-            'the request directory cannot be checked for TLS key residue',
         ) from exc
-    for path in candidates:
-        if not _PRIVATE_TEMP.fullmatch(path.name):
-            continue
-        try:
-            if path.is_symlink() or not path.is_file():
-                failures.append(path)
-                continue
-            path.unlink()
-        except OSError:
-            failures.append(path)
-    if failures:
-        raise TransferRefusal(
-            'destination_not_ready',
-            'a temporary TLS private-key file could not be removed; '
-            'the listener was not started'
-        )
-
-
-def _write_private_file(path: Path, payload: bytes) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, 'wb') as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except BaseException:
-        try:
-            path.unlink()
-        except OSError:
-            pass
-        raise
+    return context
 
 
 def client_context(certificate_pem: bytes) -> ssl.SSLContext:

@@ -27,8 +27,10 @@ later recovery can undo.
 from __future__ import annotations
 
 import hashlib
+import logging
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -203,6 +205,13 @@ def encrypted_artifacts_present(home: Path | None = None) -> bool:
     not.
     """
     root = _home_root(home)
+    from daecore.paths import transfer_state_paths
+
+    try:
+        if transfer_state_paths(root):
+            return True
+    except OSError:
+        return True
     probes = (
         (root / '.keystore', '*.sealed'),
         (root, '*.enc'),
@@ -255,6 +264,7 @@ one.
 
 
 _ERASURE_DOMAIN = '/erasure'
+_TRANSFER_DOMAIN = '/transfer'
 
 
 def _ciphertext_witnesses(
@@ -294,6 +304,13 @@ def _ciphertext_witnesses(
         ) from exc
     for store in stores:
         add(store, store.parent.name)
+    from daecore.paths import transfer_state_paths
+
+    try:
+        for request in transfer_state_paths(home):
+            add(request, _TRANSFER_DOMAIN)
+    except OSError as exc:
+        raise KeyMaterialUnavailableError(f'cannot inspect transfer ciphertext under {home}: {exc}') from exc
     try:
         generations = sorted(home.glob('*.gen-*'), reverse=True)
     except OSError as exc:
@@ -334,6 +351,13 @@ def _ciphertext_witnesses(
 
 def _content_artifacts_present(home: Path, config=None) -> bool:
     """Whether content ciphertext exists, excluding provider material itself."""
+    from daecore.paths import transfer_state_paths
+
+    try:
+        if transfer_state_paths(home):
+            return True
+    except OSError:
+        return True
     probes = (
         (home, '*.enc'),
         (home / 'projects', '*/store.enc'),
@@ -370,6 +394,8 @@ def _key_for_witness(candidate: bytes, domain: str) -> bytes:
         return derive_erasure_ledger_key(candidate)
     if domain == _INDEX_DOMAIN:
         return derive_index_key(candidate)
+    if domain == _TRANSFER_DOMAIN:
+        return derive_transfer_key(candidate)
     return derive_project_key(candidate, domain)
 
 
@@ -414,18 +440,49 @@ def _proves_ciphertext(home: Path, candidate: bytes, config=None) -> bool:
     with _proof_lock:
         if fingerprint in _proved:
             return True
+    from daecore._exclusive_lock import LockHeldError
     from daecore.storage.encrypted import open_encrypted_db
+    from daecore.work import WorkArea, WorkError
 
+    unavailable = None
     for path, domain in witnesses:
         key = _key_for_witness(candidate, domain)
+        lease = nullcontext()
+        if domain == _TRANSFER_DOMAIN:
+            area = WorkArea(home)
+            lease = (
+                area.read_payload(path.parent.parent)
+                if path.parent.parent.parent == area.root
+                else area.pin('transfer-read', path.parent.name, reason='legacy request key proof finished')
+            )
+        proved = False
         try:
-            connection = open_encrypted_db(path, key, mode='recovery-ro')
-        except Exception:  # noqa: BLE001 — any failure means "not these bytes"
-            continue
-        connection.close()
+            with lease:
+                try:
+                    connection = open_encrypted_db(path, key, mode='recovery-ro')
+                except Exception:  # noqa: BLE001 — a torn witness may open for nobody
+                    continue
+                proved = True
+                try:
+                    connection.close()
+                except Exception as exc:  # noqa: BLE001 — the page read already proved the key
+                    logging.getLogger(__name__).warning(
+                        'key witness connection cleanup failed (%s)', type(exc).__name__,
+                    )
+        except (LockHeldError, WorkError, OSError) as exc:
+            if not proved:
+                unavailable = exc
+                continue
+            logging.getLogger(__name__).warning(
+                'key witness lease cleanup failed (%s)', type(exc).__name__,
+            )
         with _proof_lock:
             _proved.add(fingerprint)
         return True
+    if unavailable is not None:
+        raise KeyMaterialUnavailableError(
+            f'key verification could not access retained ciphertext ({type(unavailable).__name__}); retry when its owner is idle'
+        ) from unavailable
     return False
 
 

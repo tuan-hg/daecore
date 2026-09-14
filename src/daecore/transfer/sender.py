@@ -8,16 +8,17 @@ encrypted staging that is removed afterwards.
 """
 from __future__ import annotations
 
-import os
 import secrets
 import socket
 import ssl
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from daecore._exclusive_lock import LockHeldError
 from daecore.transfer.contracts import (
     SEND_WINDOW,
     ReceiveRequest,
@@ -28,7 +29,7 @@ from daecore.transfer.contracts import (
     transfer_fingerprint,
 )
 from daecore.transfer.receipt import identity_sha256, parse_wire_receipt
-from daecore.transfer.request import certificate_pem, read_receive_file, transfer_root
+from daecore.transfer.request import certificate_pem, read_receive_file
 from daecore.transfer.snapshot import (
     capture_source_snapshot,
     expected_publication_after_withholding,
@@ -44,6 +45,7 @@ from daecore.transfer.wire import (
     write_chunk,
     write_frame,
 )
+from daecore.work import WorkError
 
 Progress = Callable[[str, str], None]
 
@@ -91,10 +93,10 @@ def send_continuity(
             started=started,
             session=session,
         )
-    except (TransferRefusal, TransferError, OSError) as failure:
+    except (TransferRefusal, TransferError, OSError, WorkError, LockHeldError) as failure:
         if isinstance(failure, TransferRefusal):
             refusal = failure
-        elif isinstance(failure, OSError):
+        elif isinstance(failure, OSError | WorkError | LockHeldError):
             refusal = TransferRefusal(
                 'source_not_ready',
                 f'the source could not prepare encrypted transfer state '
@@ -160,13 +162,13 @@ def _send_approved(
     started: float,
     session: dict[str, Any],
 ) -> TransferOutcome:
-    from daecore.daemon.filelock import acquire_held_lock
     from daecore.memory.location import resolve_memory_store_location
     from daecore.security.key_material import (
         KeyMaterialUnavailableError,
         derive_transfer_key,
         resolve_master,
     )
+    from daecore.transfer.cleanup import sender_work
 
     home = resolve_memory_store_location(config).home
     try:
@@ -178,29 +180,41 @@ def _send_approved(
             repair='daecore doctor',
         ) from exc
     transfer_key = derive_transfer_key(bytes(master.key))
-    root = transfer_root(home)
-    root.mkdir(parents=True, exist_ok=True)
-    send_lock = acquire_held_lock(root / 'source-send.lock')
-    if send_lock is None:
-        raise TransferRefusal(
-            'source_busy',
-            'another continuity export is already reading this installation',
-        )
-    staging_path = root / (
-        f'send-{request.request_id}-{os.getpid()}-{secrets.token_hex(8)}.enc'
+    group = None
+    outcome = None
+    try:
+        with sender_work(home, request.request_id) as group:
+            outcome = _send_snapshot(
+                config, request, receive_file=receive_file, report=report,
+                timings=timings, started=started, session=session,
+                staging_path=group.payload / 'snapshot.enc',
+                transfer_key=transfer_key, master_key=bytes(master.key),
+            )
+    finally:
+        if group is not None and group.cleanup is not None and group.cleanup.status not in {'removed', 'absent'}:
+            session['cleanup_incomplete'] = (str(group.path),)
+    assert outcome is not None
+    return replace(
+        outcome,
+        cleanup_incomplete=outcome.cleanup_incomplete + tuple(session.get('cleanup_incomplete') or ()),
     )
 
+
+def _send_snapshot(
+    config: Any, request: ReceiveRequest, *, receive_file: Path, report: Progress,
+    timings: dict[str, float], started: float, session: dict[str, Any],
+    staging_path: Path, transfer_key: bytes, master_key: bytes,
+) -> TransferOutcome:
     tls: ssl.SSLSocket | None = None
     snapshot = None
     try:
-        _remove_sender_staging_residue(root)
         snapshot_started = time.perf_counter()
         snapshot = capture_source_snapshot(
             config,
             request=request,
             staging_path=staging_path,
             transfer_key=transfer_key,
-            master_key=bytes(master.key),
+            master_key=master_key,
         )
         timings['snapshot'] = _elapsed(snapshot_started)
         if request.is_expired():
@@ -251,7 +265,7 @@ def _send_approved(
         refuse_erasure_after_snapshot(
             config,
             snapshot,
-            master_key=bytes(master.key),
+            master_key=master_key,
         )
         tls.settimeout(FRAME_TIMEOUT_SECONDS)
         first_frame = time.perf_counter()
@@ -260,7 +274,7 @@ def _send_approved(
         refuse_erasure_after_snapshot(
             config,
             snapshot,
-            master_key=bytes(master.key),
+            master_key=master_key,
         )
         write_frame(
             tls, 'complete', request.request_id,
@@ -281,11 +295,7 @@ def _send_approved(
             manifest_digest=str(session['manifest_digest']),
         )
         published_counts = _require_exact_publication(snapshot, summary)
-        cleanup = snapshot.staging.remove()
-        snapshot = None
-        if cleanup:
-            session['cleanup_incomplete'] = cleanup
-        combined_cleanup = tuple(cleanup) + tuple(
+        combined_cleanup = tuple(
             f'destination:{item}' for item in summary.cleanup_incomplete
         )
         return TransferOutcome(
@@ -341,53 +351,9 @@ def _send_approved(
                 tls.close()
             except OSError:
                 pass
-        cleanup: tuple[str, ...]
         if snapshot is not None:
-            cleanup = snapshot.staging.remove()
-        else:
-            failures: list[str] = []
-            for candidate in (staging_path, Path(str(staging_path) + '-wal'), Path(str(staging_path) + '-shm')):
-                try:
-                    candidate.unlink()
-                except FileNotFoundError:
-                    pass
-                except OSError:
-                    failures.append(str(candidate))
-            cleanup = tuple(failures)
-        if cleanup:
-            session['cleanup_incomplete'] = cleanup
-        send_lock.release()
+            snapshot.staging.close()
 
-
-def _remove_sender_staging_residue(root: Path) -> None:
-    """Reclaim only encrypted staging names while the one-source lock is held."""
-    failures: list[str] = []
-    for candidate in root.glob('send-*.enc*'):
-        name = candidate.name
-        base = name.removesuffix('-wal').removesuffix('-shm')
-        parts = base.removesuffix('.enc').split('-')
-        if (
-            len(parts) != 4
-            or parts[0] != 'send'
-            or len(parts[1]) != 64
-            or not parts[2].isdigit()
-            or len(parts[3]) != 16
-            or any(ch not in '0123456789abcdef' for ch in parts[1] + parts[3])
-        ):
-            continue
-        try:
-            if candidate.is_symlink() or not candidate.is_file():
-                failures.append(str(candidate))
-            else:
-                candidate.unlink()
-        except OSError:
-            failures.append(str(candidate))
-    if failures:
-        raise TransferRefusal(
-            'source_not_ready',
-            'encrypted staging from an earlier export could not be removed',
-            repair='daecore doctor',
-        )
 
 
 def _seconds_until(expires_at: datetime) -> float:

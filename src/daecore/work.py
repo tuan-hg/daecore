@@ -850,17 +850,21 @@ class WorkArea:
         return self._read(path)['state']
 
     @contextlib.contextmanager
-    def pin(self, kind: str, work_id: str, *, reason: str, exclusive: bool = False) -> Iterator[None]:
+    def pin(self, kind: str, work_id: str, *, reason: str, exclusive: bool = False,
+            timeout: float = 10.0) -> Iterator[None]:
         """Protect an external artifact; exclusive pins exclude every reader."""
         path = self.root / f'{kind}-{work_id}'
         # A final reader can remove the old pin while this caller is joining.
         # Retry that turnover without treating a missing pin as missing data.
+        deadline = time.monotonic() + max(0.0, timeout)
         for _attempt in range(3):
-            context = self._reader(path, pin=True, exclusive=exclusive)
+            remaining = max(0.0, deadline - time.monotonic())
+            context = self._reader(path, pin=True, exclusive=exclusive, timeout=remaining)
             try:
                 context.__enter__()
             except FileNotFoundError:
-                context = self.allocate(kind, work_id=work_id, reason=reason, exclusive=exclusive)
+                context = self.allocate(kind, work_id=work_id, reason=reason, exclusive=exclusive,
+                                        timeout=max(0.0, deadline - time.monotonic()))
                 try:
                     context.__enter__()
                 except FileExistsError:
@@ -873,17 +877,18 @@ class WorkArea:
         raise LockHeldError('external readers are changing; retry the operation')
 
     @contextlib.contextmanager
-    def read_payload(self, path: Path) -> Iterator[Path]:
+    def read_payload(self, path: Path, *, timeout: float = 10.0) -> Iterator[Path]:
         """Hold an independent reader that may outlive the producing owner."""
-        with self._reader(path) as payload:
+        with self._reader(path, timeout=timeout) as payload:
             yield payload
 
     @contextlib.contextmanager
-    def _reader(self, path: Path, *, pin: bool = False, exclusive: bool = False) -> Iterator[Path]:
+    def _reader(self, path: Path, *, pin: bool = False, exclusive: bool = False,
+                timeout: float = 10.0) -> Iterator[Path]:
         path = Path(path).absolute()
         if path.parent != self.root or not _GROUP.fullmatch(path.name):
             raise WorkError('reader is outside this work area')
-        with self._guard():
+        with self._guard(deadline=time.monotonic() + max(0.0, timeout)):
             lease = self._lease(path.name, exclusive=exclusive)
             lease.__enter__()
             try:
@@ -902,7 +907,12 @@ class WorkArea:
             lease.__exit__(None, None, None)
             # The final reader can finish a release deferred by its writer.
             try:
-                self._collect_one(path, _Budget(4096, time.monotonic() + 2.0))
+                # Readers of retained data cannot release it. Nested pins and
+                # other live readers also make removal futile; the collector
+                # rechecks exclusion if this cheap probe finds no reader.
+                if (self.retention(path) == 'ready'
+                        and not exclusive_lock_held(path / '.lease.lock')):
+                    self._collect_one(path, _Budget(4096, time.monotonic() + 2.0))
             except (OSError, WorkError, LockHeldError):
                 pass  # Scheduled cleanup owns retries and their diagnostics.
 

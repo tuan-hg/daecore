@@ -254,7 +254,7 @@ def _publication_recorded(config: Any, home: Path, request_id: str) -> bool:
 
     try:
         master = resolve_master(config=config, home=home)
-        state = ReceiveRequestState.open(home, derive_transfer_key(bytes(master.key)), request_id)
+        state = ReceiveRequestState.open(home, derive_transfer_key(bytes(master.key)), request_id, read_only=True)
     except (KeyMaterialUnavailableError, TransferError, TransferRefusal, OSError):
         return False
     except Exception:  # noqa: BLE001 - an unreadable encrypted state proves no publication

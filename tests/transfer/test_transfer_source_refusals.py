@@ -18,15 +18,6 @@ def _short_lifetime(monkeypatch):
     monkeypatch.setattr('daecore.transfer.request.REQUEST_LIFETIME', timedelta(seconds=12))
 
 
-def _staging_left(homes: TransferHomes) -> list[str]:
-    transfer_dir = homes.source / 'transfer'
-    return (
-        sorted(p.name for p in transfer_dir.iterdir() if p.name != 'source-send.lock')
-        if transfer_dir.exists()
-        else []
-    )
-
-
 def test_a_held_record_refuses_the_transfer_and_names_the_repair(homes) -> None:
     seeded = homes.seed_source()
     homes.prepare_destination()
@@ -38,7 +29,7 @@ def test_a_held_record_refuses_the_transfer_and_names_the_repair(homes) -> None:
     assert sent['refusal_code'] == 'source_state_inconsistent'
     assert sent['recovery_command'] == 'daecore doctor --verbose'
     assert 'held' in sent['detail']
-    assert _staging_left(homes) == []
+    assert homes.source_staging_paths() == []
     assert homes.store_sha256(homes.source) == before
     assert outcome.refusal_code == 'request_expired'
     assert homes.read_store(homes.destination, DESTINATION_USER)['provisioned'] is False
@@ -56,7 +47,7 @@ def test_a_malformed_record_refuses_the_transfer_and_names_the_repair(homes) -> 
     assert sent['refusal_code'] == 'source_state_inconsistent'
     assert sent['recovery_command'] == 'daecore doctor --verbose'
     assert 'malformed' in sent['detail']
-    assert _staging_left(homes) == []
+    assert homes.source_staging_paths() == []
     assert homes.store_sha256(homes.source) == before
     assert outcome.refusal_code == 'request_expired'
     assert homes.read_store(homes.destination, DESTINATION_USER)['provisioned'] is False
@@ -78,7 +69,7 @@ def test_an_owned_lifecycle_event_on_a_native_record_refuses_the_transfer(homes)
     assert sent['refusal_code'] == 'source_state_inconsistent'
     assert 'reaffirmed' in sent['detail']
     assert sent['recovery_command'] == 'daecore doctor --verbose'
-    assert _staging_left(homes) == []
+    assert homes.source_staging_paths() == []
     assert homes.store_sha256(homes.source) == before
     assert outcome.refusal_code == 'request_expired'
     assert homes.read_store(homes.destination, DESTINATION_USER)['provisioned'] is False
@@ -93,7 +84,7 @@ def test_an_imported_family_mid_disconnect_refuses_the_transfer(homes) -> None:
 
     assert sent['refusal_code'] == 'source_state_inconsistent'
     assert sent['recovery_command'] == 'daecore sync disconnect codex'
-    assert _staging_left(homes) == []
+    assert homes.source_staging_paths() == []
     assert outcome.refusal_code == 'request_expired'
 
 
@@ -108,7 +99,7 @@ def test_a_scheduled_erasure_refuses_the_transfer_until_it_runs(homes) -> None:
 
     assert sent['refusal_code'] == 'source_erasure_pending'
     assert sent['recovery_command'] == 'daecore forget status'
-    assert _staging_left(homes) == []
+    assert homes.source_staging_paths() == []
     assert homes.store_sha256(homes.source) == before
     assert outcome.refusal_code == 'request_expired'
     assert homes.read_store(homes.destination, DESTINATION_USER)['provisioned'] is False
@@ -138,7 +129,7 @@ def test_unapplied_erasure_markers_refuse_the_transfer_until_the_store_converges
     assert sent['refusal_code'] == 'source_erasure_pending'
     assert 'not been applied' in sent['detail']
     assert sent['recovery_command'] == 'daecore forget status'
-    assert _staging_left(homes) == []
+    assert homes.source_staging_paths() == []
     assert homes.store_sha256(homes.source) == before
     assert outcome.refusal_code == 'request_expired'
 

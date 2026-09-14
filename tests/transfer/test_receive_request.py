@@ -173,8 +173,8 @@ def test_source_finishes_snapshot_before_opening_the_network(monkeypatch, tmp_pa
     order: list[str] = []
 
     class _Staging:
-        def remove(self):
-            return ()
+        def close(self):
+            pass
 
     manifest = TransferManifest(
         request_id=request.request_id,
@@ -493,6 +493,7 @@ def test_private_request_state_never_stores_the_key_in_the_clear(tmp_path) -> No
     target = tmp_path / 'receive.json'
     digest = publish_receive_file(target, request)
     key = b'k' * 32
+    private_chunk = b'private-transfer-chunk-fd96d761ec444a3dba4b9f29993d63ac'
     home = tmp_path / 'home'
     home.mkdir()
 
@@ -508,7 +509,7 @@ def test_private_request_state_never_stores_the_key_in_the_clear(tmp_path) -> No
         assert state.private_key_pem() == private_key
         assert state.phase == 'listening'
         assert state.next_chunk_index() == 0
-        state.store_chunk(0, 'c' * 64, b'payload')
+        state.store_chunk(0, 'c' * 64, private_chunk)
         assert state.next_chunk_index() == 1
     finally:
         state.close()
@@ -516,7 +517,7 @@ def test_private_request_state_never_stores_the_key_in_the_clear(tmp_path) -> No
     for path in home.rglob('*'):
         if path.is_file():
             assert b'PRIVATE KEY' not in path.read_bytes(), path
-            assert b'payload' not in path.read_bytes(), path
+            assert private_chunk not in path.read_bytes(), path
 
     from daecore.storage.encrypted import EncryptedDbUnavailable
 
@@ -538,7 +539,7 @@ def test_tls_private_temp_cleanup_failure_aborts_then_self_heals(monkeypatch, tm
     original_unlink = Path.unlink
 
     def _refuse_key_unlink(path: Path, *args, **kwargs):
-        if path.name.startswith('.request-key-'):
+        if path.name == 'key.pem':
             raise PermissionError('held by scanner')
         return original_unlink(path, *args, **kwargs)
 
@@ -547,18 +548,19 @@ def test_tls_private_temp_cleanup_failure_aborts_then_self_heals(monkeypatch, tm
         server_context(
             certificate_pem(request.certificate_der),
             private_key,
-            private_dir=private_dir,
+            home=private_dir, request_id=request.request_id,
         )
     assert refused.value.code == 'destination_not_ready'
-    assert any(path.name.startswith('.request-key-') for path in private_dir.iterdir())
+    assert list(private_dir.glob('work/transfer-tls-*/payload/key.pem'))
 
     monkeypatch.setattr(Path, 'unlink', original_unlink)
     server_context(
         certificate_pem(request.certificate_der),
         private_key,
-        private_dir=private_dir,
+        home=private_dir, request_id=request.request_id,
     )
-    assert list(private_dir.iterdir()) == []
+    assert not list(private_dir.glob('work/transfer-tls-*'))
+    assert not list(private_dir.rglob('*.pem'))
 
 
 def test_wire_receipt_requires_exact_verified_publication_identity() -> None:

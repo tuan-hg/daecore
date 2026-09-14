@@ -204,10 +204,12 @@ def receive_continuity(
             cleanup_incomplete=tuple(session.cleanup_incomplete) if session is not None else (),
         )
     finally:
-        if session is not None and session.state is not None:
-            session.state.close()
-        if session is not None and session.receive_lock is not None:
-            session.receive_lock.release()
+        try:
+            if session is not None and session.state is not None:
+                session.state.close()
+        finally:
+            if session is not None and session.receive_lock is not None:
+                session.receive_lock.release()
 
 
 # ---------------------------------------------------------------------------
@@ -291,7 +293,7 @@ def _published_request_pending(config: Any, home: Path, receive_file: Path) -> b
     target = receive_file.resolve(strict=False)
     for request_id in find_request_states(home):
         try:
-            state = ReceiveRequestState.open(home, key, request_id)
+            state = ReceiveRequestState.open(home, key, request_id, read_only=True)
         except Exception:  # noqa: BLE001 - unreadable state cannot explain the population
             continue
         try:
@@ -404,7 +406,7 @@ def _create_request(session: _Session, *, listen_host: str, listen_port: int | N
             published_sha = publish_receive_file(session.receive_file, request)
             if published_sha != sha:
                 raise TransferError('published receive file digest changed unexpectedly')
-        except BaseException:
+        except BaseException as failure:
             if session.state is not None:
                 session.state.close()
                 session.state = None
@@ -412,6 +414,8 @@ def _create_request(session: _Session, *, listen_host: str, listen_port: int | N
                 remove_request_state(session.home, request.request_id)
             except FileNotFoundError:
                 pass
+            except (OSError, TransferRefusal) as cleanup_failure:
+                failure.add_note(f'receive creation cleanup remains pending ({type(cleanup_failure).__name__})')
             raise
     except BaseException:
         listener.close()
@@ -522,7 +526,8 @@ def _listen(session: _Session, listener: socket.socket) -> TransferOutcome:
     context = server_context(
         certificate_pem(request.certificate_der),
         state.private_key_pem(),
-        private_dir=request_dir(session.home, request.request_id),
+        home=session.home,
+        request_id=request.request_id,
     )
     listener.settimeout(ACCEPT_POLL_SECONDS)
     listener_faults = 0

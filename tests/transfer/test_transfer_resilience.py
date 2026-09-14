@@ -513,10 +513,12 @@ def test_a_failed_rollback_leaves_journaled_recovery_that_the_next_run_repairs(h
     'crash_at',
     [
         'transfer-received-pre-publish',
+        'transfer-before-snapshot',
         'transfer-published-pre-index',
         'transfer-indexed-pre-verify',
         'transfer-verified-pre-seal',
         'transfer-sealed-pre-reopen',
+        'maintenance-selected-before-reopen',
         'transfer-reopened-pre-receipt',
         'transfer-reopened-pre-consume',
     ],
@@ -555,6 +557,8 @@ def test_a_destination_that_dies_mid_publication_recovers_and_finishes_on_the_ne
     assert homes.index_memory_ids(homes.destination, DESTINATION_USER) == current
     assert homes.pending_requests() == []
     assert not homes.receive_file.exists()
+
+    assert not list((homes.destination / 'work').glob('transfer-rollback-*'))
 
 
 def test_a_reopen_failure_after_the_seal_rolls_forward_on_the_next_run(homes) -> None:

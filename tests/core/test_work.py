@@ -660,6 +660,32 @@ def test_a_reader_does_not_release_its_owner(tmp_path):
     assert area.collect()[0].status == 'retained'
 
 
+def test_reader_exit_does_not_wait_for_unrelated_collection(tmp_path):
+    import time
+
+    from daecore._exclusive_lock import acquire_lease
+
+    area = WorkArea(tmp_path)
+    with area.allocate('receive', state='resumable', reason='pending') as group:
+        group.payload.write_bytes(b'keep')
+    reader = area.read_payload(group.path)
+    assert reader.__enter__().read_bytes() == b'keep'
+    with acquire_lease(area.root / '.allocation.lock', exclusive=True):
+        started = time.monotonic()
+        reader.__exit__(None, None, None)
+        assert time.monotonic() - started < 1.0
+    with area.pin('external-read', 'd' * 32, reason='reader finished'):
+        reader = area.pin('external-read', 'd' * 32, reason='reader finished')
+        reader.__enter__()
+        with acquire_lease(area.root / '.allocation.lock', exclusive=True):
+            started = time.monotonic()
+            reader.__exit__(None, None, None)
+            assert time.monotonic() - started < 1.0
+    with area.open(group.path) as owner:
+        owner.release()
+    assert not group.path.exists()
+
+
 def test_readers_can_join_a_live_writer_and_outlive_its_release(tmp_path):
     area = WorkArea(tmp_path)
     with area.allocate('receive', state='resumable', reason='pending', work_id='a' * 32) as group:
