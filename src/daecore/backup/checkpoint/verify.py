@@ -55,9 +55,9 @@ def checkpoint_access(checkpoint: Path | str, *, removing: bool = False):
     """
     key = os.path.normcase(str(Path(checkpoint).resolve()))
     identity = hashlib.sha256(key.encode('utf-8')).hexdigest()
-    area = WorkArea(_scratch_parent(None))
     with contextlib.ExitStack() as stack:
         try:
+            area = WorkArea(_scratch_parent(None, create=True))
             if removing:
                 stack.enter_context(acquire_exclusive(area.home / '.verify.lock'))
             stack.enter_context(area.pin(
@@ -478,10 +478,38 @@ def _canonical_project_row_count(conn: Any) -> int:
     return total
 
 
-def _scratch_parent(scratch_root: Path | str | None) -> Path:
+def _scratch_parent(scratch_root: Path | str | None, *, create: bool = False) -> Path:
     if scratch_root is not None:
         return Path(scratch_root)
-    return Path(tempfile.gettempdir()) / "daecore-checkpoint-verification"
+    legacy = Path(tempfile.gettempdir()) / 'daecore-checkpoint-verification'
+    uid = os.getuid() if hasattr(os, 'getuid') else None
+    parent = legacy if uid is None else legacy.with_name(f'{legacy.name}-{uid}')
+    if uid is not None and not os.path.lexists(parent) and os.path.lexists(legacy):
+        # Keep an existing same-user reader's lock location during adoption.
+        # A different user's legacy directory is never adopted or inspected.
+        if legacy.lstat().st_uid == uid:
+            parent = legacy
+    if create:
+        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        info = parent.lstat()
+    except FileNotFoundError:
+        return parent
+    if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
+            or uid is not None and (info.st_uid != uid or info.st_mode & 0o022)):
+        raise CheckpointError('checkpoint verification directory is not owned and protected')
+    if uid is not None and info.st_mode & 0o077:
+        # Older same-user roots inherited the umask. Tighten the actual owned
+        # directory without following a replacement link or moving live locks.
+        descriptor = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            current = os.fstat(descriptor)
+            if (current.st_dev, current.st_ino, current.st_uid) != (info.st_dev, info.st_ino, uid):
+                raise CheckpointError('checkpoint verification directory changed')
+            os.fchmod(descriptor, 0o700)
+        finally:
+            os.close(descriptor)
+    return parent
 
 
 def _verify_checkpoint(
@@ -503,10 +531,10 @@ def _verify_checkpoint(
         if has_encrypted_state and (master_key is None or len(master_key) != 32):
             raise CheckpointError("a 32-byte master key is required to verify this checkpoint")
 
-        parent = _scratch_parent(scratch_root)
-        parent.mkdir(parents=True, exist_ok=True)
-        lock_path = parent / ".verify.lock"
         try:
+            parent = _scratch_parent(scratch_root, create=True)
+            parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            lock_path = parent / ".verify.lock"
             lock_context = acquire_exclusive(
                 lock_path,
                 contention_message="another checkpoint scratch verification is active",
@@ -563,7 +591,8 @@ def _verify_checkpoint(
                 # visible instead of making verification claim that cleanup passed.
                 deadline = time.monotonic() + 30.0
                 while (cleanup is not None and cleanup.status == 'deferred'
-                       and cleanup.bytes_removed > 0 and time.monotonic() < deadline):
+                       and (cleanup.bytes_removed > 0 or cleanup.entries_removed > 0)
+                       and time.monotonic() < deadline):
                     cleanup = area.collect_released(work.path, seconds=max(0.0, deadline - time.monotonic()))
                 removed = cleanup is not None and cleanup.status in {'removed', 'absent'}
                 if not removed:

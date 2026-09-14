@@ -55,7 +55,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility='exact', disposition='current',
+        kind='persisted-schema', compatibility='drain-v1-pending', disposition='current',
         test_owner='tests/storage/test_janitor.py', rows={
             'src/daecore/storage/janitor.py:_AUDIT_SCHEMA_VERSION': 'storage.pending-prune-audit',
         },
@@ -722,6 +722,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         "src/daecore/storage/assurance_provider.py:default:provider_version='2'": 1,
     }),
     **_literal_group(disposition='backup-custody', rows={
+        'src/daecore/storage/janitor.py:reader:schema=1': 1,
         'src/daecore/backup/checkpoint/engine.py:reader:version=1': 1,
         'src/daecore/backup/checkpoint/restore.py:writer:schema_version=1': 2,
         'src/daecore/backup/checkpoint/verify.py:reader:version=1': 1,

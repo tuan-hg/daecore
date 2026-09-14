@@ -1081,8 +1081,9 @@ class CanonicalCheckpointEngine:
         except (OSError, CheckpointError) as exc:
             return (WorkResult(self.managed_root, 'failed', str(exc)),)
         inventory, outcomes = self._managed_inventory()
-        if any(item.status in {'failed', 'deferred'} for item in outcomes):
-            return outcomes
+        # Adding checkpoints can displace a retained choice, but cannot make an
+        # already excluded entry necessary. A partial census therefore permits
+        # removing its excluded entries while keeping every uncertain artifact.
         keep = retained_checkpoint_ids(inventory, now=now)
         candidates = [item for item in inventory if item.checkpoint_id not in keep]
         results = list(outcomes)
@@ -1105,7 +1106,7 @@ class CanonicalCheckpointEngine:
                         results.append(WorkResult(source, 'changed', 'checkpoint changed during retention'))
                         continue
                     area = WorkArea.for_publication(self.home, source)
-                    with area.allocate('checkpoint-prune', reason='outside the managed checkpoint recovery ring', reference=entry.checkpoint_id) as work:
+                    with area.allocate('checkpoint-prune', reason='outside the managed checkpoint recovery ring', reference=entry.checkpoint_id, timeout=0) as work:
                         os.replace(source, work.payload)
                         from daecore.testing.crashpoints import crashpoint
                         crashpoint('checkpoint-prune-detached')

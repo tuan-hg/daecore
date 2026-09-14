@@ -99,7 +99,8 @@ def test_verification_reports_failed_scratch_removal_and_the_collector_retries(t
     assert not list((scratch / 'work').glob('checkpoint-verify-*'))
 
 
-def test_verification_finishes_scratch_larger_than_a_background_cleanup_page(tmp_path, monkeypatch):
+@pytest.mark.parametrize('payload', [b'', b'x'])
+def test_verification_finishes_scratch_larger_than_a_background_cleanup_page(tmp_path, monkeypatch, payload):
     checkpoint, scratch = tmp_path / 'checkpoint', tmp_path / 'scratch'
     write_empty_managed_checkpoint(checkpoint, 'cp-test', datetime.now(UTC), 'a' * 64)
     make_directory = Path.mkdir
@@ -108,7 +109,7 @@ def test_verification_finishes_scratch_larger_than_a_background_cleanup_page(tmp
         result = make_directory(path, *args, **kwargs)
         if path.name == 'payload' and path.is_relative_to(scratch):
             for index in range(4200):
-                (path / f'scratch-{index}').write_bytes(b'x')
+                (path / f'scratch-{index}').write_bytes(payload)
         return result
 
     monkeypatch.setattr(Path, 'mkdir', large_scratch)
@@ -165,7 +166,7 @@ def test_unrelated_files_do_not_hide_old_checkpoint_scratch(tmp_path):
 
 
 @pytest.mark.usefixtures('artifact_prune_authority')
-def test_incomplete_checkpoint_inventory_never_prunes_from_a_partial_ring(tmp_path, monkeypatch):
+def test_incomplete_inventory_keeps_known_and_unseen_recovery_choices(tmp_path, monkeypatch):
     from daecore.backup.checkpoint import engine as checkpoint_engine
 
     engine = checkpoint_engine.CanonicalCheckpointEngine(tmp_path / 'home', None)
@@ -178,3 +179,71 @@ def test_incomplete_checkpoint_inventory_never_prunes_from_a_partial_ring(tmp_pa
     assert any(item.status == 'deferred' for item in results)
     assert not any(item.status == 'removed' for item in results)
     assert len(list(engine.managed_root.glob('cp-*'))) == 8
+
+
+@pytest.mark.usefixtures('artifact_prune_authority')
+@pytest.mark.parametrize('fault', ['census-limit', 'invalid-manifest'])
+def test_uncertain_checkpoint_does_not_block_proven_excess_removal(tmp_path, monkeypatch, fault):
+    from daecore.backup.checkpoint import engine as checkpoint_engine
+    from daecore.backup.checkpoint.contracts import retained_checkpoint_ids
+
+    engine = checkpoint_engine.CanonicalCheckpointEngine(tmp_path / 'home', None)
+    now = datetime.now(UTC)
+    for index in range(8):
+        write_empty_managed_checkpoint(engine.managed_root / f'cp-{index}', f'cp-{index}',
+                                       now - timedelta(days=index * 10), f'{index + 1:064x}')
+    complete = engine.managed_inventory()
+    protected = retained_checkpoint_ids(complete, now=now)
+    before = {entry.path: (entry.path / 'manifest.json').read_bytes() for entry in complete
+              if entry.checkpoint_id in protected}
+    if fault == 'census-limit':
+        monkeypatch.setattr(checkpoint_engine, '_MAX_CHECKPOINT_CENSUS', 7)
+    else:
+        broken = engine.managed_root / 'cp-broken'
+        write_empty_managed_checkpoint(broken, 'cp-broken', now, 'f' * 64)
+        (broken / 'manifest.json').write_bytes(b'not a checkpoint manifest')
+    results = checkpoint_engine.collect_checkpoint_artifacts(engine.home)
+    assert any(item.status == ('deferred' if fault == 'census-limit' else 'failed') for item in results)
+    assert any(item.status == 'removed' for item in results)
+    assert all((path / 'manifest.json').read_bytes() == original for path, original in before.items())
+    if fault == 'invalid-manifest':
+        assert (broken / 'manifest.json').read_bytes() == b'not a checkpoint manifest'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='native POSIX owner and mode checks')
+@pytest.mark.parametrize('legacy', [False, True])
+def test_default_checkpoint_controls_are_private_and_preserve_existing_lock_locations(tmp_path, monkeypatch, legacy):
+    import stat
+
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
+    old = tmp_path / 'daecore-checkpoint-verification'
+    if legacy:
+        old.mkdir(mode=0o755)
+    expected = old if legacy else old.with_name(f'{old.name}-{os.getuid()}')
+    with checkpoint_access(tmp_path / 'checkpoint'):
+        assert expected.is_dir()
+        assert stat.S_IMODE(expected.stat().st_mode) == 0o700
+    assert not list((expected / 'work').glob('checkpoint-read-*'))
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='native Windows directory junctions')
+def test_default_checkpoint_controls_refuse_a_linked_temporary_parent(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'untouched').write_bytes(b'keep')
+    link = tmp_path / 'daecore-checkpoint-verification'
+    def quote(path):
+        return "'" + str(path).replace("'", "''") + "'"
+    child = subprocess.run([
+        'powershell', '-NoProfile', '-NonInteractive', '-Command',
+        f'New-Item -ItemType Junction -Path {quote(link)} -Target {quote(outside)} | Out-Null',
+    ], capture_output=True, text=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
+    assert child.returncode == 0, child.stderr
+    try:
+        with pytest.raises(CheckpointError, match='owned and protected'):
+            with checkpoint_access(tmp_path / 'checkpoint'):
+                pytest.fail('linked control parent was accepted')
+        assert sorted(path.name for path in outside.iterdir()) == ['untouched']
+    finally:
+        link.rmdir()

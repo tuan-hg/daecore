@@ -27,7 +27,7 @@ from daecore.paths import home as default_home
 from daecore.work import WorkArea, WorkError, WorkRemoval, WorkResult
 
 SECONDS_PER_DAY: float = 86400.0
-_AUDIT_SCHEMA_VERSION = 1
+_AUDIT_SCHEMA_VERSION = 2
 _CENSUS_SECONDS = 2.0
 _MAX_FAMILY_SETS = 4096
 _MAX_FAMILY_FILES = 128
@@ -609,7 +609,8 @@ def _summarize(results: Sequence[WorkResult]) -> dict:
     for result in results:
         counts[result.status] += 1
         reclaimed += result.bytes_removed
-        cache_entries_removed += result.entries_removed
+        if result.kind == 'cache_entries':
+            cache_entries_removed += result.entries_removed
         files_removed += result.status == 'removed' and result.kind != 'cache_entries'
         if result.status == 'failed':
             errors.append(f'{result.path}: {result.reason}')
@@ -733,11 +734,19 @@ def _pending_audit_path(audit_path):
 
 
 def _save_audit_job(path, audit_path, phase, run_id, events):
+    info = audit_path.stat()
+    _persist_audit_job(path, {
+        'schema': _AUDIT_SCHEMA_VERSION, 'audit_file': audit_path.name,
+        'phase': phase, 'run_id': run_id, 'events': events,
+        'delivery': {'file': [info.st_dev, info.st_ino], 'offset': info.st_size, 'seen': []},
+    })
+
+
+def _persist_audit_job(path, job):
     from daecore._atomic_file import publish_bytes
 
-    payload = json.dumps({'schema': _AUDIT_SCHEMA_VERSION, 'audit_file': audit_path.name,
-                          'phase': phase, 'run_id': run_id, 'events': events}, sort_keys=True).encode('utf-8')
-    if len(payload) > _MAX_AUDIT_BYTES or not publish_bytes(path, payload, owner_home=audit_path.parent):
+    payload = json.dumps(job, sort_keys=True).encode('utf-8')
+    if len(payload) > _MAX_AUDIT_BYTES or not publish_bytes(path, payload, owner_home=path.parent.parent):
         raise WorkError('cleanup audit work could not be persisted')
 
 
@@ -750,8 +759,10 @@ def _read_audit_job(path):
     except (ValueError, UnicodeError) as exc:
         raise WorkError('cleanup audit work is unreadable') from exc
     if (
-        not isinstance(job, dict) or set(job) != {'schema', 'audit_file', 'phase', 'run_id', 'events'}
-        or type(job['schema']) is not int or job['schema'] != _AUDIT_SCHEMA_VERSION
+        not isinstance(job, dict) or type(job.get('schema')) is not int
+        or job['schema'] not in {1, _AUDIT_SCHEMA_VERSION}
+        or set(job) != {'schema', 'audit_file', 'phase', 'run_id', 'events'} | (
+            {'delivery'} if job['schema'] == _AUDIT_SCHEMA_VERSION else set())
         or not isinstance(job['phase'], str) or job['phase'] not in {'prepared', 'completed'}
         or not isinstance(job['audit_file'], str) or not job['audit_file'] or Path(job['audit_file']).name != job['audit_file']
         or not isinstance(job['run_id'], str) or re.fullmatch(r'[0-9a-f]{32}', job['run_id']) is None
@@ -770,42 +781,78 @@ def _read_audit_job(path):
     if job['phase'] == 'prepared' and (len(job['events']) != 1
             or job['events'][0]['kind'] != 'cleanup_interrupted' or job['events'][0]['bytes'] != 0):
         raise WorkError('unfinished cleanup cannot claim a completed removal')
+    if job['schema'] == 1:
+        # The sole supported earlier consumer is a pending pre-offset receipt.
+        # Locate its existing rows in bounded, persisted pages, then retire it.
+        job = {**job, 'schema': _AUDIT_SCHEMA_VERSION,
+               'delivery': {'file': None, 'offset': 0, 'seen': []}}
+    delivery = job['delivery']
+    if (not isinstance(delivery, dict) or set(delivery) != {'file', 'offset', 'seen'}
+            or type(delivery['offset']) is not int or delivery['offset'] < 0
+            or delivery['file'] is not None and (
+                not isinstance(delivery['file'], list) or len(delivery['file']) != 2
+                or any(type(value) is not int or value < 0 for value in delivery['file']))
+            or not isinstance(delivery['seen'], list)
+            or any(type(value) is not int or not 0 <= value < len(job['events']) for value in delivery['seen'])
+            or len(set(delivery['seen'])) != len(delivery['seen'])):
+        raise WorkError('cleanup audit delivery position is invalid')
     return job
 
 
-def _append_audit_events(audit_path, events):
-    """Idempotent append while the caller holds the audit path's existing lock."""
-    encoded = {event['receipt_id']: (json.dumps(event, sort_keys=True) + '\n').encode('utf-8')
-               for event in events}
+def _append_audit_events(audit_path, job, pending):
+    """Resume at a durable position even after another owner appended to the log."""
+    encoded = {event['receipt_id']: (index, (json.dumps(event, sort_keys=True) + '\n').encode('utf-8'))
+               for index, event in enumerate(job['events'])}
     if not encoded:
         return
+    delivery = job['delivery']
+    seen = set(delivery['seen'])
+    deadline = time.monotonic() + _CENSUS_SECONDS
     with audit_path.open('a+b') as handle:
-        handle.seek(0, os.SEEK_END)
-        length = handle.tell()
-        start = max(0, length - sum(map(len, encoded.values())) - 8192)
-        handle.seek(start)
-        rows = handle.read().splitlines(keepends=True)
-        if start and rows:
-            rows.pop(0)  # A partial older line is outside this delivery batch.
-        if rows and not rows[-1].endswith(b'\n'):
-            fragment = rows.pop()
-            if not any(line.startswith(fragment) for line in encoded.values()):
-                raise WorkError('prune audit has an unrelated incomplete final record')
-            handle.seek(length - len(fragment))
-            handle.truncate()  # Only an exact prefix of this pending receipt.
-        seen = set()
-        for line in rows:
+        info = os.fstat(handle.fileno())
+        identity = [info.st_dev, info.st_ino]
+        if (delivery['file'] is not None and delivery['file'] != identity
+                or delivery['offset'] > info.st_size):
+            raise WorkError('prune audit changed before pending delivery completed')
+        handle.seek(delivery['offset'])
+        while len(seen) < len(encoded):
+            if handle.tell() > delivery['offset'] and time.monotonic() >= deadline:
+                handle.flush()
+                os.fsync(handle.fileno())
+                job['delivery'] = {'file': identity, 'offset': handle.tell(), 'seen': sorted(seen)}
+                _persist_audit_job(pending, job)
+                raise TimeoutError('cleanup audit inspection is incomplete; retry resumes at its saved position')
+            offset = handle.tell()
+            line = handle.readline(_MAX_AUDIT_BYTES + 1)
+            if not line:
+                break
+            if len(line) > _MAX_AUDIT_BYTES:
+                raise WorkError('prune audit contains an oversized record')
+            if not line.endswith(b'\n'):
+                if not any(body.startswith(line) for index, body in encoded.values() if index not in seen):
+                    raise WorkError('prune audit has an unrelated incomplete final record')
+                handle.seek(offset)
+                handle.truncate()  # Only this receipt's exact incomplete prefix.
+                break
             try:
                 event = json.loads(line)
             except (ValueError, UnicodeError):
                 continue  # Never rewrite unrelated historical records.
             receipt_id = event.get('receipt_id') if isinstance(event, dict) else None
             if isinstance(receipt_id, str) and receipt_id in encoded:
-                if line != encoded[receipt_id]:
+                index, expected = encoded[receipt_id]
+                if line != expected:
                     raise WorkError('a delivered cleanup receipt changed')
-                seen.add(receipt_id)
+                seen.add(index)
+        # Cursor evidence is durable only after the rows it certifies are.
+        handle.flush()
+        os.fsync(handle.fileno())
+        if len(seen) == len(encoded):
+            return
         handle.seek(0, os.SEEK_END)
-        payload = b''.join(line for key, line in encoded.items() if key not in seen)
+        job['delivery'] = {'file': identity, 'offset': handle.tell(), 'seen': sorted(seen)}
+        _persist_audit_job(pending, job)
+        payload = b''.join(body for index, body in encoded.values() if index not in seen)
         if handle.write(payload) != len(payload):
             raise OSError('cleanup audit append was incomplete')
         handle.flush()
@@ -820,13 +867,16 @@ def _audited(audit_path, run):
     results = []
     try:
         audit_path.parent.mkdir(parents=True, exist_ok=True)
-        if os.path.lexists(audit_path):
-            info = audit_path.lstat()
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or getattr(info, 'st_file_attributes', 0) & 0x400:
-                raise WorkError('prune audit was replaced or linked')
         with serialized_path(audit_path, timeout_seconds=2.0):
-            with audit_path.open('ab'):
-                pass  # Refuse an unwritable sink before starting another deletion.
+            if os.path.lexists(audit_path):
+                info = audit_path.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or getattr(info, 'st_file_attributes', 0) & 0x400:
+                    raise WorkError('prune audit was replaced or linked')
+            with audit_path.open('ab') as handle:
+                handle.flush()
+                os.fsync(handle.fileno())
+            from daecore.work import sync_parent
+            sync_parent(audit_path)
             # One serialized sink has at most one pending receipt. Its fixed
             # record is outside the operation quota, so a full work area can
             # still record and perform the cleanup that frees its capacity.
@@ -839,7 +889,7 @@ def _audited(audit_path, run):
             else:
                 if Path(job['audit_file']) != Path(audit_path.name):
                     raise WorkError('pending cleanup receipt belongs to another audit file')
-                _append_audit_events(audit_path, job['events'])
+                _append_audit_events(audit_path, job, pending)
                 pending.unlink()
             run_id = uuid.uuid4().hex
             interrupted = _audit_event(f'{run_id}:0', audit_path.parent,
@@ -857,10 +907,10 @@ def _audited(audit_path, run):
                         action.reason if action else result.reason, result.bytes_removed,
                     ))
             _save_audit_job(pending, audit_path, 'completed', run_id, events)
-            _append_audit_events(audit_path, events)
+            _append_audit_events(audit_path, _read_audit_job(pending), pending)
             pending.unlink()
-    except (TimeoutError, LockHeldError):
-        results.append(WorkResult(audit_path, 'deferred', 'another cleanup owns the audit delivery'))
+    except (TimeoutError, LockHeldError) as exc:
+        results.append(WorkResult(audit_path, 'deferred', str(exc) or 'another cleanup owns the audit delivery'))
     except Exception as exc:
         results.append(WorkResult(audit_path, 'failed', f'cleanup audit remains pending: {exc}'))
     return _summarize(results)

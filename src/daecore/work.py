@@ -23,7 +23,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -75,6 +75,7 @@ class _Budget:
     entries: int
     deadline: float
     bytes_removed: int = 0
+    entries_removed: int = 0
 
     def spend(self) -> bool:
         if self.entries <= 0 or time.monotonic() >= self.deadline:
@@ -231,6 +232,7 @@ def _remove_payload(path: Path, budget: _Budget) -> tuple[bool, int]:
                         _rmdir(current, info)
                     else:
                         current.unlink()
+                    budget.entries_removed += 1
                     stack.pop()
                     continue
                 if not stat.S_ISDIR(info.st_mode):
@@ -244,6 +246,7 @@ def _remove_payload(path: Path, budget: _Budget) -> tuple[bool, int]:
                         _clear_readonly(current, info)
                         current.unlink()
                     budget.bytes_removed += info.st_size
+                    budget.entries_removed += 1
                     stack.pop()
                     continue
                 stack[-1] = (current, os.scandir(current), (info.st_dev, info.st_ino))
@@ -255,6 +258,7 @@ def _remove_payload(path: Path, budget: _Budget) -> tuple[bool, int]:
             except StopIteration:
                 children.close()
                 _rmdir(current, current.lstat())
+                budget.entries_removed += 1
                 stack.pop()
             else:
                 stack.append((current / child.name, None, None))
@@ -319,6 +323,7 @@ class WorkGroup:
 
     def _remove(self, budget: _Budget) -> WorkResult:
         before = budget.bytes_removed
+        before_entries = budget.entries_removed
         try:
             current = self._validate()
             if current["state"] != "ready":
@@ -334,7 +339,8 @@ class WorkGroup:
                         return WorkResult(self.path, "retained", "unknown file outside the payload")
             complete, removed = _remove_payload(self.payload, budget)
             if not complete:
-                return WorkResult(self.path, "deferred", "removal budget exhausted", removed)
+                return WorkResult(self.path, "deferred", "removal budget exhausted", removed,
+                                  entries_removed=budget.entries_removed - before_entries)
             self._validate()
             with os.scandir(self.path) as children:
                 for child in children:
@@ -345,13 +351,16 @@ class WorkGroup:
                             raise WorkError("control temporary was replaced or linked")
                         path.unlink()
             (self.path / _CONTROL).unlink()
-            return WorkResult(self.path, "removed", current["reason"], removed)
+            return WorkResult(self.path, "removed", current["reason"], removed,
+                              entries_removed=budget.entries_removed - before_entries)
         except FileNotFoundError:
             return WorkResult(
-                self.path, "changed", "work changed during removal", budget.bytes_removed - before
+                self.path, "changed", "work changed during removal", budget.bytes_removed - before,
+                entries_removed=budget.entries_removed - before_entries,
             )
         except (OSError, WorkError) as exc:
-            return WorkResult(self.path, "failed", str(exc), budget.bytes_removed - before)
+            return WorkResult(self.path, "failed", str(exc), budget.bytes_removed - before,
+                              entries_removed=budget.entries_removed - before_entries)
 
 
 class _PublicationFile:
@@ -1120,8 +1129,10 @@ class WorkArea:
                 with self._publication_guard():
                     self._retire_publication_root()
             return result
+        except LockHeldError as exc:
+            return replace(result, status='deferred', reason=str(exc))
         except (OSError, WorkError) as exc:
-            return WorkResult(path, "failed", str(exc), result.bytes_removed)
+            return replace(result, status='failed', reason=str(exc))
 
     def _finish(self, group: WorkGroup, dependencies: contextlib.ExitStack) -> None:
         budget = _Budget(4096, time.monotonic() + 2.0)

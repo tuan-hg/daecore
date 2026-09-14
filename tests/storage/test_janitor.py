@@ -706,7 +706,8 @@ def test_audit_failure_is_visible_after_successful_removal(tmp_path, monkeypatch
     sync = os.fsync
 
     def disk_full(descriptor):
-        if audit.exists() and os.fstat(descriptor).st_ino == audit.stat().st_ino:
+        info = os.fstat(descriptor)
+        if audit.exists() and info.st_ino == audit.stat().st_ino and info.st_size:
             raise OSError('disk full')
         return sync(descriptor)
 
@@ -728,6 +729,24 @@ def test_audit_failure_is_visible_after_successful_removal(tmp_path, monkeypatch
     lines = [json.loads(line) for line in audit.read_text().splitlines()]
     assert len(lines) == len({line['receipt_id'] for line in lines}) == 2
     assert {line['path'] for line in lines} == {str(target), str(second)}
+    assert not list((tmp_path / 'work').glob('.prune-audit-*.json'))
+
+
+def test_an_audit_that_cannot_be_made_durable_prevents_removal(tmp_path, monkeypatch):
+    target = _write(tmp_path / 'index.db.gen-0001.quarantined-1700000000000000000', 'old')
+    audit = tmp_path / 'prune_audit.jsonl'
+    sync = os.fsync
+
+    def unavailable(descriptor):
+        if audit.exists() and os.fstat(descriptor).st_ino == audit.stat().st_ino:
+            raise OSError('audit cannot be made durable')
+        return sync(descriptor)
+
+    monkeypatch.setattr(os, 'fsync', unavailable)
+    result = janitor.execute_prune(janitor.plan_prune(tmp_path), audit_path=audit)
+    assert result['deleted'] == 0
+    assert result['errors'] and 'audit cannot be made durable' in result['errors'][0]
+    assert target.read_text() == 'old'
     assert not list((tmp_path / 'work').glob('.prune-audit-*.json'))
 
 
@@ -755,7 +774,7 @@ def test_other_pending_audit_sinks_cannot_block_current_cleanup(tmp_path, monkey
 
     def unavailable(descriptor):
         info = os.fstat(descriptor)
-        if (info.st_dev, info.st_ino) == sink_identity:
+        if (info.st_dev, info.st_ino) == sink_identity and info.st_size:
             raise OSError('audit sink is unavailable')
         return sync(descriptor)
 
@@ -768,7 +787,8 @@ def test_other_pending_audit_sinks_cannot_block_current_cleanup(tmp_path, monkey
             sink_identity = info.st_dev, info.st_ino
             _write(tmp_path / f'index.db.gen-{number:04d}.quarantined-1700000000000000000', 'old')
             report = janitor.execute_prune(janitor.plan_prune(tmp_path), audit_path=audit)
-            assert report['errors']
+            assert report['errors'] and report['deleted'] == 1
+    assert len(list((tmp_path / 'work').glob('.prune-audit-*.json'))) == 33
     target = _write(tmp_path / 'index.db.gen-0001.quarantined-1700000000000000000', 'old')
     report = janitor.execute_prune(janitor.plan_prune(tmp_path), audit_path=tmp_path / 'prune_audit.jsonl')
     assert not report['errors'], report
@@ -800,7 +820,8 @@ def die_after_delete(path, *args, **kwargs):
     return result
 def die_after_sync(descriptor):
     result = sync(descriptor)
-    if audit.exists() and os.fstat(descriptor).st_ino == audit.stat().st_ino:
+    info = os.fstat(descriptor)
+    if audit.exists() and info.st_ino == audit.stat().st_ino and info.st_size:
         os._exit(79)
     return result
 if boundary == 'after-delete':
@@ -843,7 +864,8 @@ def pending_audit(tmp_path, monkeypatch):
     sync = os.fsync
 
     def fail_delivery(descriptor):
-        if audit.exists() and os.fstat(descriptor).st_ino == audit.stat().st_ino:
+        info = os.fstat(descriptor)
+        if audit.exists() and info.st_ino == audit.stat().st_ino and info.st_size:
             raise OSError('audit sync failed')
         return sync(descriptor)
 
@@ -903,3 +925,48 @@ def test_delivered_audit_keeps_pending_bookkeeping_visible(pending_audit, monkey
     result = janitor.execute_prune([], audit_path=audit)
     assert not result['errors'] and not group.exists()
     assert audit.read_bytes() == original
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_delayed_audit_replay_is_not_limited_to_the_log_tail(pending_audit, legacy):
+    audit, pending = pending_audit
+    if legacy:
+        job = json.loads(pending.read_bytes())
+        job['schema'] = 1
+        job.pop('delivery', None)
+        pending.write_text(json.dumps(job))
+    delivered = audit.read_bytes()
+    # Model cleanup is another writer of this same log. It can append records
+    # while a failed janitor acknowledgement leaves the receipt pending.
+    later = (json.dumps({'kind': 'model-cache', 'reason': 'x' * 1024}) + '\n').encode()
+    with audit.open('ab') as stream:
+        stream.write(later * 1024)
+    before = audit.read_bytes()
+    report = janitor.execute_prune([], audit_path=audit)
+    assert not report['errors']
+    assert audit.read_bytes() == before
+    assert audit.read_bytes().count(delivered) == 1
+    assert not pending.exists()
+
+
+def test_legacy_audit_search_makes_persisted_progress_in_small_pages(pending_audit, monkeypatch):
+    audit, pending = pending_audit
+    job = json.loads(pending.read_bytes())
+    job['schema'] = 1
+    job.pop('delivery', None)
+    pending.write_text(json.dumps(job))
+    original = audit.read_bytes()
+    history = (json.dumps({'kind': 'older-model-cache-entry'}) + '\n').encode() * 12
+    audit.write_bytes(history + original)
+    monkeypatch.setattr(janitor, '_CENSUS_SECONDS', 0)
+    positions = []
+    for _ in range(16):
+        report = janitor.execute_prune([], audit_path=audit)
+        assert not report['errors']
+        if not pending.exists():
+            break
+        positions.append(json.loads(pending.read_bytes())['delivery']['offset'])
+        assert report['deferred']
+    assert not pending.exists()
+    assert positions and all(a < b for a, b in zip(positions, positions[1:], strict=False))
+    assert audit.read_bytes() == history + original

@@ -143,6 +143,7 @@ def test_explicit_empty_genesis_binds_identity_without_provisioning_a_key_or_sto
     )
     assert files == [
         '.keystore/home-id.json', '.store-access.lock', 'work/.allocation.lock',
+        'work/.publication.lock',
     ]
     assert result.empty is True
     manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))

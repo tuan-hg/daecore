@@ -109,3 +109,25 @@ def test_repeated_pruning_preserves_candidates_until_anchors_mature() -> None:
     assert ages[:3] == [timedelta(0), timedelta(hours=6), timedelta(hours=12)]
     assert any(age >= timedelta(days=7) for age in ages)
     assert any(age >= timedelta(days=30) for age in ages)
+
+
+def test_an_inventory_extension_cannot_rescue_an_excluded_checkpoint() -> None:
+    """This property permits safe progress when some directories are unreadable."""
+    from itertools import combinations
+
+    from daecore.backup.checkpoint.contracts import (
+        CheckpointInventoryEntry,
+        retained_checkpoint_ids,
+    )
+
+    now = datetime(2026, 9, 14, tzinfo=UTC)
+    entries = tuple(CheckpointInventoryEntry(
+        checkpoint_id=f'cp-{index}', path=None, created_at=now - timedelta(days=age),
+        manifest_digest=f'{index:064x}', source_digest=f'{index + 20:064x}', expires_at=None,
+    ) for index, age in enumerate((0, 1, 2, 3, 6, 7, 8, 14, 29, 30, 31, 60)))
+    for size in range(1, len(entries)):
+        for known in combinations(entries, size):
+            excluded = {item.checkpoint_id for item in known} - retained_checkpoint_ids(known, now=now)
+            for discovered in entries:
+                if discovered not in known:
+                    assert not excluded & retained_checkpoint_ids((*known, discovered), now=now)

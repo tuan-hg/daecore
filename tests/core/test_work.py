@@ -76,6 +76,24 @@ def test_allocation_guard_keeps_one_unchanged_lock_file(tmp_path):
     )
 
 
+def test_small_cleanup_pages_report_progress_for_zero_byte_payloads(tmp_path):
+    area = WorkArea(tmp_path)
+    with area.allocate('snapshot', reason='released copy', cleanup_on_exit=False) as group:
+        group.payload.mkdir()
+        for index in range(8):
+            (group.payload / str(index)).touch()
+    progress = []
+    for _ in range(8):
+        outcomes = area.collect(max_entries=4)
+        progress.extend(item for item in outcomes if item.path == group.path)
+        if not group.path.exists():
+            break
+    assert not group.path.exists()
+    assert any(item.status == 'deferred' and item.entries_removed for item in progress)
+    assert sum(item.bytes_removed for item in progress) == 0
+    assert sum(item.entries_removed for item in progress) == 9  # Eight files and their payload directory.
+
+
 def test_collection_defers_within_its_budget_while_allocation_is_owned(tmp_path):
     import time
 
