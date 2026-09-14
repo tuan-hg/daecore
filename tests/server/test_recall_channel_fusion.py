@@ -435,10 +435,14 @@ def test_separate_passages_keep_valid_query_log_counts(
         'daecore.retrieval.context_composer.prepare_memory_context',
         lambda *_a, **_kw: empty_memory,
     )
-    connection = serving_context().searcher().conn
-    parent = connection.execute('SELECT id FROM chunks WHERE memory_id IS NULL ORDER BY id LIMIT 1').fetchone()[0]
-    connection.execute('UPDATE chunks SET parent_id=? WHERE memory_id IS NULL', (parent,))
-    connection.commit()
+    from contextlib import closing
+
+    from daecore import storage
+
+    with closing(storage.open_db(serving_context().searcher().db_path)) as connection:
+        parent = connection.execute('SELECT id FROM chunks WHERE memory_id IS NULL ORDER BY id LIMIT 1').fetchone()[0]
+        connection.execute('UPDATE chunks SET parent_id=? WHERE memory_id IS NULL', (parent,))
+        connection.commit()
     captured: dict = {}
     monkeypatch.setattr(
         'daecore.observability.query_log.append_recall',
@@ -890,9 +894,13 @@ def test_timeline_public_tool_threads_dates_and_scope_without_inference(fused_re
     from daecore.server.tools.recall import _make_timeline_recall_tool
 
     srv, reranker = fused_recall()
-    index = serving_context().searcher().conn
-    index.execute("UPDATE chunks SET corpus_date='2026-09-02' WHERE memory_id IS NULL")
-    index.commit()
+    from contextlib import closing
+
+    from daecore import storage
+
+    with closing(storage.open_db(serving_context().searcher().db_path)) as index:
+        index.execute("UPDATE chunks SET corpus_date='2026-09-02' WHERE memory_id IS NULL")
+        index.commit()
     monkeypatch.setattr(serving_context(), 'embed', lambda *_: pytest.fail('timeline must not embed'))
     output = json.loads(_make_timeline_recall_tool().__wrapped__(
         'corpus', from_date='2026-09-02', to_date='2026-09-02', ctx=None,

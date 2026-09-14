@@ -131,9 +131,9 @@ def _published_content(index_path: Path) -> str:
     conn = storage.open_db(index_path)
     try:
         return "\n".join(
-            str(row[0])
+            conn.payloads.read([bytes.fromhex(row[0])])[0].decode('utf-8')
             for row in conn.execute(
-                "SELECT content FROM chunks WHERE memory_id IS NULL "
+                "SELECT content_ref FROM chunks WHERE memory_id IS NULL "
                 "ORDER BY source_path"
             )
         )

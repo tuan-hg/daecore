@@ -10,6 +10,7 @@ from daecore.retrieval.build.rows import (
     stage_chunk_batch,
 )
 from daecore.retrieval.build.state import initialize_build_state, read_stage
+from daecore.storage.index_payloads import read_texts
 from tests._helpers.build_contract import make_build_semantic_contract
 
 
@@ -112,7 +113,7 @@ def test_row_stage_reconciles_source_rebase_without_rewriting_unchanged_rows(
         assert result.staged == 1
         assert result.reused == 1
         assert {
-            row[0] for row in conn.execute("SELECT content FROM chunks")
+            text for text in read_texts(conn, (row[0] for row in conn.execute("SELECT content_ref FROM chunks")))
         } == {"keep", "add"}
         assert conn.execute(
             "SELECT 1 FROM vec_chunks WHERE rowid = ?", (keep_rowid,)
@@ -181,9 +182,9 @@ def test_source_rebase_refreshes_metadata_without_reembedding(tmp_path: Path) ->
         # Metadata is stored in the writer's canonical compact JSON form.
         assert tuple(row) == ('{"version":2}', "2026-02-02", "decision")
         vector = conn.execute(
-            "SELECT embedding FROM vec_chunks WHERE rowid = ?", (rowid,)
+            "SELECT embedding_ref FROM vec_chunks WHERE rowid = ?", (rowid,)
         ).fetchone()
-        assert bytes(vector[0]) == packed
+        assert conn.payloads.read([vector[0]]) == [packed]
         assert conn.execute(
             "SELECT COUNT(*) FROM lexical_documents WHERE atom_id = ?", (rowid,)
         ).fetchone()[0] == 1
@@ -209,7 +210,8 @@ def test_duplicate_across_windows_preserves_first_source_metadata(tmp_path: Path
         finalize_row_staging(conn)
 
         row = conn.execute(
-            "SELECT source, metadata FROM chunks WHERE content = 'shared'"
+            "SELECT source, metadata FROM chunks WHERE content_ref = ?",
+            (conn.payloads.stage(b'shared').hex(),),
         ).fetchone()
         # Metadata is stored in the writer's canonical compact JSON form.
         assert tuple(row) == ("first-source", '{"owner":"first"}')

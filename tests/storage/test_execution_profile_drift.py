@@ -6,8 +6,9 @@ from tests.storage import test_drift_report as drift_base
 
 
 @pytest.fixture
-def case():
+def case(tmp_path):
     instance = drift_base.CheckVersionDriftTests()
+    instance.db_path = tmp_path / 'index.db'
     instance.setUp()
     yield instance
     instance.tearDown()

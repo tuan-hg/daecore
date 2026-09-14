@@ -6,12 +6,13 @@ import pytest
 from daecore import storage
 from daecore.config import SourceConfig
 from daecore.retrieval.projection import CorpusProjector
+from daecore.storage.index_payloads import payloads
 from daecore.storage.schema import PROJECTION_VERSION
 
 
 @pytest.fixture
-def index():
-    conn = storage.open_db(':memory:', encryption_key=b'a' * 32)
+def index(tmp_path):
+    conn = storage.open_db(tmp_path / 'index.db', encryption_key=b'a' * 32)
     storage.init_schema(conn, embed_dim=3)
     yield conn
     conn.close()
@@ -36,14 +37,21 @@ def _put(conn, path, text, *, heading='Heading', vector=(1.0, 0.0, 0.0)):
     )
 
 
+def _vectors(conn, table='vec_chunks'):
+    return payloads(conn).read(bytes(row[0]) for row in conn.execute(f'SELECT embedding_ref FROM {table}'))
+
+
 def _lexical(conn, query='anchor'):
     from daecore.retrieval.lexical import retrieve
     from daecore.retrieval.selection import ChunkSelection
 
     conn.commit()
     found = retrieve(lambda: conn, None, [query], ChunkSelection())[0]
-    return [(conn.execute('SELECT content FROM search_atoms WHERE atom_id=?', (atom,)).fetchone()[0], score)
-            for atom, score, _ in found]
+    from daecore.storage.index_payloads import read_texts
+
+    references = [conn.execute('SELECT text_sha256 FROM search_atoms WHERE atom_id=?', (atom,)).fetchone()[0]
+                  for atom, _, _ in found]
+    return [(text, row[1]) for text, row in zip(read_texts(conn, references), found, strict=True)]
 
 
 def test_copies_do_not_change_lexical_statistics_or_consume_candidates(index):
@@ -85,6 +93,20 @@ def test_rolled_back_copy_and_deletion_restore_the_same_search_state(index):
     index.rollback()
     assert _lexical(index) == before
     assert index.execute('SELECT count(*) FROM chunks').fetchone()[0] == 1
+
+
+def test_scoped_replacement_of_the_same_text_reuses_keyword_segments(index):
+    _put(index, 'docs/a.md', 'anchor text')
+    index.commit()
+    ranking = _lexical(index)
+    before = [tuple(row) for row in index.execute('SELECT name,page,reference FROM lexical_pages ORDER BY name,page')]
+    revision = index.execute('SELECT revision FROM lexical_state').fetchone()[0]
+    index.execute("DELETE FROM chunks WHERE source_path='docs/a.md'")
+    _put(index, 'docs/a.md', 'anchor text')
+    index.commit()
+    assert [tuple(row) for row in index.execute('SELECT name,page,reference FROM lexical_pages ORDER BY name,page')] == before
+    assert index.execute('SELECT revision FROM lexical_state').fetchone()[0] == revision
+    assert _lexical(index) == ranking
     assert index.execute('SELECT count(*) FROM vec_chunks').fetchone()[0] == 1
 
 
@@ -108,11 +130,11 @@ def test_vector_replacement_and_rollback_preserve_shared_ownership(index):
     index.execute('BEGIN')
     storage.recreate_vec_chunks(index, embed_dim=3)
     storage.insert_chunk_vector(index, first, [0.0, 1.0, 0.0])
-    assert [bytes(row[0]) for row in index.execute('SELECT embedding FROM chunk_vectors')] == [
+    assert _vectors(index, 'chunk_vectors') == [
         storage.pack_embedding([0.0, 1.0, 0.0]),
     ] * 2
     index.rollback()
-    assert [bytes(row[0]) for row in index.execute('SELECT embedding FROM chunk_vectors')] == [
+    assert _vectors(index, 'chunk_vectors') == [
         storage.pack_embedding([1.0, 0.0, 0.0]),
     ] * 2
 
@@ -133,20 +155,19 @@ def test_explicit_repair_replaces_bad_shared_vector_and_rolls_back(index):
 
     first = _put(index, 'docs/a.md', 'anchor text')
     _put(index, 'docs/b.md', 'anchor text')
-    index.execute('UPDATE vec_chunks SET embedding=?',
-                  (struct.pack('<f', float('nan')) + bytes(3),))
-    bad = bytes(index.execute('SELECT embedding FROM vec_chunks').fetchone()[0])
+    bad = struct.pack('<f', float('nan')) + bytes(3)
+    index.execute('UPDATE vec_chunks SET embedding_ref=?', (payloads(index).stage(bad),))
     index.commit()
     before = search_revision(index)
     fixed = storage.pack_embedding([0.0, 1.0, 0.0])
     assert replace_chunk_vector(index, first, fixed)
-    assert [bytes(row[0]) for row in index.execute('SELECT embedding FROM chunk_vectors')] == [fixed, fixed]
+    assert _vectors(index, 'chunk_vectors') == [fixed, fixed]
     assert search_revision(index) > before
     stable = search_revision(index)
     assert not replace_chunk_vector(index, first, fixed)
     assert search_revision(index) == stable
     index.rollback()
-    assert bytes(index.execute('SELECT embedding FROM vec_chunks').fetchone()[0]) == bad
+    assert _vectors(index) == [bad]
     assert search_revision(index) == before
 
 
@@ -156,14 +177,47 @@ def test_vector_batch_cannot_replace_existing_shared_text(index, repetitions):
     original = storage.pack_embedding([1.0, 0.0, 0.0])
     changed = storage.pack_embedding([0.0, 1.0, 0.0])
     assert storage.insert_vector_batch(index, [(first, changed)] * repetitions) == 0
-    assert bytes(index.execute('SELECT embedding FROM vec_chunks').fetchone()[0]) == original
+    assert _vectors(index) == [original]
+
+
+def test_vector_repair_does_not_read_a_damaged_replaced_object(index):
+    from daecore.storage.search_atoms import replace_chunk_vector
+
+    rowid = _put(index, 'docs/a.md', 'anchor text')
+    index.commit()
+    missing = bytes.fromhex('ff' * 32)
+    index.execute('UPDATE vec_chunks SET embedding_ref=?', (missing,))
+    fixed = storage.pack_embedding([0., 1., 0.])
+    assert replace_chunk_vector(index, rowid, fixed)
+    assert _vectors(index) == [fixed]
+    index.rollback()
+    assert _vectors(index) == [storage.pack_embedding([1., 0., 0.])]
+
+
+@pytest.mark.parametrize('repair', [False, True])
+def test_finite_peak_with_overflowing_components_is_refused(index, repair):
+    import struct
+
+    rowid = storage.stage_chunk(index, chunk=_projected_chunk('a.md', 'overflow guard'), now_epoch=1)
+    # -128 is representable in a byte but not produced by the encoder. With
+    # the largest finite peak it overflows during float32 reconstruction.
+    corrupt = struct.pack('<f', 3.4028234663852886e38) + bytes([128, 0, 0])
+    with pytest.raises(ValueError, match='non-finite'):
+        if repair:
+            from daecore.storage.search_atoms import replace_chunk_vector
+
+            replace_chunk_vector(index, rowid, corrupt)
+        else:
+            storage.insert_chunk_vector(index, rowid, corrupt)
+    assert index.execute('SELECT count(*) FROM vec_chunks').fetchone()[0] == 0
 
 
 def test_wrong_reference_content_blocks_publication(index):
     from daecore.retrieval.build.state import BuildStateIntegrityError, _verify_search_integrity
 
     rowid = _put(index, 'docs/a.md', 'anchor text')
-    index.execute('UPDATE chunks SET content=? WHERE rowid=?', ('changed', rowid))
+    changed = payloads(index).stage(b'changed').hex()
+    index.execute('UPDATE chunks SET content_ref=?,content_length=7 WHERE rowid=?', (changed, rowid))
     with pytest.raises(BuildStateIntegrityError, match='missing or mismatched text reference'):
         _verify_search_integrity(index)
 

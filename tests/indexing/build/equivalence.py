@@ -35,14 +35,12 @@ def _rows(conn, query: str):
 
 def _vectors(conn) -> dict[str, bytes]:
     relation = chunk_vector_relation(conn)
-    return {
-        str(row[0]): bytes(row[1])
-        for row in conn.execute(
-            "SELECT chunks.id, v.embedding FROM chunks "
+    rows = conn.execute(
+            "SELECT chunks.id, v.embedding_ref FROM chunks "
             f"JOIN {relation} v ON v.rowid = chunks.rowid "
             "ORDER BY chunks.id"
-        )
-    }
+        ).fetchall()
+    return dict(zip((str(row[0]) for row in rows), conn.payloads.read(row[1] for row in rows), strict=True))
 
 
 def assert_semantic_equivalent(

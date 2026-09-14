@@ -1,11 +1,11 @@
 """Per-branch characterization of the current-schema serving matrix."""
 from __future__ import annotations
 
-import sqlite3
 import unittest
 
+import pytest
+
 from daecore import storage
-from daecore.storage.lexical import connection_factory
 from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
 from tests._helpers.execution_profile import stamp_active_embedding_execution
 
@@ -34,10 +34,15 @@ _PARENT_GEOMETRY_COLUMNS = frozenset({
 })
 
 
+@pytest.fixture(autouse=True)
+def _index_directory(request, tmp_path):
+    if request.instance is not None:
+        request.instance.db_path = tmp_path / 'index.db'
+
+
 class CheckVersionDriftTests(unittest.TestCase):
     def setUp(self):
-        self.conn = sqlite3.connect(':memory:', check_same_thread=False, factory=connection_factory(sqlite3))
-        self.conn.row_factory = sqlite3.Row
+        self.conn = storage.open_db(self.db_path, encryption_key=b'x' * 32)
 
     def tearDown(self):
         self.conn.close()
@@ -59,14 +64,17 @@ class CheckVersionDriftTests(unittest.TestCase):
         ''')
         if with_parents:
             self.conn.execute(f'CREATE TABLE chunk_parents ({col_defs})')
-        self.conn.execute(
-            'CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, '
-            "embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=772))"
-        )
         from daecore.storage.search_atoms import code_table_ddl, init_search_schema
+        from tests._helpers.chunks import VECTOR_REFERENCE_DDL
+
+        self.conn.execute(VECTOR_REFERENCE_DDL)
         for statement in code_table_ddl(_DIM):
             self.conn.execute(statement)
         init_search_schema(self.conn)
+        from daecore.storage.index_payloads import initialize_retention
+
+        if with_parents and 'content_ref' not in omit_columns:
+            initialize_retention(self.conn)
         if not with_vec:
             self.conn.execute('DROP TABLE vec_chunks')
         storage.set_meta(self.conn, 'schema_version', version)
@@ -129,7 +137,7 @@ class CheckVersionDriftTests(unittest.TestCase):
         self.assertIn('source_path', r.message)
 
     def test_missing_core_column_refuses(self):
-        self._build(omit_columns=('content',))
+        self._build(omit_columns=('content_ref',))
         r = self._report()
         self.assertEqual((r.kind, r.severity), ('schema-columns', 'fail'))
         self.assertTrue(r.refuse)
@@ -217,7 +225,8 @@ class CheckVersionDriftTests(unittest.TestCase):
 
     def test_a_vector_without_a_searchable_occurrence_needs_no_codes(self):
         self._build()
-        self.conn.execute('INSERT INTO vec_chunks (rowid, embedding) VALUES (1, ?)', (bytes(772),))
+        self.conn.execute('INSERT INTO vec_chunks (rowid, embedding_ref) VALUES (1, ?)',
+                          (self.conn.payloads.stage(bytes(772)),))
         self.conn.commit()
         r = self._report()
         self.assertNotEqual(r.kind, 'missing-codes')

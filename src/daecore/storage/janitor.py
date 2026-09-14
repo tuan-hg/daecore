@@ -656,10 +656,17 @@ def _execute_actions(actions, backup_lease, owner_collections):
     return results, {action.path: action for action in actions}
 
 
-def collect_released_work(home: Path) -> dict:
-    """A short pass on the existing scheduler wake, without reading stores."""
+def collect_released_work(home: Path, *, index_paths: Sequence[Path] = ()) -> dict:
+    """A short scheduler pass; canonical stores are never opened here."""
     require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
-    return _audited(Path(home) / 'prune_audit.jsonl', lambda: (released_work(home), {}))
+    from daecore.storage.shared_generations import collect_shared_storage
+
+    def collect():
+        results = list(released_work(home))
+        results.extend(_collect_owners((path, lambda path=path: collect_shared_storage(path)) for path in index_paths))
+        return results, {}
+
+    return _audited(Path(home) / 'prune_audit.jsonl', collect)
 
 
 def released_work(home: Path) -> tuple[WorkResult, ...]:

@@ -38,6 +38,32 @@ def test_serving_cache_reader_includes_committed_live_wal_rows(tmp_path: Path) -
         live.close()
 
 
+def test_seed_snapshot_failure_releases_the_serving_root(tmp_path, monkeypatch):
+    from daecore.storage.index_payloads import payloads
+
+    path = tmp_path / 'serving.db'
+    writer = storage.open_db(path)
+    storage.init_schema(writer, embed_dim=3)
+    writer.commit()
+    writer.close()
+    reader = pipeline._open_serving_cache(path)
+    catalog = payloads(reader).catalog
+    monkeypatch.setattr(pipeline, '_open_serving_cache', lambda *a, **kw: reader)
+
+    def failed_copy(*args):
+        raise OSError('snapshot disk full')
+
+    monkeypatch.setattr(storage, 'snapshot_index_copy', failed_copy)
+    with pytest.raises(OSError, match='snapshot disk full'):
+        pipeline.run_candidate_pipeline(
+            SimpleNamespace(), workspaces=(), candidate_path=tmp_path / 'candidate.db',
+            serving_path=path, contract=_contract(), source_revision=None,
+            compatibility=None, target_encryption_key=None, geometry=None,
+        )
+    assert catalog._closed
+    assert catalog._leases == 0
+
+
 def _memory_record(content: str) -> MemoryRecord:
     return MemoryRecord(
         id=memory_id(content),

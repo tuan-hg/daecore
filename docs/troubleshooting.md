@@ -51,8 +51,9 @@ For an interactive purge, omit both flags and type `PURGE` when prompted.
 
 ### Index uses the retired vector storage
 
-Index schema 23 stores keyword search files in encrypted database pages and each
-vector as a float32 scale followed by one signed byte per dimension. An older
+Index schema 24 keeps generation metadata separate from shared encrypted text,
+vectors and keyword pages. Each vector remains a float32 scale followed by one
+signed byte per dimension. An older
 index must be rebuilt; its vectors cannot be reused by
 this runtime. The rebuild re-embeds every unique passage, so its duration depends
 on corpus size and the serving device. Budget for a complete rebuild, not a

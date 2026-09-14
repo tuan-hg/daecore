@@ -19,7 +19,7 @@ from daecore.storage.search_atoms import chunk_vector_relation
 class VectorStageMetrics:
     embedded: int = 0
     reused: int = 0
-    bytes_copied: int = 0
+    bytes_reused: int = 0
 
 
 class BuildCancelled(KeyboardInterrupt):
@@ -41,16 +41,17 @@ def reuse_serving_vectors(
 
     The caller proves the embedding fingerprint first. The current text
     lookup also handles single-passage renames, without a full-corpus scan.
-    Reuse compares full text and preserves the packed vector bytes.
+    The exact text digest is the shared payload identity. Reuse verifies and
+    preserves packed vector bytes without re-reading the same text twice.
     """
     if batch_size < 1:
         raise ValueError("vector-copy batch size must be positive")
     chunk_vector_relation(serving)
     copied = 0
-    bytes_copied = 0
+    bytes_reused = 0
 
     def _commit(inserts) -> None:
-        nonlocal copied, bytes_copied
+        nonlocal copied, bytes_reused
         if not inserts:
             return
         candidate.execute("BEGIN")
@@ -65,12 +66,12 @@ def reuse_serving_vectors(
         copied += written
         # The vector table enforces one encoded width. Duplicate
         # occurrences share an entry and must not inflate copied-byte metrics.
-        bytes_copied += written * len(inserts[0][1])
+        bytes_reused += written * len(inserts[0][1])
 
     last_atom = 0
     while True:
         pending = candidate.execute(
-            'SELECT a.atom_id, a.text_sha256, a.content, c.rowid FROM search_atoms a '
+            'SELECT a.atom_id, a.text_sha256, c.rowid FROM search_atoms a '
             'JOIN chunks c ON c.id=('
             'SELECT r.chunk_id FROM chunk_search_atoms r JOIN chunks occurrence ON occurrence.id=r.chunk_id '
             'WHERE r.atom_id=a.atom_id AND occurrence.memory_id IS NULL ORDER BY r.chunk_id LIMIT 1) '
@@ -83,20 +84,23 @@ def reuse_serving_vectors(
         last_atom = int(pending[-1][0])
         placeholders = ','.join('?' for _ in pending)
         found = serving.execute(
-            'SELECT a.text_sha256, a.content, v.embedding FROM search_atoms a '
+            'SELECT a.text_sha256, v.embedding_ref FROM search_atoms a '
             'JOIN vec_chunks v ON v.rowid=a.atom_id '
             f'WHERE a.text_sha256 IN ({placeholders}) AND EXISTS ('
             'SELECT 1 FROM chunk_search_atoms r JOIN chunks c ON c.id=r.chunk_id '
             'WHERE r.atom_id=a.atom_id AND c.memory_id IS NULL)',
             [row[1] for row in pending],
         ).fetchall()
-        by_text = {row[0]: (row[1], bytes(row[2])) for row in found}
+        from daecore.storage.index_payloads import payloads
+
+        vectors = payloads(candidate).reuse(payloads(serving), (row[1] for row in found))
+        by_text = {row[0]: vector for row, vector in zip(found, vectors, strict=True)}
         _commit([
-            (int(chunk_rowid), by_text[digest][1])
-            for _atom_id, digest, content, chunk_rowid in pending
-            if digest in by_text and by_text[digest][0] == content
+            (int(chunk_rowid), by_text[digest])
+            for _atom_id, digest, chunk_rowid in pending
+            if digest in by_text
         ])
-    return VectorStageMetrics(reused=copied, bytes_copied=bytes_copied)
+    return VectorStageMetrics(reused=copied, bytes_reused=bytes_reused)
 
 
 _MISSING_VECTOR_ORDER_TABLE = "build_missing_vector_order"
@@ -122,12 +126,12 @@ def _prepare_missing_vector_order(candidate, *, include_memory: bool = False) ->
     candidate.execute(
         f"INSERT INTO {_MISSING_VECTOR_ORDER_TABLE} "
         "(chunk_rowid, chunk_id, content_length) "
-        "SELECT chunks.rowid, chunks.id, length(a.content) "
+        "SELECT chunks.rowid, chunks.id, a.content_length "
         "FROM search_atoms a LEFT JOIN vec_chunks v ON v.rowid=a.atom_id "
         "JOIN chunks ON chunks.id=(SELECT r.chunk_id FROM chunk_search_atoms r "
         "JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id "
         f"{occurrence_filter} ORDER BY r.chunk_id LIMIT 1) "
-        "WHERE v.rowid IS NULL ORDER BY length(a.content) DESC, a.text_sha256"
+        "WHERE v.rowid IS NULL ORDER BY a.content_length DESC, a.text_sha256"
     )
     candidate.commit()
     return int(
@@ -162,13 +166,13 @@ def _drop_missing_vector_order(candidate) -> None:
 def _hydrate_vector_window(candidate, ordered_rows):
     rowids = [int(row[0]) for row in ordered_rows]
     placeholders = ",".join("?" for _ in rowids)
-    content_by_rowid = {
-        int(row[0]): str(row[1])
-        for row in candidate.execute(
-            f"SELECT rowid, content FROM chunks WHERE rowid IN ({placeholders})",
-            rowids,
-        ).fetchall()
-    }
+    rows = candidate.execute(
+        f"SELECT rowid, content_ref FROM chunks WHERE rowid IN ({placeholders})", rowids,
+    ).fetchall()
+    from daecore.storage.index_payloads import read_texts
+
+    texts = read_texts(candidate, (row[1] for row in rows))
+    content_by_rowid = {int(row[0]): text for row, text in zip(rows, texts, strict=True)}
     return [
         (int(row[0]), str(row[1]), content_by_rowid[int(row[0])])
         for row in ordered_rows

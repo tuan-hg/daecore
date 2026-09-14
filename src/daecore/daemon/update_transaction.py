@@ -407,7 +407,10 @@ def _capture_preimage(config, request, directory, state, fence) -> None:
     core._snapshot_restore_targets(config, staging, journal_id=request["id"], family=_FAMILY)
     if (directory / "preimage").exists():
         shutil.rmtree(directory / "preimage")
-    staging.rename(directory / "preimage")
+    from daecore.storage.index_snapshots import protect_snapshot_move
+
+    with protect_snapshot_move(staging, directory / "preimage"):
+        staging.rename(directory / "preimage")
     state.update(
         preimage_sha256=_FAMILY.snapshot_sha256(directory / "preimage"),
         checkpoint={**asdict(checkpoint), "path": str(checkpoint.path)},

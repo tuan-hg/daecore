@@ -34,14 +34,18 @@ def test_delta_reconciles_overflow_parent_and_bounded_passages(
     conn = storage.open_db(str(config.index_path))
     try:
         passages = conn.execute(
-            'SELECT content, parent_id, passage_count, qrel_target_id FROM chunks '
+            'SELECT content_ref, parent_id, passage_count, qrel_target_id FROM chunks '
             'WHERE workspace_id = ? AND source_path = ? ORDER BY passage_ordinal',
             (_WSID, 'docs/notes.md'),
         ).fetchall()
         parents = conn.execute(
-            'SELECT content FROM chunk_parents WHERE workspace_id = ? AND source_path = ?',
+            'SELECT content_ref FROM chunk_parents WHERE workspace_id = ? AND source_path = ?',
             (_WSID, 'docs/notes.md'),
         ).fetchall()
+        from daecore.storage.index_payloads import hydrate_text_rows
+
+        passages = hydrate_text_rows(conn, passages)
+        parents = hydrate_text_rows(conn, parents)
     finally:
         conn.close()
     assert len(passages) > 1

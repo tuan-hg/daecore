@@ -9,6 +9,14 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+# Independent physical fixture for tests that deliberately omit other tables.
+# Healthy integration fixtures should use storage.init_schema instead.
+VECTOR_REFERENCE_DDL = (
+    'CREATE TABLE IF NOT EXISTS vec_chunks ('
+    'rowid INTEGER PRIMARY KEY, embedding_ref BLOB NOT NULL '
+    "CHECK(typeof(embedding_ref)='blob' AND length(embedding_ref)=32))"
+)
+
 
 def make_chunk(content: str = "fixture content", **overrides: Any) -> dict[str, Any]:
     """One raw pre-projection chunk dict with sane workspace defaults."""

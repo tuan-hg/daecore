@@ -26,9 +26,9 @@ def test_nonfinite_distance_never_consumes_a_dense_candidate(native_text_searche
     # Normal writes reject malformed payloads. Corrupt the stored row to
     # exercise the independent read-side exclusion without weakening that guard.
     native_text_searcher.conn.execute(
-        'UPDATE vec_chunks SET embedding=? WHERE rowid=('
+        'UPDATE vec_chunks SET embedding_ref=? WHERE rowid=('
         'SELECT atom_id FROM chunk_search_atoms WHERE chunk_id='
-        '(SELECT id FROM chunks WHERE rowid=?))', (malformed, rowid),
+        '(SELECT id FROM chunks WHERE rowid=?))', (native_text_searcher.conn.payloads.stage(malformed), rowid),
     )
     native_text_searcher.conn.commit()
     _put(native_text_searcher, 'valid.md', 'finite vector')

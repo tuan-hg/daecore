@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -119,9 +120,16 @@ class PreparedWorkspace:
     classifier: object | None
 
 
-def _open_serving_cache(path: Path):
+def _open_serving_cache(path: Path, *, metadata_only: bool = False):
     """Read committed serving metadata without admitting its format for writes."""
-    return storage.open_db_readonly(path, allow_wal=True)
+    try:
+        return storage.open_db_readonly(path, allow_wal=True, metadata_only=metadata_only)
+    except storage.SchemaMismatchError:
+        if metadata_only:
+            raise
+        # Reusable payloads are optional build inputs. Keep metadata for the
+        # source-loss checks even when those payloads need rebuilding.
+        return storage.open_db_readonly(path, allow_wal=True, metadata_only=True)
 
 
 def _boundary_pressure(snapshot) -> dict:
@@ -153,6 +161,10 @@ def _serving_vectors_compatible(serving, contract: BuildSemanticContract) -> boo
     try:
         chunk_vector_relation(serving)
     except storage.SchemaMismatchError:
+        return False
+    from daecore.storage.chunk_projection import vector_schema_matches
+
+    if not vector_schema_matches(serving, contract.embedder_dim):
         return False
     return (
         storage.get_meta(serving, "embedder_model") == contract.embedder_model
@@ -383,28 +395,75 @@ def run_candidate_pipeline(
     }
     residency_pressure: dict = {}
     serving = None
-    if serving_path is not None and serving_path.exists():
-        serving = _open_serving_cache(serving_path)
-    previous_counts = ix._read_source_counts(serving) if serving is not None else {}
-    started_epoch = int(time.time())
-    started_micro = time.time()
-    conn = storage.open_db(candidate_path, encryption_key=target_encryption_key)
-    candidate_activity = task("Opening candidate", stream=sys.stderr)
+    connections = ExitStack()
+    candidate_activity = None
     candidate_activity_open = False
     source_progress = None
     source_cancel_guard = None
     reuse_activity = None
     reuse_activity_open = False
-    note_sink = {"write": candidate_activity.set_note}
-    candidate_activity.__enter__()
-    candidate_activity_open = True
     try:
+        if serving_path is not None and serving_path.exists():
+            serving = _open_serving_cache(serving_path, metadata_only=not reuse_inference_artifacts)
+            if serving is not None:
+                connections.callback(serving.close)
+                if reuse_inference_artifacts and serving.payloads is None:
+                    reuse_inference_artifacts = False
+                    term.step('warn', 'Stored retrieval payloads cannot be reused; rebuilding from sources and canonical memory.', stream=sys.stderr)
+        previous_counts = ix._read_source_counts(serving) if serving is not None else {}
+        started_epoch = int(time.time())
+        started_micro = time.time()
+        from daecore.schema_versions import INDEX_SCHEMA_VERSION
+
+        seeded = bool(
+            reuse_inference_artifacts and compatibility is None and not finalized_candidate
+            and not candidate_path.exists() and serving is not None
+            and storage.get_meta(serving, 'schema_version') == str(INDEX_SCHEMA_VERSION)
+        )
+        if seeded:
+            from daecore.storage.index_payloads import retention_schema_faults
+            from daecore.storage.lexical import require_coverage
+
+            required = {'vec_chunks', 'lexical_pages', 'search_atoms', 'chunk_parents'}
+            tables = {row[0] for row in serving.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            seeded = required <= tables and 'build_manifest' not in tables and not retention_schema_faults(serving)
+            if seeded:
+                try:
+                    require_coverage(serving)
+                except storage.SchemaMismatchError:
+                    seeded = False
+        if seeded:
+            if target_encryption_key is not None:
+                from daecore.storage.index_key import key_for_open
+
+                seeded = target_encryption_key == key_for_open(logical_base=serving_path, resolved_path=serving_path)
+        if seeded:
+            storage.snapshot_index_copy(serving_path, candidate_path)
+        conn = connections.enter_context(closing(storage.open_db(candidate_path, encryption_key=target_encryption_key)))
+        candidate_activity = task("Opening candidate", stream=sys.stderr)
+        note_sink = {"write": candidate_activity.set_note}
+        candidate_activity.__enter__()
+        candidate_activity_open = True
         checkpoint_cadence = WalCheckpointCadence()
         governor = ix._IngestRamGovernor(
             ix.EMBED_BATCH_SIZE,
             note_fn=lambda text: note_sink["write"](text),
         )
         with metrics.measure("write"):
+            if seeded:
+                # Metadata and native segments are reusable independently of
+                # inference. Never retain stamps under a changed model contract.
+                if not _serving_vectors_compatible(serving, contract):
+                    storage.recreate_vec_chunks(conn, embed_dim=contract.embedder_dim)
+                from daecore.storage.schema import FACET_STAMP_COLUMNS
+
+                # A full source walk must reconsider frontmatter and other
+                # deterministic stamps too. The existing facet stage reuses
+                # qualified model outputs after applying that current metadata.
+                clear = ','.join(f'{name}=NULL' for name in FACET_STAMP_COLUMNS)
+                conn.execute(f'UPDATE chunks SET {clear} WHERE memory_id IS NULL')
+                conn.execute(f'UPDATE chunk_parents SET {clear}')
+                conn.commit()
             storage.init_schema(conn, embed_dim=contract.embedder_dim)
             if finalized_candidate:
                 restore_finalized_build_state(
@@ -743,12 +802,12 @@ def run_candidate_pipeline(
                     checkpoint_cadence=checkpoint_cadence,
                 )
             metrics.vectors_reused_serving += serving_reuse.reused
-            metrics.bytes_copied += serving_reuse.bytes_copied
+            metrics.bytes_reused += serving_reuse.bytes_reused
         # Model work is per distinct text; coverage receipts remain per chunk.
         # Count and estimate pending work in one pass without expanding copies.
         missing = embed_units = 0
         for (length,) in conn.execute(
-            "SELECT length(a.content) FROM search_atoms a "
+            "SELECT a.content_length FROM search_atoms a "
             "LEFT JOIN vec_chunks v ON v.rowid=a.atom_id WHERE v.rowid IS NULL "
             "AND EXISTS (SELECT 1 FROM chunk_search_atoms r "
             "WHERE r.atom_id=a.atom_id AND r.memory_id IS NULL)"
@@ -1117,18 +1176,18 @@ def run_candidate_pipeline(
         }
         return result
     finally:
-        exc_info = sys.exc_info()
-        if source_cancel_guard is not None:
-            source_cancel_guard.__exit__(*exc_info)
-        if source_progress is not None:
-            source_progress.__exit__(*exc_info)
-        if reuse_activity_open:
-            reuse_activity.__exit__(*exc_info)
-        if candidate_activity_open:
-            candidate_activity.__exit__(*exc_info)
-        if serving is not None:
-            serving.close()
-        conn.close()
+        try:
+            exc_info = sys.exc_info()
+            if source_cancel_guard is not None:
+                source_cancel_guard.__exit__(*exc_info)
+            if source_progress is not None:
+                source_progress.__exit__(*exc_info)
+            if reuse_activity_open:
+                reuse_activity.__exit__(*exc_info)
+            if candidate_activity_open:
+                candidate_activity.__exit__(*exc_info)
+        finally:
+            connections.close()
 
 
 __all__ = ["PreparedWorkspace", "run_candidate_pipeline"]

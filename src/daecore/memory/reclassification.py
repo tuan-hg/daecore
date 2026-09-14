@@ -186,7 +186,7 @@ def _corpus_reclassify_scope(config) -> tuple[list[dict], int]:
     if not index_exists(config.index_path):
         return [], 0
     columns = (
-        "id, source, source_path, section_path, content, "
+        "id, source, source_path, section_path, content_ref, "
         "metadata, workspace_id, parent_id"
     )
     conn = storage.open_db_readonly(config.index_path, allow_wal=True)
@@ -197,7 +197,9 @@ def _corpus_reclassify_scope(config) -> tuple[list[dict], int]:
             fetched = conn.execute(
                 f"SELECT {columns} FROM {table} WHERE memory_id IS NULL"
             ).fetchall()
-            rows.extend((table, row) for row in fetched)
+            from daecore.storage.index_payloads import hydrate_text_rows
+
+            rows.extend((table, row) for row in hydrate_text_rows(conn, fetched))
     finally:
         conn.close()
 

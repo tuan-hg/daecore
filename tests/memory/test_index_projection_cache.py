@@ -90,12 +90,12 @@ class ProjectAllRecordsCacheTests(unittest.TestCase):
         )
         self.conn.commit()
         row = self.conn.execute(
-            "SELECT chunk_vectors.embedding FROM chunks "
+            "SELECT chunk_vectors.embedding_ref FROM chunks "
             "JOIN chunk_vectors ON chunks.rowid = chunk_vectors.rowid "
             "WHERE chunks.id = ?", (storage.memory_chunk_id(r1.id),),
         ).fetchone()
-        self.assertEqual(bytes(row['embedding']), pack_embedding(cached))
-        decoded = unpack_embedding(row['embedding'])
+        self.assertEqual(self.conn.payloads.read([row['embedding_ref']])[0], pack_embedding(cached))
+        decoded = unpack_embedding(self.conn.payloads.read([row['embedding_ref']])[0])
         assert np.flatnonzero(decoded).tolist() == [1, 7]
         np.testing.assert_allclose(decoded[[1, 7]], cached[[1, 7]], atol=0.1 / 127)
 
@@ -115,12 +115,12 @@ class ProjectAllRecordsCacheTests(unittest.TestCase):
         self.conn.commit()
 
         row = self.conn.execute(
-            "SELECT chunk_vectors.embedding FROM chunks "
+            "SELECT chunk_vectors.embedding_ref FROM chunks "
             "JOIN chunk_vectors ON chunks.rowid = chunk_vectors.rowid "
             "WHERE chunks.id = ?",
             (storage.memory_chunk_id(record.id),),
         ).fetchone()
-        self.assertEqual(bytes(row["embedding"]), storage.pack_embedding(vector))
+        self.assertEqual(self.conn.payloads.read([row["embedding_ref"]])[0], storage.pack_embedding(vector))
 
 
     def test_every_current_projected_row_is_index_eligible(self) -> None:

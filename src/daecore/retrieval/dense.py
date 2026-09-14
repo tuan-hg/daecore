@@ -265,10 +265,14 @@ def _load_rows(conn, atom_ids, dimension):
     """Encoded vectors with their exact-text identity, read once per atom."""
     found = {}
     rows = conn.execute(
-        'SELECT v.rowid, v.embedding, a.text_sha256 FROM vec_chunks v '
+        'SELECT v.rowid, v.embedding_ref, a.text_sha256 FROM vec_chunks v '
         'JOIN search_atoms a INDEXED BY search_atom_hash_lookup ON a.atom_id=v.rowid '
         'WHERE v.rowid IN (SELECT value FROM json_each(?))', (json.dumps([int(atom) for atom in atom_ids]),),
     ).fetchall()
+    from daecore.storage.index_payloads import payloads
+
+    values = payloads(conn).read(row[1] for row in rows)
+    rows = [(row[0], value, row[2]) for row, value in zip(rows, values, strict=True)]
     widths = {len(payload) for _, payload, _ in rows if isinstance(payload, bytes)}
     if len(widths) > 1 or any(not isinstance(payload, bytes) for _, payload, _ in rows):
         from daecore.storage.profiles import SchemaMismatchError

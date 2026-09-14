@@ -75,30 +75,51 @@ def _snapshot(*, probe_models, verify_vectors):
                 from daecore.storage.search_atoms import chunk_vector_relation
 
                 relation = chunk_vector_relation(conn)
-                for row in conn.execute(
-                    f"SELECT chunks.*, v.embedding AS _embedding FROM chunks "
+                # The verifier reads an explicit installed predecessor before
+                # updating it. That runtime owns its inline layout; only the
+                # candidate must expose the current shared-payload reader.
+                shared = conn.execute("SELECT 1 FROM sqlite_master WHERE name='shared_payloads'").fetchone() is not None
+                if verify_vectors or shared:
+                    from daecore.storage.index_payloads import hydrate_text_rows, payloads
+
+                    def hydrate(rows):
+                        return hydrate_text_rows(conn, rows)
+                else:
+                    def hydrate(rows):
+                        return [dict(row) for row in rows]
+                vector_column = 'embedding_ref' if shared else 'embedding'
+
+                cursor = conn.execute(
+                    f"SELECT chunks.*, v.{vector_column} AS _vector FROM chunks "
                     f"LEFT JOIN {relation} v ON v.rowid=chunks.rowid"
-                ):
-                    row = dict(row)
-                    if row["memory_id"] is not None:
-                        memory_rows[row["memory_id"]] = row
-                    else:
-                        if verify_vectors:
-                            vector = row["_embedding"]
-                            valid_corpus_vectors += int(
-                                vector is not None and len(vector) == encoded_vector_size(dimensions)
-                                and np.isfinite(unpack_embedding(vector)).all()
+                )
+                while batch := cursor.fetchmany(512):
+                    rows = hydrate(batch)
+                    if shared:
+                        references = list(dict.fromkeys(row['_vector'] for row in rows if row['_vector'] is not None))
+                        vectors = dict(zip(references, payloads(conn).read(references), strict=True))
+                    for row in rows:
+                        vector = row.pop('_vector')
+                        row['_embedding'] = vectors.get(vector) if shared else vector
+                        if row["memory_id"] is not None:
+                            memory_rows[row["memory_id"]] = row
+                        else:
+                            if verify_vectors:
+                                vector = row["_embedding"]
+                                valid_corpus_vectors += int(
+                                    vector is not None and len(vector) == encoded_vector_size(dimensions)
+                                    and np.isfinite(unpack_embedding(vector)).all()
+                                )
+                            if row["parent_id"] is None or row["parent_id"] == row["id"]:
+                                corpus_atoms.append([row["source_uid"], _digest(row["content"])])
+                            corpus.append(
+                                [
+                                    row["id"],
+                                    _digest(row["content"]),
+                                    hashlib.sha256(row["_embedding"] or b"").hexdigest(),
+                                    row["classifier_version"],
+                                ]
                             )
-                        if row["parent_id"] is None or row["parent_id"] == row["id"]:
-                            corpus_atoms.append([row["source_uid"], _digest(row["content"])])
-                        corpus.append(
-                            [
-                                row["id"],
-                                _digest(row["content"]),
-                                hashlib.sha256(row["_embedding"] or b"").hexdigest(),
-                                row["classifier_version"],
-                            ]
-                        )
                 parent_versions = [
                     r[0]
                     for r in conn.execute(
@@ -107,9 +128,9 @@ def _snapshot(*, probe_models, verify_vectors):
                 ]
                 corpus_atoms.extend(
                     [row["source_uid"], _digest(row["content"])]
-                    for row in conn.execute(
-                        "SELECT source_uid, content FROM chunk_parents WHERE memory_id IS NULL"
-                    )
+                    for row in hydrate(conn.execute(
+                        "SELECT * FROM chunk_parents WHERE memory_id IS NULL"
+                    ))
                 )
             finally:
                 conn.close()

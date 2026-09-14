@@ -545,24 +545,27 @@ def _quarantine_generation(target: Path) -> tuple[Path, ...]:
         (_shm(target), _shm(quarantine)),
         (target, quarantine),
     )
-    for source, destination in pairs:
-        if not source.exists():
-            continue
-        try:
-            _replace_with_retry(source, destination)
-        except OSError as exc:
-            # A rejected candidate must not block a fresh recovery attempt.
-            # If forensic preservation is impossible, delete only the rejected
-            # unserved member; failing both operations remains a hard stop.
+    from daecore.storage.shared_generations import protect_index_move
+
+    with protect_index_move(target, quarantine, rejected=True):
+        for source, destination in pairs:
+            if not source.exists():
+                continue
             try:
-                source.unlink()
-            except OSError as unlink_exc:
-                raise RuntimeError(
-                    f'daecore: cannot quarantine rejected generation file '
-                    f'{source}: {exc}; cannot remove it: {unlink_exc}'
-                ) from unlink_exc
-        else:
-            moved.append(destination)
+                _replace_with_retry(source, destination)
+            except OSError as exc:
+                # A rejected candidate must not block a fresh recovery attempt.
+                # If forensic preservation is impossible, delete only the rejected
+                # unserved member; failing both operations remains a hard stop.
+                try:
+                    source.unlink()
+                except OSError as unlink_exc:
+                    raise RuntimeError(
+                        f'daecore: cannot quarantine rejected generation file '
+                        f'{source}: {exc}; cannot remove it: {unlink_exc}'
+                    ) from unlink_exc
+            else:
+                moved.append(destination)
     return tuple(moved)
 
 
@@ -594,6 +597,10 @@ def verify_index_file(
         )
         try:
             row = conn.execute('PRAGMA quick_check').fetchone()
+            if storage.get_meta(conn, 'schema_version') == str(storage.SCHEMA_VERSION):
+                from daecore.storage.index_payloads import verify_payloads
+
+                verify_payloads(conn)
         finally:
             conn.close()
     except (IndexKeyUnavailable, KeyMaterialUnavailableError):

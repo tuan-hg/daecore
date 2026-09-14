@@ -200,9 +200,10 @@ def verify_schema(
             'Index has chunks but no vec_chunks table. Run `daecore refresh --all` to rebuild.'
         )
 
+    from daecore.storage.index_payloads import retention_schema_faults
     from daecore.storage.search_atoms import search_schema_faults
 
-    search_faults = search_schema_faults(conn)
+    search_faults = search_schema_faults(conn) + retention_schema_faults(conn)
     if search_faults:
         raise SchemaMismatchError(
             f'Index shared-text layout is incomplete ({", ".join(search_faults)}). '
@@ -385,9 +386,10 @@ def check_version_drift(
             f"unexpected={unexpected_parent_columns}); refusing the incomplete "
             "layout. Run `daecore refresh --all` to rebuild.",
         )
+    from daecore.storage.index_payloads import retention_schema_faults
     from daecore.storage.search_atoms import search_schema_faults
 
-    search_faults = search_schema_faults(conn)
+    search_faults = search_schema_faults(conn) + retention_schema_faults(conn)
     if search_faults:
         return DriftReport(
             'schema-search-ownership', 'fail', False, False, True,

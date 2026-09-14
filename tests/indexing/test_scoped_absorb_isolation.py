@@ -48,9 +48,9 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
             )
         }
         ws_b_vectors = {
-            row["rowid"]: bytes(row["embedding"])
+            row["rowid"]: before.payloads.read([row["embedding_ref"]])[0]
             for row in before.execute(
-                "SELECT vc.rowid, vc.embedding FROM chunk_vectors vc "
+                "SELECT vc.rowid, vc.embedding_ref FROM chunk_vectors vc "
                 "JOIN chunks c ON c.rowid = vc.rowid "
                 "WHERE c.workspace_id = 'ws-b'"
             )
@@ -85,9 +85,9 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
     after = storage.open_db(str(index_path))
     try:
         ws_a_contents = [
-            row["content"]
+            after.payloads.read([bytes.fromhex(row["content_ref"])])[0].decode("utf-8")
             for row in after.execute(
-                "SELECT content FROM chunks WHERE workspace_id = 'ws-a'"
+                "SELECT content_ref FROM chunks WHERE workspace_id = 'ws-a'"
             )
         ]
         assert any("Updated" in content for content in ws_a_contents)
@@ -98,9 +98,9 @@ def test_scoped_update_leaves_other_workspace_bytes_and_report_unchanged(
             )
         } == ws_b_ids
         assert {
-            row["rowid"]: bytes(row["embedding"])
+            row["rowid"]: after.payloads.read([row["embedding_ref"]])[0]
             for row in after.execute(
-                "SELECT vc.rowid, vc.embedding FROM chunk_vectors vc "
+                "SELECT vc.rowid, vc.embedding_ref FROM chunk_vectors vc "
                 "JOIN chunks c ON c.rowid = vc.rowid "
                 "WHERE c.workspace_id = 'ws-b'"
             )
@@ -149,12 +149,16 @@ def test_scoped_update_projects_oversized_parent_with_bounded_children(
     conn = storage.open_db(str(index_path))
     try:
         parent = conn.execute(
-            "SELECT id, content FROM chunk_parents WHERE workspace_id = 'ws-a'"
+            "SELECT id, content_ref FROM chunk_parents WHERE workspace_id = 'ws-a'"
         ).fetchone()
         passages = conn.execute(
-            "SELECT content, parent_id, passage_ordinal, passage_count "
+            "SELECT content_ref, parent_id, passage_ordinal, passage_count "
             "FROM chunks WHERE workspace_id = 'ws-a' ORDER BY passage_ordinal"
         ).fetchall()
+        from daecore.storage.index_payloads import hydrate_text_rows
+
+        parent = hydrate_text_rows(conn, [parent])[0]
+        passages = hydrate_text_rows(conn, passages)
         assert conn.execute(
             "SELECT COUNT(*) FROM chunk_parents WHERE workspace_id = 'ws-b'"
         ).fetchone()[0] == 0

@@ -373,7 +373,8 @@ def test_snapshot_index_copy_preserves_shared_text_eligibility(tmp_path, monkeyp
         conn.execute('DELETE FROM chunks WHERE rowid=?', (first,))
         conn.commit()
         before = [tuple(row) for row in conn.execute('SELECT * FROM search_occurrences ORDER BY id')]
-        vectors = [tuple(row) for row in conn.execute('SELECT rowid,embedding FROM vec_chunks ORDER BY rowid')]
+        references = conn.execute('SELECT rowid,embedding_ref FROM vec_chunks ORDER BY rowid').fetchall()
+        vectors = list(zip([row[0] for row in references], conn.payloads.read(row[1] for row in references), strict=True))
     finally:
         conn.close()
     storage.snapshot_index_copy(source, target)
@@ -383,7 +384,8 @@ def test_snapshot_index_copy_preserves_shared_text_eligibility(tmp_path, monkeyp
         assert search_schema_faults(copied) == []
         assert search_integrity_faults(copied) == []
         assert [tuple(row) for row in copied.execute('SELECT * FROM search_occurrences ORDER BY id')] == before
-        assert [tuple(row) for row in copied.execute('SELECT rowid,embedding FROM vec_chunks ORDER BY rowid')] == vectors
+        references = copied.execute('SELECT rowid,embedding_ref FROM vec_chunks ORDER BY rowid').fetchall()
+        assert list(zip([row[0] for row in references], copied.payloads.read(row[1] for row in references), strict=True)) == vectors
         from daecore.retrieval.lexical import retrieve
         from daecore.retrieval.selection import ChunkSelection
 

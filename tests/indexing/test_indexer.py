@@ -170,6 +170,11 @@ class _RaisingEmbedder:
         yield  # pragma: no cover — make it a generator
 
 
+def _stored_vector_bytes(conn):
+    rows = conn.execute('SELECT rowid, embedding_ref FROM vec_chunks ORDER BY rowid').fetchall()
+    return list(zip((row[0] for row in rows), conn.payloads.read(row[1] for row in rows), strict=True))
+
+
 class ReembedOnlyTests(unittest.TestCase):
     """`reembed_index` — re-vector existing chunks without re-parse/classify.
 
@@ -333,11 +338,15 @@ class ReembedOnlyTests(unittest.TestCase):
 
                 from daecore.storage.vector_encoding import unpack_embedding
                 vec_rows = conn.execute(
-                    'SELECT a.content, v.embedding FROM search_atoms a '
+                    'SELECT a.text_sha256, v.embedding_ref FROM search_atoms a '
                     'JOIN vec_chunks v ON v.rowid=a.atom_id'
                 ).fetchall()
                 self.assertEqual(len(vec_rows), 5)
-                for text, blob in vec_rows:
+                from daecore.storage.index_payloads import read_texts
+
+                texts = read_texts(conn, (row[0] for row in vec_rows))
+                blobs = conn.payloads.read(row[1] for row in vec_rows)
+                for text, blob in zip(texts, blobs, strict=True):
                     actual = unpack_embedding(blob)
                     expected = np.zeros(768, dtype=np.float32)
                     expected[0] = fake.seen.index(text) + 1
@@ -407,9 +416,11 @@ class ReembedOnlyTests(unittest.TestCase):
             self._seed_real_index(db, dim=4, n=2, embedder_model='old/model-sentinel')
             conn = storage.open_db(str(db))
             try:
-                before = [tuple(row) for row in conn.execute('SELECT rowid, embedding FROM vec_chunks ORDER BY rowid')]
-                conn.execute('INSERT INTO search_atoms(text_sha256, content) VALUES (?, ?)',
-                             (exact_text_sha256('orphan text'), 'orphan text'))
+                before = _stored_vector_bytes(conn)
+                atom, digest = conn.payloads.text_atom('orphan text')
+                assert digest == exact_text_sha256('orphan text')
+                conn.execute('INSERT INTO search_atoms(atom_id,text_sha256,content_length) VALUES (?, ?, ?)',
+                             (atom, digest, len('orphan text')))
                 conn.commit()
             finally:
                 conn.close()
@@ -424,7 +435,7 @@ class ReembedOnlyTests(unittest.TestCase):
                 load.assert_not_called()
             conn = storage.open_db(str(db))
             try:
-                after = [tuple(row) for row in conn.execute('SELECT rowid, embedding FROM vec_chunks ORDER BY rowid')]
+                after = _stored_vector_bytes(conn)
                 self.assertEqual(after, before)
                 self.assertEqual(storage.get_meta(conn, 'embedder_model'), 'old/model-sentinel')
             finally:

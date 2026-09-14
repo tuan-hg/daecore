@@ -4,6 +4,7 @@ from threading import Lock
 
 READ_POOL_CAPACITY = 8
 READ_PAGE_CACHE_KIB = 2 * 1024
+PAYLOAD_PAGE_CACHE_KIB = 4 * 1024
 
 
 class ReadPoolUnavailable(RuntimeError):

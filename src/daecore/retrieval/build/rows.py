@@ -69,6 +69,9 @@ def stage_chunk_batch(
 
     staged = 0
     reused = 0
+    from daecore.storage.index_payloads import payloads
+
+    payloads(conn).prepare_texts(chunk['content'] for chunk in unique.values())
     conn.execute("BEGIN")
     try:
         storage.upsert_ingestion_entries(conn, tuple(ingestion_entries))

@@ -814,7 +814,6 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     monkeypatch,
     missing_stamp,
 ):
-    import shutil
 
     from daecore import storage
     from daecore.config.loader import load_config
@@ -869,18 +868,19 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
         if missing_stamp:
             storage.delete_meta(conn, 'corpus_embed_realization')
         conn.commit()
-        before = [
-            tuple(row)
-            for row in conn.execute(
-                "SELECT source_uid, content FROM chunks WHERE memory_id IS NULL ORDER BY source_uid, content"
-            )
-        ]
+        from daecore.storage.index_payloads import hydrate_text_rows
+
+        def corpus_texts(connection):
+            rows = connection.execute('SELECT source_uid, content_ref FROM chunks WHERE memory_id IS NULL')
+            return sorted((row['source_uid'], row['content']) for row in hydrate_text_rows(connection, rows))
+
+        before = corpus_texts(conn)
     finally:
         conn.close()
     assert before
     # Represent the supported pre-generation base-file state using the same
     # valid encrypted payload. Activated malformed pointers remain a refusal.
-    shutil.copyfile(gens.resolve_index_path(config.index_path), config.index_path)
+    storage.snapshot_index_copy(gens.resolve_index_path(config.index_path), config.index_path)
     gens.pointer_path(config.index_path).unlink()
     gens.generation_activation_marker(config.index_path).unlink()
     assert gens.read_pointer(config.index_path) is None
@@ -891,12 +891,7 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     assert plan_current(config) == ()
     conn = storage.open_db_readonly(config.index_path, allow_wal=True)
     try:
-        assert [
-            tuple(row)
-            for row in conn.execute(
-                "SELECT source_uid, content FROM chunks WHERE memory_id IS NULL ORDER BY source_uid, content"
-            )
-        ] == before
+        assert corpus_texts(conn) == before
     finally:
         conn.close()
 
@@ -999,25 +994,25 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
                     write_store_meta(store, 'classifier_version', Model.version)
                 storage.set_meta(conn, 'classifier_version', Model.version)
             conn.commit()
-            vector_before = bytes(
-                conn.execute(
-                    "SELECT embedding FROM chunk_vectors JOIN chunks ON chunks.rowid = chunk_vectors.rowid WHERE memory_id=?",
-                    (record_id,),
-                ).fetchone()[0]
-            )
+            from daecore.storage.index_payloads import payloads
+
+            reference = conn.execute(
+                "SELECT embedding_ref FROM chunk_vectors JOIN chunks ON chunks.rowid = chunk_vectors.rowid WHERE memory_id=?",
+                (record_id,),
+            ).fetchone()[0]
+            vector_before = payloads(conn).read([reference])[0]
         finally:
             conn.close()
     finally:
         store.close()
     # This restamp/vector-reuse scenario starts on an already governed index.
     # The distinct base-index test below exercises its required full rebuild.
-    import shutil
 
     from daecore.storage import index_generations as gens
 
     with operation_scope("daecore.cli.refresh", initiator=Initiator.INTERNAL):
         generation = gens.begin_generation(config.index_path)
-        shutil.copyfile(config.index_path, generation)
+        storage.snapshot_index_copy(config.index_path, generation)
         gens.commit_generation(config.index_path, generation)
     memory_before = _read_record(args, record_id).to_dict()
     corpus_before = _read_chunk(args, chunk_id)
@@ -1055,10 +1050,10 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
     conn = storage.open_db_readonly(config.index_path, allow_wal=True)
     try:
         row = conn.execute(
-            "SELECT chunks.*, chunk_vectors.embedding AS vector FROM chunks JOIN chunk_vectors ON chunks.rowid=chunk_vectors.rowid WHERE memory_id=?",
+            "SELECT chunks.*, chunk_vectors.embedding_ref AS vector FROM chunks JOIN chunk_vectors ON chunks.rowid=chunk_vectors.rowid WHERE memory_id=?",
             (record_id,),
         ).fetchone()
-        assert bytes(row["vector"]) == vector_before
+        assert payloads(conn).read([row["vector"]])[0] == vector_before
         assert row["classifier_version"] == memory_after.classifier_version
     finally:
         conn.close()

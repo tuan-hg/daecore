@@ -158,6 +158,29 @@ class TestFallbacksToFullRebuild:
             return {"chunk_count": 0, "workspaces": 0}
         return _fn
 
+    def test_default_full_rebuild_recovers_missing_shared_payloads(self, tmp_path, monkeypatch):
+        from contextlib import closing
+
+        from daecore.storage.index_payloads import verify_payloads
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        root_a = _make_ws_root(tmp_path, 'ws-a', '# A\n\nSource alpha remains available.\n')
+        root_b = _make_ws_root(tmp_path, 'ws-b', '# B\n\nSource beta remains available.\n')
+        index_path = tmp_path / 'home' / 'index.db'
+        index_path.parent.mkdir(parents=True, exist_ok=True)
+        _seed_index(index_path, root_a, 'ws-a', root_b, 'ws-b')
+        with closing(storage.open_db_readonly(index_path, allow_wal=True)) as conn:
+            catalog = conn.payloads.catalog.path
+            before = {row[0] for row in conn.execute('SELECT id FROM chunks')}
+        catalog.unlink()
+        registry = Registry(workspaces=(_make_entry('ws-a', root_a), _make_entry('ws-b', root_b)))
+        with _patch_embedder(seed=1):
+            build_global_index(_load_config(root_a, index_path), registry)
+        with closing(storage.open_db_readonly(index_path, allow_wal=True)) as conn:
+            assert conn.payloads.catalog.path != catalog
+            assert {row[0] for row in conn.execute('SELECT id FROM chunks')} == before
+            verify_payloads(conn)
+
     def test_index_absent_triggers_full_rebuild(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
         monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
@@ -715,9 +738,9 @@ class TestScopedAbsorbLateFailureAtomic:
             conn = storage.open_db(str(index_path))
             try:
                 a_chunks = {
-                    (r["id"], r["content"])
+                    (r["id"], conn.payloads.read([bytes.fromhex(r['content_ref'])])[0].decode('utf-8'))
                     for r in conn.execute(
-                        "SELECT id, content FROM chunks "
+                        "SELECT id, content_ref FROM chunks "
                         "WHERE workspace_id = 'ws-a' AND memory_id IS NULL"
                     ).fetchall()
                 }

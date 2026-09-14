@@ -118,11 +118,14 @@ def _corpus_page(searcher, selection, terms, lower, upper, after, direction):
         'FROM daecore_matches(?) m CROSS JOIN search_occurrences c ON c.atom_id=m.atom_id '
         f'WHERE ({allowed.sql}) AND ({window}) '
         f'ORDER BY timeline_at {order}, c.id {order} LIMIT ?) '
-        'SELECT c.id, c.content, c.source_path, c.section_path, c.workspace_id, page.timeline_at '
+        'SELECT c.id, c.content_ref, c.source_path, c.section_path, c.workspace_id, page.timeline_at '
         'FROM page JOIN chunks c ON c.id=page.id '
         f'ORDER BY page.timeline_at {order}, page.id {order}',
         (matched, *allowed.parameters, *params, PAGE_SIZE + 1),
     ).fetchall()
+    from daecore.storage.index_payloads import hydrate_text_rows
+
+    rows = hydrate_text_rows(conn, rows)
     return [{'reference': row['id'], 'text': row['content'], 'kind': 'source_projection',
              'source_path': row['source_path'], 'section_path': row['section_path'],
              'workspace_id': row['workspace_id'], 'timeline_at': row['timeline_at'],

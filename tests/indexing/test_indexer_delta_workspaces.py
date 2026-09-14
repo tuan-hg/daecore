@@ -112,14 +112,14 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
     def _ws_rows(self, workspace_id: str) -> list[tuple[str, str]]:
         conn = storage.open_db(str(self.shared_index))
         try:
-            return [
-                (row["id"], row["content"])
-                for row in conn.execute(
-                    "SELECT id, content FROM chunks "
+            from daecore.storage.index_payloads import hydrate_text_rows
+
+            rows = hydrate_text_rows(conn, conn.execute(
+                    "SELECT id, content_ref FROM chunks "
                     "WHERE source_path = ? AND workspace_id = ?",
                     ("docs/notes.md", workspace_id),
-                ).fetchall()
-            ]
+                ).fetchall())
+            return [(row['id'], row['content']) for row in rows]
         finally:
             conn.close()
     def test_modify_in_workspace_a_leaves_workspace_b_untouched(self) -> None:

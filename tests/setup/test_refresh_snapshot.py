@@ -224,7 +224,7 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
                 parsed.chunks,
             )
         )
-        conn = storage.open_db(":memory:", encryption_key=b"r" * 32)
+        conn = storage.open_db(workspace / "index.db", encryption_key=b"r" * 32)
         try:
             storage.init_schema(conn, embed_dim=3)
             storage.begin_ingestion_report(

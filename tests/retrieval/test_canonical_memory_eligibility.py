@@ -41,6 +41,7 @@ def test_query_cache_budget_includes_both_canonical_read_handles(native_text_sea
         assert -int(index.execute('PRAGMA main.cache_size').fetchone()[0]) * 1024 * count == budget['index_readers']
         assert -int(index.execute('PRAGMA canonical_memory.cache_size').fetchone()[0]) * 1024 * count == budget['canonical_attachments']
         assert -int(reader._connection().execute('PRAGMA cache_size').fetchone()[0]) * 1024 * count == budget['canonical_readers']
+        assert -int(index.payloads.catalog._conn.execute('PRAGMA cache_size').fetchone()[0]) * 1024 * (count + 1) == budget['shared_payload_readers']
 
 
 def test_unknown_memory_revision_recomputes_both_lanes(native_text_searcher, backend, monkeypatch):
@@ -108,12 +109,12 @@ def test_memory_projection_repairs_the_vector_shared_with_corpus(native_text_sea
     _project(native_text_searcher, record)
     import struct
 
-    native_text_searcher.conn.execute('UPDATE vec_chunks SET embedding=?',
-                                     (struct.pack('<f', float('nan')) + bytes(3),))
+    native_text_searcher.conn.execute('UPDATE vec_chunks SET embedding_ref=?',
+                                     (native_text_searcher.conn.payloads.stage(struct.pack('<f', float('nan')) + bytes(3)),))
     native_text_searcher.conn.commit()
     _project(native_text_searcher, record, vector=(0.0, 1.0, 0.0))
     expected = storage.pack_embedding([0.0, 1.0, 0.0])
-    assert [bytes(row[0]) for row in native_text_searcher.conn.execute('SELECT embedding FROM chunk_vectors')] == [expected] * 2
+    assert native_text_searcher.conn.payloads.read(row[0] for row in native_text_searcher.conn.execute('SELECT embedding_ref FROM chunk_vectors')) == [expected] * 2
     results = native_text_searcher.hybrid_search('anchor', [0.0, 1.0, 0.0], memory_backend=backend)
     assert len(results) == 1
     assert results[0]['provenance_count'] == 2

@@ -424,9 +424,12 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
     healthy = store.remember('anchor unrelated current procedure.').record
 
     def project(record):
-        storage.upsert_memory_chunk(projected_memory_index.conn, chunk=record_to_chunk(record),
-                                    embedding=[1., 0., 0.], now_epoch=1)
-        projected_memory_index.conn.commit()
+        from contextlib import closing
+
+        with closing(storage.open_db(projected_memory_index.db_path)) as writer:
+            storage.upsert_memory_chunk(writer, chunk=record_to_chunk(record),
+                                        embedding=[1., 0., 0.], now_epoch=1)
+            writer.commit()
 
     for record in [*originals, healthy]:
         project(record)

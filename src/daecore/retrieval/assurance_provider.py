@@ -28,6 +28,7 @@ class RetrievalInspection:
     source_count: int | None = None
     config_hash_faults: int = 0
     fts_faults: int | None = None
+    payload_faults: int | None = None
     authority_hash_faults: int = 0
     report_faults: int | None = None
     report_count: int | None = None
@@ -43,6 +44,7 @@ class RetrievalInspection:
             for value in (
                 self.config_hash_faults,
                 self.fts_faults,
+                self.payload_faults,
                 self.authority_hash_faults,
                 self.report_faults,
                 self.source_coverage_faults,
@@ -75,11 +77,16 @@ def inspect_retrieval_generation(
         return RetrievalInspection(
             present=False,
         )
-    connection = storage.open_db_readonly(
-        snapshot.path,
-        encryption_key=derive_index_key(bytes(master_key)),
-        allow_wal=True,
-    )
+    try:
+        connection = storage.open_db_readonly(
+            snapshot.path,
+            encryption_key=derive_index_key(bytes(master_key)),
+            allow_wal=True,
+        )
+    except storage.SchemaMismatchError:
+        # Shared payload ownership is necessary even before body inspection.
+        # Report the failed component instead of aborting Doctor's other checks.
+        return RetrievalInspection(present=True, generation=snapshot.generation, payload_faults=1)
     try:
         storage.verify_schema(
             connection,
@@ -163,7 +170,7 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
     # that are neither invalidated nor superseded. Sealed or retired copies
     # have no sign-code partition row and must not be scored.
     rows = connection.execute(
-        "SELECT a.atom_id, a.content, v.embedding, "
+        "SELECT a.atom_id, a.text_sha256, v.embedding_ref, "
         "(SELECT c.workspace_id FROM chunk_search_atoms r "
         "JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id "
         "AND c.memory_id IS NULL AND c.corpus_state='live' "
@@ -176,6 +183,15 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
     ).fetchall()
     if not rows:
         return 0, 0
+    from daecore.storage.index_payloads import payloads, read_texts
+    from daecore.storage.profiles import SchemaMismatchError
+
+    try:
+        texts = read_texts(connection, (row[1] for row in rows))
+        vectors = payloads(connection).read(row[2] for row in rows)
+    except (SchemaMismatchError, UnicodeDecodeError):
+        return 2, 2
+    rows = [(row[0], text, vector, row[3]) for row, text, vector in zip(rows, texts, vectors, strict=True)]
 
     selected = None
     tokens: tuple[str, ...] = ()
@@ -195,7 +211,6 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
     rowid = int(selected[0])
     from daecore.retrieval.lexical import matching
     from daecore.storage.lexical import BLOCK_ROWS
-    from daecore.storage.profiles import SchemaMismatchError
 
     try:
         masks = dict(matching(lambda: connection, [' '.join(tokens)]))
@@ -245,11 +260,16 @@ def inspect_retrieval_generation_deep(
         return RetrievalInspection(
             present=False,
         )
-    connection = storage.open_db_readonly(
-        snapshot.path,
-        encryption_key=derive_index_key(bytes(master_key)),
-        allow_wal=True,
-    )
+    try:
+        connection = storage.open_db_readonly(
+            snapshot.path,
+            encryption_key=derive_index_key(bytes(master_key)),
+            allow_wal=True,
+        )
+    except storage.SchemaMismatchError:
+        # Shared payload ownership is necessary even before body inspection.
+        # Report the failed component instead of aborting Doctor's other checks.
+        return RetrievalInspection(present=True, generation=snapshot.generation, payload_faults=1)
     try:
         require_database_integrity(connection)
         storage.verify_schema(
@@ -268,6 +288,13 @@ def inspect_retrieval_generation_deep(
             verify_integrity(connection)
         except storage.SchemaMismatchError:
             keyword_faults = 1
+        from daecore.storage.index_payloads import verify_payloads
+
+        payload_faults = 0
+        try:
+            verify_payloads(connection)
+        except storage.SchemaMismatchError:
+            payload_faults = 1
         expected_hash = (
             config.registry_signature
             if bool(getattr(config, "is_global", False))
@@ -322,6 +349,7 @@ def inspect_retrieval_generation_deep(
             source_count=source_count,
             config_hash_faults=config_hash_faults,
             fts_faults=fts_faults,
+            payload_faults=payload_faults,
             authority_hash_faults=authority_hash_faults,
             report_faults=report_faults,
             report_count=len(reports),
@@ -381,6 +409,7 @@ class RetrievalProvider:
             "chunks": inspection.chunk_count,
             "config_hash_faults": inspection.config_hash_faults,
             "fts_faults": inspection.fts_faults,
+            "payload_faults": inspection.payload_faults,
             "authority_hash_faults": inspection.authority_hash_faults,
             "report_faults": inspection.report_faults,
             "functional_probe_faults": inspection.functional_probe_faults,
@@ -426,6 +455,26 @@ class RetrievalProvider:
 
         snapshot = capture_generation_snapshot(self._config.index_path)
         subject = sqlite_subject_identity(snapshot.path)
+        if snapshot.path.is_file():
+            from contextlib import closing
+
+            from daecore import storage
+            from daecore.security.key_material import derive_index_key
+            from daecore.storage.encrypted import DB_ERRORS, EncryptedDbUnavailable
+
+            try:
+                with closing(storage.open_db_readonly(
+                    snapshot.path, encryption_key=derive_index_key(self._master_key),
+                    allow_wal=True, metadata_only=True,
+                )) as connection:
+                    binding = connection.execute('SELECT catalog FROM shared_payloads WHERE id=1').fetchone()
+                if binding is not None:
+                    payload_path = (snapshot.path.parent / binding[0]).resolve()
+                    subject.update({f'payload_{name}': value for name, value in sqlite_subject_identity(payload_path).items()})
+            except (EncryptedDbUnavailable, storage.SchemaMismatchError, *DB_ERRORS):
+                # A damaged binding is still a measurable main-file subject;
+                # the inspection records the actual ownership failure.
+                subject['payloads'] = {'state': 'unavailable'}
         work = sum(
             int(item.get("size", 0))
             for item in subject.values()

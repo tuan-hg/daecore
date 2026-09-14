@@ -1,10 +1,11 @@
 """storage.py — chunk_id stability, schema, meta helpers."""
-import sqlite3
 import unittest
 
+import pytest
+
 from daecore import storage
-from daecore.storage.lexical import connection_factory
 from daecore.storage.search_atoms import code_table_ddl, init_search_schema
+from tests._helpers.chunks import VECTOR_REFERENCE_DDL
 
 
 def _current_chunks_ddl() -> str:
@@ -20,6 +21,12 @@ def _current_chunks_ddl() -> str:
         for name in storage.CHUNK_COLUMNS
     )
     return f'CREATE TABLE chunks ({columns}); CREATE TABLE chunk_parents ({columns})'
+
+
+@pytest.fixture(autouse=True)
+def _index_directory(request, tmp_path):
+    if request.instance is not None:
+        request.instance.db_path = tmp_path / 'index.db'
 
 
 class ChunkIdTests(unittest.TestCase):
@@ -40,8 +47,7 @@ class ChunkIdTests(unittest.TestCase):
 
 class CountAndMetaTests(unittest.TestCase):
     def setUp(self):
-        self.conn = sqlite3.connect(':memory:', check_same_thread=False, factory=connection_factory(sqlite3))
-        self.conn.row_factory = sqlite3.Row
+        self.conn = storage.open_db(self.db_path, encryption_key=b'x' * 32)
 
     def tearDown(self):
         self.conn.close()
@@ -88,19 +94,25 @@ class VerifySchemaTests(unittest.TestCase):
             version = str(storage.SCHEMA_VERSION)
         self.conn.executescript(f'''
             {_current_chunks_ddl()};
-            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=772));
+            {VECTOR_REFERENCE_DDL};
             {'; '.join(code_table_ddl(768))};
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         init_search_schema(self.conn)
-        if not with_lexical:
-            self.conn.execute('DROP TABLE lexical_documents')
+        from daecore.storage.index_payloads import initialize_retention
+
+        if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='chunk_parents'").fetchone():
+            initialize_retention(self.conn)
         storage.set_meta(self.conn, 'schema_version', version)
+        storage.set_meta(self.conn, 'embedder_dim', '768')
         self.conn.commit()
+        if not with_lexical:
+            self.conn.execute('BEGIN')
+            self.conn.execute('DROP TABLE lexical_documents')
+            self.conn.execute('COMMIT')  # Inject committed damage outside publication.
 
     def setUp(self):
-        self.conn = sqlite3.connect(':memory:', check_same_thread=False, factory=connection_factory(sqlite3))
-        self.conn.row_factory = sqlite3.Row
+        self.conn = storage.open_db(self.db_path, encryption_key=b'x' * 32)
 
     def tearDown(self):
         self.conn.close()
@@ -133,10 +145,11 @@ class VerifySchemaTests(unittest.TestCase):
     def test_verify_does_not_drop_chunks(self):
         """The whole point: a failed verify must leave the corpus intact."""
         self._build_minimal_schema()
+        reference = self.conn.payloads.stage(b'body').hex()
         self.conn.execute('''
-            INSERT INTO chunks (id, source, content, created_at, updated_at)
-            VALUES ('a', 'docs', 'body', 0, 0)
-        ''')
+            INSERT INTO chunks (id, source, content_ref, content_length, created_at, updated_at)
+            VALUES ('a', 'docs', ?, 4, 0, 0)
+        ''', (reference,))
         self.conn.commit()
         # Force a mismatch by mutating the version meta.
         storage.set_meta(self.conn, 'schema_version', '999')
@@ -164,13 +177,13 @@ class VerifySchemaTests(unittest.TestCase):
         # No raise.
         storage.verify_schema(self.conn, embed_dim=768)
 
-    def test_missing_dim_meta_is_tolerated(self):
-        # Older indexes built before `embedder_dim` was a recorded meta
-        # field MUST still pass verify_schema (the schema_version check
-        # would already have rejected truly-incompatible indexes).
+    def test_missing_vector_geometry_refuses_current_schema(self):
+        # Shared references have no inline vector width. The generation's
+        # geometry is required even when its schema version is current.
         self._build_minimal_schema()
-        # Don't write embedder_dim.
-        storage.verify_schema(self.conn, embed_dim=768)
+        self.conn.execute("DELETE FROM daecore_meta WHERE key='embedder_dim'")
+        with self.assertRaises(storage.SchemaMismatchError):
+            storage.verify_schema(self.conn, embed_dim=768)
 
     def test_missing_lexical_documents_raises(self):
         """A strict schema check must report a missing keyword catalog."""
@@ -189,15 +202,18 @@ class EmbedderMismatchTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.conn = sqlite3.connect(':memory:', check_same_thread=False, factory=connection_factory(sqlite3))
-        self.conn.row_factory = sqlite3.Row
+        self.conn = storage.open_db(self.db_path, encryption_key=b'x' * 32)
         self.conn.executescript(f'''
             {_current_chunks_ddl()};
-            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=772));
+            {VECTOR_REFERENCE_DDL};
             {'; '.join(code_table_ddl(768))};
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         init_search_schema(self.conn)
+        from daecore.storage.index_payloads import initialize_retention
+
+        if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='chunk_parents'").fetchone():
+            initialize_retention(self.conn)
         storage.set_meta(self.conn, 'schema_version', str(storage.SCHEMA_VERSION))
         storage.set_meta(self.conn, 'embedder_dim', '768')
         storage.set_meta(self.conn, 'embedder_model', 'daecore/bge-base-lora')
@@ -225,15 +241,17 @@ class EmbedderMismatchTests(unittest.TestCase):
         # Older indexes that didn't record embedder_model must not fail
         # the new check — only fail when both sides are populated and
         # disagree.
-        c2 = sqlite3.connect(':memory:', check_same_thread=False, factory=connection_factory(sqlite3))
-        c2.row_factory = sqlite3.Row
+        c2 = storage.open_db(self.db_path.with_name('other.db'), encryption_key=b'x' * 32)
         c2.executescript(f'''
             {_current_chunks_ddl()};
-            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL CHECK(typeof(embedding)='blob' AND length(embedding)=772));
+            {VECTOR_REFERENCE_DDL};
             {'; '.join(code_table_ddl(768))};
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         init_search_schema(c2)
+        from daecore.storage.index_payloads import initialize_retention
+
+        initialize_retention(c2)
         storage.set_meta(c2, 'schema_version', str(storage.SCHEMA_VERSION))
         storage.set_meta(c2, 'embedder_dim', '768')
         c2.commit()
@@ -300,7 +318,7 @@ class InsertChunkFullRebuildFlagTests(unittest.TestCase):
 
     def setUp(self):
         from tests._helpers.crypto import TEST_KEY
-        self.conn = storage.open_db(':memory:', encryption_key=TEST_KEY)
+        self.conn = storage.open_db(self.db_path, encryption_key=TEST_KEY)
         storage.init_schema(self.conn, embed_dim=self._DIM)
 
     def tearDown(self):

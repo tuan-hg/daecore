@@ -509,12 +509,15 @@ def test_retrieval_functional_probe_executes_keyword_and_uncached_dense_lanes(na
     assert _functional_retrieval_probe(connection) == (2, 0)
     assert native_text_searcher._dense_retrieve([1., 0., 0.], 1)
     # Assurance must inspect stored bytes even when a healthy vector was cached.
-    connection.execute('UPDATE vec_chunks SET embedding=?',
-                       (struct.pack('<f', float('nan')) + bytes(3),))
+    connection.execute('UPDATE vec_chunks SET embedding_ref=?',
+                       (connection.payloads.stage(struct.pack('<f', float('nan')) + bytes(3)),))
     connection.commit()
     assert _functional_retrieval_probe(connection) == (2, 1)
-    connection.execute("UPDATE lexical_pages SET data=zeroblob(length(data)) WHERE name LIKE '%.term'")
-    assert connection.execute('SELECT changes()').fetchone()[0] > 0
+    pages = connection.execute("SELECT name,page,length FROM lexical_pages WHERE name LIKE '%.term'").fetchall()
+    assert pages
+    for name, page, length in pages:
+        connection.execute('UPDATE lexical_pages SET reference=? WHERE name=? AND page=?',
+                           (connection.payloads.stage(bytes(length)), name, page))
     connection.commit()
     assert _functional_retrieval_probe(connection) == (2, 2)
 

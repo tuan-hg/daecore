@@ -155,9 +155,9 @@ def _published_content(index_path: Path) -> str:
     conn = storage.open_db(index_path)
     try:
         return "\n".join(
-            str(row[0])
+            conn.payloads.read([bytes.fromhex(row[0])])[0].decode('utf-8')
             for row in conn.execute(
-                "SELECT content FROM chunks WHERE memory_id IS NULL "
+                "SELECT content_ref FROM chunks WHERE memory_id IS NULL "
                 "ORDER BY source_path"
             )
         )
@@ -220,11 +220,14 @@ def test_deep_inspection_counts_keyword_damage_and_finishes_other_checks(tmp_pat
     conn = storage.open_db(cfg.index_path)
     try:
         if damage == 'pending':
-            conn.execute('INSERT INTO lexical_pending SELECT atom_id,content,0 FROM search_atoms LIMIT 1')
+            conn.execute('INSERT INTO lexical_pending SELECT atom_id,text_sha256,0 FROM search_atoms LIMIT 1')
         elif damage == 'missing_state':
             conn.execute('DELETE FROM lexical_state')
         else:
-            conn.execute("UPDATE lexical_pages SET data=zeroblob(length(data)) WHERE name LIKE '%.term'")
+            for name, page, length in conn.execute("SELECT name,page,length FROM lexical_pages WHERE name LIKE '%.term'").fetchall():
+                ref = conn.payloads.stage(bytes(length))
+                conn.execute('UPDATE lexical_pages SET reference=? WHERE name=? AND page=?', (ref, name, page))
+            conn.payloads.flush()
         # Simulate committed damage outside the owning publication hook.
         conn.execute('COMMIT')
     finally:

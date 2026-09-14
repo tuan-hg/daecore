@@ -456,7 +456,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
             (Authority.CANONICAL_STORE, Effect.MUTATE),
-            (Authority.INDEX_GENERATION, Effect.OBSERVE),
+            (Authority.INDEX_GENERATION, Effect.DESTROY),
             (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
         ),
     },
@@ -765,6 +765,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             else _claims(
                 (Authority.CONFIGURATION, Effect.OBSERVE),
                 (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+                (Authority.INDEX_GENERATION, Effect.DESTROY),
             )
             if name == "artifact-prune"
             # The erasure executor: reads the encrypted request authority, commits the

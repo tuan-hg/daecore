@@ -63,7 +63,7 @@ def cmd_prune(args) -> int:
 
         report = execute_prune(
             actions, audit_path=owner_home / 'prune_audit.jsonl', backup_lease=store_access,
-            owner_collections=(*artifact_cleanup_owners(owner_home),
+            owner_collections=(*artifact_cleanup_owners(owner_home, index_path=config.index_path),
                                (owner_home / 'work', lambda: released_work(owner_home))),
         )
         flow.stage(

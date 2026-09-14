@@ -31,6 +31,17 @@ def _contract() -> BuildSemanticContract:
     )
 
 
+def test_new_generation_cannot_inherit_predecessor_completion(conn):
+    from daecore.retrieval.build.state import read_publication_state, record_publication_phase
+
+    record_publication_phase(conn, phase='complete', generation=1, completed_at=100.0)
+    record_publication_phase(conn, phase='pre-flip-complete', generation=2, captured_at=200.0)
+    state = read_publication_state(conn)
+    assert state.generation == 2
+    assert state.completed_at is None
+    assert state.inventory_sha256 is None
+
+
 def _revision(content_hash: str = "5" * 64) -> SourceRevision:
     return SourceRevision.from_items(
         [

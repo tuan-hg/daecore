@@ -88,7 +88,7 @@ def test_facet_cache_keeps_chunk_hits_when_legacy_index_has_no_parent_table(
     assert cache[legacy_id].classifier_version == "classifier-v1"
 
 
-def test_facet_cache_reuses_pre_geometry_row_by_exact_passage_hash(tmp_path) -> None:
+def test_unsupported_pre_geometry_format_is_not_reused(tmp_path) -> None:
     serving = storage.open_db(tmp_path / "pre-geometry-serving.db")
     serving.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
     serving.execute(
@@ -134,10 +134,7 @@ def test_facet_cache_reuses_pre_geometry_row_by_exact_passage_hash(tmp_path) -> 
         reuse_inference_artifacts=True,
     )
 
-    legacy_id = storage.chunk_id(
-        content,
-        "docs/legacy.md",
-        "Legacy",
-        workspace_id="workspace-a",
-    )
-    assert cache[legacy_id].classifier_version == "classifier-v1"
+    # Only the current storage contract supplies reusable inference. The
+    # current-layout parent/passage tests above protect warm geometry changes.
+    assert cache == {}
+    serving.close()

@@ -102,9 +102,9 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
     conn = storage.open_db(config.index_path)
     try:
         content = "\n".join(
-            str(row[0])
+            conn.payloads.read([bytes.fromhex(row[0])])[0].decode('utf-8')
             for row in conn.execute(
-                "SELECT content FROM chunks WHERE memory_id IS NULL"
+                "SELECT content_ref FROM chunks WHERE memory_id IS NULL"
             )
         )
         report = storage.verify_ingestion_report(conn, "ws-discovered")

@@ -70,8 +70,11 @@ def test_missing_width_constraint_is_refused_by_both_read_guards(native_text_sea
     stamp_geometry_meta(conn, character_geometry())
     conn.execute('DROP VIEW chunk_vectors')
     conn.execute('DROP TABLE vec_chunks')
-    conn.execute('CREATE TABLE vec_chunks(rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL)')
+    conn.execute('CREATE TABLE vec_chunks(rowid INTEGER PRIMARY KEY, embedding_ref BLOB NOT NULL)')
     init_vector_view(conn)
+    from daecore.storage.index_payloads import initialize_retention
+
+    initialize_retention(conn)
     assert not vector_schema_matches(conn, 3)
     with pytest.raises(storage.SchemaMismatchError, match='width constraint'):
         storage.verify_schema(conn, embed_dim=3)
@@ -88,11 +91,10 @@ def test_ragged_vector_bytes_fail_with_a_typed_storage_error(native_text_searche
     searcher = native_text_searcher
     _put(searcher, 'a.md', 'valid width')
     _put(searcher, 'b.md', 'corrupt width')
-    searcher.conn.execute('PRAGMA ignore_check_constraints=ON')
-    # A raw byte replacement bypasses the writers, so its code is retained
-    # only by suppressing the constraint too; the accurate read still refuses.
-    searcher.conn.execute('UPDATE vec_chunks SET embedding=? WHERE rowid=(SELECT max(rowid) FROM vec_chunks)',
-                          (b'bad',))
+    # A raw reference replacement bypasses vector validation. Preserve its
+    # discovery code to exercise the accurate reader's geometry guard.
+    searcher.conn.execute('UPDATE vec_chunks SET embedding_ref=? WHERE rowid=(SELECT max(rowid) FROM vec_chunks)',
+                          (searcher.conn.payloads.stage(b'bad'),))
     searcher.conn.execute('INSERT OR REPLACE INTO vec_codes(rowid, code) VALUES ((SELECT max(rowid) FROM vec_chunks), ?)',
                           (bytes(8),))
     with pytest.raises(storage.SchemaMismatchError, match='malformed vector'):

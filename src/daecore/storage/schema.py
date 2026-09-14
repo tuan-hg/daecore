@@ -53,7 +53,8 @@ CHUNK_COLUMNS = (
     "source",
     "source_path",
     "section_path",
-    "content",
+    "content_ref",
+    "content_length",
     "date",
     "type",
     "title",
@@ -285,7 +286,10 @@ CREATE TABLE {existence}{table} (
     source                       TEXT NOT NULL,
     source_path                  TEXT,
     section_path                 TEXT,
-    content                      TEXT NOT NULL,
+    content_ref                  TEXT NOT NULL CHECK (
+        length(content_ref)=64 AND content_ref NOT GLOB '*[^0-9a-f]*'
+    ),
+    content_length               INTEGER NOT NULL CHECK(content_length>=0),
     date                         TEXT,
     type                         TEXT,
     title                        TEXT,

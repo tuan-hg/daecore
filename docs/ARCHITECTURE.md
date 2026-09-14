@@ -22,7 +22,7 @@ markdown corpus (per authority workspace stanza)
    retrieval.indexer.build_index()  ← bounded, checkpointed candidate build;
        │                              exact-contract resume + content-hash reuse
        ▼
-   SQLCipher + compact vectors + native keyword files in one encrypted generation
+   SQLCipher generation metadata + shared encrypted text, vectors and keyword pages
        │  logical base: ~/.daecore/index.db; immutable generations selected by pointer
        │  schema owner: storage.schema.SCHEMA_VERSION
        │  (distinct from config.authority.AUTHORITY_SCHEMA_VERSION)
@@ -442,11 +442,12 @@ Each index generation contains these coordinated tables:
 
 | Table | Role |
 |---|---|
-| `chunks` | canonical chunk content + provenance (source, source_path, section_path, date, type, title) |
-| `search_atoms` | one immutable entry per exact passage text |
+| `chunks` | exact content references and provenance (source, source_path, section_path, date, type, title) |
+| `search_atoms` | one stable identity per exact passage text |
 | `chunk_search_atoms` | occurrence membership, eligibility and indexed source dates |
-| `lexical_*` | Native keyword files and live term statistics over unique text, committed with source changes |
-| `vec_chunks` | one dense embedding per unique search text |
+| `lexical_*` | Keyword page references and live term statistics, committed with source changes |
+| `vec_chunks` | one immutable embedding reference per unique search text |
+| `shared_payloads` | the encrypted payload catalog and retention root used by this generation |
 | `ingestion_reports` | completed per-workspace report headers, source/configuration fingerprints, aggregate dispositions, and report hashes |
 | `ingestion_report_entries` | bounded per-file walker, admission, and parser evidence without source bodies |
 | `daecore_meta` | versioned metadata: schema_version, embedder_model, embedder_dim, indexed_at, config_hash |
@@ -457,12 +458,19 @@ missing current column, or retired column refuses both retrieval lanes.
 Within the current layout, an unavailable FTS or vector component can visibly
 degrade to the remaining healthy lane. `daecore refresh --all` builds a new
 encrypted current-schema generation and atomically flips the serving pointer.
+Schema 24 stores text, vectors and native keyword pages once in a shared,
+encrypted catalog beside the generation files. Each generation retains its own
+searchable metadata. Payloads are durable before metadata can refer to them;
+readers and rollback snapshots protect everything they still need. Existing
+maintenance reclaims withdrawn references and unused catalogs. A generation
+file alone is therefore not a complete copy of retrieval storage. Canonical
+checkpoints continue to exclude this derived data and rebuild it on restore.
 Ingestion-report finalization verifies that admitted source bytes match parser
 input bytes, every admitted source occurrence has a parser disposition, and
 the stored aggregate and report hashes match the normalized entry rows.
 
 Builds reuse embeddings by exact text and the registered embedding identity;
-facet reuse follows the classifier stamp. Copies share embedding work while
+facet reuse follows the classifier stamp. Copies share payload bytes and embedding work while
 retaining their own source identities. The explicit
 `daecore refresh --all --cold` path retires any unserved candidate and bypasses
 facet, corpus-vector, and memory-vector reuse while retaining read-only access

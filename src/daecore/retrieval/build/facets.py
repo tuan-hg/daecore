@@ -45,7 +45,7 @@ from daecore.storage.schema import FACET_STAMP_COLUMNS
 FACET_BATCH_ROW_BUDGET = 480
 
 _ROW_COLUMNS = (
-    "id, source, source_path, section_path, content, metadata, "
+    "id, source, source_path, section_path, content_ref, metadata, "
     "workspace_id, parent_id, passage_content_hash, parent_content_hash, "
     "passage_count"
 )
@@ -79,6 +79,10 @@ def facet_cache_for_window(
     identity so a digest collision cannot stamp the wrong chunk.
     """
     if not reuse_inference_artifacts or not chunks:
+        return {}
+    from daecore.schema_versions import INDEX_SCHEMA_VERSION
+
+    if serving is None or storage.get_meta(serving, 'schema_version') != str(INDEX_SCHEMA_VERSION):
         return {}
     from daecore.inference.classifier import FacetStamps
     from daecore.retrieval import indexer as ix
@@ -126,7 +130,7 @@ def facet_cache_for_window(
             try:
                 fitting_rows = source.execute(
                     "SELECT id, content_types, facet_posteriors, classifier_version, "
-                    "tau_version, content, source_path, section_path, workspace_id "
+                    "tau_version, content_ref, source_path, section_path, workspace_id "
                     "FROM chunks WHERE classifier_version IS NOT NULL "
                     "AND workspace_id = ? AND passage_count = 1 "
                     f"AND parent_content_hash IN ({parent_placeholders})",
@@ -134,30 +138,14 @@ def facet_cache_for_window(
                 ).fetchall()
                 parent_rows = source.execute(
                     "SELECT id, content_types, facet_posteriors, classifier_version, "
-                    "tau_version, content, source_path, section_path, workspace_id "
+                    "tau_version, content_ref, source_path, section_path, workspace_id "
                     "FROM chunk_parents WHERE classifier_version IS NOT NULL "
                     "AND workspace_id = ? "
                     f"AND parent_content_hash IN ({parent_placeholders})",
                     (workspace_id, *parent_hashes),
                 ).fetchall()
             except Exception:
-                # Pre-parent geometry generations have no parent table or
-                # parent-content columns, but their exact logical content hash
-                # is still a safe lookup key. The cache is keyed again by full
-                # content/path/section identity below, so a digest collision or
-                # same-text/different-path row cannot stamp the wrong chunk.
-                try:
-                    fitting_rows = source.execute(
-                        "SELECT id, content_types, facet_posteriors, "
-                        "classifier_version, tau_version, content, source_path, "
-                        "section_path, workspace_id FROM chunks "
-                        "WHERE classifier_version IS NOT NULL AND workspace_id = ? "
-                        f"AND passage_content_hash IN ({parent_placeholders})",
-                        (workspace_id, *parent_hashes),
-                    ).fetchall()
-                except Exception:
-                    fitting_rows = ()
-                parent_rows = ()
+                fitting_rows = parent_rows = ()
         for row in rows:
             out[str(row[0])] = FacetStamps(
                 content_types=tuple(storage.decode_content_types(row[1])),
@@ -165,9 +153,13 @@ def facet_cache_for_window(
                 classifier_version=row[3],
                 tau_version=row[4],
             )
-        for row in (*fitting_rows, *parent_rows):
+        from daecore.storage.index_payloads import read_texts
+
+        content_rows = (*fitting_rows, *parent_rows)
+        texts = read_texts(source, (row[5] for row in content_rows))
+        for row, text in zip(content_rows, texts, strict=True):
             key = storage.chunk_id(
-                row[5],
+                text,
                 row[6] or "",
                 row[7],
                 workspace_id=row[8],
@@ -242,7 +234,9 @@ def _fetch_file_rows(
                 f"AND {ws_clause} AND {sp_clause} ORDER BY id",
                 params,
             ).fetchall()
-            rows.extend(_row_dict(table, r) for r in fetched)
+            from daecore.storage.index_payloads import hydrate_text_rows
+
+            rows.extend(_row_dict(table, r) for r in hydrate_text_rows(conn, fetched))
     return rows
 
 

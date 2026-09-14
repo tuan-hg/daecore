@@ -9,6 +9,7 @@ import pytest
 
 from daecore.retrieval.channel_fusion import RERANK_MAX
 from daecore.storage import encrypted, lexical
+from daecore.storage.connections import open_db, open_db_readonly
 from daecore.storage.profiles import SchemaMismatchError
 
 
@@ -16,8 +17,8 @@ from daecore.storage.profiles import SchemaMismatchError
 def catalog(tmp_path):
     path = tmp_path / 'index.enc'
     key = bytes(range(32))
-    conn = encrypted.open_encrypted_db(path, key, connection_factory=lexical.connection_factory(encrypted._sqlcipher))
-    conn.execute('CREATE TABLE search_atoms(atom_id INTEGER PRIMARY KEY, text_sha256 TEXT NOT NULL, content TEXT NOT NULL)')
+    conn = open_db(path, encryption_key=key)
+    conn.execute('CREATE TABLE search_atoms(atom_id INTEGER PRIMARY KEY, text_sha256 TEXT NOT NULL, content_length INTEGER NOT NULL)')
     conn.execute('CREATE INDEX search_atom_hash_lookup ON search_atoms(atom_id,text_sha256)')
     lexical.initialize(conn)
     conn.execute(f'CREATE TRIGGER atom_insert AFTER INSERT ON search_atoms BEGIN {lexical.INSERT_BODY} END')
@@ -30,7 +31,29 @@ def catalog(tmp_path):
 
 
 def _put(conn, atom, content, *, digest=None):
-    conn.execute('INSERT INTO search_atoms VALUES(?,?,?)', (atom, digest or hashlib.sha256(content.encode()).hexdigest(), content))
+    conn.payloads.stage(content.encode())
+    conn.execute('INSERT INTO search_atoms VALUES(?,?,?)', (atom, digest or hashlib.sha256(content.encode()).hexdigest(), len(content)))
+
+
+def test_unfinished_keyword_tail_cannot_escape_its_transaction(catalog):
+    conn, _, _ = catalog
+    conn.execute('BEGIN')
+    directory = lexical.Directory(lambda: conn, writable=True)
+    directory.create('unfinished')
+    directory.write('unfinished', 0, b'partial tail')
+    with pytest.raises(SchemaMismatchError, match='unfinished'):
+        directory.size('unfinished')
+    with pytest.raises(SchemaMismatchError, match='Unfinished'):
+        conn.commit()
+    assert conn.execute("SELECT 1 FROM lexical_files WHERE name='unfinished'").fetchone() is None
+    conn.execute('BEGIN')
+    replacement = lexical.Directory(lambda: conn, writable=True)
+    replacement.create('unfinished')
+    replacement.write('unfinished', 0, b'new ')
+    replacement.write('unfinished', 4, b'contents')
+    replacement.finish('unfinished', 12)
+    conn.commit()
+    assert lexical.Directory(lambda: conn).read('unfinished', 0, 12) == b'new contents'
 
 
 def _rank(conn, queries, *, reader=None):
@@ -102,7 +125,7 @@ def test_complete_match_bits_join_sql_in_a_readonly_snapshot(catalog):
         _put(conn, atom, f'anchor {atom}')
     _put(conn, 99, 'unrelated')
     conn.commit()
-    reader = encrypted.open_encrypted_db(path, key, mode='recovery-ro')
+    reader = open_db_readonly(path, encryption_key=key, allow_wal=True)
     try:
         reader.execute('BEGIN')
         for _ in range(2):
@@ -230,8 +253,9 @@ def test_page_cache_bounds_small_read_amplification_across_merges(catalog, monke
         _put(conn, atom, f'common evidence unique{atom} bucket{atom % 17}')
     conn.commit()
     conn.set_trace_callback(None)
-    page_reads = sum('SELECT data FROM lexical_pages' in statement for statement in statements)
+    page_reads = sum('SELECT reference,length FROM lexical_pages' in statement for statement in statements)
     assert len(requested) > 1000, 'the fixture must reach a native segment merge'
+    assert page_reads > 0, 'the measurement must observe the actual shared-page lookup'
     assert page_reads < len(requested) // 10, 'small reads must reuse decrypted pages through the merge'
     assert lexical.read_state(conn)[1] == 4608
     assert _rank(conn, ['unique4608'])[0][0][0] == 4608
@@ -319,11 +343,22 @@ def test_native_write_failure_rolls_back_source_files_and_statistics(catalog, mo
         assert [tuple(row) for row in conn.execute(f'SELECT * FROM {name} ORDER BY 1,2')] == expected
 
 
-def test_tied_hash_prefixes_use_full_hashes_at_the_cutoff(catalog):
+def _commit_forced_hashes(conn, text, monkeypatch):
+    from daecore.storage import index_payloads
+
+    # These deliberately forced full hashes exercise native tie ordering,
+    # not SHA-256. Supply the fixture's passage at the text-loading boundary;
+    # shared-object identity refusal is covered by test_shared_objects.
+    with monkeypatch.context() as fixture:
+        fixture.setattr(index_payloads, 'read_texts', lambda connection, references: [text for _ in references])
+        conn.commit()
+
+
+def test_tied_hash_prefixes_use_full_hashes_at_the_cutoff(catalog, monkeypatch):
     conn, _, _ = catalog
     for atom in range(1, 81):
         _put(conn, atom, 'identical lexical score', digest='0' * 16 + f'{81 - atom:048x}')
-    conn.commit()
+    _commit_forced_hashes(conn, 'identical lexical score', monkeypatch)
     found = _rank(conn, ['lexical'])[0]
     assert [row[0] for row in found] == list(range(80, 30, -1))
     assert {row[2] for row in found} == {40.5}
@@ -333,7 +368,7 @@ def test_four_byte_prefix_collisions_preserve_the_full_hash_order(catalog, monke
     conn, _, _ = catalog
     for atom in range(1, 81):
         _put(conn, atom, 'same lexical score', digest='12345678' + f'{81 - atom:08x}' + f'{atom:048x}')
-    conn.commit()
+    _commit_forced_hashes(conn, 'same lexical score', monkeypatch)
     reads = []
     original = lexical.Directory.hash
 
@@ -351,7 +386,7 @@ def test_old_wal_snapshot_keeps_its_lexical_files_through_deletion(catalog):
     conn, path, key = catalog
     _put(conn, 1, 'before deletion')
     conn.commit()
-    reader = encrypted.open_encrypted_db(path, key, mode='recovery-ro')
+    reader = open_db_readonly(path, encryption_key=key, allow_wal=True)
     try:
         reader.execute('BEGIN')
         old = _rank(reader, ['deletion'])
@@ -390,7 +425,46 @@ def test_keyword_components_remain_inside_ciphertext(catalog):
     conn.commit()
     assert _rank(conn, [marker])[0][0][0] == 1
     conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+    pool = conn.payloads.catalog.path
+    allowed = {base.name + suffix for base in (path, pool) for suffix in ('', '-wal', '-shm')}
     for file in path.parent.iterdir():
         if file.is_file():
             assert marker.encode() not in file.read_bytes()
-            assert file.name in {path.name, path.name + '-wal', path.name + '-shm'}
+            assert file.name in allowed
+    with sqlite3.connect(pool) as plain:
+        with pytest.raises(sqlite3.DatabaseError):
+            plain.execute('SELECT data FROM objects').fetchone()
+
+
+def test_generation_copy_shares_pages_with_independent_rollback_protection(catalog, monkeypatch):
+    from contextlib import closing
+
+    from daecore.storage import index_key
+    from daecore.storage.connections import snapshot_index_copy
+
+    conn, path, key = catalog
+    from daecore.storage.schema import chunks_ddl
+    from tests._helpers.chunks import VECTOR_REFERENCE_DDL
+
+    conn.execute(chunks_ddl('chunk_parents'))
+    conn.execute(VECTOR_REFERENCE_DDL)
+    for atom in range(1, 81):
+        _put(conn, atom, f'common evidence distinct{atom}')
+    conn.commit()
+    expected = _rank(conn, ['distinct79 common'])
+    before = tuple(conn.payloads.catalog._conn.execute(
+        'SELECT count(*),sum(length(data)) FROM objects',
+    ).fetchone())
+    target = path.parent / 'next.enc'
+    monkeypatch.setattr(index_key, 'key_for_open', lambda **_: key)
+    snapshot_index_copy(path, target)
+    with closing(open_db_readonly(target, encryption_key=key, allow_wal=True)) as copied:
+        assert copied.payloads.root.identity != conn.payloads.root.identity
+        assert copied.payloads.catalog.identity == conn.payloads.catalog.identity
+        assert _rank(copied, ['distinct79 common']) == expected
+        assert tuple(conn.payloads.catalog._conn.execute(
+            'SELECT count(*),sum(length(data)) FROM objects',
+        ).fetchone()) == before
+        conn.execute('DELETE FROM search_atoms WHERE atom_id=79')
+        conn.commit()
+        assert _rank(copied, ['distinct79 common']) == expected

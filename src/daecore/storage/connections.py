@@ -6,6 +6,7 @@ Generational resolution happens at this boundary: a logical index base
 resolves through the active pointer before any file is opened.
 """
 import sqlite3
+from contextlib import ExitStack
 from pathlib import Path
 
 
@@ -41,20 +42,19 @@ def open_db(
     generation file the pointer names instead of ``db_path`` itself. This is
     what lets every consumer keep passing the logical ``config.index_path``
     while builds install side-by-side generations; explicit temp/generation
-    paths, direct isolated databases, and SQLite's exact ``:memory:`` target
-    pass through untouched.
+    paths and direct isolated databases pass through untouched. Retrieval
+    storage requires a file-backed descriptor for durable payload ownership.
     """
     from daecore.storage.index_generations import logical_index_base, resolve_index_path
     from daecore.storage.index_key import key_for_open
 
+    if str(db_path) == ':memory:':
+        raise ValueError('retrieval storage requires a file-backed index descriptor')
     requested_path = Path(db_path)
-    in_memory = str(db_path) == ':memory:'
-    logical_base = (
-        requested_path if in_memory else logical_index_base(requested_path)
-    )
+    logical_base = logical_index_base(requested_path)
     resolved_path = (
         requested_path
-        if in_memory or requested_path != logical_base
+        if requested_path != logical_base
         else resolve_index_path(logical_base)
     )
     if encryption_key is None:
@@ -69,6 +69,7 @@ def open_db(
                              connection_factory=connection_factory(_sqlcipher) if _sqlcipher is not None else None)
     try:
         _check_vector_storage(conn)
+        conn.bind_payloads(resolved_path, encryption_key)
     except Exception:
         conn.close()
         raise
@@ -93,6 +94,7 @@ def open_db_readonly(
     *,
     encryption_key: bytes | None = None,
     allow_wal: bool = False,
+    metadata_only: bool = False,
 ) -> sqlite3.Connection:
     """Open an existing index for evidence-only reads without disk mutation.
 
@@ -127,11 +129,15 @@ def open_db_readonly(
             logical_base=logical_base,
             resolved_path=resolved,
         )
-    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.encrypted import _sqlcipher, open_encrypted_db
+    from daecore.storage.lexical import connection_factory
 
-    conn = open_encrypted_db(resolved, encryption_key, mode='recovery-ro')
+    conn = open_encrypted_db(resolved, encryption_key, mode='recovery-ro',
+                             connection_factory=connection_factory(_sqlcipher) if _sqlcipher is not None else None)
     try:
         conn.execute('PRAGMA busy_timeout=5000')
+        if not metadata_only:
+            conn.bind_payloads(resolved, encryption_key, readonly=True)
     except Exception:
         conn.close()
         raise
@@ -163,7 +169,7 @@ def snapshot_index_copy(
     source_path: str | Path,
     target_path: str | Path,
 ) -> Path:
-    """Create and verify a self-contained encrypted index snapshot."""
+    """Copy encrypted generation metadata and independently protect its payloads."""
     from daecore.storage.index_key import (
         is_plaintext_sqlite,
         key_for_open,
@@ -174,39 +180,58 @@ def snapshot_index_copy(
     if source == target:
         raise ValueError('index snapshot source and target must differ')
     target.parent.mkdir(parents=True, exist_ok=True)
-    for residue in (
-        target,
-        Path(str(target) + '-wal'),
-        Path(str(target) + '-shm'),
-    ):
-        residue.unlink(missing_ok=True)
+    if any(p.exists() for p in (target, Path(str(target) + '-wal'), Path(str(target) + '-shm'))):
+        raise FileExistsError(f'index snapshot target already exists: {target}')
 
     key = key_for_open(logical_base=source, resolved_path=source)
     from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
 
-    conn = open_encrypted_db(source, key)
+    # Snapshotting owns no retrieval writes. The raw encrypted reader can
+    # preserve an older descriptor for rollback without serving its schema.
+    conn = open_encrypted_db(source, key, durability='full')
+    ownership = ExitStack()
     attached = False
     try:
+        owner = None
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='shared_payloads'").fetchone():
+            from daecore.storage.index_payloads import IndexPayloads
+
+            owner = ownership.enter_context(IndexPayloads(conn, source, key))
         escaped = str(target).replace("'", "''")
         conn.execute(
             f"ATTACH DATABASE '{escaped}' AS snapshot "
             f"KEY \"x'{key.hex()}'\""
         )
         attached = True
+        conn.execute('BEGIN')
         conn.execute("SELECT sqlcipher_export('snapshot')").fetchone()
+        if owner is not None:
+            from daecore.storage.index_payloads import reference_batches
+            from daecore.storage.shared_objects import path_locator
+
+            catalog = owner.catalog
+            protection = ownership.enter_context(catalog.create_root(target))
+            for references in reference_batches(conn):
+                protection.link(references)
+            conn.execute('UPDATE snapshot.shared_payloads SET catalog=?,root=? WHERE id=1',
+                         (path_locator(catalog.path, target.parent), protection.identity))
+        conn.commit()
         conn.execute('DETACH DATABASE snapshot')
         attached = False
     finally:
+        if conn.in_transaction:
+            conn.rollback()
         if attached:
             try:
                 conn.execute('DETACH DATABASE snapshot')
             except Exception:
                 pass
+        ownership.close()
         conn.close()
     if is_plaintext_sqlite(target):
         target.unlink(missing_ok=True)
         raise RuntimeError('encrypted index snapshot unexpectedly has a plaintext header')
-    verify = open_encrypted_db(target, key, mode='recovery-ro')
+    verify = open_db_readonly(target, encryption_key=key, allow_wal=True)
     try:
         if not verify_page_integrity(verify):
             raise RuntimeError('encrypted index snapshot failed cipher integrity')

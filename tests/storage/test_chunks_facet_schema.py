@@ -12,6 +12,8 @@ from __future__ import annotations
 import unittest
 from datetime import UTC, datetime
 
+import pytest
+
 from daecore import storage
 from daecore.config.schema import SourceConfig
 from daecore.retrieval.projection import CorpusProjector
@@ -70,9 +72,15 @@ def _project(chunks):
     return chunks
 
 
+@pytest.fixture(autouse=True)
+def _index_directory(request, tmp_path):
+    if request.instance is not None:
+        request.instance.db_path = tmp_path / 'index.db'
+
+
 class ChunksFacetSchemaTests(unittest.TestCase):
     def setUp(self):
-        self.conn = storage.open_db(':memory:', encryption_key=_TEST_KEY)
+        self.conn = storage.open_db(self.db_path, encryption_key=_TEST_KEY)
         storage.init_schema(self.conn, embed_dim=_DIM)
 
     def tearDown(self):
@@ -187,7 +195,16 @@ class ChunksFacetSchemaTests(unittest.TestCase):
         from daecore.retrieval.searcher import SemanticSearcher
         s = SemanticSearcher.__new__(SemanticSearcher)
         s.conn = self.conn
-        chunks = s.chunks
+        from daecore.storage.read_pool import ReadPool
+
+        self.conn.commit()
+        s._query_readers = ReadPool(lambda: storage.open_db_readonly(
+            self.db_path, encryption_key=_TEST_KEY, allow_wal=True,
+        ))
+        try:
+            chunks = s.chunks
+        finally:
+            s._query_readers.close()
         self.assertEqual(chunks[0]['content_type'], 'decision')
         self.assertAlmostEqual(chunks[0]['facet_confidence'], 0.5)
 

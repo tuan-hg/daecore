@@ -130,23 +130,14 @@ def snapshot_publication_targets(
     if index_base:
         base = Path(index_base)
         manifest['index_base'] = str(base)
+        from daecore.storage.index_snapshots import snapshot_family
+
         generations = [path for _number, path in numeric_generations(base)]
         if generations:
             for generation in generations:
-                for source in _index_sidecars(generation):
-                    existed = _copy_existing(
-                        source,
-                        rollback_dir / 'index-generations' / source.name,
-                    )
-                    manifest['index_generations'].append({
-                        'name': source.name,
-                        'target': str(source),
-                        'existed': existed,
-                    })
+                manifest['index_generations'].extend(snapshot_family(generation, rollback_dir / 'index-generations'))
         else:
-            for source in _index_sidecars(resolve_index_path(base)):
-                existed = _copy_existing(source, rollback_dir / 'index' / source.name)
-                manifest['index'].append({'name': source.name, 'target': str(source), 'existed': existed})
+            manifest['index'] = snapshot_family(resolve_index_path(base), rollback_dir / 'index')
         for source in (pointer_path(base), generation_activation_marker(base)):
             existed = _copy_existing(source, rollback_dir / 'index-control' / source.name)
             manifest['index_control'].append({'name': source.name, 'target': str(source), 'existed': existed})
@@ -215,15 +206,18 @@ def restore_publication_targets(rollback_dir: Path, *, journal_id: str) -> None:
                 candidate.unlink(missing_ok=True)
         for candidate in orphaned_generation_sidecars(base):
             candidate.unlink(missing_ok=True)
-    for section in ('index_generations', 'index', 'index_control'):
-        for item in manifest[section]:
-            target = Path(item['target'])
-            source = rollback_dir / section.replace('_', '-') / item['name']
-            if item['existed']:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, target)
-            else:
-                target.unlink(missing_ok=True)
+    from daecore.storage.index_snapshots import restore_families
+
+    for section in ('index_generations', 'index'):
+        restore_families(manifest[section], rollback_dir / section.replace('_', '-'))
+    for item in manifest['index_control']:
+        target = Path(item['target'])
+        source = rollback_dir / 'index-control' / item['name']
+        if item['existed']:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        else:
+            target.unlink(missing_ok=True)
     projects = manifest['projects']
     target = Path(projects['target'])
     if target.exists():

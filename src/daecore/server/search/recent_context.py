@@ -39,11 +39,14 @@ def _corpus_activity(conn, workspace_ids):
             "AND prior.memory_id IS NULL AND prior.corpus_state='live' "
             'AND prior.invalid_at IS NULL AND prior.served_to IS NULL) '
             'ORDER BY c.observed_at DESC, c.id DESC LIMIT ?) '
-            'SELECT c.id, c.source_uid, c.source_path, c.workspace_id, c.content, page.activity_at '
+            'SELECT c.id, c.source_uid, c.source_path, c.workspace_id, c.content_ref, page.activity_at '
             'FROM page JOIN chunks c ON c.id=page.id',
             (*allowed.parameters, ACTIVITY_LIMIT),
         ).fetchall())
     rows.sort(key=lambda row: (row['activity_at'], row['id']), reverse=True)
+    from daecore.storage.index_payloads import hydrate_text_rows
+
+    rows = hydrate_text_rows(conn, rows[:ACTIVITY_LIMIT])
     return [{'reference': row['id'], 'source_uid': row['source_uid'],
              'source_path': row['source_path'], 'workspace_id': row['workspace_id'],
              'activity_at': row['activity_at'], 'activity_kind': 'source_changed',

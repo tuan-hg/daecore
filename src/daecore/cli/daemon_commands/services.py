@@ -102,7 +102,8 @@ def _start_scheduler(
             from daecore.paths import home
             from daecore.storage.janitor import collect_released_work
 
-            report = collect_released_work(home())
+            index_path = getattr(config, 'index_path', None)
+            report = collect_released_work(home(), index_paths=(Path(index_path),) if index_path else ())
             if report['errors']:
                 raise RuntimeError('; '.join(report['errors']))
 
@@ -124,7 +125,7 @@ def _start_scheduler(
                 report = collect_disposable(
                     owner_home, index_paths=(Path(index_path),) if index_path else (),
                     backup_lease=store_access,
-                    owner_collections=artifact_cleanup_owners(owner_home),
+                    owner_collections=artifact_cleanup_owners(owner_home, index_path=Path(index_path) if index_path else None),
                 )
                 if report.get('errors'):
                     failures.append(RuntimeError('; '.join(report['errors'])))

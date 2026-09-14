@@ -216,10 +216,21 @@ def converge_projection(
                     or _embed_compat_mismatch(conn) is not None
                 ):
                     raise RuntimeError('memory projection requires a compatible rebuilt index')
-                rows = [dict(row) for row in conn.execute(
-                    'SELECT chunks.*, chunk_vectors.embedding AS _embedding FROM chunks '
+                rows = conn.execute(
+                    'SELECT chunks.*, chunk_vectors.embedding_ref AS _embedding_ref FROM chunks '
                     'LEFT JOIN chunk_vectors ON chunk_vectors.rowid = chunks.rowid WHERE chunks.memory_id IS NOT NULL'
-                )]
+                ).fetchall()
+                from daecore.storage.index_payloads import hydrate_text_rows, payloads
+
+                rows = hydrate_text_rows(conn, rows)
+                present = [row for row in rows if row['_embedding_ref'] is not None]
+                vectors = payloads(conn).read(row['_embedding_ref'] for row in present)
+                for row in rows:
+                    row['_embedding'] = None
+                for row, vector in zip(present, vectors, strict=True):
+                    row['_embedding'] = vector
+                for row in rows:
+                    row.pop('_embedding_ref')
             finally:
                 conn.close()
         indexed = {row['memory_id']: row for row in rows}

@@ -296,14 +296,22 @@ def _read_chunk(args, chunk_id: str):
 
     conn = storage.open_db(_config(args).index_path)
     try:
-        return conn.execute(
-            "SELECT chunks.*, chunk_vectors.embedding AS vec_embedding "
+        row = dict(conn.execute(
+            "SELECT chunks.*, chunk_vectors.embedding_ref AS vec_reference "
             "FROM chunks JOIN chunk_vectors ON chunks.rowid = chunk_vectors.rowid "
             "WHERE chunks.id = ?",
             (chunk_id,),
-        ).fetchone()
+        ).fetchone())
+        row['content'] = conn.payloads.read([bytes.fromhex(row['content_ref'])])[0].decode('utf-8')
+        row['vec_embedding'] = conn.payloads.read([row.pop('vec_reference')])[0]
+        return row
     finally:
         conn.close()
+
+
+def _vector_bytes(conn):
+    rows = conn.execute('SELECT rowid, embedding_ref FROM vec_chunks ORDER BY rowid').fetchall()
+    return list(zip((row[0] for row in rows), conn.payloads.read([row[1] for row in rows]), strict=True))
 
 
 def _index_meta(args, key: str):
@@ -515,6 +523,8 @@ def test_populated_corpus_read_failure_is_not_mislabeled_as_empty(
         connection = real_open(*open_args, **open_kwargs)
 
         class _BrokenRead:
+            payloads = connection.payloads
+
             def execute(self, sql, parameters=()):
                 if 'FROM chunk_parents' in sql:
                     raise RuntimeError('injected chunk-parent read failure')
@@ -722,7 +732,7 @@ def test_overflow_parents_are_eligible_and_passages_inherit_without_reembedding(
             for row in geometry.passages:
                 storage.insert_chunk(conn, chunk=row, embedding=[0.25] * storage.EMBED_DIM, now_epoch=1)
         conn.commit()
-        vectors = [tuple(row) for row in conn.execute('SELECT rowid, embedding FROM vec_chunks ORDER BY rowid')]
+        vectors = _vector_bytes(conn)
     finally:
         conn.close()
     classified = []
@@ -746,7 +756,7 @@ def test_overflow_parents_are_eligible_and_passages_inherit_without_reembedding(
             assert row['parent_id'] == parents[0]['id']
             assert row['classifier_version'] == parents[0]['classifier_version']
             assert row['content_types'] == parents[0]['content_types']
-        assert [tuple(row) for row in conn.execute('SELECT rowid, embedding FROM vec_chunks ORDER BY rowid')] == vectors
+        assert _vector_bytes(conn) == vectors
     finally:
         conn.close()
     assert reclassification._owed_classifier_transition(config) is None

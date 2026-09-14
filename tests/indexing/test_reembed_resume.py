@@ -9,7 +9,6 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from daecore_core import sqlcipher
 
 from daecore import storage
 from daecore.retrieval import indexer
@@ -39,10 +38,14 @@ def operation(tmp_path, monkeypatch):
 def _vectors(path):
     conn = storage.open_db_readonly(path, allow_wal=True)
     try:
-        return {row[0]: bytes(row[1]) for row in conn.execute(
-            'SELECT a.content, v.embedding FROM search_atoms a '
+        rows = conn.execute(
+            'SELECT a.text_sha256, v.embedding_ref FROM search_atoms a '
             'JOIN vec_chunks v ON v.rowid=a.atom_id ORDER BY a.atom_id'
-        )}
+        ).fetchall()
+        from daecore.storage.index_payloads import read_texts
+
+        return dict(zip(read_texts(conn, (row[0] for row in rows)),
+                        conn.payloads.read(row[1] for row in rows), strict=True))
     finally:
         conn.close()
 
@@ -165,7 +168,7 @@ def test_completed_vectors_resume_without_loading_model(operation, monkeypatch, 
             set_meta = storage.set_meta
 
             def fail_metadata(conn, key, value):
-                if key == 'embedder_dim':
+                if key == 'embedder_model':
                     raise RuntimeError('metadata interrupted')
                 return set_meta(conn, key, value)
 
@@ -267,8 +270,8 @@ def test_invalid_batch_saves_no_partial_vectors(operation, monkeypatch, bad_outp
             return outputs
 
     monkeypatch.setattr(indexer, 'make_embedder', lambda **_: InvalidEmbedder())
-    # Vector width is enforced by the table; count and finite values by the builder.
-    expected_error = sqlcipher.IntegrityError if bad_output == 'dimension' else BuildStateIntegrityError
+    # Payload geometry is checked before references or sign codes publish.
+    expected_error = ValueError if bad_output == 'dimension' else BuildStateIntegrityError
     with pytest.raises(expected_error):
         indexer.reembed_index(config)
     assert len(_vectors(gens.generation_path(base, 1))) == 2

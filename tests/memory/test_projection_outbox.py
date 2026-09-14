@@ -541,7 +541,8 @@ def test_missing_native_index_lane_keeps_the_record_and_retries_after_rebuild(tm
         restarted = OutboxDrainer(backend, project=project, remove=lambda _id: None)
         assert restarted.drain_once() == 1
         assert not backend.pending_projection()
-        assert conn.execute('SELECT content FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0] == record.content
+        reference = conn.execute('SELECT content_ref FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0]
+        assert conn.payloads.read([bytes.fromhex(reference)])[0].decode('utf-8') == record.content
     finally:
         conn.close()
 

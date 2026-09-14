@@ -270,7 +270,12 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
             chunk_count = int(
                 conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
             )
-            semantic_sha256 = semantic_database_digest(conn)
+            # Payload hashes belong to the semantic snapshot. Root leases,
+            # descriptor locations and reclaimable work do not: a restored
+            # snapshot earns independent protection for the same exact bytes.
+            semantic_sha256 = semantic_database_digest(
+                conn, exclude_tables=('shared_payloads', 'payload_withdrawals'),
+            )
         finally:
             conn.rollback()
             conn.close()

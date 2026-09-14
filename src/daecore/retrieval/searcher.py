@@ -237,6 +237,9 @@ class SemanticSearcher:
             # Eligibility masks have their own cache. Keep page caches bounded
             # across every concurrent reader and its canonical attachment.
             connection.execute(f'PRAGMA cache_size=-{INDEX_PAGE_CACHE_KIB}')
+            from daecore.storage.index_payloads import payloads
+
+            payloads(connection).pause()
             return connection
         except BaseException:
             connection.close()
@@ -253,6 +256,7 @@ class SemanticSearcher:
         if getattr(self._query_connections, 'connection', None) is not None:
             yield
             return
+        from daecore._exclusive_lock import LockHeldError
         from daecore.memory.backend_errors import MemoryQueryChanged
         from daecore.storage.read_pool import ReadPoolUnavailable
         from daecore.storage.search_atoms import search_revision, withdrawal_revision
@@ -264,7 +268,9 @@ class SemanticSearcher:
             raise FileNotFoundError('the search index has not been built')
         changed = None
         try:
-            with readers.acquire() as connection:
+            from daecore.storage.index_payloads import payloads
+
+            with readers.acquire() as connection, payloads(connection).lease():
                 try:
                     connection.execute('BEGIN')
                     self._query_connections.connection = connection
@@ -291,9 +297,11 @@ class SemanticSearcher:
                 finally:
                     self._query_connections.connection = None
                     self._query_connections.dense_owner = None
-        except ReadPoolUnavailable as exc:
+        except (ReadPoolUnavailable, LockHeldError) as exc:
             if self._closed or readers is not self._query_readers:
                 raise RetrievalStateChanged('the reader generation retired during acquisition') from exc
+            if isinstance(exc, LockHeldError):
+                raise ReadPoolUnavailable('shared retrieval cleanup is finishing; retry the request') from exc
             raise
         # SQLite already gave this call one consistent WAL snapshot. Later
         # additions and vector updates belong to the next request, whose cache
@@ -409,7 +417,10 @@ class SemanticSearcher:
         # Open the path resolved above, not the logical base again. A pointer
         # flip between those two operations must not relabel one searcher's
         # connection as a different generation.
-        self.conn = storage.open_db(p)
+        self.conn = storage.open_db_readonly(p, allow_wal=True)
+        from daecore.storage.read_pool import READ_PAGE_CACHE_KIB
+
+        self.conn.execute(f'PRAGMA cache_size=-{READ_PAGE_CACHE_KIB}')
         # Read-only drift classification (never mutates — an earlier version
         # called the destructive `init_schema` here, so a plain `daecore search`
         # against an older index could silently DROP populated tables). Only a
@@ -434,6 +445,8 @@ class SemanticSearcher:
             # borrowing a hash from whichever generation is current later.
             self.index_config_hash = None
         self._drift = report
+        if self.conn.payloads is not None:
+            self.conn.payloads.pause()
         if report.degraded and self._announce_drift:
             # Loud like the reranker fallback — a degrade must never be silent.
             from daecore.term import emit_line
@@ -486,10 +499,14 @@ class SemanticSearcher:
         """List of chunk dicts (eval harness consumer). Lazy: read once."""
         if self.conn is None:
             return []
-        rows = _fetchall_or_degrade(
-            self,
-            'SELECT rowid, * FROM chunks ORDER BY rowid',
-        )
+        with self.read_snapshot():
+            rows = _fetchall_or_degrade(
+                self,
+                'SELECT rowid, * FROM chunks ORDER BY rowid',
+            )
+            from daecore.storage.index_payloads import hydrate_text_rows
+
+            rows = hydrate_text_rows(self.conn, rows)
         return [
             {
                 'rowid': r['rowid'],
@@ -759,13 +776,14 @@ class SemanticSearcher:
         if not atom_ids:
             return {}, None
         placeholders = ','.join('?' for _ in atom_ids)
-        by_id = {
-            int(row[0]): (str(row[1]), str(row[2]))
-            for row in self.conn.execute(
-                f'SELECT atom_id, text_sha256, content FROM search_atoms WHERE atom_id IN ({placeholders})',
-                tuple(atom_ids),
-            )
-        }
+        rows = self.conn.execute(
+            f'SELECT atom_id, text_sha256 FROM search_atoms WHERE atom_id IN ({placeholders})',
+            tuple(atom_ids),
+        ).fetchall()
+        from daecore.storage.index_payloads import read_texts
+
+        texts = read_texts(self.conn, (row[1] for row in rows))
+        by_id = {int(row[0]): (str(row[1]), text) for row, text in zip(rows, texts, strict=True)}
         if len(by_id) != len(atom_ids):
             raise RuntimeError('ranked search text is missing from its query snapshot')
         passages = [by_id[atom_id][1] for atom_id in atom_ids]
@@ -807,6 +825,17 @@ class SemanticSearcher:
         if not atom_ids or self.conn is None:
             return []
         selected = selection if selection is not None else ChunkSelection()
+        from daecore.storage.index_payloads import read_texts
+
+        placeholders = ','.join('?' for _ in atom_ids)
+        atoms = self.conn.execute(
+            f'SELECT atom_id,text_sha256 FROM search_atoms WHERE atom_id IN ({placeholders})',
+            tuple(int(atom) for atom in atom_ids),
+        ).fetchall()
+        texts = read_texts(self.conn, (row[1] for row in atoms))
+        text_by_atom = {int(row[0]): text for row, text in zip(atoms, texts, strict=True)}
+        if len(text_by_atom) != len(set(atom_ids)):
+            raise RuntimeError('ranked search text is missing from its query snapshot')
         result = []
         for atom_id in atom_ids:
             references = self.conn.execute(
@@ -842,15 +871,15 @@ class SemanticSearcher:
             if len(by_id) != len(ids):
                 raise RuntimeError('ranked search text has no eligible canonical occurrence')
             rows = [by_id[chunk_id] for chunk_id in ids]
-            from daecore.storage.search_atoms import exact_text_sha256
-
-            if any(exact_text_sha256(row['content']) != row['text_sha256'] for row in rows):
+            if any(row['content_ref'] != row['text_sha256'] for row in rows):
                 raise RuntimeError('ranked search text differs from its canonical occurrence')
             count = int(self.conn.execute(
                 'SELECT count(*) FROM search_occurrences c '
                 f'WHERE c.atom_id=? AND ({selected.sql})', (int(atom_id), *selected.parameters),
             ).fetchone()[0])
             representative = dict(rows[0])
+            representative.pop('content_ref')
+            representative['content'] = text_by_atom[int(atom_id)]
             representative['rowid'] = int(atom_id)
             representative['provenance_count'] = count
             representative['provenance'] = [
@@ -953,6 +982,7 @@ class SemanticSearcher:
         from daecore.memory.native_import import consent_state
         from daecore.memory.policy import memory_context_filter_reason
         from daecore.storage.encrypted import EncryptedDbUnavailable
+        from daecore.storage.read_pool import ReadPoolUnavailable
 
         # An enclosing query owns its retry, including disclosure and hydration.
         attempts = 1 if getattr(self._query_connections, 'connection', None) is not None else 2
@@ -1035,7 +1065,7 @@ class SemanticSearcher:
                     if memory_reader is not None and consent_state() != consent:
                         raise RetrievalStateChanged('memory source consent changed during retrieval')
                 return result
-            except (RetrievalStateChanged, MemoryQueryChanged):
+            except (RetrievalStateChanged, MemoryQueryChanged, ReadPoolUnavailable):
                 if attempt + 1 == attempts:
                     raise
 

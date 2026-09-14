@@ -30,18 +30,23 @@ def _serving_embeddings(serving, records) -> dict[str, tuple[str, bytes]]:
     try:
         relation = chunk_vector_relation(serving)
         rows = serving.execute(
-            "SELECT chunks.memory_id, chunks.content, v.embedding "
+            "SELECT chunks.memory_id, chunks.content_ref, v.embedding_ref "
             f"FROM chunks JOIN {relation} v ON v.rowid = chunks.rowid "
             "WHERE chunks.memory_id IN (" + placeholders + ")",
             ids,
         ).fetchall()
-    except Exception:
+        from daecore.storage.index_payloads import payloads, read_texts
+
+        rows = [row for row in rows if row[0] is not None and row[2] is not None]
+        texts = read_texts(serving, (row[1] for row in rows))
+        vectors = payloads(serving).read(row[2] for row in rows)
+        return {str(row[0]): (text, vector) for row, text, vector in zip(rows, texts, vectors, strict=True)}
+    except (storage.SchemaMismatchError, ValueError):
         return {}
-    return {
-        str(row[0]): (str(row[1]), bytes(row[2]))
-        for row in rows
-        if row[0] is not None and row[2] is not None
-    }
+    except Exception as exc:
+        if storage.is_database_error(exc):
+            return {}
+        raise
 
 
 def _projectable(records):

@@ -6,9 +6,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 import daecore.server.search.clamps as server_search_clamps
 from daecore.server.lifecycle import get_context as serving_context
 from tests._server_test_helpers import _BASIC_TOML, configured_server
+
+
+@pytest.fixture(autouse=True)
+def _index_directory(request, tmp_path):
+    if request.instance is not None:
+        request.instance.db_path = tmp_path / 'index.db'
 
 
 class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
@@ -113,7 +121,7 @@ class VerifySchemaLexicalTests(unittest.TestCase):
     def test_missing_keyword_table_raises_schema_mismatch(self):
         from daecore import storage
 
-        conn = storage.open_db(':memory:', encryption_key=b'x' * 32)
+        conn = storage.open_db(self.db_path, encryption_key=b'x' * 32)
         try:
             storage.init_schema(conn)
             conn.execute('DROP TABLE lexical_terms')

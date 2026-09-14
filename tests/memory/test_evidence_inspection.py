@@ -1,7 +1,6 @@
 """Evidence-inspection core: owned lineage, corpus occurrence, stale refusal."""
 from __future__ import annotations
 
-import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -35,32 +34,38 @@ def _config(root):
     )
 
 
-def _index_conn(rows):
-    """Minimal current-projection chunks table for the corpus lane."""
-    conn = sqlite3.connect(':memory:')
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        'CREATE TABLE chunks ('
-        ' id TEXT PRIMARY KEY, content TEXT, source TEXT, source_path TEXT,'
-        ' section_path TEXT, title TEXT, origin TEXT, origin_subtype TEXT,'
-        ' workspace_id TEXT, corpus_state TEXT, zone TEXT, corpus_date TEXT,'
-        ' valid_at TEXT, invalid_at TEXT, content_type TEXT,'
-        ' content_types TEXT, facet_posteriors TEXT, facet_confidence REAL,'
-        ' classifier_version TEXT, tau_version TEXT, qrel_target_id TEXT,'
-        ' source_uid TEXT, revision_occurrence_id TEXT,'
-        ' content_revision_id TEXT, content_blob_id TEXT, atom_identity TEXT,'
-        ' passage_content_hash TEXT, geometry_version TEXT, parent_id TEXT,'
-        ' passage_ordinal INTEGER, passage_count INTEGER, memory_id TEXT)'
-    )
-    conn.execute('CREATE TABLE chunk_parents (id TEXT PRIMARY KEY, content TEXT)')
-    for row in rows:
-        columns = ', '.join(row)
-        placeholders = ', '.join('?' * len(row))
-        conn.execute(
-            f'INSERT INTO chunks ({columns}) VALUES ({placeholders})',
-            tuple(row.values()),
-        )
-    return conn
+@pytest.fixture
+def _index_conn(tmp_path):
+    from daecore import storage
+
+    connections = []
+
+    def open_rows(rows):
+        conn = storage.open_db(tmp_path / f'index-{len(connections)}.db', encryption_key=b'x' * 32)
+        connections.append(conn)
+        # Inspection must report partially recorded metadata faithfully. These
+        # tests isolate that read contract, including absent optional values;
+        # the writer's complete projection constraints have separate coverage.
+        # Text still crosses the real encrypted shared-payload boundary.
+        conn.initialize_payloads()
+        integer_columns = {'passage_ordinal', 'passage_count', 'created_at', 'updated_at', 'provisional'}
+        columns = ','.join(f'{name} {"INTEGER" if name in integer_columns else "TEXT"}' for name in storage.CHUNK_COLUMNS)
+        conn.execute(f'CREATE TABLE chunks ({columns})')
+        conn.execute(f'CREATE TABLE chunk_parents ({columns})')
+        for original in rows:
+            row = dict(original)
+            content = row.pop('content')
+            row['content_ref'] = conn.payloads.stage(content.encode('utf-8')).hex()
+            row['content_length'] = len(content)
+            columns = ', '.join(row)
+            placeholders = ', '.join('?' * len(row))
+            conn.execute(f'INSERT INTO chunks ({columns}) VALUES ({placeholders})', tuple(row.values()))
+        conn.commit()
+        return conn
+
+    yield open_rows
+    for conn in connections:
+        conn.close()
 
 
 def _append_audit_events(store, record_id, count):
@@ -305,7 +310,7 @@ def test_mirrored_record_exposes_no_daecore_lineage(tmp_path, monkeypatch):
     assert 'source owns' in payload['lineage_note']
 
 
-def test_corpus_inspection_returns_exact_occurrence_and_context():
+def test_corpus_inspection_returns_exact_occurrence_and_context(_index_conn):
     target_id = corp_ref('chunk-a')
     sibling_id = corp_ref('chunk-b')
     conn = _index_conn([
@@ -342,7 +347,7 @@ def test_corpus_inspection_returns_exact_occurrence_and_context():
     assert 'the source owns any history' in payload['lineage_note']
 
 
-def test_corpus_inspection_hydrates_parent_and_passage_siblings():
+def test_corpus_inspection_hydrates_parent_and_passage_siblings(_index_conn):
     first_id = corp_ref('child-1')
     second_id = corp_ref('child-2')
     parent_id = corp_ref('parent-x')
@@ -359,8 +364,8 @@ def test_corpus_inspection_hydrates_parent_and_passage_siblings():
         },
     ])
     conn.execute(
-        'INSERT INTO chunk_parents (id, content) VALUES (?, ?)',
-        (parent_id, 'the retained canonical parent body'),
+        'INSERT INTO chunk_parents (id, content_ref, content_length) VALUES (?, ?, ?)',
+        (parent_id, conn.payloads.stage(b'the retained canonical parent body').hex(), len('the retained canonical parent body')),
     )
 
     payload = inspect_memory(first_id, index_conn=conn)
@@ -370,7 +375,7 @@ def test_corpus_inspection_hydrates_parent_and_passage_siblings():
 
 
 @pytest.mark.parametrize('parented', [True, False])
-def test_corpus_context_is_the_neighbourhood_not_the_document_opening(parented):
+def test_corpus_context_is_the_neighbourhood_not_the_document_opening(parented, _index_conn):
     """`context` means SURROUNDING context.
 
     Ordering by ordinal/rowid alone returns the document's first N chunks for
@@ -392,8 +397,8 @@ def test_corpus_context_is_the_neighbourhood_not_the_document_opening(parented):
     ]
     conn = _index_conn(rows)
     conn.execute(
-        'INSERT INTO chunk_parents (id, content) VALUES (?, ?)',
-        (parent_id, 'the retained canonical parent body'),
+        'INSERT INTO chunk_parents (id, content_ref, content_length) VALUES (?, ?, ?)',
+        (parent_id, conn.payloads.stage(b'the retained canonical parent body').hex(), len('the retained canonical parent body')),
     )
 
     payload = inspect_memory(passage_ids[30], index_conn=conn)
@@ -411,7 +416,7 @@ def test_corpus_context_is_the_neighbourhood_not_the_document_opening(parented):
 
 
 @pytest.mark.parametrize('parented', [False, True])
-def test_source_context_never_mixes_equal_paths_from_other_workspaces(parented):
+def test_source_context_never_mixes_equal_paths_from_other_workspaces(parented, _index_conn):
     target, sibling, foreign = [corp_ref(name) for name in ('context-target', 'context-sibling', 'context-foreign')]
     rows = []
     for index, (reference, workspace) in enumerate(((target, 'a'), (foreign, 'b'), (sibling, 'a'))):
@@ -427,7 +432,7 @@ def test_source_context_never_mixes_equal_paths_from_other_workspaces(parented):
         conn.close()
 
 
-def test_stale_reference_fails_explicitly_without_substitution(tmp_path):
+def test_stale_reference_fails_explicitly_without_substitution(tmp_path, _index_conn):
     store = MemoryStore(_config(tmp_path))
     _remember_typed(store, 'a very similar body', ['decision'])
     conn = _index_conn([
@@ -441,7 +446,7 @@ def test_stale_reference_fails_explicitly_without_substitution(tmp_path):
         inspect_memory(corp_ref('chunk-replaced'), store=store, index_conn=conn)
 
 
-def test_memory_projection_reference_resolves_to_the_store_record(tmp_path):
+def test_memory_projection_reference_resolves_to_the_store_record(tmp_path, _index_conn):
     from daecore.storage import memory_chunk_id
 
     store = MemoryStore(_config(tmp_path))

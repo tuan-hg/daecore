@@ -144,9 +144,12 @@ def _facet_snapshot(db_path: Path) -> dict[str, tuple]:
     conn = storage.open_db(str(db_path))
     try:
         rows = conn.execute(
-            "SELECT id, content, content_type, origin, origin_subtype, "
+            "SELECT id, content_ref, content_type, origin, origin_subtype, "
             "corpus_state, facet_confidence, zone, corpus_date FROM chunks"
         ).fetchall()
+        from daecore.storage.index_payloads import hydrate_text_rows
+
+        rows = hydrate_text_rows(conn, rows)
     finally:
         conn.close()
     return {
@@ -660,7 +663,12 @@ class DeltaDurabilityTests(unittest.TestCase):
         # The build installs a generation + pointer; the bare sibling path may
         # never exist. Sweep every artifact of the sibling index.
         for leftover in self.repo.glob("full.db*"):
-            leftover.unlink(missing_ok=True)
+            if leftover.is_dir():
+                import shutil
+
+                shutil.rmtree(leftover)
+            else:
+                leftover.unlink(missing_ok=True)
         return snap
 
     # ------------------------------------------------------------------

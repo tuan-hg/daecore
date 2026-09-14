@@ -325,10 +325,19 @@ def _ciphertext_witnesses(
             continue
         add(generation, _INDEX_DOMAIN)
 
+    from daecore.storage.shared_generations import catalog_paths
+
+    # Payload catalogs remain ciphertext witnesses even when recovery has
+    # removed a rejected descriptor before rebuilding its generation pointer.
+    for catalog in catalog_paths(home / 'index.db'):
+        add(catalog, _INDEX_DOMAIN)
+
     index_path = getattr(config, 'index_path', None)
     if index_path is not None:
         base = Path(index_path)
         try:
+            for catalog in catalog_paths(base):
+                add(catalog, _INDEX_DOMAIN)
             # Key proof is below serving-topology validation. A missing or
             # damaged generation pointer is exactly what a cold rebuild must
             # be able to repair; making key resolution traverse that pointer
@@ -378,10 +387,13 @@ def _content_artifacts_present(home: Path, config=None) -> bool:
 
     base = Path(index_path)
     try:
+        from daecore.storage.shared_generations import catalog_paths
+
         return (
             base.exists()
             or pointer_path(base).exists()
             or any(base.parent.glob(base.name + '.gen-*'))
+            or any(path.is_file() for path in catalog_paths(base))
         )
     except OSError:
         return True

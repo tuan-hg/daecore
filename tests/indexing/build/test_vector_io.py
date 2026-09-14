@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import sqlite3
 import struct
 
 import numpy as np
 import pytest
 
 from daecore import storage
-from daecore.storage.lexical import connection_factory
+from daecore.storage.encrypted import _sqlcipher as dbapi
 
 
 def _chunk() -> dict:
@@ -70,25 +69,24 @@ def test_batch_decode_preserves_zero_and_non_finite_persisted_rows():
 
 
 @pytest.mark.parametrize('invalid', [None, '[1, 2, 3]', b'', bytes(8), bytes(16)])
-def test_vector_table_enforces_blob_shape_without_an_extension(invalid) -> None:
-    conn = sqlite3.connect(':memory:')
-    conn.row_factory = sqlite3.Row
+def test_vector_table_enforces_blob_shape_without_an_extension(invalid, tmp_path) -> None:
+    conn = storage.open_db(tmp_path / 'index.db', encryption_key=b'x' * 32)
     storage.init_schema(conn, embed_dim=3)
     packed = storage.pack_embedding([0.25, -0.5, 1.0])
-    conn.execute('INSERT INTO vec_chunks VALUES (1, ?)', (packed,))
+    reference = conn.payloads.stage(packed)
+    conn.execute('INSERT INTO vec_chunks VALUES (1, ?)', (reference,))
     conn.commit()
     try:
-        with pytest.raises(sqlite3.IntegrityError):
-            conn.execute('UPDATE vec_chunks SET embedding=? WHERE rowid=1', (invalid,))
+        with pytest.raises(dbapi.IntegrityError):
+            conn.execute('UPDATE vec_chunks SET embedding_ref=? WHERE rowid=1', (invalid,))
         conn.rollback()
-        assert conn.execute('SELECT embedding FROM vec_chunks WHERE rowid=1').fetchone()[0] == packed
+        assert conn.execute('SELECT embedding_ref FROM vec_chunks WHERE rowid=1').fetchone()[0] == reference
     finally:
         conn.close()
 
 
-def test_stage_chunk_and_vector_batch_preserve_existing_row_shape() -> None:
-    conn = sqlite3.connect(":memory:", check_same_thread=False, factory=connection_factory(sqlite3))
-    conn.row_factory = sqlite3.Row
+def test_stage_chunk_and_vector_batch_preserve_existing_row_shape(tmp_path) -> None:
+    conn = storage.open_db(tmp_path / 'index.db', encryption_key=b'x' * 32)
     storage.init_schema(conn, embed_dim=3)
     try:
         rowid = storage.stage_chunk(conn, chunk=_chunk(), now_epoch=100)
@@ -102,17 +100,16 @@ def test_stage_chunk_and_vector_batch_preserve_existing_row_shape() -> None:
         storage.insert_vector_batch(conn, [(rowid, packed)])
 
         vector_row = conn.execute(
-            "SELECT embedding FROM vec_chunks WHERE rowid = ?", (rowid,)
+            "SELECT embedding_ref FROM vec_chunks WHERE rowid = ?", (rowid,)
         ).fetchone()
         assert vector_row is not None
-        assert bytes(vector_row[0]) == packed
+        assert conn.payloads.read([vector_row[0]]) == [packed]
     finally:
         conn.close()
 
 
-def test_insert_chunk_uses_the_same_packed_vector_representation() -> None:
-    conn = sqlite3.connect(":memory:", check_same_thread=False, factory=connection_factory(sqlite3))
-    conn.row_factory = sqlite3.Row
+def test_insert_chunk_uses_the_same_packed_vector_representation(tmp_path) -> None:
+    conn = storage.open_db(tmp_path / 'index.db', encryption_key=b'x' * 32)
     storage.init_schema(conn, embed_dim=3)
     try:
         vector = [0.25, -0.5, 1.0]
@@ -124,16 +121,15 @@ def test_insert_chunk_uses_the_same_packed_vector_representation() -> None:
         )
 
         stored = conn.execute(
-            "SELECT embedding FROM vec_chunks WHERE rowid = ?", (rowid,)
+            "SELECT embedding_ref FROM vec_chunks WHERE rowid = ?", (rowid,)
         ).fetchone()[0]
-        assert bytes(stored) == storage.pack_embedding(vector)
+        assert conn.payloads.read([stored]) == [storage.pack_embedding(vector)]
     finally:
         conn.close()
 
 
-def test_single_vector_insert_accepts_already_packed_bytes() -> None:
-    conn = sqlite3.connect(":memory:", check_same_thread=False, factory=connection_factory(sqlite3))
-    conn.row_factory = sqlite3.Row
+def test_single_vector_insert_accepts_already_packed_bytes(tmp_path) -> None:
+    conn = storage.open_db(tmp_path / 'index.db', encryption_key=b'x' * 32)
     storage.init_schema(conn, embed_dim=3)
     try:
         rowid = storage.stage_chunk(conn, chunk=_chunk(), now_epoch=100)
@@ -143,8 +139,8 @@ def test_single_vector_insert_accepts_already_packed_bytes() -> None:
         storage.insert_chunk_vector(conn, rowid, packed)
 
         stored = conn.execute(
-            "SELECT embedding FROM vec_chunks WHERE rowid = ?", (rowid,)
+            "SELECT embedding_ref FROM vec_chunks WHERE rowid = ?", (rowid,)
         ).fetchone()[0]
-        assert bytes(stored) == packed
+        assert conn.payloads.read([stored]) == [packed]
     finally:
         conn.close()

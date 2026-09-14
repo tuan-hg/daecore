@@ -205,13 +205,17 @@ def test_pipeline_probe_counts_real_corpus_atoms_across_stored_geometry(tmp_path
 
         conn = storage.open_db(config.index_path)
         try:
-            row = conn.execute('SELECT rowid, embedding FROM vec_chunks LIMIT 1').fetchone()
-            rowid, vector = row['rowid'], bytes(row['embedding'])
+            from daecore.storage.index_payloads import payloads
+
+            row = conn.execute('SELECT rowid, embedding_ref FROM vec_chunks LIMIT 1').fetchone()
+            rowid = row['rowid']
+            vector = payloads(conn).read([row['embedding_ref']])[0]
             conn.execute('DELETE FROM vec_chunks WHERE rowid=?', (rowid,))
             conn.commit()
             assert update_probe.snapshot()['valid_corpus_vectors'] == evidence['corpus_chunks'] - 1
             poisoned = struct.pack('<f', float('nan')) + vector[4:]
-            conn.execute('INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?)', (rowid, poisoned))
+            reference = payloads(conn).stage(poisoned)
+            conn.execute('INSERT INTO vec_chunks(rowid, embedding_ref) VALUES (?, ?)', (rowid, reference))
             conn.commit()
             assert update_probe.snapshot()['valid_corpus_vectors'] == evidence['corpus_chunks'] - 1
         finally:

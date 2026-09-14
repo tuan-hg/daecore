@@ -3293,18 +3293,16 @@ def _read_existing_embeddings(
     try:
         relation = chunk_vector_relation(conn)
         rows = conn.execute(
-            "SELECT chunks.id, v.embedding "
+            "SELECT chunks.id, v.embedding_ref "
             f"FROM chunks JOIN {relation} v ON chunks.rowid = v.rowid"
         ).fetchall()
     except Exception:
         return {}
-    cache = {}
-    for r in rows:
-        blob = r['embedding']
-        if blob is None:
-            continue
-        cache[r['id']] = bytes(blob)
-    return cache
+    from daecore.storage.index_payloads import payloads
+
+    rows = [row for row in rows if row['embedding_ref'] is not None]
+    vectors = payloads(conn).read(row['embedding_ref'] for row in rows)
+    return {row['id']: vector for row, vector in zip(rows, vectors, strict=True)}
 
 
 def _read_existing_facets(
@@ -3338,17 +3336,19 @@ def _read_existing_facets(
     try:
         rows = conn.execute(
             "SELECT id, content_types, facet_posteriors, classifier_version, "
-            "tau_version, content, source_path, section_path, workspace_id "
+            "tau_version, content_ref, source_path, section_path, workspace_id "
             f"FROM chunks WHERE {where} UNION ALL "
             "SELECT id, content_types, facet_posteriors, classifier_version, "
-            "tau_version, content, source_path, section_path, workspace_id "
+            "tau_version, content_ref, source_path, section_path, workspace_id "
             f"FROM chunk_parents WHERE {where}",
             [*params, *params],
         ).fetchall()
     except Exception:
         return {}
+    from daecore.storage.index_payloads import hydrate_text_rows
+
     out: dict[str, object] = {}
-    for r in rows:
+    for r in hydrate_text_rows(conn, rows):
         stamp = FacetStamps(
             content_types=tuple(storage.decode_content_types(r['content_types'])),
             posteriors=storage.decode_posteriors(r['facet_posteriors']),
@@ -4056,6 +4056,7 @@ def _journal_full_build_query_withdrawals(
                 serving_path,
                 encryption_key=encryption_key,
                 allow_wal=True,
+                metadata_only=True,
             )
             carry_query_result_withdrawals(target_conn, serving_conn)
             previous_ids = {
@@ -5737,7 +5738,7 @@ def _existing_index_is_populated(db_path: str) -> bool:
         # count as populated either.
         return False
     try:
-        ro_conn = storage.open_db_readonly(db_path, allow_wal=True)
+        ro_conn = storage.open_db_readonly(db_path, allow_wal=True, metadata_only=True)
         try:
             row = ro_conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks'"

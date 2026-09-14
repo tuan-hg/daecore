@@ -22,8 +22,10 @@ def _reference(searcher, queries, limit):
     """Exact cosine order over every stored vector, ties on the text hash."""
     references = []
     rows = searcher.conn.execute(
-        'SELECT v.rowid, v.embedding, a.text_sha256 FROM vec_chunks v JOIN search_atoms a ON a.atom_id=v.rowid'
+        'SELECT v.rowid, v.embedding_ref, a.text_sha256 FROM vec_chunks v JOIN search_atoms a ON a.atom_id=v.rowid'
     ).fetchall()
+    vectors = searcher.conn.payloads.read(row[1] for row in rows)
+    rows = [(row[0], vector, row[2]) for row, vector in zip(rows, vectors, strict=True)]
     for vector in queries:
         expected = []
         for atom_id, payload, text_hash in rows:
@@ -65,8 +67,9 @@ def test_coarse_head_prunes_before_the_exact_rescore(native_text_searcher, monke
     query = np.array([1., 1., -1.], dtype=np.float32)
     with searcher.read_snapshot():
         expected = _reference(searcher, [query], 10)[0]
-        rows = {int(r[0]): storage.unpack_embedding(bytes(r[1]))
-                for r in searcher.conn.execute('SELECT rowid, embedding FROM vec_chunks')}
+        stored = searcher.conn.execute('SELECT rowid, embedding_ref FROM vec_chunks').fetchall()
+        vectors = searcher.conn.payloads.read(row[1] for row in stored)
+        rows = {int(row[0]): storage.unpack_embedding(vector) for row, vector in zip(stored, vectors, strict=True)}
     distances = {atom: int(np.bitwise_count(sign_codes(vector, 3).view('<u8') ^ sign_codes(query, 3).view('<u8')).sum())
                  for atom, vector in rows.items()}
     radius = max(distances[atom] for atom, _ in expected)
@@ -178,7 +181,7 @@ def test_writer_replacements_invalidate_transactionally(native_text_searcher):
 def test_raw_vector_update_leaves_the_text_uncoded_and_flagged(native_text_searcher):
     searcher = native_text_searcher
     _put(searcher, 'raw.md', 'raw update')
-    searcher.conn.execute('UPDATE vec_chunks SET embedding=?', (storage.pack_embedding([-1., 0., 0.]),))
+    searcher.conn.execute('UPDATE vec_chunks SET embedding_ref=?', (searcher.conn.payloads.stage(storage.pack_embedding([-1., 0., 0.])),))
     searcher.conn.commit()
     assert searcher.conn.execute('SELECT count(*) FROM vec_codes').fetchone()[0] == 0
     assert searcher.conn.execute('SELECT count(*) FROM search_scope_codes').fetchone()[0] == 0
@@ -212,7 +215,8 @@ def test_equal_vector_repair_restores_codes_and_invalidates_cached_candidates(na
 def test_only_changed_partitions_reload_and_rolled_back_writes_never_enter_the_cache(native_text_searcher, monkeypatch):
     searcher = native_text_searcher
     first = _put(searcher, 'a.md', 'first text')
-    searcher.conn.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (CODE_BLOCK_ROWS, 'search_atoms'))
+    searcher.conn.payloads.catalog._conn.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (CODE_BLOCK_ROWS, 'text_atoms'))
+    searcher.conn.payloads.catalog._conn.commit()
     second = _put(searcher, 'b.md', 'second text', vector=(0., 1., 0.))
     loads = []
     original = dense._load_code_block
@@ -256,7 +260,7 @@ def test_scoped_queries_scan_only_their_partitions(native_text_searcher, monkeyp
     with searcher.read_snapshot():
         rows = searcher._dense_retrieve([1., 0., 0.], 10, selection=only_a)
     assert loads == ['corpus:a']
-    assert [searcher.conn.execute('SELECT content FROM search_atoms WHERE atom_id=?', (atom,)).fetchone()[0]
+    assert [searcher.conn.payloads.read([bytes.fromhex(searcher.conn.execute('SELECT text_sha256 FROM search_atoms WHERE atom_id=?', (atom,)).fetchone()[0])])[0].decode()
             for atom, _ in rows] == ['workspace a text']
     assert searcher.conn.execute("SELECT count(*) FROM search_scope_codes WHERE scope='corpus:a'").fetchone()[0] == 1
     searcher.conn.execute("UPDATE chunks SET corpus_state='live', corpus_state_reason=NULL WHERE source_path='sealed.md'")
@@ -270,7 +274,8 @@ def test_scoped_queries_scan_only_their_partitions(native_text_searcher, monkeyp
 def test_partition_directory_is_read_in_one_statement(native_text_searcher):
     searcher = native_text_searcher
     _put(searcher, 'first.md', 'first revision block')
-    searcher.conn.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (CODE_BLOCK_ROWS, 'search_atoms'))
+    searcher.conn.payloads.catalog._conn.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (CODE_BLOCK_ROWS, 'text_atoms'))
+    searcher.conn.payloads.catalog._conn.commit()
     _put(searcher, 'second.md', 'second revision block')
     statements = []
     with searcher.read_snapshot():
@@ -553,9 +558,8 @@ def test_cross_workspace_copies_cannot_consume_the_coarse_head(native_text_searc
     monkeypatch.setattr(dense, 'HEAD_MAX', 4)
     before = searcher._dense_retrieve([1., 0., 0.], 2)
     duplicated = searcher._fetch_rows([before[0][0]])[0]['content']
-    vector = storage.unpack_embedding(searcher.conn.execute(
-        'SELECT embedding FROM vec_chunks WHERE rowid=?', (before[0][0],),
-    ).fetchone()[0])
+    reference = searcher.conn.execute('SELECT embedding_ref FROM vec_chunks WHERE rowid=?', (before[0][0],)).fetchone()[0]
+    vector = storage.unpack_embedding(searcher.conn.payloads.read([reference])[0])
     for i in range(6):
         _put(searcher, f'copy-{i}.md', duplicated, workspace=f'other-{i}', vector=vector)
     assert searcher._dense_retrieve([1., 0., 0.], 2) == before
@@ -638,7 +642,8 @@ def test_code_cache_offsets_preserve_every_sqlite_identity(native_text_searcher,
     conn = native_text_searcher.conn
     text = 'compact identity'
     digest = hashlib.sha256(text.encode()).hexdigest()
-    conn.execute('INSERT INTO search_atoms(atom_id,text_sha256,content) VALUES(?,?,?)', (atom, digest, text))
+    conn.payloads.stage(text.encode())
+    conn.execute('INSERT INTO search_atoms(atom_id,text_sha256,content_length) VALUES(?,?,?)', (atom, digest, len(text)))
     conn.execute('INSERT INTO search_scope_codes(scope,atom_id,code) VALUES(?,?,?)',
                  ('corpus:x', atom, bytes(8)))
     block = dense._load_code_block(conn, 'corpus:x', atom // dense.CODE_BLOCK_ROWS, 8)

@@ -114,7 +114,7 @@ def test_warm_reuse_counts_shared_vectors_and_physical_bytes(tmp_path):
 
         result = reuse_serving_vectors(candidate, serving, batch_size=7)
         assert result.reused == 1
-        assert result.bytes_copied == 7
+        assert result.bytes_reused == 7
         assert candidate.execute('SELECT count(*) FROM vec_chunks').fetchone()[0] == 1
         assert candidate.execute('SELECT count(*) FROM chunk_vectors').fetchone()[0] == 80
         assert reuse_serving_vectors(candidate, serving).reused == 0
@@ -142,13 +142,13 @@ def test_reuse_serving_vectors_copies_packed_blobs_without_decoding(tmp_path: Pa
         copied = reuse_serving_vectors(candidate, serving, batch_size=1)
 
         assert copied.reused == 1
-        assert copied.bytes_copied == len(storage.pack_embedding([1.0, 2.0, 3.0]))
+        assert copied.bytes_reused == len(storage.pack_embedding([1.0, 2.0, 3.0]))
         row = candidate.execute(
-            "SELECT embedding FROM chunk_vectors "
+            "SELECT embedding_ref FROM chunk_vectors "
             "JOIN chunks ON chunks.rowid = chunk_vectors.rowid "
-            "WHERE chunks.content = 'same'"
+            "WHERE chunks.content_ref = ?", (candidate.payloads.stage(b'same').hex(),),
         ).fetchone()
-        assert bytes(row[0]) == storage.pack_embedding([1.0, 2.0, 3.0])
+        assert candidate.payloads.read([row[0]]) == [storage.pack_embedding([1.0, 2.0, 3.0])]
     finally:
         serving.close()
         candidate.close()
@@ -193,36 +193,6 @@ def test_reuse_serving_vectors_matches_byte_identical_content_after_id_change(
 
         assert copied.reused == 1
         assert candidate.execute("SELECT COUNT(*) FROM vec_chunks").fetchone()[0] == 1
-    finally:
-        serving.close()
-        candidate.close()
-
-
-def test_reuse_serving_vectors_byte_compares_digest_matches(
-    monkeypatch, tmp_path: Path,
-) -> None:
-    from daecore.storage import search_atoms
-
-    # A digest is an index key, never proof of the actual bytes. Forge the
-    # same key in two separate catalogs without changing either text.
-    monkeypatch.setattr(search_atoms, 'exact_text_sha256', lambda _text: 'c' * 64)
-    serving = storage.open_db(tmp_path / "serving.db")
-    candidate = _open_candidate(tmp_path / "candidate.db")
-    try:
-        storage.init_schema(serving, embed_dim=3)
-        storage.stage_chunk(candidate, chunk=_chunk("candidate bytes"), now_epoch=2)
-        storage.insert_chunk(
-            serving,
-            chunk=_chunk("different serving bytes"),
-            embedding=[1.0, 2.0, 3.0],
-            now_epoch=1,
-        )
-        serving.commit()
-        candidate.commit()
-        copied = reuse_serving_vectors(candidate, serving, batch_size=1)
-
-        assert copied.reused == 0
-        assert candidate.execute("SELECT COUNT(*) FROM vec_chunks").fetchone()[0] == 0
     finally:
         serving.close()
         candidate.close()

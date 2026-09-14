@@ -167,15 +167,12 @@ def decode_posteriors(raw: str | None) -> dict[str, float]:
     return {str(k): float(v) for k, v in parsed.items()}
 
 
-def _vec_chunks_ddl(embed_dim: int) -> str:
-    """One compact vector per search text, with its dimension enforced."""
-    from daecore.storage.vector_encoding import encoded_vector_size
-
-    width = encoded_vector_size(embed_dim)
+def _vec_chunks_ddl() -> str:
+    """One immutable vector reference per text; metadata owns its geometry."""
     return (
         'CREATE TABLE IF NOT EXISTS vec_chunks ('
-        'rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL '
-        f"CHECK(typeof(embedding)='blob' AND length(embedding)={width}))"
+        'rowid INTEGER PRIMARY KEY, embedding_ref BLOB NOT NULL '
+        "CHECK(typeof(embedding_ref)='blob' AND length(embedding_ref)=32))"
     )
 
 
@@ -184,9 +181,11 @@ def vector_schema_matches(conn, embed_dim: int) -> bool:
     from daecore.sqlite_identity import sql_contract_tokens
 
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='vec_chunks'").fetchone()
-    expected = _vec_chunks_ddl(embed_dim).replace(' IF NOT EXISTS', '')
+    expected = _vec_chunks_ddl().replace(' IF NOT EXISTS', '')
+    dimension = conn.execute("SELECT value FROM daecore_meta WHERE key='embedder_dim'").fetchone()
     return bool(
         row and row[0] and sql_contract_tokens(row[0]) == sql_contract_tokens(expected)
+        and dimension is not None and dimension[0] == str(embed_dim)
         and code_schema_matches(conn, embed_dim)
     )
 
@@ -261,11 +260,14 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         ON chunks(workspace_id, source_path);
     """)
 
-    cur.execute(_vec_chunks_ddl(embed_dim))
+    cur.execute(_vec_chunks_ddl())
     for statement in code_table_ddl(embed_dim):
         cur.execute(statement)
 
     init_search_schema(conn)
+    from daecore.storage.index_payloads import initialize_retention
+
+    initialize_retention(conn)
 
     conn.commit()
     # `set_meta` resolves through the package attribute at call time; tests
@@ -273,6 +275,7 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
     from daecore import storage as _pkg
 
     _pkg.set_meta(conn, 'schema_version', str(SCHEMA_VERSION))
+    _pkg.set_meta(conn, 'embedder_dim', str(embed_dim))
     _pkg.set_meta(conn, 'graph_projection', 'disabled')
     _pkg.set_meta(conn, 'projection_identity_schema', PROJECTION_IDENTITY_SCHEMA)
     # set_meta's INSERT opens an implicit tx (Python sqlite3 default mode);
@@ -289,16 +292,26 @@ def recreate_vec_chunks(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) ->
     the caller owns the transaction and any resumable replacement boundary.
     """
     cur = conn.cursor()
+    if cur.execute("SELECT 1 FROM sqlite_master WHERE name='vec_chunks'").fetchone():
+        # DROP TABLE does not run row-delete triggers. Retire its payload
+        # references in this same transaction before replacing the geometry.
+        cur.execute('INSERT OR IGNORE INTO payload_withdrawals '
+                    'SELECT lower(hex(embedding_ref)) FROM vec_chunks')
     cur.execute('DROP VIEW IF EXISTS chunk_vectors')
     cur.execute('DROP TABLE IF EXISTS search_scope_codes')
     cur.execute('DROP TABLE IF EXISTS vec_codes')
     cur.execute('DROP TABLE IF EXISTS vec_chunks')
-    cur.execute(_vec_chunks_ddl(embed_dim))
+    cur.execute(_vec_chunks_ddl())
     for statement in code_table_ddl(embed_dim):
         cur.execute(statement)
     init_vector_view(conn)
+    from daecore.storage.index_payloads import initialize_retention
+
+    initialize_retention(conn)
+    from daecore import storage as _pkg
     from daecore.storage.search_atoms import advance_search_revision
 
+    _pkg.set_meta(conn, 'embedder_dim', str(embed_dim))
     advance_search_revision(conn)
 
 
@@ -342,6 +355,12 @@ def _chunk_row_values(
     from daecore.time_utils import sortable_time
 
     row = dict(chunk)
+    if not isinstance(row.get('content'), str):
+        raise ValueError('chunk content must be a string')
+    from daecore.storage.search_atoms import exact_text_sha256
+
+    row['content_ref'] = exact_text_sha256(row['content'])
+    row['content_length'] = len(row['content'])
     row["id"] = chunk_id_value
     row.setdefault("geometry_version", GEOMETRY_VERSION)
     row.setdefault("parent_id", chunk_id_value)
@@ -406,6 +425,14 @@ def _upsert_chunk_row(
     if table not in {"chunks", "chunk_parents"}:
         raise ValueError(f"unsupported chunk row table: {table!r}")
 
+    from daecore.storage.index_payloads import payloads
+
+    values = _chunk_row_values(chunk, chunk_id_value=chunk_id_value,
+                               now_epoch=now_epoch, deferred_facets=deferred_facets)
+    reference = payloads(conn).stage(chunk['content'].encode('utf-8'))
+    if reference.hex() != values[CHUNK_COLUMNS.index('content_ref')]:
+        raise ValueError('search text digest matches different passage bytes')
+
     columns = ", ".join(CHUNK_COLUMNS)
     placeholders = ", ".join("?" for _ in CHUNK_COLUMNS)
     updated_columns = tuple(
@@ -440,12 +467,7 @@ def _upsert_chunk_row(
     conn.execute(
         f"INSERT INTO {table} ({columns}) VALUES ({placeholders}) "
         f"ON CONFLICT(id) DO UPDATE SET {assignments}",
-        _chunk_row_values(
-            chunk,
-            chunk_id_value=chunk_id_value,
-            now_epoch=now_epoch,
-            deferred_facets=deferred_facets,
-        ),
+        values,
     )
     row = conn.execute(
         f"SELECT rowid FROM {table} WHERE id = ?",

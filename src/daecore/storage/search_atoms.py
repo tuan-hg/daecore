@@ -32,7 +32,7 @@ _ELIGIBILITY_FIELDS = (
 _OCCURRENCE_FIELDS = (*_ELIGIBILITY_FIELDS, 'corpus_date', 'observed_at', 'source_uid', 'passage_ordinal')
 
 _VECTOR_VIEW_DDL = """CREATE VIEW IF NOT EXISTS chunk_vectors AS
-    SELECT chunks.rowid AS rowid, vec_chunks.embedding AS embedding
+    SELECT chunks.rowid AS rowid, vec_chunks.embedding_ref AS embedding_ref
     FROM chunks JOIN chunk_search_atoms ON chunk_search_atoms.chunk_id=chunks.id
     JOIN vec_chunks ON vec_chunks.rowid=chunk_search_atoms.atom_id"""
 
@@ -159,7 +159,7 @@ _VECTOR_TRIGGERS = (
     f'BEGIN {_ADVANCE_SEARCH_REVISION} {_vector_revision_sql("OLD")} '
     'DELETE FROM vec_codes WHERE rowid=OLD.rowid; END',
     'CREATE TRIGGER IF NOT EXISTS vector_revision_update AFTER UPDATE ON vec_chunks '
-    'WHEN OLD.rowid<>NEW.rowid OR OLD.embedding IS NOT NEW.embedding '
+    'WHEN OLD.rowid<>NEW.rowid OR OLD.embedding_ref IS NOT NEW.embedding_ref '
     f'BEGIN {_ADVANCE_SEARCH_REVISION} {_vector_revision_sql("OLD")} {_vector_revision_sql("NEW")} '
     'DELETE FROM vec_codes WHERE rowid IN (OLD.rowid, NEW.rowid); END',
     # Sign codes fan out into every searchable scope of their text. Trigger
@@ -184,7 +184,7 @@ _VECTOR_TRIGGERS = (
 # Ranking and eligibility changes invalidate a query. Build progress, health,
 # usage counters and other operational metadata do not change its snapshot.
 _CHUNK_QUERY_FIELDS = (
-    'content', *_ELIGIBILITY_FIELDS,
+    'content_ref', *_ELIGIBILITY_FIELDS,
     'served_from', 'valid_at', 'correction_revision_identity',
     'corpus_date', 'observed_at',
 )
@@ -195,11 +195,11 @@ _DDL = (
         revision INTEGER NOT NULL CHECK (typeof(revision)='integer' AND revision>=0)
     )""",
     """CREATE TABLE IF NOT EXISTS search_atoms (
-        atom_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        atom_id INTEGER PRIMARY KEY,
         text_sha256 TEXT NOT NULL UNIQUE CHECK (
             length(text_sha256)=64 AND text_sha256 NOT GLOB '*[^0-9a-f]*'
         ),
-        content TEXT NOT NULL
+        content_length INTEGER NOT NULL CHECK(content_length>=0)
     )""",
     # Ranking needs the stable text hash without reading the passage body.
     # The rowid table keeps that body on the same pages as its identity.
@@ -224,8 +224,7 @@ _DDL = (
         ON chunk_search_atoms(source_uid, passage_ordinal, chunk_id)""",
     f"""CREATE VIEW IF NOT EXISTS search_occurrences AS
         SELECT r.atom_id, r.chunk_id AS id, {', '.join('r.' + field for field in _OCCURRENCE_FIELDS)},
-            r.timeline_at,
-            (SELECT content FROM search_atoms a WHERE a.atom_id=r.atom_id) AS content
+            r.timeline_at
         FROM chunk_search_atoms r""",
     _VECTOR_VIEW_DDL,
     f"""CREATE TRIGGER IF NOT EXISTS search_atoms_insert AFTER INSERT ON search_atoms
@@ -348,7 +347,8 @@ def search_integrity_faults(conn) -> list[str]:
         'missing or mismatched text reference': (
             'SELECT 1 FROM chunks c LEFT JOIN chunk_search_atoms r ON r.chunk_id=c.id '
             'LEFT JOIN search_atoms a ON a.atom_id=r.atom_id '
-            'WHERE a.atom_id IS NULL OR c.content<>a.content LIMIT 1'
+            'WHERE a.atom_id IS NULL OR c.content_ref<>a.text_sha256 '
+            'OR c.content_length<>a.content_length LIMIT 1'
         ),
         'orphan text reference': (
             'SELECT 1 FROM chunk_search_atoms r LEFT JOIN chunks c ON c.id=r.chunk_id '
@@ -484,23 +484,23 @@ def exact_text_sha256(content: str) -> str:
 def bind_chunk_text(conn, *, chunk_id: str, content: str) -> int:
     """Bind a persisted chunk to its immutable text within the caller's transaction."""
     chunk = conn.execute(
-        'SELECT content, ' + ', '.join(_OCCURRENCE_FIELDS) + ' FROM chunks WHERE id=?', (chunk_id,),
+        'SELECT content_ref, ' + ', '.join(_OCCURRENCE_FIELDS) + ' FROM chunks WHERE id=?', (chunk_id,),
     ).fetchone()
-    if chunk is None or chunk[0] != content:
+    if chunk is None or chunk[0] != exact_text_sha256(content):
         raise ValueError('search text must match a persisted chunk')
     digest = exact_text_sha256(content)
     row = conn.execute(
-        'SELECT atom_id, content FROM search_atoms WHERE text_sha256=?', (digest,),
+        'SELECT atom_id FROM search_atoms WHERE text_sha256=?', (digest,),
     ).fetchone()
     if row is None:
-        inserted = conn.execute(
-            'INSERT INTO search_atoms(text_sha256, content) VALUES (?, ?)',
-            (digest, content),
+        from daecore.storage.index_payloads import payloads
+
+        atom_id, _ = payloads(conn).text_atom(content)
+        conn.execute(
+            'INSERT INTO search_atoms(atom_id,text_sha256,content_length) VALUES (?, ?, ?)',
+            (atom_id, digest, len(content)),
         )
-        atom_id = int(inserted.lastrowid)
     else:
-        if str(row[1]) != content:
-            raise ValueError('search text digest matches different passage bytes')
         atom_id = int(row[0])
     copied = ('atom_id', *_OCCURRENCE_FIELDS)
     conn.execute(
@@ -514,17 +514,34 @@ def bind_chunk_text(conn, *, chunk_id: str, content: str) -> int:
     return atom_id
 
 
+def _vector_dimension(conn) -> int:
+    from daecore.storage.profiles import SchemaMismatchError
+
+    row = conn.execute("SELECT value FROM daecore_meta WHERE key='embedder_dim'").fetchone()
+    try:
+        dimension = int(row[0]) if row else 0
+    except (TypeError, ValueError):
+        dimension = 0
+    if dimension < 1:
+        raise SchemaMismatchError('Index vector dimensions are missing or invalid; rebuild the search index.')
+    return dimension
+
+
 def _write_codes(conn, rows) -> None:
     """Store sign codes for freshly written vectors, in the same transaction."""
     if not rows:
         return
-    from daecore.storage.vector_encoding import PEAK_BYTES, unpack_embeddings
+    import numpy as np
 
-    # The vector table's CHECK constraint already refused any payload whose
-    # width differs from the index dimension, so the first row fixes it.
-    dimension = len(bytes(rows[0][1])) - PEAK_BYTES
+    from daecore.storage.vector_encoding import pack_embedding, unpack_embeddings
+
+    # Shared references carry no inline width; the generation's one geometry
+    # authority must validate bytes before the first metadata write.
+    dimension = _vector_dimension(conn)
     atom_ids = [int(atom_id) for atom_id, _ in rows]
-    matrix = unpack_embeddings([bytes(payload) for _, payload in rows], dimension)
+    matrix = unpack_embeddings([pack_embedding(payload) for _, payload in rows], dimension)
+    if not np.isfinite(matrix).all():
+        raise ValueError('embedding contains non-finite values')
     codes = sign_codes(matrix, dimension)
     conn.executemany(
         'INSERT INTO vec_codes(rowid, code) VALUES (?, ?) ON CONFLICT(rowid) DO UPDATE SET code=excluded.code',
@@ -548,7 +565,7 @@ def insert_chunk_vectors(conn, rows) -> int:
             by_chunk.setdefault(int(rowid), payload)
         placeholders = ','.join('?' for _ in by_chunk)
         found = conn.execute(
-            'SELECT chunks.rowid, chunk_search_atoms.atom_id, vec_chunks.embedding '
+            'SELECT chunks.rowid, chunk_search_atoms.atom_id, vec_chunks.embedding_ref '
             'FROM chunks JOIN chunk_search_atoms ON chunk_search_atoms.chunk_id=chunks.id '
             'LEFT JOIN vec_chunks ON vec_chunks.rowid=chunk_search_atoms.atom_id '
             f'WHERE chunks.rowid IN ({placeholders})', tuple(by_chunk),
@@ -560,12 +577,16 @@ def insert_chunk_vectors(conn, rows) -> int:
             payload = by_chunk[int(chunk_rowid)]
             if existing is None:
                 vectors.setdefault(int(atom_id), payload)
-        conn.executemany(
-            'INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?)',
-            ((atom_id, sqlite3.Binary(payload)) for atom_id, payload in vectors.items()),
-        )
         if vectors:
+            from daecore.storage.index_payloads import payloads
+
+            # Decode against the generation's declared width before staging
+            # any metadata reference or its derived sign code.
             _write_codes(conn, list(vectors.items()))
+            conn.executemany(
+                'INSERT INTO vec_chunks(rowid, embedding_ref) VALUES (?, ?)',
+                ((atom_id, payloads(conn).stage(bytes(value))) for atom_id, value in vectors.items()),
+            )
             written += len(vectors)
     return written
 
@@ -578,7 +599,7 @@ def replace_chunk_vector(conn, chunk_rowid: int, payload: bytes) -> bool:
     no production caller needs that operation.
     """
     row = conn.execute(
-        'SELECT r.atom_id, v.embedding FROM chunks c '
+        'SELECT r.atom_id, v.embedding_ref FROM chunks c '
         'JOIN chunk_search_atoms r ON r.chunk_id=c.id '
         'LEFT JOIN vec_chunks v ON v.rowid=r.atom_id WHERE c.rowid=?',
         (int(chunk_rowid),),
@@ -586,10 +607,18 @@ def replace_chunk_vector(conn, chunk_rowid: int, payload: bytes) -> bool:
     if row is None:
         raise KeyError('vector repair requires an indexed chunk text reference')
     atom_id, existing = row
-    if existing is not None and bytes(existing) == payload:
-        from daecore.storage.vector_encoding import unpack_embedding
+    from daecore.storage.index_payloads import payloads
+    from daecore.storage.vector_encoding import pack_embedding, unpack_embeddings
 
-        vector = unpack_embedding(payload)
+    dimension = _vector_dimension(conn)
+    payload = pack_embedding(payload)
+    vector = unpack_embeddings([payload], dimension)[0]
+    import numpy as np
+
+    if not np.isfinite(vector).all():
+        raise ValueError('embedding contains non-finite values')
+    reference, repaired = payloads(conn).root.repair(payload)
+    if existing is not None and bytes(existing) == reference:
         expected = sign_codes(vector, len(vector))[0].tobytes()
         code = conn.execute('SELECT code FROM vec_codes WHERE rowid=?', (atom_id,)).fetchone()
         expected_scopes = {row[0] for row in conn.execute(
@@ -597,14 +626,14 @@ def replace_chunk_vector(conn, chunk_rowid: int, payload: bytes) -> bool:
             f'WHERE r.atom_id=? AND {_searchable_sql("r")}', (atom_id,),
         )}
         actual_scopes = dict(conn.execute('SELECT scope, code FROM search_scope_codes WHERE atom_id=?', (atom_id,)))
-        if (code is not None and bytes(code[0]) == expected and set(actual_scopes) == expected_scopes
+        if (not repaired and code is not None and bytes(code[0]) == expected and set(actual_scopes) == expected_scopes
                 and all(bytes(value) == expected for value in actual_scopes.values())):
             return False
         # Reinsert through the ordinary vector triggers: they retire stale
         # codes and invalidate both candidate and row caches transactionally.
         conn.execute('DELETE FROM vec_chunks WHERE rowid=?', (atom_id,))
-    conn.execute('INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?) '
-                 'ON CONFLICT(rowid) DO UPDATE SET embedding=excluded.embedding',
-                 (atom_id, sqlite3.Binary(payload)))
+    conn.execute('INSERT INTO vec_chunks(rowid, embedding_ref) VALUES (?, ?) '
+                 'ON CONFLICT(rowid) DO UPDATE SET embedding_ref=excluded.embedding_ref',
+                 (atom_id, reference))
     _write_codes(conn, [(int(atom_id), payload)])
     return True

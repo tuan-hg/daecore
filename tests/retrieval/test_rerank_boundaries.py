@@ -1,19 +1,25 @@
 """Registered reranker warmup and query-overflow behavior."""
 from __future__ import annotations
 
+import hashlib
 import io
-import sqlite3
 import threading
 import unittest
 from unittest import mock
 
+import pytest
+
+from daecore import storage
 from daecore.inference.sequence_budget import RerankQueryOverflow
 from tests.retrieval.test_searcher import searcher
 
 
 class RegisteredRerankerBoundaryTests(unittest.TestCase):
-    @staticmethod
-    def _searcher_with_overflow(action: str):
+    @pytest.fixture(autouse=True)
+    def _index_directory(self, tmp_path):
+        self.db_path = tmp_path / 'index.db'
+
+    def _searcher_with_overflow(self, action: str):
         instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
         instance._reranker_lock = threading.RLock()
         instance._reranker_active = 0
@@ -27,9 +33,13 @@ class RegisteredRerankerBoundaryTests(unittest.TestCase):
                 )
 
         instance._reranker = _Bounded()
-        instance.conn = sqlite3.connect(':memory:')
-        instance.conn.execute('CREATE TABLE search_atoms(atom_id INTEGER PRIMARY KEY, content TEXT, text_sha256 TEXT)')
-        instance.conn.execute('INSERT INTO search_atoms VALUES(7, ?, ?)', ('passage body', 'a' * 64))
+        instance.conn = storage.open_db(self.db_path, encryption_key=b'x' * 32)
+        storage.init_schema(instance.conn, embed_dim=3)
+        atom, digest = instance.conn.payloads.text_atom('passage body')
+        assert atom == 1
+        assert digest == hashlib.sha256(b'passage body').hexdigest()
+        instance.conn.execute('INSERT INTO search_atoms VALUES(?, ?, ?)', (atom, digest, len('passage body')))
+        instance.conn.commit()
         return instance
 
     def test_registered_warmup_inputs_reach_the_searcher_probe(self):
@@ -68,7 +78,7 @@ class RegisteredRerankerBoundaryTests(unittest.TestCase):
         with mock.patch.object(searcher, '_profile_recall') as profile, \
                 mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
             scores, degradation = instance._score_passages(
-                'private query body', [7], reranker=instance._reranker,
+                'private query body', [1], reranker=instance._reranker,
             )
 
         self.assertIsNone(scores)
@@ -83,4 +93,4 @@ class RegisteredRerankerBoundaryTests(unittest.TestCase):
         instance = self._searcher_with_overflow('refuse')
         self.addCleanup(instance.close)
         with self.assertRaises(RerankQueryOverflow):
-            instance._score_passages('private query body', [7], reranker=instance._reranker)
+            instance._score_passages('private query body', [1], reranker=instance._reranker)

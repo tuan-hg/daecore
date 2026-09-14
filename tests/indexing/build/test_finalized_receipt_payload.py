@@ -123,8 +123,8 @@ def test_finalized_receipt_rejects_changed_parent_payload(tmp_path: Path) -> Non
     conn = storage.open_db(path)
     try:
         conn.execute(
-            "UPDATE chunk_parents SET content = ? WHERE id = ?",
-            ("tampered parent", parent_id),
+            "UPDATE chunk_parents SET content_ref = ?,content_length=15 WHERE id = ?",
+            (conn.payloads.stage(b'tampered parent').hex(), parent_id),
         )
         conn.commit()
     finally:
@@ -158,8 +158,11 @@ def test_finalized_receipt_rejects_changed_keyword_payload(tmp_path: Path) -> No
     _finalized_candidate(path)
     conn = storage.open_db(path)
     try:
-        conn.execute("UPDATE lexical_pages SET data=zeroblob(length(data)) WHERE name LIKE '%.term'")
-        assert conn.execute('SELECT changes()').fetchone()[0] > 0
+        pages = conn.execute("SELECT name,page,length FROM lexical_pages WHERE name LIKE '%.term'").fetchall()
+        assert pages
+        for name, page, length in pages:
+            conn.execute('UPDATE lexical_pages SET reference=? WHERE name=? AND page=?',
+                         (conn.payloads.stage(bytes(length)), name, page))
         conn.commit()
     finally:
         conn.close()

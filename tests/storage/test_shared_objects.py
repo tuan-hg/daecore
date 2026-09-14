@@ -1,0 +1,327 @@
+"""Cross-generation payload ownership, durable reuse and safe retirement."""
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from daecore._exclusive_lock import LockHeldError
+from daecore.storage.encrypted import open_encrypted_db
+from daecore.storage.profiles import SchemaMismatchError
+from daecore.storage.shared_objects import SharedObjects
+
+KEY = bytes(range(32))
+
+
+@pytest.fixture
+def catalog(tmp_path):
+    with SharedObjects(tmp_path / 'payloads.enc', KEY, create=True) as value:
+        yield value
+
+
+def _counts(catalog):
+    return tuple(catalog._conn.execute(f'SELECT count(*) FROM {name}').fetchone()[0]
+                 for name in ('roots', 'root_objects', 'objects'))
+
+
+def _root(catalog):
+    with catalog.create_root() as root:
+        return root.identity
+
+
+def test_creation_lease_protects_an_unpublished_descriptor(catalog, tmp_path):
+    descriptor = tmp_path / 'not-yet-published.db'
+    with catalog.create_root(descriptor) as root:
+        references = root.put([b'prepared before metadata'])
+        with SharedObjects(catalog.path, KEY) as collector:
+            assert collector.reconcile_files(KEY).retired == 0
+            assert collector.collect() is None
+        assert root.read(references) == [b'prepared before metadata']
+    # The next pass wraps its cursor and inspects the now-idle root.
+    assert catalog.reconcile_files(KEY).retired == 1
+    assert catalog.collect().payload_bytes_removed == len(b'prepared before metadata')
+
+
+def test_process_death_during_root_allocation_leaves_collectible_ownership(catalog):
+    script = '''
+import os, sys
+from pathlib import Path
+from daecore.storage import shared_objects
+original = shared_objects.publish_bytes
+def die_after_publish(*args, **kwargs):
+    original(*args, **kwargs)
+    os._exit(73)
+shared_objects.publish_bytes = die_after_publish
+with shared_objects.SharedObjects(Path(sys.argv[1]), bytes(range(32))) as catalog:
+    with catalog.create_root():
+        raise AssertionError('process death was not injected')
+'''
+    result = subprocess.run([sys.executable, '-c', script, str(catalog.path)], capture_output=True, timeout=20)
+    assert result.returncode == 73, result.stderr.decode(errors='replace')
+    assert len(list(catalog._root_directory.glob('????????????????????????????????.lock'))) == 1
+    assert _counts(catalog) == (0, 0, 0)
+    catalog.reconcile_files(KEY)
+    assert [path.name for path in catalog._root_directory.iterdir()] == ['catalog.lock']
+
+
+def test_explicit_repair_restores_bytes_for_all_retained_owners(catalog):
+    first, second = _root(catalog), _root(catalog)
+    with catalog.root(first) as writer, catalog.root(second) as reader:
+        reference = writer.put([b'correct bytes'])[0]
+        reader.link([reference])
+        trigger = catalog._conn.execute("SELECT sql FROM sqlite_master WHERE name='immutable_objects'").fetchone()[0]
+        catalog._conn.execute('DROP TRIGGER immutable_objects')
+        catalog._conn.execute('UPDATE objects SET data=? WHERE digest=?', (b'damaged', reference))
+        catalog._conn.execute(trigger)
+        catalog._conn.commit()
+        with pytest.raises(SchemaMismatchError, match='identity'):
+            reader.read([reference])
+        assert writer.repair(b'correct bytes') == (reference, True)
+        assert reader.read([reference]) == [b'correct bytes']
+        assert writer.repair(b'correct bytes') == (reference, False)
+
+
+def test_collection_releases_physical_pages_without_rewriting_live_objects(catalog):
+    root = _root(catalog)
+    with catalog.root(root) as owner:
+        owner.put([bytes(range(256)) * 8192])
+    catalog._conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+    before = catalog.path.stat().st_size
+    with catalog.root(root, exclusive=True) as owner:
+        owner.retire()
+    catalog.collect()
+    assert catalog._conn.execute('PRAGMA auto_vacuum').fetchone()[0] == 2
+    for _ in range(4):
+        catalog.reclaim_space(pages=1024)
+    assert catalog.path.stat().st_size < before // 2
+
+
+def test_exact_payload_reuse_preserves_order_and_distinct_roots(catalog):
+    current, candidate = _root(catalog), _root(catalog)
+    text, vector, keyword = b'source passage', bytes(range(256)) * 3, b'keyword segment' * 200
+    with catalog.root(current) as old, catalog.root(candidate) as new:
+        references = old.put([text, vector, keyword, text])
+        new.link(references)
+        assert new.read([references[1], references[0], references[1]]) == [vector, text, vector]
+        assert _counts(catalog) == (2, 6, 3)
+    with catalog.root(current, exclusive=True) as old:
+        old.retire()
+    step = catalog.collect()
+    assert (step.references_removed, step.payload_bytes_removed, step.root_removed) == (3, 0, True)
+    with catalog.root(candidate) as new:
+        assert new.read(references) == [text, vector, keyword, text]
+    assert _counts(catalog) == (1, 3, 3)
+
+
+def test_changed_bytes_do_not_overwrite_the_predecessor(catalog):
+    first, second = _root(catalog), _root(catalog)
+    with catalog.root(first) as old, catalog.root(second) as new:
+        before = old.put([b'old vector'])
+        after = new.put([b'new vector'])
+        assert before != after
+        assert old.read(before) == [b'old vector']
+        assert new.read(after) == [b'new vector']
+        with pytest.raises(SchemaMismatchError, match='missing shared data'):
+            new.read(before)
+
+
+def test_reader_lease_blocks_retirement_across_connections(catalog):
+    root = _root(catalog)
+    with catalog.root(root) as reader:
+        references = reader.put([b'held by an old query'])
+        with SharedObjects(catalog.path, KEY) as other:
+            with pytest.raises(LockHeldError):
+                with other.root(root, exclusive=True):
+                    pytest.fail('an active reader was not protected')
+            with other.root(root) as second:
+                assert second.read(references) == [b'held by an old query']
+        assert reader.read(references) == [b'held by an old query']
+    with catalog.root(root, exclusive=True) as owner:
+        owner.retire()
+    with pytest.raises(SchemaMismatchError, match='retired'):
+        with catalog.root(root):
+            pytest.fail('a retired root admitted another reader')
+
+
+def test_retirement_and_close_require_actual_lifetime_boundaries(catalog):
+    root = _root(catalog)
+    with catalog.root(root) as access:
+        with pytest.raises(RuntimeError, match='exclusive'):
+            access.retire()
+        with pytest.raises(RuntimeError, match='leased'):
+            catalog.close()
+    with pytest.raises(RuntimeError, match='ended'):
+        access.put([b'late write'])
+
+
+def test_missing_link_rolls_back_the_whole_batch(catalog):
+    first, second = _root(catalog), _root(catalog)
+    with catalog.root(first) as source, catalog.root(second) as target:
+        valid = source.put([b'existing'])
+        with pytest.raises(SchemaMismatchError, match='missing'):
+            target.link([*valid, b'?' * 32])
+        assert _counts(catalog) == (2, 1, 1)
+
+
+def test_collection_is_bounded_and_preserves_live_owners(catalog):
+    first, second = _root(catalog), _root(catalog)
+    data = [f'payload {n}'.encode() for n in range(7)]
+    with catalog.root(first) as original, catalog.root(second) as retained:
+        references = original.put(data)
+        retained.link(references[::2])
+    with catalog.root(first, exclusive=True) as original:
+        original.retire()
+    steps = [catalog.collect(limit=2) for _ in range(4)]
+    assert [step.references_removed for step in steps] == [2, 2, 2, 1]
+    assert sum(step.payload_bytes_removed for step in steps) == sum(len(payload) for payload in data[1::2])
+    assert _counts(catalog) == (1, 4, 4)
+    with catalog.root(second) as retained:
+        assert retained.read(references[::2]) == data[::2]
+
+
+def test_bad_batch_is_refused_before_writing(catalog):
+    root = _root(catalog)
+    with catalog.root(root) as access:
+        for values in ([b'valid', 'wrong type'], [b'x'] * 513):
+            with pytest.raises((ValueError, TypeError)):
+                access.put(values)
+        assert _counts(catalog) == (1, 0, 0)
+
+
+def test_pool_is_encrypted_and_survives_reopen(catalog):
+    root = _root(catalog)
+    with catalog.root(root) as access:
+        references = access.put([b'private passage'])
+    with SharedObjects(catalog.path, KEY) as reopened, reopened.root(root) as reader:
+        assert reader.read(references) == [b'private passage']
+    with sqlite3.connect(catalog.path) as plain:
+        with pytest.raises(sqlite3.DatabaseError):
+            plain.execute('SELECT * FROM objects').fetchall()
+
+
+def test_read_and_reuse_refuse_payload_identity_damage(catalog):
+    root = _root(catalog)
+    with catalog.root(root) as access:
+        reference = access.put([b'original'])[0]
+        conn = open_encrypted_db(catalog.path, KEY)
+        try:
+            conn.execute('DROP TRIGGER immutable_objects')
+            conn.execute('UPDATE objects SET data=? WHERE digest=?', (b'corrupt', reference))
+            conn.commit()
+        finally:
+            conn.close()
+        with pytest.raises(SchemaMismatchError, match='identity'):
+            access.read([reference])
+        with pytest.raises(SchemaMismatchError, match='identity'):
+            access.put([b'original'])
+
+
+def test_concurrent_writers_share_one_exact_payload(catalog):
+    roots = [_root(catalog) for _ in range(4)]
+
+    def write(root):
+        with SharedObjects(catalog.path, KEY) as other, other.root(root) as access:
+            return access.put([b'one shared value'])
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        result = list(workers.map(write, roots))
+    assert result == [[hashlib.sha256(b'one shared value').digest()]] * 4
+    assert _counts(catalog) == (4, 4, 1)
+
+
+def test_missing_root_witness_never_becomes_empty_success(catalog):
+    root = _root(catalog)
+    catalog._root_path(root).unlink()
+    with pytest.raises(SchemaMismatchError, match='ownership is missing'):
+        with catalog.root(root):
+            pytest.fail('a root without ownership was admitted')
+
+
+def test_existing_unknown_database_is_not_initialized(tmp_path):
+    path = tmp_path / 'unknown.enc'
+    conn = open_encrypted_db(path, KEY)
+    try:
+        conn.execute('CREATE TABLE owned_elsewhere(id INTEGER PRIMARY KEY)')
+        conn.commit()
+    finally:
+        conn.close()
+    with pytest.raises(SchemaMismatchError, match='layout'):
+        SharedObjects(path, KEY, create=True)
+    conn = open_encrypted_db(path, KEY, mode='recovery-ro')
+    try:
+        assert [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")] == ['owned_elsewhere']
+    finally:
+        conn.close()
+
+
+def test_readonly_catalog_cannot_create_or_write(catalog):
+    root = _root(catalog)
+    with catalog.root(root) as writer:
+        references = writer.put([b'committed before reading'])
+    with SharedObjects(catalog.path, KEY, readonly=True) as readonly:
+        assert readonly._conn.execute('PRAGMA query_only').fetchone()[0] == 1
+        with readonly.root(root) as reader:
+            assert reader.read(references) == [b'committed before reading']
+            with pytest.raises(RuntimeError, match='read-only'):
+                reader.put([b'forbidden'])
+        with pytest.raises(RuntimeError, match='read-only'):
+            with readonly.create_root():
+                pass
+
+
+def test_text_atom_numbers_survive_reordering_across_generations(catalog):
+    first, second = _root(catalog), _root(catalog)
+    with catalog.root(first) as original, catalog.root(second) as replacement:
+        one = original.texts(['alpha', 'beta', 'alpha'])
+        two = replacement.texts(['beta', 'new text', 'alpha'])
+        assert one[0] == one[2] == two[2]
+        assert one[1] == two[0]
+        assert two[1][0] > one[1][0]
+        assert _counts(catalog) == (2, 5, 3)
+
+
+def test_text_allocation_cannot_outlive_its_root_lease(catalog):
+    identity = _root(catalog)
+    with catalog.root(identity) as root:
+        root.texts(['held'])
+    with pytest.raises(RuntimeError, match='lease has ended'):
+        root.texts(['unprotected'])
+    assert _counts(catalog) == (1, 1, 1)
+
+
+def test_failed_witness_removal_remains_retryable(catalog, monkeypatch):
+    from pathlib import Path
+
+    root = _root(catalog)
+    with catalog.root(root) as access:
+        access.put([b'will be retired'])
+    with catalog.root(root, exclusive=True) as access:
+        access.retire()
+    unlink = Path.unlink
+
+    def held(path, *args, **kwargs):
+        if path == catalog._root_path(root):
+            raise PermissionError('scanner holds the root witness')
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'unlink', held)
+        with pytest.raises(PermissionError):
+            catalog.collect()
+    assert _counts(catalog) == (1, 0, 0)
+    assert catalog.collect().root_removed
+    assert _counts(catalog) == (0, 0, 0)
+    assert [path.name for path in catalog._root_directory.iterdir()] == ['catalog.lock']
+
+
+def test_interruption_after_witness_removal_finishes_retirement(catalog):
+    root = _root(catalog)
+    with catalog.root(root, exclusive=True) as access:
+        access.retire()
+    catalog._root_path(root).unlink()
+    assert catalog.collect().root_removed
+    assert _counts(catalog) == (0, 0, 0)

@@ -410,11 +410,16 @@ def _inspect_store_record(
 
 def _chunk_row(index_conn, chunk_id: str):
     try:
-        return index_conn.execute(
+        row = index_conn.execute(
             'SELECT rowid, * FROM chunks WHERE id = ?', (chunk_id,),
         ).fetchone()
     except Exception:  # noqa: BLE001 — a missing table/column reads as absent
         return None
+    if row is None:
+        return None
+    from daecore.storage.index_payloads import hydrate_text_rows
+
+    return hydrate_text_rows(index_conn, [row])[0]
 
 
 def _row_get(row, key):
@@ -426,6 +431,8 @@ def _row_get(row, key):
 
 def _corpus_context(index_conn, row) -> dict[str, Any]:
     """Current surrounding source context for one exact occurrence."""
+    from daecore.storage.index_payloads import hydrate_text_rows, read_texts
+
     context: dict[str, Any] = {'parent_excerpt': None, 'siblings': []}
     parent_id = _row_get(row, 'parent_id')
     workspace_id = _row_get(row, 'workspace_id')
@@ -434,14 +441,14 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
     if parent_id and str(parent_id) != chunk_id:
         try:
             parent = index_conn.execute(
-                'SELECT content FROM chunk_parents WHERE id = ?',
+                'SELECT content_ref FROM chunk_parents WHERE id = ?',
                 (str(parent_id),),
             ).fetchone()
         except Exception:  # noqa: BLE001 — retained parents are optional
             parent = None
         if parent is not None:
             context['parent_excerpt'] = _excerpt(
-                parent['content'], _PARENT_EXCERPT_CHARS,
+                read_texts(index_conn, [parent['content_ref']])[0], _PARENT_EXCERPT_CHARS,
             )
         # Surrounding, not leading: order by distance from THIS occurrence's
         # ordinal so a passage deep in a long parent gets its neighbours, then
@@ -450,7 +457,7 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
         ordinal = _row_get(row, 'passage_ordinal')
         try:
             siblings = index_conn.execute(
-                'SELECT id, passage_ordinal, content FROM chunks '
+                'SELECT id, passage_ordinal, content_ref FROM chunks '
                 'WHERE parent_id = ? AND workspace_id IS ? AND source_uid IS ? '
                 'AND id != ? AND memory_id IS NULL '
                 'ORDER BY (passage_ordinal IS NULL), '
@@ -460,7 +467,7 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             siblings = []
         siblings = sorted(
-            siblings,
+            hydrate_text_rows(index_conn, siblings),
             key=lambda sibling: (
                 sibling['passage_ordinal'] is None,
                 sibling['passage_ordinal'] or 0,
@@ -485,7 +492,7 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
         target_rowid = _row_get(row, 'rowid') or 0
         try:
             neighbors = index_conn.execute(
-                'SELECT rowid, id, section_path, content FROM chunks '
+                'SELECT rowid, id, section_path, content_ref FROM chunks '
                 'WHERE source_path = ? AND workspace_id IS ? AND source_uid IS ? '
                 'AND id != ? AND memory_id IS NULL '
                 'ORDER BY ABS(rowid - ?), rowid LIMIT ?',
@@ -493,7 +500,7 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
             ).fetchall()
         except Exception:  # noqa: BLE001
             neighbors = []
-        neighbors = sorted(neighbors, key=lambda neighbor: neighbor['rowid'])
+        neighbors = sorted(hydrate_text_rows(index_conn, neighbors), key=lambda neighbor: neighbor['rowid'])
         context['siblings'] = [
             {
                 'chunk_id': str(neighbor['id']),

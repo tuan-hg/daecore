@@ -1,8 +1,8 @@
 """Persistent payload-schema versions shared across package boundaries."""
 
-# Index schema 23 stores native keyword files inside encrypted SQL pages,
-# alongside compact vectors, scoped discovery codes and withdrawal revisions. Lexical and
-# vector entries belong to exact text; canonical chunks retain their IDs.
+# Index schema 24 keeps searchable metadata in encrypted generation descriptors.
+# Text, compact vectors and keyword pages share immutable encrypted payloads
+# protected by retained generations and readers. Canonical chunks keep their IDs.
 # Noncurrent layouts are refused; preparation happens outside the runtime.
 #
 # MEMORY_SCHEMA_VERSION 11 records response-write RETURNED events.
@@ -13,7 +13,7 @@
 # value in its manifest and the destination refuses any other before a member
 # is decoded.
 
-INDEX_SCHEMA_VERSION = 23
+INDEX_SCHEMA_VERSION = 24
 MEMORY_SCHEMA_VERSION = 11
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

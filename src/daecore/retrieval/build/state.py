@@ -660,6 +660,10 @@ def record_publication_phase(
             "with it"
         )
     _ensure_publication_table(conn)
+    if generation is not None:
+        # A metadata seed carries its predecessor's receipt. No omitted
+        # field, especially completed_at, is inherited by a new generation.
+        conn.execute('DELETE FROM build_publication WHERE generation IS NOT ?', (int(generation),))
     conn.execute(
         "INSERT INTO build_publication("
         "singleton, phase, generation, inventory_sha256, inventory_json, "
@@ -865,15 +869,15 @@ def _corpus_payload_membership(conn: sqlite3.Connection) -> Iterable[str]:
 
 
 def _vector_payload_membership(conn: sqlite3.Connection) -> Iterable[str]:
-    """Return ordered vector identities bound to the exact float bytes."""
+    """Return ordered vector identities bound to the exact shared payload bytes."""
 
     for row in conn.execute(
-        "SELECT c.id, v.embedding FROM chunks c "
+        "SELECT c.id, v.embedding_ref FROM chunks c "
         "JOIN chunk_search_atoms r ON r.chunk_id=c.id "
         "JOIN vec_chunks v ON v.rowid=r.atom_id "
         "WHERE c.memory_id IS NULL ORDER BY c.id"
     ):
-        digest = hashlib.sha256(bytes(row[1])).hexdigest()
+        digest = bytes(row[1]).hex()
         yield f"{row[0]}\x00{digest}"
 
 
@@ -894,6 +898,12 @@ def _verify_search_integrity(conn: sqlite3.Connection) -> None:
         raise BuildStateIntegrityError(
             "candidate keyword payload does not match candidate rows"
         ) from exc
+    from daecore.storage.index_payloads import verify_payloads
+
+    try:
+        verify_payloads(conn)
+    except SchemaMismatchError as exc:
+        raise BuildStateIntegrityError('candidate shared retrieval data does not match its references') from exc
 
 
 def verify_finalized_build_receipt(

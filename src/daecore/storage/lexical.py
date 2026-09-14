@@ -1,8 +1,7 @@
-"""Transactional lexical components stored as pages in the encrypted index.
+"""Transactional keyword metadata with immutable pages in shared encrypted storage.
 
-Native indexing runs before the owning SQLite commit. Its files, live term
-counts, and source changes commit or roll back together; no external directory
-or second encryption protocol participates in publication.
+Native indexing runs before the owning SQLite commit. Page references, live
+term counts and source changes commit together, after payload durability.
 """
 from __future__ import annotations
 
@@ -24,23 +23,25 @@ DDL = (
     'CREATE TABLE IF NOT EXISTS lexical_files (name TEXT PRIMARY KEY, length INTEGER NOT NULL CHECK(length>=0), '
     'complete INTEGER NOT NULL CHECK(complete IN (0,1))) WITHOUT ROWID',
     'CREATE TABLE IF NOT EXISTS lexical_pages (name TEXT NOT NULL, page INTEGER NOT NULL CHECK(page>=0), '
-    'data BLOB NOT NULL CHECK(typeof(data)=\'blob\' AND length(data)<=65536), PRIMARY KEY(name,page)) WITHOUT ROWID',
+    "reference BLOB NOT NULL CHECK(typeof(reference)='blob' AND length(reference)=32), "
+    'length INTEGER NOT NULL CHECK(length>0 AND length<=65536), PRIMARY KEY(name,page)) WITHOUT ROWID',
     'CREATE TABLE IF NOT EXISTS lexical_documents (atom_id INTEGER PRIMARY KEY, tokens INTEGER NOT NULL CHECK(tokens>=0))',
     'CREATE TABLE IF NOT EXISTS lexical_terms (term TEXT PRIMARY KEY, documents INTEGER NOT NULL CHECK(documents>0)) WITHOUT ROWID',
-    'CREATE TABLE IF NOT EXISTS lexical_pending (atom_id INTEGER PRIMARY KEY, content TEXT NOT NULL, '
+    'CREATE TABLE IF NOT EXISTS lexical_pending (atom_id INTEGER PRIMARY KEY, text_sha256 TEXT NOT NULL, '
     'deleted INTEGER NOT NULL CHECK(deleted IN (0,1)))',
     'CREATE TABLE IF NOT EXISTS lexical_state (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, '
     'documents INTEGER NOT NULL CHECK(documents>=0), tokens INTEGER NOT NULL CHECK(tokens>=0))',
     'CREATE TABLE IF NOT EXISTS lexical_blocks (block INTEGER PRIMARY KEY, documents INTEGER NOT NULL CHECK(documents>0))',
 )
 
-INSERT_BODY = ('INSERT INTO lexical_pending VALUES(NEW.atom_id,NEW.content,0) '
-               'ON CONFLICT(atom_id) DO UPDATE SET content=excluded.content,deleted=0;')
-DELETE_BODY = ('INSERT INTO lexical_pending VALUES(OLD.atom_id,OLD.content,1) '
-               'ON CONFLICT(atom_id) DO UPDATE SET content=excluded.content,deleted=1;')
+INSERT_BODY = ('INSERT INTO lexical_pending VALUES(NEW.atom_id,NEW.text_sha256,0) '
+               'ON CONFLICT(atom_id) DO UPDATE SET text_sha256=excluded.text_sha256,deleted=0;')
+DELETE_BODY = ('INSERT INTO lexical_pending VALUES(OLD.atom_id,OLD.text_sha256,1) '
+               'ON CONFLICT(atom_id) DO UPDATE SET text_sha256=excluded.text_sha256,deleted=1;')
 
 
 def initialize(conn) -> None:
+    conn.initialize_payloads()
     for statement in DDL:
         conn.execute(statement)
     conn.execute('INSERT INTO lexical_state SELECT 1,0,0,0 WHERE NOT EXISTS (SELECT 1 FROM lexical_state)')
@@ -110,6 +111,10 @@ class Directory:
         self.lock = RLock() if writable else nullcontext()
         self._page_lock = RLock()
         self._pages = OrderedDict()
+        # Only the final, incomplete page of each open native file is mutable.
+        # Full pages enter shared storage once, avoiding an object per append.
+        self._tails = {}
+        self._write_offsets = {}
 
     def _writer(self):
         conn = self.connection()
@@ -142,11 +147,15 @@ class Directory:
                         self._pages.move_to_end(key)
                 if page is None:
                     row = self.connection().execute(
-                        'SELECT data FROM lexical_pages WHERE name=? AND page=?', key,
+                        'SELECT reference,length FROM lexical_pages WHERE name=? AND page=?', key,
                     ).fetchone()
                     if row is None:
                         raise SchemaMismatchError('Index contains missing lexical pages; run `daecore refresh --all`.')
-                    page = row[0]
+                    from daecore.storage.index_payloads import payloads
+
+                    page = payloads(self.connection()).read([row[0]])[0]
+                    if len(page) != row[1]:
+                        raise SchemaMismatchError('Index keyword page length differs from its shared payload.')
                     with self._page_lock:
                         self._pages[key] = page
                         while len(self._pages) > PAGE_CACHE_BYTES // PAGE_BYTES:
@@ -155,46 +164,69 @@ class Directory:
             # Large reads are already retained by Tantivy. Return just their
             # requested bytes, without duplicating them in this page cache.
             rows = self.connection().execute(
-                'SELECT page,substr(data,max(0,?-page*?)+1,min(?,(page+1)*?)-max(?,page*?)) '
+                'SELECT page,reference,length '
                 'FROM lexical_pages WHERE name=? AND page>=? AND page<=? ORDER BY page',
-                (start, PAGE_BYTES, end, PAGE_BYTES, start, PAGE_BYTES, name, first, last),
+                (name, first, last),
             ).fetchall()
             expected = range(first, last + 1)
             if [row[0] for row in rows] != list(expected):
                 raise SchemaMismatchError('Index contains missing lexical pages; run `daecore refresh --all`.')
-            return b''.join(row[1] for row in rows)
+            from daecore.storage.index_payloads import payloads
+
+            values = payloads(self.connection()).read(row[1] for row in rows)
+            if any(len(value) != row[2] for value, row in zip(values, rows, strict=True)):
+                raise SchemaMismatchError('Index keyword page length differs from its shared payload.')
+            return b''.join(value[max(0, start - row[0] * PAGE_BYTES):min(len(value), end - row[0] * PAGE_BYTES)]
+                            for row, value in zip(rows, values, strict=True))
 
     def create(self, name):
         with self.lock:
             self._writer().execute('INSERT INTO lexical_files VALUES(?,0,0)', (name,))
+            self._write_offsets[name] = 0
 
     def write(self, name, offset, data):
         with self.lock:
             conn = self._writer()
+            if self._write_offsets.get(name) != offset:
+                raise RuntimeError('lexical writes must append to an open component')
             view = memoryview(data)
             while view:
                 page, within = divmod(offset, PAGE_BYTES)
                 with self._page_lock:
                     self._pages.pop((name, page), None)
                 size = min(len(view), PAGE_BYTES - within)
-                if within:
-                    row = conn.execute('SELECT data FROM lexical_pages WHERE name=? AND page=?', (name, page)).fetchone()
-                    if row is None or len(row[0]) != within:
-                        raise RuntimeError('lexical writes must append to the component')
-                    conn.execute('UPDATE lexical_pages SET data=? WHERE name=? AND page=?',
-                                 (row[0] + bytes(view[:size]), name, page))
+                tail_page, tail = self._tails.get(name, (page, bytearray()))
+                if tail_page != page or len(tail) != within:
+                    raise RuntimeError('lexical writes must append to the component')
+                tail.extend(view[:size])
+                if len(tail) == PAGE_BYTES:
+                    self._store_page(conn, name, page, bytes(tail))
+                    self._tails.pop(name, None)
                 else:
-                    conn.execute('INSERT INTO lexical_pages VALUES(?,?,?)', (name, page, bytes(view[:size])))
+                    self._tails[name] = (page, tail)
                 offset += size
+                self._write_offsets[name] = offset
                 view = view[size:]
+
+    def _store_page(self, conn, name, page, value):
+        from daecore.storage.index_payloads import payloads
+
+        reference = payloads(conn).stage(value)
+        conn.execute('INSERT INTO lexical_pages VALUES(?,?,?,?)', (name, page, reference, len(value)))
 
     def finish(self, name, length):
         with self.lock:
             conn = self._writer()
-            size = conn.execute('SELECT coalesce(sum(length(data)),0) FROM lexical_pages WHERE name=?', (name,)).fetchone()[0]
+            if self._write_offsets.get(name) != length:
+                raise RuntimeError('lexical component did not finish at its declared length')
+            tail = self._tails.pop(name, None)
+            if tail is not None:
+                self._store_page(conn, name, tail[0], bytes(tail[1]))
+            size = conn.execute('SELECT coalesce(sum(length),0) FROM lexical_pages WHERE name=?', (name,)).fetchone()[0]
             if size != length:
                 raise RuntimeError('lexical component did not finish at its declared length')
             conn.execute('UPDATE lexical_files SET length=?,complete=1 WHERE name=?', (length, name))
+            del self._write_offsets[name]
 
     def delete(self, name):
         with self.lock:
@@ -203,6 +235,8 @@ class Directory:
                     if key[0] == name:
                         del self._pages[key]
             conn = self._writer()
+            self._tails.pop(name, None)
+            self._write_offsets.pop(name, None)
             conn.execute('DELETE FROM lexical_pages WHERE name=?', (name,))
             conn.execute('DELETE FROM lexical_files WHERE name=?', (name,))
 
@@ -255,6 +289,8 @@ def prepare_commit(conn) -> None:
     """Finish native files and live statistics before publishing source changes."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE name='lexical_state'").fetchone() is None:
         return
+    if conn.execute('SELECT 1 FROM lexical_files WHERE complete=0 LIMIT 1').fetchone():
+        raise SchemaMismatchError('Unfinished keyword files cannot be published; retry the index transaction.')
     if (conn.execute('SELECT 1 FROM lexical_pending LIMIT 1').fetchone() is None
             and conn.execute("SELECT 1 FROM lexical_files WHERE name='meta.json' AND complete=1").fetchone()):
         return
@@ -268,35 +304,43 @@ def prepare_commit(conn) -> None:
     directory = Directory(lambda: conn, writable=True)
     changed = False
     while True:
-        pending = conn.execute('SELECT atom_id,content,deleted FROM lexical_pending ORDER BY atom_id LIMIT ?',
-                               (BATCH_ROWS,)).fetchall()
+        pending = conn.execute(
+            'SELECT p.atom_id,p.text_sha256,p.deleted,d.tokens,a.text_sha256 '
+            'FROM lexical_pending p LEFT JOIN lexical_documents d ON d.atom_id=p.atom_id '
+            'LEFT JOIN search_atoms a ON a.atom_id=p.atom_id ORDER BY p.atom_id LIMIT ?',
+            (BATCH_ROWS,),
+        ).fetchall()
         if not pending:
             break
         added, removed = [], []
         frequencies = Counter()
         document_delta = token_delta = 0
-        for atom, content, deleted in pending:
-            previous = conn.execute('SELECT tokens FROM lexical_documents WHERE atom_id=?', (atom,)).fetchone()
+        from daecore.storage.index_payloads import read_texts
+
+        changes = []
+        for atom, digest, deleted, previous_tokens, current_digest in pending:
+            if (deleted and current_digest is not None) or (not deleted and current_digest != digest):
+                raise RuntimeError('lexical publication differs from its canonical text')
+            # Stable catalog atom ids can disappear and return during a
+            # scoped refresh. Their bytes are immutable, so a delete followed
+            # by reinsert in one transaction leaves the native document intact.
+            if deleted == (previous_tokens is not None):
+                changes.append((atom, digest, deleted, previous_tokens))
+        texts = read_texts(conn, (row[1] for row in changes))
+        for (atom, digest, deleted, previous_tokens), content in zip(changes, texts, strict=True):
             tokens = words.tokens(content)
             terms = {word for word, _, _ in tokens}
             if deleted:
-                if previous is None:
-                    continue  # A text inserted and removed in this transaction was never indexed.
                 removed.append(atom)
                 document_delta -= 1
-                token_delta -= previous[0]
+                token_delta -= previous_tokens
                 frequencies.subtract(terms)
                 conn.execute('DELETE FROM lexical_documents WHERE atom_id=?', (atom,))
                 block = atom // BLOCK_ROWS
                 conn.execute('DELETE FROM lexical_blocks WHERE block=? AND documents=1', (block,))
                 conn.execute('UPDATE lexical_blocks SET documents=documents-1 WHERE block=?', (block,))
             else:
-                if previous is not None:
-                    raise RuntimeError('immutable lexical identity was indexed twice')
-                row = conn.execute('SELECT text_sha256,content FROM search_atoms WHERE atom_id=?', (atom,)).fetchone()
-                if row is None or row[1] != content:
-                    raise RuntimeError('lexical publication differs from its canonical text')
-                added.append({'atom': atom, 'hash': row[0], 'content': content, 'tokens': tokens})
+                added.append({'atom': atom, 'hash': digest, 'content': content, 'tokens': tokens})
                 document_delta += 1
                 token_delta += len(tokens)
                 frequencies.update(terms)
@@ -314,10 +358,11 @@ def prepare_commit(conn) -> None:
                     conn.execute('DELETE FROM lexical_terms WHERE term=?', (term,))
                 else:
                     conn.execute('UPDATE lexical_terms SET documents=documents+? WHERE term=?', (delta, term))
-        native.apply(directory, json.dumps(added, ensure_ascii=False), removed, WRITER_BYTES)
-        conn.execute('UPDATE lexical_state SET documents=documents+?,tokens=tokens+? WHERE id=1', (document_delta, token_delta))
+        if added or removed:
+            native.apply(directory, json.dumps(added, ensure_ascii=False), removed, WRITER_BYTES)
+            conn.execute('UPDATE lexical_state SET documents=documents+?,tokens=tokens+? WHERE id=1', (document_delta, token_delta))
+            changed = True
         conn.executemany('DELETE FROM lexical_pending WHERE atom_id=?', ((row[0],) for row in pending))
-        changed = True
     if directory.size('meta.json') is None:
         native.apply(directory, '[]', [], WRITER_BYTES)
         changed = True
@@ -334,6 +379,32 @@ def connection_factory(driver):
             return super().executescript(script)
 
     class IndexConnection(driver.Connection):
+        payloads = None
+
+        def bind_payloads(self, path, key, *, readonly=False):
+            """Bind encryption and generation identity after the key is verified."""
+            self._payload_readonly = readonly
+            if self.execute("SELECT 1 FROM sqlite_master WHERE name='shared_payloads'").fetchone():
+                from daecore.storage.index_payloads import IndexPayloads
+
+                self.payloads = IndexPayloads(self, path, key, readonly=readonly)
+                self._payload_binding = None
+            else:
+                # Only an uninitialized writer needs the key until schema
+                # creation. Established readers retain no Python key copy.
+                self._payload_binding = None if readonly else (path, key)
+
+        def initialize_payloads(self):
+            if self.payloads is None:
+                from daecore.storage.index_payloads import IndexPayloads
+
+                if self._payload_binding is None:
+                    raise RuntimeError('index payload initialization requires a bound writer')
+                path, key = self._payload_binding
+                self.payloads = IndexPayloads(self, path, key, initialize=True)
+                self._payload_binding = None
+            return self.payloads
+
         def cursor(self, factory=IndexCursor):
             return super().cursor(factory)
 
@@ -344,13 +415,31 @@ def connection_factory(driver):
             try:
                 if self.in_transaction:
                     prepare_commit(self)
+                if self.payloads is not None and not self._payload_readonly:
+                    self.payloads.flush()
                 super().commit()
             except BaseException:
                 try:
-                    super().rollback()
+                    self.rollback()
                 except Exception:
                     pass  # Preserve the publication failure; this connection must be retired.
                 raise
+
+        def rollback(self):
+            try:
+                super().rollback()
+            finally:
+                if self.payloads is not None:
+                    self.payloads.rollback()
+
+        def close(self):
+            self._payload_binding = None
+            try:
+                super().close()
+            finally:
+                if self.payloads is not None:
+                    self.payloads.close()
+                    self.payloads = None
 
         def __exit__(self, kind, value, traceback):
             if kind is None:

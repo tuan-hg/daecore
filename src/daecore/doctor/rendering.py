@@ -76,6 +76,7 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
     "retrieval_generation_inconsistent": (
         ("config_hash_faults", "configuration mismatch", "configuration mismatches", False),
         ("fts_faults", "full-text mismatch", "full-text mismatches", False),
+        ("payload_faults", "shared retrieval payload fault", "shared retrieval payload faults", False),
         ("authority_hash_faults", "authority mismatch", "authority mismatches", False),
         ("report_faults", "report fault", "report faults", False),
         ("source_coverage_faults", "source-coverage fault", "source-coverage faults", False),

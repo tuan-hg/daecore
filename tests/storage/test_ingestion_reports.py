@@ -14,8 +14,8 @@ from daecore.storage.ingestion_reports import (
 )
 
 
-def _connection():
-    conn = storage.open_db(":memory:", encryption_key=b"r" * 32)
+def _connection(tmp_path):
+    conn = storage.open_db(tmp_path / "index.db", encryption_key=b"r" * 32)
     storage.init_schema(conn, embed_dim=3)
     return conn
 
@@ -89,8 +89,8 @@ def _parser(
     )
 
 
-def test_current_schema_creates_generation_report_tables():
-    conn = _connection()
+def test_current_schema_creates_generation_report_tables(tmp_path):
+    conn = _connection(tmp_path)
     try:
         tables = {
             row[0]
@@ -110,13 +110,13 @@ def test_current_schema_creates_generation_report_tables():
         assert storage.get_meta(conn, "schema_version") == str(storage.SCHEMA_VERSION)
         # Pinned so a schema move forces this test to be re-read rather than
         # carried forward on whatever the code declares.
-        assert storage.SCHEMA_VERSION == 23
+        assert storage.SCHEMA_VERSION == 24
     finally:
         conn.close()
 
 
-def test_report_finalization_persists_counts_and_content_hash():
-    conn = _connection()
+def test_report_finalization_persists_counts_and_content_hash(tmp_path):
+    conn = _connection(tmp_path)
     try:
         _begin(conn)
         storage.upsert_ingestion_entries(
@@ -171,8 +171,8 @@ def test_report_finalization_persists_counts_and_content_hash():
         conn.close()
 
 
-def test_overlapping_source_occurrences_remain_distinct():
-    conn = _connection()
+def test_overlapping_source_occurrences_remain_distinct(tmp_path):
+    conn = _connection(tmp_path)
     try:
         _begin(conn)
         entries = []
@@ -196,8 +196,8 @@ def test_overlapping_source_occurrences_remain_distinct():
         conn.close()
 
 
-def test_discovered_parser_bytes_must_match_admission_bytes():
-    conn = _connection()
+def test_discovered_parser_bytes_must_match_admission_bytes(tmp_path):
+    conn = _connection(tmp_path)
     try:
         _begin(conn)
         storage.upsert_ingestion_entries(
@@ -214,8 +214,8 @@ def test_discovered_parser_bytes_must_match_admission_bytes():
         conn.close()
 
 
-def test_unreadable_discovered_parser_keeps_typed_outcome_without_false_hash_mismatch():
-    conn = _connection()
+def test_unreadable_discovered_parser_keeps_typed_outcome_without_false_hash_mismatch(tmp_path):
+    conn = _connection(tmp_path)
     try:
         _begin(conn)
         storage.upsert_ingestion_entries(
@@ -241,8 +241,8 @@ def test_unreadable_discovered_parser_keeps_typed_outcome_without_false_hash_mis
         conn.close()
 
 
-def test_parsed_discovered_entry_requires_an_input_hash():
-    conn = _connection()
+def test_parsed_discovered_entry_requires_an_input_hash(tmp_path):
+    conn = _connection(tmp_path)
     try:
         _begin(conn)
         storage.upsert_ingestion_entries(
@@ -259,8 +259,8 @@ def test_parsed_discovered_entry_requires_an_input_hash():
         conn.close()
 
 
-def test_discovered_candidate_admit_requires_parser_evidence():
-    conn = _connection()
+def test_discovered_candidate_admit_requires_parser_evidence(tmp_path):
+    conn = _connection(tmp_path)
     try:
         _begin(conn)
         storage.upsert_ingestion_entries(
@@ -277,8 +277,8 @@ def test_discovered_candidate_admit_requires_parser_evidence():
         conn.close()
 
 
-def test_report_rejects_parser_evidence_without_a_disposition():
-    conn = _connection()
+def test_report_rejects_parser_evidence_without_a_disposition(tmp_path):
+    conn = _connection(tmp_path)
     try:
         _begin(conn)
         storage.upsert_ingestion_entries(
@@ -298,8 +298,8 @@ def test_report_rejects_parser_evidence_without_a_disposition():
         conn.close()
 
 
-def test_tampered_entry_is_rejected_by_report_readback():
-    conn = _connection()
+def test_tampered_entry_is_rejected_by_report_readback(tmp_path):
+    conn = _connection(tmp_path)
     try:
         _begin(conn)
         storage.upsert_ingestion_entries(conn, [_admission(), _parser()])
@@ -315,8 +315,8 @@ def test_tampered_entry_is_rejected_by_report_readback():
         conn.close()
 
 
-def test_path_delete_and_refinalize_removes_stale_explanation():
-    conn = _connection()
+def test_path_delete_and_refinalize_removes_stale_explanation(tmp_path):
+    conn = _connection(tmp_path)
     try:
         _begin(conn)
         storage.upsert_ingestion_entries(conn, [_admission(), _parser()])
@@ -339,8 +339,8 @@ def test_path_delete_and_refinalize_removes_stale_explanation():
         conn.close()
 
 
-def test_single_path_finalization_does_not_rescan_the_workspace(monkeypatch):
-    conn = _connection()
+def test_single_path_finalization_does_not_rescan_the_workspace(monkeypatch, tmp_path):
+    conn = _connection(tmp_path)
     try:
         _begin(conn)
         entries = []
@@ -410,7 +410,9 @@ def test_single_path_finalization_does_not_rescan_the_workspace(monkeypatch):
         assert summary.emitted_chunks == 101
         assert storage.verify_ingestion_report(conn, "ws-a") == summary
 
-        reference = _connection()
+        reference_dir = tmp_path / 'reference'
+        reference_dir.mkdir()
+        reference = _connection(reference_dir)
         try:
             _begin(reference)
             reference_entries = [
@@ -450,8 +452,8 @@ def test_single_path_finalization_does_not_rescan_the_workspace(monkeypatch):
         conn.close()
 
 
-def test_single_path_finalization_rejects_the_wrong_preflight_hash():
-    conn = _connection()
+def test_single_path_finalization_rejects_the_wrong_preflight_hash(tmp_path):
+    conn = _connection(tmp_path)
     try:
         _begin(conn)
         storage.upsert_ingestion_entries(conn, [_admission(), _parser()])
@@ -475,8 +477,8 @@ def test_single_path_finalization_rejects_the_wrong_preflight_hash():
         conn.close()
 
 
-def test_report_rows_never_accept_document_content_column():
-    conn = _connection()
+def test_report_rows_never_accept_document_content_column(tmp_path):
+    conn = _connection(tmp_path)
     try:
         columns = {
             row[1]
@@ -488,8 +490,8 @@ def test_report_rows_never_accept_document_content_column():
         conn.close()
 
 
-def test_path_lookup_uses_the_path_first_covering_index():
-    conn = _connection()
+def test_path_lookup_uses_the_path_first_covering_index(tmp_path):
+    conn = _connection(tmp_path)
     try:
         plan = conn.execute(
             "EXPLAIN QUERY PLAN SELECT DISTINCT workspace_id "

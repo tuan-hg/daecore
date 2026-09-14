@@ -49,7 +49,7 @@ class BuildMetrics:
     classifications: int = 0
     memory_vectors_reused: int = 0
     memory_vectors_embedded: int = 0
-    bytes_copied: int = 0
+    bytes_reused: int = 0
     candidate_adopted: bool = False
     quarantined_files: int = 0
     repeated_work_upper_bound_items: int = 0
@@ -111,7 +111,7 @@ class BuildMetrics:
             "classifications": self.classifications,
             "memory_vectors_reused": self.memory_vectors_reused,
             "memory_vectors_embedded": self.memory_vectors_embedded,
-            "bytes_copied": self.bytes_copied,
+            "bytes_reused": self.bytes_reused,
             "candidate_adopted": self.candidate_adopted,
             "quarantined_files": self.quarantined_files,
             "repeated_work_upper_bound_items": (

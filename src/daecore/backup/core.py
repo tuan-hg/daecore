@@ -176,17 +176,13 @@ def _snapshot_restore_targets(
 
     index_base = _config_path(config, 'index_path')
     if index_base is not None:
-        # Snapshot the CURRENTLY-SERVED generation's sidecars (not the
-        # unresolved base path, which may not exist under a pointer layout).
+        from daecore.storage.index_snapshots import snapshot_family
+
+        # Export one committed metadata snapshot, with independent shared
+        # protection. Its WAL is folded into the snapshot rather than copied
+        # beside a descriptor that names another generation's payload root.
         index_path = resolve_index_path(index_base)
-        for source in _index_sidecars(index_path):
-            backup_name = source.name
-            existed = _copy_existing(source, rollback_dir / 'index' / backup_name)
-            manifest['index'].append({
-                'name': backup_name,
-                'target': str(source),
-                'existed': existed,
-            })
+        manifest['index'] = snapshot_family(index_path, rollback_dir / 'index')
         for source in (
             pointer_path(index_base),
             generation_activation_marker(index_base),
@@ -254,24 +250,6 @@ def _restore_rollback(
         family=family,
     )
 
-    for item in manifest.get('index', []):
-        target = Path(item['target'])
-        source = rollback_dir / 'index' / item['name']
-        if item.get('existed'):
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-        else:
-            target.unlink(missing_ok=True)
-
-    for item in manifest.get('index_control', []):
-        target = Path(item['target'])
-        source = rollback_dir / 'index-control' / item['name']
-        if item.get('existed'):
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-        else:
-            target.unlink(missing_ok=True)
-
     for item in manifest.get('canonical_files', []):
         target = Path(item['target'])
         source = rollback_dir / 'canonical-files' / item['name']
@@ -296,6 +274,19 @@ def _restore_rollback(
             shutil.rmtree(target)
         if keystore.get('existed'):
             shutil.copytree(rollback_dir / 'keystore', target)
+
+    # Restore custody before opening the encrypted rollback descriptor.
+    from daecore.storage.index_snapshots import restore_families
+
+    restore_families(manifest.get('index', []), rollback_dir / 'index')
+    for item in manifest.get('index_control', []):
+        target = Path(item['target'])
+        source = rollback_dir / 'index-control' / item['name']
+        if item.get('existed'):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        else:
+            target.unlink(missing_ok=True)
 
 
 class _StoreRestoreRecoveryAdapter:
