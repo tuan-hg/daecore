@@ -31,6 +31,25 @@ def _home(monkeypatch, tmp_path):
     return tmp_path
 
 
+def test_nonambient_custody_is_staged_only_inside_its_explicit_home(tmp_path, monkeypatch):
+    owner = tmp_path / 'relocation-target'
+    observed = []
+    publish = os.rename if os.name == 'nt' else os.link
+
+    def inspect_publication(source, destination, *args, **kwargs):
+        if Path(destination).parent == owner / '.keystore':
+            source = Path(source)
+            assert source.is_relative_to(owner), 'custody bytes left their explicit home'
+            assert source.parent != owner / '.keystore', 'work must not pollute the keystore inventory'
+            observed.append(source.read_bytes())
+        return publish(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'rename' if os.name == 'nt' else 'link', inspect_publication)
+    identifier = load_home_id(home=owner, create=True)
+    assert observed and json.loads(observed[0])['home_id'] == identifier
+    assert list((owner / '.keystore').iterdir()) == [home_id_path(owner)]
+
+
 class TestHomeIdentity:
     def test_get_only_never_creates_the_file(self):
         assert load_home_id(create=False) is None
@@ -144,29 +163,33 @@ class TestHomeIdentity:
 
     def test_a_concurrent_creator_wins_and_the_loser_adopts_its_id(self, monkeypatch):
         """Identity must stay immutable even when two callers race."""
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        from daecore import _atomic_file
+
         path = home_id_path()
-        winner_body = (
-            json.dumps(
-                {
-                    'version': 1,
-                    'home_id': 'a' * 32,
-                    'created_at': '2020-01-01T00:00:00Z',
-                },
-                sort_keys=True,
-            )
-            + '\n'
-        ).encode('utf-8')
+        barrier = threading.Barrier(8)
+        publish = _atomic_file.publish_bytes
+        outcomes = []
+        winners = []
 
-        def fake_link(_src, dst):
-            Path(dst).write_bytes(winner_body)
-            raise FileExistsError(17, 'File exists')
+        def simultaneous(destination, body, **kwargs):
+            if destination == path:
+                barrier.wait(timeout=5)
+            created = publish(destination, body, **kwargs)
+            outcomes.append(created)
+            if created:
+                winners.append(body)
+            return created
 
-        monkeypatch.setattr(os, 'link', fake_link)
-
-        result = load_home_id(create=True)
-
-        assert result == 'a' * 32
-        assert path.read_bytes() == winner_body
+        monkeypatch.setattr(_atomic_file, 'publish_bytes', simultaneous)
+        with ThreadPoolExecutor(max_workers=8) as callers:
+            values = list(callers.map(lambda _: load_home_id(create=True), range(8)))
+        assert len(set(values)) == 1
+        assert json.loads(path.read_bytes())['home_id'] == values[0]
+        assert outcomes.count(True) == 1 and outcomes.count(False) == 7
+        assert path.read_bytes() == winners[0]
         assert list(path.parent.iterdir()) == [path]
 
 

@@ -150,7 +150,6 @@ ALLOWED: dict[str, set[str]] = {
         "operations",
         "security",
         "sentinel",
-    "work",
     },
     "sync": {"daemon", "memory", "workspace"},
     # Continuity transfer publishes through the offline fence; its recovery

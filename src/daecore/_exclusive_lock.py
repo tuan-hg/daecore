@@ -98,13 +98,18 @@ def lock_operations(*, exclusive: bool, offset: int = 0) -> tuple[Callable[[int]
 
 
 @contextlib.contextmanager
-def acquire_lease(lock_path: Path, *, exclusive: bool, create: bool = True) -> Iterator[IO]:
-    """Shared/exclusive lifetime lease; the lock file carries no changing data."""
+def acquire_lease(lock_path: Path, *, exclusive: bool, create: bool = True,
+                  offset: int = _WIN32_LOCK_BYTE) -> Iterator[IO]:
+    """Lease a handle without changing file data.
+
+    Windows supports separate byte ranges in one control file. POSIX leases
+    cover the whole file; callers needing ranges must select that platform.
+    """
     writable = exclusive or create
     flags = (os.O_RDWR if writable else os.O_RDONLY) | getattr(os, 'O_BINARY', 0)
     if create:
         flags |= os.O_CREAT
-    lock, _unlock = lock_operations(exclusive=exclusive, offset=_WIN32_LOCK_BYTE)
+    lock, _unlock = lock_operations(exclusive=exclusive, offset=offset)
     descriptor = os.open(lock_path, flags, 0o600)
     try:
         handle = os.fdopen(descriptor, 'r+b' if writable else 'rb')

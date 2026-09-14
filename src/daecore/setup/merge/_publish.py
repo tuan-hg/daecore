@@ -2,7 +2,7 @@
 
 The five format engines parse and splice very differently, and that stays
 theirs. What was genuinely identical — building the compact review diff, and
-writing the resolved payload through a same-directory temporary — sat copied
+writing the resolved payload through an owned same-volume temporary — sat copied
 five times, and the copies had begun to drift.
 
 Publication contract, matching what the engines did before and what
@@ -19,22 +19,16 @@ Publication contract, matching what the engines did before and what
 - failure raises ``OSError``. ``apply_plans`` turns that into a ``failed``
   outcome, so a boolean-returning helper would report a failed publication as
   success; and
-- the predecessor is left byte-identical on failure, and the temporary is
-  removed. The replace itself is atomic and retried on the brief Windows
+- the predecessor is left byte-identical on failure. An interrupted or locked
+  temporary remains owned until cleanup can remove it. The replace itself is atomic and retried on the brief Windows
   sharing violations an indexer or antivirus can cause.
 """
 from __future__ import annotations
 
 import difflib
-import os
-import stat
-import time
-import uuid
 from pathlib import Path
 
-from daecore.work import replace_file, sync_parent
-
-_PUBLISH_TEMP_GRACE_SECONDS = 24 * 60 * 60
+from daecore._atomic_file import publish_bytes
 
 
 def render_diff(before: str, after: str) -> str:
@@ -49,61 +43,14 @@ def render_diff(before: str, after: str) -> str:
     ))
 
 
-def _sweep_stale_temps(path: Path) -> None:
-    """Best-effort cleanup of crashed publications for this exact target."""
-    prefix = f'.{path.name}.'
-    suffix = '.daecore-tmp'
-    legacy_name = path.with_suffix(path.suffix + suffix).name
-    cutoff = time.time() - _PUBLISH_TEMP_GRACE_SECONDS
-    try:
-        candidates = tuple(path.parent.iterdir())
-    except OSError:
-        return
-    for candidate in candidates:
-        if not (
-            candidate.name == legacy_name
-            or (
-                candidate.name.startswith(prefix)
-                and candidate.name.endswith(suffix)
-            )
-        ):
-            continue
-        try:
-            metadata = candidate.lstat()
-            if not stat.S_ISREG(metadata.st_mode) or metadata.st_mtime > cutoff:
-                continue
-            candidate.unlink()
-        except OSError:
-            continue
-
-
 def publish_text(path: Path, payload: str) -> None:
     """Durably publish ``payload`` to ``path``; raise ``OSError`` on failure.
 
-    The temporary name carries the process id and a random identity rather
-    than the old fixed ``<name>.daecore-tmp``: concurrent publications and a
-    reused process id cannot share scratch bytes. A later publication removes
-    only regular scratch files for this exact target that have been idle for a
-    day; active work, symlinks, directories, and other targets are untouched.
+    Work leases protect current temporaries through publication and cleanup.
+    Old temporary-looking files have no such ownership proof and are preserved.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    _sweep_stale_temps(path)
-    tmp = path.with_name(
-        f'.{path.name}.{os.getpid()}.{uuid.uuid4().hex}.daecore-tmp'
-    )
-    try:
-        with open(tmp, 'wb') as handle:
-            handle.write(payload.encode('utf-8'))
-            handle.flush()
-            os.fsync(handle.fileno())
-        replace_file(tmp, path)
-    except OSError:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass  # the residue is reported through the raised failure
-        raise
-    sync_parent(path)
+    publish_bytes(path, payload.encode('utf-8'), mode=0o666)
 
 
 __all__ = ['publish_text', 'render_diff']

@@ -243,11 +243,15 @@ def test_a_failed_publication_leaves_the_predecessor_byte_identical(
     target.write_text('predecessor\n', encoding='utf-8')
     before = target.read_bytes()
 
+    replace = os.replace
+
     def _boom(source, destination):
-        raise OSError(13, 'permission denied')
+        if Path(destination) == target:
+            raise OSError(13, 'permission denied')
+        return replace(source, destination)
 
     monkeypatch.setattr(
-        'daecore.setup.merge._publish.replace_file', _boom,
+        'os.replace', _boom,
     )
 
     with pytest.raises(OSError):
@@ -272,11 +276,15 @@ def test_a_failed_publication_is_reported_as_failed_not_written(
     plan = engine.plan(None, template, VERSION, template_hash=_hash(template))
     plan.target_path = target
 
+    replace = os.replace
+
     def _boom(source, destination):
-        raise OSError(13, 'permission denied')
+        if Path(destination) == target:
+            raise OSError(13, 'permission denied')
+        return replace(source, destination)
 
     monkeypatch.setattr(
-        'daecore.setup.merge._publish.replace_file', _boom,
+        'os.replace', _boom,
     )
 
     report = apply_plans([HostPlan(host='claude', enabled=True, items=[PlanItem(
@@ -316,7 +324,7 @@ def test_publication_uses_the_same_mode_as_an_ordinary_write(tmp_path):
     )
 
 
-def test_publication_reclaims_only_stale_scratch_for_its_target(tmp_path):
+def test_publication_preserves_legacy_files_without_a_lifetime_proof(tmp_path):
     target = tmp_path / 'hook.js'
     stale = tmp_path / '.hook.js.dead.daecore-tmp'
     legacy = tmp_path / 'hook.js.daecore-tmp'
@@ -330,7 +338,7 @@ def test_publication_reclaims_only_stale_scratch_for_its_target(tmp_path):
 
     publish_text(target, 'published\n')
 
-    assert not stale.exists()
-    assert not legacy.exists()
+    assert stale.read_text() == 'scratch'
+    assert legacy.read_text() == 'scratch'
     assert active.exists()
     assert unrelated.exists()

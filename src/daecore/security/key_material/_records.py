@@ -18,9 +18,7 @@ expose a partial record: the final name appears fully formed or not at all.
 from __future__ import annotations
 
 import json
-import os
 import re
-import tempfile
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -64,42 +62,19 @@ def provider_record_path(home: Path | None = None) -> Path:
     return keystore_dir(home) / PROVIDER_RECORD_FILENAME
 
 
-def _write_fsync_close(fd: int, body: bytes) -> None:
-    """Write ``body`` to ``fd``, fsync, then close.
-
-    If ``fdopen`` raises before the descriptor has an owner, ``fd`` is closed
-    here instead of leaking.
-    """
-    raw_fd: int | None = fd
-    try:
-        stream = os.fdopen(fd, 'wb')
-        raw_fd = None
-        with stream:
-            stream.write(body)
-            stream.flush()
-            os.fsync(stream.fileno())
-    except Exception:
-        if raw_fd is not None:
-            try:
-                os.close(raw_fd)
-            except OSError:
-                pass
-        raise
-
-
 def _publish_bytes_no_clobber(path: Path, body: bytes, *, label: str) -> bool:
     """Publish complete ``body`` without ever replacing an existing file.
 
     Returns True when this call created the file and False when a concurrent
     writer published first. The complete body is written and fsynced to a
-    private sibling temp file before the final name exists, so a crash never
+    private leased temporary before the final name exists, so a crash never
     leaves a truncated record behind.
     """
+    from daecore._atomic_file import publish_bytes
+
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(
-            dir=path.parent, prefix='.' + path.stem + '-', suffix='.tmp',
-        )
+        return publish_bytes(path, body, overwrite=False, owner_home=path.parent.parent)
     except OSError as exc:
         # A record that cannot be staged is custody that cannot be
         # established, which is what RecordPublicationError means. A bare
@@ -107,56 +82,8 @@ def _publish_bytes_no_clobber(path: Path, body: bytes, *, label: str) -> bool:
         # KeyMaterialUnavailableError and crash the caller instead of
         # putting it into its locked posture.
         raise RecordPublicationError(
-            f'cannot stage the Daecore {label} at {path}: {exc}'
+            f'cannot publish the Daecore {label} at {path}: {exc}'
         ) from exc
-    tmp_path = Path(tmp_name)
-    created = True
-    try:
-        try:
-            _write_fsync_close(fd, body)
-        except OSError as exc:
-            raise RecordPublicationError(
-                f'cannot write the Daecore {label} at {path}: {exc}'
-            ) from exc
-        try:
-            os.link(tmp_path, path)
-        except FileExistsError:
-            created = False
-        except OSError as link_exc:
-            # Windows rename is atomic and no-replace: unlike POSIX it raises
-            # FileExistsError when the destination exists. The temp is already
-            # complete and fsynced, so the final name never exposes a partial
-            # payload. Without hard links or no-replace rename, fail closed
-            # rather than publish a visible partial record.
-            if os.name != 'nt':
-                raise RecordPublicationError(
-                    'Cannot atomically create the Daecore ' + label
-                    + f' at {path}; this filesystem supports neither '
-                    'hard-link publication nor an atomic no-replace rename.'
-                ) from link_exc
-            try:
-                os.rename(tmp_path, path)
-            except FileExistsError:
-                created = False
-            except OSError as rename_exc:
-                raise RecordPublicationError(
-                    f'cannot publish the Daecore {label} at {path}: '
-                    f'{rename_exc}'
-                ) from rename_exc
-    finally:
-        try:
-            os.remove(tmp_path)
-        except OSError:
-            pass
-    try:
-        parent_fd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(parent_fd)
-        finally:
-            os.close(parent_fd)
-    except OSError:
-        pass
-    return created
 
 
 def _publish_no_clobber(path: Path, payload: dict[str, Any], *, label: str) -> bool:

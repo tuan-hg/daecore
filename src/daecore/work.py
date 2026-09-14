@@ -354,6 +354,32 @@ class WorkGroup:
             return WorkResult(self.path, "failed", str(exc), budget.bytes_removed - before)
 
 
+class _PublicationFile:
+    """A leased byte stream whose final move stays protected from collection."""
+
+    def __init__(self, area, path, handle, dependencies):
+        self.area, self.path, self.handle = area, path, handle
+        self.dependencies = dependencies
+        self.attempted = False
+
+    def write(self, payload: bytes) -> None:
+        self.handle.write(payload)
+        self.handle.flush()
+        os.fsync(self.handle.fileno())
+
+    @contextlib.contextmanager
+    def publication(self, *, timeout: float = 10.0):
+        with self.area._publication_guard(deadline=time.monotonic() + max(0.0, timeout)):
+            self.dependencies.close()
+            self.attempted = True
+            try:
+                yield self.path
+            finally:
+                with contextlib.suppress(OSError, WorkError):
+                    if not self.path.exists():
+                        self.area._retire_publication_root()
+
+
 class WorkArea:
     """Allocate common-lifetime groups directly below a trusted home/work root.
 
@@ -658,29 +684,42 @@ class WorkArea:
                 raise WorkError("work lock was replaced or linked")
         return acquire_lease(path, exclusive=not shared)
 
-    def publish_bytes(self, destination: Path, payload: bytes, *, overwrite: bool = True, mode: int = 0o600) -> bool:
-        """One leased file for an atomic replacement, with no recovery reference.
+    @contextlib.contextmanager
+    def atomic_file(self, *, mode: int = 0o600):
+        """Stage one leased file without scanning or allocating an operation.
 
         Its generated name in the registered root is the complete control
         record: always disposable once its exclusive writer lease is gone.
-        Publication coordination spans closing that lease and the final rename.
-        It never waits for operation collection or scans the operation inventory.
-        These transient files cannot consume a dependency slot: state writes
-        must remain possible to release an otherwise full work area.
+        The caller owns publication, acknowledgement, and any remaining temp
+        after entering publication(). Collection can retry that exact file.
         """
         if self.root == self.home / 'work':
             self._ensure_root()
         path = self.root / f'atomic-file-{uuid.uuid4().hex}.tmp'
         with contextlib.ExitStack() as dependencies:
+            staged = None
             try:
                 with self._publication_guard(create=True):
                     path.touch(mode=mode, exist_ok=False)
                     handle = dependencies.enter_context(acquire_lease(path, exclusive=True, create=False))
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-                with self._publication_guard():
-                    dependencies.close()
+                staged = _PublicationFile(self, path, handle, dependencies)
+                yield staged
+            finally:
+                try:
+                    if staged is None or not staged.attempted:
+                        with self._publication_guard(deadline=time.monotonic()):
+                            dependencies.close()
+                            path.unlink(missing_ok=True)
+                            self._retire_publication_root()
+                except (OSError, WorkError, LockHeldError):
+                    pass
+
+    def publish_bytes(self, destination: Path, payload: bytes, *, overwrite: bool = True, mode: int = 0o600) -> bool:
+        """Publish one leased file independently of operation allocation."""
+        with self.atomic_file(mode=mode) as staged:
+            staged.write(payload)
+            with staged.publication() as path:
+                try:
                     if overwrite:
                         replace_file(path, destination)
                     else:
@@ -700,23 +739,10 @@ class WorkArea:
                         with contextlib.suppress(OSError):
                             path.unlink(missing_ok=True)
                     sync_parent(destination)
-                    with contextlib.suppress(OSError, WorkError):
+                    return True
+                finally:
+                    with contextlib.suppress(OSError):
                         path.unlink(missing_ok=True)
-                        self._retire_publication_root()
-                return True
-            finally:
-                try:
-                    # Normal success has no third lock acquisition. A failed
-                    # publication leaves a leased, recognizable file for retry.
-                    if path.exists():
-                        with self._publication_guard(deadline=time.monotonic()):
-                            dependencies.close()
-                            path.unlink(missing_ok=True)
-                            self._retire_publication_root()
-                except (OSError, WorkError, LockHeldError):
-                    # The collector has the generated name and exact root;
-                    # cleanup failure cannot change a completed publication.
-                    pass
 
     def _atomic_removal(self, path: Path) -> WorkRemoval:
         info = path.lstat()
