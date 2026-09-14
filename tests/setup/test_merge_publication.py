@@ -247,7 +247,7 @@ def test_a_failed_publication_leaves_the_predecessor_byte_identical(
         raise OSError(13, 'permission denied')
 
     monkeypatch.setattr(
-        'daecore.setup.merge._publish._replace_with_retry', _boom,
+        'daecore.setup.merge._publish.replace_file', _boom,
     )
 
     with pytest.raises(OSError):
@@ -276,7 +276,7 @@ def test_a_failed_publication_is_reported_as_failed_not_written(
         raise OSError(13, 'permission denied')
 
     monkeypatch.setattr(
-        'daecore.setup.merge._publish._replace_with_retry', _boom,
+        'daecore.setup.merge._publish.replace_file', _boom,
     )
 
     report = apply_plans([HostPlan(host='claude', enabled=True, items=[PlanItem(

@@ -1,84 +1,38 @@
-"""Artifact janitor -- prunes accreting temp/backup artifacts under DAECORE_HOME.
+"""Owned recovery cleanup and the common work-area collector.
 
-System principle: every temporary or backup artifact daecore writes is
-either reusable or auto-pruned, so the home directory stays fresh without
-accreting outdated files. Telemetry/event logs are the deliberate
-exception: their owning subsystem applies its own bounded rotation,
-time-window retention, or durable-ledger policy, and the artifact janitor
-never second-guesses that policy.
-
-Two-phase design mirrors ``daecore.memory.forget``'s plan/execute split:
-``plan_prune`` is a pure, read-only walk of ``home`` that returns the list
-of paths a sweep *would* remove and why; ``execute_prune`` performs the
-actual deletions and appends one audit line per successful delete. Callers
-that want a dry run just never call ``execute_prune``.
-
-Policies (kind -> what is pruned and when):
-
-  reclassify_backup
-      Family retention over the backup sets ``daecore memory reclassify``
-      (memory/facet_restamp.py:backup_store, called from
-      memory/reclassification.py:execute_classifier_transition) leaves behind.
-      A reclassify run gets its own ``reclassify-<UTC stamp>`` directory
-      under ``<home>/backups/``. The family keeps the newest set unconditionally, keeps
-      the 2nd/3rd newest unless they are more than 30 days old, and always
-      prune the 4th-newest and beyond. Age is read from the stamp/epoch
-      embedded in the name, never from file mtime: ``shutil.copy2``
-      (the copy primitive both producers use) preserves the SOURCE file's
-      mtime, not the moment the backup was taken.
-
-  quarantined_generation
-      Rejected resumable index candidates moved out of the numeric generation
-      namespace as ``*.gen-NNNN.quarantined-<time_ns>`` sets. Older complete
-      sets and orphaned quarantine sidecars are pruned after 7 days. The newest
-      complete set for each logical index gets a longer 30-day diagnostic
-      window, then expires too; sidecars are planned before their database file.
-
-  crash_orphan
-      Interrupted staging artifacts left by a crash mid-operation:
-      rollback/staging directories from ``backup.core._unused_sibling``
-      (``.<name>.rollback.<pid>.<n>`` / ``.<name>.tmp.<pid>.<n>``),
-      atomic-write temp files used by ``memory/forget.py``
-      (``.<name>.<pid>.<extra>.tmp`` or
-      ``.<name>.<pid>.tmp``), and ``.partial`` / ``.partial-wal`` /
-      ``.partial-shm`` staging files from
-      ``backup.core.backup_encrypted_store`` / ``restore_encrypted_store``.
-      Pruned once the embedded PID (when the name shape carries one) is
-      confirmed not alive AND the artifact is at least 1 day old; when no
-      PID can be parsed from the name (the ``.partial`` family carries
-      none), a flat 7-day age threshold applies instead. A liveness
-      probe never sends a real signal -- see ``_pid_alive``.
-
-Hard exclusions: regardless of which policy above would otherwise match a
-path, ``_is_hard_excluded`` is the single choke point every planned action
-funnels through before being returned from ``plan_prune``. It blocks the
-named telemetry/event logs and rotation siblings, the write-ahead-log
-family (including the dead-letter queue, which is unbounded by design),
-the encrypted store and its SQLite sidecars, the permanent erasure ledger
-and the forget request state, the daemon/update/spawn locks, the operator
-config, the scheduler state file, and every path under ``models/staged/``.
-None of the policies above are broad enough to reach these paths on their
-own; the exclusion list is defense-in-depth, not the primary mechanism.
+The planner lists exact producer roots: completed reclassification backups,
+rejected generations beside a configured index, and explicitly released work.
+It never searches the whole home for temporary-looking names. Unknown legacy
+files, manual recovery trees, models, canonical state and history stay intact.
 """
 from __future__ import annotations
 
-import ctypes
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import re
-import shutil
+import stat
 import time
-from collections.abc import Sequence
+import uuid
+from collections.abc import Callable, Iterable, Sequence
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.paths import home as default_home
+from daecore.work import WorkArea, WorkError, WorkRemoval, WorkResult
 
 SECONDS_PER_DAY: float = 86400.0
+_AUDIT_SCHEMA_VERSION = 1
+_CENSUS_SECONDS = 2.0
+_MAX_FAMILY_SETS = 4096
+_MAX_FAMILY_FILES = 128
+_MAX_PRUNE_ACTIONS = 128
+_REMOVAL_SECONDS = 2.0
 
 # Family retention (reclassify-* directories): newest set always kept; 2nd/3rd newest
 # kept unless older than this many days; 4th-newest and beyond always
@@ -91,18 +45,16 @@ _FAMILY_AGE_PRUNE_DAYS = 30.0
 _QUARANTINED_GENERATION_GRACE_DAYS = 7.0
 _QUARANTINED_GENERATION_MAX_RETENTION_DAYS = 30.0
 
-# Crash-orphan thresholds -- see module docstring, crash_orphan.
-_CRASH_ORPHAN_PID_DEAD_AGE_DAYS = 1.0
-_CRASH_ORPHAN_NO_PID_AGE_DAYS = 7.0
 
 
 @dataclasses.dataclass(frozen=True)
 class PruneAction:
     """One artifact a sweep would remove, and why.
 
-    ``bytes`` is the recursive size on disk (a single file's size for a
+    ``bytes`` is the logical file size (a single file's size for a
     file-kind action; the sum of every file under it for a directory-kind
-    action) -- used only for reporting, never for the prune decision.
+    action), not physically freed disk blocks. Used only for reporting,
+    never for the prune decision.
 
     ``preimage`` freezes what the planner saw. Execution re-reads it and skips
     any path that changed in between, so a preview a person reviewed can never
@@ -110,10 +62,22 @@ class PruneAction:
     """
 
     path: Path
-    kind: str  # 'reclassify_backup' | 'quarantined_generation' | 'crash_orphan'
+    kind: str
     reason: str
     bytes: int
     preimage: tuple | None = None
+    owner_home: Path | None = None
+    index_base: Path | None = None
+    work: WorkRemoval | None = None
+    size_known: bool = True
+
+
+class PrunePlan(list[PruneAction]):
+    """Selected artifacts plus owners whose inspection could not finish."""
+
+    def __init__(self, actions=(), *, outcomes=()):
+        super().__init__(actions)
+        self.outcomes: list[WorkResult] = list(outcomes)
 
 
 def _path_preimage(path: Path) -> tuple | None:
@@ -124,8 +88,8 @@ def _path_preimage(path: Path) -> tuple | None:
     """
     try:
         stat = path.lstat()
-        if path.is_symlink():
-            return ('symlink', os.readlink(path), int(stat.st_mtime_ns))
+        if path.is_symlink() or getattr(stat, 'st_file_attributes', 0) & 0x400:
+            return None
         if not path.is_dir():
             digest = hashlib.sha256()
             with path.open('rb') as handle:
@@ -133,12 +97,14 @@ def _path_preimage(path: Path) -> tuple | None:
                     digest.update(chunk)
             after = path.stat()
             if (
-                after.st_size != stat.st_size
+                (after.st_dev, after.st_ino) != (stat.st_dev, stat.st_ino)
+                or after.st_size != stat.st_size
                 or after.st_mtime_ns != stat.st_mtime_ns
             ):
                 return None
             return (
                 'file',
+                stat.st_dev, stat.st_ino,
                 stat.st_size,
                 int(stat.st_mtime_ns),
                 digest.hexdigest(),
@@ -156,9 +122,12 @@ def _path_preimage(path: Path) -> tuple | None:
                     'utf-8', errors='surrogateescape',
                 )
                 child_stat = child.lstat()
+                digest.update(f'{child_stat.st_dev}:{child_stat.st_ino}:'.encode('ascii'))
                 digest.update(len(relative).to_bytes(8, 'big'))
                 digest.update(relative)
                 digest.update(int(child_stat.st_mtime_ns).to_bytes(8, 'big', signed=True))
+                if getattr(child_stat, 'st_file_attributes', 0) & 0x400:
+                    return None
                 if child.is_symlink():
                     target = os.readlink(child).encode(
                         'utf-8', errors='surrogateescape',
@@ -177,14 +146,16 @@ def _path_preimage(path: Path) -> tuple | None:
                         digest.update(chunk)
                 after = child.stat()
                 if (
-                    after.st_size != child_stat.st_size
+                    (after.st_dev, after.st_ino) != (child_stat.st_dev, child_stat.st_ino)
+                    or after.st_size != child_stat.st_size
                     or after.st_mtime_ns != child_stat.st_mtime_ns
                 ):
                     return None
         after_root = path.stat()
-        if after_root.st_mtime_ns != stat.st_mtime_ns:
+        if ((after_root.st_dev, after_root.st_ino) != (stat.st_dev, stat.st_ino)
+                or after_root.st_mtime_ns != stat.st_mtime_ns):
             return None
-        return ('directory', int(stat.st_mtime_ns), digest.hexdigest())
+        return ('directory', stat.st_dev, stat.st_ino, int(stat.st_mtime_ns), digest.hexdigest())
     except OSError:
         return None
 
@@ -249,13 +220,13 @@ def _is_hard_excluded(path: Path) -> bool:
     PruneAction the caller sees -- see module docstring.
     """
     name = path.name
+    if _under_managed_models(path):
+        return True
     if _QUARANTINED_GENERATION_RE.match(name):
         return False
     if name in _NEVER_TOUCH_NAMES:
         return True
     if any(name.startswith(prefix) for prefix in _NEVER_TOUCH_PREFIXES):
-        return True
-    if _under_managed_models(path):
         return True
     return False
 
@@ -266,56 +237,8 @@ _QUARANTINED_GENERATION_RE = re.compile(
 )
 
 # ---------------------------------------------------------------------------
-# Cross-platform PID liveness (no signal sent) -- mirrors the convention
-# already used independently in cli/relocate_commands/move.py,
-# observability/mcp_connections.py, and scripts/mcp_launcher.py. Each of
-# those modules keeps its own local copy rather than importing a sibling's
-# private helper; this module follows the same established pattern.
-# ---------------------------------------------------------------------------
-
-
-def _pid_alive(pid: int) -> bool:
-    """Return True if *pid* identifies a live process. Never sends a signal."""
-    if pid <= 0:
-        return False
-    if os.name == 'nt':
-        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        process_query_limited_information = 0x1000
-        handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
-        if not handle:
-            err = ctypes.get_last_error()
-            return err == 5  # ERROR_ACCESS_DENIED -> process exists, just not this one
-        kernel32.CloseHandle(handle)
-        return True
-    try:
-        os.kill(pid, 0)
-        return True
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-
-
-# ---------------------------------------------------------------------------
 # Small shared helpers
 # ---------------------------------------------------------------------------
-
-
-def _dir_size(path: Path) -> int:
-    """Recursive byte size of *path* (a single file's size if it is a file)."""
-    try:
-        if path.is_file():
-            return path.stat().st_size
-    except OSError:
-        return 0
-    total = 0
-    for root, _dirs, files in os.walk(path):
-        for fname in files:
-            try:
-                total += (Path(root) / fname).stat().st_size
-            except OSError:
-                pass
-    return total
 
 
 def _retained_indices_to_prune(ages_days: Sequence[float]) -> list[int]:
@@ -341,116 +264,98 @@ def _retained_indices_to_prune(ages_days: Sequence[float]) -> list[int]:
 # ---------------------------------------------------------------------------
 
 _RECLASSIFY_DIR_RE = re.compile(r'^reclassify-(\d{8}T\d{6}Z)$')
+_RECLASSIFY_PAYLOAD_RE = re.compile(r'^pre-restamp\.\d+(?:-\d+)?\.store\.enc$')
 
 
-def _plan_reclassify_family(backups_dir: Path, now: float) -> list[PruneAction]:
-    sets: list[tuple[Path, float]] = []
-    for child in backups_dir.iterdir():
-        if not child.is_dir():
-            continue
-        m = _RECLASSIFY_DIR_RE.match(child.name)
-        if not m:
-            continue
-        try:
-            created = datetime.strptime(m.group(1), '%Y%m%dT%H%M%SZ').replace(tzinfo=UTC)
-        except ValueError:
-            continue
-        sets.append((child, created.timestamp()))
+def _plan_reclassify_family(backups_dir: Path, now: float) -> PrunePlan:
+    sets: list[tuple[Path, float, list[tuple[Path, int]], bool]] = []
+    actions = PrunePlan()
+    deadline = time.monotonic() + _CENSUS_SECONDS
+    if not backups_dir.exists():
+        return actions
+    if backups_dir.is_symlink() or getattr(backups_dir.lstat(), 'st_file_attributes', 0) & 0x400:
+        raise WorkError('backup directory was replaced or linked')
+    with os.scandir(backups_dir) as children:
+        for item in children:
+            child = backups_dir / item.name
+            if time.monotonic() >= deadline or len(sets) + len(actions) >= _MAX_FAMILY_SETS:
+                actions.outcomes.append(WorkResult(backups_dir, 'deferred', 'backup inspection budget reached; later sets remain pending'))
+                break
+            m = _RECLASSIFY_DIR_RE.fullmatch(child.name)
+            if not m:
+                continue
+            try:
+                created = datetime.strptime(m.group(1), '%Y%m%dT%H%M%SZ').replace(tzinfo=UTC)
+            except ValueError:
+                continue
+            completed = []
+            wholly_owned = True
+            empty = True
+            try:
+                info = child.lstat()
+                if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                    continue
+                with os.scandir(child) as entries:
+                    for item in entries:
+                        entry = child / item.name
+                        empty = False
+                        if time.monotonic() >= deadline or len(completed) >= _MAX_FAMILY_FILES:
+                            wholly_owned = False
+                            actions.outcomes.append(WorkResult(child, 'deferred', 'backup member inspection budget reached'))
+                            break
+                        if not _RECLASSIFY_PAYLOAD_RE.fullmatch(entry.name):
+                            wholly_owned = False
+                            continue
+                        try:
+                            info = entry.lstat()
+                        except FileNotFoundError:
+                            wholly_owned = False
+                            actions.outcomes.append(WorkResult(entry, 'absent', 'backup was already removed'))
+                            continue
+                        if (stat.S_ISREG(info.st_mode) and info.st_size > 0
+                                and not getattr(info, 'st_file_attributes', 0) & 0x400):
+                            completed.append((entry, info.st_size))
+                        else:
+                            wholly_owned = False
+            except FileNotFoundError:
+                actions.outcomes.append(WorkResult(child, 'absent', 'backup set was already removed'))
+                continue
+            except OSError as exc:
+                actions.outcomes.append(WorkResult(child, 'failed', f'backup inspection: {exc}'))
+                continue
+            if empty:
+                actions.append(PruneAction(child, 'empty_reclassify_backup', 'an interrupted backup created no files', 0))
+                continue
+            if not completed:
+                continue
+            sets.append((child, created.timestamp(), completed, wholly_owned))
     sets.sort(key=lambda item: item[1], reverse=True)  # newest first
-    ages_days = [(now - ts) / SECONDS_PER_DAY for _path, ts in sets]
+    ages_days = [(now - item[1]) / SECONDS_PER_DAY for item in sets]
     total = len(sets)
-    actions = []
     for idx in _retained_indices_to_prune(ages_days):
-        set_path, _ts = sets[idx]
-        actions.append(PruneAction(
-            path=set_path,
-            kind='reclassify_backup',
-            reason=(
-                f'set {idx + 1} of {total} in family, {ages_days[idx]:.0f}d old '
-                f'(keep {_FAMILY_KEEP_CONDITIONAL} / {_FAMILY_AGE_PRUNE_DAYS:.0f}d)'
-            ),
-            bytes=_dir_size(set_path),
-        ))
+        set_path, _ts, completed, wholly_owned = sets[idx]
+        reason = (
+            f'set {idx + 1} of {total} in family, {ages_days[idx]:.0f}d old '
+            f'(keep {_FAMILY_KEEP_CONDITIONAL} / {_FAMILY_AGE_PRUNE_DAYS:.0f}d)'
+        )
+        # Unknown members do not grant custody of the directory, and do not
+        # exempt completed snapshots from their existing retention policy.
+        for path, size in [(set_path, sum(size for _path, size in completed))] if wholly_owned else completed:
+            actions.append(PruneAction(
+                path=path,
+                kind='reclassify_backup' if wholly_owned else 'reclassify_backup_file',
+                reason=reason,
+                bytes=size,
+            ))
     return actions
 
 
 # ---------------------------------------------------------------------------
-# Crash orphans
-# ---------------------------------------------------------------------------
-
-# Whole-directory staging shapes from backup.core._unused_sibling:
-# `.{name}.rollback.{pid}.{attempt}` / `.{name}.tmp.{pid}.{attempt}`.
-_ROLLBACK_DIR_RE = re.compile(r'\.rollback\.(\d+)\.\d+$')
-_TMP_DIR_RE = re.compile(r'\.tmp\.(\d+)\.\d+$')
-
-# Atomic-write staging files: `.{name}.{pid}.{thread_ident_or_hex}.tmp`
-# (memory/forget.py) or `.{name}.{pid}.tmp`.
-_TMP_FILE_RE = re.compile(r'\.(\d+)(?:\.[0-9a-fA-F]+)?\.tmp$')
-
-# Encrypted-store staging sidecars from backup.core.backup_encrypted_store /
-# restore_encrypted_store -- no PID embedded.
-_PARTIAL_FILE_RE = re.compile(r'\.partial(-wal|-shm)?$')
-_TRANSFER_SEND_FILE_RE = re.compile(
-    r'^send-[0-9a-f]{64}-(\d+)-[0-9a-f]{16}\.enc(?:-wal|-shm)?$'
-)
-
-
-def _match_crash_orphan_dir(name: str) -> tuple[int | None, bool]:
-    """Return (pid_or_none, is_whole_directory_shape) for a directory name."""
-    m = _ROLLBACK_DIR_RE.search(name) or _TMP_DIR_RE.search(name)
-    if m:
-        return int(m.group(1)), True
-    return None, False
-
-
-def _match_crash_orphan_file(name: str) -> tuple[int | None, bool]:
-    """Return (pid_or_none, is_candidate_shape) for a file name."""
-    m = _TMP_FILE_RE.search(name)
-    if m:
-        return int(m.group(1)), True
-    if _PARTIAL_FILE_RE.search(name):
-        return None, True
-    transfer = _TRANSFER_SEND_FILE_RE.fullmatch(name)
-    if transfer:
-        return int(transfer.group(1)), True
-    return None, False
-
-
-def _maybe_crash_orphan_action(path: Path, pid: int | None, now: float) -> PruneAction | None:
-    try:
-        st = path.stat()
-    except OSError:
-        return None
-    age_days = (now - st.st_mtime) / SECONDS_PER_DAY
-    if pid is not None:
-        if _pid_alive(pid):
-            return None  # still in active use -- not an orphan
-        if age_days < _CRASH_ORPHAN_PID_DEAD_AGE_DAYS:
-            return None
-        reason = (
-            f'crash orphan, pid {pid} not alive, {age_days:.1f}d old '
-            f'(>{_CRASH_ORPHAN_PID_DEAD_AGE_DAYS:.0f}d threshold)'
-        )
-    else:
-        if age_days < _CRASH_ORPHAN_NO_PID_AGE_DAYS:
-            return None
-        reason = (
-            f'crash orphan, no pid parsed from name, {age_days:.1f}d old '
-            f'(>{_CRASH_ORPHAN_NO_PID_AGE_DAYS:.0f}d threshold)'
-        )
-    return PruneAction(path=path, kind='crash_orphan', reason=reason, bytes=_dir_size(path))
-
-
-# ---------------------------------------------------------------------------
-# Rejected resumable index candidates
-# ---------------------------------------------------------------------------
-
-
 def _plan_quarantined_generation_families(
     families: dict[tuple[Path, str], dict[int, list[tuple[Path, str | None]]]],
     now: float,
-) -> list[PruneAction]:
-    actions: list[PruneAction] = []
+) -> PrunePlan:
+    actions = PrunePlan()
     for sets in families.values():
         complete = [
             stamp
@@ -492,11 +397,19 @@ def _plan_quarantined_generation_families(
                     f'orphaned rejected-generation sidecar, {age_days:.0f}d old'
                 )
             for path, _sidecar in ordered:
+                try:
+                    size = path.stat().st_size
+                except FileNotFoundError:
+                    actions.outcomes.append(WorkResult(path, 'absent', 'index artifact was already removed'))
+                    continue
+                except OSError as exc:
+                    actions.outcomes.append(WorkResult(path, 'failed', f'index artifact inspection: {exc}'))
+                    continue
                 actions.append(PruneAction(
                     path=path,
                     kind='quarantined_generation',
                     reason=reason,
-                    bytes=_dir_size(path),
+                    bytes=size,
                 ))
     return actions
 
@@ -506,151 +419,451 @@ def _plan_quarantined_generation_families(
 # ---------------------------------------------------------------------------
 
 
-def plan_prune(home: Path, *, now: float | None = None) -> list[PruneAction]:
-    """Pure planner -- walks *home* and applies every policy above.
+def _plan_owned_artifacts(
+    home: Path, *, now: float | None = None, index_paths: Sequence[Path] = (),
+) -> PrunePlan:
+    home = Path(home).absolute()
+    now = time.time() if now is None else now
+    actions = PrunePlan()
+    backups = home / 'backups'
+    try:
+        planned = _plan_reclassify_family(backups, now)
+        actions.extend(
+            dataclasses.replace(action, owner_home=home)
+            for action in planned
+        )
+        actions.outcomes.extend(planned.outcomes)
+    except (OSError, WorkError) as exc:
+        actions.outcomes.append(WorkResult(backups, 'failed', f'backup inspection: {exc}'))
+    bases = tuple(Path(p).absolute() for p in index_paths) or (home / 'index.db',)
+    for base in dict.fromkeys(bases):
+        try:
+            planned = _plan_index_family(base, now)
+            actions.extend(dataclasses.replace(action, owner_home=home, index_base=base) for action in planned)
+            actions.outcomes.extend(planned.outcomes)
+        except (OSError, WorkError) as exc:
+            actions.outcomes.append(WorkResult(base, 'failed', f'index artifact inspection: {exc}'))
+    return PrunePlan((action for action in actions if not _is_hard_excluded(action.path)), outcomes=actions.outcomes)
 
-    Never deletes or otherwise mutates anything on disk; safe to call
-    repeatedly (e.g. for a dry-run report) with no side effects.
-    """
-    home = Path(home)
-    if now is None:
-        now = time.time()
-    actions: list[PruneAction] = []
-    quarantined_families: dict[
-        tuple[Path, str],
-        dict[int, list[tuple[Path, str | None]]],
-    ] = {}
 
-    backups_dir = home / 'backups'
-    if backups_dir.is_dir():
-        actions.extend(_plan_reclassify_family(backups_dir, now))
-
-    if not home.is_dir():
-        return [a for a in actions if not _is_hard_excluded(a.path)]
-
-    for root, dirnames, filenames in os.walk(home, topdown=True):
-        root_path = Path(root)
-
-        if root_path == backups_dir:
-            # reclassify-* sets are handled above by direct listing, not by
-            # walking into them -- skip descent so the crash-orphan scan below
-            # never re-examines their encrypted backup payloads.
-            dirnames[:] = [d for d in dirnames if not _RECLASSIFY_DIR_RE.match(d)]
-
-        for d in list(dirnames):
-            pid, is_whole = _match_crash_orphan_dir(d)
-            if not is_whole:
+def _plan_index_family(base: Path, now: float) -> PrunePlan:
+    parent = base.parent
+    plan = PrunePlan()
+    if not parent.exists():
+        return plan
+    if parent.is_symlink() or getattr(parent.lstat(), 'st_file_attributes', 0) & 0x400:
+        raise WorkError('index publication directory was replaced or linked')
+    members = {}
+    deadline = time.monotonic() + _CENSUS_SECONDS
+    with os.scandir(parent) as children:
+        for child in children:
+            if time.monotonic() >= deadline or len(members) >= _MAX_FAMILY_SETS:
+                plan.outcomes.append(WorkResult(base, 'deferred', 'index artifact inspection budget reached'))
+                break
+            match = _QUARANTINED_GENERATION_RE.fullmatch(child.name)
+            if match is None or match['logical'] != base.name:
                 continue
-            # A staging/rollback directory is an opaque unit either way --
-            # never descend into it, whether it ends up pruned or not.
-            dirnames.remove(d)
-            action = _maybe_crash_orphan_action(root_path / d, pid, now)
-            if action is not None:
-                actions.append(action)
-
-        for fname in filenames:
-            path = root_path / fname
-            quarantine_match = _QUARANTINED_GENERATION_RE.match(fname)
-            if quarantine_match is not None:
-                stamp = int(quarantine_match.group('stamp'))
-                family = (root_path, quarantine_match.group('logical'))
-                quarantined_families.setdefault(family, {}).setdefault(
-                    stamp,
-                    [],
-                ).append((path, quarantine_match.group('sidecar')))
+            candidate = parent / child.name
+            try:
+                info = child.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                plan.outcomes.append(WorkResult(candidate, 'absent', 'index artifact was already removed'))
                 continue
-            pid, is_tmp_shape = _match_crash_orphan_file(fname)
-            if is_tmp_shape:
-                action = _maybe_crash_orphan_action(path, pid, now)
-                if action is not None:
-                    actions.append(action)
+            if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
                 continue
-    actions.extend(
-        _plan_quarantined_generation_families(quarantined_families, now)
-    )
+            members[candidate] = (int(match['stamp']), match['sidecar'])
+    # A truncated census must never mistake a sidecar for an orphan simply
+    # because its primary file fell on the next page.
+    for candidate, (stamp, sidecar) in tuple(members.items()):
+        if sidecar is not None:
+            primary = candidate.with_name(candidate.name[:-len(sidecar)])
+            try:
+                info = primary.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400:
+                members[primary] = (stamp, None)
+    families = {}
+    for candidate, (stamp, sidecar) in members.items():
+        families.setdefault((parent, base.name), {}).setdefault(stamp, []).append((candidate, sidecar))
+    planned = _plan_quarantined_generation_families(families, now)
+    plan.extend(planned)
+    plan.outcomes.extend(planned.outcomes)
+    return plan
 
-    return [
+
+def plan_prune(
+    home: Path, *, now: float | None = None, index_paths: Sequence[Path] = (),
+) -> PrunePlan:
+    """Preview owned release decisions without writing or provisioning state."""
+    home = Path(home).absolute()
+    planned = _plan_owned_artifacts(home, now=now, index_paths=index_paths)
+    actions = PrunePlan((
         dataclasses.replace(action, preimage=_path_preimage(action.path))
-        for action in actions
-        if not _is_hard_excluded(action.path)
-    ]
+        for action in planned
+    ), outcomes=planned.outcomes)
+    primary = WorkArea(home)
+    areas = [primary]
+    try:
+        areas.extend(primary.publication_areas())
+    except (OSError, WorkError) as exc:
+        actions.outcomes.append(WorkResult(primary.root, 'failed', f'publication inspection: {exc}'))
+    for area in areas:
+        try:
+            actions.extend(PruneAction(candidate.path, 'work_group', candidate.reason, 0,
+                                      owner_home=home, work=candidate, size_known=False)
+                           for candidate in area.planned_removals())
+        except TimeoutError as exc:
+            actions.outcomes.append(WorkResult(area.root, 'deferred', f'work inspection: {exc}'))
+        except (OSError, WorkError) as exc:
+            actions.outcomes.append(WorkResult(area.root, 'failed', f'work inspection: {exc}'))
+    return actions
 
 
-def execute_prune(actions: Sequence[PruneAction], *, audit_path: Path | None = None) -> dict:
-    """Delete exactly the planned paths that are still what the planner saw.
+def _owned_action(action: PruneAction) -> bool:
+    if action.owner_home is None:
+        return False
+    home = action.owner_home.absolute()
+    if action.kind in {'reclassify_backup', 'empty_reclassify_backup'}:
+        return action.path.parent == home / 'backups' and bool(_RECLASSIFY_DIR_RE.fullmatch(action.path.name))
+    if action.kind == 'reclassify_backup_file':
+        return (
+            action.path.parent.parent == home / 'backups'
+            and bool(_RECLASSIFY_DIR_RE.fullmatch(action.path.parent.name))
+            and bool(_RECLASSIFY_PAYLOAD_RE.fullmatch(action.path.name))
+        )
+    if action.kind == 'quarantined_generation' and action.index_base is not None:
+        match = _QUARANTINED_GENERATION_RE.fullmatch(action.path.name)
+        return bool(match and match['logical'] == action.index_base.name and action.path.parent == action.index_base.parent)
+    return False
 
-    Each path is revalidated against its frozen preimage immediately before
-    deletion. A candidate that grew, shrank, was rewritten, changed kind, or
-    vanished is counted as skipped and left alone: the reviewed plan is the
-    authority, and a path that changed after review was never reviewed.
 
-    A ``PermissionError``/``OSError`` on any single path is likewise counted as
-    skipped -- one locked path must never abort the rest of the sweep; it is
-    simply retried on the next run. Every successfully deleted path is appended
-    to *audit_path* as one JSON line (fields: ts, path, kind, reason, bytes)
-    before moving to the next action, fsync'd, so a crash mid-sweep leaves an
-    accurate record of what was actually removed rather than merely attempted.
-    Defaults to ``<home>/prune_audit.jsonl`` (the canonical DAECORE_HOME) when
-    *audit_path* is not given; that file is itself append-only and never
-    rotated -- see ``_NEVER_TOUCH_NAMES``.
-    """
+def _delete_owned_actions(
+    actions: Sequence[PruneAction], backup_lease: Callable[..., AbstractContextManager] | None,
+    *, previewed: bool = True,
+) -> tuple[WorkResult, ...]:
+    """Select once per owner lease; manual approvals retain exact byte checks."""
+    from daecore._exclusive_lock import LockHeldError
+    from daecore.storage.index_generations import GenerationLeaseHeldError, generation_lease
+
+    groups = {}
+    results = {}
+    diagnostics = []
+    for index, action in enumerate(actions):
+        if not _owned_action(action) or _is_hard_excluded(action.path):
+            results[index] = WorkResult(action.path, 'retained', 'the action has no matching producer ownership')
+        elif action.index_base is None and backup_lease is None:
+            results[index] = WorkResult(action.path, 'retained', 'the backup owner has not supplied its lease')
+        else:
+            groups.setdefault((action.owner_home, action.index_base), []).append((index, action))
+    for (home, index_base), members in groups.items():
+        lease = (generation_lease(index_base) if index_base is not None else
+                 backup_lease(home, operation='backup retention', timeout_seconds=0))
+        try:
+            with lease:
+                current_plan = (_plan_index_family(index_base, time.time()) if index_base else
+                                _plan_reclassify_family(home / 'backups', time.time()))
+                diagnostics.extend(current_plan.outcomes)
+                current = {(candidate.path, candidate.kind) for candidate in current_plan}
+                deadline = time.monotonic() + _REMOVAL_SECONDS
+                for index, action in members:
+                    try:
+                        if time.monotonic() >= deadline:
+                            result = WorkResult(action.path, 'deferred', 'artifact removal budget reached')
+                        elif not action.path.exists():
+                            result = WorkResult(action.path, 'absent', 'already removed')
+                        elif (action.path, action.kind) not in current:
+                            result = WorkResult(action.path, 'retained', 'the owner still needs this artifact')
+                        elif previewed and (action.preimage is None or _path_preimage(action.path) != action.preimage):
+                            result = WorkResult(action.path, 'changed', 'artifact changed since preview')
+                        elif action.kind == 'reclassify_backup':
+                            with WorkArea.for_publication(home, action.path).allocate(
+                                'backup-prune', reason=action.reason,
+                            ) as work:
+                                os.replace(action.path, work.payload)
+                            result = dataclasses.replace(work.cleanup, path=action.path)
+                        else:
+                            if action.kind == 'empty_reclassify_backup':
+                                action.path.rmdir()  # Never descend if anything appeared.
+                            else:
+                                action.path.unlink()
+                            result = WorkResult(action.path, 'removed', action.reason, action.bytes)
+                    except (OSError, WorkError) as exc:
+                        result = WorkResult(action.path, 'failed', str(exc))
+                    results[index] = result
+        except (LockHeldError, GenerationLeaseHeldError):
+            results.update((index, WorkResult(action.path, 'deferred', 'the producer or a reader is active'))
+                           for index, action in members if index not in results)
+        except (OSError, WorkError) as exc:
+            results.update((index, WorkResult(action.path, 'failed', str(exc)))
+                           for index, action in members if index not in results)
+    return (*[results[index] for index in range(len(actions))], *diagnostics)
+
+
+def _summarize(results: Sequence[WorkResult]) -> dict:
+    counts = {name: 0 for name in ('absent', 'retained', 'deferred', 'changed', 'removed', 'failed')}
+    errors = []
+    reclaimed = 0
+    cache_entries_removed = 0
+    files_removed = 0
+    for result in results:
+        counts[result.status] += 1
+        reclaimed += result.bytes_removed
+        cache_entries_removed += result.entries_removed
+        files_removed += result.status == 'removed' and result.kind != 'cache_entries'
+        if result.status == 'failed':
+            errors.append(f'{result.path}: {result.reason}')
+    return {
+        **counts, 'deleted': files_removed, 'cache_entries_removed': cache_entries_removed,
+        'skipped': sum(counts[name] for name in ('absent', 'retained', 'deferred', 'changed')),
+        'bytes_reclaimed': reclaimed, 'errors': tuple(errors),
+        'outcomes': tuple(results),
+    }
+
+
+def execute_prune(
+    actions: Sequence[PruneAction], *, audit_path: Path | None = None,
+    backup_lease: Callable[..., AbstractContextManager] | None = None,
+    owner_collections: Sequence[tuple[Path, Callable[[], Iterable[WorkResult]]]] = (),
+) -> dict:
+    """Revalidate ownership, release policy and preimage under the owner's lease."""
     require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
-    resolved_audit_path = (
-        Path(audit_path) if audit_path is not None else default_home() / 'prune_audit.jsonl'
-    )
+    destination = Path(audit_path) if audit_path is not None else default_home() / 'prune_audit.jsonl'
+    return _audited(destination, lambda: _execute_actions(actions, backup_lease, owner_collections))
 
-    deleted = 0
-    skipped = 0
-    bytes_reclaimed = 0
 
+def _execute_actions(actions, backup_lease, owner_collections):
+    from daecore._exclusive_lock import LockHeldError
+
+    results = list(actions.outcomes) if isinstance(actions, PrunePlan) else []
+    results.extend(_delete_owned_actions([action for action in actions if action.work is None], backup_lease))
     for action in actions:
-        if _is_hard_excluded(action.path):
-            skipped += 1
-            continue
-        # An action with no preimage is one the planner could not identify.
-        # It is skipped for the same reason a changed one is: there is nothing
-        # to prove the path is still what the preview showed.
-        if action.preimage is None or _path_preimage(action.path) != action.preimage:
-            skipped += 1
-            continue
+        if action.work is not None and action.owner_home is not None:
+            try:
+                primary = WorkArea(action.owner_home)
+                area = primary if action.work.path.parent == primary.root else next(
+                    (area for area in primary.publication_areas() if area.root == action.work.path.parent), None,
+                )
+                result = (area.remove(action.work) if area is not None else
+                          WorkResult(action.path, 'changed', 'publication boundary is no longer registered'))
+            except LockHeldError:
+                result = WorkResult(action.path, 'deferred', 'the work owner or a reader is active')
+            except (OSError, WorkError) as exc:
+                result = WorkResult(action.path, 'failed', str(exc))
+            results.append(result)
+    results.extend(_collect_owners(owner_collections))
+    return results, {action.path: action for action in actions}
+
+
+def collect_released_work(home: Path) -> dict:
+    """A short pass on the existing scheduler wake, without reading stores."""
+    require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+    return _audited(Path(home) / 'prune_audit.jsonl', lambda: (released_work(home), {}))
+
+
+def released_work(home: Path) -> tuple[WorkResult, ...]:
+    """Collect released files for an admitted, audited maintenance caller."""
+    require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+    from daecore._atomic_file import collect_publication_work
+
+    area = WorkArea(home)
+    return tuple(_collect_owners((
+        (area.root, area.collect),
+        (area.root, area.collect_publications),
+        (area.root, collect_publication_work),
+    )))
+
+
+def _collect_owners(owner_collections):
+    for owner_path, collect in owner_collections:
         try:
-            if action.path.is_dir() and not action.path.is_symlink():
-                shutil.rmtree(action.path)
-            else:
-                action.path.unlink()
-        except (PermissionError, OSError):
-            skipped += 1
-            continue
-        deleted += 1
-        bytes_reclaimed += action.bytes
-        try:
-            _append_audit_line(resolved_audit_path, action)
-        except OSError:
-            # A successfully deleted file must not abort the rest of the sweep
-            # just because its audit line could not be appended (disk full,
-            # fsync error): losing one audit line is strictly better than
-            # leaving many files deleted-but-unaudited and the sweep half-run.
-            pass
-
-    return {'deleted': deleted, 'skipped': skipped, 'bytes_reclaimed': bytes_reclaimed}
+            yield from collect()
+        except Exception as exc:
+            yield WorkResult(owner_path, 'failed', f'cleanup owner: {exc}')
 
 
-def _append_audit_line(audit_path: Path, action: PruneAction) -> None:
+def collect_disposable(
+    home: Path, *, index_paths: Sequence[Path] = (),
+    backup_lease: Callable[..., AbstractContextManager] | None = None,
+    owner_collections: Sequence[tuple[Path, Callable[[], Iterable[WorkResult]]]] = (),
+) -> dict:
+    """Run independent cleanup owners and report failures for bounded retry."""
+    require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+    home = Path(home).absolute()
+    return _audited(home / 'prune_audit.jsonl', lambda: _collect_disposable(home, index_paths, backup_lease, owner_collections))
+
+
+def _collect_disposable(home, index_paths, backup_lease, owner_collections):
+    results = []
+    actions = []
+    try:
+        planned = _plan_owned_artifacts(home, index_paths=index_paths)
+        results.extend(planned.outcomes)
+        actions = planned[:_MAX_PRUNE_ACTIONS]
+        results.extend(_delete_owned_actions(actions, backup_lease, previewed=False))
+    except Exception as exc:
+        results.append(WorkResult(home, 'failed', f'artifact owner: {exc}'))
+    results.extend(_collect_owners(owner_collections))
+    try:
+        results.extend(released_work(home))
+    except Exception as exc:
+        results.append(WorkResult(home / 'work', 'failed', f'work owner: {exc}'))
+    return results, {action.path: action for action in actions}
+
+
+_MAX_AUDIT_BYTES = 1024 * 1024
+
+
+def _audit_event(receipt_id, path, kind, reason, size):
+    return {'receipt_id': receipt_id, 'ts': time.time(), 'path': str(path),
+            'kind': kind, 'reason': reason, 'bytes': size}
+
+
+def _pending_audit_path(audit_path):
+    root = audit_path.parent / 'work'
+    try:
+        info = root.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+            raise WorkError('cleanup audit work root was replaced or linked')
+    name = hashlib.sha256(os.path.normcase(audit_path.name).encode('utf-8')).hexdigest()[:16]
+    return root / f'.prune-audit-{name}.json'
+
+
+def _save_audit_job(path, audit_path, phase, run_id, events):
+    from daecore._atomic_file import publish_bytes
+
+    payload = json.dumps({'schema': _AUDIT_SCHEMA_VERSION, 'audit_file': audit_path.name,
+                          'phase': phase, 'run_id': run_id, 'events': events}, sort_keys=True).encode('utf-8')
+    if len(payload) > _MAX_AUDIT_BYTES or not publish_bytes(path, payload, owner_home=audit_path.parent):
+        raise WorkError('cleanup audit work could not be persisted')
+
+
+def _read_audit_job(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or getattr(info, 'st_file_attributes', 0) & 0x400 or info.st_size > _MAX_AUDIT_BYTES:
+        raise WorkError('cleanup audit work was replaced or is oversized')
+    try:
+        job = json.loads(path.read_bytes())
+    except (ValueError, UnicodeError) as exc:
+        raise WorkError('cleanup audit work is unreadable') from exc
+    if (
+        not isinstance(job, dict) or set(job) != {'schema', 'audit_file', 'phase', 'run_id', 'events'}
+        or type(job['schema']) is not int or job['schema'] != _AUDIT_SCHEMA_VERSION
+        or not isinstance(job['phase'], str) or job['phase'] not in {'prepared', 'completed'}
+        or not isinstance(job['audit_file'], str) or not job['audit_file'] or Path(job['audit_file']).name != job['audit_file']
+        or not isinstance(job['run_id'], str) or re.fullmatch(r'[0-9a-f]{32}', job['run_id']) is None
+        or not isinstance(job['events'], list) or len(job['events']) > 4096
+    ):
+        raise WorkError('cleanup audit work has an invalid format')
+    for index, event in enumerate(job['events']):
+        if (
+            not isinstance(event, dict) or set(event) != {'receipt_id', 'ts', 'path', 'kind', 'reason', 'bytes'}
+            or event['receipt_id'] != f'{job["run_id"]}:{index}'
+            or type(event['ts']) not in (int, float) or not math.isfinite(event['ts'])
+            or any(not isinstance(event[name], str) for name in ('path', 'kind', 'reason'))
+            or type(event['bytes']) is not int or event['bytes'] < 0
+        ):
+            raise WorkError('cleanup audit work contains an invalid event')
+    if job['phase'] == 'prepared' and (len(job['events']) != 1
+            or job['events'][0]['kind'] != 'cleanup_interrupted' or job['events'][0]['bytes'] != 0):
+        raise WorkError('unfinished cleanup cannot claim a completed removal')
+    return job
+
+
+def _append_audit_events(audit_path, events):
+    """Idempotent append while the caller holds the audit path's existing lock."""
+    encoded = {event['receipt_id']: (json.dumps(event, sort_keys=True) + '\n').encode('utf-8')
+               for event in events}
+    if not encoded:
+        return
+    with audit_path.open('a+b') as handle:
+        handle.seek(0, os.SEEK_END)
+        length = handle.tell()
+        start = max(0, length - sum(map(len, encoded.values())) - 8192)
+        handle.seek(start)
+        rows = handle.read().splitlines(keepends=True)
+        if start and rows:
+            rows.pop(0)  # A partial older line is outside this delivery batch.
+        if rows and not rows[-1].endswith(b'\n'):
+            fragment = rows.pop()
+            if not any(line.startswith(fragment) for line in encoded.values()):
+                raise WorkError('prune audit has an unrelated incomplete final record')
+            handle.seek(length - len(fragment))
+            handle.truncate()  # Only an exact prefix of this pending receipt.
+        seen = set()
+        for line in rows:
+            try:
+                event = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue  # Never rewrite unrelated historical records.
+            receipt_id = event.get('receipt_id') if isinstance(event, dict) else None
+            if isinstance(receipt_id, str) and receipt_id in encoded:
+                if line != encoded[receipt_id]:
+                    raise WorkError('a delivered cleanup receipt changed')
+                seen.add(receipt_id)
+        handle.seek(0, os.SEEK_END)
+        payload = b''.join(line for key, line in encoded.items() if key not in seen)
+        if handle.write(payload) != len(payload):
+            raise OSError('cleanup audit append was incomplete')
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _audited(audit_path, run):
+    from daecore._exclusive_lock import LockHeldError
     from daecore.observability.rotate import serialized_path
 
-    audit_path.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps({
-        'ts': time.time(),
-        'path': str(action.path),
-        'kind': action.kind,
-        'reason': action.reason,
-        'bytes': action.bytes,
-    }, sort_keys=True) + '\n'
-    with serialized_path(audit_path):
-        with audit_path.open('a', encoding='utf-8') as fh:
-            fh.write(line)
-            fh.flush()
-            os.fsync(fh.fileno())
+    audit_path = Path(audit_path).absolute()
+    results = []
+    try:
+        audit_path.parent.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(audit_path):
+            info = audit_path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or getattr(info, 'st_file_attributes', 0) & 0x400:
+                raise WorkError('prune audit was replaced or linked')
+        with serialized_path(audit_path, timeout_seconds=2.0):
+            with audit_path.open('ab'):
+                pass  # Refuse an unwritable sink before starting another deletion.
+            # One serialized sink has at most one pending receipt. Its fixed
+            # record is outside the operation quota, so a full work area can
+            # still record and perform the cleanup that frees its capacity.
+            pending = _pending_audit_path(audit_path)
+            pending.parent.mkdir(mode=0o700, exist_ok=True)
+            try:
+                job = _read_audit_job(pending)
+            except FileNotFoundError:
+                pass
+            else:
+                if Path(job['audit_file']) != Path(audit_path.name):
+                    raise WorkError('pending cleanup receipt belongs to another audit file')
+                _append_audit_events(audit_path, job['events'])
+                pending.unlink()
+            run_id = uuid.uuid4().hex
+            interrupted = _audit_event(f'{run_id}:0', audit_path.parent,
+                                       'cleanup_interrupted', 'cleanup was interrupted before its results were recorded; removal totals are unknown', 0)
+            _save_audit_job(pending, audit_path, 'prepared', run_id, [interrupted])
+            outcomes, actions = run()
+            results = list(outcomes)
+            events = []
+            for result in results:
+                if result.status == 'removed' or result.bytes_removed or result.entries_removed:
+                    action = actions.get(result.path)
+                    events.append(_audit_event(
+                        f'{run_id}:{len(events)}', result.path,
+                        action.kind if action else result.kind,
+                        action.reason if action else result.reason, result.bytes_removed,
+                    ))
+            _save_audit_job(pending, audit_path, 'completed', run_id, events)
+            _append_audit_events(audit_path, events)
+            pending.unlink()
+    except (TimeoutError, LockHeldError):
+        results.append(WorkResult(audit_path, 'deferred', 'another cleanup owns the audit delivery'))
+    except Exception as exc:
+        results.append(WorkResult(audit_path, 'failed', f'cleanup audit remains pending: {exc}'))
+    return _summarize(results)
 
 
-__all__ = ['PruneAction', 'plan_prune', 'execute_prune']
+__all__ = ['PruneAction', 'PrunePlan', 'plan_prune', 'execute_prune', 'collect_disposable', 'collect_released_work', 'released_work']

@@ -34,7 +34,7 @@ from pathlib import Path, PurePosixPath
 from typing import IO
 
 from daecore import envconf
-from daecore._atomic_file import _replace_with_retry, atomic_write_bytes
+from daecore._atomic_file import atomic_write_bytes
 from daecore._exclusive_lock import (
     LockHeldError,
     acquire_exclusive,
@@ -44,6 +44,7 @@ from daecore.filesystem_walk import physical_path
 from daecore.inference.model._file_identity import FileStamp
 from daecore.inference.model._file_identity import file_stamp as _artifact_stamp
 from daecore.paths import models_home
+from daecore.work import replace_file
 
 
 def _relative_artifact_path(value: str) -> str:
@@ -1072,7 +1073,7 @@ def stage_managed_bundle(
                     # Publish first, then stream the bytes from their serving
                     # path.  This keeps the one-read fast path while binding
                     # the hash proof to the exact inode the bundle exposes.
-                    _replace_with_retry(prepared, target)
+                    replace_file(prepared, target)
                     published = True
                     stamp = _verified_artifact_stamp(
                         target,

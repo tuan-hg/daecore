@@ -943,6 +943,7 @@ def _cmd_refresh(
     # policy; DAECORE_ARTIFACT_PRUNE_DISABLED is the wider emergency override.
     try:
         if _artifact_hygiene_enabled(config):
+            from daecore.memory.access_lock import store_access
             from daecore.paths import home as _home
             from daecore.storage.janitor import execute_prune, plan_prune
             if flow is not None:
@@ -951,18 +952,20 @@ def _cmd_refresh(
                     'Pruning superseded artifacts',
                     detail='best-effort hygiene sweep',
                 )
-            _report = execute_prune(plan_prune(_home()))
+            _report = execute_prune(plan_prune(_home(), index_paths=(Path(config.index_path),)), backup_lease=store_access)
+            for error in _report.get('errors', ()):
+                term.step('warn', 'cleanup pending', detail=error, stream=sys.stderr)
             if _report['deleted']:
                 term.step(
                     'info', 'prune',
                     detail=(
-                        f"reclaimed {_report['bytes_reclaimed']:,} B across "
+                        f"removed {_report['bytes_reclaimed']:,} B of file data across "
                         f"{_report['deleted']} superseded artifact(s)"
                     ),
                     stream=sys.stdout,
                 )
-    except Exception:  # noqa: BLE001 — hygiene is advisory on this path
-        pass
+    except Exception as exc:  # noqa: BLE001 — hygiene does not undo a successful refresh
+        term.step('warn', 'cleanup pending', detail=str(exc), stream=sys.stderr)
     # A running daemon keeps serving the generation (and the embedder) it
     # opened at boot until it reopens; generation-aware daemons reopen on
     # their next request, older runtimes never do, and an embedder swap

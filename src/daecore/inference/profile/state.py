@@ -668,9 +668,9 @@ def remove_state(home: Path | None = None) -> None:
         except FileNotFoundError:
             pass
         else:
-            from daecore._atomic_file import _fsync_parent
+            from daecore.work import sync_parent
 
-            _fsync_parent(path)
+            sync_parent(path)
     invalidate_cache()
 
 

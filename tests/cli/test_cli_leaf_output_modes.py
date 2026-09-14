@@ -5,6 +5,7 @@ import io
 import json
 import os
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -14,6 +15,7 @@ from daecore.cli import (
     drift_commands,
     prune_commands,
 )
+from daecore.storage.janitor import PrunePlan
 
 
 class _Utf8Tty(io.StringIO):
@@ -45,12 +47,13 @@ def _render_lifecycle(stream: io.StringIO) -> str:
         kind="backup",
         path="C:/tmp/stale.backup",
         reason="superseded",
+        size_known=True,
     )
     report = {"deleted": 1, "skipped": 0, "bytes_reclaimed": 128}
     with (
         mock.patch.object(prune_commands.sys, "stdout", stream),
-        mock.patch.object(prune_commands, "home", return_value="C:/tmp/home"),
-        mock.patch.object(prune_commands, "plan_prune", return_value=[action]),
+        mock.patch.object(prune_commands, "home", return_value=Path("C:/tmp/home")),
+        mock.patch.object(prune_commands, "plan_prune", return_value=PrunePlan([action])),
         mock.patch.object(prune_commands, "execute_prune", return_value=report),
     ):
         assert prune_commands.cmd_prune(SimpleNamespace(apply=True)) == 0

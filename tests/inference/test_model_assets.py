@@ -392,16 +392,16 @@ def test_interrupted_transform_never_corrupts_the_resume_source(
     def clamp(item, path):
         path.write_bytes(clamped)
 
-    real_replace = ma._replace_with_retry
+    real_replace = ma.replace_file
     monkeypatch.setattr(
-        ma, '_replace_with_retry',
+        ma, 'replace_file',
         lambda src, dst: (_ for _ in ()).throw(
             ConnectionError('killed between transform and publication')
         ),
     )
     with pytest.raises(ConnectionError):
         stage_managed_bundle(bundle, transform=clamp, quiet=True)
-    monkeypatch.setattr(ma, '_replace_with_retry', real_replace)
+    monkeypatch.setattr(ma, 'replace_file', real_replace)
     dest = stage_managed_bundle(bundle, transform=clamp, quiet=True)
     assert (dest / 'tc.json').read_bytes() == clamped
     assert bundle_ready(bundle)

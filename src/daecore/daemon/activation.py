@@ -25,8 +25,9 @@ from typing import Literal
 from packaging.version import InvalidVersion, Version
 
 from daecore import paths
-from daecore._atomic_file import _fsync_parent, atomic_write_bytes
+from daecore._atomic_file import atomic_write_bytes
 from daecore.operations.contract import Authority, Effect
+from daecore.work import sync_parent
 
 JOURNAL_FILENAME = "runtime-activation.json"
 _JOURNAL_SCHEMA = 4
@@ -373,7 +374,7 @@ def _unlink_durably(path: Path) -> None:
         path.unlink()
     except FileNotFoundError:
         return
-    _fsync_parent(path)
+    sync_parent(path)
 
 
 def journal_owned_by_live_process(

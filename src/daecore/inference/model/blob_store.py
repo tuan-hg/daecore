@@ -24,10 +24,11 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import IO
 
-from daecore._atomic_file import _replace_with_retry, atomic_write_bytes
+from daecore._atomic_file import atomic_write_bytes
 from daecore.inference.model._file_identity import FileStamp, file_stamp
 from daecore.inference.model._locking import retry_exclusive
 from daecore.paths import models_home
+from daecore.work import replace_file
 
 _BLOB_RECEIPT_SCHEMA = "daecore.model-blob-verified.v2"
 _BLOB_LOCK_TIMEOUT = 60.0
@@ -208,7 +209,7 @@ def remember_verified_artifact(
                     or not os.path.samefile(source, temp)
                 ):
                     return False
-                _replace_with_retry(temp, target)
+                replace_file(temp, target)
                 after = file_stamp(target)
                 if after is None or after != verified_stamp:
                     return False
@@ -249,7 +250,7 @@ def materialize_verified_blob(sha256: str, size: int, target: Path) -> bool:
                 os.link(source, temp)
                 if file_stamp(source) != before or not os.path.samefile(source, temp):
                     return False
-                _replace_with_retry(temp, destination)
+                replace_file(temp, destination)
             except OSError:
                 return False
             finally:

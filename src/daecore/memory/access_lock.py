@@ -37,6 +37,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import IO
 
+from daecore._exclusive_lock import LockHeldError
+
 ACCESS_LOCK_FILENAME = '.store-access.lock'
 DEFAULT_ACCESS_TIMEOUT_SECONDS = 5.0
 _RETRY_INTERVAL_SECONDS = 0.05
@@ -50,7 +52,7 @@ _path_locks: dict[str, threading.RLock] = {}
 _held: dict[str, list] = {}
 
 
-class StoreAccessBusyError(RuntimeError):
+class StoreAccessBusyError(LockHeldError):
     """Another process owns the canonical store for a replacing operation."""
 
 
@@ -116,7 +118,13 @@ def store_access(
     # the timeout. The RLock also supplies reentrancy, and it is per-thread —
     # a process-wide depth count would let a second thread mistake another
     # thread's hold for its own and proceed unserialized.
-    guard.acquire()
+    deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+    if not guard.acquire(timeout=max(0.0, deadline - time.monotonic())):
+        raise StoreAccessBusyError(
+            f'{operation} timed out after {timeout_seconds:.3f}s '
+            f'waiting for the canonical store lease {path}; '
+            'another thread is replacing or writing the store'
+        )
     opened: IO | None = None
     try:
         with _registry_guard:
@@ -128,7 +136,6 @@ def store_access(
                 if handle.tell() == 0:
                     handle.write(b'\0')
                     handle.flush()
-                deadline = time.monotonic() + max(0.0, float(timeout_seconds))
                 while not _try_lock(handle):
                     if time.monotonic() >= deadline:
                         raise StoreAccessBusyError(

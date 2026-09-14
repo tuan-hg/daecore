@@ -5,7 +5,7 @@ import json
 import os
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -870,8 +870,9 @@ def test_classifier_obligation_reads_each_fingerprint_source_once(monkeypatch) -
     assert calls == {'stored': 1, 'packaged': 1}
 
 
+@pytest.mark.parametrize('failure', ['snapshot-io', 'work-busy'])
 def test_backup_failure_changes_no_memory_and_leaves_the_transition_owed(
-    tmp_path, monkeypatch, capsys,
+    tmp_path, monkeypatch, capsys, failure,
 ) -> None:
     from daecore.memory import facet_restamp, reclassification
 
@@ -879,11 +880,19 @@ def test_backup_failure_changes_no_memory_and_leaves_the_transition_owed(
     record_id = _seed_unstamped(args, label='backup_failure')
     _install_classifier(monkeypatch)
     before = _read_record(args, record_id).to_dict()
-    monkeypatch.setattr(
-        facet_restamp,
-        'backup_store',
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError('disk full')),
-    )
+    if failure == 'snapshot-io':
+        monkeypatch.setattr(
+            facet_restamp, 'backup_store',
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError('disk full')),
+        )
+    else:
+        from daecore._exclusive_lock import LockHeldError
+        from daecore.work import WorkArea
+
+        monkeypatch.setattr(
+            WorkArea, 'allocate',
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(LockHeldError('work allocation is busy')),
+        )
 
     assert run_classifier_transition(args) == 1
 
@@ -892,6 +901,58 @@ def test_backup_failure_changes_no_memory_and_leaves_the_transition_owed(
     rendered = capsys.readouterr()
     assert 'backup creation failed' in rendered.err
     assert 'no facet stamps changed' in rendered.err
+
+
+def test_backup_interrupted_after_copy_never_publishes_an_empty_set(tmp_path, monkeypatch):
+    from daecore.memory.store import MemoryStore
+    from daecore.paths import home
+
+    args = _args(tmp_path, monkeypatch)
+    record_id = _seed_unstamped(args, label='backup_interrupted')
+    _install_classifier(monkeypatch)
+    before = _read_record(args, record_id).to_dict()
+    original = MemoryStore.backup_to
+    produced = []
+    def fail_after_copy(store, destination):
+        original(store, destination)
+        produced.append(Path(destination))
+        assert Path(destination).stat().st_size > 0
+        raise OSError('interrupted after writing the encrypted snapshot')
+    monkeypatch.setattr(MemoryStore, 'backup_to', fail_after_copy)
+
+    assert run_classifier_transition(args) == 1
+    assert produced and all(not path.exists() for path in produced)
+    assert not list((home() / 'backups').glob('reclassify-*'))
+    assert not list((home() / 'work').glob('reclassify-backup-*'))
+    assert _read_record(args, record_id).to_dict() == before
+
+
+def test_repeated_backup_publication_needs_no_hardlinks_and_preserves_name_collisions(tmp_path, monkeypatch):
+    from daecore.memory import facet_restamp
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from daecore.paths import home
+
+    args = _args(tmp_path, monkeypatch)
+    _seed_unstamped(args, label='portable-backup')
+    out = home() / 'backups' / 'reclassify-20260913T000000Z'
+    with closing(MemoryStore(_config(args), create=False)) as store, operation_scope(
+        'daecore.cli.store.backup', initiator=Initiator.CLI,
+    ):
+        monkeypatch.setattr(facet_restamp.time, 'time_ns', lambda: 42)
+
+        def unsupported(*_args, **_kwargs):
+            raise OSError('this volume does not support hard links')
+
+        monkeypatch.setattr(os, 'link', unsupported)
+        first, = facet_restamp.backup_store(store, out)
+        original = first.read_bytes()
+        second, = facet_restamp.backup_store(store, out)
+        assert first != second
+        assert first.read_bytes() == original
+        assert second.is_file() and second.stat().st_size > 0
+    assert set(out.iterdir()) == {first, second}
+    assert not list((home() / 'work').glob('reclassify-backup-*'))
 
 
 def test_anchor_failure_remains_owed_and_an_idempotent_retry_converges(

@@ -909,8 +909,8 @@ def _execute_classifier_transition_locked(
                 detail=(
                     f'backup creation interrupted at {backup_dir}; '
                     'no facet stamps changed; malformed records discovered '
-                    'during scope validation remain held; inspect partial '
-                    'backup before retry'
+                    'during scope validation remain held; unfinished backup '
+                    'files are scheduled for cleanup'
                 ),
             )
         except OSError as exc:
@@ -919,8 +919,8 @@ def _execute_classifier_transition_locked(
                 'backup creation failed',
                 detail=(
                     f'{exc}; no facet stamps changed; malformed records '
-                    'discovered during scope validation remain held; inspect '
-                    f'partial backup at {backup_dir}'
+                    'discovered during scope validation remain held; unfinished '
+                    'backup files are scheduled for cleanup'
                 ),
                 stream=sys.stderr,
             )

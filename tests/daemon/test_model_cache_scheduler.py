@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import threading
+import time
 from types import SimpleNamespace
+
+import pytest
 
 from daecore.inference.model.cache import CacheCollectionReport
 
@@ -18,8 +21,8 @@ def test_artifact_janitor_failure_does_not_suppress_model_collection(
     monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
     monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
     monkeypatch.setattr(
-        'daecore.storage.janitor.plan_prune',
-        lambda _home: (_ for _ in ()).throw(RuntimeError('janitor failed')),
+        'daecore.storage.janitor.collect_disposable',
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError('janitor failed')),
     )
     called = []
     monkeypatch.setattr(
@@ -47,10 +50,9 @@ def test_model_collection_failure_does_not_suppress_artifact_janitor(
     monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
     monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
     called = []
-    monkeypatch.setattr('daecore.storage.janitor.plan_prune', lambda _home: [])
     monkeypatch.setattr(
-        'daecore.storage.janitor.execute_prune',
-        lambda _actions: called.append(True)
+        'daecore.storage.janitor.collect_disposable',
+        lambda *_a, **_k: called.append(True)
         or {'deleted': 0, 'skipped': 0, 'bytes_reclaimed': 0},
     )
     monkeypatch.setattr(
@@ -69,3 +71,26 @@ def test_model_collection_failure_does_not_suppress_artifact_janitor(
     assert scheduler is not None
     assert called == [True]
     assert scheduler.last_run('artifact_prune') is not None
+
+
+@pytest.mark.parametrize('owner', ['artifact', 'model'])
+def test_returned_cleanup_errors_receive_the_same_short_retry(monkeypatch, tmp_path, owner):
+    from daecore.cli import daemon_commands
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
+    monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
+    monkeypatch.setattr(
+        'daecore.storage.janitor.collect_disposable',
+        lambda *_a, **_k: {'deleted': 0, 'skipped': 0, 'bytes_reclaimed': 0,
+                          'errors': ('disk full',) if owner == 'artifact' else ()},
+    )
+    monkeypatch.setattr(
+        'daecore.inference.model.cache.collect_model_cache',
+        lambda: CacheCollectionReport(errors=('disk full',) if owner == 'model' else ()),
+    )
+    stop = threading.Event()
+    scheduler = daemon_commands._start_scheduler(config=_config(), stop_event=stop, wake_sec=9999)
+    stop.set()
+    until_retry = scheduler.last_run('artifact_prune') + 86400 - time.time()
+    assert 290 < until_retry <= 300

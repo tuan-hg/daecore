@@ -369,14 +369,13 @@ class DaemonCommandSchedulerWiringTests:
         observed = []
         stop = threading.Event()
         monkeypatch.setattr(update, 'start_release_notice_refresh', lambda: None)
-        monkeypatch.setattr(janitor, 'plan_prune', lambda _home: [])
 
-        def execute_prune(_actions):
+        def collect_disposable(_home, **_kwargs):
             current = current_operation_context()
             observed.append(current.descriptor.operation_type if current else None)
             return {'deleted': 0, 'skipped': 0, 'bytes_reclaimed': 0}
 
-        monkeypatch.setattr(janitor, 'execute_prune', execute_prune)
+        monkeypatch.setattr(janitor, 'collect_disposable', collect_disposable)
         scheduler = daemon_commands._start_scheduler(
             config=SimpleNamespace(maintenance=SimpleNamespace(
                 decay_enabled=False,

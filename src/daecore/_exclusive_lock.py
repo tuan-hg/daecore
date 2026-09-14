@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import datetime
 import errno
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import IO
 
@@ -27,6 +28,102 @@ _WIN32_LOCK_BYTE = 0xFFFFFFFE
 _CONTENTION_ERRNOS = frozenset(
     {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}
 )
+
+
+def lock_operations(*, exclusive: bool, offset: int = 0) -> tuple[Callable[[int], None], Callable[[int], None]]:
+    if os.name != "nt":
+        import fcntl
+
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+
+        def lock(fd: int) -> None:
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+
+        def unlock(fd: int) -> None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+
+        return lock, unlock
+
+    import msvcrt
+    from ctypes import wintypes
+
+    class OVERLAPPED(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_void_p),
+            ("InternalHigh", ctypes.c_void_p),
+            ("Offset", wintypes.DWORD),
+            ("OffsetHigh", wintypes.DWORD),
+            ("hEvent", wintypes.HANDLE),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    lock_file = kernel32.LockFileEx
+    lock_file.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(OVERLAPPED),
+    ]
+    lock_file.restype = wintypes.BOOL
+    unlock_file = kernel32.UnlockFileEx
+    unlock_file.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(OVERLAPPED),
+    ]
+    unlock_file.restype = wintypes.BOOL
+    flags = 0x1 | (0x2 if exclusive else 0x0)
+    overlapped = OVERLAPPED()
+    overlapped.Offset = offset & 0xFFFFFFFF
+    overlapped.OffsetHigh = offset >> 32
+
+    def lock(fd: int) -> None:
+        handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+        if not lock_file(handle, flags, 0, 1, 0, ctypes.byref(overlapped)):
+            code = ctypes.get_last_error()
+            raise OSError(code, "file lease is held", None, code)
+
+    def unlock(fd: int) -> None:
+        handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+        if not unlock_file(handle, 0, 1, 0, ctypes.byref(overlapped)):
+            code = ctypes.get_last_error()
+            raise OSError(code, "file lease unlock failed", None, code)
+
+    return lock, unlock
+
+
+
+@contextlib.contextmanager
+def acquire_lease(lock_path: Path, *, exclusive: bool, create: bool = True) -> Iterator[IO]:
+    """Shared/exclusive lifetime lease; the lock file carries no changing data."""
+    writable = exclusive or create
+    flags = (os.O_RDWR if writable else os.O_RDONLY) | getattr(os, 'O_BINARY', 0)
+    if create:
+        flags |= os.O_CREAT
+    lock, _unlock = lock_operations(exclusive=exclusive, offset=_WIN32_LOCK_BYTE)
+    descriptor = os.open(lock_path, flags, 0o600)
+    try:
+        handle = os.fdopen(descriptor, 'r+b' if writable else 'rb')
+    except BaseException:
+        os.close(descriptor)
+        raise
+    try:
+        try:
+            lock(handle.fileno())
+        except OSError as exc:
+            if exc.errno in _CONTENTION_ERRNOS or getattr(exc, 'winerror', None) in {32, 33}:
+                raise LockHeldError('an owner or reader holds the lease') from exc
+            raise
+        yield handle
+    finally:
+        # Closing the owning handle releases the OS lease on both platforms,
+        # including after a failed acquisition. No second unlock can obscure
+        # the operation's exception or leave a descriptor open on setup failure.
+        handle.close()
 
 
 @contextlib.contextmanager
@@ -131,5 +228,6 @@ __all__ = [
     "LockHeldError",
     "_WIN32_LOCK_BYTE",
     "acquire_exclusive",
+    "acquire_lease",
     "exclusive_lock_held",
 ]

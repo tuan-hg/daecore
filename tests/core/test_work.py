@@ -1,0 +1,691 @@
+"""Work lifetimes survive process death without making old age an authority."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from daecore.work import WorkArea, WorkError
+
+
+def _child(home: Path, body: str, *, wait: bool = True):
+    script = """
+import os
+from pathlib import Path
+from daecore.work import WorkArea
+home = Path(os.environ['TEST_WORK_HOME'])
+area = WorkArea(home)
+""" + textwrap.dedent(body)
+    if not wait:
+        return subprocess.Popen(
+            [sys.executable, '-c', script],
+            env={**os.environ, 'TEST_WORK_HOME': str(home)},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+    return subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "TEST_WORK_HOME": str(home)},
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+
+
+def _payload_groups(area):
+    return sorted(p for p in area.root.iterdir() if not p.name.startswith("."))
+
+
+@pytest.mark.parametrize('home', [Path('Q:/absent/home'), Path('//offline-host/absent-share/home')])
+def test_publication_refuses_an_unavailable_home_volume_without_looping(tmp_path, monkeypatch, home):
+    home = home.absolute()
+    missing = {home, *home.parents}
+    exists = Path.exists
+    probes = []
+
+    def available(path):
+        if path in missing:
+            probes.append(path)
+            assert len(probes) <= len(missing), 'parent walk repeated the unavailable volume root'
+            return False
+        return exists(path)
+
+    monkeypatch.setattr(Path, 'exists', available)
+    with pytest.raises(WorkError, match='home volume is unavailable'):
+        WorkArea.for_publication(home, tmp_path / 'snapshot')
+
+
+def test_allocation_guard_keeps_one_unchanged_lock_file(tmp_path):
+    area = WorkArea(tmp_path)
+    with area.allocate('snapshot', reason='first snapshot'):
+        pass
+    guard = area.root / '.allocation.lock'
+    before = guard.stat()
+    assert guard.read_bytes() == b''
+    with area.allocate('snapshot', reason='second snapshot'):
+        pass
+    after = guard.stat()
+    assert (after.st_dev, after.st_ino, after.st_mtime_ns, after.st_size) == (
+        before.st_dev, before.st_ino, before.st_mtime_ns, before.st_size,
+    )
+
+
+def test_collection_defers_within_its_budget_while_allocation_is_owned(tmp_path):
+    import time
+
+    from daecore._exclusive_lock import acquire_lease
+
+    area = WorkArea(tmp_path)
+    with area.allocate('snapshot', state='retained', reason='an operation still needs this copy') as group:
+        group.payload.write_bytes(b'keep')
+    with acquire_lease(area.root / '.allocation.lock', exclusive=True):
+        before = time.monotonic()
+        [result] = area.collect(seconds=0.02)
+        assert time.monotonic() - before < 0.5
+        assert result.status == 'deferred'
+        assert group.payload.read_bytes() == b'keep'
+
+
+def test_failed_lease_handle_setup_closes_the_raw_descriptor(tmp_path, monkeypatch):
+    from daecore._exclusive_lock import acquire_lease
+
+    descriptors = []
+
+    def fail_open(descriptor, *_args, **_kwargs):
+        descriptors.append(descriptor)
+        raise OSError('file wrapper failed')
+
+    monkeypatch.setattr(os, 'fdopen', fail_open)
+    with pytest.raises(OSError, match='file wrapper failed'):
+        with acquire_lease(tmp_path / 'lease.lock', exclusive=True):
+            pytest.fail('failed handle setup admitted work')
+    assert len(descriptors) == 1
+    with pytest.raises(OSError):
+        os.fstat(descriptors[0])
+
+
+def test_an_overfull_area_can_reclaim_interrupted_allocations_and_accept_new_work(tmp_path):
+    area = WorkArea(tmp_path)
+    area.root.mkdir()
+    # Empty generated groups represent a crash before control publication.
+    # Exceed the former 4100-entry scan ceiling using real directory entries.
+    for number in range(4101):
+        (area.root / f'snapshot-{number:032x}').mkdir()
+    unknown = area.root / 'keep.txt'
+    unknown.write_bytes(b'not owned by the collector')
+    with pytest.raises(WorkError, match='full'):
+        with area.allocate('snapshot', reason='must not exceed capacity'):
+            pytest.fail('an overfull work area accepted new work')
+    assert area.planned_removals() == ()  # Orphan recovery is owned by collect.
+    for _ in range(12):
+        # Group count is the deterministic bound here. Deadline behavior has a
+        # separate contention test; filesystem speed must not decide capacity.
+        results = area.collect(max_groups=512, seconds=30)
+        assert all(item.status in {'removed', 'deferred'} for item in results)
+        if not results:
+            break
+    assert unknown.read_bytes() == b'not owned by the collector'
+    assert _payload_groups(area) == [unknown]
+    with area.allocate('snapshot', reason='capacity recovered') as group:
+        group.payload.write_bytes(b'new work')
+    assert group.cleanup.status == 'removed'
+
+
+def test_inventory_timeout_preserves_completed_cleanup_and_reports_deferral(tmp_path, monkeypatch):
+    area = WorkArea(tmp_path)
+    area.root.mkdir()
+    temporary = area.root / '..publication-roots.json.interrupted.tmp'
+    temporary.write_bytes(b'{}')
+
+    def incomplete(**_kwargs):
+        raise TimeoutError('inventory budget exhausted')
+
+    monkeypatch.setattr(area, '_entries', incomplete)
+    results = area.collect()
+    assert [(item.path, item.status, item.bytes_removed) for item in results] == [
+        (temporary, 'removed', 2), (area.root, 'deferred', 0),
+    ]
+    assert not temporary.exists()
+
+
+def test_normal_completion_removes_nested_empty_directories(tmp_path):
+    area = WorkArea(tmp_path)
+    with area.allocate("snapshot", reason="temporary snapshot") as group:
+        (group.payload / "empty" / "nested").mkdir(parents=True)
+        (group.payload / "memory.enc").write_bytes(b"encrypted")
+        result = area.collect()
+        assert [item.status for item in result] == ["deferred"]
+        assert group.path.exists()
+    assert group.cleanup.status == "removed"
+    assert group.cleanup.bytes_removed == len(b"encrypted")
+    assert _payload_groups(area) == []
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows directory attributes')
+def test_released_readonly_directories_are_removed(tmp_path):
+    area = WorkArea(tmp_path)
+    with area.allocate('snapshot', reason='released input') as group:
+        nested = group.payload / 'nested'
+        nested.mkdir(parents=True)
+        (nested / 'content').write_bytes(b'released')
+        (nested / 'content').chmod(stat.S_IREAD)
+        nested.chmod(stat.S_IREAD)
+        group.payload.chmod(stat.S_IREAD)
+    assert group.cleanup.status == 'removed', group.cleanup
+    assert not group.path.exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows readonly-attribute recovery')
+def test_readonly_recovery_refuses_a_file_replaced_after_inspection(tmp_path, monkeypatch):
+    area = WorkArea(tmp_path)
+    replacement = tmp_path / 'replacement'
+    replacement.write_bytes(b'keep replacement')
+    replacement.chmod(stat.S_IREAD)
+    saved = tmp_path / 'original'
+    unlink = Path.unlink
+    changed = False
+    with area.allocate('snapshot', reason='released copy') as group:
+        group.payload.write_bytes(b'disposable')
+        group.payload.chmod(stat.S_IREAD)
+
+        def exchange(path, *args, **kwargs):
+            nonlocal changed
+            if path == group.payload and not changed:
+                changed = True
+                path.rename(saved)
+                replacement.rename(path)
+                raise PermissionError('entry changed at removal')
+            return unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, 'unlink', exchange)
+    assert group.cleanup.status == 'failed'
+    assert 'changed before readonly' in group.cleanup.reason
+    assert group.payload.read_bytes() == b'keep replacement'
+    assert group.payload.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows case-insensitive paths')
+def test_another_spelling_of_the_same_home_can_finish_released_work(tmp_path):
+    area = WorkArea(tmp_path / 'MixedCaseHome')
+    with area.allocate('snapshot', reason='released input', cleanup_on_exit=False) as group:
+        group.payload.write_bytes(b'released')
+    other = WorkArea(Path(str(area.home).swapcase()))
+    assert other.root == area.root
+    assert other.retention(group.path) == 'ready'
+    assert other.collect_released(group.path).status == 'removed'
+    assert not group.path.exists()
+
+
+def _junction(path, target):
+    def quote(value):
+        return "'" + str(value).replace("'", "''") + "'"
+
+    created = subprocess.run([
+        'powershell', '-NoProfile', '-NonInteractive', '-Command',
+        f'New-Item -ItemType Junction -Path {quote(path)} -Target {quote(target)} | Out-Null',
+    ], capture_output=True, text=True, timeout=20)
+    assert created.returncode == 0, created.stderr
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows directory junctions')
+def test_removing_a_readonly_junction_never_changes_its_target(tmp_path):
+    import ctypes
+    from ctypes import wintypes
+
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'keep').write_bytes(b'unrelated data')
+    before = outside.stat()
+    area = WorkArea(tmp_path / 'home')
+    with area.allocate('snapshot', reason='released copy') as group:
+        group.payload.mkdir()
+        link = group.payload / 'link'
+        _junction(link, outside)
+        set_attributes = ctypes.WinDLL('kernel32', use_last_error=True).SetFileAttributesW
+        set_attributes.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+        set_attributes.restype = wintypes.BOOL
+        assert set_attributes(str(link), link.lstat().st_file_attributes | stat.FILE_ATTRIBUTE_READONLY)
+        assert link.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+    assert group.cleanup.status == 'removed', group.cleanup
+    after = outside.stat()
+    assert (after.st_dev, after.st_ino, after.st_file_attributes) == (
+        before.st_dev, before.st_ino, before.st_file_attributes,
+    )
+    assert (outside / 'keep').read_bytes() == b'unrelated data'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows directory junctions')
+def test_home_aliases_use_one_work_owner_and_publication_boundary(tmp_path, monkeypatch):
+    from daecore import _atomic_file, paths
+
+    physical = tmp_path / 'physical'
+    physical.mkdir()
+    alias = tmp_path / 'alias'
+    _junction(alias, physical)
+    monkeypatch.setattr(paths, 'home', lambda: alias)
+    try:
+        assert _atomic_file.publication_area(physical / 'state').home == physical
+        with WorkArea(alias).allocate('snapshot', state='retained', reason='same physical owner') as group:
+            group.payload.write_bytes(b'keep until release')
+        with WorkArea(physical).open(group.path) as reopened:
+            assert reopened.payload.read_bytes() == b'keep until release'
+            reopened.release()
+        assert not group.path.exists()
+    finally:
+        alias.rmdir()
+
+
+@pytest.mark.parametrize("state", ["resumable", "retained"])
+def test_deadline_does_not_release_a_dependency(tmp_path, state):
+    area = WorkArea(tmp_path)
+    with area.allocate("receive", state=state, reason="approved receive", deadline=0) as group:
+        group.payload.write_bytes(b"encrypted")
+    assert area.collect()[0].status == "retained"
+    with area.open(group.path) as reader:
+        assert reader.payload.read_bytes() == b"encrypted"
+        assert area.collect()[0].status == "deferred"
+    assert group.payload.read_bytes() == b"encrypted"
+    with area.open(group.path) as owner:
+        owner.release()
+    assert not group.path.exists()
+
+
+@pytest.mark.parametrize("boundary", ["before-record", "record-temporary", "after-payload"])
+def test_real_process_death_at_allocation_and_publication_is_reclaimed(tmp_path, boundary):
+    before = """
+WorkArea._write = lambda *args: os._exit(77)
+"""
+    temporary = """
+from daecore import work
+def die(source, destination):
+    os._exit(77)
+work.replace_file = die
+"""
+    setup = (
+        before
+        if boundary == "before-record"
+        else temporary
+        if boundary == "record-temporary"
+        else ""
+    )
+    child = _child(
+        tmp_path,
+        setup
+        + """
+with area.allocate('snapshot', reason='scratch') as group:
+    group.payload.mkdir()
+    (group.payload / 'result.enc').write_bytes(b'encrypted')
+    os._exit(77)
+""",
+    )
+    assert child.returncode == 77, child.stderr
+    area = WorkArea(tmp_path)
+    assert _payload_groups(area)
+    assert {item.status for item in area.collect()} == {"removed"}
+    assert _payload_groups(area) == []
+
+
+def test_real_process_death_during_deletion_keeps_the_removal_record(tmp_path):
+    child = _child(
+        tmp_path,
+        """
+original_unlink = Path.unlink
+def crash_midway(path, *args, **kwargs):
+    result = original_unlink(path, *args, **kwargs)
+    if path.name == 'one.enc':
+        os._exit(77)
+    return result
+with area.allocate('snapshot', reason='scratch') as group:
+    group.payload.mkdir()
+    (group.payload / 'one.enc').write_bytes(b'one')
+    (group.payload / 'two.enc').write_bytes(b'two')
+    Path.unlink = crash_midway
+""",
+    )
+    assert child.returncode == 77, child.stderr
+    area = WorkArea(tmp_path)
+    (group,) = _payload_groups(area)
+    assert (group / "control.json").exists()
+    assert area.collect()[0].status == "removed"
+    assert not group.exists()
+
+
+def test_missing_or_invalid_ownership_preserves_payload_and_other_files(tmp_path):
+    area = WorkArea(tmp_path)
+    with area.allocate("receive", state="resumable", reason="pending") as group:
+        group.payload.write_bytes(b"keep")
+    control = group.path / "control.json"
+    original = control.read_bytes()
+    control.unlink()
+    assert area.collect()[0].status == "retained"
+    for record in [b"{broken", original.replace(b'"resumable"', b"[]")]:
+        control.write_bytes(record)
+        assert area.collect()[0].status == "failed"
+        assert group.payload.read_bytes() == b"keep"
+    control.write_bytes(original)
+    unrelated = tmp_path / "queries.jsonl.archive" / "old.partial"
+    unrelated.parent.mkdir()
+    unrelated.write_bytes(b"history")
+    assert area.collect()[0].status == "retained"
+    assert unrelated.read_bytes() == b"history"
+
+
+def test_bounded_removal_retries_without_losing_the_owner(tmp_path):
+    assert (
+        _child(
+            tmp_path,
+            """
+with area.allocate('snapshot', reason='scratch') as group:
+    group.payload.mkdir()
+    for i in range(20):
+        (group.payload / f'{i}.enc').write_bytes(b'x')
+    os._exit(77)
+""",
+        ).returncode
+        == 77
+    )
+    area = WorkArea(tmp_path)
+    (path,) = _payload_groups(area)
+    result = area.collect(max_entries=5)
+    assert result[0].status == "deferred"
+    assert (path / "control.json").exists()
+    assert len(list((path / "payload").iterdir())) < 20
+    for _ in range(10):
+        area.collect(max_entries=5)
+        if not path.exists():
+            break
+    assert not path.exists()
+
+
+def test_collection_cursor_does_not_starve_later_groups(tmp_path):
+    area = WorkArea(tmp_path)
+    for _ in range(6):
+        with area.allocate("receive", state="resumable", reason="pending") as group:
+            group.payload.write_bytes(b"keep")
+    seen = set()
+    for _ in range(3):
+        # A fresh collector models a daemon restart between passes.
+        seen.update(result.path for result in WorkArea(tmp_path).collect(max_groups=2))
+    assert seen == set(_payload_groups(area))
+
+
+def test_an_external_root_must_be_supplied_by_the_owner(tmp_path):
+    import hashlib
+
+    home = tmp_path / 'home'
+    name = '.daecore-work-' + hashlib.sha256(os.path.normcase(str(home)).encode('utf-8')).hexdigest()[:16]
+    area = WorkArea(home, root=tmp_path / 'publication' / name)
+    with area.allocate("snapshot", state="retained", reason="publication") as group:
+        group.payload.write_bytes(b"keep")
+    assert WorkArea(tmp_path / "home").collect() == ()
+    record = json.loads((group.path / "control.json").read_bytes())
+    record["payload"] = str(tmp_path / "do-not-touch")
+    (group.path / "control.json").write_text(json.dumps(record), encoding="utf-8")
+    assert area.collect()[0].status == "failed"
+    assert group.payload.read_bytes() == b"keep"
+
+
+def test_external_publication_crash_is_collected_without_repeating_the_export(tmp_path):
+    result = _child(tmp_path / 'home', '''
+import hashlib
+name = '.daecore-work-' + hashlib.sha256(os.path.normcase(str(home)).encode('utf-8')).hexdigest()[:16]
+area = WorkArea(home, root=home.parent / 'exports' / name)
+with area.allocate('checkpoint', reason='unpublished checkpoint scratch') as group:
+    (group.payload / 'empty' / 'nested').mkdir(parents=True)
+    (group.payload / 'store.enc').write_bytes(b'encrypted checkpoint copy')
+    print(area.root, flush=True)
+    os._exit(77)
+''')
+    assert result.returncode == 77, result.stderr
+    root = Path(result.stdout.strip())
+    preserved = root.parent / 'user-export.enc'
+    preserved.write_bytes(b'user-owned export')
+    area = WorkArea(tmp_path / 'home')
+    assert len(area.publication_areas()) == 1
+    results = area.collect_publications()
+    assert any(item.status == 'removed' and item.bytes_removed for item in results)
+    assert not root.exists()
+    assert area.publication_areas() == ()
+    assert area.collect_publications() == ()
+    assert preserved.read_bytes() == b'user-owned export'
+
+
+def test_publication_recovers_when_retirement_registry_write_fails(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    destination = tmp_path / 'exports' / 'state.json'
+    area = WorkArea(home, root=destination.parent / WorkArea._publication_name(home))
+    replace = os.replace
+    failed = []
+
+    def interrupt_retirement(source, destination):
+        if Path(destination).name == '.publication-roots.json' and not json.loads(Path(source).read_bytes())['roots'] and not failed:
+            failed.append(True)
+            raise OSError('publication registry write failed')
+        return replace(source, destination)
+
+    monkeypatch.setattr(os, 'replace', interrupt_retirement)
+    assert area.publish_bytes(destination, b'first')
+    assert failed, 'the failure must occur after directory removal'
+    assert area.publish_bytes(destination, b'second')
+    assert destination.read_bytes() == b'second'
+    assert WorkArea(home).collect_publications() == ()
+
+
+def test_publication_can_restore_its_lost_registry_without_losing_retained_work(tmp_path):
+    home = tmp_path / 'home'
+    destination = tmp_path / 'exports' / 'state.json'
+    root = destination.parent / WorkArea._publication_name(home)
+    area = WorkArea(home, root=root)
+    with area.allocate('snapshot', state='retained', reason='a recovery copy') as group:
+        group.payload.write_bytes(b'keep')
+    (home / 'work' / '.publication-roots.json').unlink()
+    restarted = WorkArea(home, root=root)
+    assert restarted.publish_bytes(destination, b'complete')
+    assert destination.read_bytes() == b'complete'
+    assert group.payload.read_bytes() == b'keep'
+    assert WorkArea(home).publication_areas()[0].root == root
+    with restarted.open(group.path) as owner:
+        owner.release()
+    assert not root.exists()
+
+
+def test_a_reused_area_can_publish_after_another_collector_retires_its_root(tmp_path):
+    home = tmp_path / 'home'
+    destination = tmp_path / 'exports' / 'state.json'
+    area = WorkArea(home, root=destination.parent / WorkArea._publication_name(home))
+    with area.allocate('snapshot', reason='released copy', cleanup_on_exit=False) as group:
+        group.payload.write_bytes(b'old')
+    assert any(result.status == 'removed' for result in WorkArea(home).collect_publications())
+    assert not area.root.exists()
+    assert area.publish_bytes(destination, b'new')
+    assert destination.read_bytes() == b'new'
+
+
+def test_external_registration_crash_before_directory_creation_leaves_no_residue(tmp_path):
+    result = _child(tmp_path / 'home', '''
+import hashlib
+name = '.daecore-work-' + hashlib.sha256(os.path.normcase(str(home)).encode('utf-8')).hexdigest()[:16]
+root = home.parent / 'exports' / name
+mkdir = Path.mkdir
+def die_at_external_creation(path, *args, **kwargs):
+    if path == root:
+        os._exit(78)
+    return mkdir(path, *args, **kwargs)
+Path.mkdir = die_at_external_creation
+with WorkArea(home, root=root).allocate('checkpoint', reason='unpublished export'):
+    raise AssertionError('creation crash did not run')
+''')
+    assert result.returncode == 78, result.stderr
+    area = WorkArea(tmp_path / 'home')
+    assert area.collect_publications()[0].status == 'removed'
+    assert area.collect_publications() == ()
+
+
+def test_a_replaced_external_publication_root_is_preserved(tmp_path):
+    import hashlib
+
+    home = tmp_path / 'home'
+    name = '.daecore-work-' + hashlib.sha256(os.path.normcase(str(home)).encode('utf-8')).hexdigest()[:16]
+    area = WorkArea(home, root=tmp_path / 'exports' / name)
+    with area.allocate('snapshot', state='retained', reason='retained export') as group:
+        group.payload.write_bytes(b'original snapshot')
+    old = area.root.with_name('preserved-original')
+    area.root.rename(old)
+    area.root.mkdir()
+    unknown = area.root / 'keep'
+    unknown.write_bytes(b'other files')
+    results = WorkArea(home).collect_publications()
+    assert all(item.status == 'failed' for item in results)
+    assert unknown.read_bytes() == b'other files'
+    assert (old / group.path.name / 'payload').read_bytes() == b'original snapshot'
+
+
+def test_a_group_replaced_since_lease_acquisition_is_rejected(tmp_path):
+    area = WorkArea(tmp_path)
+    with area.allocate("receive", state="resumable", reason="pending") as group:
+        before = group.path.with_name(group.path.name + "-kept")
+        if os.name == 'nt':
+            with pytest.raises(PermissionError):
+                group.path.rename(before)
+            assert group.path.exists()
+            return
+        group.path.rename(before)
+        group.path.mkdir()
+        (group.path / "control.json").write_bytes((before / "control.json").read_bytes())
+        group.payload.write_bytes(b"foreign replacement")
+        with pytest.raises(WorkError, match="identity changed"):
+            group.release()
+    assert group.cleanup.status == "failed"
+    assert group.payload.read_bytes() == b"foreign replacement"
+
+
+def test_a_reader_remains_protected_after_its_writer_exits(tmp_path):
+    producer = _child(tmp_path, '''
+with area.allocate('receive', state='resumable', reason='approved request', work_id='a' * 64) as group:
+    group.payload.write_bytes(b'encrypted')
+''')
+    assert producer.returncode == 0, producer.stderr
+    reader = _child(tmp_path, '''
+with area.open(area.root / ('receive-' + 'a' * 64)) as group:
+    print('leased', flush=True)
+    input()
+    assert group.payload.read_bytes() == b'encrypted'
+''', wait=False)
+    try:
+        assert reader.stdout.readline().strip() == 'leased'
+        assert WorkArea(tmp_path).collect()[0].status == 'deferred'
+        out, err = reader.communicate('\n', timeout=20)
+        assert reader.returncode == 0, out + err
+    finally:
+        if reader.poll() is None:
+            reader.kill()
+            reader.wait(timeout=10)
+    with WorkArea(tmp_path).open(tmp_path / 'work' / ('receive-' + 'a' * 64)) as owner:
+        owner.release()
+    assert _payload_groups(WorkArea(tmp_path)) == []
+
+
+def test_concurrent_allocators_have_independent_lifetimes(tmp_path):
+    children = [_child(tmp_path, '''
+with area.allocate('snapshot', reason='scratch') as group:
+    group.payload.write_bytes(b'encrypted')
+    print('leased', flush=True)
+    input()
+''', wait=False) for _ in range(4)]
+    try:
+        for child in children:
+            assert child.stdout.readline().strip() == 'leased'
+        assert [r.status for r in WorkArea(tmp_path).collect()] == ['deferred'] * 4
+        for child in children:
+            out, err = child.communicate('\n', timeout=20)
+            assert child.returncode == 0, out + err
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
+    assert _payload_groups(WorkArea(tmp_path)) == []
+    assert sorted(p.name for p in (tmp_path / 'work').iterdir()) == ['.allocation.lock', '.cursor', '.publication.lock']
+
+
+def test_death_after_final_lease_removal_leaves_only_reapable_empty_allocation(tmp_path):
+    child = _child(tmp_path, '''
+original = Path.unlink
+def die_after_lock(path, *args, **kwargs):
+    result = original(path, *args, **kwargs)
+    if path.name == '.lease.lock':
+        os._exit(77)
+    return result
+with area.allocate('snapshot', reason='scratch') as group:
+    group.payload.write_bytes(b'encrypted')
+    Path.unlink = die_after_lock
+''')
+    assert child.returncode == 77, child.stderr
+    assert WorkArea(tmp_path).collect()[0].status == 'removed'
+    assert _payload_groups(WorkArea(tmp_path)) == []
+
+
+def test_preview_cannot_delete_a_new_group_at_the_old_path(tmp_path):
+    assert _child(tmp_path, '''
+with area.allocate('snapshot', reason='scratch') as group:
+    group.payload.write_bytes(b'old')
+    os._exit(77)
+''').returncode == 77
+    area = WorkArea(tmp_path)
+    (candidate,) = area.planned_removals()
+    original = candidate.path.with_name(candidate.path.name + '-original')
+    candidate.path.rename(original)
+    candidate.path.mkdir()
+    (candidate.path / 'control.json').write_bytes((original / 'control.json').read_bytes())
+    (candidate.path / 'payload').write_bytes(b'new')
+    assert area.remove(candidate).status == 'changed'
+    assert (candidate.path / 'payload').read_bytes() == b'new'
+    assert (original / 'payload').read_bytes() == b'old'
+
+
+def test_a_reader_does_not_release_its_owner(tmp_path):
+    area = WorkArea(tmp_path)
+    with area.allocate('receive', state='resumable', reason='pending') as group:
+        group.payload.write_bytes(b'keep')
+        with WorkArea(tmp_path).read_payload(group.path) as payload:
+            assert payload.read_bytes() == b'keep'
+        assert area.collect()[0].status == 'deferred'
+        assert group.payload.read_bytes() == b'keep'
+    assert area.collect()[0].status == 'retained'
+
+
+def test_readers_can_join_a_live_writer_and_outlive_its_release(tmp_path):
+    area = WorkArea(tmp_path)
+    with area.allocate('receive', state='resumable', reason='pending', work_id='a' * 32) as group:
+        group.payload.write_bytes(b'keep')
+        reader = _child(tmp_path, '''
+with area.read_payload(area.root / ('receive-' + 'a' * 32)) as payload:
+    assert payload.read_bytes() == b'keep'
+    print('reading', flush=True)
+    input()
+    assert payload.read_bytes() == b'keep'
+''', wait=False)
+        try:
+            assert reader.stdout.readline().strip() == 'reading'
+            group.release()
+        except BaseException:
+            reader.kill()
+            reader.wait(timeout=10)
+            raise
+    try:
+        assert group.cleanup.status == 'deferred'
+        assert group.payload.read_bytes() == b'keep'
+        assert area.collect()[0].status == 'deferred'
+        output, error = reader.communicate('\n', timeout=20)
+        assert reader.returncode == 0, output + error
+        assert not group.path.exists()
+    finally:
+        if reader.poll() is None:
+            reader.kill()
+            reader.wait(timeout=10)

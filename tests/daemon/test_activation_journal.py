@@ -170,7 +170,7 @@ def test_journal_round_trips_with_its_schema_and_activating_status(
     assert profile.record_from_payload(read.new_record).active_profile == 'dml.r2'
 
     synced = []
-    monkeypatch.setattr(activation, '_fsync_parent', synced.append)
+    monkeypatch.setattr(activation, 'sync_parent', synced.append)
     activation.clear_transition_journal(tmp_path)
     assert activation.read_transition_journal(tmp_path) is None
     assert synced == [activation.journal_path(tmp_path)]

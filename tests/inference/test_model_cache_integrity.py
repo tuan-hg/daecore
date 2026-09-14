@@ -66,7 +66,7 @@ def test_materialization_never_reports_success_after_its_target_is_removed(
     pooled.parent.mkdir(parents=True)
     pooled.write_bytes(content)
     destination = tmp_path / "bundle" / "model.onnx"
-    real_replace = blob_store._replace_with_retry
+    real_replace = blob_store.replace_file
 
     def replace_then_change_source(staged: Path, target: Path) -> None:
         real_replace(staged, target)
@@ -77,7 +77,7 @@ def test_materialization_never_reports_success_after_its_target_is_removed(
             ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 10_000_000),
         )
 
-    monkeypatch.setattr(blob_store, "_replace_with_retry", replace_then_change_source)
+    monkeypatch.setattr(blob_store, "replace_file", replace_then_change_source)
 
     assert blob_store.materialize_verified_blob(
         digest, len(content), destination,

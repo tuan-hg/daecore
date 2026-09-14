@@ -29,11 +29,7 @@ from enum import Enum
 from pathlib import Path
 
 from daecore import relay
-from daecore._atomic_file import (
-    _fsync_parent,
-    _replace_with_retry,
-    atomic_write_bytes,
-)
+from daecore._atomic_file import atomic_write_bytes
 from daecore.daemon.runtime._artifacts import (
     SEED_ENV_VAR,
     ArtifactState,
@@ -53,6 +49,7 @@ from daecore.daemon.runtime._artifacts import (
     selected_relay_source,
 )
 from daecore.paths import home
+from daecore.work import replace_file, sync_parent
 
 
 class RuntimeState(Enum):
@@ -417,8 +414,8 @@ def _flip_pointer(link: Path, target: Path) -> None:
                     os.fsync(handle.fileno())
         else:
             os.symlink(target, tmp)
-        _replace_with_retry(tmp, link)
-        _fsync_parent(link)
+        replace_file(tmp, link)
+        sync_parent(link)
     finally:
         if fd >= 0:
             os.close(fd)
@@ -431,7 +428,7 @@ def _unlink_durably(path: Path) -> None:
         path.unlink()
     except FileNotFoundError:
         return
-    _fsync_parent(path)
+    sync_parent(path)
 
 
 __all__ = [

@@ -102,22 +102,51 @@ def write_store_meta(store, key: str, value: str) -> None:
 def backup_store(store, out_dir: str | Path) -> list[Path]:
     """Create one consistent encrypted snapshot before a bulk re-stamp."""
 
+    import os
+
+    from daecore._exclusive_lock import LockHeldError
+    from daecore.memory.access_lock import store_access
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
+    from daecore.paths import home
+    from daecore.work import WorkArea, WorkError
 
     require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
     out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    # Nanosecond stamp plus an existence-checked counter: two backups taken
-    # in quick succession must never silently overwrite the earlier snapshot.
-    stamp = time.time_ns()
-    destination = out / f'pre-restamp.{stamp}.store.enc'
-    counter = 0
-    while destination.exists():
-        counter += 1
-        destination = out / f'pre-restamp.{stamp}-{counter}.store.enc'
-    store.backup_to(destination)
-    return [destination]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with store_access(home(), operation='reclassification backup'):
+            with WorkArea.for_publication(home(), out).allocate('reclassify-backup', reason='backup publication finished') as work:
+                work.payload.mkdir(mode=0o700)
+                stamp = time.time_ns()
+                filename = f'pre-restamp.{stamp}.store.enc'
+                staged = work.payload / filename
+                store.backup_to(staged)
+                if not staged.is_file() or staged.stat().st_size == 0:
+                    raise OSError('the store produced no usable backup')
+                if not out.exists():
+                    # The family only becomes visible after its complete first
+                    # snapshot exists. Failed copies never create empty sets.
+                    os.rename(work.payload, out)
+                    return [out / filename]
+                if out.is_symlink() or getattr(out.lstat(), 'st_file_attributes', 0) & 0x400:
+                    raise OSError('backup destination was replaced or linked')
+                counter = 0
+                while True:
+                    destination = out / (filename if counter == 0 else f'pre-restamp.{stamp}-{counter}.store.enc')
+                    try:
+                        # All backup writers hold the store lease. Check names
+                        # under that lease before the atomic rename, including
+                        # on filesystems without hard-link support.
+                        if os.path.lexists(destination):
+                            counter += 1
+                            continue
+                        os.rename(staged, destination)
+                        return [destination]
+                    except FileExistsError:
+                        counter += 1
+    except (WorkError, LockHeldError) as exc:
+        raise OSError(f'backup work could not be prepared: {exc}') from exc
 
 
 def restamp_records(store, records, *, classifier=None, on_progress=None) -> int:

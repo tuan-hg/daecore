@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import relay
-from daecore._atomic_file import _fsync_parent, atomic_write_bytes
+from daecore._atomic_file import atomic_write_bytes
 from daecore.daemon._version_util import parse_version_tuple
 from daecore.daemon.filelock import (
     HeldFileLock,
@@ -40,6 +40,7 @@ from daecore.daemon.filelock import (
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.subprocesses import no_window_kwargs
+from daecore.work import sync_parent
 
 PYPI_JSON_URL = 'https://pypi.org/pypi/daecore/json'
 """PyPI's per-project JSON metadata endpoint for daecore."""
@@ -433,7 +434,7 @@ def clear_pending_update_state(home: Path | None = None) -> None:
             target.unlink()
         except FileNotFoundError:
             return
-        _fsync_parent(target)
+        sync_parent(target)
 
 
 def restore_update_state(
@@ -456,7 +457,7 @@ def restore_update_state(
             target.unlink()
         except FileNotFoundError:
             return
-        _fsync_parent(target)
+        sync_parent(target)
 
 
 def committed_revision(source_path: str | Path) -> str | None:

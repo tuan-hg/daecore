@@ -1,0 +1,1243 @@
+"""Leased, disposable operation files with bounded, restartable removal.
+
+Domain owners decide when a dependency ends. This module never interprets a
+journal, expires a recovery copy, or follows a recorded path outside a group.
+A permanent allocation guard prevents new group handles while a collector
+closes and removes the group's final lease file. Separate publication coordination
+keeps state writes independent of operation deletion and inventory. Fixed control
+files outlive the groups; there is no growing registry of detached lock files.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import hashlib
+import heapq
+import json
+import math
+import os
+import re
+import stat
+import tempfile
+import time
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from daecore._exclusive_lock import (
+    LockHeldError,
+    acquire_lease,
+    exclusive_lock_held,
+)
+
+Retention = Literal["resumable", "retained", "ready"]
+_WORK_SCHEMA_VERSION = 1
+_PUBLICATION_SCHEMA_VERSION = 1
+_GROUP = re.compile(r"([a-z][a-z0-9-]{0,31})-([0-9a-f]{32}|[0-9a-f]{64})\Z")
+_ATOMIC = re.compile(r'atomic-file-[0-9a-f]{32}\.tmp\Z')
+_CONTROL = "control.json"
+_STATES = {"resumable", "retained", "ready"}
+_MAX_CONTROL_BYTES = 8192
+_MAX_GROUPS = 4096
+_PUBLICATIONS = '.publication-roots.json'
+_PUBLICATION_OWNER = '.publication-owner.json'
+_MAX_PUBLICATION_ROOTS = 64
+
+
+class WorkError(RuntimeError):
+    """A work group cannot prove its ownership or retention state."""
+
+
+@dataclass(frozen=True)
+class WorkResult:
+    path: Path
+    status: Literal["absent", "retained", "deferred", "changed", "removed", "failed"]
+    reason: str
+    bytes_removed: int = 0
+    kind: str = 'artifact'
+    entries_removed: int = 0
+
+
+@dataclass(frozen=True)
+class WorkRemoval:
+    """A read-only preview bound to one group and its release decision."""
+
+    path: Path
+    reason: str
+    identity: tuple[int, int, str]
+
+
+@dataclass
+class _Budget:
+    entries: int
+    deadline: float
+    bytes_removed: int = 0
+
+    def spend(self) -> bool:
+        if self.entries <= 0 or time.monotonic() >= self.deadline:
+            return False
+        self.entries -= 1
+        return True
+
+
+def sync_parent(path: Path) -> None:
+    """Best-effort directory sync on platforms that permit directory handles.
+
+    CPython cannot normally open a Windows directory this way, so the durable
+    guarantee there is limited to the fsynced file plus atomic replacement.
+    """
+    flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0)
+    try:
+        fd = os.open(path.parent, flags)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+def _is_transient_replace_error(exc: OSError) -> bool:
+    """Return whether a Windows file observer may have briefly blocked replace."""
+    if os.name != 'nt':
+        return False
+    return (
+        exc.errno in {errno.EACCES, errno.EPERM, errno.EBUSY}
+        or getattr(exc, 'winerror', None) in {5, 32, 33}
+    )
+
+def replace_file(source: Path, destination: Path) -> None:
+    """Replace a prepared file, with bounded retry of Windows sharing errors."""
+    delays = (0.01, 0.02, 0.04, 0.08)
+    for attempt in range(len(delays) + 1):
+        try:
+            os.replace(source, destination)
+            return
+        except OSError as exc:
+            if attempt >= len(delays) or not _is_transient_replace_error(exc):
+                raise
+            time.sleep(delays[attempt])
+
+def _write_bytes(dest: Path, payload: bytes) -> bool:
+    """The publication kernel; work metadata uses a sibling temporary directly."""
+    fd: int | None = None
+    tmp_path: Path | None = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(
+            dir=dest.parent,
+            prefix=f'.{dest.name}.',
+            suffix='.tmp',
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            tmp_file = os.fdopen(fd, 'wb')
+        except OSError:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            fd = None
+            raise
+        fd = None
+        with tmp_file:
+            tmp_file.write(payload)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        replace_file(tmp_path, dest)
+        sync_parent(dest)
+    except OSError:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return False
+    return True
+
+
+def _linked(info: os.stat_result) -> bool:
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def _directory_identity(path: Path) -> tuple[int, int]:
+    info = path.lstat()
+    if _linked(info) or not stat.S_ISDIR(info.st_mode):
+        raise WorkError(f"work directory was replaced or linked: {path}")
+    return info.st_dev, info.st_ino
+
+
+def _control_temporary(path: Path) -> bool:
+    return path.name.startswith(f".{_CONTROL}.") and path.name.endswith(".tmp")
+
+
+def _clear_readonly(path: Path, info: os.stat_result) -> None:
+    """Change the owned entry's attributes, never a symlink or junction target."""
+    current = path.lstat()
+    if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
+        raise WorkError('entry changed before readonly-attribute recovery')
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    set_attributes = kernel.SetFileAttributesW
+    set_attributes.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+    set_attributes.restype = wintypes.BOOL
+    if not set_attributes(str(path), current.st_file_attributes & ~stat.FILE_ATTRIBUTE_READONLY):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _rmdir(path: Path, info: os.stat_result) -> None:
+    """Remove an owned directory or junction without changing its target."""
+    try:
+        path.rmdir()
+    except PermissionError:
+        if os.name != 'nt' or not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+            raise
+        _clear_readonly(path, info)
+        path.rmdir()
+
+
+def _remove_payload(path: Path, budget: _Budget) -> tuple[bool, int]:
+    """Iterative postorder removal: no recursion or unbounded child lists."""
+    before = budget.bytes_removed
+    stack = [(path, None, None)]
+    try:
+        while stack:
+            current, children, identity = stack[-1]
+            if time.monotonic() >= budget.deadline:
+                return False, budget.bytes_removed - before
+            if children is None:
+                if not budget.spend():
+                    return False, budget.bytes_removed - before
+                try:
+                    info = current.lstat()
+                except FileNotFoundError:
+                    stack.pop()
+                    continue
+                if _linked(info):
+                    # The released group owns the link, never its target. On
+                    # Windows a directory junction is removed with rmdir;
+                    # neither operation follows the target or changes its mode.
+                    if getattr(info, 'st_file_attributes', 0) & 0x10:
+                        _rmdir(current, info)
+                    else:
+                        current.unlink()
+                    stack.pop()
+                    continue
+                if not stat.S_ISDIR(info.st_mode):
+                    if not stat.S_ISREG(info.st_mode):
+                        raise WorkError(f"unsupported payload file type: {current}")
+                    try:
+                        current.unlink()
+                    except PermissionError:
+                        if os.name != 'nt' or info.st_mode & stat.S_IWRITE or info.st_nlink != 1:
+                            raise
+                        _clear_readonly(current, info)
+                        current.unlink()
+                    budget.bytes_removed += info.st_size
+                    stack.pop()
+                    continue
+                stack[-1] = (current, os.scandir(current), (info.st_dev, info.st_ino))
+                continue
+            if _directory_identity(current) != identity:
+                raise WorkError(f"payload directory changed during removal: {current}")
+            try:
+                child = next(children)
+            except StopIteration:
+                children.close()
+                _rmdir(current, current.lstat())
+                stack.pop()
+            else:
+                stack.append((current / child.name, None, None))
+        return True, budget.bytes_removed - before
+    finally:
+        for _path, children, _identity in stack:
+            if children is not None:
+                children.close()
+
+
+class WorkGroup:
+    """One live lease. The payload path is valid only while this lease is held."""
+
+    def __init__(self, area: WorkArea, path: Path, record: dict):
+        self.area = area
+        self.path = path
+        self.payload = path / "payload"
+        self._record = record
+        self._identity = _directory_identity(path)
+        self._held = True
+        self.cleanup: WorkResult | None = None
+
+    @property
+    def reference(self) -> str | None:
+        """The owner's recovery reference, read within this live lease."""
+        return self._validate()['reference']
+
+    def _validate(self) -> dict:
+        if not self._held:
+            raise WorkError("work lease is no longer held")
+        self.area._check_root()
+        if _directory_identity(self.path) != self._identity:
+            raise WorkError("work group identity changed")
+        current = self.area._read(self.path)
+        if current != self._record:
+            raise WorkError("work retention changed outside its lease")
+        return current
+
+    def retain(
+        self,
+        state: Retention,
+        *,
+        reason: str,
+        reference: str | None = None,
+        deadline: float | None = None,
+    ) -> None:
+        """Record the owner's decision; a deadline never releases a dependency."""
+        current = self._validate()
+        updated = {
+            **current,
+            "state": state,
+            "reason": reason,
+            "reference": reference,
+            "deadline": deadline,
+        }
+        self.area._validate_record(self.path, updated)
+        self.area._write(self.path, updated)
+        self._record = updated
+
+    def release(self, *, reason: str = "the final dependency was released") -> None:
+        self.retain("ready", reason=reason)
+
+    def _remove(self, budget: _Budget) -> WorkResult:
+        before = budget.bytes_removed
+        try:
+            current = self._validate()
+            if current["state"] != "ready":
+                return WorkResult(self.path, "retained", current["reason"])
+            allowed = {"payload", _CONTROL, ".lease.lock", ".owner.lock"}
+            with os.scandir(self.path) as children:
+                for count, child in enumerate(children):
+                    if count >= 16:
+                        return WorkResult(
+                            self.path, "retained", "too many files outside the payload"
+                        )
+                    if child.name not in allowed and not _control_temporary(Path(child.name)):
+                        return WorkResult(self.path, "retained", "unknown file outside the payload")
+            complete, removed = _remove_payload(self.payload, budget)
+            if not complete:
+                return WorkResult(self.path, "deferred", "removal budget exhausted", removed)
+            self._validate()
+            with os.scandir(self.path) as children:
+                for child in children:
+                    path = self.path / child.name
+                    if _control_temporary(path):
+                        info = path.lstat()
+                        if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                            raise WorkError("control temporary was replaced or linked")
+                        path.unlink()
+            (self.path / _CONTROL).unlink()
+            return WorkResult(self.path, "removed", current["reason"], removed)
+        except FileNotFoundError:
+            return WorkResult(
+                self.path, "changed", "work changed during removal", budget.bytes_removed - before
+            )
+        except (OSError, WorkError) as exc:
+            return WorkResult(self.path, "failed", str(exc), budget.bytes_removed - before)
+
+
+class WorkArea:
+    """Allocate common-lifetime groups directly below a trusted home/work root.
+
+    An explicit root is only for an owning producer's same-volume publication
+    boundary. Collectors must obtain that root from the owner, never from a
+    group record. Existing resumable operations retain their original paths.
+    """
+
+    def __init__(self, home: Path, *, root: Path | None = None):
+        self.home = Path(home).resolve()
+        self.root = self.home / "work" if root is None else Path(root).parent.resolve() / Path(root).name
+        self._root_identity: tuple[int, int] | None = None
+
+    @classmethod
+    def for_publication(cls, home: Path, destination: Path) -> WorkArea:
+        """Keep an atomic rename on its original volume, including custom roots."""
+        home = Path(home).absolute()
+        destination = Path(destination).parent.resolve() / Path(destination).name
+        # An absent home can be normal for an empty explicit checkpoint. Its
+        # nearest existing parent still identifies the target volume.
+        ancestor = home
+        while not ancestor.exists():
+            if ancestor.parent == ancestor:
+                raise WorkError(f"home volume is unavailable: {home.anchor}")
+            ancestor = ancestor.parent
+        home = home.resolve()
+        if ancestor.stat().st_dev == destination.parent.stat().st_dev:
+            return cls(home)
+        return cls(home, root=destination.parent / cls._publication_name(home))
+
+    @staticmethod
+    def _publication_name(home: Path) -> str:
+        identity = os.path.normcase(str(home.resolve())).encode('utf-8')
+        return '.daecore-work-' + hashlib.sha256(identity).hexdigest()[:16]
+
+    def _check_root(self) -> None:
+        identity = _directory_identity(self.root)
+        if self._root_identity is not None and identity != self._root_identity:
+            raise WorkError("work root identity changed")
+        self._root_identity = identity
+
+    def _ensure_root(self) -> None:
+        # Resolve the caller's physical boundary once, before creating children.
+        # Within it, neither the work root nor any group may be a link/junction.
+        self.root.parent.mkdir(parents=True, exist_ok=True)
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        self._check_root()
+
+    def _publication_records(self) -> dict[str, list[int] | None]:
+        """Read the bounded directory registry, never a payload-supplied path."""
+        path = self.root / _PUBLICATIONS
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return {}
+        if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 65536:
+            raise WorkError('publication registry was replaced or is oversized')
+        try:
+            record = json.loads(path.read_bytes())
+        except (ValueError, UnicodeError) as exc:
+            raise WorkError('publication registry is unreadable') from exc
+        if (
+            not isinstance(record, dict) or set(record) != {'schema', 'home', 'roots'}
+            or type(record['schema']) is not int or record['schema'] != _PUBLICATION_SCHEMA_VERSION
+            or not isinstance(record['home'], str) or Path(record['home']) != self.home
+            or not isinstance(record['roots'], dict)
+            or len(record['roots']) > _MAX_PUBLICATION_ROOTS
+        ):
+            raise WorkError('publication registry does not belong to this home')
+        for name, identity in record['roots'].items():
+            root = Path(name)
+            if (
+                not root.is_absolute() or root.name != self._publication_name(self.home)
+                or root != root.absolute() or '..' in root.parts
+                or (identity is not None and (
+                    not isinstance(identity, list) or len(identity) != 2
+                    or any(type(value) is not int or value < 0 for value in identity)
+                ))
+            ):
+                raise WorkError('publication registry contains an invalid boundary')
+        return record['roots']
+
+    def _write_publications(self, roots: dict[str, list[int] | None]) -> None:
+        payload = json.dumps({'schema': _PUBLICATION_SCHEMA_VERSION, 'home': str(self.home), 'roots': roots}, sort_keys=True).encode('utf-8')
+        if len(payload) > 65536 or not _write_bytes(self.root / _PUBLICATIONS, payload):
+            raise WorkError('publication registry could not be persisted')
+
+    def _publication_owner(self, *, create: bool = False) -> None:
+        """Bind a known publication directory independently of its lookup index."""
+        path = self.root / _PUBLICATION_OWNER
+        expected = {'schema': _PUBLICATION_SCHEMA_VERSION, 'home': str(self.home),
+                    'identity': list(_directory_identity(self.root))}
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            if not create:
+                raise WorkError('unregistered publication directory needs its owner') from None
+            if not _write_bytes(path, json.dumps(expected, sort_keys=True).encode('utf-8')):
+                raise WorkError('publication directory ownership could not be persisted') from None
+            return
+        if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > _MAX_CONTROL_BYTES:
+            raise WorkError('publication directory ownership was replaced')
+        try:
+            record = json.loads(path.read_bytes())
+        except (ValueError, UnicodeError) as exc:
+            raise WorkError('publication directory ownership is unreadable') from exc
+        if (not isinstance(record, dict) or set(record) != set(expected)
+                or type(record['schema']) is not int or record['schema'] != expected['schema']
+                or not isinstance(record['home'], str) or Path(record['home']) != self.home
+                or not isinstance(record['identity'], list) or len(record['identity']) != 2
+                or any(type(value) is not int for value in record['identity'])
+                or record['identity'] != expected['identity']):
+            raise WorkError('publication directory ownership does not match its identity')
+
+    def _register_publication(self, coordinator: WorkArea) -> None:
+        """Called under publication coordination before any external payload."""
+        if self.root.name != self._publication_name(self.home):
+            raise WorkError('external work requires the publication directory boundary')
+        roots = coordinator._publication_records()
+        name = str(self.root)
+        if name not in roots:
+            if len(roots) >= _MAX_PUBLICATION_ROOTS:
+                raise WorkError('too many unfinished publication directories')
+            identity = None
+            if os.path.lexists(self.root):
+                identity = list(_directory_identity(self.root))
+                if next(self.root.iterdir(), None) is not None:
+                    self._publication_owner()
+            else:
+                self._root_identity = None
+            # Claim the exact empty directory before creating it. A crash here
+            # leaves no payload and can only authorize a later empty rmdir.
+            roots[name] = identity
+            coordinator._write_publications(roots)
+        elif not os.path.lexists(self.root):
+            # Retirement may have removed the directory before its registry
+            # update reached disk. Record that absence BEFORE recreating it.
+            roots[name] = None
+            coordinator._write_publications(roots)
+            self._root_identity = None
+        self.root.parent.mkdir(parents=True, exist_ok=True)
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        identity = list(_directory_identity(self.root))
+        if roots[name] is None:
+            if next(self.root.iterdir(), None) is not None:
+                raise WorkError('uncompleted publication registration contains unknown files')
+            roots[name] = identity
+            coordinator._write_publications(roots)
+        elif roots[name] != identity:
+            raise WorkError('registered publication directory was replaced')
+        self._check_root()
+        self._publication_owner(create=True)
+
+    def publication_areas(self) -> tuple[WorkArea, ...]:
+        """Read only the exact external boundaries registered by publishers."""
+        coordinator = WorkArea(self.home)
+        try:
+            coordinator._check_root()
+        except FileNotFoundError:
+            return ()
+        areas = []
+        for name, identity in coordinator._publication_records().items():
+            if identity is not None:
+                area = WorkArea(self.home, root=Path(name))
+                area._root_identity = tuple(identity)
+                areas.append(area)
+        return tuple(areas)
+
+    def _retire_publication_root(self) -> None:
+        """Retire an empty external directory under publication coordination."""
+        if self.root == self.home / 'work':
+            return
+        with os.scandir(self.root) as children:
+            for child in children:
+                if child.name not in {'.cursor', _PUBLICATION_OWNER}:
+                    return
+        coordinator = WorkArea(self.home)
+        roots = coordinator._publication_records()
+        if roots.get(str(self.root)) != list(_directory_identity(self.root)):
+            raise WorkError('publication directory changed before retirement')
+        self._cursor()  # Validate the optional fairness record before unlinking.
+        (self.root / '.cursor').unlink(missing_ok=True)
+        if (self.root / _PUBLICATION_OWNER).exists():
+            self._publication_owner()
+            (self.root / _PUBLICATION_OWNER).unlink()
+        _rmdir(self.root, self.root.lstat())
+        # A crash before this write leaves a missing directory for the next
+        # pass; creators and collectors share the same permanent home guard.
+        roots.pop(str(self.root))
+        self._root_identity = None
+        coordinator._write_publications(roots)
+
+    def collect_publications(self, *, seconds: float = 2.0) -> tuple[WorkResult, ...]:
+        """Finish external work and registration interrupted before allocation."""
+        coordinator = WorkArea(self.home)
+        try:
+            coordinator._check_root()
+        except FileNotFoundError:
+            return ()
+        deadline = time.monotonic() + seconds
+        results = []
+        try:
+            with coordinator._guard(deadline=deadline, publication=True):
+                roots = coordinator._publication_records()
+            for name, identity in roots.items():
+                if time.monotonic() >= deadline:
+                    results.append(WorkResult(coordinator.root, 'deferred', 'publication collection budget exhausted'))
+                    break
+                area = WorkArea(self.home, root=Path(name))
+                area._root_identity = tuple(identity) if identity is not None else None
+                try:
+                    with coordinator._guard(deadline=deadline, publication=True):
+                        current = coordinator._publication_records()
+                        if current.get(name) != identity or name not in current:
+                            continue
+                        if not area.root.exists() or identity is None:
+                            if area.root.exists():
+                                _directory_identity(area.root)
+                                area.root.rmdir()  # No ownership proof permits descent.
+                            current.pop(name)
+                            coordinator._write_publications(current)
+                            results.append(WorkResult(area.root, 'removed', 'empty interrupted publication registration'))
+                            continue
+                    results.extend(area.collect(seconds=max(0.0, deadline - time.monotonic())))
+                    with coordinator._guard(deadline=deadline, publication=True):
+                        if area.root.exists():
+                            area._check_root()
+                            area._retire_publication_root()
+                except LockHeldError:
+                    results.append(WorkResult(area.root, 'deferred', 'publication work is active'))
+                except (OSError, WorkError) as exc:
+                    results.append(WorkResult(area.root, 'failed', str(exc)))
+        except (OSError, WorkError, LockHeldError) as exc:
+            results.append(WorkResult(coordinator.root, 'failed', str(exc)))
+        return tuple(results)
+
+    @contextlib.contextmanager
+    def _guard(self, *, deadline: float | None = None, create: bool = False,
+               publication: bool = False) -> Iterator[None]:
+        if self.root != self.home / 'work':
+            coordinator = WorkArea(self.home)
+            if create:
+                coordinator._ensure_root()
+            with coordinator._guard(deadline=deadline):
+                if create:
+                    with self._publication_guard(deadline=deadline, create=True):
+                        yield
+                else:
+                    self._check_root()
+                    yield
+            return
+        self._check_root()
+        end = time.monotonic() + 10.0
+        if deadline is not None:
+            end = min(end, deadline)
+        delay = 0.01
+        while True:
+            try:
+                lease = self._lock('.publication.lock' if publication else '.allocation.lock')
+                lease.__enter__()
+                break
+            except LockHeldError:
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    raise
+                time.sleep(min(delay, remaining))
+                delay = min(delay * 2, 0.1)
+        try:
+            self._check_root()
+            yield
+        finally:
+            lease.__exit__(None, None, None)
+
+    @contextlib.contextmanager
+    def _publication_guard(self, *, deadline: float | None = None, create: bool = False):
+        # Lock order is operation allocation -> publication. Atomic writes only
+        # take publication, never the operation lock or its inventory/deletion.
+        coordinator = self if self.root == self.home / 'work' else WorkArea(self.home)
+        if create:
+            coordinator._ensure_root()
+        with coordinator._guard(deadline=deadline, publication=True):
+            if create and self.root != self.home / 'work':
+                self._register_publication(coordinator)
+            self._check_root()
+            yield
+
+    def _lease(self, name: str, *, exclusive: bool = True):
+        # Every caller holds the allocation guard and proves the group exists
+        # BEFORE opening this file. In particular an old reader cannot recreate
+        # a retired group or wait on a removed lock's old inode.
+        _directory_identity(self.root / name)
+        return self._lock(f"{name}/.lease.lock", shared=not exclusive)
+
+    def _lock(self, name: str, *, shared: bool = False):
+        path = self.root / name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise WorkError("work lock was replaced or linked")
+        return acquire_lease(path, exclusive=not shared)
+
+    def publish_bytes(self, destination: Path, payload: bytes, *, overwrite: bool = True, mode: int = 0o600) -> bool:
+        """One leased file for an atomic replacement, with no recovery reference.
+
+        Its generated name in the registered root is the complete control
+        record: always disposable once its exclusive writer lease is gone.
+        Publication coordination spans closing that lease and the final rename.
+        It never waits for operation collection or scans the operation inventory.
+        These transient files cannot consume a dependency slot: state writes
+        must remain possible to release an otherwise full work area.
+        """
+        if self.root == self.home / 'work':
+            self._ensure_root()
+        path = self.root / f'atomic-file-{uuid.uuid4().hex}.tmp'
+        with contextlib.ExitStack() as dependencies:
+            try:
+                with self._publication_guard(create=True):
+                    path.touch(mode=mode, exist_ok=False)
+                    handle = dependencies.enter_context(acquire_lease(path, exclusive=True, create=False))
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+                with self._publication_guard():
+                    dependencies.close()
+                    if overwrite:
+                        replace_file(path, destination)
+                    else:
+                        try:
+                            if os.name == 'nt':
+                                os.rename(path, destination)
+                            else:
+                                os.link(path, destination)
+                        except FileExistsError:
+                            return False
+                        except OSError as exc:
+                            if os.name != 'nt' and exc.errno in {errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS}:
+                                raise OSError(
+                                    exc.errno, 'filesystem supports neither hard-link publication nor an atomic no-replace rename',
+                                ) from exc
+                            raise
+                        with contextlib.suppress(OSError):
+                            path.unlink(missing_ok=True)
+                    sync_parent(destination)
+                    with contextlib.suppress(OSError, WorkError):
+                        path.unlink(missing_ok=True)
+                        self._retire_publication_root()
+                return True
+            finally:
+                try:
+                    # Normal success has no third lock acquisition. A failed
+                    # publication leaves a leased, recognizable file for retry.
+                    if path.exists():
+                        with self._publication_guard(deadline=time.monotonic()):
+                            dependencies.close()
+                            path.unlink(missing_ok=True)
+                            self._retire_publication_root()
+                except (OSError, WorkError, LockHeldError):
+                    # The collector has the generated name and exact root;
+                    # cleanup failure cannot change a completed publication.
+                    pass
+
+    def _atomic_removal(self, path: Path) -> WorkRemoval:
+        info = path.lstat()
+        if _linked(info) or not stat.S_ISREG(info.st_mode):
+            raise WorkError('publication file was replaced or linked')
+        digest = hashlib.sha256()
+        with path.open('rb') as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+                digest.update(chunk)
+        return WorkRemoval(path, 'interrupted atomic publication', (
+            info.st_dev, info.st_ino, f'{info.st_size}:{info.st_mtime_ns}:{digest.hexdigest()}',
+        ))
+
+    def _remove_atomic(self, path: Path, candidate: WorkRemoval | None = None) -> WorkResult:
+        """The caller holds the allocation guard until the file is unlinked."""
+        info = path.lstat()
+        if _linked(info) or not stat.S_ISREG(info.st_mode):
+            raise WorkError('publication file was replaced or linked')
+        with acquire_lease(path, exclusive=True, create=False):
+            if candidate is not None and candidate != self._atomic_removal(path):
+                return WorkResult(path, 'changed', 'publication changed since preview')
+        path.unlink()
+        self._retire_publication_root()
+        return WorkResult(path, 'removed', 'interrupted atomic publication', info.st_size)
+
+    def _entries(self, *, after: str = '', deadline: float | None = None,
+                 publications: bool = True) -> list[str]:
+        """Select a bounded page without making excess inventory uncollectable.
+
+        The cursor orders the selection before truncation, so retained early
+        names cannot hide later groups on subsequent collection passes.
+        """
+        end = time.monotonic() + 2.0 if deadline is None else deadline
+        with os.scandir(self.root) as children:
+            def names():
+                for child in children:
+                    if time.monotonic() >= end:
+                        raise TimeoutError('work inventory exceeded its time budget; cleanup remains pending')
+                    if _GROUP.fullmatch(child.name) or (publications and _ATOMIC.fullmatch(child.name)):
+                        yield child.name
+
+            return heapq.nsmallest(_MAX_GROUPS, names(), key=lambda name: (name <= after, name))
+
+    def _cursor(self, value: str | None = None) -> str:
+        """A bounded fairness hint; loss or partial writing cannot release work."""
+        path = self.root / ".cursor"
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            if value is None:
+                return ""
+        else:
+            if (
+                _linked(info)
+                or not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_size > 128
+            ):
+                raise WorkError("collection cursor was replaced or linked")
+        if value is None:
+            try:
+                name = path.read_text(encoding="ascii").strip()
+            except (OSError, UnicodeError):
+                return ""
+            return name if _GROUP.fullmatch(name) or _ATOMIC.fullmatch(name) else ""
+        path.write_text(value, encoding="ascii")
+        return value
+
+    def _validate_record(self, path: Path, record: dict) -> None:
+        match = _GROUP.fullmatch(path.name)
+        expected = {
+            "schema",
+            "home",
+            "kind",
+            "id",
+            "payload",
+            "state",
+            "reason",
+            "reference",
+            "deadline",
+        }
+        if (
+            match is None
+            or not isinstance(record, dict)
+            or set(record) != expected
+            or type(record["schema"]) is not int
+            or record["schema"] != _WORK_SCHEMA_VERSION
+            or not isinstance(record["home"], str) or Path(record["home"]) != self.home
+            or record["kind"] != match[1]
+            or record["id"] != match[2]
+            or record["payload"] != "payload"
+            or not isinstance(record["state"], str)
+            or record["state"] not in _STATES
+            or not isinstance(record["reason"], str)
+            or not record["reason"].strip()
+            or (record["reference"] is not None and not isinstance(record["reference"], str))
+            or (
+                record["deadline"] is not None
+                and (
+                    not isinstance(record["deadline"], float | int)
+                    or not math.isfinite(record["deadline"])
+                )
+            )
+        ):
+            raise WorkError("invalid work ownership or retention record")
+
+    def _read(self, path: Path) -> dict:
+        _directory_identity(path)
+        control = path / _CONTROL
+        info = control.lstat()
+        if (
+            _linked(info)
+            or not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or info.st_size > _MAX_CONTROL_BYTES
+        ):
+            raise WorkError("work control record is linked, replaced, or oversized")
+        try:
+            record = json.loads(control.read_bytes())
+        except (ValueError, UnicodeError) as exc:
+            raise WorkError("work control record is unreadable") from exc
+        self._validate_record(path, record)
+        return record
+
+    def retention(self, path: Path) -> Retention:
+        """Read the lifetime hint; domain journals still decide disposability."""
+        path = Path(path).absolute()
+        if path.parent != self.root:
+            raise WorkError('work group is outside this area')
+        self._check_root()
+        return self._read(path)['state']
+
+    @contextlib.contextmanager
+    def pin(self, kind: str, work_id: str, *, reason: str) -> Iterator[None]:
+        """Pin an external artifact without keeping detached reader lock files."""
+        path = self.root / f'{kind}-{work_id}'
+        # A final reader can remove the old pin while this caller is joining.
+        # Retry that turnover without treating a missing pin as missing data.
+        for _attempt in range(3):
+            context = self._reader(path, pin=True)
+            try:
+                context.__enter__()
+            except FileNotFoundError:
+                context = self.allocate(kind, work_id=work_id, reason=reason)
+                try:
+                    context.__enter__()
+                except FileExistsError:
+                    continue
+            try:
+                yield
+            finally:
+                context.__exit__(None, None, None)
+            return
+        raise LockHeldError('external readers are changing; retry the operation')
+
+    @contextlib.contextmanager
+    def read_payload(self, path: Path) -> Iterator[Path]:
+        """Hold an independent reader that may outlive the producing owner."""
+        with self._reader(path) as payload:
+            yield payload
+
+    @contextlib.contextmanager
+    def _reader(self, path: Path, *, pin: bool = False) -> Iterator[Path]:
+        path = Path(path).absolute()
+        if path.parent != self.root or not _GROUP.fullmatch(path.name):
+            raise WorkError('reader is outside this work area')
+        with self._guard():
+            lease = self._lease(path.name, exclusive=False)
+            lease.__enter__()
+            try:
+                record = self._read(path)
+                if pin:
+                    if record['state'] != 'ready' or (path / 'payload').exists():
+                        raise WorkError('external reader bookkeeping has an unexpected dependency')
+                elif record['state'] == 'ready' and not exclusive_lock_held(path / '.owner.lock'):
+                    raise WorkError('released work cannot acquire a new reader')
+            except BaseException:
+                lease.__exit__(None, None, None)
+                raise
+        try:
+            yield path / 'payload'
+        finally:
+            lease.__exit__(None, None, None)
+            # The final reader can finish a release deferred by its writer.
+            try:
+                self._collect_one(path, _Budget(4096, time.monotonic() + 2.0))
+            except (OSError, WorkError, LockHeldError):
+                pass  # Scheduled cleanup owns retries and their diagnostics.
+
+    def _write(self, path: Path, record: dict) -> None:
+        payload = json.dumps(record, sort_keys=True, allow_nan=False).encode("utf-8")
+        if len(payload) > _MAX_CONTROL_BYTES:
+            raise WorkError("work control record is oversized")
+        if not _write_bytes(path / _CONTROL, payload):
+            raise WorkError("work control record could not be published")
+
+    def _removal(self, path: Path, record: dict) -> WorkRemoval:
+        identity = _directory_identity(path)
+        digest = hashlib.sha256(json.dumps(record, sort_keys=True).encode("utf-8")).hexdigest()
+        return WorkRemoval(path, record["reason"], (*identity, digest))
+
+    def planned_removals(self, *, max_groups: int = 128) -> tuple[WorkRemoval, ...]:
+        """Preview release decisions without creating locks or modifying files."""
+        try:
+            self._check_root()
+        except FileNotFoundError:
+            return ()
+        candidates = []
+        for name in sorted(self._entries()):
+            if _ATOMIC.fullmatch(name):
+                path = self.root / name
+                if not exclusive_lock_held(path):
+                    try:
+                        candidates.append(self._atomic_removal(path))
+                    except (OSError, WorkError) as exc:
+                        raise WorkError(f'publication could not be inspected: {path}: {exc}') from exc
+                if len(candidates) >= max_groups:
+                    break
+                continue
+            if not _GROUP.fullmatch(name):
+                continue
+            path = self.root / name
+            if exclusive_lock_held(path / '.lease.lock'):
+                continue
+            try:
+                record = self._read(path)
+            except FileNotFoundError:
+                # Allocation/deletion residue has no release record to preview.
+                continue
+            except (OSError, WorkError) as exc:
+                raise WorkError(f'work could not be inspected: {path}: {exc}') from exc
+            if record["state"] == "ready":
+                candidates.append(self._removal(path, record))
+            if len(candidates) >= max_groups:
+                break
+        return tuple(candidates)
+
+    def remove(self, candidate: WorkRemoval) -> WorkResult:
+        """Apply exactly a previewed release decision under its lifetime lease."""
+        if candidate.path.parent != self.root or not (
+            _GROUP.fullmatch(candidate.path.name) or _ATOMIC.fullmatch(candidate.path.name)
+        ):
+            return WorkResult(candidate.path, "changed", "group is outside the owned work area")
+        budget = _Budget(4096, time.monotonic() + 2.0)
+        try:
+            if _ATOMIC.fullmatch(candidate.path.name):
+                with self._publication_guard(deadline=budget.deadline):
+                    return self._remove_atomic(candidate.path, candidate)
+            with self._guard(deadline=budget.deadline):
+                lease = self._lease(candidate.path.name)
+                with lease:
+                    record = self._read(candidate.path)
+                    if self._removal(candidate.path, record) != candidate:
+                        return WorkResult(candidate.path, "changed", "work changed since preview")
+                    group = WorkGroup(self, candidate.path, record)
+                    result = group._remove(budget)
+                    group._held = False
+                return self._retire(group.path, group._identity, result)
+        except FileNotFoundError:
+            return WorkResult(candidate.path, "absent", "already removed")
+        except LockHeldError:
+            return WorkResult(candidate.path, "deferred", "an owner or reader holds the lease")
+        except (OSError, WorkError) as exc:
+            return WorkResult(candidate.path, "failed", str(exc))
+
+    @contextlib.contextmanager
+    def allocate(
+        self,
+        kind: str,
+        *,
+        state: Retention = "ready",
+        reason: str,
+        reference: str | None = None,
+        deadline: float | None = None,
+        work_id: str | None = None,
+        replace_released: bool = False,
+        cleanup_on_exit: bool = True,
+    ) -> Iterator[WorkGroup]:
+        """Allocate an existing unique operation id, or mint one work identity.
+
+        A publisher with an acknowledged durability phase may defer immediate
+        cleanup: the scheduler can remove ready work after its lease closes,
+        without a second unlink changing that publication's acknowledgement.
+        """
+        if self.root == self.home / 'work':
+            self._ensure_root()
+        identity = uuid.uuid4().hex if work_id is None else work_id.replace("-", "")
+        path = self.root / f"{kind}-{identity}"
+        record = {
+            "schema": _WORK_SCHEMA_VERSION,
+            "home": str(self.home),
+            "kind": kind,
+            "id": identity,
+            "payload": "payload",
+            "state": state,
+            "reason": reason,
+            "reference": reference,
+            "deadline": deadline,
+        }
+        self._validate_record(path, record)
+        if replace_released and path.exists():
+            outcome = self._collect_one(path, _Budget(4096, time.monotonic() + 2.0))
+            if outcome.status in {'retained', 'deferred'}:
+                raise LockHeldError('the previous work still has an owner or dependency')
+            if outcome.status not in {'removed', 'absent'}:
+                raise WorkError(f'previous work could not be removed: {outcome.reason}')
+        with contextlib.ExitStack() as dependencies:
+            with self._guard(create=True):
+                if len(self._entries(publications=False)) >= _MAX_GROUPS:
+                    raise WorkError("work area is full; retained work needs its owner")
+                path.mkdir(mode=0o700)
+                dependencies.enter_context(self._lock(f'{path.name}/.owner.lock'))
+                dependencies.enter_context(self._lease(path.name, exclusive=False))
+                self._write(path, record)
+                group = WorkGroup(self, path, record)
+            try:
+                yield group
+            finally:
+                if cleanup_on_exit:
+                    self._finish(group, dependencies)
+                else:
+                    group._held = False
+
+    @contextlib.contextmanager
+    def open(self, path: Path) -> Iterator[WorkGroup]:
+        """Join an existing group's lifetime before opening any payload file."""
+        path = Path(path).absolute()
+        if path.parent != self.root or not _GROUP.fullmatch(path.name):
+            raise WorkError("work group is outside this area")
+        with contextlib.ExitStack() as dependencies:
+            with self._guard():
+                _directory_identity(path)
+                dependencies.enter_context(self._lock(f'{path.name}/.owner.lock'))
+                dependencies.enter_context(self._lease(path.name, exclusive=False))
+                record = self._read(path)
+                if record["state"] == "ready":
+                    raise WorkError("released work cannot acquire a new dependency")
+                group = WorkGroup(self, path, record)
+            try:
+                yield group
+            finally:
+                self._finish(group, dependencies)
+
+    def _retire(
+        self, path: Path, identity: tuple[int, int], result: WorkResult
+    ) -> WorkResult:
+        """Remove a drained lease only while the allocation guard excludes openers."""
+        if result.status != "removed":
+            return result
+        try:
+            self._check_root()
+            if _directory_identity(path) != identity:
+                raise WorkError("group changed before final removal")
+            owner_path = path / '.owner.lock'
+            if owner_path.exists():
+                info = owner_path.lstat()
+                if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise WorkError('work owner lock was replaced or linked')
+                owner_path.unlink()
+            (path / ".lease.lock").unlink()
+            _rmdir(path, path.lstat())
+            if self.root != self.home / 'work':
+                with self._publication_guard():
+                    self._retire_publication_root()
+            return result
+        except (OSError, WorkError) as exc:
+            return WorkResult(path, "failed", str(exc), result.bytes_removed)
+
+    def _finish(self, group: WorkGroup, dependencies: contextlib.ExitStack) -> None:
+        budget = _Budget(4096, time.monotonic() + 2.0)
+        try:
+            with self._guard(deadline=budget.deadline):
+                # No new opener crosses the allocation guard while the owner
+                # closes its shared lifetime lease and requests exclusive removal.
+                dependencies.close()
+                with self._lease(group.path.name):
+                    result = group._remove(budget)
+                group.cleanup = self._retire(group.path, group._identity, result)
+        except LockHeldError:
+            group.cleanup = WorkResult(group.path, 'deferred', 'a reader still depends on this work')
+        except (OSError, WorkError) as exc:
+            group.cleanup = WorkResult(group.path, 'failed', str(exc))
+        finally:
+            group._held = False
+
+    def _remove_contents(self, path: Path, budget: _Budget) -> WorkResult:
+        """Remove eligible contents while the caller owns the exclusive lease."""
+        try:
+            record = self._read(path)
+        except FileNotFoundError:
+            # Creation publishes the control record before any payload.
+            # Deletion removes it only after all payload has gone.
+            leftovers = []
+            with os.scandir(path) as children:
+                for count, child in enumerate(children):
+                    if count >= 16:
+                        return WorkResult(
+                            path, "retained", "unrecorded group needs its owner"
+                        )
+                    if child.name in {'.lease.lock', '.owner.lock'}:
+                        info = (path / child.name).lstat()
+                        if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                            raise WorkError('work lock was replaced or linked') from None
+                        continue
+                    temporary = path / child.name
+                    info = temporary.lstat()
+                    if (
+                        not _control_temporary(temporary)
+                        or _linked(info)
+                        or not stat.S_ISREG(info.st_mode)
+                        or info.st_nlink != 1
+                        or info.st_size > _MAX_CONTROL_BYTES
+                    ):
+                        return WorkResult(
+                            path, "retained", "payload has no ownership record"
+                        )
+                    leftovers.append(temporary)
+            for temporary in leftovers:
+                temporary.unlink()
+            return WorkResult(path, "removed", "empty interrupted allocation")
+        group = WorkGroup(self, path, record)
+        result = group._remove(budget)
+        group._held = False
+        return result
+
+    def _collect_one(self, path: Path, budget: _Budget) -> WorkResult:
+        if _ATOMIC.fullmatch(path.name):
+            with self._publication_guard(deadline=budget.deadline):
+                return self._remove_atomic(path)
+        with self._guard(deadline=budget.deadline):
+            identity = _directory_identity(path)
+            with self._lease(path.name):
+                result = self._remove_contents(path, budget)
+            return self._retire(path, identity, result)
+
+    def _collect_registry_temporaries(self, budget: _Budget) -> tuple[WorkResult, ...]:
+        """Registry publication shares the allocation guard with this sweep."""
+        name = _PUBLICATIONS if self.root == self.home / 'work' else _PUBLICATION_OWNER
+        results = []
+        with os.scandir(self.root) as children:
+            for child in children:
+                if time.monotonic() >= budget.deadline:
+                    break
+                if not child.name.startswith('.' + name + '.') or not child.name.endswith('.tmp'):
+                    continue
+                if not budget.spend():
+                    break
+                path = self.root / child.name
+                try:
+                    info = path.lstat()
+                    if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 65536:
+                        raise WorkError('publication registry temporary was replaced')
+                    path.unlink()
+                    results.append(WorkResult(path, 'removed', 'interrupted directory registration', info.st_size))
+                except (OSError, WorkError) as exc:
+                    results.append(WorkResult(path, 'failed', str(exc)))
+        return tuple(results)
+
+    def collect(
+        self,
+        *,
+        max_groups: int = 128,
+        max_entries: int = 4096,
+        seconds: float = 2.0,
+    ) -> tuple[WorkResult, ...]:
+        """Bound direct-child scanning and retry released groups after a crash."""
+        try:
+            self._check_root()
+        except FileNotFoundError:
+            return ()
+        except (OSError, WorkError) as exc:
+            return (WorkResult(self.root, "failed", str(exc)),)
+        results = []
+        budget = _Budget(max_entries, time.monotonic() + seconds)
+        try:
+            with self._publication_guard(deadline=budget.deadline):
+                results.extend(self._collect_registry_temporaries(budget))
+            with self._guard(deadline=budget.deadline):
+                names = self._entries(after=self._cursor(), deadline=budget.deadline)
+        except LockHeldError:
+            return (*results, WorkResult(self.root, 'deferred', 'another operation owns work allocation'))
+        except TimeoutError as exc:
+            return (*results, WorkResult(self.root, 'deferred', str(exc)))
+        except (OSError, WorkError) as exc:
+            return (*results, WorkResult(self.root, "failed", str(exc)))
+        visited = None
+        for name in names[:max_groups]:
+            if not budget.spend():
+                results.append(WorkResult(self.root, "deferred", "collection budget exhausted"))
+                break
+            path = self.root / name
+            visited = name
+            try:
+                results.append(self._collect_one(path, budget))
+            except FileNotFoundError:
+                results.append(WorkResult(path, "absent", "already removed"))
+            except LockHeldError:
+                results.append(WorkResult(path, "deferred", "an owner or reader holds the lease"))
+            except (OSError, WorkError) as exc:
+                results.append(WorkResult(path, "failed", str(exc)))
+        if visited is not None:
+            try:
+                # One fairness write per pass, rather than per removed group.
+                with self._guard(deadline=budget.deadline):
+                    self._cursor(visited)
+            except FileNotFoundError:
+                pass  # Removing the final external group retired its root.
+            except (OSError, WorkError, LockHeldError) as exc:
+                results.append(WorkResult(self.root, 'deferred', f'collection cursor pending: {exc}'))
+        return tuple(results)
+
+    def collect_released(self, path: Path, *, seconds: float = 2.0) -> WorkResult:
+        """Retry one owner-derived group with the same rules as a scheduled pass."""
+        path = Path(path).absolute()
+        if path.parent != self.root or not _GROUP.fullmatch(path.name):
+            return WorkResult(path, 'changed', 'group is outside this work area')
+        try:
+            return self._collect_one(path, _Budget(4096, time.monotonic() + max(0.0, seconds)))
+        except FileNotFoundError:
+            return WorkResult(path, 'absent', 'already removed')
+        except LockHeldError:
+            return WorkResult(path, 'deferred', 'an owner or reader holds the lease')
+        except (OSError, WorkError) as exc:
+            return WorkResult(path, 'failed', str(exc))

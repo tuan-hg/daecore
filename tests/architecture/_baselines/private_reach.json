@@ -9,9 +9,6 @@
   "_atomic_file",
   "_branding"
  ],
- "daecore._atomic_file": [
-  "_is_transient_replace_error"
- ],
  "daecore.admission.cascade": [
   "_JsonlAdmissionSampler",
   "_decision_input_sha256",
@@ -234,7 +231,6 @@
  ],
  "daecore.daemon.activation": [
   "_candidate_exe",
-  "_fsync_parent",
   "_profile_payload_matches",
   "_transition_authority"
  ],
@@ -402,12 +398,10 @@
  ],
  "daecore.inference.model.assets": [
   "_bundle_stamp",
-  "_replace_with_retry",
   "_staging_output_guard",
   "_thread_lock"
  ],
  "daecore.inference.model.blob_store": [
-  "_replace_with_retry",
   "_verified_under_guard",
   "_write_receipt"
  ],
@@ -1074,9 +1068,6 @@
  "daecore.setup.install.readiness": [
   "_result_metadata"
  ],
- "daecore.setup.merge._publish": [
-  "_replace_with_retry"
- ],
  "daecore.setup.refresh_snapshot": [
   "_admission_from_payload",
   "_admission_payload",
@@ -1124,9 +1115,7 @@
   "_recompute_report_state"
  ],
  "daecore.storage.janitor": [
-  "_is_hard_excluded",
-  "_path_preimage",
-  "_pid_alive"
+  "_is_hard_excluded"
  ],
  "daecore.storage.lexical": [
   "_native"

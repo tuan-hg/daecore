@@ -32,7 +32,7 @@ import time
 import uuid
 from pathlib import Path
 
-from daecore._atomic_file import _fsync_parent, _replace_with_retry
+from daecore.work import replace_file, sync_parent
 
 _PUBLISH_TEMP_GRACE_SECONDS = 24 * 60 * 60
 
@@ -96,14 +96,14 @@ def publish_text(path: Path, payload: str) -> None:
             handle.write(payload.encode('utf-8'))
             handle.flush()
             os.fsync(handle.fileno())
-        _replace_with_retry(tmp, path)
+        replace_file(tmp, path)
     except OSError:
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
             pass  # the residue is reported through the raised failure
         raise
-    _fsync_parent(path)
+    sync_parent(path)
 
 
 __all__ = ['publish_text', 'render_diff']

@@ -24,7 +24,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from daecore import envconf
-from daecore._atomic_file import _replace_with_retry
 from daecore.filesystem_walk import physical_path
 from daecore.inference._locked_session import LockedSession
 from daecore.inference.accelerator import (
@@ -72,6 +71,7 @@ from daecore.inference.sequence_budget import (
 )
 from daecore.model_ids import RERANKER_MODEL_ID
 from daecore.observability import profile_io as _profile_io
+from daecore.work import replace_file
 
 
 def _emit_init(stage: str, dt_ms: float | None = None) -> None:
@@ -772,7 +772,7 @@ def stage_reranker_tokenizer(model_id: str) -> Path | None:
         # Retried: a concurrent verification reader holding the published
         # file open makes a bare os.replace fail with PermissionError on
         # Windows.
-        _replace_with_retry(fetched, target)
+        replace_file(fetched, target)
         verified = resolve_staged_reranker_tokenizer(model_id)
         if verified is None:
             raise RuntimeError(f"staging reranker {model_id}: tokenizer verification failed")

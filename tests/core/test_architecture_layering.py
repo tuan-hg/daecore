@@ -89,7 +89,7 @@ ALLOWED: dict[str, set[str]] = {
     # Maintenance fence, manifest, adjudication, and background schedulers
     # bind admitted operation contexts and policy descriptors. Daemon health
     # is projected through assurance using observability evidence.
-    "daemon": {"assurance", "observability", "operations", "retrieval"},
+    "daemon": {"assurance", "observability", "operations", "retrieval", "work"},
     # Doctor reads durable assurance evidence for the fast tier and owns the
     # explicit backup-backed Deep proof session. Feature-specific probes are
     # function-scoped so importing Doctor stays neutral.
@@ -97,7 +97,7 @@ ALLOWED: dict[str, set[str]] = {
     "eval": {"memory", "retrieval"},
     # memory: CLASSIFIER_FACETS in classifier — one half of the
     # documented memory<->inference pair (see 'memory' below).
-    "inference": {"assurance", "memory", "observability", "storage"},
+    "inference": {"assurance", "memory", "observability", "storage", "work"},
     # inference: native_import's classifier warmup — the other half of the
     # documented cycle. Both halves import leaf-ward at runtime; breaking the
     # cycle needs the facet constants extracted, tracked as future work.
@@ -149,6 +149,7 @@ ALLOWED: dict[str, set[str]] = {
         "operations",
         "security",
         "sentinel",
+    "work",
     },
     "sync": {"daemon", "memory", "workspace"},
     # Continuity transfer publishes through the offline fence; its recovery
@@ -156,7 +157,7 @@ ALLOWED: dict[str, set[str]] = {
     # wire validator uses memory's canonical record/reference rules.
     "transfer": {"memory", "operations"},
     # operations: canonical-store and recovery-artifact guards on writers.
-    "storage": {"assurance", "operations"},
+    "storage": {"assurance", "operations", "work"},
 }
 
 
