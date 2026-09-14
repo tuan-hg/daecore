@@ -191,7 +191,7 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
     'memory reclassify': RecoveryDisclosure(
         DiscoveryKind.FINDING,
         'Classifier drift findings print the exact journal recovery command.',
-        owner='reconcile/__init__.py',
+        owner='reconcile.py',
         evidence="command=['memory', 'reclassify']",
     ),
     'memory tier': RecoveryDisclosure(
