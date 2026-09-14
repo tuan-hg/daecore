@@ -1,0 +1,203 @@
+"""Real installer state with controlled command and daemon I/O boundaries."""
+
+from __future__ import annotations
+
+import io
+import logging
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+
+@pytest.fixture
+def install_project(tmp_path, monkeypatch):
+    user = tmp_path / "user"
+    codex = user / ".codex"
+    codex.mkdir(parents=True)
+    for name, path in {
+        "HOME": user,
+        "USERPROFILE": user,
+        "CODEX_HOME": codex,
+        "COPILOT_HOME": user / ".copilot",
+        "DAECORE_HOME": user / ".daecore",
+    }.items():
+        monkeypatch.setenv(name, str(path))
+    monkeypatch.setenv("DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME", "1")
+    project = tmp_path / "workspace"
+    project.mkdir()
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope("daecore.cli.install", initiator=Initiator.CLI):
+        yield project
+
+
+@pytest.fixture
+def install_commands(monkeypatch):
+    """Replace costly external work, keeping plan construction and application real.
+
+    Tests choose command faults and SDK responses at their public boundaries.
+    Setup file writes, workspace registration, consent, frozen source validation,
+    operation admission, result classification, and ordering all still execute.
+    """
+    from mcp import types
+
+    from daecore.doctor.standard.contracts import DoctorVerdict
+    from daecore.health_readiness import HEALTH_READINESS_META_KEY, HealthReadiness
+    from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
+
+    calls = []
+    state = {
+        "calls": calls,
+        "models": 0,
+        "refresh": 0,
+        "doctor": 0,
+        "health": types.CallToolResult(
+            content=[types.TextContent(type="text", text="unrelated health wording")],
+            _meta={
+                HEALTH_READINESS_META_KEY: HealthReadiness(
+                    memory="ready", index="ready", chunk_count=7
+                ).as_metadata()
+            },
+        ),
+        "tools": tuple(sorted(PUBLIC_MCP_TOOL_NAMES)),
+        "deep": SimpleNamespace(
+            completed=True, evidence_persisted=True, verdict=DoctorVerdict.PASS
+        ),
+        "reconciliations": (),
+    }
+
+    def command(name):
+        def run(args, **kwargs):
+            calls.append((name, args, kwargs))
+            outcome = state[name]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        return run
+
+    def deep(**kwargs):
+        calls.append(("deep", None, kwargs))
+        return state["deep"]
+
+    monkeypatch.setattr("daecore.cli.models_commands.cmd_models_prepare", command("models"))
+    monkeypatch.setattr("daecore.cli.retrieval_commands.refresh.cmd_refresh", command("refresh"))
+    monkeypatch.setattr("daecore.cli.daemon_commands.doctor.cmd_doctor", command("doctor"))
+    monkeypatch.setattr("daecore.doctor.deep.run_deep_doctor", deep)
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.verify_runtime_provider", lambda *_a: (True, "CPU")
+    )
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.inspect_runtime_identity",
+        lambda *_a: ("cpu", "test-runtime"),
+    )
+    monkeypatch.setattr("daecore.reconcile.plan_current", lambda *_a: state["reconciliations"])
+    monkeypatch.setattr("daecore.daemon.process_control.daemon_trusted", lambda *_a, **_kw: True)
+
+    @asynccontextmanager
+    async def transport(*_args, **_kwargs):
+        calls.append(("connect", None, {}))
+        yield None, None
+
+    class Session:
+        def __init__(self, *_args):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def initialize(self):
+            calls.append(("initialize", None, {}))
+
+        async def list_tools(self):
+            calls.append(("tools", None, {}))
+            return types.ListToolsResult(
+                tools=[
+                    types.Tool(name=name, inputSchema={"type": "object"}) for name in state["tools"]
+                ]
+            )
+
+        async def call_tool(self, name, args):
+            calls.append((name, args, {}))
+            # Noise suppression is observed inside the actual installer probe.
+            logging.getLogger("mcp.client.streamable_http").info("test SDK handshake noise")
+            outcome = state["health"]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+    monkeypatch.setattr("mcp.client.streamable_http.streamable_http_client", transport)
+    monkeypatch.setattr("mcp.ClientSession", Session)
+    return state
+
+
+@pytest.fixture
+def apply_install_plan(install_project):
+    from daecore import term
+    from daecore.setup import install
+    from daecore.setup.install.types import InstallOptions
+
+    def run(**changes):
+        options = replace(
+            InstallOptions(
+                skip=frozenset(),
+                yes=True,
+                refresh_templates=False,
+                project_root=install_project,
+                host=("codex",),
+                allow_editable_runtime=True,
+                accelerator="cpu",
+            ),
+            **changes,
+        )
+        with term.lifecycle("install test", stream=io.StringIO()) as flow:
+            plan = install.prepare_install(options, flow=flow)
+            try:
+                return plan, install.apply_install(plan, flow=flow)
+            finally:
+                plan.close()
+
+    return run
+
+
+@pytest.fixture
+def corpus(install_project):
+    from daecore.config.authority import authority_config_path
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    docs = install_project / "docs"
+    docs.mkdir()
+    (docs / "guide.md").write_text(
+        "# Project guide\n\n" + "The project stores documents and their durable decisions.\n" * 20
+    )
+    register_workspace(
+        WorkspaceEntry(
+            workspace_id="ws-install", display_name="install", root_path=str(install_project)
+        )
+    )
+    path = authority_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        'schema_version = 2\n[workspace."ws-install".discovery]\ncascade = false\n'
+        '[[workspace."ws-install".sources]]\nname = "docs"\npath = "docs"\nglob = "*.md"\n'
+    )
+    return install_project
+
+
+@pytest.fixture
+def indexed_corpus(corpus):
+    from daecore.config import load_config
+    from daecore.retrieval.indexer import build_global_index
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.model_stubs import model_free_release_stack
+
+    with model_free_release_stack():
+        config = load_config()
+        build_global_index(config, load_registry())
+        yield corpus, config

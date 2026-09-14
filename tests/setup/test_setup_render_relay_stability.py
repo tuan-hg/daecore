@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -214,7 +213,7 @@ class AtomicCopyTests:
     file: a failed copy preserves the destination and its descriptor and
     temp file are cleaned up."""
 
-    def test_atomic_copy_mkstemp_failure_returns_false_and_preserves_dest(
+    def test_atomic_copy_allocation_failure_returns_false_and_preserves_dest(
         self, monkeypatch, tmp_path,
     ):
         from daecore._atomic_file import atomic_copy_file
@@ -224,10 +223,15 @@ class AtomicCopyTests:
         source.write_bytes(b'new bytes')
         dest.write_bytes(b'known bytes')
 
-        def _raise_mkstemp(*_args, **_kwargs):
-            raise OSError('quota exhausted')
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        real_touch = Path.touch
 
-        monkeypatch.setattr(tempfile, 'mkstemp', _raise_mkstemp)
+        def fail_allocation(path, *args, **kwargs):
+            if path.name.startswith('atomic-file-'):
+                raise OSError('quota exhausted')
+            return real_touch(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, 'touch', fail_allocation)
 
         assert atomic_copy_file(source, dest) is False
         assert dest.read_bytes() == b'known bytes'
@@ -241,37 +245,38 @@ class AtomicCopyTests:
         dest = tmp_path / 'relay.py'
         source.write_bytes(b'new bytes')
         dest.write_bytes(b'known bytes')
-        real_mkstemp = tempfile.mkstemp
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        real_open = os.open
+        real_fdopen = os.fdopen
         real_close = os.close
         captured = {}
         closed = []
 
-        def _capture_mkstemp(*args, **kwargs):
-            fd, name = real_mkstemp(*args, **kwargs)
-            captured.update(fd=fd, name=name)
-            return fd, name
+        def capture_open(path, flags, *args, **kwargs):
+            fd = real_open(path, flags, *args, **kwargs)
+            if Path(path).name.startswith('atomic-file-') and flags & os.O_RDWR:
+                captured.update(fd=fd, name=path, active=True)
+            return fd
 
-        def _raise_fdopen(*_args, **_kwargs):
-            raise OSError('fdopen failed')
+        def fail_fdopen(fd, *args, **kwargs):
+            if captured.get('active') and fd == captured['fd']:
+                raise OSError('fdopen failed')
+            return real_fdopen(fd, *args, **kwargs)
 
         def _track_close(fd):
-            closed.append(fd)
+            if captured.get('active') and fd == captured['fd']:
+                closed.append(fd)
+                captured['active'] = False
             real_close(fd)
 
-        monkeypatch.setattr(tempfile, 'mkstemp', _capture_mkstemp)
-        monkeypatch.setattr(os, 'fdopen', _raise_fdopen)
+        monkeypatch.setattr(os, 'open', capture_open)
+        monkeypatch.setattr(os, 'fdopen', fail_fdopen)
         monkeypatch.setattr(os, 'close', _track_close)
 
-        try:
-            assert atomic_copy_file(source, dest) is False
-            assert closed == [captured['fd']]
-            with pytest.raises(OSError):
-                os.fstat(captured['fd'])
-        finally:
-            try:
-                real_close(captured['fd'])
-            except OSError:
-                pass
+        assert atomic_copy_file(source, dest) is False
+        assert closed == [captured['fd']]
+        with pytest.raises(OSError):
+            os.fstat(captured['fd'])
 
         assert dest.read_bytes() == b'known bytes'
         assert not Path(captured['name']).exists()

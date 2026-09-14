@@ -5,16 +5,16 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
-import tempfile
 import weakref
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from daecore._atomic_file import atomic_write_bytes
+from daecore.paths import home
+from daecore.work import WorkArea
 
 # 3: workspace items pin the authority policy hash; the retired repo-toml
 # preimage fields (config_path/config_exists/config_sha256) are gone.
@@ -170,6 +170,7 @@ class FrozenRefreshInputs:
         workspace_configs: dict[str, Any],
         embedder_model: str,
         authority_payload: bytes,
+        lifetime: Any,
     ) -> None:
         self.root = root
         self.manifest_path = manifest_path
@@ -179,13 +180,14 @@ class FrozenRefreshInputs:
         self.embedder_model = embedder_model
         self.authority_payload = authority_payload
         self._finalizer = weakref.finalize(
-            self,
-            shutil.rmtree,
-            root,
-            True,
+            self, lifetime.__exit__, None, None, None,
         )
 
     def cleanup(self) -> None:
+        for config in self.workspace_configs.values():
+            store = config.discovery_content_snapshot_store
+            if store is not None:
+                store.close()
         self._finalizer()
 
     def validate(self) -> None:
@@ -244,13 +246,34 @@ def load_frozen_refresh_inputs(
     *,
     expected_sha256: str,
 ) -> FrozenRefreshInputs:
+    """Join the snapshot's lifetime before reading its approved content."""
+    manifest_path = Path(manifest_path).absolute()
+    if manifest_path.name != 'manifest.json' or manifest_path.parent.name != 'payload':
+        raise ValueError('approved refresh manifest is outside managed install work')
+    group = manifest_path.parent.parent
+    if not group.name.startswith('install-refresh-'):
+        raise ValueError('approved refresh manifest has a different owner')
+    lifetime = WorkArea(home()).read_payload(group)
+    lifetime.__enter__()
+    try:
+        return _load_frozen_refresh_inputs(
+            manifest_path, expected_sha256=expected_sha256, lifetime=lifetime,
+        )
+    except BaseException:
+        lifetime.__exit__(None, None, None)
+        raise
+
+
+def _load_frozen_refresh_inputs(
+    manifest_path: Path, *, expected_sha256: str, lifetime: Any,
+) -> FrozenRefreshInputs:
     """Integrity-check and rehydrate an approved refresh manifest."""
     manifest_path = Path(manifest_path).resolve()
     payload = manifest_path.read_bytes()
     if _sha256_bytes(payload) != expected_sha256:
         raise ValueError('approved refresh manifest changed after approval')
     manifest = json.loads(payload.decode('utf-8'))
-    if manifest.get('schema_version') != _SCHEMA_VERSION:
+    if type(manifest.get('schema_version')) is not int or manifest['schema_version'] != _SCHEMA_VERSION:
         raise ValueError('unsupported approved refresh manifest schema')
     registry = _registry_from_payload(manifest['registry'])
     embedder_model = str(manifest['embedder_model'])
@@ -271,6 +294,13 @@ def load_frozen_refresh_inputs(
     for item in manifest['workspaces']:
         workspace_id = str(item['workspace_id'])
         repo_root = Path(str(item['root_path'])).resolve()
+        entry = registry.get(workspace_id)
+        if entry is None or workspace_id in configs or Path(entry.root_path).resolve() != repo_root:
+            raise ValueError('approved refresh workspace identity does not match its registry')
+        snapshot_dir = hashlib.sha256(workspace_id.encode('utf-8')).hexdigest()[:24]
+        snapshot_root = root / snapshot_dir
+        if item['snapshot_dir'] != snapshot_dir or snapshot_root.resolve().parent != root:
+            raise ValueError('approved source snapshots are outside their workspace work directory')
         policy = resolve_workspace_policy(authority_doc, workspace_id)
         if policy.policy_hash != item.get('policy_hash'):
             raise ValueError(
@@ -282,18 +312,30 @@ def load_frozen_refresh_inputs(
             authority_doc, repo_root, validate_registry=False,
         )
         from daecore.config.loader import _build_config
+        from daecore.config.schema import SOURCE_CONFIG_SCHEMA_VERSION
 
         # The frozen manifest is the internal trusted path: it carries the
         # RESOLVED provenance facts (origin/origin_subtype) the serializer
         # stamped, which the user-config parser would otherwise refuse.
-        frozen_sources = _build_config(
-            item['sources'], None, repo_root,
-            trusted_source_provenance=True,
-        ).sources
+        source_data = item['sources']
+        if (
+            not isinstance(source_data, dict) or set(source_data) != {'schema_version', 'sources'}
+            or type(source_data['schema_version']) is not int
+            or source_data['schema_version'] != SOURCE_CONFIG_SCHEMA_VERSION
+            or not isinstance(source_data['sources'], list)
+        ):
+            raise ValueError('approved source declarations have an invalid format or version')
+        # The resolved format permits a genuinely empty source plan. The
+        # user-source parser requires at least one declaration, so recognize
+        # only this exact producer shape before parsing populated plans.
+        frozen_sources = (
+            () if not source_data['sources']
+            else _build_config(source_data, None, repo_root, trusted_source_provenance=True).sources
+        )
         from daecore.admission.discovery import DiscoveryContentSnapshotStore
 
         snapshot_store = DiscoveryContentSnapshotStore.from_export(
-            root / str(item['snapshot_dir']),
+            snapshot_root,
             item['snapshot'],
         )
         configs[workspace_id] = replace(
@@ -322,6 +364,7 @@ def load_frozen_refresh_inputs(
         workspace_configs=configs,
         embedder_model=embedder_model,
         authority_payload=authority_text.encode('utf-8'),
+        lifetime=lifetime,
     )
 
 
@@ -347,7 +390,16 @@ def resolve_frozen_refresh_inputs(
         authority_text = authority_payload.decode('utf-8')
     except UnicodeDecodeError as exc:
         raise ValueError('configuration authority is not valid UTF-8') from exc
-    root = Path(tempfile.mkdtemp(prefix='daecore-install-refresh-'))
+    with WorkArea(home()).allocate(
+        'install-refresh', reason='the install process has finished with its source plan',
+    ) as work:
+        work.payload.mkdir(mode=0o700)
+        return _resolve_in_work(
+            work.payload, registry, workspace_ids, embedder_model, authority_text,
+        )
+
+
+def _resolve_in_work(root, registry, workspace_ids, embedder_model, authority_text):
     request = {
         'registry': _registry_payload(registry),
         'workspace_ids': list(workspace_ids),
@@ -359,7 +411,6 @@ def resolve_frozen_refresh_inputs(
         request_path,
         json.dumps(request, sort_keys=True).encode('utf-8'),
     ):
-        shutil.rmtree(root, ignore_errors=True)
         raise OSError('could not stage approved refresh request')
     command = [
         sys.executable,
@@ -382,7 +433,6 @@ def resolve_frozen_refresh_inputs(
     )
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or '').strip()
-        shutil.rmtree(root, ignore_errors=True)
         raise RuntimeError(detail or 'approved refresh snapshot resolver failed')
     manifest_path = root / 'manifest.json'
     digest = _sha256_bytes(manifest_path.read_bytes())
@@ -397,7 +447,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--request', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
-    _resolve_request(args.request, args.output)
+    with WorkArea(home()).read_payload(args.output.absolute().parent) as payload:
+        if payload != args.output.absolute() or args.request.absolute() != payload / 'request.json':
+            raise ValueError('refresh resolver paths are outside their work group')
+        _resolve_request(args.request, payload)
     return 0
 
 

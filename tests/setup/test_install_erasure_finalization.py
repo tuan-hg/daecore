@@ -1,44 +1,25 @@
-"""Install finalization must retain recovery state until erasure converges."""
-from __future__ import annotations
-
+"""Install retains the recovery marker until current erasure is applied."""
 from types import SimpleNamespace
 
 
 def test_orphan_manifest_stays_until_erasure_generation_is_applied(
-    monkeypatch,
-) -> None:
-    from daecore.setup import install
+    apply_install_plan, install_project, install_commands, monkeypatch,
+):
+    from daecore.paths import home
+    from daecore.setup.uninstall import write_orphaned_manifest
 
-    deleted: list[object] = []
+    assert write_orphaned_manifest(version='test', record_count=0)[0]
+    marker = home() / 'orphaned.json'
+    before = marker.read_bytes()
 
-    class _Store:
-        backend = SimpleNamespace(erasure_generation_floor=lambda: 0)
-
-        @staticmethod
-        def close() -> None:
-            pass
-
-    monkeypatch.setattr('daecore.config.load_config', lambda: SimpleNamespace())
-    monkeypatch.setattr('daecore.memory.store.MemoryStore', lambda _cfg: _Store())
-    monkeypatch.setattr(
-        'daecore.memory.erasure_ledger.daecore_home_for',
-        lambda _cfg: SimpleNamespace(),
-    )
+    # The backend's real generation is zero. A newly visible sealed erasure
+    # generation must prevent this older store from being declared adopted.
     monkeypatch.setattr(
         'daecore.memory.erasure_ledger.erasure_admission',
         lambda *_args, **_kwargs: SimpleNamespace(generation=1),
     )
-    monkeypatch.setattr(
-        'daecore.setup.uninstall.delete_orphaned_manifest',
-        lambda: deleted.append(object()),
-    )
-
-    outcome = install._finalize_orphaned_bundle(
-        {'record_count': 3},
-        install.InstallReadiness('ready', True, 0, 'verified'),
-    )
-
-    assert outcome is not None
-    assert outcome.ok is False
-    assert deleted == []
-    assert 'has not applied' in outcome.detail
+    _, result = apply_install_plan()
+    assert result.exit_code == 1
+    assert result.readiness.verified
+    assert 'has not applied' in result.readiness.detail
+    assert marker.read_bytes() == before

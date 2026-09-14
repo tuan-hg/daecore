@@ -519,61 +519,11 @@ if 'mcp.server.mcpserver' not in sys.modules:
     _mcpserver.Context = _FakeContext
     _ms = _types.ModuleType('mcp.server')
     _ms.mcpserver = _mcpserver
-    _m = _types.ModuleType('mcp')
+    import mcp as _m  # Keep the real client and protocol package available.
     _m.server = _ms
     sys.modules['mcp'] = _m
     sys.modules['mcp.server'] = _ms
     sys.modules['mcp.server.mcpserver'] = _mcpserver
-
-
-def _load_real_mcp_protocol_types() -> None:
-    """File-load the REAL mcp.types / mcp.shared.message next to the stub.
-
-    The relay (mcp_launcher) and its tests construct genuine JSON-RPC frames.
-    Importing these normally would execute mcp/__init__, which pulls in the
-    real MCP server stack and defeats the stub above; loading the submodule
-    FILES skips the package __init__ entirely. Dependency order matters:
-    mcp.types first, so mcp.shared.message's `from mcp.types import ...`
-    resolves through sys.modules instead of the stubbed package path.
-    """
-    import importlib.util as ilu
-    from pathlib import Path as _Path
-
-    saved = {
-        name: sys.modules.pop(name)
-        for name in list(sys.modules)
-        if name == 'mcp' or name.startswith('mcp.')
-    }
-    try:
-        spec = ilu.find_spec('mcp')
-    finally:
-        sys.modules.update(saved)
-    if spec is None or not spec.submodule_search_locations:
-        return
-    pkg_dir = _Path(next(iter(spec.submodule_search_locations)))
-    for dotted, relative, is_package in (
-        ('mcp.types', 'types/__init__.py', True),
-        ('mcp.shared', 'shared/__init__.py', True),
-        ('mcp.shared.message', 'shared/message.py', False),
-    ):
-        if dotted in sys.modules:
-            continue
-        source = pkg_dir / relative
-        if not source.exists():
-            return
-        sub_spec = ilu.spec_from_file_location(
-            dotted,
-            source,
-            submodule_search_locations=[str(source.parent)] if is_package else None,
-        )
-        if sub_spec is None or sub_spec.loader is None:
-            return
-        module = ilu.module_from_spec(sub_spec)
-        sys.modules[dotted] = module
-        sub_spec.loader.exec_module(module)
-
-
-_load_real_mcp_protocol_types()
 
 
 @pytest.fixture(autouse=True)

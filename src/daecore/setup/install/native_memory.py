@@ -1,29 +1,21 @@
-"""Native-memory selection: store detection, bundle adoption, source intake
-
-Sibling module of :mod:`daecore.setup.install`. The facade re-exports every
-name defined here, and bodies resolve patchable collaborators back through
-``daecore.setup.install`` at call time, so patches applied to the facade
-keep reaching the moved implementations.
-"""
+"""Native-memory selection: store detection, bundle adoption, source intake."""
 from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from daecore import term
 from daecore.memory.native_import.providers import (
     NATIVE_MEMORY_PROVIDERS,
     provider_for_kind,
 )
-
-if TYPE_CHECKING:
-    from daecore.setup.install import (
-        InstallOptions,
-        InstallReadiness,
-        NativeMemoryPlan,
-        PlanApplyOutcome,
-    )
+from daecore.setup.install.types import (
+    InstallOptions,
+    InstallReadiness,
+    NativeMemoryPlan,
+    PlanApplyOutcome,
+)
 
 
 def _detect_and_report_memory_store(*, quiet: bool = False) -> None:
@@ -122,7 +114,6 @@ def _finalize_orphaned_bundle(
     it is still an incomplete install finalization and must not be reported as
     fully ready.
     """
-    import daecore.setup.install as _install
     if manifest is None or not readiness.verified:
         return None
     try:
@@ -132,7 +123,10 @@ def _finalize_orphaned_bundle(
             erasure_admission,
         )
         from daecore.memory.store import MemoryStore
-        from daecore.setup.uninstall import delete_orphaned_manifest
+        from daecore.setup.uninstall import delete_orphaned_manifest, read_orphaned_manifest
+
+        if read_orphaned_manifest() != manifest:
+            raise RuntimeError('the orphaned manifest changed during installation')
 
         config = load_config()
         store = MemoryStore(config)
@@ -150,7 +144,8 @@ def _finalize_orphaned_bundle(
                 )
         finally:
             store.close()
-        delete_orphaned_manifest()
+        if not delete_orphaned_manifest():
+            raise OSError('the orphaned manifest could not be removed')
         term.step(
             'ok',
             'restored memory store finalized',
@@ -158,7 +153,7 @@ def _finalize_orphaned_bundle(
             persistent=True,
             stream=sys.stdout,
         )
-        return _install.PlanApplyOutcome(True, 'orphaned manifest cleared')
+        return PlanApplyOutcome(True, 'orphaned manifest cleared')
     except Exception as exc:  # noqa: BLE001 - data remains safe and visibly orphaned
         detail = f'could not clear orphaned manifest ({exc})'
         term.step(
@@ -167,7 +162,7 @@ def _finalize_orphaned_bundle(
             detail=detail,
             stream=sys.stderr,
         )
-        return _install.PlanApplyOutcome(False, detail)
+        return PlanApplyOutcome(False, detail)
 
 
 def _resolve_native_memory_plan(
@@ -176,7 +171,6 @@ def _resolve_native_memory_plan(
     registry: object | None = None,
 ) -> NativeMemoryPlan:
     """Discover and select native-memory sources without writing consent/data."""
-    import daecore.setup.install as _install
     try:
         from daecore.memory.native_import import (
             consent_state,
@@ -184,7 +178,7 @@ def _resolve_native_memory_plan(
             has_consent,
         )
     except Exception as exc:  # noqa: BLE001
-        return _install.NativeMemoryPlan(
+        return NativeMemoryPlan(
             error=f'native import unavailable ({exc})',
         )
 
@@ -194,7 +188,7 @@ def _resolve_native_memory_plan(
             registry=registry,
         )
     except Exception as exc:  # noqa: BLE001
-        return _install.NativeMemoryPlan(error=f'discovery failed ({exc})')
+        return NativeMemoryPlan(error=f'discovery failed ({exc})')
     if not sources:
         supported = ', '.join(
             provider.display_name for provider in NATIVE_MEMORY_PROVIDERS
@@ -205,7 +199,7 @@ def _resolve_native_memory_plan(
             detail=f'no importable native memory detected for {supported}',
             stream=sys.stdout,
         )
-        return _install.NativeMemoryPlan()
+        return NativeMemoryPlan()
 
     _print_native_memory_sources(sources)
     state = consent_state()
@@ -223,7 +217,7 @@ def _resolve_native_memory_plan(
             detail='detected sources were not imported',
             stream=sys.stdout,
         )
-    return _install.NativeMemoryPlan(
+    return NativeMemoryPlan(
         discovered=tuple(sources),
         selected=tuple(selected),
         newly_selected=tuple(newly_selected),
@@ -236,7 +230,6 @@ def _apply_native_memory_plan(
     project_root: Path,
 ) -> PlanApplyOutcome:
     """Persist consent and import exactly the preselected native sources."""
-    import daecore.setup.install as _install
     if plan.error:
         term.step(
             'warn',
@@ -244,7 +237,7 @@ def _apply_native_memory_plan(
             detail=f'{plan.error}; continuing',
             stream=sys.stderr,
         )
-        return _install.PlanApplyOutcome(False, plan.error)
+        return PlanApplyOutcome(False, plan.error)
 
     from daecore.memory.native_import import (
         consent_state,
@@ -271,7 +264,7 @@ def _apply_native_memory_plan(
             existing_consent=consent_state(),
         )
         if not selected:
-            return _install.PlanApplyOutcome(
+            return PlanApplyOutcome(
                 True,
                 'native sources discovered; none selected',
             )
@@ -297,7 +290,7 @@ def _apply_native_memory_plan(
         )
 
     if not selected:
-        return _install.PlanApplyOutcome(
+        return PlanApplyOutcome(
             False,
             '; '.join(consent_errors) or 'native-memory consent was not persisted',
         )
@@ -319,7 +312,7 @@ def _apply_native_memory_plan(
             detail=f'{exc}; continuing',
             stream=sys.stderr,
         )
-        return _install.PlanApplyOutcome(False, f'external-memory import was not persisted: {exc}')
+        return PlanApplyOutcome(False, f'external-memory import was not persisted: {exc}')
     term.step(
         'ok',
         'external memory import',
@@ -346,7 +339,7 @@ def _apply_native_memory_plan(
         )
     if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
         problems.append('one or more native-memory directories could not be fully read')
-    return _install.PlanApplyOutcome(
+    return PlanApplyOutcome(
         not problems,
         '; '.join(problems) if problems else 'selected native-memory sources imported',
     )

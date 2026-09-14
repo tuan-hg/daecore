@@ -34,7 +34,7 @@ from mcp.client.streamable_http import streamable_http_client
 from daecore.health_readiness import (
     HEALTH_READINESS_META_KEY, parse_health_readiness,
 )
-from daecore.setup.install import _ensure_install_daemon
+from daecore.daemon import process_control
 
 home = Path({str(home)!r})
 pidfile = home / 'daemon.pid'
@@ -52,8 +52,8 @@ async def main():
     from daecore.daemon.pidfile import daemon_attach_secret
     from daecore.daemon.ticket_auth import DaemonTicketAuth
     from daecore.relay import parse_host_port
-    url, error = _ensure_install_daemon()
-    assert url is not None, error
+    url, host, port, explicit = process_control.resolve_endpoint()
+    assert process_control.spawn_and_wait(host, port, explicit), 'daemon did not become ready'
     secret = daemon_attach_secret(pidfile)
     assert secret, 'the spawned daemon published no attach secret'
     auth = DaemonTicketAuth(secret, *parse_host_port(url))

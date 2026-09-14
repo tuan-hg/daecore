@@ -1,7 +1,6 @@
 """Managed update host-refresh scope regression coverage."""
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -26,19 +25,15 @@ def test_installed_runtime_environment_cannot_be_shadowed_by_source(
     assert env['DAECORE_HOME'] == 'C:/operator/.daecore'  # rest survives
 
 
-def test_template_probe_uses_the_same_empty_project_context_as_refresh(
+def test_template_probe_runs_the_selected_runtime_without_temporary_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    observed_cwd: Path | None = None
     monkeypatch.setenv('PYTHONPATH', 'C:/source/src')
+    monkeypatch.setattr('daecore.work.WorkArea.allocate', lambda *_a, **_kw: pytest.fail('setup needs no temporary project'))
 
     def capture_run(command, **kwargs):
-        nonlocal observed_cwd
-        observed_cwd = Path(kwargs['cwd'])
         assert command == ['C:/runtime/daecore.exe', 'setup', '--check']
-        assert observed_cwd.is_dir()
-        assert list(observed_cwd.iterdir()) == []
-        assert observed_cwd.resolve() != Path.cwd().resolve()
+        assert 'cwd' not in kwargs
         assert 'PYTHONPATH' not in kwargs['env']
         return SimpleNamespace(returncode=0)
 
@@ -46,27 +41,13 @@ def test_template_probe_uses_the_same_empty_project_context_as_refresh(
         current = up._templates_current('C:/runtime/daecore.exe')
 
     assert current is True
-    assert observed_cwd is not None
-    assert not observed_cwd.exists()
 
 
-def test_refresh_host_configs_uses_an_empty_project_context() -> None:
-    observed_cwd: Path | None = None
-
-    def capture_run(command, **kwargs):
-        nonlocal observed_cwd
-        observed_cwd = Path(kwargs['cwd'])
-        assert observed_cwd.is_dir()
-        assert list(observed_cwd.iterdir()) == []
-        assert observed_cwd.resolve() != Path.cwd().resolve()
-        return 7
-
-    with mock.patch.object(up, '_run', side_effect=capture_run) as run:
+def test_refresh_host_configs_uses_the_same_selected_runtime_and_scope() -> None:
+    with mock.patch.object(up, '_run', return_value=7) as run:
         result = up._refresh_host_configs('C:/runtime/daecore.exe')
 
     assert result == 7
-    assert observed_cwd is not None
-    assert not observed_cwd.exists()
     run.assert_called_once_with(
         [
             'C:/runtime/daecore.exe',
@@ -75,9 +56,8 @@ def test_refresh_host_configs_uses_an_empty_project_context() -> None:
             '--yes',
             '--force',
         ],
-            check=False,
-            quiet=True,
-            env={'DAECORE_UPDATE_CONVERGENCE': '1'},
-            isolated_python=True,
-        cwd=mock.ANY,
+        check=False,
+        quiet=True,
+        env={'DAECORE_UPDATE_CONVERGENCE': '1'},
+        isolated_python=True,
     )

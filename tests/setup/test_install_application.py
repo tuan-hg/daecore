@@ -1,0 +1,485 @@
+"""Installer decisions through the prepared plan and its returned result."""
+
+from __future__ import annotations
+
+import io
+from dataclasses import replace
+
+import pytest
+
+from daecore import term
+from daecore.setup import install
+from daecore.setup.install.types import InstallOptions
+
+
+def intent(project, **changes):
+    return replace(
+        InstallOptions(
+            skip=frozenset(),
+            yes=True,
+            refresh_templates=False,
+            project_root=project,
+            host=("codex",),
+            allow_editable_runtime=True,
+            accelerator="cpu",
+        ),
+        **changes,
+    )
+
+
+def apply(project, **changes):
+    with term.lifecycle("install test", stream=io.StringIO()) as flow:
+        plan = install.prepare_install(intent(project, **changes), flow=flow)
+        try:
+            return plan, install.apply_install(plan, flow=flow)
+        finally:
+            plan.close()
+
+
+def test_a_current_index_with_a_live_wal_needs_no_refresh_or_new_model_work(
+    indexed_corpus, install_commands
+):
+    from pathlib import Path
+
+    from daecore import storage
+    from daecore.storage.index_generations import resolve_index_path
+
+    project, config = indexed_corpus
+    writer = storage.open_db(str(config.index_path))
+    try:
+        storage.set_meta(writer, "test-live-wal", "a committed concurrent update")
+        writer.commit()
+        assert Path(str(resolve_index_path(config.index_path)) + "-wal").stat().st_size > 0
+        plan, result = apply(project)
+    finally:
+        writer.close()
+    assert result.exit_code == 0, result.readiness
+    assert plan.refresh.action == "skip-current"
+    assert plan.refresh.frozen_inputs is None
+    assert "refresh" not in [call[0] for call in install_commands["calls"]]
+
+
+def test_an_approved_noop_cannot_expand_to_a_build_after_sources_change(
+    indexed_corpus, install_commands
+):
+    project, _config = indexed_corpus
+    with term.lifecycle("install test", stream=io.StringIO()) as flow:
+        plan = install.prepare_install(intent(project), flow=flow)
+        try:
+            assert plan.refresh.action == "skip-current"
+            (project / "docs" / "new.md").write_text("# New source after approval\n")
+            result = install.apply_install(plan, flow=flow)
+        finally:
+            plan.close()
+    assert result.exit_code == 1
+    assert "refresh" not in [call[0] for call in install_commands["calls"]]
+
+
+@pytest.mark.parametrize("change", ["old-mtime-added", "removed"])
+def test_changed_source_membership_requires_refresh_even_without_new_timestamps(
+    indexed_corpus, install_commands, change
+):
+    import os
+
+    project, _config = indexed_corpus
+    source = project / "docs" / "guide.md"
+    if change == "removed":
+        source.unlink()
+    else:
+        added = source.parent / "added.md"
+        added.write_text("# Added with an older timestamp\n")
+        os.utime(added, (1, 1))
+    with term.lifecycle("install test", stream=io.StringIO()) as flow:
+        plan = install.prepare_install(intent(project), flow=flow)
+        try:
+            assert plan.refresh.action == "refresh"
+            assert plan.refresh.workspace_id == "ws-install"
+            assert "source set changed" in plan.refresh.detail
+            assert plan.workspace_intake.indexable is (change != "removed")
+            result = install.apply_install(plan, flow=flow)
+        finally:
+            plan.close()
+    assert result.exit_code == 0
+    assert "refresh" in [call[0] for call in install_commands["calls"]]
+
+
+def test_registered_workspace_commands_receive_the_same_frozen_configuration(
+    corpus, install_commands, monkeypatch
+):
+    with term.lifecycle("install test", stream=io.StringIO()) as flow:
+        plan = install.prepare_install(intent(corpus), flow=flow)
+        try:
+            frozen = plan.runtime_config.config
+            monkeypatch.setenv("DAECORE_EMBED_MODEL", "unapproved-model")
+            result = install.apply_install(plan, flow=flow)
+        finally:
+            plan.close()
+    assert result.exit_code == 0
+    observed = {
+        name: (args, kwargs)
+        for name, args, kwargs in install_commands["calls"]
+        if name in {"models", "refresh", "deep", "doctor"}
+    }
+    assert set(observed) == {"models", "refresh", "deep", "doctor"}
+    assert all(kwargs["config_override"] is frozen for _args, kwargs in observed.values())
+    assert observed["doctor"][0].project_root == corpus
+    assert observed["doctor"][0].json is False
+    refresh_args = observed["refresh"][0]
+    assert refresh_args.workspace_root == corpus
+    assert (
+        refresh_args.full,
+        refresh_args.dry_run,
+        refresh_args.verbose,
+        refresh_args.delta,
+        refresh_args.sources,
+    ) == (False, False, False, False, None)
+    assert all(kwargs.get("connected", True) for _args, kwargs in observed.values())
+
+
+@pytest.mark.parametrize("when", ["before-apply", "during-models"])
+def test_lost_workspace_registration_is_a_failure_and_never_an_implicit_skip(
+    corpus, install_commands, monkeypatch, when
+):
+    from daecore.workspace.registry import Registry, save_registry
+
+    with term.lifecycle("install test", stream=io.StringIO()) as flow:
+        plan = install.prepare_install(intent(corpus), flow=flow)
+        try:
+            if when == "before-apply":
+                save_registry(Registry())
+            else:
+
+                def models(*_a, **_kw):
+                    save_registry(Registry())
+                    return 0
+
+                monkeypatch.setattr("daecore.cli.models_commands.cmd_models_prepare", models)
+            result = install.apply_install(plan, flow=flow)
+        finally:
+            plan.close()
+    assert result.exit_code == 1
+    assert "connect" not in [call[0] for call in install_commands["calls"]]
+    if when == "before-apply":
+        assert result.steps == ()
+        assert install_commands["calls"] == []
+
+
+def test_first_intake_changes_only_the_derived_registry_signature_for_doctor(
+    apply_install_plan, install_commands
+):
+    from dataclasses import fields
+
+    plan, result = apply_install_plan()
+    assert result.exit_code == 0
+    frozen = plan.runtime_config.config
+    for name, _args, kwargs in install_commands["calls"]:
+        if name not in {"deep", "doctor"}:
+            continue
+        observed = kwargs["config_override"]
+        assert observed.registry_signature != frozen.registry_signature
+        assert all(
+            getattr(observed, field.name) == getattr(frozen, field.name)
+            for field in fields(frozen)
+            if field.name != "registry_signature"
+        )
+
+
+@pytest.mark.parametrize("failed_part", ["completion", "persistence", "verdict"])
+def test_incomplete_deep_evidence_prevents_standard_doctor_success(
+    apply_install_plan, install_commands, failed_part
+):
+    from daecore.doctor.standard.contracts import DoctorVerdict
+
+    deep = install_commands["deep"]
+    if failed_part == "completion":
+        deep.completed = False
+        deep.evidence_persisted = False
+    elif failed_part == "persistence":
+        deep.evidence_persisted = False
+    else:
+        deep.verdict = DoctorVerdict.FAILED
+    _, result = apply_install_plan()
+    assert result.exit_code == 1
+    assert result.readiness.status == "failed"
+    assert "doctor" not in [call[0] for call in install_commands["calls"]]
+
+
+def test_deep_doctor_owns_exclusive_admission_and_install_resumes_afterward(
+    apply_install_plan, install_commands, monkeypatch
+):
+    from daecore.operations.context import current_operation_context
+    from daecore.operations.contract import Posture
+
+    observed = []
+
+    def capture():
+        context = current_operation_context()
+        assert context is not None
+        observed.append((context.descriptor.operation_type, context.effective_posture))
+
+    def deep(**_kwargs):
+        capture()
+        return install_commands["deep"]
+
+    def doctor(*_args, **_kwargs):
+        capture()
+        return 0
+
+    monkeypatch.setattr("daecore.doctor.deep.run_deep_doctor", deep)
+    monkeypatch.setattr("daecore.cli.daemon_commands.doctor.cmd_doctor", doctor)
+    _, result = apply_install_plan()
+    assert result.exit_code == 0
+    assert observed == [
+        ("daecore.cli.doctor.deep", Posture.RESTRICTED_READ),
+        ("daecore.cli.install", Posture.LIVE),
+    ]
+
+
+def test_success_runs_public_verification_in_order_and_accounts_for_every_node(
+    corpus, install_commands
+):
+    plan, result = apply(corpus)
+    assert result.exit_code == 0, result.readiness
+    assert set(plan.nodes) == {step.name for step in result.steps}
+    assert [call[0] for call in install_commands["calls"]] == [
+        "models",
+        "refresh",
+        "connect",
+        "initialize",
+        "tools",
+        "health",
+        "deep",
+        "doctor",
+    ]
+    assert result.readiness.status == "ready"
+    assert all(receipt.activation != "active" for receipt in result.host_activations)
+
+
+@pytest.mark.parametrize("change", ["contents", "membership", "snapshot"])
+def test_approved_source_copies_are_checked_before_refresh_and_released_on_refusal(
+    corpus,
+    install_commands,
+    change,
+):
+    source = corpus / "docs" / "guide.md"
+    original = source.read_bytes()
+    with term.lifecycle("install test", stream=io.StringIO()) as flow:
+        plan = install.prepare_install(intent(corpus), flow=flow)
+        try:
+            frozen = plan.refresh.frozen_inputs
+            store = dict(plan.refresh.workspace_configs)[
+                "ws-install"
+            ].discovery_content_snapshot_store
+            copy = store.snapshot_for(corpus, source)
+            assert copy is not None
+            # The public snapshot exports a path-independent source view.
+            assert store.source_mapping(corpus)[source.resolve()].read_bytes() == original
+            if change == "contents":
+                source.write_text("# Changed after approval\n")
+            elif change == "membership":
+                (source.parent / "new.md").write_text("# Added after approval\n")
+            else:
+                store.source_mapping(corpus)[source.resolve()].write_bytes(b"changed private copy")
+            result = install.apply_install(plan, flow=flow)
+        finally:
+            plan.close()
+    assert result.exit_code == 1
+    assert "refresh" not in [call[0] for call in install_commands["calls"]]
+    assert not frozen.root.exists()
+
+
+@pytest.mark.parametrize("interruption", ["decline", "render"])
+def test_cli_releases_the_prepared_sources_when_approval_or_display_stops(
+    corpus,
+    install_commands,
+    monkeypatch,
+    interruption,
+):
+    from daecore.cli.approval import ApprovalDecision, ApprovalStatus
+
+    prepared = []
+    real_prepare = install.prepare_install
+    real_panel = term.panel
+
+    def prepare(*args, **kwargs):
+        plan = real_prepare(*args, **kwargs)
+        prepared.append(plan)
+        return plan
+
+    def panel(*args, **kwargs):
+        if prepared and interruption == "render":
+            raise OSError("terminal closed after preparation")
+        return real_panel(*args, **kwargs)
+
+    monkeypatch.setattr(install, "prepare_install", prepare)
+    monkeypatch.setattr(term, "panel", panel)
+    monkeypatch.setattr(
+        "daecore.cli.approval.approve_binary",
+        lambda **_kw: ApprovalDecision(ApprovalStatus.DECLINED, "operator declined"),
+    )
+    if interruption == "render":
+        with pytest.raises(OSError, match="terminal closed"):
+            install.run_install(intent(corpus))
+    else:
+        assert install.run_install(intent(corpus)) == 1
+    assert len(prepared) == 1
+    assert not prepared[0].refresh.frozen_inputs.root.exists()
+    assert install_commands["calls"] == []
+
+
+@pytest.mark.parametrize("failed", ["models", "refresh", "doctor"])
+def test_required_command_failure_is_never_reported_as_ready(corpus, install_commands, failed):
+    install_commands[failed] = 1
+    plan, result = apply(corpus)
+    steps = {step.name: step for step in result.steps}
+    assert result.exit_code == 1
+    assert result.readiness.status == "failed"
+    assert steps[failed].status == "failed"
+    assert set(plan.nodes) == set(steps)
+    calls = [call[0] for call in install_commands["calls"]]
+    if failed == "models":
+        assert "refresh" not in calls
+        assert steps["refresh"].status == "blocked"
+    if failed != "doctor":
+        assert "connect" not in calls
+        assert "doctor" not in calls
+
+
+def test_degraded_models_unblock_consumers_with_a_visible_advisory(corpus, install_commands):
+    install_commands["models"] = 4
+    _, result = apply(corpus)
+    assert result.exit_code == 0, result.readiness
+    models = next(step for step in result.steps if step.name == "models")
+    assert models.status == "advisory"
+    assert "degraded" in models.note
+    assert install_commands["calls"][-1][0] == "doctor"
+
+
+def test_an_approved_corpus_without_a_populated_index_cannot_claim_memory_readiness(
+    corpus, install_commands
+):
+    from mcp import types
+
+    from daecore.health_readiness import HEALTH_READINESS_META_KEY, HealthReadiness
+
+    install_commands["health"] = types.CallToolResult(
+        content=[],
+        _meta={HEALTH_READINESS_META_KEY: HealthReadiness("ready", "missing", 0).as_metadata()},
+    )
+    _, result = apply(corpus)
+    assert result.exit_code == 1
+    assert "applicable workspace corpus" in result.readiness.detail
+    assert "doctor" not in [call[0] for call in install_commands["calls"]]
+
+
+def test_native_import_failure_keeps_independent_corpus_work_but_blocks_readiness(
+    corpus, install_commands, monkeypatch
+):
+    from daecore.memory.native_import import NativeMemorySource
+
+    source = NativeMemorySource(
+        kind="codex", path=corpus / "memory.md", files=(), consent_key="imported:codex"
+    )
+    monkeypatch.setattr(
+        "daecore.memory.native_import.discover_native_memory_sources", lambda **_kw: [source]
+    )
+
+    def fail_import(*_args, **_kwargs):
+        raise OSError("native import failed")
+
+    monkeypatch.setattr("daecore.memory.native_import.import_native_memory_sources", fail_import)
+    _, result = apply(corpus, confirm_detected=True)
+    steps = {step.name: step for step in result.steps}
+    assert result.exit_code == 1
+    assert steps["native-memory"].status == "failed"
+    assert "refresh" in [call[0] for call in install_commands["calls"]]
+    assert steps["doctor"].status == "blocked"
+
+
+@pytest.mark.parametrize("skipped", ["models", "setup", "absorb", "refresh", "doctor"])
+def test_selected_skips_withhold_live_readiness(corpus, install_commands, skipped):
+    _, result = apply(corpus, skip=frozenset({skipped}))
+    assert result.exit_code == 4, result.readiness
+    assert result.readiness.status == "partial"
+    assert not result.readiness.verified
+    assert "connect" not in [call[0] for call in install_commands["calls"]]
+    assert next(step for step in result.steps if step.name == skipped).status == "skipped"
+
+
+def test_failed_host_publication_keeps_independent_refresh_but_blocks_readiness(
+    corpus, install_commands, monkeypatch
+):
+    monkeypatch.setattr("daecore.setup.cli.apply_setup_plan", lambda *_a, **_kw: 1)
+    _, result = apply(corpus)
+    steps = {step.name: step for step in result.steps}
+    assert result.exit_code == 1
+    assert steps["setup"].status == "failed"
+    assert "refresh" in [call[0] for call in install_commands["calls"]]
+    assert steps["doctor"].status == "blocked"
+    assert all(
+        receipt.activation == "unknown"
+        and receipt.evidence_class == "setup_failed"
+        and "rerun" in receipt.next_action
+        for receipt in result.host_activations
+    )
+
+
+def test_host_file_changes_require_a_new_session_and_current_files_remain_unproven(
+    corpus, install_commands
+):
+    _, first = apply(corpus)
+    assert [(receipt.activation, receipt.evidence_class) for receipt in first.host_activations] == [
+        ("restart_required", "configuration_changed"),
+    ]
+    _, second = apply(corpus)
+    assert second.exit_code == 0
+    assert [
+        (receipt.activation, receipt.evidence_class) for receipt in second.host_activations
+    ] == [
+        ("unknown", "host_session_unobserved"),
+    ]
+
+
+def test_customized_host_content_is_preserved_and_withholds_readiness(corpus, install_commands):
+    from pathlib import Path
+
+    _, first = apply(corpus)
+    assert first.exit_code == 0
+    target = Path.home() / ".codex" / "AGENTS.md"
+    original = target.read_text()
+    changed = original.replace("Daecore is", "Daecore remains", 1)
+    assert changed != original
+    target.write_text(changed)
+    _, result = apply(corpus)
+    assert result.exit_code == 4
+    assert target.read_text() == changed
+    assert result.host_activations[0].evidence_class == "customized_content_preserved"
+    assert "--refresh-templates" in result.host_activations[0].next_action
+
+
+def test_cli_summary_keeps_one_activation_row_for_each_selected_host(
+    corpus, install_commands, capsys
+):
+    assert install.run_install(intent(corpus, host=("codex", "claude"))) == 0
+    rendered = capsys.readouterr().out
+    assert rendered.count("restart_required") == 2
+    assert "start a new Codex CLI session" in rendered
+    assert "start a new Claude" in rendered
+
+
+def test_failed_workspace_intake_blocks_refresh_without_claiming_registration(
+    install_project, install_commands, monkeypatch
+):
+    from daecore.workspace.registry import load_registry
+
+    def failure(*_args, **_kwargs):
+        raise OSError("registry publication failed")
+
+    monkeypatch.setattr("daecore.cli.absorb_commands.perform_workspace_intake", failure)
+    plan, result = apply(install_project)
+    steps = {step.name: step for step in result.steps}
+    assert result.exit_code == 1
+    assert steps["absorb"].status == "failed"
+    assert steps["refresh"].status == "blocked"
+    assert "refresh" not in [call[0] for call in install_commands["calls"]]
+    assert load_registry().get(plan.workspace_intake.entry.workspace_id) is None

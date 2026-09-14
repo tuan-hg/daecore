@@ -1,27 +1,19 @@
-"""Install readiness: daemon liveness, MCP probe, convergence, tombstones
-
-Sibling module of :mod:`daecore.setup.install`. The facade re-exports every
-name defined here, and bodies resolve patchable collaborators back through
-``daecore.setup.install`` at call time, so patches applied to the facade
-keep reaching the moved implementations.
-"""
+"""Install readiness: daemon liveness, MCP probe, convergence, tombstones."""
 from __future__ import annotations
 
 import re
 import sys
-from typing import TYPE_CHECKING
 
+import daecore.setup.install.planning as planning
 from daecore import envconf, term
 from daecore.paths import home
-
-if TYPE_CHECKING:
-    from daecore.setup.install import (
-        InstallOptions,
-        InstallReadiness,
-        McpReadinessProbe,
-        RuntimeConfigPlan,
-        StepResult,
-    )
+from daecore.setup.install.types import (
+    InstallOptions,
+    InstallReadiness,
+    McpReadinessProbe,
+    RuntimeConfigPlan,
+    StepResult,
+)
 
 
 def _install_tombstone_for_readiness() -> tuple[str | None, str | None]:
@@ -135,32 +127,14 @@ def _ensure_install_daemon(
         return None, f'{type(exc).__name__}: {exc}'
 
 
-def _result_metadata(result) -> object | None:
-    """Read the readiness block from an MCP call result's metadata.
-
-    The SDK exposes the wire's ``_meta`` as ``meta`` on the parsed model;
-    both spellings are accepted so the probe does not depend on which one a
-    given client version surfaces.
-    """
-    from daecore.health_readiness import HEALTH_READINESS_META_KEY
-
-    meta = getattr(result, 'meta', None)
-    if meta is None:
-        meta = getattr(result, '_meta', None)
-    if not isinstance(meta, dict):
-        return None
-    return meta.get(HEALTH_READINESS_META_KEY)
-
-
 def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
     """Initialize MCP, list tools, and call health over one live session."""
-    import daecore.setup.install as _install
-    from daecore.health_readiness import parse_health_readiness
+    from daecore.health_readiness import HEALTH_READINESS_META_KEY, parse_health_readiness
     from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
 
     async def _probe() -> McpReadinessProbe:
         import anyio
-        from mcp import ClientSession
+        from mcp import ClientSession, types
         from mcp.client.streamable_http import streamable_http_client
         from mcp.shared._httpx_utils import create_mcp_http_client
 
@@ -190,7 +164,7 @@ def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
                 missing = tuple(sorted(PUBLIC_MCP_TOOL_NAMES.difference(actual)))
                 unexpected = tuple(sorted(actual.difference(PUBLIC_MCP_TOOL_NAMES)))
                 if 'health' in missing:
-                    return _install.McpReadinessProbe(
+                    return McpReadinessProbe(
                         initialized=True,
                         tool_names=names,
                         missing_tools=missing,
@@ -201,14 +175,16 @@ def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
                         ),
                     )
                 result = await session.call_tool('health', {})
-                is_error = bool(
-                    getattr(result, 'isError', False)
-                    or getattr(result, 'is_error', False)
-                )
+                if not isinstance(result, types.CallToolResult):
+                    return McpReadinessProbe(
+                        initialized=True, tool_names=names, missing_tools=missing,
+                        unexpected_tools=unexpected,
+                        error='health returned no completed tool result',
+                    )
+                is_error = result.is_error
                 text_parts = [
-                    str(item.text)
-                    for item in getattr(result, 'content', ())
-                    if getattr(item, 'text', None) is not None
+                    item.text for item in result.content
+                    if isinstance(item, types.TextContent)
                 ]
                 health_text = '\n'.join(text_parts)
                 errors: list[str] = []
@@ -232,10 +208,10 @@ def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
                 # nothing older to stay compatible with.
                 readiness = None
                 try:
-                    readiness = parse_health_readiness(_result_metadata(result))
+                    readiness = parse_health_readiness((result.meta or {}).get(HEALTH_READINESS_META_KEY))
                 except ValueError as exc:
                     errors.append(str(exc))
-                return _install.McpReadinessProbe(
+                return McpReadinessProbe(
                     initialized=True,
                     tool_names=names,
                     missing_tools=missing,
@@ -269,7 +245,7 @@ def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
             for logger, level in zip(sdk_loggers, prior_levels, strict=True):
                 logger.setLevel(level)
     except Exception as exc:  # noqa: BLE001 - readiness must report, not crash
-        return _install.McpReadinessProbe(error=f'{type(exc).__name__}: {exc}')
+        return McpReadinessProbe(error=f'{type(exc).__name__}: {exc}')
 
 
 def _install_retry_command(opts: InstallOptions) -> str:
@@ -311,12 +287,11 @@ def _verify_install_readiness(
     install_transaction_id: str | None = None,
 ) -> InstallReadiness:
     """Prove daemon + MCP readiness, preserving failure versus partial."""
-    import daecore.setup.install as _install
     from daecore.cli import exit_codes
 
     failed = [result.name for result in results if result.status == 'failed']
     if failed:
-        return _install.InstallReadiness(
+        return InstallReadiness(
             'failed',
             False,
             1,
@@ -343,7 +318,7 @@ def _verify_install_readiness(
     skipped = [result.name for result in results if result.status == 'skipped']
     blocked = [result.name for result in results if result.status == 'blocked']
     if skipped:
-        return _install.InstallReadiness(
+        return InstallReadiness(
             'partial',
             False,
             exit_codes.PARTIAL,
@@ -354,7 +329,7 @@ def _verify_install_readiness(
             _install_retry_command(opts),
         )
     if blocked:
-        return _install.InstallReadiness(
+        return InstallReadiness(
             'failed',
             False,
             exit_codes.FAILED,
@@ -364,21 +339,21 @@ def _verify_install_readiness(
 
     with term.task('Verifying daemon readiness', stream=sys.stdout) as task:
         if install_transaction_id is None:
-            url, daemon_error = _install._ensure_install_daemon()
+            url, daemon_error = _ensure_install_daemon()
         else:
-            url, daemon_error = _install._ensure_install_daemon(
+            url, daemon_error = _ensure_install_daemon(
                 install_transaction_id=install_transaction_id,
             )
         if url is None:
             detail = daemon_error or 'daemon did not start'
             task.stop('fail', detail=detail)
-            return _install.InstallReadiness(
+            return InstallReadiness(
                 'failed', False, 1, detail, _install_retry_command(opts),
             )
         task.stop(detail=url)
 
     with term.task('Verifying MCP initialization, tools, and health', stream=sys.stdout) as task:
-        probe = _install._probe_mcp_readiness(url)
+        probe = _probe_mcp_readiness(url)
         if not probe.verified:
             detail = (
                 probe.error
@@ -386,7 +361,7 @@ def _verify_install_readiness(
                 or 'incomplete MCP readiness evidence'
             )
             task.stop('fail', detail=detail)
-            return _install.InstallReadiness(
+            return InstallReadiness(
                 'failed', False, 1, detail, _install_retry_command(opts),
             )
         task.stop(detail=f'{len(probe.tool_names)} tools; health ok')
@@ -394,8 +369,8 @@ def _verify_install_readiness(
     if runtime_config is not None:
         with term.task('Verifying stored fingerprints', stream=sys.stdout) as task:
             try:
-                config = _install._runtime_config_after_intake(runtime_config)
-                converged, detail = _wait_for_install_convergence(config)
+                config = planning._runtime_config_after_intake(runtime_config)
+                converged, detail = _check_install_convergence(config)
             except Exception as exc:  # noqa: BLE001 - readiness must stay structured
                 converged = False
                 detail = (
@@ -404,7 +379,7 @@ def _verify_install_readiness(
                 )
             if not converged:
                 task.stop('fail', detail=detail)
-                return _install.InstallReadiness(
+                return InstallReadiness(
                     'failed', False, 1, detail, _install_retry_command(opts),
                 )
             task.stop(detail=detail)
@@ -416,7 +391,7 @@ def _verify_install_readiness(
         # Keep this invariant explicit even if a future probe changes the
         # definition of `verified` without updating this consumer.
         detail = 'verified MCP readiness probe has no structured readiness block'
-        return _install.InstallReadiness(
+        return InstallReadiness(
             'failed', False, 1, detail, _install_retry_command(opts),
         )
     chunk_count = readiness.chunk_count
@@ -427,7 +402,7 @@ def _verify_install_readiness(
             # automation must distinguish this from a fully ready
             # accelerated installation, so the exit is PARTIAL even though
             # the daemon evidence is complete (verified stays True).
-            return _install.InstallReadiness(
+            return InstallReadiness(
                 'partial',
                 True,
                 exit_codes.PARTIAL,
@@ -435,7 +410,7 @@ def _verify_install_readiness(
                 f'chunks); {unfinished_note}',
                 acceleration_repair,
             )
-        return _install.InstallReadiness(
+        return InstallReadiness(
             'ready',
             True,
             0,
@@ -448,7 +423,7 @@ def _verify_install_readiness(
             if corpus_applicable is True
             else 'workspace indexability could not be proven; refusing a memory-ready verdict'
         )
-        return _install.InstallReadiness(
+        return InstallReadiness(
             'failed',
             False,
             exit_codes.FAILED,
@@ -456,7 +431,7 @@ def _verify_install_readiness(
             _install_retry_command(opts),
         )
     if unfinished_note:
-        return _install.InstallReadiness(
+        return InstallReadiness(
             'partial',
             True,
             exit_codes.PARTIAL,
@@ -464,7 +439,7 @@ def _verify_install_readiness(
             f'{unfinished_note}',
             acceleration_repair,
         )
-    return _install.InstallReadiness(
+    return InstallReadiness(
         'memory-ready',
         True,
         0,
@@ -494,14 +469,7 @@ def _unfinished_acceleration_repair() -> str:
     return 'daecore update --accelerator auto'
 
 
-def _pending_install_reconciliations(config) -> tuple:
-    """Return the live stored-vs-package reconciliation plan without mutation."""
-    from daecore.reconcile import plan_current
-
-    return plan_current(config)
-
-
-def _wait_for_install_convergence(config) -> tuple[bool, str]:
+def _check_install_convergence(config) -> tuple[bool, str]:
     """One read-only fingerprint check before claiming install readiness.
 
     The install process never runs reconciliation here, and nothing runs it
@@ -510,9 +478,10 @@ def _wait_for_install_convergence(config) -> tuple[bool, str]:
     commands instead of turning install readiness into an implicit rebuild
     approval.
     """
-    import daecore.setup.install as _install
 
-    pending = _install._pending_install_reconciliations(config)
+    from daecore.reconcile import plan_current
+
+    pending = plan_current(config)
     if not pending:
         return True, 'stored fingerprints match the installed package'
     names = ', '.join(rule.name for rule in pending)

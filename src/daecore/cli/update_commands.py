@@ -284,32 +284,18 @@ def _installation_fenced_for_update() -> bool:
     return sentinel_state(scope='user') != 'enabled'
 
 
-@contextmanager
-def _isolated_setup_project():
-    """Give managed update one empty project context for setup probes/applies."""
-    from daecore.paths import home
-    from daecore.work import WorkArea
-
-    with WorkArea(home()).allocate('update-setup', reason='host integration verification finished') as work:
-        work.payload.mkdir()
-        yield str(work.payload)
-
-
 def _templates_current(daecore_exe: str) -> bool:
     """True when installation-owned host templates need no refresh.
 
-    Check the exact same empty project context that managed refresh applies.
-    Inheriting the launch directory made the probe see project instruction
-    files that update deliberately does not own, so every no-change update
-    repeated a no-op host refresh and never reached its true no-op result.
+    Setup's host inventory is entirely user scoped. Its check and apply use
+    the target runtime with no source Python overrides or temporary project.
     """
-    with _isolated_setup_project() as project_root:
-        proc = subprocess.run(
-            [daecore_exe, 'setup', '--check'],
-            cwd=project_root, capture_output=True, text=True,
-            encoding='utf-8', errors='replace',
-            env=_isolated_runtime_env(_update_convergence_env()),
-        )
+    proc = subprocess.run(
+        [daecore_exe, 'setup', '--check'],
+        capture_output=True, text=True,
+        encoding='utf-8', errors='replace',
+        env=_isolated_runtime_env(_update_convergence_env()),
+    )
     return proc.returncode == 0
 
 
@@ -573,19 +559,15 @@ def _refresh_host_configs(exe: str) -> int:
     and preserves surrounding user content; files without a Daecore marker are
     not overwritten. Both no-install healing and post-install refresh use this
     exact command so their ownership semantics cannot drift. Managed update is
-    installation-wide, not project-scoped, so resolve the ownership-backed
-    host plan from an empty temporary directory instead of inheriting the
-    operator's cwd.
+    installation-wide: the host inventory resolves only user-owned targets.
     """
-    with _isolated_setup_project() as project_root:
-        return _run(
-            [exe, 'setup', '--refresh-templates', '--yes', '--force'],
-            check=False,
-            quiet=True,
-            env=_update_convergence_env(),
-            isolated_python=True,
-            cwd=project_root,
-        )
+    return _run(
+        [exe, 'setup', '--refresh-templates', '--yes', '--force'],
+        check=False,
+        quiet=True,
+        env=_update_convergence_env(),
+        isolated_python=True,
+    )
 
 
 @contextmanager

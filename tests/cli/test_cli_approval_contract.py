@@ -138,22 +138,6 @@ def test_delegated_setup_and_install_surfaces_use_shared_output_boundaries() -> 
     assert not offenders, 'delegated CLI output bypasses term/data:\n' + '\n'.join(offenders)
 
 
-def test_install_setup_apply_consumes_the_exact_approved_subplan_object(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from daecore.setup import cli as setup_cli
-    from daecore.setup import install
-
-    approved_plan = type('Plan', (), {'has_actions': True})()
-    calls: list[object] = []
-    monkeypatch.setattr(
-        setup_cli,
-        'apply_setup_plan',
-        lambda plan, **_kwargs: calls.append(plan) or 0,
-    )
-
-    assert install._apply_resolved_setup_plan(approved_plan) == 0
-    assert calls == [approved_plan]
 
 
 def test_uninstall_parser_exposes_intent_specific_purge_token() -> None:

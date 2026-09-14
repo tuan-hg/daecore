@@ -1,10 +1,4 @@
-"""Install plan application: step runners and per-step apply functions.
-
-Sibling module of :mod:`daecore.setup.install`. The facade re-exports every
-name defined here, and bodies resolve patchable collaborators back through
-``daecore.setup.install`` at call time, so patches applied to the facade
-keep reaching the moved implementations.
-"""
+"""Install plan application: step runners and per-step apply functions."""
 from __future__ import annotations
 
 import argparse
@@ -12,19 +6,28 @@ import json
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+import daecore.setup.install.fs_safety as fs_safety
+import daecore.setup.install.native_memory as native_memory
+import daecore.setup.install.planning as planning
+import daecore.setup.install.readiness as readiness_steps
 from daecore import term
 from daecore.observability.rotate import append_with_rotation as _rotate_append
 from daecore.paths import home
-
-if TYPE_CHECKING:
-    from daecore.setup.install import (
-        InstallOptions,
-        RefreshInstallPlan,
-        RuntimeConfigPlan,
-        WorkspaceIntakePlan,
-    )
+from daecore.setup.hosts import HOST_INTEGRATIONS
+from daecore.setup.install.types import (
+    STEP_NAMES,
+    HostActivationReceipt,
+    InstallOptions,
+    InstallPlan,
+    InstallReadiness,
+    InstallResult,
+    RefreshInstallPlan,
+    RuntimeConfigPlan,
+    StepResult,
+    WorkspaceIntakePlan,
+)
 
 
 def _append_audit_log(entry: dict) -> None:
@@ -53,6 +56,7 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
     from daecore.cli import exit_codes
     from daecore.inference import profile as execution_profile
     from daecore.inference.accelerator import inspect_runtime_identity
+    from daecore.operations.runtime import yield_operation_admission
     from daecore.subprocesses import no_window_kwargs
 
     if plan.action not in ('record', 'activate', 'unfinished'):
@@ -167,7 +171,8 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
         f'Installing the {plan.label} runtime', stream=sys.stdout,
     ) as task:
         try:
-            completed = subprocess.run(command, check=False, **no_window_kwargs())
+            with yield_operation_admission():
+                completed = subprocess.run(command, check=False, **no_window_kwargs())
         except (OSError, subprocess.SubprocessError) as exc:
             task.stop('fail', detail=str(exc))
             return _unfinished(f'runtime transition could not start ({exc})')
@@ -188,11 +193,12 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
         active = execution_profile.load_state().record
         if active is not None and active.pending is not None:
             try:
-                completed = subprocess.run(
-                    [sys.executable, '-m', 'daecore.cli', 'refresh'],
-                    check=False,
-                    **no_window_kwargs(),
-                )
+                with yield_operation_admission():
+                    completed = subprocess.run(
+                        [sys.executable, '-m', 'daecore.cli', 'refresh'],
+                        check=False,
+                        **no_window_kwargs(),
+                    )
             except (OSError, subprocess.SubprocessError) as exc:
                 task.stop('fail', detail=str(exc))
                 return (
@@ -230,8 +236,7 @@ def _acceleration_profile_settled(profile_id: str | None) -> bool:
 
 def _apply_models_install_plan(plan: RuntimeConfigPlan) -> int:
     """Prepare the exact approved model ids without reloading configuration."""
-    import daecore.setup.install as _install
-    stale = _install._validate_runtime_config_plan(plan)
+    stale = planning._validate_runtime_config_plan(plan)
     if stale:
         term.step('fail', 'runtime config is stale', detail=stale, stream=sys.stderr)
         return 1
@@ -244,7 +249,6 @@ def _apply_models_install_plan(plan: RuntimeConfigPlan) -> int:
             connected=True,
         ),
         argparse.Namespace(config=None),
-        required_attrs=_install._CMD_MODELS_REQUIRED_ATTRS,
     )
 
 
@@ -361,6 +365,10 @@ def _apply_workspace_intake_plan(
         )
         return 0
     if plan.status == 'already-registered':
+        stale = planning._validate_workspace_intake_plan(plan)
+        if stale:
+            term.step('fail', 'workspace registration changed', detail=stale, stream=sys.stderr)
+            return 1
         term.step(
             'skip',
             'workspace already registered',
@@ -379,75 +387,15 @@ def _apply_workspace_intake_plan(
     return 1
 
 
-def _runtime_config_after_intake(runtime_config: RuntimeConfigPlan):
-    """Project the approved config onto the registry produced by intake.
-
-    Workspace registration is an approved predecessor action. Its only
-    downstream config effect is the derived global registry signature; model,
-    source, path, and environment choices remain the exact frozen values.
-    """
-    config = runtime_config.config
-    if config is None or not getattr(config, 'is_global', False):
-        return config
-    from daecore.workspace.registry import load_registry
-
-    registry = load_registry()
-    return _runtime_config_for_registry(runtime_config, registry)
-
-
-def _runtime_config_for_registry(runtime_config: RuntimeConfigPlan, registry):
-    """Project only the derived registry signature onto a frozen config."""
-    config = runtime_config.config
-    if config is None or not getattr(config, 'is_global', False):
-        return config
-    from daecore.config.loader import _compute_registry_signature
-    from daecore.storage import DEFAULT_RERANKER_MODEL
-
-    signature = _compute_registry_signature(
-        registry,
-        config.embedder_model,
-        getattr(config, 'reranker_model', DEFAULT_RERANKER_MODEL),
-        authority_geometry_hash=getattr(
-            config, 'authority_geometry_hash', None,
-        ),
-    )
-    if signature == config.registry_signature:
-        return config
-    return replace(config, registry_signature=signature)
-
-
 def _apply_refresh_install_plan(
     plan: RefreshInstallPlan | None,
     opts: InstallOptions,
 ) -> int:
-    """Apply the approved single-workspace refresh ceiling."""
-    try:
-        return _apply_refresh_install_plan_inner(plan, opts)
-    finally:
-        _cleanup_install_refresh_inputs(plan)
-
-
-def _cleanup_install_refresh_inputs(plan) -> None:
-    """Release an install plan's private source copies; safe after any branch."""
-    import daecore.setup.install as _install
-    refresh = getattr(plan, 'refresh', None)
-    if refresh is None and isinstance(plan, _install.RefreshInstallPlan):
-        refresh = plan
-    frozen_inputs = getattr(refresh, 'frozen_inputs', None)
-    if frozen_inputs is not None:
-        frozen_inputs.cleanup()
-
-
-def _apply_refresh_install_plan_inner(
-    plan: RefreshInstallPlan | None,
-    opts: InstallOptions,
-) -> int:
-    """Apply one plan while the wrapper owns snapshot cleanup."""
-    import daecore.setup.install as _install
+    """Refresh approved inputs; the enclosing install owns their lifetime."""
     if plan is None:
         term.step('skip', 'workspace refresh', detail='not planned', stream=sys.stdout)
         return 0
-    config_stale = _install._validate_runtime_config_plan(plan.runtime_config)
+    config_stale = planning._validate_runtime_config_plan(plan.runtime_config)
     if config_stale:
         term.step(
             'fail', 'runtime config is stale', detail=config_stale, stream=sys.stderr,
@@ -477,21 +425,11 @@ def _apply_refresh_install_plan_inner(
         )
         return 1
     if registry is None or registry.get(plan.workspace_id) is None:
-        if plan.action == 'skip-current':
-            term.step(
-                'fail',
-                'workspace registration changed after install approval',
-                detail='the approved current-index no-op is stale; rerun install',
-                stream=sys.stderr,
-            )
-            return 1
         term.step(
-            'skip',
-            'approved workspace is not registered',
-            detail='the approved registration did not complete; skipping refresh',
-            stream=sys.stdout,
+            'fail', 'workspace registration changed after install approval',
+            detail='the approved workspace is missing; rerun install', stream=sys.stderr,
         )
-        return 0
+        return 1
     if plan.registry is not None and registry != plan.registry:
         term.step(
             'fail',
@@ -536,7 +474,7 @@ def _apply_refresh_install_plan_inner(
             )
             return 1
     if plan.action == 'skip-current':
-        current_now, detail = _install._refresh_install_plan_currentness(plan)
+        current_now, detail, _indexable = planning._refresh_install_plan_currentness(plan)
         if not current_now:
             term.step(
                 'fail',
@@ -554,9 +492,9 @@ def _apply_refresh_install_plan_inner(
         return 0
 
     config = (
-        _runtime_config_for_registry(plan.runtime_config, plan.registry)
+        planning._runtime_config_for_registry(plan.runtime_config, plan.registry)
         if plan.registry is not None
-        else _runtime_config_after_intake(plan.runtime_config)
+        else planning._runtime_config_after_intake(plan.runtime_config)
     )
     # Refresh/indexer internals still emit a small amount of direct stderr.
     # Suspend the stdout lifecycle rail across the inherited command so those
@@ -572,34 +510,22 @@ def _apply_refresh_install_plan_inner(
             registry_override=plan.registry,
         )
     with term.suspend_live_output(stream=sys.stderr):
-        return _install._run_refresh(opts, **refresh_kwargs)
+        return _run_refresh(opts, **refresh_kwargs)
 
 
 def _run_refresh(
     opts: InstallOptions,
     *,
-    expected_workspace_id: str | None = None,
+    expected_workspace_id: str,
     config_override=None,
     connected: bool = False,
     workspace_config_overrides=None,
     registry_override=None,
 ) -> int:
     """Index only the install plan's approved workspace."""
-    import daecore.setup.install as _install
     from daecore.workspace.registry import load_registry
     from daecore.workspace.scope import workspace_at_root
 
-    if expected_workspace_id is None:
-        term.step(
-            'skip',
-            'approved workspace is not registered',
-            detail=(
-                'absorb declined or skipped; skipping refresh; run '
-                '`daecore absorb` to index this workspace'
-            ),
-            stream=sys.stdout,
-        )
-        return 0
     registry = load_registry()
     registered = workspace_at_root(registry, opts.project_root)
     if (
@@ -617,16 +543,9 @@ def _run_refresh(
         )
         return 1
     if registered is None:
-        term.step(
-            'skip',
-            'approved workspace is not registered',
-            detail=(
-                'absorb declined or skipped; skipping refresh; run '
-                '`daecore absorb` to index this workspace'
-            ),
-            stream=sys.stdout,
-        )
-        return 0
+        term.step('fail', 'approved workspace is no longer registered',
+                  detail='rerun install to approve the current workspace', stream=sys.stderr)
+        return 1
     from daecore.cli.retrieval_commands.refresh import cmd_refresh
     # Refresh resolves the workspace through the configuration authority;
     # workspace_root only selects WHICH registered workspace is rebuilt.
@@ -650,7 +569,6 @@ def _run_refresh(
     return _safe_call(
         lambda args: cmd_refresh(args, **refresh_kwargs),
         refresh_args,
-        required_attrs=_install._CMD_REFRESH_REQUIRED_ATTRS,
     )
 
 
@@ -659,8 +577,7 @@ def _apply_doctor_install_plan(
     runtime_config: RuntimeConfigPlan,
 ) -> int:
     """Produce current evidence, then render Doctor on the approved config."""
-    import daecore.setup.install as _install
-    stale = _install._validate_runtime_config_plan(runtime_config)
+    stale = planning._validate_runtime_config_plan(runtime_config)
     if stale:
         term.step('fail', 'runtime config is stale', detail=stale, stream=sys.stderr)
         return 1
@@ -676,7 +593,7 @@ def _apply_doctor_install_plan(
         config=None,
         project_root=opts.project_root,
     )
-    config = _runtime_config_after_intake(runtime_config)
+    config = planning._runtime_config_after_intake(runtime_config)
     # Install owns a live shared admission lease. Deep Doctor needs the
     # registered exclusive observation posture so the assurance monitor cannot
     # change its evidence subject midway through the campaign.
@@ -712,28 +629,18 @@ def _apply_doctor_install_plan(
             connected=True,
         ),
         doctor_args,
-        required_attrs=_install._CMD_DOCTOR_REQUIRED_ATTRS,
     )
 
 
-def _safe_call(fn, ns, *, required_attrs: tuple[str, ...] = ()) -> int:
+def _safe_call(fn, ns) -> int:
     """Coerce non-int return values to 0/1 so the orchestrator stays uniform.
 
     Strict policy:
-    - missing required Namespace attrs -> 1 + warn on stderr
+    - a command argument error -> 1 + warn on stderr
     - None  -> 0  (idiomatic "no explicit return == success")
     - int   -> int as-is
     - other -> 1 + warn on stderr (treat unexpected return as failure)
     """
-    missing = [name for name in required_attrs if not hasattr(ns, name)]
-    if missing:
-        term.step(
-            'warn',
-            f"step {getattr(fn, '__name__', fn)!r} received incomplete argparse namespace",
-            detail=f'missing {missing!r}; treating as failure',
-            stream=sys.stderr,
-        )
-        return 1
     try:
         rc = fn(ns)
     except AttributeError as exc:
@@ -755,3 +662,626 @@ def _safe_call(fn, ns, *, required_attrs: tuple[str, ...] = ()) -> int:
         stream=sys.stderr,
     )
     return 1
+
+
+def apply_install(plan: InstallPlan, *, flow) -> InstallResult:
+    """Apply this exact approved plan, verify it, and release its input copies."""
+    try:
+        return _apply_install(plan, flow=flow)
+    finally:
+        plan.close()
+
+
+def _apply_install(plan: InstallPlan, *, flow) -> InstallResult:
+    opts = plan.options
+    config_stale = planning._validate_runtime_config_plan(plan.runtime_config)
+    if config_stale:
+        detail = config_stale
+        term.step(
+            'fail',
+            'approved install plan is stale',
+            detail=f'{detail}; install made no changes',
+            stream=sys.stderr,
+        )
+        flow.finish(
+            'failed',
+            detail='approved install plan no longer matches disk; nothing changed',
+        )
+        return InstallResult(1)
+    filesystem_stale = fs_safety._validate_fs_install_plan(plan.fs, opts)
+    if filesystem_stale:
+        term.step('fail', 'filesystem safety refused install', detail=filesystem_stale, stream=sys.stderr)
+        flow.finish('failed', detail='filesystem safety changed; install made no changes')
+        return InstallResult(1)
+    workspace_stale = planning._validate_workspace_intake_plan(plan.workspace_intake)
+    if workspace_stale:
+        term.step(
+            'fail',
+            'approved workspace intake is stale',
+            detail=f'{workspace_stale}; install made no changes',
+            stream=sys.stderr,
+        )
+        flow.finish(
+            'failed',
+            detail='approved workspace intake no longer matches disk; nothing changed',
+        )
+        return InstallResult(1)
+    if plan.setup is not None:
+        from daecore.setup.cli import validate_setup_plan
+
+        setup_stale = validate_setup_plan(plan.setup)
+        if setup_stale:
+            term.step(
+                'fail',
+                'approved setup subplan is stale',
+                detail=f'{setup_stale}; install made no changes',
+                stream=sys.stderr,
+            )
+            flow.finish(
+                'failed',
+                detail='approved host plan no longer matches disk; nothing changed',
+            )
+            return InstallResult(1)
+    flow.stage('apply', 'Applying approved plan', detail='unchanged intent DAG')
+    authority_rc = _apply_authority_install_plan(plan.runtime_config)
+    if authority_rc != 0:
+        flow.finish('failed', detail='configuration authority was not provisioned')
+        return InstallResult(1)
+    # The notice is already on the preflight stage and in the printed plan;
+    # install applies nothing here, so a third rendering says nothing new.
+    results: list[StepResult] = []
+    fs_rc = fs_safety._apply_fs_install_plan(plan.fs)
+    results.append(StepResult(
+        name='filesystem',
+        status='ok' if fs_rc is None else 'failed',
+        rc=0 if fs_rc is None else fs_rc,
+    ))
+    if fs_rc is not None:
+        flow.finish('failed', detail='filesystem acknowledgement was not saved')
+        return InstallResult(1, steps=tuple(results))
+    approved_opts = replace(plan.options, yes=True)
+    from daecore.cli import exit_codes
+
+    def execute_step(name: str) -> StepResult:
+        _print_step_header(name)
+        acceleration_note: str | None = None
+        try:
+            if name == 'models':
+                # A runtime replacement cannot change this already-running
+                # Python process. Prepare the safe current profile first, then
+                # perform any required side-by-side acceleration after setup,
+                # intake, and refresh have finished. The candidate prepares
+                # its own exact models before it can activate. A record-only
+                # profile is published only after this preparation returns an
+                # accepted ready/degraded verdict; a hard model failure must
+                # not leave a success-shaped profile record behind.
+                rc = _apply_models_install_plan(plan.runtime_config)
+                if (
+                    plan.accelerator.action not in ('activate', 'unfinished')
+                    and rc in (0, exit_codes.PARTIAL)
+                ):
+                    acceleration_note = _apply_acceleration_install_plan(
+                        plan.accelerator, plan.runtime_config,
+                    )
+            elif name == 'absorb':
+                rc = _apply_workspace_intake_plan(plan.workspace_intake)
+            elif name == 'setup':
+                rc = _apply_resolved_setup_plan(
+                    plan.setup,
+                    allow_completed_uninstall=True,
+                )
+            elif name == 'refresh':
+                rc = _apply_refresh_install_plan(plan.refresh, approved_opts)
+            elif name == 'doctor':
+                rc = _apply_doctor_install_plan(
+                    approved_opts,
+                    plan.runtime_config,
+                )
+            else:
+                raise ValueError(f'unknown install step {name!r}')
+        except SystemExit as exc:
+            rc = int(exc.code) if isinstance(exc.code, int) else 1
+        except Exception as exc:  # noqa: BLE001 — surface anything as a step failure
+            term.step(
+                'fail',
+                f'step {name!r} raised',
+                detail=str(exc),
+                stream=sys.stderr,
+            )
+            return StepResult(name=name, status='failed', rc=1, note=str(exc))
+        if name == 'models' and acceleration_note is not None and rc in (
+            0, exit_codes.PARTIAL,
+        ):
+            # Core installation completed on the CPU floor, but the resolved
+            # accelerated profile did not: the whole install reports partial
+            # — automation must be able to distinguish this from a fully
+            # ready accelerated installation — and the note names the one
+            # exact repair command.
+            return StepResult(
+                name=name,
+                status='unfinished',
+                rc=0,
+                note=acceleration_note,
+            )
+        if name == 'models' and rc == exit_codes.PARTIAL:
+            # PARTIAL (4) is the preparation command's documented supported
+            # degradation (no reranker accelerator, classifier unstageable):
+            # search serves fusion order and stamping stays deterministic.
+            # The embedder — the only bundle later steps require — verified,
+            # so dependants proceed and the note carries the honest state.
+            return StepResult(
+                name=name,
+                status='advisory',
+                rc=0,
+                note='degraded: a documented model fallback is in effect',
+            )
+        if name == 'setup' and rc == 0:
+            preserved, refused = planning._install_setup_unmet_postconditions(plan.setup)
+            if refused:
+                return StepResult(
+                    name=name,
+                    status='failed',
+                    rc=1,
+                    note=(
+                        'selected host targets were refused because ownership '
+                        f'could not be proven: {", ".join(refused)}'
+                    ),
+                )
+            if preserved:
+                return StepResult(
+                    name=name,
+                    status='skipped',
+                    rc=4,
+                    note=(
+                        'approved preservation of customized host content: '
+                        f'{", ".join(preserved)}; rerun with --refresh-templates'
+                    ),
+                )
+        return StepResult(
+            name=name,
+            status='ok' if rc == 0 else 'failed',
+            rc=rc,
+        )
+
+    # Doctor is deliberately delayed until after the daemon + MCP proof so it
+    # checks the final live topology rather than a pre-start intermediate state.
+    for name in (step for step in STEP_NAMES if step != 'doctor'):
+        if name in opts.skip:
+            results.append(StepResult(name=name, status='skipped',
+                                       note='--skip flag'))
+            _print_step_skipped(name)
+            continue
+        blockers = planning._blocked_install_dependencies(plan, name, results)
+        if blockers:
+            detail = f'blocked by prerequisite: {", ".join(blockers)}'
+            results.append(StepResult(
+                name=name,
+                status='blocked',
+                rc=1,
+                note=detail,
+            ))
+            _print_step_blocked(name, blockers)
+            continue
+        results.append(execute_step(name))
+
+    absorb_result = next(
+        (result for result in results if result.name == 'absorb'),
+        None,
+    )
+    if (
+        plan.workspace_intake.status in {'register', 'error'}
+        and (
+            absorb_result is None
+            or absorb_result.status not in {'ok', 'advisory', 'unfinished'}
+        )
+    ):
+        results.append(StepResult(
+            name='native-memory',
+            status='blocked',
+            rc=1,
+            note='blocked because the approved workspace identity was not registered',
+        ))
+    else:
+        native_outcome = native_memory._apply_native_memory_plan(
+            plan.native_memory,
+            project_root=plan.options.project_root,
+        )
+        results.append(StepResult(
+            name='native-memory',
+            status='ok' if native_outcome.ok else 'failed',
+            rc=0 if native_outcome.ok else 1,
+            note=native_outcome.detail,
+        ))
+
+    if (
+        'models' not in opts.skip
+        and plan.accelerator.action in ('activate', 'unfinished')
+        and not any(result.status in {'failed', 'blocked'} for result in results)
+    ):
+        acceleration_note = _apply_acceleration_install_plan(
+            plan.accelerator, plan.runtime_config,
+        )
+        if acceleration_note is not None:
+            for index, result in enumerate(results):
+                if result.name == 'models':
+                    results[index] = StepResult(
+                        name='models',
+                        status='unfinished',
+                        rc=0,
+                        note=acceleration_note,
+                    )
+                    break
+
+    install_transaction_id, tombstone_error = readiness_steps._install_tombstone_for_readiness()
+    if 'doctor' not in opts.skip:
+        flow.stage(
+            'verify',
+            'Verifying live readiness',
+            detail='daemon -> MCP -> doctor',
+        )
+
+    dependency_blockers = list(
+        planning._blocked_install_dependencies(plan, 'daemon+mcp', results)
+    )
+    requested_skips = [
+        result.name for result in results if result.status == 'skipped'
+    ]
+    if 'doctor' in opts.skip:
+        requested_skips.append('doctor')
+    if dependency_blockers or requested_skips or tombstone_error is not None:
+        reasons: list[str] = []
+        if dependency_blockers:
+            reasons.append(
+                'blocked by prerequisite: '
+                f'{", ".join(dependency_blockers)}'
+            )
+        if requested_skips:
+            reasons.append(
+                'live readiness withheld by requested skip: '
+                f'{", ".join(requested_skips)}'
+            )
+        if tombstone_error is not None:
+            reasons.append('blocked by uninstall recovery')
+        detail = '; '.join(reasons)
+        results.append(StepResult(
+            name='daemon+mcp',
+            status='blocked',
+            rc=1,
+            note=detail,
+        ))
+        term.step('skip', 'daemon+mcp', detail=detail, stream=sys.stdout)
+    if 'doctor' in opts.skip:
+        results.append(StepResult(name='doctor', status='skipped', note='--skip flag'))
+        _print_step_skipped('doctor')
+
+    readiness = (
+        InstallReadiness(
+            'failed',
+            False,
+            1,
+            tombstone_error,
+            readiness_steps._install_retry_command(plan.options),
+        )
+        if tombstone_error is not None
+        else readiness_steps._verify_install_readiness(
+            plan.options,
+            results,
+            corpus_applicable=planning._install_corpus_applicability(plan),
+            runtime_config=plan.runtime_config,
+            install_transaction_id=install_transaction_id,
+        )
+    )
+    if not any(result.name == 'daemon+mcp' for result in results):
+        daemon_ok = (
+            readiness.status in {'ready', 'memory-ready'}
+            and readiness.verified
+            and readiness.exit_code == 0
+        )
+        if daemon_ok or (readiness.status == 'partial' and readiness.verified):
+            # An unfinished-acceleration partial still carries a COMPLETE
+            # daemon + MCP proof (readiness only downgrades the verdict), so
+            # the node records the truth: the daemon verified.
+            daemon_status, daemon_rc = 'ok', 0
+        elif readiness.status == 'partial':
+            # Live readiness was withheld, not disproven (a requested skip),
+            # so the node records the withheld state and the install exits
+            # PARTIAL — a 'failed' record here would collapse the
+            # automation-visible distinction between partial and a
+            # required-stage failure.
+            daemon_status, daemon_rc = 'blocked', 1
+        else:
+            daemon_status, daemon_rc = 'failed', 1
+        results.append(StepResult(
+            name='daemon+mcp',
+            status=daemon_status,
+            rc=daemon_rc,
+            note=readiness.detail,
+        ))
+
+    if 'doctor' not in opts.skip:
+        if readiness.status in {'ready', 'memory-ready'} and readiness.exit_code == 0:
+            doctor_blockers = planning._blocked_install_dependencies(
+                plan,
+                'doctor',
+                results,
+            )
+            if doctor_blockers:
+                doctor_result = StepResult(
+                    name='doctor',
+                    status='blocked',
+                    rc=1,
+                    note=(
+                        'blocked by prerequisite: '
+                        f'{", ".join(doctor_blockers)}'
+                    ),
+                )
+                _print_step_blocked('doctor', doctor_blockers)
+            else:
+                doctor_result = execute_step('doctor')
+        else:
+            doctor_result = StepResult(
+                name='doctor',
+                status='blocked',
+                rc=1,
+                note=f'blocked by live readiness: {readiness.status}',
+            )
+            _print_step_blocked('doctor', ('daemon+mcp',))
+        results.append(doctor_result)
+        if doctor_result.status == 'failed':
+            readiness = InstallReadiness(
+                'failed',
+                False,
+                1,
+                f'doctor exited {doctor_result.rc}; readiness not established',
+                'daecore doctor',
+            )
+
+    finalization = native_memory._finalize_orphaned_bundle(plan.orphan_manifest, readiness)
+    if finalization is not None and not finalization.ok:
+        readiness = InstallReadiness(
+            'failed',
+            readiness.verified,
+            1,
+            f'live readiness verified, but {finalization.detail}',
+            readiness_steps._install_retry_command(plan.options),
+        )
+    if (
+        install_transaction_id is not None
+        and readiness.status in {'ready', 'memory-ready'}
+        and readiness.exit_code == 0
+    ):
+        tombstone_error = readiness_steps._release_uninstall_tombstone_after_readiness(
+            install_transaction_id,
+        )
+        if tombstone_error is not None:
+            readiness = InstallReadiness(
+                'failed',
+                readiness.verified,
+                1,
+                tombstone_error,
+                readiness_steps._install_retry_command(plan.options),
+            )
+    host_activations = _build_host_activation_receipts(plan.setup, results)
+    _print_summary(
+        plan.options,
+        results,
+        readiness,
+        render_verdict=False,
+        host_activations=host_activations,
+    )
+    flow.finish(readiness.status, detail=readiness.detail)
+    return InstallResult(
+        1 if any(result.status == 'failed' for result in results) else readiness.exit_code,
+        steps=tuple(results), readiness=readiness, host_activations=host_activations,
+    )
+
+
+def _print_step_header(name: str) -> None:
+    # A lightweight step marker, not a second banner: the wordmark banner owns
+    # the one header for the whole command (the house one-header-per-verb
+    # style); each step is a `[name]` line above its delegated output. Install
+    # deliberately does not use `term.section` — that renders a titled band
+    # with a rule, which is for grouping many rows (doctor's checklist), not
+    # for introducing a single step's output.
+    term.step('info', f'[{name}]', stream=sys.stdout)
+
+
+def _print_step_skipped(name: str) -> None:
+    term.step('skip', name, detail='--skip flag', stream=sys.stdout)
+
+
+def _print_step_blocked(name: str, blockers: tuple[str, ...]) -> None:
+    term.step(
+        'skip',
+        name,
+        detail=f'blocked by prerequisite: {", ".join(blockers)}',
+        stream=sys.stdout,
+    )
+
+
+_HOST_ACTIVATION_LABELS = {
+    integration.key: integration.title for integration in HOST_INTEGRATIONS
+}
+
+_HOST_NEW_SESSION_ACTIONS = {
+    integration.key: f'start a new {integration.title} session'
+    for integration in HOST_INTEGRATIONS
+}
+
+def _host_plan_changes_configuration(setup_plan: Any, host_plan: Any) -> bool:
+    """Return whether successful apply changes startup-loaded host content."""
+    from daecore.setup.merge import MergeAction
+
+    changed_actions = {
+        MergeAction.CREATE,
+        MergeAction.MERGE_SECTION,
+        MergeAction.MERGE_KEYS,
+        MergeAction.STALE_REFRESH,
+    }
+    if any(item.merge_plan.action in changed_actions for item in host_plan.items):
+        return True
+    return bool(
+        (setup_plan.options.refresh_templates or setup_plan.options.force)
+        and any(
+            item.merge_plan.action is MergeAction.CUSTOMIZED
+            for item in host_plan.items
+        )
+    )
+
+
+def _build_host_activation_receipts(
+    setup_plan: Any | None,
+    results: list[StepResult],
+) -> tuple[HostActivationReceipt, ...]:
+    """Build one truthful activation facet per selected setup host.
+
+    The setup plan indicates whether startup-loaded configuration changed; it
+    does not indicate whether an external IDE or agent session reloaded it.
+    Install has no evidence that an external host session has reloaded it.
+    """
+    if setup_plan is None:
+        return ()
+    setup_result = next(
+        (result for result in results if result.name == 'setup'),
+        None,
+    )
+    receipts: list[HostActivationReceipt] = []
+    for host_plan in setup_plan.host_plans:
+        if not host_plan.enabled:
+            continue
+        host = host_plan.host
+        session_action = _HOST_NEW_SESSION_ACTIONS.get(
+            host,
+            f'start a new {host} session',
+        )
+        if setup_result is None or setup_result.status != 'ok':
+            customized_preserved = bool(
+                setup_result is not None
+                and setup_result.status == 'skipped'
+                and '--refresh-templates' in setup_result.note
+            )
+            receipts.append(HostActivationReceipt(
+                host=host,
+                activation='unknown',
+                evidence_class=(
+                    'customized_content_preserved'
+                    if customized_preserved
+                    else 'setup_failed'
+                    if setup_result is not None and setup_result.status == 'failed'
+                    else 'setup_not_applied'
+                ),
+                next_action=(
+                    f'run `daecore install --host {host} --refresh-templates`'
+                    if customized_preserved
+                    else f'rerun `daecore install --host {host}`'
+                ),
+            ))
+            continue
+        if _host_plan_changes_configuration(setup_plan, host_plan):
+            receipts.append(HostActivationReceipt(
+                host=host,
+                activation='restart_required',
+                evidence_class='configuration_changed',
+                next_action=session_action,
+            ))
+            continue
+        receipts.append(HostActivationReceipt(
+            host=host,
+            activation='unknown',
+            evidence_class='host_session_unobserved',
+            next_action=f'{session_action} and verify Daecore tools',
+        ))
+    return tuple(receipts)
+
+
+def _print_host_activation_receipts(
+    receipts: tuple[HostActivationReceipt, ...],
+) -> None:
+    """Render a compact, evidence-labelled host activation receipt."""
+    if not receipts:
+        return
+    term.step('info', 'host activation', stream=sys.stdout)
+    status_by_activation = {
+        'active': 'ok',
+        'restart_required': 'warn',
+        'unknown': 'info',
+    }
+    for receipt in receipts:
+        label = _HOST_ACTIVATION_LABELS.get(receipt.host, receipt.host)
+        term.step(
+            status_by_activation.get(receipt.activation, 'info'),
+            label,
+            detail=(
+                f'{receipt.activation} · {receipt.evidence_class} · '
+                f'{receipt.next_action}'
+            ),
+            persistent=True,
+            stream=sys.stdout,
+        )
+
+
+def _print_summary(
+    opts: InstallOptions,
+    results: list[StepResult],
+    readiness: InstallReadiness,
+    *,
+    render_verdict: bool = True,
+    host_activations: tuple[HostActivationReceipt, ...] = (),
+) -> None:
+    # No second banner — the wordmark banner owns the only header. A light step
+    # marker introduces the consolidated roll-up; the `✔`/`✗` summary footer
+    # below closes the command.
+    term.step('info', 'install summary', stream=sys.stdout)
+    _status_map = {
+        'ok': 'ok',
+        'advisory': 'warn',
+        'unfinished': 'warn',
+        'skipped': 'skip',
+        'blocked': 'skip',
+        'failed': 'fail',
+    }
+    for r in results:
+        term.step(
+            _status_map.get(r.status, 'info'),
+            r.name,
+            detail=(r.note or None),
+            stream=sys.stdout,
+        )
+    _print_host_activation_receipts(host_activations)
+    failed = [r for r in results if r.status == 'failed']
+    if failed or readiness.exit_code:
+        if render_verdict:
+            term.summary(
+                f'partial — {readiness.detail}',
+                ok=False,
+                stream=sys.stdout,
+            )
+        if readiness.retry_command:
+            term.fix_hint(readiness.retry_command, stream=sys.stdout)
+    elif readiness.status == 'partial':
+        if render_verdict:
+            term.summary(f'partial — {readiness.detail}', stream=sys.stdout)
+    elif readiness.status == 'memory-ready':
+        if render_verdict:
+            term.summary(f'memory-ready — {readiness.detail}', stream=sys.stdout)
+        term.step(
+            'info',
+            'next',
+            detail='add indexable workspace docs, then run `daecore refresh`',
+            persistent=True,
+            stream=sys.stdout,
+        )
+    else:
+        if render_verdict:
+            term.summary(
+                f'ready — {readiness.detail}',
+                stream=sys.stdout,
+            )
+        if 'setup' not in opts.skip:
+            term.step(
+                'info',
+                'host session',
+                detail='restart only already-open agent sessions to load changed MCP config',
+                persistent=True,
+                stream=sys.stdout,
+            )

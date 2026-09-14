@@ -1,45 +1,42 @@
-"""Install plan resolution: dependency freezing, step plan builders, validation.
-
-Sibling module of :mod:`daecore.setup.install`. The facade re-exports every
-name defined here, and bodies resolve patchable collaborators back through
-``daecore.setup.install`` at call time, so patches applied to the facade
-keep reaching the moved implementations.
-"""
+"""Install plan resolution: dependency freezing, step plan builders, validation."""
 from __future__ import annotations
 
 import hashlib
 import json
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+import daecore.setup.install.fs_safety as fs_safety
+import daecore.setup.install.native_memory as native_memory
 from daecore import term
-
-if TYPE_CHECKING:
-    from daecore.setup.install import (
-        AcceleratorInstallPlan,
-        InstallOptions,
-        InstallPlan,
-        RefreshInstallPlan,
-        RuntimeConfigPlan,
-        StepResult,
-        WorkspaceIntakePlan,
-    )
+from daecore.setup.install.types import (
+    STEP_NAMES,
+    AcceleratorInstallPlan,
+    InstallOptions,
+    InstallPlan,
+    InstallPreparationError,
+    NativeMemoryPlan,
+    RefreshInstallPlan,
+    RuntimeConfigPlan,
+    StepResult,
+    WorkspaceIntakePlan,
+)
 
 
 def _freeze_install_dependencies(
     nodes: tuple[str, ...],
 ) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Freeze only edges whose endpoints exist in this selected plan."""
-    import daecore.setup.install as _install
     selected = set(nodes)
     return tuple(
         (
             node,
             tuple(
                 dependency
-                for dependency in _install._INSTALL_NODE_DEPENDENCIES.get(node, ())
+                for dependency in _INSTALL_NODE_DEPENDENCIES.get(node, ())
                 if dependency in selected
             ),
         )
@@ -135,13 +132,6 @@ def _resolve_setup_plan(opts: InstallOptions) -> tuple[Any | None, str | None]:
         return None, f'{type(exc).__name__}: {exc}'
 
 
-def _resolve_setup_hosts(opts: InstallOptions) -> tuple[tuple[str, ...], str | None]:
-    """Compatibility projection of the concrete install-time setup plan."""
-    import daecore.setup.install as _install
-    resolved, error = _install._resolve_setup_plan(opts)
-    if error or resolved is None:
-        return (), error
-    return resolved.selected_hosts, None
 
 
 def _print_install_plan(plan: InstallPlan) -> None:
@@ -255,7 +245,6 @@ def _resolve_acceleration_plan(options) -> AcceleratorInstallPlan:
     valid installation into no installation — while an EXPLICIT unsupported
     override is a plan-time refusal.
     """
-    import daecore.setup.install as _install
     from daecore.inference import profile as execution_profile
 
     requested = str(getattr(options, 'accelerator', 'auto') or 'auto')
@@ -263,7 +252,7 @@ def _resolve_acceleration_plan(options) -> AcceleratorInstallPlan:
     try:
         resolution = execution_profile.resolve_requested(requested)
     except execution_profile.ProfileNotSupported as exc:
-        return _install.AcceleratorInstallPlan(
+        return AcceleratorInstallPlan(
             action='refused',
             requested_mode=requested,
             requested_source=requested_source,
@@ -271,7 +260,7 @@ def _resolve_acceleration_plan(options) -> AcceleratorInstallPlan:
         )
     except Exception as exc:  # noqa: BLE001 - degrade to the visible floor
         floor = execution_profile.FLOOR_PROFILE
-        return _install.AcceleratorInstallPlan(
+        return AcceleratorInstallPlan(
             action='unfinished',
             requested_mode=requested,
             requested_source=requested_source,
@@ -306,7 +295,7 @@ def _resolve_acceleration_plan(options) -> AcceleratorInstallPlan:
             )
         )
     )
-    return _install.AcceleratorInstallPlan(
+    return AcceleratorInstallPlan(
         action=action,
         requested_mode=requested,
         requested_source=requested_source,
@@ -346,7 +335,6 @@ def _resolve_runtime_config_plan(
     repository ``daecore.toml`` is refused at first intake and never
     redirects this resolution.
     """
-    import daecore.setup.install as _install
     try:
         from daecore.config.loader import (
             _config_from_authority,
@@ -393,7 +381,7 @@ def _resolve_runtime_config_plan(
             storage.ALLOWED_RERANKER_MODELS,
             'reranker',
         )
-        return _install.RuntimeConfigPlan(
+        return RuntimeConfigPlan(
             config=config,
             source_path=source_path,
             source_exists=source_exists,
@@ -409,7 +397,7 @@ def _resolve_runtime_config_plan(
             )),
         )
     except Exception as exc:  # noqa: BLE001 - config failure is a hard preflight
-        return _install.RuntimeConfigPlan(
+        return RuntimeConfigPlan(
             refusal=f'{type(exc).__name__}: {exc}',
         )
 
@@ -418,10 +406,14 @@ def _validate_runtime_config_plan(plan: RuntimeConfigPlan) -> str | None:
     if plan.refusal:
         return plan.refusal
     if plan.source_path is None:
-        return None
+        return 'approved runtime configuration has no authority path'
     try:
+        from daecore.config.authority import authority_config_path
+
+        if authority_config_path().resolve() != plan.source_path:
+            return 'the Daecore home changed after approval'
         exists, content_hash, _payload = _read_path_preimage(plan.source_path)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         return f'could not validate runtime config: {exc}'
     approved_hashes = plan.approved_postimage_hashes or tuple(
         value for value in (plan.source_hash,) if value is not None
@@ -436,7 +428,6 @@ def _validate_runtime_config_plan(plan: RuntimeConfigPlan) -> str | None:
 
 def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
     """Resolve workspace identity and indexability without registering it."""
-    import daecore.setup.install as _install
     root = opts.project_root
     # Leftover repository-local files are refused, not imported. The path is
     # kept so apply can prove they remained absent after approval.
@@ -454,7 +445,7 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
     existing = load_registry()
     registered = workspace_at_root(existing, root)
     if registered is not None:
-        return _install.WorkspaceIntakePlan(
+        return WorkspaceIntakePlan(
             'already-registered',
             root,
             f'{display_label(registered, existing)} ({registered.root_path})',
@@ -488,7 +479,7 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
         if (root / name).exists()
     ]
     if leftover:
-        return _install.WorkspaceIntakePlan(
+        return WorkspaceIntakePlan(
             'error',
             root,
             'repository-local source configuration is no longer read: '
@@ -522,7 +513,7 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
             policy_hash=policy.policy_hash,
         )
     except Exception as exc:  # noqa: BLE001
-        return _install.WorkspaceIntakePlan(
+        return WorkspaceIntakePlan(
             'error',
             root,
             f'convention discovery failed: {exc}',
@@ -541,10 +532,10 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
             ignore_patterns=(),
         )
     except Exception as exc:  # noqa: BLE001 - postimage must be approval-safe
-        return _install.WorkspaceIntakePlan(
+        return WorkspaceIntakePlan(
             'error', root, f'workspace intake postimage is invalid: {exc}',
         )
-    return _install.WorkspaceIntakePlan(
+    return WorkspaceIntakePlan(
         'register',
         root,
         (
@@ -574,6 +565,14 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
 
 def _validate_workspace_intake_plan(plan: WorkspaceIntakePlan) -> str | None:
     """Verify every approved intake input and required absence before writing."""
+    if plan.status in {'register', 'already-registered'}:
+        from daecore.workspace.registry import load_registry
+
+        try:
+            if plan.registry is None or load_registry() != plan.registry:
+                return 'workspace registry changed after approval'
+        except (OSError, ValueError) as exc:
+            return f'could not validate workspace registry: {exc}'
     if plan.status != 'register':
         return None
     for label, path, expected_exists, expected_hash in (
@@ -606,19 +605,20 @@ def _validate_workspace_intake_plan(plan: WorkspaceIntakePlan) -> str | None:
 
 def _refresh_install_plan_currentness(
     plan: RefreshInstallPlan,
-) -> tuple[bool, str]:
+) -> tuple[bool, str, bool | None]:
     """Prove whether install can skip a workspace rebuild without mutation.
 
     The proof is deliberately conservative: the serving generation must exist,
     its config/timestamp freshness check must pass, and this workspace's stored
     corpus source-path set must exactly match the currently resolved set. Any
     read or schema error resolves to a refresh, never to a false no-op.
+    Only a proved current result also establishes whether sources are present.
     """
     config = plan.runtime_config.config
     if config is None:
-        return False, 'runtime config is unavailable'
+        return False, 'runtime config is unavailable', None
     if plan.workspace_id is None:
-        return False, 'no workspace was approved for refresh'
+        return False, 'no workspace was approved for refresh', None
     try:
         from daecore import storage
         from daecore.retrieval.indexer import (
@@ -634,13 +634,13 @@ def _refresh_install_plan_currentness(
 
         serving = resolve_index_path(Path(config.index_path))
         if not serving.exists():
-            return False, 'no serving index exists'
+            return False, 'no serving index exists', None
         if _index_is_stale(config):
-            return False, 'serving index config or source timestamps are stale'
+            return False, 'serving index config or source timestamps are stale', None
         registry = load_registry()
         entry = registry.get(plan.workspace_id) if registry is not None else None
         if entry is None:
-            return False, 'workspace is not registered'
+            return False, 'workspace is not registered', None
         workspace_config = _resolve_workspace_config(
             entry,
             embedder_model=config.embedder_model,
@@ -648,7 +648,7 @@ def _refresh_install_plan_currentness(
             manifest_index_path=serving,
         )
         if workspace_config is None:
-            return False, 'workspace source set could not be resolved'
+            return False, 'workspace source set could not be resolved', None
         current_file_map = _current_source_file_map(workspace_config)
         current_paths = set(current_file_map)
         # Install runs beside a serving daemon, whose WAL is live. Read the
@@ -679,7 +679,7 @@ def _refresh_install_plan_currentness(
         finally:
             conn.close()
         if indexed_at is None:
-            return False, 'serving index freshness timestamp is unavailable'
+            return False, 'serving index freshness timestamp is unavailable', None
         indexed_paths = {str(row['source_path']) for row in rows}
         added = current_paths - indexed_paths
         removed = indexed_paths - current_paths
@@ -687,26 +687,26 @@ def _refresh_install_plan_currentness(
             return False, (
                 f'workspace source set changed '
                 f'(added={len(added)}, removed={len(removed)})'
-            )
+            ), None
         modified = 0
         for path in current_file_map.values():
             try:
                 if path.stat().st_mtime > indexed_at:
                     modified += 1
             except OSError:
-                return False, f'workspace source could not be revalidated: {path}'
+                return False, f'workspace source could not be revalidated: {path}', None
         if modified:
-            return False, f'{modified} workspace source file(s) changed after indexing'
+            return False, f'{modified} workspace source file(s) changed after indexing', None
         discovery_changed, discovery_detail = _new_discovery_inputs_since_indexed(
             workspace_config,
             stored_inventory=stored_discovery_inventory,
             inventory_fn=_discovery_candidate_inventory,
         )
         if discovery_changed:
-            return False, discovery_detail
-        return True, 'serving index already matches sources and config'
+            return False, discovery_detail, None
+        return True, 'serving index already matches sources and config', bool(current_paths)
     except Exception as exc:  # noqa: BLE001 - uncertainty requires refresh
-        return False, f'index currentness could not be proven: {type(exc).__name__}: {exc}'
+        return False, f'index currentness could not be proven: {type(exc).__name__}: {exc}', None
 
 
 def _new_discovery_inputs_since_indexed(
@@ -780,3 +780,388 @@ def _new_discovery_inputs_since_indexed(
             f'({detail})'
         )
     return False, ''
+
+
+_INSTALL_NODE_DEPENDENCIES: dict[str, tuple[str, ...]] = {
+    'filesystem': (),
+    'native-memory': ('filesystem',),
+    'models': ('filesystem',),
+    'setup': ('filesystem',),
+    'absorb': ('filesystem',),
+    'refresh': ('models', 'absorb'),
+    'daemon+mcp': ('models', 'setup', 'absorb', 'refresh', 'native-memory'),
+    'doctor': ('daemon+mcp',),
+}
+
+
+def prepare_install(opts: InstallOptions, *, flow) -> InstallPlan:
+    """Inspect and freeze one complete plan before any new approved mutation.
+
+    Prior uninstall recovery belongs to the command before this interface.
+    The returned source copies remain leased until application or plan.close().
+    """
+    fs_plan = fs_safety._resolve_fs_install_plan(opts)
+    if fs_plan.refusal:
+        flow.stage('preflight', 'Checking filesystem safety', detail='refused')
+        term.step(
+            'fail',
+            'filesystem safety preflight refused install',
+            detail=fs_plan.refusal.strip(),
+            stream=sys.stderr,
+        )
+        raise InstallPreparationError(1)
+    flow.stage('preflight', 'Checking filesystem safety', detail='passed')
+    # Adopt an orphaned memory bundle (from a prior `daecore uninstall`) BEFORE
+    # provisioning. Suppress the ordinary presence banner once adoption has
+    # already announced the restore.
+    orphan_manifest = native_memory._adopt_orphaned_bundle()
+    try:
+        native_memory._detect_and_report_memory_store(quiet=orphan_manifest is not None)
+    except Exception as exc:  # noqa: BLE001 - safety preflight fails closed
+        flow.stage('preflight', 'Checking memory-store compatibility', detail='refused')
+        term.step(
+            'fail',
+            'memory-store detection failed',
+            detail=f'{type(exc).__name__}: {exc}; nothing was changed',
+            stream=sys.stderr,
+        )
+        raise InstallPreparationError(1) from exc
+    flow.stage('preflight', 'Checking memory-store compatibility', detail='passed')
+
+    runtime_config = _resolve_runtime_config_plan(opts)
+    if runtime_config.refusal:
+        flow.stage('preflight', 'Validating runtime configuration', detail='refused')
+        term.step(
+            'fail', 'runtime config preflight failed',
+            detail=runtime_config.refusal, stream=sys.stderr,
+        )
+        raise InstallPreparationError(1)
+    flow.stage(
+        'preflight',
+        'Validating runtime configuration',
+        detail=f'{runtime_config.config.embedder_model}; authority validated',
+    )
+
+    # Resolve the execution profile only when the models lane is selected.
+    # The approval preview covers the later side-by-side transition too.
+    accelerator_needed = 'models' if 'models' not in opts.skip else None
+    accelerator_plan = (
+        _resolve_acceleration_plan(opts)
+        if accelerator_needed is not None
+        else AcceleratorInstallPlan()
+    )
+    if accelerator_plan.action == 'refused':
+        flow.stage(
+            'preflight',
+            'Resolving execution profile',
+            detail=accelerator_plan.notice or 'refused',
+        )
+        term.step(
+            'fail',
+            'requested accelerator is not supported on this machine',
+            detail=accelerator_plan.notice or '',
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore install --accelerator auto', stream=sys.stderr)
+        raise InstallPreparationError(2)
+    flow.stage(
+        'preflight',
+        'Resolving execution profile',
+        detail=accelerator_plan.notice or 'cpu profile',
+    )
+
+    if opts.interactive_host_selection:
+        flow.stage(
+            'resolved',
+            'Selecting agent hosts',
+            detail='space toggles selection · enter confirms',
+        )
+    setup_plan, setup_error = _resolve_setup_plan(opts)
+    if setup_error:
+        flow.stage('preflight', 'Checking host setup', detail='refused')
+        term.step(
+            'fail',
+            'setup preflight failed',
+            detail=setup_error,
+            stream=sys.stderr,
+        )
+        raise InstallPreparationError(1)
+    setup_hosts = setup_plan.selected_hosts if setup_plan is not None else ()
+
+    workspace_plan = (
+        WorkspaceIntakePlan('skipped', opts.project_root, '--skip flag')
+        if 'absorb' in opts.skip
+        else _resolve_workspace_intake_plan(opts)
+    )
+    # Native source selection is intentionally separate from binary approval.
+    # It resolves against the prospective registry but stays read-only until
+    # the whole plan below is approved.
+    native_registry = workspace_plan.registry
+    if workspace_plan.status == 'register' and workspace_plan.entry is not None:
+        from daecore.workspace.registry import project_registry_with_entry
+
+        native_registry, _ = project_registry_with_entry(
+            workspace_plan.registry,
+            workspace_plan.entry,
+        )
+    native_plan = (
+        NativeMemoryPlan()
+        if workspace_plan.status == 'error'
+        else native_memory._resolve_native_memory_plan(opts, registry=native_registry)
+    )
+    if (
+        workspace_plan.status == 'register'
+        and workspace_plan.projected_authority_payload is not None
+    ):
+        import hashlib
+
+        base_payload = runtime_config.authority_payload
+        if base_payload is None:
+            flow.stage(
+                'preflight',
+                'Checking configuration authority',
+                detail='refused',
+            )
+            term.step(
+                'fail',
+                'configuration authority preflight failed',
+                detail='approved base authority bytes are unavailable',
+                stream=sys.stderr,
+            )
+            raise InstallPreparationError(1)
+        projected_hash = hashlib.sha256(
+            workspace_plan.projected_authority_payload
+        ).hexdigest()
+        base_hash = hashlib.sha256(base_payload).hexdigest()
+        runtime_config = replace(
+            runtime_config,
+            approved_postimage_hashes=tuple(dict.fromkeys((
+                *runtime_config.approved_postimage_hashes,
+                base_hash,
+                projected_hash,
+            ))),
+        )
+        workspace_plan = replace(
+            workspace_plan,
+            intake_authority_existed=True,
+            intake_authority_hash=(
+                workspace_plan.authority_hash
+                if workspace_plan.authority_existed
+                else base_hash
+            ),
+        )
+    refresh_plan = None
+    if 'refresh' not in opts.skip:
+        from daecore.workspace.registry import load_registry as _load_registry
+        from daecore.workspace.scope import workspace_at_root as _at_root
+
+        # The refresh leg targets exactly the workspace this install will
+        # register (or the one already registered at this root). Identity comes
+        # from the intake plan rather than from a second derivation, so approval
+        # and apply name the same workspace.
+        _registered = _at_root(_load_registry(), opts.project_root)
+        refresh_workspace_id = (
+            _registered.workspace_id if _registered is not None
+            else (
+                workspace_plan.entry.workspace_id
+                if (
+                    workspace_plan.entry is not None
+                    and workspace_plan.indexable is not False
+                )
+                else None
+            )
+        )
+        refresh_plan = RefreshInstallPlan(
+            root=opts.project_root,
+            workspace_id=refresh_workspace_id,
+            runtime_config=runtime_config,
+        )
+        refresh_current, refresh_detail, current_indexable = _refresh_install_plan_currentness(
+            refresh_plan,
+        )
+        if current_indexable is not None:
+            workspace_plan = replace(workspace_plan, indexable=current_indexable)
+        refresh_plan = replace(
+            refresh_plan,
+            action='skip-current' if refresh_current else 'refresh',
+            detail=refresh_detail,
+        )
+        if refresh_plan.action == 'refresh':
+            from daecore.retrieval.indexer import _workspace_refresh_requires_global
+            from daecore.setup.refresh_snapshot import resolve_frozen_refresh_inputs
+            from daecore.workspace.registry import Registry, load_registry
+
+            registry = load_registry()
+            intake_entry = workspace_plan.entry
+            if (
+                intake_entry is not None
+                and workspace_plan.status == 'register'
+                and registry.get(intake_entry.workspace_id) is None
+            ):
+                registry = Registry(
+                    workspaces=(*registry.workspaces, intake_entry),
+                    registry_version=registry.registry_version,
+                )
+            target_entry = (
+                registry.get(refresh_plan.workspace_id)
+                if refresh_plan.workspace_id is not None
+                else None
+            )
+            if target_entry is not None:
+                projected_config = _runtime_config_for_registry(runtime_config, registry)
+                global_build = _workspace_refresh_requires_global(
+                    projected_config,
+                    registry,
+                    refresh_plan.workspace_id,
+                )
+                if not global_build and target_entry.disabled:
+                    # A scoped refresh for a disabled workspace would be
+                    # refused by the build core; skip the refresh leg rather
+                    # than freeze a root the operator turned off. (The
+                    # dispatch fence normally refuses earlier via the mirror;
+                    # this covers mirror drift. A due GLOBAL rebuild still
+                    # runs below — its enabled-only freeze excludes the
+                    # disabled target on its own.)
+                    term.step(
+                        'skip',
+                        'index refresh skipped',
+                        detail=(
+                            f'workspace {target_entry.display_name} is '
+                            f'disabled — re-enable with `daecore enable '
+                            f'{target_entry.display_name}` and run '
+                            f'`daecore refresh`'
+                        ),
+                        stream=sys.stderr,
+                    )
+                    target_entry = None
+            if target_entry is not None:
+                # A global refresh freezes sources for ENABLED workspaces only:
+                # the build excludes disabled ones, and resolving a disabled
+                # (possibly broken or unplugged) root here would walk it — and
+                # fail the whole install — for a workspace that contributes
+                # nothing to the published generation.
+                workspace_ids = tuple(
+                    entry.workspace_id
+                    for entry in (
+                        registry.enabled_workspaces()
+                        if global_build
+                        else (target_entry,)
+                    )
+                )
+                try:
+                    with term.task(
+                        'Freezing approved refresh sources',
+                        stream=sys.stderr,
+                    ):
+                        frozen_inputs = resolve_frozen_refresh_inputs(
+                            registry,
+                            workspace_ids,
+                            embedder_model=projected_config.embedder_model,
+                            authority_payload=(
+                                workspace_plan.projected_authority_payload
+                                if workspace_plan.status == 'register'
+                                else runtime_config.authority_payload
+                            ),
+                        )
+                except Exception as exc:  # noqa: BLE001 - approval must fail closed
+                    flow.stage(
+                        'preflight',
+                        'Verifying refresh source snapshot',
+                        detail='refused',
+                    )
+                    term.step(
+                        'fail',
+                        'refresh source snapshot failed',
+                        detail=f'{type(exc).__name__}: {exc}',
+                        stream=sys.stderr,
+                    )
+                    raise InstallPreparationError(1) from exc
+                source_stores = tuple(
+                    config.discovery_content_snapshot_store
+                    for config in frozen_inputs.workspace_configs.values()
+                )
+                if any(store is None or not store.has_source_plan for store in source_stores):
+                    frozen_inputs.cleanup()
+                    term.step('fail', 'approved workspace source snapshot is incomplete', stream=sys.stderr)
+                    raise InstallPreparationError(1)
+                workspace_plan = replace(workspace_plan, indexable=any(store.source_inventory for store in source_stores))
+                refresh_plan = replace(
+                    refresh_plan,
+                    registry=registry,
+                    workspace_configs=tuple(frozen_inputs.workspace_configs.items()),
+                    frozen_inputs=frozen_inputs,
+                    build_mode='global' if global_build else 'scoped',
+                    detail=(
+                        f'{refresh_plan.detail}; frozen {len(workspace_ids)} '
+                        f'workspace source plan(s)'
+                    ),
+                )
+    if refresh_plan is not None and workspace_plan.indexable is False:
+        from daecore.storage.index_generations import resolve_index_path
+
+        if not resolve_index_path(runtime_config.config.index_path).exists():
+            refresh_plan = replace(refresh_plan, workspace_id=None, detail='no indexable content or previous index')
+    resolved_opts = replace(opts, host=setup_hosts)
+    selected_steps = tuple(name for name in STEP_NAMES if name not in opts.skip)
+    nodes: tuple[str, ...] = ('filesystem', 'native-memory')
+    nodes += tuple(
+        name
+        for name in selected_steps
+        if name != 'doctor'
+    )
+    nodes += ('daemon+mcp',)
+    if 'doctor' in selected_steps:
+        nodes += ('doctor',)
+    dependencies = _freeze_install_dependencies(nodes)
+    plan = InstallPlan(
+        options=resolved_opts,
+        fs=fs_plan,
+        runtime_config=runtime_config,
+        accelerator=accelerator_plan,
+        native_memory=native_plan,
+        orphan_manifest=orphan_manifest,
+        setup=setup_plan,
+        setup_hosts=setup_hosts,
+        workspace_intake=workspace_plan,
+        refresh=refresh_plan,
+        nodes=nodes,
+        dependencies=dependencies,
+    )
+    return plan
+
+
+def _runtime_config_after_intake(runtime_config: RuntimeConfigPlan):
+    """Project the approved config onto the registry produced by intake.
+
+    Workspace registration is an approved predecessor action. Its only
+    downstream config effect is the derived global registry signature; model,
+    source, path, and environment choices remain the exact frozen values.
+    """
+    config = runtime_config.config
+    if config is None or not getattr(config, 'is_global', False):
+        return config
+    from daecore.workspace.registry import load_registry
+
+    registry = load_registry()
+    return _runtime_config_for_registry(runtime_config, registry)
+
+
+def _runtime_config_for_registry(runtime_config: RuntimeConfigPlan, registry):
+    """Project only the derived registry signature onto a frozen config."""
+    config = runtime_config.config
+    if config is None or not getattr(config, 'is_global', False):
+        return config
+    from daecore.config.loader import _compute_registry_signature
+    from daecore.storage import DEFAULT_RERANKER_MODEL
+
+    signature = _compute_registry_signature(
+        registry,
+        config.embedder_model,
+        getattr(config, 'reranker_model', DEFAULT_RERANKER_MODEL),
+        authority_geometry_hash=getattr(
+            config, 'authority_geometry_hash', None,
+        ),
+    )
+    if signature == config.registry_signature:
+        return config
+    return replace(config, registry_signature=signature)

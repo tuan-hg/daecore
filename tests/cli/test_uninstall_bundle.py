@@ -21,11 +21,6 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
 from daecore.setup import uninstall  # noqa: E402
 
 # --------------------------------------------------------------------------
@@ -772,7 +767,6 @@ def test_custody_cleanup_gates_foreign_shaped_keystore_and_manifest(tmp_path):
 
 
 def test_adopt_announces_and_retains_manifest_until_readiness(tmp_path, monkeypatch, capsys):
-    from daecore.setup import install
     home = tmp_path / '.daecore'
     home.mkdir()
     uninstall.write_orphaned_manifest(
@@ -780,7 +774,7 @@ def test_adopt_announces_and_retains_manifest_until_readiness(tmp_path, monkeypa
         created_at='2026-07-09T08:00:00+00:00',
     )
     monkeypatch.setattr(uninstall, 'home', lambda: home)
-    assert install._adopt_orphaned_bundle() is not None
+    assert _prepare_bundle_adoption(home, monkeypatch) is not None
     out = capsys.readouterr().out
     assert 'restored memory store' in out
     assert '7 records' in out
@@ -789,15 +783,13 @@ def test_adopt_announces_and_retains_manifest_until_readiness(tmp_path, monkeypa
 
 
 def test_adopt_no_manifest_returns_none(tmp_path, monkeypatch):
-    from daecore.setup import install
     home = tmp_path / '.daecore'
     home.mkdir()
     monkeypatch.setattr(uninstall, 'home', lambda: home)
-    assert install._adopt_orphaned_bundle() is None
+    assert _prepare_bundle_adoption(home, monkeypatch) is None
 
 
 def test_adopt_null_count_omits_number(tmp_path, monkeypatch, capsys):
-    from daecore.setup import install
     home = tmp_path / '.daecore'
     home.mkdir()
     uninstall.write_orphaned_manifest(
@@ -805,7 +797,7 @@ def test_adopt_null_count_omits_number(tmp_path, monkeypatch, capsys):
         created_at='2026-07-09T08:00:00+00:00',
     )
     monkeypatch.setattr(uninstall, 'home', lambda: home)
-    install._adopt_orphaned_bundle()
+    _prepare_bundle_adoption(home, monkeypatch)
     out = capsys.readouterr().out
     assert 'restored memory store' in out
     assert 'prior memory' in out  # no fabricated count when unavailable
@@ -1307,7 +1299,6 @@ def test_false_stop_is_safe_only_when_the_singleton_lock_is_proven_absent(
 def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
     """The unit of correctness: uninstall → bundle → install adopts it."""
     from daecore.cli import setup_commands
-    from daecore.setup import install
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     monkeypatch.setattr(uninstall, 'home', lambda: home)
@@ -1321,7 +1312,7 @@ def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     assert uninstall.read_orphaned_manifest(home) is not None
     # Install announces it but retains recovery evidence until live readiness.
-    assert install._adopt_orphaned_bundle() is not None
+    assert _prepare_bundle_adoption(home, monkeypatch) is not None
     out = capsys.readouterr().out
     assert 'restored memory store' in out
     assert uninstall.read_orphaned_manifest(home) is not None
@@ -1556,3 +1547,21 @@ def test_cmd_uninstall_purge_removes_owned_keystore_and_manifest(
 
     assert rc == 0
     assert not home.exists()
+def _prepare_bundle_adoption(system_home, monkeypatch):
+    """Inspect the bundle through the same preparation interface as install."""
+    import io
+
+    from daecore import term
+    from daecore.setup import install
+    from daecore.setup.install.types import InstallOptions
+
+    monkeypatch.setenv('DAECORE_HOME', str(system_home))
+    with term.lifecycle('install test', stream=io.StringIO()) as flow:
+        plan = install.prepare_install(InstallOptions(
+            skip=frozenset(install.STEP_NAMES), yes=True, refresh_templates=False,
+            project_root=system_home.parent, host=('codex',), allow_editable_runtime=True,
+        ), flow=flow)
+        try:
+            return plan.orphan_manifest
+        finally:
+            plan.close()

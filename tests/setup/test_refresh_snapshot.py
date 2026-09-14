@@ -3,8 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from daecore import storage
 from daecore.admission.cascade import AdmissionReport, FileVerdict
@@ -16,10 +21,19 @@ from daecore.admission.discovery import (
 )
 from daecore.config import SourceConfig
 from daecore.parsers.auto import parse_auto_outcome
+from daecore.paths import home
 from daecore.retrieval import indexer
 from daecore.retrieval.workspace_resolution import _sources_to_manifest_data
 from daecore.setup import refresh_snapshot
+from daecore.work import WorkArea
 from daecore.workspace.registry import Registry, WorkspaceEntry
+
+
+@pytest.fixture
+def install_work():
+    with WorkArea(home()).allocate('install-refresh', reason='test plan is complete') as work:
+        work.payload.mkdir()
+        yield work
 
 
 def test_source_less_resolution_uses_the_approved_authority_document(
@@ -113,7 +127,7 @@ def test_admission_report_payload_round_trips_content_free_evidence(tmp_path: Pa
     assert "content" not in repr(payload).lower()
 
 
-def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path):
+def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path, install_work):
     workspace = tmp_path / "workspace"
     document = workspace / "docs" / "guide.md"
     document.parent.mkdir(parents=True)
@@ -154,8 +168,8 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
         prototype_fingerprint="prototype-set",
         embedder_fingerprint="test-embedder",
     )
-    bundle = tmp_path / "bundle"
-    snapshot_dir = "workspace-snapshot"
+    bundle = install_work.payload
+    snapshot_dir = hashlib.sha256(b"ws-a").hexdigest()[:24]
     exported = snapshot_store.export_to(bundle / snapshot_dir)
     snapshot_store.close()
     registry = Registry(workspaces=(WorkspaceEntry(
@@ -224,5 +238,133 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
         assert summary.complete is True
         assert summary.admitted_files == 1
         assert summary.parser_files == 1
+    finally:
+        frozen.cleanup()
+
+
+def test_resolved_install_inputs_survive_their_producer_and_close_once():
+    frozen = refresh_snapshot.resolve_frozen_refresh_inputs(
+        Registry(), (), embedder_model='test-embedder', authority_payload=b'schema_version = 2\n',
+    )
+    root = frozen.root
+    try:
+        assert frozen.manifest_path.is_file()
+        results = WorkArea(home()).collect()
+        assert any(result.path == root.parent and result.status == 'deferred' for result in results)
+        assert root.is_dir()
+    finally:
+        frozen.cleanup()
+    assert not root.parent.exists()
+    frozen.cleanup()
+
+
+def test_install_work_is_collected_after_a_hard_exit():
+    script = '''
+import os
+from daecore.setup.refresh_snapshot import resolve_frozen_refresh_inputs
+from daecore.workspace.registry import Registry
+store = resolve_frozen_refresh_inputs(Registry(), (), embedder_model='test', authority_payload=b'schema_version = 2\\n')
+os._exit(57)
+'''
+    result = subprocess.run([sys.executable, '-c', script],
+                            env=os.environ.copy(), capture_output=True, text=True, timeout=30)
+    assert result.returncode == 57, result.stderr
+    results = WorkArea(home()).collect()
+    assert any(result.status == 'removed' for result in results), results
+    assert not tuple((home() / 'work').glob('install-refresh-*/payload'))
+
+
+def test_running_resolver_keeps_its_inputs_after_the_producing_scope_ends():
+    script = '''
+import sys
+from daecore.setup import refresh_snapshot
+def resolve(request, output):
+    print('ready', flush=True)
+    sys.stdin.readline()
+    assert request.is_file() and output.is_dir()
+refresh_snapshot._resolve_request = resolve
+raise SystemExit(refresh_snapshot.main(sys.argv[1:]))
+'''
+    child = None
+    try:
+        with WorkArea(home()).allocate('install-refresh', reason='producer finished') as work:
+            work.payload.mkdir()
+            request = work.payload / 'request.json'
+            request.write_text('{}')
+            child = subprocess.Popen(
+                [sys.executable, '-c', script, '--request', str(request), '--output', str(work.payload)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, env=os.environ.copy(),
+            )
+            assert child.stdout.readline().strip() == 'ready'
+        assert request.is_file()
+        assert any(row.path == work.path and row.status == 'deferred' for row in WorkArea(home()).collect())
+        _, error = child.communicate('\n', timeout=15)
+        assert child.returncode == 0, error
+        assert not work.path.exists()
+    finally:
+        if child is not None and child.poll() is None:
+            child.kill()
+            child.communicate(timeout=15)
+
+
+@pytest.mark.parametrize('field,value', [
+    ('snapshot_dir', '..'), ('workspace_id', 'ws-missing'), ('root_path', '/different-workspace'),
+])
+def test_frozen_workspace_identity_cannot_redirect_its_copies(tmp_path, install_work, field, value):
+    import shutil
+
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    registry = Registry(workspaces=(WorkspaceEntry(
+        workspace_id='ws-empty', display_name='empty', root_path=str(workspace),
+    ),))
+    frozen = refresh_snapshot.resolve_frozen_refresh_inputs(
+        registry, ('ws-empty',), embedder_model=storage.DEFAULT_EMBED_MODEL,
+        authority_payload=b'schema_version = 2\n[workspace."ws-empty".discovery]\ncascade = false\n',
+    )
+    try:
+        shutil.copytree(frozen.root, install_work.payload, dirs_exist_ok=True)
+        manifest_path = install_work.payload / 'manifest.json'
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest['workspaces'][0][field] = value
+        payload = json.dumps(manifest).encode()
+        manifest_path.write_bytes(payload)
+        with pytest.raises(ValueError, match='workspace'):
+            refresh_snapshot.load_frozen_refresh_inputs(
+                manifest_path, expected_sha256=hashlib.sha256(payload).hexdigest(),
+            )
+    finally:
+        frozen.cleanup()
+
+
+@pytest.mark.parametrize('invalid_source_data', [
+    {'schema_version': True, 'sources': []},
+    {'schema_version': 999, 'sources': []},
+    {'schema_version': 1, 'sources': None},
+])
+def test_an_empty_frozen_source_plan_still_requires_the_exact_source_format(tmp_path, install_work, invalid_source_data):
+    import shutil
+
+    root = tmp_path / 'empty-workspace'
+    root.mkdir()
+    registry = Registry(workspaces=(WorkspaceEntry(workspace_id='ws-empty', display_name='empty', root_path=str(root)),))
+    frozen = refresh_snapshot.resolve_frozen_refresh_inputs(
+        registry, ('ws-empty',), embedder_model=storage.DEFAULT_EMBED_MODEL,
+        authority_payload=b'schema_version = 2\n[workspace."ws-empty".discovery]\ncascade = false\n',
+    )
+    try:
+        assert frozen.workspace_configs['ws-empty'].sources == ()
+        # A decoder joins a live producing owner, as it does during resolve.
+        shutil.copytree(frozen.root, install_work.payload, dirs_exist_ok=True)
+        manifest_path = install_work.payload / 'manifest.json'
+        data = json.loads(manifest_path.read_bytes())
+        data['workspaces'][0]['sources'] = invalid_source_data
+        payload = json.dumps(data).encode()
+        manifest_path.write_bytes(payload)
+        with pytest.raises(ValueError, match='source declarations'):
+            refresh_snapshot.load_frozen_refresh_inputs(
+                manifest_path, expected_sha256=hashlib.sha256(payload).hexdigest(),
+            )
     finally:
         frozen.cleanup()

@@ -639,7 +639,6 @@
   "_collect_source_files",
   "_config_revision_gate",
   "_coresident_perf_not_degraded",
-  "_current_source_file_map",
   "_current_source_identities",
   "_default_ram_pct_fn",
   "_discard_generation",
@@ -654,7 +653,6 @@
   "_existing_index_is_populated",
   "_freeze_build_source_plan",
   "_index_is_stale",
-  "_indexed_at_threshold",
   "_indexed_source_paths",
   "_ingest_perf_sig",
   "_ingestion_entries_for_parse",
@@ -1021,51 +1019,7 @@
   "_run"
  ],
  "daecore.setup.install": [
-  "_adopt_orphaned_bundle",
-  "_apply_acceleration_install_plan",
-  "_apply_doctor_install_plan",
-  "_apply_fs_install_plan",
-  "_apply_models_install_plan",
-  "_apply_native_memory_plan",
-  "_apply_refresh_install_plan",
-  "_apply_resolved_setup_plan",
-  "_apply_workspace_intake_plan",
-  "_approve_install_plan",
-  "_build_host_activation_receipts",
-  "_detect_and_report_memory_store",
-  "_ensure_install_daemon",
-  "_finalize_orphaned_bundle",
-  "_install_corpus_applicability",
-  "_install_retry_command",
-  "_install_tombstone_for_readiness",
-  "_new_discovery_inputs_since_indexed",
-  "_pending_install_reconciliations",
-  "_print_summary",
-  "_probe_mcp_readiness",
-  "_prompt_native_memory_sources",
-  "_refresh_install_plan_currentness",
-  "_resolve_acceleration_plan",
-  "_resolve_fs_install_plan",
-  "_resolve_native_memory_plan",
-  "_resolve_runtime_config_plan",
-  "_resolve_setup_plan",
-  "_resolve_workspace_intake_plan",
-  "_run_install",
-  "_run_refresh",
-  "_safe_call",
-  "_validate_runtime_config_plan",
-  "_validate_workspace_intake_plan",
-  "_verify_install_readiness",
-  "_wait_for_install_convergence"
- ],
- "daecore.setup.install.apply": [
-  "_acceleration_profile_settled"
- ],
- "daecore.setup.install.fs_safety": [
-  "_run_fs_virtualization_preflight"
- ],
- "daecore.setup.install.readiness": [
-  "_result_metadata"
+  "_run_install"
  ],
  "daecore.setup.refresh_snapshot": [
   "_admission_from_payload",
