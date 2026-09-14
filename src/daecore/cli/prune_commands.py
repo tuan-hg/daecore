@@ -2,8 +2,8 @@
 
 Dry-run by default: prints the plan (path, class, age rationale, size) and
 touches nothing. `--apply` executes the plan; every deletion is appended to
-`~/.daecore/prune_audit.jsonl` (kept forever). Applying also checks interrupted
-work through the same collector used by the daemon.
+`~/.daecore/prune_audit.jsonl` (kept forever). Applying also checks checkpoints
+and interrupted work through the same owners used by the daemon.
 Canonical memory, history, and live serving assets remain protected.
 """
 from __future__ import annotations
@@ -29,7 +29,7 @@ def cmd_prune(args) -> int:
                   detail=f'{outcome.path}: {outcome.reason}', stream=sys.stderr)
     if not actions and not apply and not actions.outcomes:
         term.summary('nothing to prune in the file preview', ok=True, stream=sys.stdout)
-        term.step('info', 'Applying also checks interrupted work', stream=sys.stdout)
+        term.step('info', 'Applying also checks checkpoints and interrupted work', stream=sys.stdout)
         return exit_codes.OK
     total = sum(a.bytes for a in actions)
     unmeasured = sum(not a.size_known for a in actions)
@@ -43,7 +43,7 @@ def cmd_prune(args) -> int:
             stream=sys.stdout,
         )
     if not apply:
-        term.step('info', 'Applying also checks interrupted work', stream=sys.stdout)
+        term.step('info', 'Applying also checks checkpoints and interrupted work', stream=sys.stdout)
         term.summary(
             f"{'Partial preview: ' if actions.outcomes else ''}{len(actions)} artifact(s), {size_detail} of file data — "
             "re-run with --apply to prune",
@@ -57,12 +57,14 @@ def cmd_prune(args) -> int:
             detail=f'{len(actions)} artifact(s) · {size_detail}',
         )
         flow.stage('apply', 'Deleting superseded artifacts', detail='appending audit receipt')
+        from daecore.cli.common import artifact_cleanup_owners
         from daecore.memory.access_lock import store_access
         from daecore.storage.janitor import released_work
 
         report = execute_prune(
             actions, audit_path=owner_home / 'prune_audit.jsonl', backup_lease=store_access,
-            owner_collections=((owner_home / 'work', lambda: released_work(owner_home)),),
+            owner_collections=(*artifact_cleanup_owners(owner_home),
+                               (owner_home / 'work', lambda: released_work(owner_home))),
         )
         flow.stage(
             'verify',

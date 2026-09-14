@@ -112,6 +112,7 @@ def _start_scheduler(
         )
 
         def _prune_task():
+            from daecore.cli.common import artifact_cleanup_owners
             from daecore.inference.model.cache import collect_model_cache
             from daecore.memory.access_lock import store_access
             from daecore.paths import home
@@ -123,6 +124,7 @@ def _start_scheduler(
                 report = collect_disposable(
                     owner_home, index_paths=(Path(index_path),) if index_path else (),
                     backup_lease=store_access,
+                    owner_collections=artifact_cleanup_owners(owner_home),
                 )
                 if report.get('errors'):
                     failures.append(RuntimeError('; '.join(report['errors'])))

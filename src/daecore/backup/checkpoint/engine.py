@@ -6,15 +6,16 @@ import hashlib
 import hmac
 import json
 import os
-import shutil
+import re
 import threading
-import uuid
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from daecore._exclusive_lock import LockHeldError
 from daecore.assurance.events import AssuranceEventType
 from daecore.assurance.ledger import AssuranceLedger
 from daecore.backup.checkpoint.contracts import (
@@ -36,7 +37,7 @@ from daecore.backup.checkpoint.contracts import (
     retained_checkpoint_ids,
 )
 from daecore.backup.core import BackupRestoreError, backup_encrypted_store
-from daecore.memory.access_lock import store_access
+from daecore.memory.access_lock import StoreAccessBusyError, store_access
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
@@ -47,12 +48,15 @@ from daecore.storage.encrypted_meta_schema import validate_encrypted_meta_schema
 from daecore.storage.meta_store import open_meta_store
 from daecore.storage.schema import sha256_file
 from daecore.time_utils import utc_now
+from daecore.work import WorkArea, WorkError, WorkResult
 
 from .verify import (
     _GOVERNED_EXCLUDED_EVENT_TYPES,
     _META_GOVERNANCE_TABLES,
+    CheckpointInUse,
     _canonical_project_row_count,
     _verify_checkpoint,
+    checkpoint_access,
     load_manifest,
 )
 
@@ -61,6 +65,74 @@ _PROJECT_CHANGE_EXCLUSIONS = frozenset(
     {"daecore_meta", "projection_outbox", "runtime_state"}
 )
 _MAX_ENVELOPE_BYTES = 4 * 1024 * 1024
+_MAX_CHECKPOINT_CENSUS = 4096
+_CLEANUP_SECONDS = 2.0
+_LEGACY_MANAGED_SCRATCH = re.compile(
+    r'^\.cp-\d{8}T\d{12}Z-[0-9a-f]{12}-m\.(?:stage|prune)-[0-9a-f]{32}$'
+)
+
+
+def collect_checkpoint_artifacts(home: Path) -> tuple[WorkResult, ...]:
+    """Key-free cleanup of the managed ring and its former staging names.
+
+    Former creators used the canonical home lease before creating their exact
+    managed stage/prune names. Keep that exclusion during adoption; manual and
+    explicit destinations, unrecognized names, and linked trees are untouched.
+    """
+    from daecore.operations.context import require_operation_authority
+
+    require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+    engine = CanonicalCheckpointEngine(home, None)
+    results = []
+    try:
+        if engine._managed_boundary() is not None:
+            with store_access(home, operation='checkpoint cleanup', timeout_seconds=0):
+                boundary = engine._managed_boundary()
+                results.extend(engine._prune_managed(now=utc_now()))
+                deadline = time.monotonic() + _CLEANUP_SECONDS
+                attempted = 0
+                with os.scandir(engine.managed_root) as children:
+                    for child in children:
+                        if attempted >= 128 or time.monotonic() >= deadline:
+                            results.append(WorkResult(engine.managed_root, 'deferred', 'legacy checkpoint inspection budget exhausted'))
+                            break
+                        if not _LEGACY_MANAGED_SCRATCH.fullmatch(child.name):
+                            continue
+                        attempted += 1
+                        path = engine.managed_root / child.name
+                        try:
+                            info = path.lstat()
+                            if path.is_symlink() or getattr(info, 'st_file_attributes', 0) & 0x400 or not path.is_dir():
+                                results.append(WorkResult(path, 'retained', 'legacy scratch ownership is ambiguous'))
+                                continue
+                            with checkpoint_access(path, removing=True):
+                                if engine._managed_boundary() != boundary:
+                                    raise CheckpointError('managed checkpoint boundary changed during cleanup')
+                                with WorkArea.for_publication(home, path).allocate('checkpoint-scratch', reason='interrupted managed checkpoint scratch', reference=child.name) as work:
+                                    os.replace(path, work.payload)
+                                if work.cleanup is not None:
+                                    results.append(work.cleanup)
+                        except CheckpointInUse:
+                            results.append(WorkResult(path, 'deferred', 'checkpoint scratch has an active reader'))
+                        except LockHeldError:
+                            results.append(WorkResult(path, 'deferred', 'checkpoint work allocation is busy'))
+                        except FileNotFoundError:
+                            results.append(WorkResult(path, 'absent', 'checkpoint scratch was already removed'))
+                        except (OSError, CheckpointError, WorkError) as exc:
+                            results.append(WorkResult(path, 'failed', str(exc)))
+    except StoreAccessBusyError:
+        results.append(WorkResult(engine.managed_root, 'deferred', 'canonical state is in use'))
+    except (OSError, CheckpointError, WorkError) as exc:
+        results.append(WorkResult(engine.managed_root, 'failed', str(exc)))
+    # Read pins live in the existing independent verification space, not in
+    # canonical state. They carry no content and use the same lifetime rules.
+    from .verify import collect_verification_scratch
+
+    try:
+        results.extend(collect_verification_scratch())
+    except (OSError, CheckpointError, WorkError) as exc:
+        results.append(WorkResult(engine.managed_root, 'failed', f'verification scratch cleanup: {exc}'))
+    return tuple(results)
 
 
 @dataclass(frozen=True, slots=True)
@@ -466,11 +538,6 @@ def _checkpoint_id(trigger: CheckpointTrigger, created_at: datetime, source_dige
     return f"cp-{compact}-{source_digest[:12]}-{suffix}"
 
 
-def _remove_stage(path: Path) -> None:
-    if path.exists():
-        shutil.rmtree(path, ignore_errors=True)
-
-
 def _checkpoint_declares_current_schemas(path: Path) -> bool:
     """Whether this runtime can attempt the checkpoint's encrypted stores.
 
@@ -536,6 +603,7 @@ class CanonicalCheckpointEngine:
             if managed_root is not None
             else self.home / "recovery" / MANAGED_CHECKPOINT_DIRNAME
         )
+        self._default_managed_root = managed_root is None
         self._clock = clock
 
     def _now(self) -> datetime:
@@ -545,6 +613,20 @@ class CanonicalCheckpointEngine:
         if not self.home.exists():
             return contextlib.nullcontext()
         return store_access(self.home, operation="canonical checkpoint")
+
+    def _managed_boundary(self) -> tuple[tuple[int, int], ...] | None:
+        """Bind the owned ring, including parents below an implicitly chosen home."""
+        paths = (self.home / 'recovery', self.managed_root) if self._default_managed_root else (self.managed_root,)
+        identities = []
+        for path in paths:
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                return None
+            if path.is_symlink() or getattr(info, 'st_file_attributes', 0) & 0x400 or not path.is_dir():
+                raise CheckpointError('managed checkpoint boundary is linked or not a directory')
+            identities.append((info.st_dev, info.st_ino))
+        return tuple(identities)
 
     def refresh_applicability(self) -> bool:
         """Set the durable one-way latch after first restorable state appears."""
@@ -817,58 +899,60 @@ class CanonicalCheckpointEngine:
         )
         source_verified = False
         resolved_id = checkpoint_id
-        stage = target_parent / f".{target.name}.stage-{uuid.uuid4().hex}"
         try:
-            if source is None:
-                source = _inspect_source(self.home, self.master_key)
-            source_verified = True
-            if resolved_id is None:
-                resolved_id = _checkpoint_id(trigger, created_at, source.source_digest)
-            _manifest, manifest_digest = self._build_stage(
-                stage,
-                source=source,
-                checkpoint_id=resolved_id,
-                created_at=created_at,
-                trigger=trigger,
-                expires_at=normalized_expiry,
-            )
-            verification = _verify_checkpoint(
-                stage,
-                master_key=self.master_key,
-                scratch_root=None,
-            )
-            # A fully built, independently verified checkpoint that has not been
-            # published. Dying here must leave the previous ring intact and the
-            # stage reclaimable, never a half-visible checkpoint.
-            crashpoint('checkpoint-verified-pre-publish')
-            self._publish(stage, target)
-            # The checkpoint directory is live but no ledger event names it.
-            # Dying here must not let a later read treat it as verified.
-            crashpoint('checkpoint-published-pre-event')
-            self._append_checkpoint_event(
-                AssuranceEventType.CHECKPOINT_CREATED,
-                checkpoint_id=resolved_id,
-                state="created",
-                manifest_digest=manifest_digest,
-            )
-            self._append_checkpoint_event(
-                AssuranceEventType.CHECKPOINT_VERIFIED,
-                checkpoint_id=resolved_id,
-                state="verified",
-                manifest_digest=manifest_digest,
-                evidence_digest=verification.evidence_digest,
-            )
-            return CheckpointResult(
-                path=target,
-                checkpoint_id=resolved_id,
-                manifest_digest=manifest_digest,
-                source_digest=source.source_digest,
-                meta_included=source.meta is not None,
-                project_count=len(source.projects),
-                record_count=source.record_count,
-                key_envelope_count=len(source.envelopes),
-                empty=not source.restorable,
-            )
+            area = WorkArea.for_publication(self.home, target)
+            with area.allocate('checkpoint', reason='unpublished checkpoint creation files') as work:
+                stage = work.payload
+                if source is None:
+                    source = _inspect_source(self.home, self.master_key)
+                source_verified = True
+                if resolved_id is None:
+                    resolved_id = _checkpoint_id(trigger, created_at, source.source_digest)
+                _manifest, manifest_digest = self._build_stage(
+                    stage,
+                    source=source,
+                    checkpoint_id=resolved_id,
+                    created_at=created_at,
+                    trigger=trigger,
+                    expires_at=normalized_expiry,
+                )
+                verification = _verify_checkpoint(
+                    stage,
+                    master_key=self.master_key,
+                    scratch_root=None,
+                )
+                # A fully built, independently verified checkpoint that has not been
+                # published. Dying here must leave the previous ring intact and the
+                # stage reclaimable, never a half-visible checkpoint.
+                crashpoint('checkpoint-verified-pre-publish')
+                self._publish(stage, target)
+                # The checkpoint directory is live but no ledger event names it.
+                # Dying here must not let a later read treat it as verified.
+                crashpoint('checkpoint-published-pre-event')
+                self._append_checkpoint_event(
+                    AssuranceEventType.CHECKPOINT_CREATED,
+                    checkpoint_id=resolved_id,
+                    state="created",
+                    manifest_digest=manifest_digest,
+                )
+                self._append_checkpoint_event(
+                    AssuranceEventType.CHECKPOINT_VERIFIED,
+                    checkpoint_id=resolved_id,
+                    state="verified",
+                    manifest_digest=manifest_digest,
+                    evidence_digest=verification.evidence_digest,
+                )
+                return CheckpointResult(
+                    path=target,
+                    checkpoint_id=resolved_id,
+                    manifest_digest=manifest_digest,
+                    source_digest=source.source_digest,
+                    meta_included=source.meta is not None,
+                    project_count=len(source.projects),
+                    record_count=source.record_count,
+                    key_envelope_count=len(source.envelopes),
+                    empty=not source.restorable,
+                )
         except CheckpointError as exc:
             failure_recorded = False
             if source_verified and resolved_id is not None:
@@ -900,8 +984,6 @@ class CanonicalCheckpointEngine:
             wrapped = CheckpointError(f"checkpoint creation failed: {exc}")
             wrapped.failure_recorded = failure_recorded
             raise wrapped from exc
-        finally:
-            _remove_stage(stage)
 
     def create_explicit(
         self,
@@ -931,66 +1013,109 @@ class CanonicalCheckpointEngine:
 
     def managed_inventory(self) -> tuple[CheckpointInventoryEntry, ...]:
         """Return every sealed checkpoint in the managed ring; ignore unknown files."""
-        if not self.managed_root.is_dir():
-            return ()
-        entries: list[CheckpointInventoryEntry] = []
-        try:
-            candidates = sorted(self.managed_root.iterdir(), key=lambda item: item.name)
-        except OSError as exc:
-            raise CheckpointError("managed checkpoint inventory is unreadable") from exc
-        for candidate in candidates:
-            if candidate.name.startswith(".") or not candidate.is_dir() or candidate.is_symlink():
-                continue
-            if not (candidate / MANIFEST_NAME).is_file():
-                continue
-            manifest, manifest_digest = load_manifest(candidate)
-            entries.append(
-                CheckpointInventoryEntry(
-                    checkpoint_id=str(manifest["checkpoint_id"]),
-                    path=candidate,
-                    created_at=parse_timestamp(manifest["created_at"], field="created_at"),
-                    manifest_digest=manifest_digest,
-                    source_digest=str(manifest["source_digest"]),
-                    expires_at=(
-                        None
-                        if manifest["expires_at"] is None
-                        else parse_timestamp(manifest["expires_at"], field="expires_at")
-                    ),
-                )
-            )
-        return tuple(
-            sorted(entries, key=lambda item: (item.created_at, item.checkpoint_id), reverse=True)
-        )
+        entries, outcomes = self._managed_inventory()
+        incomplete = [item.reason for item in outcomes if item.status in {'failed', 'deferred'}]
+        if incomplete:
+            raise CheckpointError('managed checkpoint inventory is incomplete: ' + '; '.join(incomplete))
+        return entries
 
-    def _prune_managed(self, *, now: datetime) -> None:
-        inventory = self.managed_inventory()
+    def _managed_inventory(self) -> tuple[tuple[CheckpointInventoryEntry, ...], tuple[WorkResult, ...]]:
+        """Keep retention evidence separate from excluded or unreadable artifacts."""
+        entries: list[CheckpointInventoryEntry] = []
+        outcomes = []
+        deadline = time.monotonic() + _CLEANUP_SECONDS
+        try:
+            if self._managed_boundary() is None:
+                return (), ()
+            candidates = []
+            with os.scandir(self.managed_root) as children:
+                for count, child in enumerate(children):
+                    if count >= _MAX_CHECKPOINT_CENSUS or time.monotonic() >= deadline:
+                        outcomes.append(WorkResult(self.managed_root, 'deferred', 'checkpoint inventory budget exhausted'))
+                        break
+                    candidates.append(self.managed_root / child.name)
+        except FileNotFoundError:
+            return (), ()
+        except (OSError, CheckpointError) as exc:
+            return (), (WorkResult(self.managed_root, 'failed', str(exc)),)
+        for candidate in sorted(candidates):
+            if time.monotonic() >= deadline:
+                outcomes.append(WorkResult(self.managed_root, 'deferred', 'checkpoint inventory budget exhausted'))
+                break
+            if candidate.name.startswith('.'):
+                continue
+            try:
+                info = candidate.lstat()
+                if candidate.is_symlink() or getattr(info, 'st_file_attributes', 0) & 0x400 or not candidate.is_dir():
+                    continue
+                if not (candidate / MANIFEST_NAME).is_file():
+                    continue
+                manifest, manifest_digest = load_manifest(candidate)
+                if manifest['trigger'] != CheckpointTrigger.MANAGED.value or candidate.name != manifest['checkpoint_id']:
+                    outcomes.append(WorkResult(candidate, 'retained', 'checkpoint does not belong to the managed ring'))
+                    continue
+                entries.append(
+                    CheckpointInventoryEntry(
+                        checkpoint_id=str(manifest['checkpoint_id']),
+                        path=candidate,
+                        created_at=parse_timestamp(manifest['created_at'], field='created_at'),
+                        manifest_digest=manifest_digest,
+                        source_digest=str(manifest['source_digest']),
+                        expires_at=(None if manifest['expires_at'] is None else
+                                    parse_timestamp(manifest['expires_at'], field='expires_at')),
+                    )
+                )
+            except FileNotFoundError:
+                outcomes.append(WorkResult(candidate, 'absent', 'checkpoint was already removed'))
+            except (OSError, CheckpointError, ValueError) as exc:
+                outcomes.append(WorkResult(candidate, 'failed', str(exc)))
+        return (tuple(sorted(entries, key=lambda item: (item.created_at, item.checkpoint_id), reverse=True)),
+                tuple(outcomes))
+
+    def _prune_managed(self, *, now: datetime) -> tuple[WorkResult, ...]:
+        """Release eligible artifacts; interrupted deletion stays retryable work."""
+        try:
+            boundary = self._managed_boundary()
+        except (OSError, CheckpointError) as exc:
+            return (WorkResult(self.managed_root, 'failed', str(exc)),)
+        inventory, outcomes = self._managed_inventory()
+        if any(item.status in {'failed', 'deferred'} for item in outcomes):
+            return outcomes
         keep = retained_checkpoint_ids(inventory, now=now)
         candidates = [item for item in inventory if item.checkpoint_id not in keep]
-        if not candidates:
-            return
-        root = self.managed_root.resolve(strict=True)
-        renamed: list[tuple[Path, Path]] = []
-        try:
-            for entry in candidates:
-                assert entry.path is not None
-                source = entry.path.resolve(strict=True)
-                if source.parent != root:
-                    raise CheckpointError("managed checkpoint prune escaped its ring")
-                hidden = root / f".{source.name}.prune-{uuid.uuid4().hex}"
-                os.replace(source, hidden)
-                renamed.append((source, hidden))
-        except BaseException:
-            for source, hidden in reversed(renamed):
-                if hidden.exists() and not source.exists():
-                    os.replace(hidden, source)
-            raise
-        for source, hidden in renamed:
+        results = list(outcomes)
+        deadline = time.monotonic() + _CLEANUP_SECONDS
+        for count, entry in enumerate(candidates):
+            if count >= 128 or time.monotonic() >= deadline:
+                results.append(WorkResult(self.managed_root, 'deferred', 'checkpoint cleanup budget exhausted'))
+                break
+            assert entry.path is not None
+            source = entry.path.absolute()
             try:
-                shutil.rmtree(hidden)
-            except BaseException:
-                if hidden.exists() and not source.exists():
-                    os.replace(hidden, source)
-                raise
+                if source.parent != self.managed_root.absolute() or source.is_symlink() or getattr(source.lstat(), 'st_file_attributes', 0) & 0x400:
+                    raise CheckpointError('managed checkpoint prune escaped its ring')
+                with checkpoint_access(source, removing=True):
+                    if self._managed_boundary() != boundary:
+                        results.append(WorkResult(source, 'changed', 'managed checkpoint boundary changed during retention'))
+                        continue
+                    _manifest, digest = load_manifest(source)
+                    if digest != entry.manifest_digest:
+                        results.append(WorkResult(source, 'changed', 'checkpoint changed during retention'))
+                        continue
+                    area = WorkArea.for_publication(self.home, source)
+                    with area.allocate('checkpoint-prune', reason='outside the managed checkpoint recovery ring', reference=entry.checkpoint_id) as work:
+                        os.replace(source, work.payload)
+                        from daecore.testing.crashpoints import crashpoint
+                        crashpoint('checkpoint-prune-detached')
+                    if work.cleanup is not None:
+                        results.append(work.cleanup)
+            except CheckpointInUse:
+                results.append(WorkResult(source, 'deferred', 'checkpoint has an active reader or restore plan'))
+            except LockHeldError:
+                results.append(WorkResult(source, 'deferred', 'checkpoint work allocation is busy'))
+            except (OSError, CheckpointError, WorkError) as exc:
+                results.append(WorkResult(source, 'failed', str(exc)))
+        return tuple(results)
 
     def maybe_create_managed(
         self,
@@ -1044,7 +1169,11 @@ class CanonicalCheckpointEngine:
                     checkpoint_id=checkpoint_id,
                     created_at=now,
                 )
-                self._prune_managed(now=now)
+                cleanup = self._prune_managed(now=now)
+                for outcome in cleanup:
+                    if outcome.status == 'failed':
+                        import logging
+                        logging.getLogger(__name__).warning('checkpoint cleanup pending: %s', outcome.reason)
                 return result
 
     def plan_explicit_restore(
@@ -1123,7 +1252,11 @@ class CanonicalCheckpointEngine:
                     checkpoint_id=checkpoint_id,
                     created_at=now,
                 )
-                self._prune_managed(now=now)
+                cleanup = self._prune_managed(now=now)
+                for outcome in cleanup:
+                    if outcome.status == 'failed':
+                        import logging
+                        logging.getLogger(__name__).warning('checkpoint cleanup pending: %s', outcome.reason)
                 return result
 
 

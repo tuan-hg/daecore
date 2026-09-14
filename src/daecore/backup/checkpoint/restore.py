@@ -23,7 +23,7 @@ from .contracts import (
     RestorePlan,
     digest_json,
 )
-from .verify import _verify_checkpoint, load_manifest
+from .verify import _verify_checkpoint, checkpoint_access, load_manifest
 
 
 def _canonical_state_exists(home: Path) -> bool:
@@ -171,37 +171,38 @@ def plan_restore(
     master_key: bytes | None,
 ) -> RestorePlan:
     """Resolve and prove the exact replacement before operator approval."""
-    root = Path(home)
-    source = Path(checkpoint)
-    manifest, manifest_digest = load_manifest(source)
-    _same_home_identity(root, manifest)
-    resolved_master = _checkpoint_master(source, manifest, master_key)
-    verification = _verify_checkpoint(
-        source,
-        master_key=resolved_master,
-        scratch_root=None,
-    )
-    preimage, generation, marker_count = _live_preimage(root, master_key)
-    identity = manifest['identity']
-    return RestorePlan(
-        path=source,
-        checkpoint_id=str(manifest['checkpoint_id']),
-        created_at=str(manifest['created_at']),
-        manifest_digest=manifest_digest,
-        destination_home=root,
-        destination_home_id=(
-            str(identity['home_id']) if identity['included'] else None
-        ),
-        live_preimage_digest=preimage,
-        erasure_generation=generation,
-        erasure_marker_count=marker_count,
-        meta_included=bool(manifest['canonical']['meta']['included']),
-        project_count=verification.project_count,
-        record_count=verification.record_count,
-        key_envelope_count=len(manifest['key_envelopes']),
-        custody_binding_required=(master_key is None and resolved_master is not None),
-        master_key=resolved_master,
-    )
+    with checkpoint_access(checkpoint):
+        root = Path(home)
+        source = Path(checkpoint)
+        manifest, manifest_digest = load_manifest(source)
+        _same_home_identity(root, manifest)
+        resolved_master = _checkpoint_master(source, manifest, master_key)
+        verification = _verify_checkpoint(
+            source,
+            master_key=resolved_master,
+            scratch_root=None,
+        )
+        preimage, generation, marker_count = _live_preimage(root, master_key)
+        identity = manifest['identity']
+        return RestorePlan(
+            path=source,
+            checkpoint_id=str(manifest['checkpoint_id']),
+            created_at=str(manifest['created_at']),
+            manifest_digest=manifest_digest,
+            destination_home=root,
+            destination_home_id=(
+                str(identity['home_id']) if identity['included'] else None
+            ),
+            live_preimage_digest=preimage,
+            erasure_generation=generation,
+            erasure_marker_count=marker_count,
+            meta_included=bool(manifest['canonical']['meta']['included']),
+            project_count=verification.project_count,
+            record_count=verification.record_count,
+            key_envelope_count=len(manifest['key_envelopes']),
+            custody_binding_required=(master_key is None and resolved_master is not None),
+            master_key=resolved_master,
+        )
 
 
 def _revalidate_plan(plan: RestorePlan) -> dict[str, Any]:
@@ -641,101 +642,102 @@ def _restore_checkpoint_owned(
     journal_id: str,
     fence: Any,
 ) -> CheckpointRestoreResult:
-    from daecore.testing.crashpoints import crashpoint
+    with checkpoint_access(plan.path):
+        from daecore.testing.crashpoints import crashpoint
 
-    home = plan.destination_home
-    checkpoint = plan.path
-    master_key = plan.master_key
-    manifest = _revalidate_plan(plan)
-    manifest_digest = plan.manifest_digest
-    # Restore always replaces the complete checkpointed state as one unit.
-    # Approving that replacement is the command surface's job, and it happens
-    # against a rendered plan before this fence is ever entered.
-    replaced_existing = _canonical_state_exists(home)
+        home = plan.destination_home
+        checkpoint = plan.path
+        master_key = plan.master_key
+        manifest = _revalidate_plan(plan)
+        manifest_digest = plan.manifest_digest
+        # Restore always replaces the complete checkpointed state as one unit.
+        # Approving that replacement is the command surface's job, and it happens
+        # against a rendered plan before this fence is ever entered.
+        replaced_existing = _canonical_state_exists(home)
 
-    from daecore.setup.fs_probe import read_virtualization_ack
-    from daecore.storage.fs_safety import ensure_active_store_fs
+        from daecore.setup.fs_probe import read_virtualization_ack
+        from daecore.storage.fs_safety import ensure_active_store_fs
 
-    ensure_active_store_fs(home, ack_present=read_virtualization_ack() is not None)
-    rollback_dir = backup_core._restore_rollback_dir(config, journal_id)
-    stage = backup_core._restore_stage_dir_path(config, journal_id)
-    try:
-        with backup_core._store_access_for(config, operation="store restore"):
-            try:
-                backup_core._snapshot_restore_targets(
-                    config,
-                    rollback_dir,
-                    journal_id=journal_id,
-                )
-                _prepare_stage(checkpoint, stage, manifest, master_key)
-                fence.mark_cutover()
-                fence.operation_context.require(
-                    Authority.CANONICAL_STORE,
-                    Effect.REPLACE,
-                )
-                fence.operation_context.require(Authority.KEY_MATERIAL, Effect.MUTATE)
-                _publish_stage(home, stage, manifest)
-                # Every declared file is in place but nothing has verified the
-                # live result. Dying here must not present an unverified home
-                # as a completed restore.
-                crashpoint('restore-published-pre-verify')
-                if plan.custody_binding_required:
-                    _bind_restored_custody(config, home, master_key)
-                record_count = _verify_live_state(home, manifest, master_key)
-                erasure_refused_count = _enforce_erasure_authority(
-                    config, home, master_key,
-                )
-                record_count -= erasure_refused_count
-                index_chunk_count = _rebuild_derived_index(
-                    config,
-                    required=(
-                        record_count > 0 or _derived_index_artifacts_exist(config)
-                    ),
-                )
-                _clear_breach_after_trusted_restore(home, master_key)
-            except BaseException as exc:
+        ensure_active_store_fs(home, ack_present=read_virtualization_ack() is not None)
+        rollback_dir = backup_core._restore_rollback_dir(config, journal_id)
+        stage = backup_core._restore_stage_dir_path(config, journal_id)
+        try:
+            with backup_core._store_access_for(config, operation="store restore"):
                 try:
-                    if (rollback_dir / "manifest.json").exists():
-                        fence.begin_rollback(
-                            reason=f"{type(exc).__name__}: restore did not commit"
-                        )
-                        backup_core._restore_rollback(
-                            config,
-                            rollback_dir,
-                            journal_id=journal_id,
-                        )
-                except BaseException as rollback_exc:
-                    from daecore.storage.recovery import rollback_preserved_message
+                    backup_core._snapshot_restore_targets(
+                        config,
+                        rollback_dir,
+                        journal_id=journal_id,
+                    )
+                    _prepare_stage(checkpoint, stage, manifest, master_key)
+                    fence.mark_cutover()
+                    fence.operation_context.require(
+                        Authority.CANONICAL_STORE,
+                        Effect.REPLACE,
+                    )
+                    fence.operation_context.require(Authority.KEY_MATERIAL, Effect.MUTATE)
+                    _publish_stage(home, stage, manifest)
+                    # Every declared file is in place but nothing has verified the
+                    # live result. Dying here must not present an unverified home
+                    # as a completed restore.
+                    crashpoint('restore-published-pre-verify')
+                    if plan.custody_binding_required:
+                        _bind_restored_custody(config, home, master_key)
+                    record_count = _verify_live_state(home, manifest, master_key)
+                    erasure_refused_count = _enforce_erasure_authority(
+                        config, home, master_key,
+                    )
+                    record_count -= erasure_refused_count
+                    index_chunk_count = _rebuild_derived_index(
+                        config,
+                        required=(
+                            record_count > 0 or _derived_index_artifacts_exist(config)
+                        ),
+                    )
+                    _clear_breach_after_trusted_restore(home, master_key)
+                except BaseException as exc:
+                    try:
+                        if (rollback_dir / "manifest.json").exists():
+                            fence.begin_rollback(
+                                reason=f"{type(exc).__name__}: restore did not commit"
+                            )
+                            backup_core._restore_rollback(
+                                config,
+                                rollback_dir,
+                                journal_id=journal_id,
+                            )
+                    except BaseException as rollback_exc:
+                        from daecore.storage.recovery import rollback_preserved_message
 
-                    raise backup_core._RestoreRecoveryRequired(
-                        rollback_preserved_message(
-                            "restore",
-                            exc,
-                            rollback_exc,
-                            rollback_dir,
-                        )
-                    ) from rollback_exc
-                if not isinstance(exc, Exception):
-                    raise
-                if isinstance(exc, CheckpointError):
-                    raise
-                raise CheckpointError(f"checkpoint restore failed and rolled back: {exc}") from exc
-    finally:
-        shutil.rmtree(stage, ignore_errors=True)
+                        raise backup_core._RestoreRecoveryRequired(
+                            rollback_preserved_message(
+                                "restore",
+                                exc,
+                                rollback_exc,
+                                rollback_dir,
+                            )
+                        ) from rollback_exc
+                    if not isinstance(exc, Exception):
+                        raise
+                    if isinstance(exc, CheckpointError):
+                        raise
+                    raise CheckpointError(f"checkpoint restore failed and rolled back: {exc}") from exc
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
 
-    return CheckpointRestoreResult(
-        path=checkpoint,
-        checkpoint_id=str(manifest["checkpoint_id"]),
-        manifest_digest=manifest_digest,
-        meta_restored=bool(manifest["canonical"]["meta"]["included"]),
-        project_count=len(manifest["canonical"]["projects"]),
-        record_count=record_count,
-        key_envelope_count=len(manifest["key_envelopes"]),
-        replaced_existing=replaced_existing,
-        index_rebuilt=index_chunk_count is not None,
-        index_chunk_count=index_chunk_count or 0,
-        erasure_refused_count=erasure_refused_count,
-    )
+        return CheckpointRestoreResult(
+            path=checkpoint,
+            checkpoint_id=str(manifest["checkpoint_id"]),
+            manifest_digest=manifest_digest,
+            meta_restored=bool(manifest["canonical"]["meta"]["included"]),
+            project_count=len(manifest["canonical"]["projects"]),
+            record_count=record_count,
+            key_envelope_count=len(manifest["key_envelopes"]),
+            replaced_existing=replaced_existing,
+            index_rebuilt=index_chunk_count is not None,
+            index_chunk_count=index_chunk_count or 0,
+            erasure_refused_count=erasure_refused_count,
+        )
 
 
 def restore_checkpoint(

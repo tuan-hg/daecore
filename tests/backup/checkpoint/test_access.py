@@ -1,0 +1,180 @@
+"""Checkpoint reads, deletion exclusion, and required verification cleanup."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from daecore.backup.checkpoint import CheckpointError, verify_checkpoint
+from daecore.backup.checkpoint.verify import (
+    checkpoint_access,
+    collect_verification_scratch,
+    load_manifest,
+)
+from tests._helpers.checkpoints import write_empty_managed_checkpoint
+
+
+def test_checkpoint_access_preserves_errors_from_the_caller(tmp_path):
+    failure = FileExistsError('the caller destination was already claimed')
+    with pytest.raises(FileExistsError) as caught:
+        with checkpoint_access(tmp_path / 'checkpoint'):
+            raise failure
+    assert caught.value is failure
+
+
+def test_checkpoint_creation_reports_work_contention_through_its_error_contract(tmp_path, monkeypatch):
+    from daecore._exclusive_lock import LockHeldError
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.work import WorkArea
+
+    def busy(*_args, **_kwargs):
+        raise LockHeldError('checkpoint work is busy')
+
+    monkeypatch.setattr(WorkArea, 'allocate', busy)
+    target = tmp_path / 'checkpoint'
+    with pytest.raises(CheckpointError, match='checkpoint work is busy'):
+        CanonicalCheckpointEngine(tmp_path / 'home', None).create_explicit(target)
+    assert not target.exists()
+
+
+def test_a_remover_excludes_a_new_process_reader(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
+    checkpoint = tmp_path / 'checkpoint'
+    write_empty_managed_checkpoint(checkpoint, 'cp-test', datetime.now(UTC), 'a' * 64)
+    code = '''
+import sys
+from daecore.backup.checkpoint.verify import CheckpointInUse, checkpoint_access
+try:
+    with checkpoint_access(sys.argv[1]):
+        raise AssertionError('reader entered during removal')
+except CheckpointInUse:
+    pass
+'''
+    with checkpoint_access(checkpoint, removing=True):
+        child = subprocess.run(
+            [sys.executable, '-c', code, str(checkpoint)],
+            env={**os.environ, 'TEMP': str(tmp_path), 'TMP': str(tmp_path), 'TMPDIR': str(tmp_path)},
+            capture_output=True, text=True, timeout=15,
+        )
+        assert child.returncode == 0, child.stdout + child.stderr
+    with checkpoint_access(checkpoint):
+        assert load_manifest(checkpoint)[0]['checkpoint_id'] == 'cp-test'
+
+
+def test_manifest_inspection_does_not_create_work_or_take_a_reader_pin(tmp_path, monkeypatch):
+    checkpoint = tmp_path / 'checkpoint'
+    write_empty_managed_checkpoint(checkpoint, 'cp-test', datetime.now(UTC), 'a' * 64)
+    before = {path.name: path.read_bytes() for path in checkpoint.iterdir()}
+
+    def no_directories(*_args, **_kwargs):
+        raise AssertionError('structural inspection tried to create reader state')
+
+    monkeypatch.setattr(Path, 'mkdir', no_directories)
+    assert load_manifest(checkpoint)[0]['checkpoint_id'] == 'cp-test'
+    assert before == {path.name: path.read_bytes() for path in checkpoint.iterdir()}
+
+
+def test_verification_reports_failed_scratch_removal_and_the_collector_retries(tmp_path, monkeypatch):
+    checkpoint, scratch = tmp_path / 'checkpoint', tmp_path / 'scratch'
+    write_empty_managed_checkpoint(checkpoint, 'cp-test', datetime.now(UTC), 'a' * 64)
+    remove = Path.rmdir
+
+    def held(path):
+        if path.name == 'payload' and path.is_relative_to(scratch):
+            raise PermissionError('scratch handle is still open')
+        return remove(path)
+
+    with monkeypatch.context() as busy:
+        busy.setattr(Path, 'rmdir', held)
+        with pytest.raises(CheckpointError, match='scratch cleanup remains pending'):
+            verify_checkpoint(checkpoint, master_key=None, scratch_root=scratch)
+    assert list((scratch / 'work').glob('checkpoint-verify-*'))
+    outcomes = collect_verification_scratch(scratch_root=scratch)
+    assert [item.status for item in outcomes] == ['removed']
+    assert not list((scratch / 'work').glob('checkpoint-verify-*'))
+
+
+def test_verification_finishes_scratch_larger_than_a_background_cleanup_page(tmp_path, monkeypatch):
+    checkpoint, scratch = tmp_path / 'checkpoint', tmp_path / 'scratch'
+    write_empty_managed_checkpoint(checkpoint, 'cp-test', datetime.now(UTC), 'a' * 64)
+    make_directory = Path.mkdir
+
+    def large_scratch(path, *args, **kwargs):
+        result = make_directory(path, *args, **kwargs)
+        if path.name == 'payload' and path.is_relative_to(scratch):
+            for index in range(4200):
+                (path / f'scratch-{index}').write_bytes(b'x')
+        return result
+
+    monkeypatch.setattr(Path, 'mkdir', large_scratch)
+    assert verify_checkpoint(checkpoint, master_key=None, scratch_root=scratch).scratch_removed
+    assert not list((scratch / 'work').glob('checkpoint-verify-*'))
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows directory junctions')
+@pytest.mark.usefixtures('artifact_prune_authority')
+def test_managed_cleanup_refuses_a_linked_recovery_parent(tmp_path):
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import collect_checkpoint_artifacts
+
+    home, outside = tmp_path / 'home', tmp_path / 'outside'
+    home.mkdir()
+    outside.mkdir()
+    checkpoint = outside / 'checkpoints' / 'cp-test'
+    write_empty_managed_checkpoint(checkpoint, 'cp-test', datetime.now(UTC), 'a' * 64)
+    original = (checkpoint / 'manifest.json').read_bytes()
+    link = home / 'recovery'
+    def quote(path):
+        return "'" + str(path).replace("'", "''") + "'"
+    child = subprocess.run([
+        'powershell', '-NoProfile', '-NonInteractive', '-Command',
+        f'New-Item -ItemType Junction -Path {quote(link)} -Target {quote(outside)} | Out-Null',
+    ], capture_output=True, text=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
+    assert child.returncode == 0, child.stderr
+    try:
+        with pytest.raises(CheckpointError, match='boundary is linked'):
+            CanonicalCheckpointEngine(home, None).managed_inventory()
+        results = collect_checkpoint_artifacts(home)
+        assert any(item.status == 'failed' and 'boundary is linked' in item.reason for item in results)
+        assert (checkpoint / 'manifest.json').read_bytes() == original
+    finally:
+        link.rmdir()
+
+
+@pytest.mark.usefixtures('artifact_prune_authority')
+def test_unrelated_files_do_not_hide_old_checkpoint_scratch(tmp_path):
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.engine import collect_checkpoint_artifacts
+
+    engine = CanonicalCheckpointEngine(tmp_path / 'home', None)
+    engine.managed_root.mkdir(parents=True)
+    for index in range(140):
+        (engine.managed_root / f'unknown-{index}').write_bytes(b'keep')
+    scratch = engine.managed_root / ('.cp-20260814T000000000000Z-aaaaaaaaaaaa-m.stage-' + 'b' * 32)
+    scratch.mkdir()
+    (scratch / 'unfinished').write_bytes(b'disposable')
+    results = collect_checkpoint_artifacts(engine.home)
+    assert any(item.status == 'removed' for item in results)
+    assert not scratch.exists()
+    assert len(list(engine.managed_root.glob('unknown-*'))) == 140
+
+
+@pytest.mark.usefixtures('artifact_prune_authority')
+def test_incomplete_checkpoint_inventory_never_prunes_from_a_partial_ring(tmp_path, monkeypatch):
+    from daecore.backup.checkpoint import engine as checkpoint_engine
+
+    engine = checkpoint_engine.CanonicalCheckpointEngine(tmp_path / 'home', None)
+    now = datetime.now(UTC)
+    for index in range(8):
+        write_empty_managed_checkpoint(engine.managed_root / f'cp-{index}', f'cp-{index}',
+                                       now - timedelta(days=index * 10), f'{index + 1:064x}')
+    monkeypatch.setattr(checkpoint_engine, '_MAX_CHECKPOINT_CENSUS', 3)
+    results = checkpoint_engine.collect_checkpoint_artifacts(engine.home)
+    assert any(item.status == 'deferred' for item in results)
+    assert not any(item.status == 'removed' for item in results)
+    assert len(list(engine.managed_root.glob('cp-*'))) == 8

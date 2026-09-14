@@ -850,17 +850,17 @@ class WorkArea:
         return self._read(path)['state']
 
     @contextlib.contextmanager
-    def pin(self, kind: str, work_id: str, *, reason: str) -> Iterator[None]:
-        """Pin an external artifact without keeping detached reader lock files."""
+    def pin(self, kind: str, work_id: str, *, reason: str, exclusive: bool = False) -> Iterator[None]:
+        """Protect an external artifact; exclusive pins exclude every reader."""
         path = self.root / f'{kind}-{work_id}'
         # A final reader can remove the old pin while this caller is joining.
         # Retry that turnover without treating a missing pin as missing data.
         for _attempt in range(3):
-            context = self._reader(path, pin=True)
+            context = self._reader(path, pin=True, exclusive=exclusive)
             try:
                 context.__enter__()
             except FileNotFoundError:
-                context = self.allocate(kind, work_id=work_id, reason=reason)
+                context = self.allocate(kind, work_id=work_id, reason=reason, exclusive=exclusive)
                 try:
                     context.__enter__()
                 except FileExistsError:
@@ -879,12 +879,12 @@ class WorkArea:
             yield payload
 
     @contextlib.contextmanager
-    def _reader(self, path: Path, *, pin: bool = False) -> Iterator[Path]:
+    def _reader(self, path: Path, *, pin: bool = False, exclusive: bool = False) -> Iterator[Path]:
         path = Path(path).absolute()
         if path.parent != self.root or not _GROUP.fullmatch(path.name):
             raise WorkError('reader is outside this work area')
         with self._guard():
-            lease = self._lease(path.name, exclusive=False)
+            lease = self._lease(path.name, exclusive=exclusive)
             lease.__enter__()
             try:
                 record = self._read(path)
@@ -994,6 +994,7 @@ class WorkArea:
         work_id: str | None = None,
         replace_released: bool = False,
         cleanup_on_exit: bool = True,
+        exclusive: bool = False,
     ) -> Iterator[WorkGroup]:
         """Allocate an existing unique operation id, or mint one work identity.
 
@@ -1029,7 +1030,7 @@ class WorkArea:
                     raise WorkError("work area is full; retained work needs its owner")
                 path.mkdir(mode=0o700)
                 dependencies.enter_context(self._lock(f'{path.name}/.owner.lock'))
-                dependencies.enter_context(self._lease(path.name, exclusive=False))
+                dependencies.enter_context(self._lease(path.name, exclusive=exclusive))
                 self._write(path, record)
                 group = WorkGroup(self, path, record)
             try:

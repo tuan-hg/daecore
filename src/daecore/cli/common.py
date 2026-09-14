@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 # `_load_daemon_config` lives in `daecore.config` (not
 # here) so `daecore.server._get_config` can import them WITHOUT pulling in the
@@ -18,6 +19,7 @@ __all__ = [
     '_load_config',
     '_load_daemon_boot_state',
     '_load_daemon_config',
+    'artifact_cleanup_owners',
 ]
 
 
@@ -28,6 +30,13 @@ class HostMemoryFloorRefusal:
     title: str
     detail: str
     fix: str
+
+
+def artifact_cleanup_owners(home: Path):
+    """Share domain-owned cleanup between the command and daemon service."""
+    from daecore.backup.checkpoint.engine import collect_checkpoint_artifacts
+
+    return ((home / 'recovery', lambda: collect_checkpoint_artifacts(home)),)
 
 
 def host_memory_floor_refusal(exc, *, subject: str):

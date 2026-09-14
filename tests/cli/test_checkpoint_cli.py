@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from daecore.backup import BackupRestoreError
 from daecore.backup.checkpoint import CheckpointRestoreResult, CheckpointResult
 from daecore.cli import backup_commands, exit_codes
@@ -197,21 +199,26 @@ def test_cmd_restore_replaces_canonical_state_then_rebuilds_derived_index(
 
 def test_restore_declined_at_the_prompt_replaces_nothing(monkeypatch, tmp_path, capsys):
     """The approval is the only gate on a complete replacement, so it must hold."""
+    from daecore.backup.checkpoint.verify import CheckpointInUse, checkpoint_access
     from daecore.cli import approval
 
     restored: list[object] = []
     _engine_stub(
         monkeypatch, restore_explicit=lambda *a, **k: restored.append(a) or None
     )
-    monkeypatch.setattr(
-        approval,
-        "approve_binary",
-        lambda **_kwargs: approval.ApprovalDecision(
-            status=approval.ApprovalStatus.DECLINED, detail="declined at the prompt"
-        ),
-    )
+    args = _restore_args(tmp_path, yes=False)
 
-    rc = backup_commands.cmd_restore(_restore_args(tmp_path, yes=False))
+    def decline(**_kwargs):
+        with pytest.raises(CheckpointInUse):
+            with checkpoint_access(Path(args.path), removing=True):
+                pytest.fail('checkpoint was removable while approval was pending')
+        return approval.ApprovalDecision(
+            status=approval.ApprovalStatus.DECLINED, detail="declined at the prompt"
+        )
+
+    monkeypatch.setattr(approval, 'approve_binary', decline)
+
+    rc = backup_commands.cmd_restore(args)
 
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED

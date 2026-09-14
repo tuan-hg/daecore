@@ -114,6 +114,9 @@ janitor selects exact backup/index families and released work; it does not
 walk the home looking for temporary suffixes. Atomic file writes use the same
 work owner, with separate coordination from operation collection. File replacement
 and directory sync also live there, so publication never calls back into its adapters.
+Checkpoint creation and verification keep temporary copies in owned work groups;
+readers exclude pruning through planning, approval, and restore. Manifest-only
+inspection creates no work, and verification reports incomplete scratch removal.
 
 The dependency structure is an enforced invariant, not a convention:
 `tests/core/test_architecture_layering.py` walks every module-level import,
@@ -139,7 +142,7 @@ root leaves   relay · paths · envconf · document_formats · filesystem_walk
               relay copy and the package share one definition)
 
 file lifetime work                    (shared disposable files and publication)
-              daemon · inference · setup · storage ─→ work
+              backup · daemon · inference · setup · storage ─→ work
 
 control       operations               (operation registry, admission,
                                         authority contexts, recovery adapters)
@@ -156,7 +159,7 @@ assurance     assurance ─→ operations  (durable health contracts, ledger,
               · setup · storage ─→ assurance
                                         (each feature owns and publishes its
                                         bounded health provider)
-              backup ─→ assurance, daemon, memory, operations, security, storage
+              backup ─→ assurance, daemon, memory, operations, security, storage, work
                                         (canonical checkpoints include health
                                         state; restore owns the offline fence;
                                         checkpoint inspection derives keys)

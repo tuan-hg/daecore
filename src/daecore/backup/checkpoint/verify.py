@@ -1,13 +1,16 @@
 """Independent scratch verification for canonical-state checkpoints."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
 import os
 import shutil
+import stat
 import tempfile
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -36,6 +39,37 @@ from daecore.sqlite_identity import require_database_integrity, semantic_databas
 from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
 from daecore.storage.encrypted_meta_schema import validate_encrypted_meta_schema
 from daecore.storage.schema import sha256_file
+from daecore.work import WorkArea, WorkError, WorkResult
+
+
+class CheckpointInUse(CheckpointError):
+    """An active reader or restore plan still depends on this artifact."""
+
+
+@contextlib.contextmanager
+def checkpoint_access(checkpoint: Path | str, *, removing: bool = False):
+    """Pin immutable checkpoint bytes through reads, approval, and restore.
+
+    Reader bookkeeping uses the independent verification area. Removing also
+    joins the old verifier's lock until pre-adoption verifiers are retired.
+    """
+    key = os.path.normcase(str(Path(checkpoint).resolve()))
+    identity = hashlib.sha256(key.encode('utf-8')).hexdigest()
+    area = WorkArea(_scratch_parent(None))
+    with contextlib.ExitStack() as stack:
+        try:
+            if removing:
+                stack.enter_context(acquire_exclusive(area.home / '.verify.lock'))
+            stack.enter_context(area.pin(
+                'checkpoint-read', identity, exclusive=removing,
+                reason='checkpoint access finished',
+            ))
+        except LockHeldError as exc:
+            raise CheckpointInUse('checkpoint is being read or restored') from exc
+        except (OSError, WorkError) as exc:
+            raise CheckpointError(f'checkpoint read ownership is not verifiable: {exc}') from exc
+        yield
+
 
 _VERIFY_OPERATION = INTERNAL_OPERATION_TYPES["recovery-checkpoint-verify"]
 _SCRATCH_PREFIX = ".checkpoint-scratch-"
@@ -150,7 +184,7 @@ def _validate_file_entry(
 
 
 def load_manifest(checkpoint: Path | str) -> tuple[dict[str, Any], str]:
-    """Read and structurally validate a pinned checkpoint manifest."""
+    """Read and structurally validate a manifest without creating any state."""
     root = Path(checkpoint)
     manifest_path = root / MANIFEST_NAME
     digest_path = root / MANIFEST_DIGEST_NAME
@@ -456,94 +490,100 @@ def _verify_checkpoint(
     master_key: bytes | None,
     scratch_root: Path | str | None,
 ) -> ScratchVerification:
-    root = Path(checkpoint)
-    if not root.is_dir():
-        raise CheckpointError("checkpoint directory does not exist")
-    manifest, _manifest_digest = load_manifest(root)
-    total_size = _verify_declared_files(root, manifest)
-    has_encrypted_state = bool(
-        manifest["canonical"]["meta"]["included"]
-        or manifest["canonical"]["projects"]
-    )
-    if has_encrypted_state and (master_key is None or len(master_key) != 32):
-        raise CheckpointError("a 32-byte master key is required to verify this checkpoint")
-
-    parent = _scratch_parent(scratch_root)
-    parent.mkdir(parents=True, exist_ok=True)
-    lock_path = parent / ".verify.lock"
-    try:
-        lock_context = acquire_exclusive(
-            lock_path,
-            contention_message="another checkpoint scratch verification is active",
+    with checkpoint_access(checkpoint):
+        root = Path(checkpoint)
+        if not root.is_dir():
+            raise CheckpointError("checkpoint directory does not exist")
+        manifest, _manifest_digest = load_manifest(root)
+        total_size = _verify_declared_files(root, manifest)
+        has_encrypted_state = bool(
+            manifest["canonical"]["meta"]["included"]
+            or manifest["canonical"]["projects"]
         )
-        with lock_context:
-            required_free = max(1024 * 1024, total_size * 2)
-            if shutil.disk_usage(parent).free < required_free:
-                raise CheckpointError("checkpoint scratch verification has insufficient space")
-            scratch = Path(tempfile.mkdtemp(prefix=_SCRATCH_PREFIX, dir=parent))
-            removed = False
-            try:
-                marker = {
-                    "kind": "daecore_checkpoint_scratch",
-                    "created_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
-                }
-                (scratch / _SCRATCH_MARKER).write_bytes(canonical_json_bytes(marker))
-                _copy_to_scratch(root, scratch, manifest)
-                meta = manifest["canonical"]["meta"]
-                if meta["included"]:
-                    assert master_key is not None
-                    _verify_meta(scratch / meta["path"], master_key, meta)
-                record_count = 0
-                for project in manifest["canonical"]["projects"]:
-                    assert master_key is not None
-                    _verify_project(scratch / project["path"], master_key, project)
-                    record_count += int(project["record_count"])
-                identity = manifest["identity"]
-                if identity["included"]:
-                    _validate_identity(root / identity["path"], identity["home_id"])
-                evidence = digest_json(
-                    {
-                        "checkpoint_id": manifest["checkpoint_id"],
-                        "source_digest": manifest["source_digest"],
-                        "project_count": len(manifest["canonical"]["projects"]),
-                        "record_count": record_count,
-                        "meta_included": bool(meta["included"]),
-                        "index_rebuild_plannable": True,
-                    }
-                )
-                result = ScratchVerification(
-                    checkpoint_id=manifest["checkpoint_id"],
-                    evidence_digest=evidence,
-                    project_count=len(manifest["canonical"]["projects"]),
-                    record_count=record_count,
-                    empty=(
-                        int(meta.get("governed_row_count", 0)) == 0
-                        and all(
-                            int(project["canonical_row_count"]) == 0
-                            for project in manifest["canonical"]["projects"]
-                        )
-                    ),
-                    index_rebuild_plannable=True,
-                    scratch_removed=False,
-                )
-            finally:
-                shutil.rmtree(scratch, ignore_errors=False)
-                removed = not scratch.exists()
-            return ScratchVerification(
-                checkpoint_id=result.checkpoint_id,
-                evidence_digest=result.evidence_digest,
-                project_count=result.project_count,
-                record_count=result.record_count,
-                empty=result.empty,
-                index_rebuild_plannable=result.index_rebuild_plannable,
-                scratch_removed=removed,
+        if has_encrypted_state and (master_key is None or len(master_key) != 32):
+            raise CheckpointError("a 32-byte master key is required to verify this checkpoint")
+
+        parent = _scratch_parent(scratch_root)
+        parent.mkdir(parents=True, exist_ok=True)
+        lock_path = parent / ".verify.lock"
+        try:
+            lock_context = acquire_exclusive(
+                lock_path,
+                contention_message="another checkpoint scratch verification is active",
             )
-    except LockHeldError as exc:
-        raise CheckpointError(str(exc)) from exc
-    except CheckpointError:
-        raise
-    except Exception as exc:
-        raise CheckpointError(f"checkpoint scratch verification failed: {exc}") from exc
+            with lock_context:
+                required_free = max(1024 * 1024, total_size * 2)
+                if shutil.disk_usage(parent).free < required_free:
+                    raise CheckpointError("checkpoint scratch verification has insufficient space")
+                area = WorkArea(parent)
+                with area.allocate('checkpoint-verify', reason='independent verification finished') as work:
+                    scratch = work.payload
+                    scratch.mkdir(mode=0o700)
+                    _copy_to_scratch(root, scratch, manifest)
+                    meta = manifest["canonical"]["meta"]
+                    if meta["included"]:
+                        assert master_key is not None
+                        _verify_meta(scratch / meta["path"], master_key, meta)
+                    record_count = 0
+                    for project in manifest["canonical"]["projects"]:
+                        assert master_key is not None
+                        _verify_project(scratch / project["path"], master_key, project)
+                        record_count += int(project["record_count"])
+                    identity = manifest["identity"]
+                    if identity["included"]:
+                        _validate_identity(root / identity["path"], identity["home_id"])
+                    evidence = digest_json(
+                        {
+                            "checkpoint_id": manifest["checkpoint_id"],
+                            "source_digest": manifest["source_digest"],
+                            "project_count": len(manifest["canonical"]["projects"]),
+                            "record_count": record_count,
+                            "meta_included": bool(meta["included"]),
+                            "index_rebuild_plannable": True,
+                        }
+                    )
+                    result = ScratchVerification(
+                        checkpoint_id=manifest["checkpoint_id"],
+                        evidence_digest=evidence,
+                        project_count=len(manifest["canonical"]["projects"]),
+                        record_count=record_count,
+                        empty=(
+                            int(meta.get("governed_row_count", 0)) == 0
+                            and all(
+                                int(project["canonical_row_count"]) == 0
+                                for project in manifest["canonical"]["projects"]
+                            )
+                        ),
+                        index_rebuild_plannable=True,
+                        scratch_removed=False,
+                    )
+                cleanup = work.cleanup
+                # A large copy can exceed the short background collection page.
+                # Finish progressing pages here; contention or a real failure stays
+                # visible instead of making verification claim that cleanup passed.
+                deadline = time.monotonic() + 30.0
+                while (cleanup is not None and cleanup.status == 'deferred'
+                       and cleanup.bytes_removed > 0 and time.monotonic() < deadline):
+                    cleanup = area.collect_released(work.path, seconds=max(0.0, deadline - time.monotonic()))
+                removed = cleanup is not None and cleanup.status in {'removed', 'absent'}
+                if not removed:
+                    reason = cleanup.reason if cleanup is not None else 'cleanup produced no result'
+                    raise CheckpointError(f'checkpoint scratch cleanup remains pending: {work.path} ({reason})')
+                return ScratchVerification(
+                    checkpoint_id=result.checkpoint_id,
+                    evidence_digest=result.evidence_digest,
+                    project_count=result.project_count,
+                    record_count=result.record_count,
+                    empty=result.empty,
+                    index_rebuild_plannable=result.index_rebuild_plannable,
+                    scratch_removed=removed,
+                )
+        except LockHeldError as exc:
+            raise CheckpointError(str(exc)) from exc
+        except CheckpointError:
+            raise
+        except Exception as exc:
+            raise CheckpointError(f"checkpoint scratch verification failed: {exc}") from exc
 
 
 def verify_checkpoint(
@@ -573,43 +613,84 @@ def reap_stale_checkpoint_scratch(
     now: datetime | None = None,
     stale_after: timedelta = _DEFAULT_STALE_AFTER,
 ) -> int:
-    """Remove only marked, inactive checkpoint scratch directories."""
+    """Run the scheduler's scratch sweep and return its removed-group count."""
+    results = collect_verification_scratch(scratch_root=scratch_root, now=now, stale_after=stale_after)
+    failures = [item for item in results if item.status == 'failed']
+    if failures:
+        raise CheckpointError('; '.join(item.reason for item in failures))
+    return sum(item.status == 'removed' for item in results)
+
+
+def collect_verification_scratch(
+    *, scratch_root: Path | str | None = None, now: datetime | None = None,
+    stale_after: timedelta = _DEFAULT_STALE_AFTER,
+) -> tuple[WorkResult, ...]:
+    """Collect new released work and precisely marked pre-adoption scratch."""
     if stale_after <= timedelta(0):
-        raise ValueError("stale_after must be positive")
+        raise ValueError('stale_after must be positive')
     parent = _scratch_parent(scratch_root)
-    if not parent.is_dir():
-        return 0
+    if not parent.exists():
+        return ()
+    area = WorkArea(parent)
+    results = list(area.collect())
     current = (now or datetime.now(UTC)).astimezone(UTC)
+    deadline = time.monotonic() + 2.0
+    attempted = 0
     try:
-        with acquire_exclusive(
-            parent / ".verify.lock",
-            contention_message="checkpoint scratch verification is active",
-        ):
-            removed = 0
-            for candidate in sorted(parent.glob(f"{_SCRATCH_PREFIX}*")):
-                if not candidate.is_dir() or candidate.is_symlink():
-                    continue
-                marker_path = candidate / _SCRATCH_MARKER
-                try:
-                    marker = _read_json_object(marker_path)
-                    if marker.get("kind") != "daecore_checkpoint_scratch":
+        with acquire_exclusive(parent / '.verify.lock'):
+            with os.scandir(parent) as children:
+                for child in children:
+                    if attempted >= 128 or time.monotonic() >= deadline:
+                        results.append(WorkResult(parent, 'deferred', 'legacy verification census budget exhausted'))
+                        break
+                    if not child.name.startswith(_SCRATCH_PREFIX):
                         continue
-                    created_at = parse_timestamp(
-                        marker.get("created_at"), field="scratch created_at"
-                    )
-                except CheckpointError:
-                    continue
-                if current - created_at < stale_after:
-                    continue
-                shutil.rmtree(candidate)
-                removed += 1
-            return removed
+                    attempted += 1
+                    candidate = parent / child.name
+                    try:
+                        info = candidate.lstat()
+                    except FileNotFoundError:
+                        results.append(WorkResult(candidate, 'absent', 'verification scratch was already removed'))
+                        continue
+                    if candidate.is_symlink() or getattr(info, 'st_file_attributes', 0) & 0x400 or not candidate.is_dir():
+                        results.append(WorkResult(candidate, 'retained', 'legacy scratch ownership is ambiguous'))
+                        continue
+                    try:
+                        marker_path = candidate / _SCRATCH_MARKER
+                        marker_info = marker_path.lstat()
+                        if (not stat.S_ISREG(marker_info.st_mode) or marker_info.st_nlink != 1
+                                or getattr(marker_info, 'st_file_attributes', 0) & 0x400
+                                or marker_info.st_size > 8192):
+                            raise CheckpointError('legacy scratch marker ownership is ambiguous')
+                        marker = _read_json_object(marker_path)
+                        if marker.get('kind') != 'daecore_checkpoint_scratch':
+                            raise CheckpointError('legacy scratch marker has an unknown owner')
+                        created_at = parse_timestamp(marker.get('created_at'), field='scratch created_at')
+                    except (OSError, CheckpointError) as exc:
+                        results.append(WorkResult(candidate, 'retained', str(exc)))
+                        continue
+                    if current - created_at < stale_after:
+                        results.append(WorkResult(candidate, 'retained', 'legacy scratch retention has not elapsed'))
+                        continue
+                    try:
+                        with area.allocate('checkpoint-verify', reason='expired legacy verification scratch') as work:
+                            os.replace(candidate, work.payload)
+                        if work.cleanup is not None:
+                            results.append(work.cleanup)
+                    except FileNotFoundError:
+                        results.append(WorkResult(candidate, 'absent', 'verification scratch was already removed'))
+                    except LockHeldError:
+                        results.append(WorkResult(candidate, 'deferred', 'verification work allocation is busy'))
+                    except (OSError, WorkError) as exc:
+                        results.append(WorkResult(candidate, 'failed', str(exc)))
     except LockHeldError:
-        return 0
+        results.append(WorkResult(parent, 'deferred', 'a legacy verifier is active'))
+    except (OSError, WorkError) as exc:
+        results.append(WorkResult(parent, 'failed', str(exc)))
+    return tuple(results)
 
 
 __all__ = [
-    "load_manifest",
-    "reap_stale_checkpoint_scratch",
-    "verify_checkpoint",
+    'checkpoint_access', 'CheckpointInUse', 'load_manifest',
+    'verify_checkpoint', 'reap_stale_checkpoint_scratch', 'collect_verification_scratch',
 ]

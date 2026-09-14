@@ -6,33 +6,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from tests._helpers.checkpoints import write_empty_managed_checkpoint
+
 pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
 MASTER_KEY = b"c" * 32
-
-
-def _write_empty_managed_checkpoint(path, checkpoint_id, created_at, source_digest):
-    from daecore.backup.checkpoint.contracts import canonical_json_bytes
-
-    path.mkdir(parents=True)
-    manifest = {
-        "kind": "daecore_canonical_checkpoint",
-        "schema_version": 1,
-        "checkpoint_id": checkpoint_id,
-        "created_at": created_at.isoformat().replace("+00:00", "Z"),
-        "trigger": "managed",
-        "expires_at": None,
-        "source_digest": source_digest,
-        "canonical": {"meta": {"included": False}, "projects": []},
-        "key_envelopes": [],
-        "identity": {"included": False},
-    }
-    body = canonical_json_bytes(manifest)
-    (path / "manifest.json").write_bytes(body)
-    (path / "manifest.sha256").write_text(
-        hashlib.sha256(body).hexdigest() + "\n",
-        encoding="ascii",
-    )
 
 
 def test_publication_refuses_a_destination_that_already_exists(tmp_path) -> None:
@@ -41,8 +19,8 @@ def test_publication_refuses_a_destination_that_already_exists(tmp_path) -> None
     now = datetime(2026, 8, 14, tzinfo=UTC)
     target = tmp_path / "checkpoint"
     stage = tmp_path / ".checkpoint.stage-test"
-    _write_empty_managed_checkpoint(target, "old", now, "a" * 64)
-    _write_empty_managed_checkpoint(stage, "new", now, "b" * 64)
+    write_empty_managed_checkpoint(target, "old", now, "a" * 64)
+    write_empty_managed_checkpoint(stage, "new", now, "b" * 64)
 
     with pytest.raises(CheckpointError, match="already exists"):
         CanonicalCheckpointEngine._publish(stage, target)
@@ -59,7 +37,7 @@ def test_publication_refuses_a_destination_claimed_after_planning(tmp_path) -> N
     now = datetime(2026, 8, 14, tzinfo=UTC)
     target = tmp_path / "checkpoint"
     stage = tmp_path / ".checkpoint.stage-test"
-    _write_empty_managed_checkpoint(stage, "new", now, "b" * 64)
+    write_empty_managed_checkpoint(stage, "new", now, "b" * 64)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("claimed by something else", encoding="utf-8")
 
@@ -158,11 +136,14 @@ def test_explicit_empty_genesis_binds_identity_without_provisioning_a_key_or_sto
     target = tmp_path / "empty-checkpoint"
     result = CanonicalCheckpointEngine(home, None).create_explicit(target)
 
-    assert sorted(
+    files = sorted(
         path.relative_to(home).as_posix()
         for path in home.rglob('*')
         if path.is_file()
-    ) == ['.keystore/home-id.json', '.store-access.lock']
+    )
+    assert files == [
+        '.keystore/home-id.json', '.store-access.lock', 'work/.allocation.lock',
+    ]
     assert result.empty is True
     manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["kind"] == "daecore_canonical_checkpoint"
@@ -604,18 +585,20 @@ def test_verifier_rejects_an_undeclared_derived_file(tmp_path) -> None:
         verify_checkpoint(target, master_key=None)
 
 
-def test_prune_failure_restores_every_renamed_verified_checkpoint(
+def test_prune_failure_preserves_the_ring_and_leaves_retryable_disposal(
     tmp_path,
     monkeypatch,
 ) -> None:
-    from daecore.backup import checkpoint
+    from pathlib import Path
+
     from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.work import WorkArea
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
     managed_root = tmp_path / "managed"
     for index, age in enumerate((0, 1, 2, 8, 40, 70)):
         checkpoint_id = f"cp-{index}"
-        _write_empty_managed_checkpoint(
+        write_empty_managed_checkpoint(
             managed_root / checkpoint_id,
             checkpoint_id,
             now - timedelta(days=age),
@@ -626,16 +609,104 @@ def test_prune_failure_restores_every_renamed_verified_checkpoint(
         None,
         managed_root=managed_root,
     )
-    real_rmtree = checkpoint.engine.shutil.rmtree
+    before = {item.checkpoint_id: item.manifest_digest for item in engine.managed_inventory()}
+    original_unlink = Path.unlink
 
-    def _fail_prune(path, *args, **kwargs):
-        if ".prune-" in path.name:
-            raise OSError("injected prune failure")
-        return real_rmtree(path, *args, **kwargs)
+    def refuse_payload(path, *args, **kwargs):
+        if path.name == 'manifest.json' and 'payload' in path.parts:
+            raise PermissionError('injected prune failure')
+        return original_unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(checkpoint.engine.shutil, "rmtree", _fail_prune)
-    with pytest.raises(OSError, match="injected prune failure"):
-        engine._prune_managed(now=now)  # noqa: SLF001 - crash-boundary fixture
+    with monkeypatch.context() as failure:
+        failure.setattr(Path, 'unlink', refuse_payload)
+        outcomes = engine._prune_managed(now=now)
+    assert outcomes and {item.status for item in outcomes} == {'failed'}
+    retained = engine.managed_inventory()
+    assert 3 <= len(retained) <= 5
+    assert all(item.manifest_digest == before[item.checkpoint_id] for item in retained)
+    assert {item.checkpoint_id for item in retained} >= {'cp-0', 'cp-1', 'cp-2'}
+    assert all(item.path.exists() for item in outcomes)
+    removed = WorkArea(engine.home).collect()
+    assert {item.status for item in removed} == {'removed'}
+    assert all(not item.path.exists() for item in outcomes)
+    assert retained == engine.managed_inventory()
 
-    assert len(engine.managed_inventory()) == 6
-    assert not tuple(managed_root.glob(".*.prune-*"))
+
+def test_managed_retention_never_adopts_an_explicit_copy(tmp_path):
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+
+    engine = CanonicalCheckpointEngine(tmp_path / 'home', None)
+    explicit = engine.managed_root / 'manual-copy'
+    engine.create_explicit(explicit)
+    before = (explicit / 'manifest.sha256').read_bytes()
+    assert engine.managed_inventory() == ()
+    outcomes = engine._prune_managed(now=datetime.now(UTC))
+    assert [(item.path, item.status) for item in outcomes] == [(explicit, 'retained')]
+    assert (explicit / 'manifest.sha256').read_bytes() == before
+
+
+def test_an_actual_verifier_blocks_retention_until_its_last_read(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+
+    now = datetime(2026, 8, 14, tzinfo=UTC)
+    engine = CanonicalCheckpointEngine(tmp_path / 'home', None)
+    for index, age in enumerate((0, 1, 2, 8, 40, 70)):
+        checkpoint_id = f'cp-{index}'
+        write_empty_managed_checkpoint(
+            engine.managed_root / checkpoint_id, checkpoint_id,
+            now - timedelta(days=age), f'{index + 1:064x}',
+        )
+    before = {item.path: item.manifest_digest for item in engine.managed_inventory()}
+    code = '''
+import sys
+from daecore.backup.checkpoint import verify
+original = verify._copy_to_scratch
+def pause(*args, **kwargs):
+    print('reading', flush=True)
+    input()
+    return original(*args, **kwargs)
+verify._copy_to_scratch = pause
+assert verify.verify_checkpoint(sys.argv[1], master_key=None).scratch_removed
+'''
+    child = subprocess.Popen(
+        [sys.executable, '-c', code, str(engine.managed_root / 'cp-5')],
+        env=os.environ.copy(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        assert child.stdout.readline().strip() == 'reading'
+        outcomes = engine._prune_managed(now=now)
+        assert [outcome.status for outcome in outcomes] == ['deferred']
+        assert all(path.exists() for path in before)
+        out, err = child.communicate('\n', timeout=20)
+        assert child.returncode == 0, out + err
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
+    assert {outcome.status for outcome in engine._prune_managed(now=now)} == {'removed'}
+    assert not (engine.managed_root / 'cp-5').exists()
+    assert all(item.manifest_digest == before[item.path] for item in engine.managed_inventory())
+
+
+def test_a_nested_reader_cannot_upgrade_to_checkpoint_removal(tmp_path):
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.verify import checkpoint_access
+
+    now = datetime(2026, 8, 14, tzinfo=UTC)
+    engine = CanonicalCheckpointEngine(tmp_path / 'home', None)
+    for index, age in enumerate((0, 1, 2, 8, 40, 70)):
+        checkpoint_id = f'cp-{index}'
+        write_empty_managed_checkpoint(
+            engine.managed_root / checkpoint_id, checkpoint_id,
+            now - timedelta(days=age), f'{index + 1:064x}',
+        )
+    candidate = engine.managed_root / 'cp-5'
+    with checkpoint_access(candidate):
+        results = engine._prune_managed(now=now)
+        assert [item.status for item in results] == ['deferred']
+        assert candidate.exists()

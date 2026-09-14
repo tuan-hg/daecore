@@ -58,6 +58,7 @@ ALLOWED: dict[str, set[str]] = {
         "operations",
         "security",
         "storage",
+        "work",
     },
     # Operator plane: CLI may wire to any subsystem it fronts. Sentinel
     # probes are call-time imports now — no module-level edge remains.

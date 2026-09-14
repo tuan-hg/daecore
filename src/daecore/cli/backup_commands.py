@@ -305,8 +305,6 @@ def _run_restore(config, engine, plan) -> RestoreOutcome:
 
 
 def cmd_restore(args) -> int:
-    from daecore.cli.approval import ApprovalStatus, approve_binary
-
     config = _load_config(args)
     checkpoint = Path(args.path)
     as_json = bool(getattr(args, 'json', False))
@@ -324,6 +322,23 @@ def cmd_restore(args) -> int:
             ).to_dict()
         )
         return exit_codes.USAGE
+
+    from daecore.backup.checkpoint.verify import checkpoint_access
+
+    try:
+        with checkpoint_access(checkpoint):
+            return _restore_approved_checkpoint(config, checkpoint, as_json=as_json, assume_yes=assume_yes)
+    except (CheckpointError, OSError) as exc:
+        outcome = RestoreOutcome(False, checkpoint, str(exc), recovery_command='daecore status')
+        if as_json:
+            data.emit_json(outcome.to_dict())
+        else:
+            term.step('fail', 'checkpoint unavailable', detail=str(exc), stream=sys.stderr)
+        return exit_codes.FAILED
+
+
+def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_yes: bool) -> int:
+    from daecore.cli.approval import ApprovalStatus, approve_binary
 
     if as_json:
         try:
