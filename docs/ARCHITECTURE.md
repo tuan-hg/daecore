@@ -372,6 +372,11 @@ debugging. Timeout and saturated-worker events are written to
 Successful interactive install and update flows finish with the Daecore wordmark
 and the tagline "local-first agent memory continuity" after the final receipt.
 Active loading rows put `...` before elapsed time. Captured output omits the wordmark.
+The terminal facade keeps row ownership while spinners lend their place to progress
+bars. Diagnostics print above the active renderer; prompts and inherited subprocess
+output pause it. Interactive stdout and stderr share that owner, while redirected
+streams retain plain output. Per-file parser warnings become one summary, with
+details available through Doctor and source reports.
 
 ### Tool results
 

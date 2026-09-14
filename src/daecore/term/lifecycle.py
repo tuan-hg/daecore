@@ -19,9 +19,10 @@ from daecore.term.capabilities import (
 )
 from daecore.term.live_region import (
     _ACTIVE_LIFECYCLE_RAILS,
-    _LIVE_CONSOLES,
+    _LIVE_RENDERERS,
     _acquire_live,
     _active_lifecycle_rail,
+    _active_live_renderer,
     _release_live,
     _resume_lifecycle_rail,
     _suspend_lifecycle_rail,
@@ -163,7 +164,7 @@ def _start_state_line(stream, *, prefix: str = '', label: str = ''):
     )
     rp.start()
     task_id = rp.add_task(label, total=None, t0=time.monotonic())
-    _LIVE_CONSOLES[id(stream)] = rp.console
+    _LIVE_RENDERERS[id(stream)] = rp
     return rp, task_id
 
 
@@ -540,6 +541,9 @@ class ChildFlow:
         self.finished = True
         if self._parent is None:
             self._stop_live_row()
+            if self._owns_live:
+                _release_live(self._s)
+                self._owns_live = False
             if _ACTIVE_LIFECYCLE_RAILS.get(id(self._s)) is self:
                 _ACTIVE_LIFECYCLE_RAILS.pop(id(self._s), None)
 
@@ -564,10 +568,11 @@ class ChildFlow:
         description = label + (f' {glyph("—", self._s)} {detail}' if detail else '')
         description = _truncate(description, max(1, _term_width(self._s) - _LIVE_ROW_CHROME))
         if self._rich is None:
-            if not _acquire_live(self._s):
-                self._live = False
-                return
-            self._owns_live = True
+            if not self._owns_live:
+                if not _acquire_live(self._s):
+                    self._live = False
+                    return
+                self._owns_live = True
             try:
                 self._rich = _start_state_line(self._s, prefix=glyph('│', self._s))
             except Exception:  # noqa: BLE001 - rendering cannot break child work
@@ -594,9 +599,8 @@ class ChildFlow:
             except Exception:  # noqa: BLE001 - teardown cannot change semantics
                 pass
             self._rich = None
-        if self._owns_live:
-            _release_live(self._s)
-            self._owns_live = False
+        # Stopping a renderer does not end the flow's ownership. A nested bar
+        # borrows this slot and its logging guard; finish releases them together.
 
     def _show_transient(self, label: str, detail: str | None = None) -> None:
         self.stage('event', label, detail=detail)
@@ -647,17 +651,31 @@ def child_flow(*, stream=None) -> ChildFlow:
 
 
 class _SuspendedLiveOutput:
-    """Temporarily clear a lifecycle row around output that bypasses term."""
+    """Temporarily clear the active renderer around output that bypasses term."""
 
     def __init__(self, stream=None) -> None:
         self._s = _resolve(stream)
         self._token = (None, False)
+        self._renderer = None
 
     def __enter__(self):
         self._token = _suspend_lifecycle_rail(self._s)
+        renderer = _active_live_renderer(self._s)
+        if renderer is not None and renderer.live.is_started:
+            try:
+                renderer.stop()
+                self._renderer = renderer
+            except Exception:  # noqa: BLE001 - display failures cannot block child work
+                pass
         return self
 
     def __exit__(self, exc_type, exc, tb) -> bool:
+        if self._renderer is not None and _active_live_renderer(self._s) is self._renderer:
+            try:
+                self._renderer.start()
+            except Exception:  # noqa: BLE001 - repaint failure cannot replace the work's result
+                pass
+        self._renderer = None
         _resume_lifecycle_rail(self._token)
         self._token = (None, False)
         return False

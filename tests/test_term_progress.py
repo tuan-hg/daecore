@@ -6,6 +6,8 @@ import logging
 import os
 import time
 import unittest
+from contextlib import ExitStack, nullcontext
+from types import SimpleNamespace
 from unittest import mock
 
 from daecore import term
@@ -220,13 +222,13 @@ class LiveLogBridgeTests(unittest.TestCase):
         self._saved_handlers = self._root.handlers[:]
         self._root.handlers[:] = []  # simulate the CLI: nothing configured
         term._LIVE_STREAMS.clear()
-        term._LIVE_CONSOLES.clear()
+        term._LIVE_RENDERERS.clear()
         term._detach_log_bridge()
 
     def tearDown(self):
         term._detach_log_bridge()
         term._LIVE_STREAMS.clear()
-        term._LIVE_CONSOLES.clear()
+        term._LIVE_RENDERERS.clear()
         self._root.handlers[:] = self._saved_handlers
 
     def test_bridge_attaches_on_first_live_region_and_detaches_on_last(self):
@@ -262,7 +264,7 @@ class LiveLogBridgeTests(unittest.TestCase):
 
         with mock.patch('sys.stderr', captured):
             term._acquire_live(captured)
-            term._LIVE_CONSOLES[id(captured)] = _FakeConsole()
+            term._LIVE_RENDERERS[id(captured)] = SimpleNamespace(console=_FakeConsole())
             try:
                 logging.getLogger('daecore.parsers.auto').warning(
                     'shape-detection ABSTAIN for %s', 'x.md')
@@ -309,13 +311,143 @@ class LiveLogBridgeTests(unittest.TestCase):
                     # one hosting the live bar, so Rich scrolls the message
                     # above the row instead of a raw write landing on it.
                     self.assertIs(
-                        term._LIVE_CONSOLES.get(id(out)), p._rich[0].console)
+                        term._LIVE_RENDERERS.get(id(out)), p._rich[0])
                     logging.getLogger('daecore.parsers.auto').warning(
                         'shape-detection ABSTAIN for r.md')
                 finally:
                     p.close()
         self.assertIn('shape-detection ABSTAIN for r.md', out.getvalue())
         self.assertIsNone(term._LOG_BRIDGE)  # released with the region
+
+    def test_update_child_bar_keeps_parser_warnings_out_of_the_live_row(self):
+        out = _Utf8Tty()
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1'}, clear=False):
+            os.environ.pop('NO_COLOR', None)
+            with mock.patch('sys.stderr', out), term.ChildFlow(stream=out):
+                with Progress('Preparing source files', 10, stream=out) as progress:
+                    progress.update(1)
+                    self.assertIsNotNone(progress._rich)
+                    for _ in range(3):
+                        self._tagged()
+                    progress.update(2)
+        self.assertNotIn('shape-detection ABSTAIN for x.md', out.getvalue())
+        self.assertEqual(out.getvalue().count('shape-detection non-confident files: 3'), 1)
+
+    def test_diagnostics_stay_above_every_progress_owner(self):
+        from tests.term.shape import terminal_screen
+
+        for owner in ('standalone', 'lifecycle', 'child'):
+            with self.subTest(owner=owner), mock.patch.dict(
+                os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''},
+            ):
+                out = _Utf8Tty()
+                with mock.patch('sys.stderr', out):
+                    flow = (term.ChildFlow(stream=out) if owner == 'child' else
+                            term.lifecycle('refresh', stream=out) if owner == 'lifecycle' else
+                            nullcontext())
+                    with flow, Progress('Preparing source files', 10, stream=out) as progress:
+                        progress.update(1)
+                        term.emit_line('important diagnostic', stream=out)
+                        progress.update(2)
+                        visible = terminal_screen(out.getvalue())
+                        self.assertEqual([line for line in visible if 'important diagnostic' in line],
+                                         ['important diagnostic'])
+
+    def test_nested_indicators_do_not_write_through_the_outer_row(self):
+        from tests.term.shape import terminal_screen
+
+        for kind in ('task', 'phase', 'bar'):
+            with self.subTest(kind=kind), mock.patch.dict(
+                os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''},
+            ):
+                out = _Utf8Tty()
+                with mock.patch('sys.stderr', out), Progress('outer work', 10, stream=out) as outer:
+                    outer.update(1)
+                    with ExitStack() as nested:
+                        if kind == 'phase':
+                            phases = nested.enter_context(term.phases(stream=out))
+                            nested.enter_context(phases.phase('nested work'))
+                        elif kind == 'task':
+                            nested.enter_context(term.task('nested work', stream=out))
+                        else:
+                            bar = nested.enter_context(Progress('nested work', 10, stream=out))
+                            bar.update(1)
+                            bar.set_note('detail')
+                        lines = [line for line in terminal_screen(out.getvalue()) if 'nested work' in line]
+                        self.assertTrue(lines)
+                        self.assertTrue(all('outer work' not in line for line in lines), lines)
+
+    def test_inherited_output_can_pause_a_borrowed_bar(self):
+        from tests.term.shape import terminal_screen
+
+        out = _Utf8Tty()
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), mock.patch('sys.stderr', out):
+            with term.ChildFlow(stream=out), Progress('Preparing source files', 10, stream=out) as progress:
+                progress.update(1)
+                with term.suspend_live_output(stream=out):
+                    out.write('subprocess diagnostic\n')
+                progress.update(2)
+                visible = terminal_screen(out.getvalue())
+                self.assertEqual([line for line in visible if 'subprocess diagnostic' in line],
+                                 ['subprocess diagnostic'])
+
+    def test_nested_output_pause_and_confirmation_keep_the_bar_clear(self):
+        from tests.term.shape import terminal_screen
+
+        out = _Utf8Tty()
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), mock.patch('sys.stderr', out):
+            with Progress('outer work', 10, stream=out) as progress:
+                progress.update(1)
+                with term.suspend_live_output(stream=out):
+                    with term.suspend_live_output(stream=out):
+                        out.write('first child\n')
+                    self.assertFalse(progress._rich[0].live.is_started)
+                    out.write('second child\n')
+
+                def answer():
+                    out.write('yes\n')
+                    return 'yes'
+
+                self.assertTrue(term.confirm('Proceed?', stream=out, input_fn=answer))
+                progress.update(2)
+                lines = terminal_screen(out.getvalue())
+                self.assertIn('first child', lines)
+                self.assertIn('second child', lines)
+                self.assertIn('Proceed? [y/N] yes', lines)
+
+    def test_repaint_failure_does_not_replace_a_child_failure(self):
+        out = _Utf8Tty()
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), mock.patch('sys.stderr', out):
+            with Progress('outer work', 10, stream=out) as progress:
+                progress.update(1)
+                with mock.patch.object(progress._rich[0], 'start', side_effect=RuntimeError('repaint failed')):
+                    with self.assertRaisesRegex(ValueError, 'child failed'):
+                        with term.suspend_live_output(stream=out):
+                            raise ValueError('child failed')
+        self.assertIsNone(term._LOG_BRIDGE)
+        self.assertNotIn(id(out), term._LIVE_RENDERERS)
+
+    def test_terminal_aliases_share_output_but_pipes_keep_their_diagnostics(self):
+        from tests.term.shape import terminal_screen
+
+        for tty in (True, False):
+            with self.subTest(stderr_tty=tty), mock.patch.dict(
+                os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''},
+            ):
+                out, errors = _Utf8Tty(), _Stream(tty=tty)
+                with mock.patch('sys.stdout', out), mock.patch('sys.stderr', errors):
+                    with Progress('outer work', 10, stream=out) as progress:
+                        progress.update(1)
+                        term.emit_line('diagnostic', stream=errors)
+                        self._tagged()
+                        if tty:
+                            self.assertFalse(term._acquire_live(errors))
+                            self.assertIn('diagnostic', terminal_screen(out.getvalue()))
+                        else:
+                            self.assertEqual(errors.getvalue(), 'diagnostic\nshape-detection ABSTAIN for x.md\n')
+                if tty:
+                    self.assertIn('shape-detection non-confident files: 1', errors.getvalue())
+                    self.assertNotIn('shape-detection ABSTAIN for x.md', out.getvalue())
 
     def _tagged(self, logger_name='daecore.parsers.auto'):
         """Emit one aggregation-tagged warning (the per-file mirror shape)."""
@@ -338,7 +470,7 @@ class LiveLogBridgeTests(unittest.TestCase):
 
         with mock.patch('sys.stderr', captured):
             term._acquire_live(captured)
-            term._LIVE_CONSOLES[id(captured)] = _FakeConsole()
+            term._LIVE_RENDERERS[id(captured)] = SimpleNamespace(console=_FakeConsole())
             try:
                 for _ in range(3):
                     self._tagged()
@@ -363,7 +495,7 @@ class LiveLogBridgeTests(unittest.TestCase):
 
         with mock.patch('sys.stderr', captured):
             term._acquire_live(captured)
-            term._LIVE_CONSOLES[id(captured)] = _FakeConsole()
+            term._LIVE_RENDERERS[id(captured)] = SimpleNamespace(console=_FakeConsole())
             try:
                 self._tagged()
                 logging.getLogger('daecore.other').warning('plain warning')

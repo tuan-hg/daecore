@@ -67,7 +67,7 @@ from daecore.term.lifecycle import (  # noqa: F401
 )
 from daecore.term.live_region import (  # noqa: F401
     _ACTIVE_LIFECYCLE_RAILS,
-    _LIVE_CONSOLES,
+    _LIVE_RENDERERS,
     _LIVE_STREAMS,
     _acquire_live,
     _active_lifecycle_rail,

@@ -25,6 +25,7 @@ from daecore.term.live_region import (
 )
 from daecore.term.rendering import (
     _ANSI_RE,
+    _emit_text,
     _fmt_eta_coarse,
     _fmt_secs,
     _term_width,
@@ -82,8 +83,7 @@ class _Task:
                 _release_live(self._s)
                 self._rich = None
         if self._rich is None:
-            self._s.write(f'  {self.label} {glyph("…", self._s)}\n')
-            self._s.flush()
+            _emit_text(self._s, f'  {self.label} {glyph("…", self._s)}\n')
         return self
 
     def stop(self, status: str = 'ok', *, detail: str | None = None) -> None:
@@ -222,8 +222,7 @@ class _Phase:
                 _release_live(s)
                 self._rich = None
         if self._mode == 'plain':
-            s.write(f'  {self.label} {glyph("…", s)}\n')
-            s.flush()
+            _emit_text(s, f'  {self.label} {glyph("…", s)}\n')
         return self
 
     def __exit__(self, exc_type, exc, tb) -> bool:
@@ -248,7 +247,7 @@ class _Phase:
             _step('fail', self.label, detail=(reason or None), elapsed=elapsed, stream=s)
             bar = glyph('│', s)
             for t in tail:
-                s.write('    ' + style(f'{bar} {t}', 'dim', stream=s) + '\n')
+                _emit_text(s, '    ' + style(f'{bar} {t}', 'dim', stream=s) + '\n')
             if fix:
                 fix_hint(fix, stream=s)
             s.flush()
@@ -260,7 +259,7 @@ class _Phase:
         _step('ok', self._settled, elapsed=elapsed, stream=s)
         if o._verbose:
             for d in self._details:
-                s.write('    ' + style(d, 'dim', stream=s) + '\n')
+                _emit_text(s, '    ' + style(d, 'dim', stream=s) + '\n')
         s.flush()
         return False
 
@@ -457,9 +456,9 @@ def _start_rich_bar(
     )
     rp.start()
     task_id = rp.add_task(label, total=total, note='', eta='')
-    from daecore.term.live_region import _LIVE_CONSOLES
+    from daecore.term.live_region import _LIVE_RENDERERS
 
-    _LIVE_CONSOLES[id(stream)] = rp.console
+    _LIVE_RENDERERS[id(stream)] = rp
     return rp, task_id
 
 
@@ -772,8 +771,7 @@ class Progress:
             return
         if not self._tty and text:
             try:
-                self.stream.write(f'{self.label.strip()}: {text}\n')
-                self.stream.flush()
+                _emit_text(self.stream, f'{self.label.strip()}: {text}\n')
             except Exception:  # noqa: BLE001 — a note must never break ingest
                 pass
 
@@ -829,10 +827,9 @@ class Progress:
         elif pct >= self._next_milestone or self._done == self.total:
             while self._next_milestone <= pct:
                 self._next_milestone += self.milestone_pct
-            self.stream.write(
+            _emit_text(self.stream,
                 f'{self.label}: {pct}% ({self._done}/{self.total})\n'
             )
-            self.stream.flush()
 
     def close(self, status: str = 'ok') -> None:
         if self._closed or self.total <= 0:
@@ -896,8 +893,7 @@ class Progress:
                     else 'failed' if status == 'fail'
                     else f'{self._done}/{self.total}'
                 )
-                self.stream.write(f'{self.label}: {state} in {elapsed}\n')
-                self.stream.flush()
+                _emit_text(self.stream, f'{self.label}: {state} in {elapsed}\n')
         finally:
             _resume_lifecycle_rail(self._rail_token)
             self._rail_token = (None, False)

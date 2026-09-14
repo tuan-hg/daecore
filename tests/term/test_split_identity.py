@@ -18,7 +18,7 @@ from daecore.term import live_region, progress
 class RegistryIdentityTests(unittest.TestCase):
     def test_facade_registries_are_the_owning_module_objects(self):
         self.assertIs(term._LIVE_STREAMS, live_region._LIVE_STREAMS)
-        self.assertIs(term._LIVE_CONSOLES, live_region._LIVE_CONSOLES)
+        self.assertIs(term._LIVE_RENDERERS, live_region._LIVE_RENDERERS)
         self.assertIs(
             term._ACTIVE_LIFECYCLE_RAILS, live_region._ACTIVE_LIFECYCLE_RAILS
         )

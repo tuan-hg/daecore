@@ -18,11 +18,25 @@ import sys
 _LIVE_STREAMS: set[int] = set()
 _ACTIVE_LIFECYCLE_RAILS: dict[int, object] = {}
 
-# The Rich console hosting each stream's live region. A log record that would
-# otherwise hit the raw stream must print through THIS console so it scrolls
-# cleanly above the animated row (see _LiveLogBridge); a raw write would land
-# on the row itself and leave a stale copy behind on every repaint.
-_LIVE_CONSOLES: dict[int, object] = {}
+# The renderer hosting each stream's live region. Diagnostics use its console;
+# inherited output pauses the renderer itself. Both follow the same ownership.
+_LIVE_RENDERERS: dict[int, object] = {}
+
+
+def _active_live_renderer(stream):
+    """Find the live renderer without redirecting captured stdout or stderr."""
+    renderer = _LIVE_RENDERERS.get(id(stream))
+    if renderer is not None:
+        return renderer
+    if stream is not sys.stdout and stream is not sys.stderr:
+        return None
+    other = sys.stderr if stream is sys.stdout else sys.stdout
+    try:
+        if stream.isatty() and other.isatty():
+            return _LIVE_RENDERERS.get(id(other))
+    except Exception:  # noqa: BLE001 - unknown streams cannot share a live cursor
+        pass
+    return None
 
 
 def _active_lifecycle_rail(stream):
@@ -92,8 +106,9 @@ class _LiveLogBridge(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
+            renderer = _active_live_renderer(sys.stderr)
             label = getattr(record, 'live_aggregate', None)
-            if label:
+            if label and (renderer is not None or id(sys.stderr) in _LIVE_STREAMS):
                 label = str(label)
                 self._aggregate_counts[label] = self._aggregate_counts.get(label, 0) + 1
                 hint = getattr(record, 'live_aggregate_hint', None)
@@ -101,13 +116,8 @@ class _LiveLogBridge(logging.Handler):
                     self._aggregate_hints[label] = str(hint)
                 return
             message = self.format(record)
-            console = None
-            for stream in (sys.stderr, sys.stdout):
-                console = _LIVE_CONSOLES.get(id(stream))
-                if console is not None:
-                    break
-            if console is not None:
-                console.print(message)
+            if renderer is not None:
+                renderer.console.print(message)
             else:
                 sys.stderr.write(message + '\n')
                 sys.stderr.flush()
@@ -163,7 +173,7 @@ def _detach_log_bridge() -> None:
 
 def _acquire_live(stream) -> bool:
     key = id(stream)
-    if key in _LIVE_STREAMS:
+    if key in _LIVE_STREAMS or _active_live_renderer(stream) is not None:
         return False
     if not _LIVE_STREAMS:
         _attach_log_bridge()
@@ -173,6 +183,6 @@ def _acquire_live(stream) -> bool:
 
 def _release_live(stream) -> None:
     _LIVE_STREAMS.discard(id(stream))
-    _LIVE_CONSOLES.pop(id(stream), None)
+    _LIVE_RENDERERS.pop(id(stream), None)
     if not _LIVE_STREAMS:
         _detach_log_bridge()

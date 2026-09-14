@@ -104,7 +104,15 @@ def _align_right(left: str, right_part: str, stream) -> str:
 
 
 def _emit_text(stream, text: str) -> None:
-    """Write ordinary terminal output without corrupting a live rail row."""
+    """Write ordinary terminal output above whichever renderer owns the row."""
+    from daecore.term.live_region import _active_live_renderer
+
+    renderer = _active_live_renderer(stream)
+    if renderer is not None:
+        from rich.text import Text
+
+        renderer.console.print(Text.from_ansi(text), end='', soft_wrap=True)
+        return
     rail = _suspend_lifecycle_rail(stream)
     try:
         stream.write(text)

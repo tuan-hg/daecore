@@ -8,10 +8,7 @@ from __future__ import annotations
 
 import sys
 
-from daecore.term.live_region import (
-    _resume_lifecycle_rail,
-    _suspend_lifecycle_rail,
-)
+from daecore.term.lifecycle import suspend_live_output
 
 
 def confirm(
@@ -45,8 +42,7 @@ def confirm(
             )
         input_fn = input
     suffix = '[Y/n]' if default else '[y/N]'
-    token = _suspend_lifecycle_rail(out)
-    try:
+    with suspend_live_output(stream=out):
         out.write(f'{prompt} {suffix} ')
         out.flush()
         try:
@@ -56,8 +52,6 @@ def confirm(
                 'refusing to prompt for confirmation: input stream closed; '
                 'pass --yes to proceed without confirmation'
             ) from exc
-    finally:
-        _resume_lifecycle_rail(token)
     if not raw:
         return default
     return raw in ('y', 'yes')
