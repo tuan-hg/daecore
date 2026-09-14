@@ -277,6 +277,8 @@ def build_assurance_provider_set(
                 (
                     resolved_home / "daemon.pid",
                     resolved_home / "runtime" / "current",
+                    resolved_home / "scheduler_state.json",
+                    resolved_home / "watcher-state.json",
                 ),
                 hash_small_files=True,
             ),

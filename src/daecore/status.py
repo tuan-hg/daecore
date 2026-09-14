@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-STATUS_SCHEMA_VERSION = 5
+STATUS_SCHEMA_VERSION = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +68,7 @@ class SystemStatusSnapshot:
     workspace: WorkspaceStatus
     index: IndexStatus
     models: ModelStatus | None
+    background_tasks: dict[str, Any]
     maintenance: dict[str, Any]
     current_operation: str | None
     degradation: tuple[str, ...]
@@ -84,6 +85,7 @@ class SystemStatusSnapshot:
             "workspace": asdict(self.workspace),
             "index": asdict(self.index),
             "models": None if self.models is None else asdict(self.models),
+            "background_tasks": self.background_tasks,
             "maintenance": self.maintenance,
             "current_operation": self.current_operation,
             "degradation": list(self.degradation),
@@ -123,6 +125,7 @@ def build_status_snapshot(
     requested_root: Path | str | None = None,
 ) -> SystemStatusSnapshot:
     """Read each bounded owner once without starting or mutating anything."""
+    from daecore.daemon.scheduler import read_status as read_task_status
     from daecore.daemon.status import build_snapshot as build_daemon_snapshot
     from daecore.sentinel.lifecycle import status as lifecycle_status
 
@@ -147,6 +150,7 @@ def build_status_snapshot(
             root = Path(workspace.root_path).absolute()
     lifecycle = lifecycle_status(project_root=root)
     daemon_raw = build_daemon_snapshot()
+    background_tasks = read_task_status(Path(lifecycle.daecore_home) / 'scheduler_state.json')
 
     accelerator_raw = daemon_raw.get("accelerator")
     accelerator = (
@@ -228,6 +232,10 @@ def build_status_snapshot(
         degradation.append("workspace_registry_unreadable")
     if sync.error:
         degradation.append("sync_policy_unreadable")
+    if background_tasks['error']:
+        degradation.append('background_task_status_unreadable')
+    elif background_tasks['failed_tasks']:
+        degradation.append('background_tasks_failed')
     if daemon.locked:
         degradation.append("store_locked")
     daemon_health_error = daemon_raw.get("health_error")
@@ -280,6 +288,7 @@ def build_status_snapshot(
         ),
         index=IndexStatus(generation, last_flip, deferred),
         models=models,
+        background_tasks=background_tasks,
         maintenance=maintenance,
         current_operation=current_operation,
         degradation=tuple(dict.fromkeys(degradation)),

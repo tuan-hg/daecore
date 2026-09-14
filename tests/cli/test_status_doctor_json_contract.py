@@ -68,6 +68,7 @@ def _status_snapshot() -> SystemStatusSnapshot:
             detail=None,
             roles=({"role": "embedder", "state": "unavailable"},),
         ),
+        background_tasks={'state': 'absent', 'tasks': 0, 'failed_tasks': {}, 'error': None},
         maintenance={
             "active": False,
             "integrity": "ok",
@@ -83,7 +84,7 @@ def _status_snapshot() -> SystemStatusSnapshot:
     )
 
 
-def test_status_json_is_one_schema_five_snapshot() -> None:
+def test_status_json_is_one_schema_six_snapshot() -> None:
     snapshot = _status_snapshot()
     with mock.patch(
         "daecore.cli.daemon_commands.status.build_status_snapshot",
@@ -95,7 +96,7 @@ def test_status_json_is_one_schema_five_snapshot() -> None:
     expected = json.loads(json.dumps(snapshot.as_dict()))
     assert payload == {
         **expected,
-        "schema_version": 5,
+        "schema_version": 6,
         "ok": True,
     }
     assert "live_updates" not in payload
@@ -113,7 +114,7 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
     assert payload == {
         "error": "workspace registry unreadable",
         "ok": False,
-        "schema_version": 5,
+        "schema_version": 6,
     }
 
 

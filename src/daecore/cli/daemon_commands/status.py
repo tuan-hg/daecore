@@ -149,6 +149,15 @@ def cmd_status(args) -> int:
             ],
             stream=sys.stdout,
         )
+    if snapshot.background_tasks['failed_tasks']:
+        term.panel(
+            'background tasks',
+            [(name.replace('_', ' '), f"last run failed ({failure['error_type']}); retry planned")
+             for name, failure in snapshot.background_tasks['failed_tasks'].items()],
+            stream=sys.stdout,
+        )
+        if {'artifact_prune', 'released_work_prune'} & snapshot.background_tasks['failed_tasks'].keys():
+            term.fix_hint('daecore prune --apply', stream=sys.stdout)
     if snapshot.degradation:
         term.step(
             "warn",

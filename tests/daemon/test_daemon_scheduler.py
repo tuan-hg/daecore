@@ -50,6 +50,69 @@ def _under_scheduler_authority(callback):
         return callback()
 
 
+@pytest.mark.parametrize('older_fails', [False, True])
+def test_an_older_attempt_cannot_clear_or_replace_a_newer_failure(tmp_path, older_fails):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.daemon.scheduler import read_status
+
+    scheduler = Scheduler(tmp_path / 'scheduler_state.json')
+    started = threading.Event()
+    finish = threading.Event()
+    attempts = iter(range(3))
+
+    def callback():
+        attempt = next(attempts)
+        if attempt == 0:
+            raise ValueError('first attempt')
+        if attempt == 1:
+            started.set()
+            assert finish.wait(5)
+            if older_fails:
+                raise KeyError('older attempt')
+        else:
+            raise OSError('newest attempt')
+
+    scheduler.register('task', 300, callback)
+    scheduler.replay_overdue(now=1000)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        earlier = worker.submit(_under_scheduler_authority, lambda: scheduler.replay_overdue(now=1300))
+        try:
+            assert started.wait(5)
+            assert scheduler.replay_overdue(now=1600) == ['task']
+        finally:
+            finish.set()
+        assert earlier.result(timeout=5) == ['task']
+    assert read_status(tmp_path / 'scheduler_state.json')['failed_tasks'] == {
+        'task': {'failed_at': 1600, 'retry_at': 1900, 'error_type': 'OSError'},
+    }
+
+
+def test_an_unsaved_task_outcome_does_not_skip_other_reserved_callbacks(tmp_path, monkeypatch):
+    from daecore import work
+
+    path = tmp_path / 'scheduler_state.json'
+    scheduler = Scheduler(path)
+    ran = []
+    replace_file = work.replace_file
+
+    def refuse_outcome(source, destination):
+        if destination == path and path.exists():
+            raise PermissionError('outcome write unavailable')
+        return replace_file(source, destination)
+
+    monkeypatch.setattr(work, 'replace_file', refuse_outcome)
+
+    def fail():
+        raise OSError('first owner failed')
+
+    scheduler.register('first', 300, fail)
+    scheduler.register('second', 300, lambda: ran.append('second'))
+    with pytest.raises(OSError, match='could not be (published|recorded)'):
+        scheduler.replay_overdue(now=1000)
+    assert ran == ['second']
+
+
 class TimestampPersistenceTests:
     def test_mark_run_persists_across_restart(self, tmp_path):
         """A fresh Scheduler reads the prior instance's last_run from disk."""

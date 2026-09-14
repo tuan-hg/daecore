@@ -21,6 +21,57 @@ def test_absent_authority_is_unpersisted_and_creates_nothing(tmp_path) -> None:
     assert not missing_home.exists()
 
 
+def test_standard_doctor_displays_recorded_task_failure_without_running_it(
+    tmp_path, canonical_store_authority,
+) -> None:
+    import io
+
+    from daecore.assurance.builtin import build_builtin_catalog
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.providers import ProviderRegistry
+    from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe
+    from daecore.daemon.scheduler import Scheduler
+    from daecore.doctor.standard.render import render_human
+    from daecore.doctor.standard.runner import StandardDoctorRunner
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+    from daecore.storage.meta_store import open_meta_store
+
+    calls = []
+
+    def fail():
+        calls.append('cleanup')
+        raise OSError('cleanup unavailable')
+
+    scheduler = Scheduler(tmp_path / 'scheduler_state.json')
+    scheduler.register('artifact_prune', 86400, fail)
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['daemon-scheduler'], initiator=Initiator.SCHEDULER):
+        scheduler.replay_overdue()
+    catalog = build_builtin_catalog()
+    provider = BackgroundServicesProvider(tmp_path, probe=lambda: ServiceProbe(listening=False))
+    store = open_meta_store(tmp_path, b'm' * 32)
+    try:
+        ledger = store.assurance_ledger()
+        monitor = AssuranceMonitor(catalog, ProviderRegistry((provider,)), ledger)
+        monitor.run_health('background.services.health')
+        before = ledger.head()
+        report = StandardDoctorRunner(catalog, monitor, ledger).run()
+        check = next(check for area in report.areas for check in area.checks
+                     if check.check_id == 'background.services.health')
+        assert check.reason_code == 'background_tasks_failed'
+        assert check.verdict.value == 'attention'
+        assert check.counts['failed_tasks'] == 1
+        assert 'daecore status' in check.action
+        stream = io.StringIO()
+        render_human(report, stream=stream)
+        assert '1 failed background task' in stream.getvalue()
+        assert ledger.head() == before
+        assert calls == ['cleanup']
+    finally:
+        store.close()
+
+
 def test_locked_authority_keeps_all_nine_rows_and_does_not_modify_home(tmp_path) -> None:
     from daecore.doctor.standard.session import run_standard_doctor
 

@@ -3,11 +3,10 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import math
 import os
 import socket
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +55,18 @@ class BackgroundStateInspection:
     scheduler_tasks: int = 0
     paused_scopes: int = 0
     state_faults: int = 0
+    failed_tasks: int = 0
+
+
+def _task_state(home: Path) -> BackgroundStateInspection:
+    from daecore.daemon.scheduler import read_status
+
+    scheduler = read_status(home / 'scheduler_state.json')
+    return BackgroundStateInspection(
+        scheduler_tasks=scheduler['tasks'] or 0,
+        state_faults=int(scheduler['error'] is not None),
+        failed_tasks=len(scheduler['failed_tasks']),
+    )
 
 
 def inspect_background_state(home: Path | str) -> BackgroundStateInspection:
@@ -63,7 +74,6 @@ def inspect_background_state(home: Path | str) -> BackgroundStateInspection:
     root = Path(home)
     faults = 0
     paused = 0
-    scheduler_tasks = 0
 
     watcher_path = root / "watcher-state.json"
     if watcher_path.exists():
@@ -82,35 +92,8 @@ def inspect_background_state(home: Path | str) -> BackgroundStateInspection:
         except (OSError, TypeError, ValueError, json.JSONDecodeError):
             faults += 1
 
-    scheduler_path = root / "scheduler_state.json"
-    if scheduler_path.exists():
-        try:
-            from daecore.daemon.scheduler import SCHEDULER_STATE_VERSION
-
-            payload = json.loads(scheduler_path.read_text(encoding="utf-8"))
-            tasks = payload.get("tasks")
-            if payload.get("version") != SCHEDULER_STATE_VERSION or not isinstance(
-                tasks, dict
-            ):
-                raise ValueError("scheduler state schema is invalid")
-            for name, timestamp in tasks.items():
-                if (
-                    not isinstance(name, str)
-                    or not name
-                    or isinstance(timestamp, bool)
-                    or not isinstance(timestamp, int | float)
-                    or not math.isfinite(float(timestamp))
-                    or float(timestamp) < 0
-                ):
-                    raise ValueError("scheduler task state is invalid")
-            scheduler_tasks = len(tasks)
-        except (OSError, TypeError, ValueError, json.JSONDecodeError):
-            faults += 1
-    return BackgroundStateInspection(
-        scheduler_tasks=scheduler_tasks,
-        paused_scopes=paused,
-        state_faults=faults,
-    )
+    state = _task_state(root)
+    return replace(state, paused_scopes=paused, state_faults=state.state_faults + faults)
 
 
 def _live_update_faults(payload: object) -> int:
@@ -176,7 +159,7 @@ class BackgroundServicesProvider:
     """Bounded localhost/pidfile service check for ordinary Doctor."""
 
     provider_id = "background.services.provider"
-    provider_version = "1"
+    provider_version = "2"
 
     def __init__(
         self,
@@ -194,6 +177,12 @@ class BackgroundServicesProvider:
         self._clock = clock
 
     def observe(self, health: HealthContract) -> ProviderResult:
+        return self._observe(health, lambda: _task_state(self._home))
+
+    def observe_deep(self, health: HealthContract, _plan: Any) -> ProviderResult:
+        return self._observe(health, self._state_inspector)
+
+    def _observe(self, health: HealthContract, inspect: Callable[[], BackgroundStateInspection]) -> ProviderResult:
         if health.provider_id != self.provider_id:
             raise ValueError("background provider received the wrong health contract")
         try:
@@ -204,14 +193,8 @@ class BackgroundServicesProvider:
                 "service_probe_failed",
                 {"listeners": 0, "responsive_services": 0},
             )
-        return self._result_for(probe)
-
-    def observe_deep(self, health: HealthContract, _plan: Any) -> ProviderResult:
-        if health.provider_id != self.provider_id:
-            raise ValueError("background provider received the wrong health contract")
         try:
-            probe = self._probe()
-            state = self._state_inspector()
+            state = inspect()
         except Exception:
             return self._result(
                 ObservationVerdict.FAIL,
@@ -225,6 +208,7 @@ class BackgroundServicesProvider:
                 "paused_scopes": state.paused_scopes,
                 "scheduler_tasks": state.scheduler_tasks,
                 "state_faults": state.state_faults,
+                "failed_tasks": state.failed_tasks,
             }
         )
         if state.state_faults:
@@ -233,6 +217,10 @@ class BackgroundServicesProvider:
                 "background_state_invalid",
                 counts,
             )
+        if base.verdict is ObservationVerdict.FAIL:
+            return self._result(base.verdict, base.reason_code, counts)
+        if state.failed_tasks:
+            return self._result(ObservationVerdict.WARN, 'background_tasks_failed', counts)
         if state.paused_scopes or probe.live_update_faults:
             return self._result(
                 ObservationVerdict.WARN,

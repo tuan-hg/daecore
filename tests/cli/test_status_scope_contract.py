@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from daecore.status import build_status_snapshot
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
@@ -101,6 +103,60 @@ def test_status_names_registry_failure_without_inventing_a_workspace(
     assert snapshot.workspace.workspace_id is None
     assert snapshot.workspace.root is None
     assert "workspace_registry_unreadable" in snapshot.degradation
+
+
+def test_status_exposes_failed_background_work_without_mutating_it(
+    tmp_path, monkeypatch, capsys, daemon_scheduler_authority,
+) -> None:
+    import json
+    from argparse import Namespace
+
+    from daecore.cli.daemon_commands.status import cmd_status
+    from daecore.daemon.scheduler import Scheduler
+
+    home = tmp_path / 'home'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    _bound_owners(monkeypatch)
+
+    def fail():
+        raise OSError('private input detail')
+
+    scheduler = Scheduler(home / 'scheduler_state.json')
+    scheduler.register('artifact_prune', 86400, fail)
+    scheduler.replay_overdue(now=100000)
+    before = _tree_digest(home)
+    snapshot = build_status_snapshot(requested_root=tmp_path)
+    assert 'background_tasks_failed' in snapshot.degradation
+    expected = {'artifact_prune': {'failed_at': 100000, 'retry_at': 100300, 'error_type': 'OSError'}}
+    assert snapshot.background_tasks['failed_tasks'] == expected
+    assert cmd_status(Namespace(json=True, project_root=tmp_path)) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['background_tasks']['failed_tasks'] == expected
+    assert 'private input detail' not in json.dumps(payload)
+    assert cmd_status(Namespace(json=False, project_root=tmp_path)) == 0
+    output = capsys.readouterr().out
+    assert 'artifact prune' in output and 'retry planned' in output
+    assert 'daecore prune --apply' in output
+    assert _tree_digest(home) == before
+
+
+@pytest.mark.parametrize('payload', [
+    '{damaged record',
+    '[' * 12000 + ']' * 12000,
+    '{"version":1,"tasks":{"task":' + '1' * 400 + '}}',
+], ids=['truncated', 'nested', 'large_integer'])
+def test_unreadable_task_status_is_not_reported_as_no_failures(tmp_path, monkeypatch, payload):
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    _bound_owners(monkeypatch)
+    path = home / 'scheduler_state.json'
+    path.write_text(payload)
+    before = _tree_digest(home)
+    snapshot = build_status_snapshot(requested_root=tmp_path)
+    assert snapshot.background_tasks['state'] == 'unreadable'
+    assert 'background_task_status_unreadable' in snapshot.degradation
+    assert _tree_digest(home) == before
 
 
 def test_status_surfaces_daemon_and_index_observation_failures(

@@ -27,6 +27,9 @@ _PRESENTATION = {
 }
 
 _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
+    "background_tasks_failed": (
+        ("failed_tasks", "failed background task", "failed background tasks", False),
+    ),
     "background_work_degraded": (
         ("live_update_faults", "live-update fault", "live-update faults", False),
         ("paused_scopes", "paused scope", "paused scopes", False),
@@ -140,6 +143,7 @@ _REASON_MESSAGES = {
     "assurance_record_unavailable": "The encrypted health record could not be read.",
     "authority_absent": "The encrypted health record has not been created yet.",
     "background_state_invalid": "The recorded background-service state is invalid.",
+    "background_tasks_failed": "Background tasks failed on their last attempt; retries are recorded.",
     "background_state_unavailable": "Background-service state could not be read.",
     "background_work_degraded": "One or more background workers are degraded.",
     "breach_active": "An unresolved integrity breach is active.",

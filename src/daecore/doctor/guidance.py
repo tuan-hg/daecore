@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 _REASON_ACTIONS = {
+    "background_tasks_failed": "Run `daecore status` for failed tasks and their planned retries.",
     "acceleration_not_active": "Run `daecore update --accelerator auto`.",
     "assurance_integrity_failed": (
         "Run `daecore doctor --deep`; if integrity is not proven, restore a "

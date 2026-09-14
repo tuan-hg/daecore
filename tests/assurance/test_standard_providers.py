@@ -141,6 +141,39 @@ def test_background_provider_treats_cold_on_demand_service_as_passing(tmp_path) 
     assert result.reason_code == "service_on_demand"
 
 
+def test_background_failures_survive_restart_and_clear_after_a_successful_retry(
+    tmp_path, daemon_scheduler_authority,
+) -> None:
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe
+    from daecore.daemon.scheduler import Scheduler
+
+    path = tmp_path / 'scheduler_state.json'
+    scheduler = Scheduler(path)
+
+    def fail():
+        raise OSError('private source text must not enter task status')
+
+    scheduler.register('artifact_prune', 86400, fail)
+    scheduler.replay_overdue(now=100000)
+    provider = BackgroundServicesProvider(tmp_path, probe=lambda: ServiceProbe(listening=False))
+    health = _health('background.services.health')
+    observed = provider.observe(health)
+    assert observed.verdict is ObservationVerdict.WARN
+    assert observed.reason_code == 'background_tasks_failed'
+    assert observed.counts['failed_tasks'] == 1
+    assert 'private source text' not in path.read_text()
+
+    restarted = Scheduler(path)
+    restarted.register('artifact_prune', 86400, lambda: None)
+    assert restarted.replay_overdue(now=100299) == []
+    assert provider.observe(health).counts['failed_tasks'] == 1
+    assert restarted.replay_overdue(now=100300) == ['artifact_prune']
+    recovered = provider.observe(health)
+    assert recovered.verdict is ObservationVerdict.PASS
+    assert recovered.counts['failed_tasks'] == 0
+
+
 def test_background_provider_fails_a_stale_live_runtime(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import (
