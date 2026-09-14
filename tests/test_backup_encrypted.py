@@ -231,35 +231,6 @@ class BackupEncryptedTests(unittest.TestCase):
             self.assertIsInstance(row_id, int)
             self.assertIsInstance(row_val, str)
 
-    # ------------------------------------------------------------------
-    # test 3: restore round-trip
-    # ------------------------------------------------------------------
-
-    def test_restore_round_trip(self) -> None:
-        """backup → delete source → restore → records readable and equal."""
-        from daecore.backup import backup_encrypted_store, restore_encrypted_store
-
-        key = b'\xef' * 32
-        src = self._tmp / 'source3.enc'
-        bak = self._tmp / 'backup3.enc'
-        restored = self._tmp / 'restored3.enc'
-
-        expected = _seed_store(src, key, n=7)
-        backup_encrypted_store(src, bak, key)
-
-        # Verify semantic equivalence before deleting source
-        _assert_decrypted_equivalent(src, bak, key, self)
-
-        # Simulate source loss
-        src.unlink()
-        self.assertFalse(src.exists())
-
-        # Restore into a new path
-        restore_encrypted_store(bak, restored, key)
-        self.assertTrue(restored.exists(), 'restored file was not created')
-
-        got = _read_store(restored, key)
-        self.assertEqual(got, expected, 'restored records do not match pre-backup state')
 
     # ------------------------------------------------------------------
     # test 4: pending WAL frames

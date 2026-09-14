@@ -741,6 +741,7 @@ class CanonicalCheckpointEngine:
                     self.home / "meta.enc",
                     destination,
                     derive_meta_key(self.master_key),
+                    owner_home=self.home,
                 )
             except BackupRestoreError as exc:
                 raise CheckpointError(str(exc)) from exc
@@ -772,6 +773,7 @@ class CanonicalCheckpointEngine:
                     project.source_path,
                     destination,
                     derive_project_key(self.master_key, project.project_id),
+                    owner_home=self.home,
                 )
             except BackupRestoreError as exc:
                 raise CheckpointError(str(exc)) from exc

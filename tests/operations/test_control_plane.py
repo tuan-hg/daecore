@@ -546,6 +546,15 @@ def test_offline_context_allows_recovery_artifact_lifecycle(
         context.require(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
         with pytest.raises(OperationAuthorityError, match="cutover or rollback"):
             context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
+        context._set_offline_phase("reopening")
+        context.require(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+        for authority, effect in (
+            (Authority.CANONICAL_STORE, Effect.REPLACE),
+            (Authority.RECOVERY_ARTIFACT, Effect.MUTATE),
+            (Authority.KEY_MATERIAL, Effect.MUTATE),
+        ):
+            with pytest.raises(OperationAuthorityError, match="cutover or rollback"):
+                context.require(authority, effect)
     finally:
         context.close()
 
@@ -1012,18 +1021,22 @@ def test_update_state_writer_uses_configuration_coordinator(
     assert not marker.exists()
 
 
-def test_encrypted_store_restore_requires_store_replacement_authority(
+def test_checkpoint_publication_requires_store_replacement_authority(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.backup.core import restore_encrypted_store
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
 
-    with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        restore_encrypted_store(
-            tmp_path / "missing-backup.enc",
-            tmp_path / "store.enc",
-            b"k" * 32,
-        )
+    home = tmp_path / 'home'
+    home.mkdir()
+    target = home / 'meta.enc'
+    target.write_bytes(b'keep the existing store')
+    config = SimpleNamespace(memory_root=home / 'memory')
+    plan = SimpleNamespace(destination_home=home)
+    with operation_scope(INTERNAL_OPERATION_TYPES['recovery-checkpoint-verify'], initiator=Initiator.INTERNAL):
+        with pytest.raises(CheckpointError, match='cannot borrow authority from another operation'):
+            CanonicalCheckpointEngine(home, None).restore_explicit(config, plan)
+    assert target.read_bytes() == b'keep the existing store'
 
 
 def test_migration_backup_requires_recovery_artifact_authority(

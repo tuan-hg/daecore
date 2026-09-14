@@ -151,7 +151,7 @@ class OperationContext:
         recovery_finalization = (
             authority is Authority.RECOVERY_ARTIFACT
             and effect is Effect.DESTROY
-            and self._offline_phase == "verifying"
+            and self._offline_phase in {"verifying", "reopening"}
         )
         checkpoint_bookkeeping = (
             self._preparing_checkpoint

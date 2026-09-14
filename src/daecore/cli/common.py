@@ -35,8 +35,12 @@ class HostMemoryFloorRefusal:
 def artifact_cleanup_owners(home: Path):
     """Share domain-owned cleanup between the command and daemon service."""
     from daecore.backup.checkpoint.engine import collect_checkpoint_artifacts
+    from daecore.daemon.maintenance.recovery import collect_completed_operation_work
 
-    return ((home / 'recovery', lambda: collect_checkpoint_artifacts(home)),)
+    return (
+        (home / 'recovery', lambda: collect_checkpoint_artifacts(home)),
+        (home / 'work', lambda: collect_completed_operation_work(home)),
+    )
 
 
 def host_memory_floor_refusal(exc, *, subject: str):

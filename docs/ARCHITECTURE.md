@@ -117,6 +117,10 @@ and directory sync also live there, so publication never calls back into its ada
 Checkpoint creation and verification keep temporary copies in owned work groups;
 readers exclude pruning through planning, approval, and restore. Manifest-only
 inspection creates no work, and verification reports incomplete scratch removal.
+Canonical restore and transfer keep rollback copies until verified completion.
+Reopening saves its verified maintenance manifest before clearing the startup
+barrier; cleanup uses that record and retries independently. The checkpoint
+engine owns canonical restoration; there is no separate raw-store restore path.
 
 The dependency structure is an enforced invariant, not a convention:
 `tests/core/test_architecture_layering.py` walks every module-level import,

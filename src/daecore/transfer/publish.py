@@ -12,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -49,6 +48,7 @@ from daecore.transfer.receipt import (
 )
 from daecore.transfer.recovery import (
     PUBLICATION_OPERATION_TYPE,
+    ROLLBACK_FAMILY,
     restore_publication_targets,
     rollback_dir_path,
     snapshot_publication_targets,
@@ -383,9 +383,6 @@ def publish_received_transfer(
     journal_id = uuid.uuid4().hex
     rollback_dir = rollback_dir_path(home, journal_id)
 
-    def _discard_snapshot() -> None:
-        shutil.rmtree(rollback_dir, ignore_errors=True)
-
     try:
         with yield_operation_admission():
             with operation_scope(
@@ -434,7 +431,6 @@ def publish_received_transfer(
                                     ),
                                     'error_type': type(exc).__name__,
                                 },
-                                finalize=_discard_snapshot,
                             )
                         raise
                     fence.verify_current_and_reopen(
@@ -450,7 +446,6 @@ def publish_received_transfer(
                             ),
                             'record_count': receipt.counts['records'],
                         },
-                        finalize=_discard_snapshot,
                     )
     except BaseExceptionGroup as group:
         # Under CLI dispatch the parent admission is yielded for publication
@@ -515,7 +510,8 @@ def _publish_fenced(
 
     timings: dict[str, float] = {}
     try:
-        with store_access(home, operation='store import'):
+        with store_access(home, operation='store import'), ROLLBACK_FAMILY.allocate(home, journal_id) as rollback_work:
+            crashpoint('transfer-before-snapshot')
             refusal = destination_emptiness_refusal(config)
             if refusal is not None:
                 raise refusal
@@ -530,6 +526,7 @@ def _publish_fenced(
                 journal_id=journal_id,
                 request_id=state.request().request_id,
             )
+            rollback_work.retain('resumable', reason='maintenance journal may require rollback', reference=journal_id)
             try:
                 fence.mark_cutover()
                 fence.operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)

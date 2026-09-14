@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import uuid
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -473,9 +474,9 @@ def _manifest_from_dict(value: Any) -> MaintenanceManifest:
     )
 
 
-def read_maintenance_manifest() -> MaintenanceManifest | None:
+def read_maintenance_manifest(path: Path | None = None) -> MaintenanceManifest | None:
     """Read and strictly validate the durable operation manifest."""
-    path = maintenance_manifest_path()
+    path = maintenance_manifest_path() if path is None else Path(path)
     try:
         raw = _read_path(path)
     except FileNotFoundError:
@@ -985,8 +986,13 @@ def complete_maintenance_reopen(
     lease: LifecycleLease,
     expected_manifest_hash: str,
     expected_intent_hash: str,
+    completed_path: Path | None = None,
 ) -> bool:
-    """Commit reopening by removing the manifest, then the spawn barrier."""
+    """Retire the verified manifest, then remove the spawn barrier.
+
+    An owner with unfinished cleanup retains the exact manifest at its supplied
+    same-volume work path. That record remains proof after the barrier is gone.
+    """
     manifest, intent = _authorized_manifest(
         lease=lease,
         expected_manifest_hash=expected_manifest_hash,
@@ -1000,7 +1006,13 @@ def complete_maintenance_reopen(
     manifest_path = maintenance_manifest_path()
     intent_path = maintenance_intent_path()
     try:
-        _unlink_path(manifest_path)
+        if completed_path is None:
+            _unlink_path(manifest_path)
+        else:
+            if os.path.lexists(completed_path):
+                raise MaintenanceManifestConflictError('completed maintenance record already exists')
+            os.rename(manifest_path, completed_path)
+            _fsync_parent(completed_path)
         _fsync_parent(manifest_path)
     except OSError as exc:
         raise MaintenanceManifestError(

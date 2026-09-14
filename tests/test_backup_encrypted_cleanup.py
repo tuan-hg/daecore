@@ -39,3 +39,127 @@ def test_published_backup_survives_sidecar_cleanup_failure(
     assert backup_encrypted_store(source, destination, key) == destination
     assert destination.is_file()
     assert "sidecar cleanup failed" in caplog.text
+
+
+def test_snapshot_uses_its_explicit_home_before_resolving_an_ambient_home(tmp_path, monkeypatch):
+    from daecore.backup import backup_encrypted_store
+    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.work import WorkArea
+
+    owner = tmp_path / 'selected-home'
+    source, destination = owner / 'source.enc', tmp_path / 'export.enc'
+    key = b'h' * 32
+    connection = open_encrypted_db(source, key)
+    connection.execute('CREATE TABLE t (v TEXT)')
+    connection.execute("INSERT INTO t VALUES ('selected home')")
+    connection.commit()
+    connection.close()
+    monkeypatch.setattr('daecore.backup.core.default_home', lambda: pytest.fail('ambient home was consulted'))
+    monkeypatch.setattr('daecore._atomic_file.publication_area', lambda *_a, **_k: pytest.fail('ambient publication owner was consulted'))
+    assert backup_encrypted_store(source, destination, key, owner_home=owner) == destination
+    assert (owner / 'work').is_dir()
+    assert WorkArea(owner).collect() == ()
+
+
+def test_snapshot_publication_owner_failure_preserves_the_backup_error_contract(tmp_path, monkeypatch):
+    from daecore.backup import BackupRestoreError, backup_encrypted_store
+
+    source, destination = tmp_path / 'source.enc', tmp_path / 'destination.enc'
+    source.write_bytes(b'publication fails before database inspection')
+    def unavailable(*_args, **_kwargs):
+        raise OSError('private publication owner is unavailable')
+    monkeypatch.setattr('daecore._atomic_file.publication_area', unavailable)
+    with pytest.raises(BackupRestoreError, match='private publication owner is unavailable'):
+        backup_encrypted_store(source, destination, b'o' * 32)
+    assert not destination.exists()
+
+
+def test_snapshot_includes_committed_wal_without_copying_independent_files(tmp_path, monkeypatch):
+    from daecore.backup import backup_encrypted_store
+    from daecore.storage.encrypted import open_encrypted_db
+
+    key = b'w' * 32
+    source = tmp_path / 'with-wal.enc'
+    destination = tmp_path / 'restored.enc'
+    writer = open_encrypted_db(source, key)
+    try:
+        writer.execute('CREATE TABLE t (v TEXT)')
+        writer.execute('INSERT INTO t VALUES (?)', ('committed in WAL',))
+        writer.commit()
+        assert Path(str(source) + '-wal').stat().st_size > 0
+        monkeypatch.setattr('shutil.copy2', lambda *_a, **_kw: pytest.fail('split database/WAL copy'))
+        assert backup_encrypted_store(source, destination, key, owner_home=tmp_path) == destination
+    finally:
+        writer.close()
+    assert not Path(str(destination) + '-wal').exists()
+    reader = open_encrypted_db(destination, key, mode='recovery-ro')
+    try:
+        assert [tuple(row) for row in reader.execute('SELECT v FROM t')] == [('committed in WAL',)]
+    finally:
+        reader.close()
+
+
+def test_backup_refuses_a_destination_with_committed_wal_without_changing_it(tmp_path):
+    from daecore.backup import BackupRestoreError, backup_encrypted_store
+    from daecore.storage.encrypted import open_encrypted_db
+
+    key = b'q' * 32
+    source, destination = tmp_path / 'source.enc', tmp_path / 'destination.enc'
+    for path in (source, destination):
+        conn = open_encrypted_db(path, key)
+        conn.execute('CREATE TABLE t (v TEXT)')
+        conn.commit()
+        conn.close()
+    writer = open_encrypted_db(destination, key)
+    try:
+        writer.execute('INSERT INTO t VALUES (?)', ('newer destination data',))
+        writer.commit()
+        paths = (destination, Path(str(destination) + '-wal'), Path(str(destination) + '-shm'))
+        before = {path: path.read_bytes() for path in paths}
+        with pytest.raises(BackupRestoreError, match='destination has a WAL'):
+            backup_encrypted_store(source, destination, key)
+        assert {path: path.read_bytes() for path in paths} == before
+        assert [tuple(row) for row in writer.execute('SELECT v FROM t')] == [('newer destination data',)]
+    finally:
+        writer.close()
+
+
+def test_process_death_before_backup_publication_preserves_target_and_reclaims_stage(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    from daecore.work import WorkArea
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    destination = tmp_path / 'backup.enc'
+    destination.write_bytes(b'previous verified backup')
+    child = subprocess.run([sys.executable, '-c', '''
+import os
+from pathlib import Path
+from daecore.backup import backup_encrypted_store
+from daecore.paths import home
+from daecore.storage.encrypted import open_encrypted_db
+key = b's' * 32
+source = home() / 'source.enc'
+conn = open_encrypted_db(source, key)
+conn.execute('CREATE TABLE t (v TEXT)')
+conn.execute('INSERT INTO t VALUES (?)', ('new snapshot',))
+conn.commit()
+conn.close()
+original = os.replace
+def crash(source, target):
+    if Path(target) == home() / 'backup.enc':
+        os._exit(77)
+    return original(source, target)
+os.replace = crash
+backup_encrypted_store(source, home() / 'backup.enc', key)
+'''], env=dict(os.environ), capture_output=True, text=True, timeout=30)
+    assert child.returncode == 77, child.stderr
+    assert destination.read_bytes() == b'previous verified backup'
+    area = WorkArea(tmp_path)
+    (group,) = area.root.glob('encrypted-snapshot-*')
+    assert (group / 'payload' / 'snapshot.enc').is_file()
+    assert any(result.path == group and result.status == 'removed' for result in area.collect())
+    assert not group.exists()
+    assert destination.read_bytes() == b'previous verified backup'

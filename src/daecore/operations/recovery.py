@@ -305,6 +305,15 @@ def inspect_operation_recovery(
     return plan
 
 
+def recovery_work_releaser(operation_type: str, journal_kind: str):
+    """Resolve a registered owner's cleanup without inventing recovery authority."""
+    spec = _ADAPTER_SPECS.get((operation_type, journal_kind))
+    if spec is None:
+        return None
+    adapter = getattr(importlib.import_module(spec[0]), spec[1])
+    return getattr(adapter, 'release_verified_work', None)
+
+
 def _reinspect_exact_plan(
     config: Any,
     plan: OperationRecoveryPlan,
@@ -388,5 +397,6 @@ __all__ = [
     "finalize_operation_recovery",
     "inspect_operation_recovery",
     "operation_recovery_config",
+    "recovery_work_releaser",
     "verify_operation_recovery",
 ]

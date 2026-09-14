@@ -638,11 +638,13 @@ class SqlcipherBackend:
         """Create a consistent same-key encrypted snapshot."""
 
         from daecore.backup.core import backup_encrypted_store
+        from daecore.storage.encrypted import store_home_for_db
 
         return backup_encrypted_store(
             self.store_path,
             Path(destination),
             self._key,
+            owner_home=store_home_for_db(self.store_path),
         )
 
     # ------------------------------------------------------------------

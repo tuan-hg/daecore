@@ -460,6 +460,9 @@ def test_crash_with_the_home_torn_mid_restore_is_recovered_not_reported_done(
     assert after['records'] == before['records']
     assert 'checkpoint.created' in after['events']
 
+    assert not list((seeded / 'work').glob('restore-rollback-*'))
+    assert not list((seeded / 'work').glob('maintenance-release-*'))
+
     # The damage is settled, not transient: an operator rerunning recovery is
     # given the same adopted home rather than a second chance at the rollback.
     # The rerun's own outcome is asserted, or an unrelated crash would leave
@@ -503,6 +506,8 @@ def test_crash_before_restore_verification_does_not_report_success(
 
     after = _inspect(seeded)
     assert after['integrity'] == 'intact', after['integrity']
+    assert not list((seeded / 'work').glob('restore-rollback-*'))
+    assert not list((seeded / 'work').glob('maintenance-release-*'))
     # Either side is defensible here — publication finished, so adopting the
     # restored state and reverting to the predecessor are both coherent. What
     # is not defensible is a mixture, which is exactly what `_restore_side`

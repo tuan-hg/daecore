@@ -63,19 +63,6 @@ def _remove_dir(path: Path) -> None:
         shutil.rmtree(path)
 
 
-def _discard_rollback_dir(path: Path) -> None:
-    """Drop a rollback snapshot without ever failing the caller.
-
-    Runs as the fence's ``finalize`` callback, i.e. after verification and
-    before reopen: raising there aborts the reopen and arms an
-    installation-wide RECOVERY_REQUIRED fence over a restore that already
-    succeeded. On Windows a lingering handle on a copied `store.enc` or
-    `index.db-wal` makes `rmtree` raise exactly that way. A leaked snapshot
-    directory is a disk-space cost; a stranded fence stops every command.
-    """
-    shutil.rmtree(path, ignore_errors=True)
-
-
 def _copy_existing(source: Path, target: Path) -> bool:
     target.parent.mkdir(parents=True, exist_ok=True)
     if not source.exists():
@@ -101,30 +88,10 @@ def _index_sidecars(path: Path) -> list[Path]:
     return [path, path.with_name(path.name + '-wal'), path.with_name(path.name + '-shm')]
 
 
-def _restore_rollback_dir(config, journal_id: str) -> Path:
-    root = _daecore_home(config)
-    root.mkdir(parents=True, exist_ok=True)
-    normalized = str(journal_id).strip()
-    if not normalized or any(ch not in '0123456789abcdef' for ch in normalized):
-        raise BackupRestoreError('restore journal id is invalid')
-    path = _restore_rollback_dir_path(config, normalized)
-    if path.exists():
-        raise BackupRestoreError('restore recovery snapshot already exists')
-    path.mkdir()
-    return path
-
-
 def _restore_rollback_dir_path(config, journal_id: str) -> Path:
     return _RESTORE_ROLLBACK_FAMILY.rollback_dir_path(
         _daecore_home(config), journal_id,
     )
-
-
-def _restore_stage_dir_path(config, journal_id: str) -> Path:
-    normalized = str(journal_id).strip()
-    if not normalized or any(ch not in '0123456789abcdef' for ch in normalized):
-        raise BackupRestoreError('restore journal id is invalid')
-    return _daecore_home(config) / 'recovery' / f'.restore-stage-{normalized}'
 
 
 def _restore_snapshot_sha256(rollback_dir: Path) -> str:
@@ -267,11 +234,13 @@ def _snapshot_restore_targets(
 
     manifest['journal_hash'] = rollback_journal_hash(manifest)
     manifest_path = rollback_dir / 'manifest.json'
-    from daecore._atomic_file import atomic_write_bytes
+    from daecore._atomic_file import publish_bytes
 
     payload = (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode('utf-8')
-    if not atomic_write_bytes(manifest_path, payload):
-        raise BackupRestoreError('restore recovery journal could not be published')
+    try:
+        publish_bytes(manifest_path, payload, owner_home=home)
+    except OSError as exc:
+        raise BackupRestoreError('restore recovery journal could not be published') from exc
     return manifest_path
 
 
@@ -346,11 +315,12 @@ class _StoreRestoreRecoveryAdapter:
             raise OperationRecoveryError('restore recovery lineage is invalid')
         rollback_dir = _restore_rollback_dir_path(config, request.journal_id)
         try:
-            _load_restore_rollback_manifest(
-                rollback_dir,
-                journal_id=request.journal_id,
-            )
-            artifact_sha256 = _restore_snapshot_sha256(rollback_dir)
+            with _RESTORE_ROLLBACK_FAMILY.read(_daecore_home(config), request.journal_id):
+                _load_restore_rollback_manifest(
+                    rollback_dir,
+                    journal_id=request.journal_id,
+                )
+                artifact_sha256 = _restore_snapshot_sha256(rollback_dir)
         except BackupRestoreError as exc:
             raise OperationRecoveryError(str(exc)) from exc
         return OperationRecoveryPlan(
@@ -382,13 +352,12 @@ class _StoreRestoreRecoveryAdapter:
                 config,
                 plan.request.journal_id,
             )
-            with _store_access_for(config, operation='store restore recovery'):
+            with _store_access_for(config, operation='store restore recovery'), _RESTORE_ROLLBACK_FAMILY.read(_daecore_home(config), plan.request.journal_id):
                 _restore_rollback(
                     config,
                     rollback_dir,
                     journal_id=plan.request.journal_id,
                 )
-                _remove_dir(_restore_stage_dir_path(config, plan.request.journal_id))
         except (BackupRestoreError, OperationAuthorityError, OSError) as exc:
             raise OperationRecoveryError(
                 f'restore rollback could not be applied: {exc}'
@@ -406,32 +375,44 @@ class _StoreRestoreRecoveryAdapter:
             )
         try:
             operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
-            _remove_dir(
-                _restore_rollback_dir_path(config, plan.request.journal_id)
-            )
-            _remove_dir(_restore_stage_dir_path(config, plan.request.journal_id))
         except (BackupRestoreError, OperationAuthorityError, OSError) as exc:
             raise OperationRecoveryError(
                 f'restore recovery snapshot could not be finalized: {exc}'
             ) from exc
 
+    @staticmethod
+    def release_verified_work(home: Path, journal_id: str):
+        from daecore._exclusive_lock import LockHeldError
+        from daecore.work import WorkArea, WorkResult
+
+        root = Path(home)
+        results = [_RESTORE_ROLLBACK_FAMILY.release(root, journal_id)]
+        legacy = root / 'recovery' / f'.restore-stage-{journal_id}'
+        try:
+            if os.path.lexists(legacy):
+                if (legacy.parent.is_symlink() or getattr(legacy.parent.lstat(), 'st_file_attributes', 0) & 0x400
+                        or legacy.is_symlink() or getattr(legacy.lstat(), 'st_file_attributes', 0) & 0x400):
+                    raise BackupRestoreError('legacy restore stage was replaced or linked')
+                with WorkArea(root).allocate('restore-stage', reason='verified legacy restore released', reference=journal_id) as work:
+                    os.replace(legacy, work.payload)
+                if work.cleanup is not None:
+                    results.append(work.cleanup)
+        except LockHeldError:
+            results.append(WorkResult(legacy, 'deferred', 'restore stage allocation is busy'))
+        except Exception as exc:
+            results.append(WorkResult(legacy, 'failed', str(exc)))
+        return tuple(results)
+
 
 STORE_RESTORE_RECOVERY_ADAPTER = _StoreRestoreRecoveryAdapter()
-
-
-def _remove_encrypted_snapshot_stage(path: Path) -> None:
-    for candidate in (
-        path,
-        Path(str(path) + '-wal'),
-        Path(str(path) + '-shm'),
-    ):
-        candidate.unlink(missing_ok=True)
 
 
 def backup_encrypted_store(
     source_path: Path,
     dest_path: Path,
     key: bytes,
+    *,
+    owner_home: Path | None = None,
 ) -> Path:
     """Create a consistent SQLCipher online snapshot and publish it atomically.
 
@@ -456,193 +437,122 @@ def backup_encrypted_store(
     if not source_path.exists():
         raise BackupRestoreError(f'encrypted store not found: {source_path}')
 
-    partial_path = dest_path.with_suffix(dest_path.suffix + '.partial')
-    dest_wal = Path(str(dest_path) + '-wal')
-    dest_shm = Path(str(dest_path) + '-shm')
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    _remove_encrypted_snapshot_stage(partial_path)
+    from daecore._atomic_file import publication_area
+    from daecore._exclusive_lock import LockHeldError
+    from daecore.work import WorkArea, WorkError
 
-    source_digest: str | None = None
-    try:
-        source = open_encrypted_db(source_path, key, mode='recovery-ro')
-        try:
-            source.execute('BEGIN')
-            source_digest = semantic_database_digest(source)
-            destination = open_encrypted_db(
-                partial_path,
-                key,
-                durability='full',
-            )
-            try:
-                source.backup(destination)
-                checkpoint = destination.execute(
-                    'PRAGMA wal_checkpoint(TRUNCATE)'
-                ).fetchone()
-                if checkpoint is None or len(checkpoint) < 3:
-                    raise BackupRestoreError(
-                        'destination WAL checkpoint returned no completion verdict'
-                    )
-                busy, log_frames, checkpointed = (int(value) for value in checkpoint[:3])
-                if busy or (log_frames >= 0 and checkpointed < log_frames):
-                    raise BackupRestoreError(
-                        'destination WAL checkpoint did not complete: '
-                        f'busy={busy}, log={log_frames}, checkpointed={checkpointed}'
-                    )
-            finally:
-                destination.close()
-        finally:
-            if source.in_transaction:
-                source.rollback()
-            source.close()
-    except StoreFsUnsafeError as exc:
-        _remove_encrypted_snapshot_stage(partial_path)
-        raise BackupRestoreError(
-            'source store filesystem is unsafe; relocate with '
-            '`daecore store relocate` before backing up: '
-            f'{exc}'
-        ) from exc
-    except BackupRestoreError:
-        _remove_encrypted_snapshot_stage(partial_path)
-        raise
-    except Exception as exc:
-        _remove_encrypted_snapshot_stage(partial_path)
-        raise BackupRestoreError(
-            f'online SQLCipher snapshot of {source_path} failed: {exc}'
-        ) from exc
-
-    # Verify both physical cipher integrity and logical snapshot equivalence.
-    try:
-        conn_verify = open_encrypted_db(partial_path, key, mode='recovery-ro')
-        try:
-            if not verify_page_integrity(conn_verify):
-                raise BackupRestoreError(
-                    f'cipher_integrity_check failed on backup at {partial_path}'
-                )
-            destination_digest = semantic_database_digest(conn_verify)
-            if destination_digest != source_digest:
-                raise BackupRestoreError(
-                    'backup semantic digest differs from the pinned source snapshot'
-                )
-        finally:
-            conn_verify.close()
-    except BackupRestoreError:
-        _remove_encrypted_snapshot_stage(partial_path)
-        raise
-    except Exception as exc:
-        _remove_encrypted_snapshot_stage(partial_path)
-        raise BackupRestoreError(
-            f'post-backup integrity verification failed for {partial_path}: {exc}'
-        ) from exc
-
-    # The staged database is self-contained; no independently-copied WAL is
-    # published alongside it.
-    try:
-        os.replace(partial_path, dest_path)
-    except OSError as exc:
-        _remove_encrypted_snapshot_stage(partial_path)
-        raise BackupRestoreError(
-            f'atomic rename of {partial_path} to {dest_path} failed: {exc}'
-        ) from exc
-    for sidecar in (
-        dest_wal,
-        dest_shm,
-        Path(str(partial_path) + '-wal'),
-        Path(str(partial_path) + '-shm'),
+    if source_path.resolve() == dest_path.resolve() or (
+        dest_path.exists() and source_path.samefile(dest_path)
     ):
-        try:
-            sidecar.unlink(missing_ok=True)
-        except OSError as exc:
-            # The verified main database is already published. A transient
-            # scanner/AV lock on cleanup is not an atomic-publication failure;
-            # later opens/checkpoints can retire the inert sidecar.
-            _LOG.warning(
-                "encrypted backup published but sidecar cleanup failed for %s: %s",
-                sidecar,
-                type(exc).__name__,
-            )
-
-    return dest_path
-
-
-def restore_encrypted_store(
-    backup_path: Path,
-    dest_path: Path,
-    key: bytes,
-) -> Path:
-    """Copy an encrypted backup back to ``dest_path`` and verify it opens.
-
-    Plain OS-level copy is the symmetric inverse of :func:`backup_encrypted_store`.
-    Raises :class:`BackupRestoreError` if the backup file does not exist or the
-    restored copy fails integrity verification.
-    """
-    from daecore.operations.context import require_operation_authority
-    from daecore.operations.contract import Authority, Effect
-    from daecore.setup.fs_probe import read_virtualization_ack
-    from daecore.storage.encrypted import (
-        open_encrypted_db,
-        store_home_for_db,
-        verify_page_integrity,
-    )
-    from daecore.storage.fs_safety import ensure_active_store_fs
-
-    require_operation_authority(Authority.CANONICAL_STORE, Effect.REPLACE)
-    backup_path = Path(backup_path)
-    dest_path = Path(dest_path)
-
-    if not backup_path.exists():
-        raise BackupRestoreError(f'backup file not found: {backup_path}')
-
-    ensure_active_store_fs(
-        store_home_for_db(dest_path),
-        ack_present=read_virtualization_ack() is not None,
-    )
+        raise BackupRestoreError('the snapshot destination is the source database')
+    # Replacing a database while an older WAL can still replay is unsafe.
+    # The caller must close/checkpoint the destination before replacement.
+    target_wal = Path(str(dest_path) + '-wal')
+    if target_wal.exists() and target_wal.stat().st_size:
+        raise BackupRestoreError('snapshot destination has a WAL; close and checkpoint it first')
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    partial_path = dest_path.with_suffix(dest_path.suffix + '.partial')
-    partial_wal = Path(str(partial_path) + '-wal')
-    backup_wal = Path(str(backup_path) + '-wal')
-    dest_wal = Path(str(dest_path) + '-wal')
     try:
-        shutil.copy2(str(backup_path), str(partial_path))
-        if backup_wal.exists():
-            shutil.copy2(str(backup_wal), str(partial_wal))
-    except OSError as exc:
-        partial_path.unlink(missing_ok=True)
-        partial_wal.unlink(missing_ok=True)
-        raise BackupRestoreError(
-            f'copy of backup {backup_path} to {partial_path} failed: {exc}'
-        ) from exc
+        area = (WorkArea.for_publication(owner_home, dest_path)
+                if owner_home is not None else publication_area(dest_path))
+        with area.allocate('encrypted-snapshot', reason='unpublished encrypted snapshot') as work:
+            work.payload.mkdir()
+            partial_path = work.payload / 'snapshot.enc'
+            dest_wal = Path(str(dest_path) + '-wal')
+            dest_shm = Path(str(dest_path) + '-shm')
 
-    try:
-        conn_verify = open_encrypted_db(partial_path, key, mode='recovery-ro')
-        try:
-            if not verify_page_integrity(conn_verify):
+            source_digest: str | None = None
+            try:
+                source = open_encrypted_db(source_path, key, mode='recovery-ro')
+                try:
+                    source.execute('BEGIN')
+                    source_digest = semantic_database_digest(source)
+                    destination = open_encrypted_db(
+                        partial_path,
+                        key,
+                        durability='full',
+                    )
+                    try:
+                        source.backup(destination)
+                        checkpoint = destination.execute(
+                            'PRAGMA wal_checkpoint(TRUNCATE)'
+                        ).fetchone()
+                        if checkpoint is None or len(checkpoint) < 3:
+                            raise BackupRestoreError(
+                                'destination WAL checkpoint returned no completion verdict'
+                            )
+                        busy, log_frames, checkpointed = (int(value) for value in checkpoint[:3])
+                        if busy or (log_frames >= 0 and checkpointed < log_frames):
+                            raise BackupRestoreError(
+                                'destination WAL checkpoint did not complete: '
+                                f'busy={busy}, log={log_frames}, checkpointed={checkpointed}'
+                            )
+                    finally:
+                        destination.close()
+                finally:
+                    if source.in_transaction:
+                        source.rollback()
+                    source.close()
+            except StoreFsUnsafeError as exc:
                 raise BackupRestoreError(
-                    f'cipher_integrity_check failed on restored copy at {partial_path}'
-                )
-        finally:
-            conn_verify.close()
-    except BackupRestoreError:
-        partial_path.unlink(missing_ok=True)
-        partial_wal.unlink(missing_ok=True)
-        raise
-    except Exception as exc:
-        partial_path.unlink(missing_ok=True)
-        partial_wal.unlink(missing_ok=True)
-        raise BackupRestoreError(
-            f'integrity verification failed for restored copy {partial_path}: {exc}'
-        ) from exc
+                    'source store filesystem is unsafe; relocate with '
+                    '`daecore store relocate` before backing up: '
+                    f'{exc}'
+                ) from exc
+            except BackupRestoreError:
+                raise
+            except Exception as exc:
+                raise BackupRestoreError(
+                    f'online SQLCipher snapshot of {source_path} failed: {exc}'
+                ) from exc
 
-    try:
-        os.replace(partial_path, dest_path)
-        if partial_wal.exists():
-            os.replace(partial_wal, dest_wal)
-        else:
-            dest_wal.unlink(missing_ok=True)
-    except OSError as exc:
-        partial_path.unlink(missing_ok=True)
-        partial_wal.unlink(missing_ok=True)
-        raise BackupRestoreError(
-            f'atomic rename of {partial_path} to {dest_path} failed: {exc}'
-        ) from exc
+            # Verify both physical cipher integrity and logical snapshot equivalence.
+            try:
+                conn_verify = open_encrypted_db(partial_path, key, mode='recovery-ro')
+                try:
+                    if not verify_page_integrity(conn_verify):
+                        raise BackupRestoreError(
+                            f'cipher_integrity_check failed on backup at {partial_path}'
+                        )
+                    destination_digest = semantic_database_digest(conn_verify)
+                    if destination_digest != source_digest:
+                        raise BackupRestoreError(
+                            'backup semantic digest differs from the pinned source snapshot'
+                        )
+                finally:
+                    conn_verify.close()
+            except BackupRestoreError:
+                raise
+            except Exception as exc:
+                raise BackupRestoreError(
+                    f'post-backup integrity verification failed for {partial_path}: {exc}'
+                ) from exc
 
-    return dest_path
+            # The staged database is self-contained; no independently-copied WAL is
+            # published alongside it.
+            try:
+                os.replace(partial_path, dest_path)
+            except OSError as exc:
+                raise BackupRestoreError(
+                    f'atomic rename of {partial_path} to {dest_path} failed: {exc}'
+                ) from exc
+            for sidecar in (
+                dest_wal,
+                dest_shm,
+                Path(str(partial_path) + '-wal'),
+                Path(str(partial_path) + '-shm'),
+            ):
+                try:
+                    sidecar.unlink(missing_ok=True)
+                except OSError as exc:
+                    # The verified main database is already published. A transient
+                    # scanner/AV lock on cleanup is not an atomic-publication failure;
+                    # later opens/checkpoints can retire the inert sidecar.
+                    _LOG.warning(
+                        "encrypted backup published but sidecar cleanup failed for %s: %s",
+                        sidecar,
+                        type(exc).__name__,
+                    )
+
+            return dest_path
+    except (OSError, WorkError, LockHeldError) as exc:
+        raise BackupRestoreError(f'encrypted snapshot work could not be acquired: {exc}') from exc

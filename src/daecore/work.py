@@ -995,6 +995,7 @@ class WorkArea:
         replace_released: bool = False,
         cleanup_on_exit: bool = True,
         exclusive: bool = False,
+        timeout: float = 10.0,
     ) -> Iterator[WorkGroup]:
         """Allocate an existing unique operation id, or mint one work identity.
 
@@ -1025,7 +1026,7 @@ class WorkArea:
             if outcome.status not in {'removed', 'absent'}:
                 raise WorkError(f'previous work could not be removed: {outcome.reason}')
         with contextlib.ExitStack() as dependencies:
-            with self._guard(create=True):
+            with self._guard(create=True, deadline=time.monotonic() + max(0.0, timeout)):
                 if len(self._entries(publications=False)) >= _MAX_GROUPS:
                     raise WorkError("work area is full; retained work needs its owner")
                 path.mkdir(mode=0o700)
@@ -1042,13 +1043,13 @@ class WorkArea:
                     group._held = False
 
     @contextlib.contextmanager
-    def open(self, path: Path) -> Iterator[WorkGroup]:
+    def open(self, path: Path, *, timeout: float = 10.0) -> Iterator[WorkGroup]:
         """Join an existing group's lifetime before opening any payload file."""
         path = Path(path).absolute()
         if path.parent != self.root or not _GROUP.fullmatch(path.name):
             raise WorkError("work group is outside this area")
         with contextlib.ExitStack() as dependencies:
-            with self._guard():
+            with self._guard(deadline=time.monotonic() + max(0.0, timeout)):
                 _directory_identity(path)
                 dependencies.enter_context(self._lock(f'{path.name}/.owner.lock'))
                 dependencies.enter_context(self._lease(path.name, exclusive=False))

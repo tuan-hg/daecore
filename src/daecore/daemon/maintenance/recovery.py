@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import heapq
+import os
+import stat
 import time
+from pathlib import Path
 from typing import Any
 
 from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
@@ -14,12 +18,14 @@ from daecore.daemon.maintenance.adjudication import (
 )
 from daecore.daemon.maintenance.events import emit_maintenance_event
 from daecore.daemon.maintenance.fence import (
+    MAINTENANCE_RELEASE_KIND,
     MaintenanceFenceError,
     OfflineMaintenanceFence,
     _daemon_lock_context,
     _quiesce_and_stop_daemon,
     _request_daemon_reopen,
     _restart_daemon,
+    release_completed_work,
 )
 from daecore.daemon.maintenance.intent import read_maintenance_intent
 from daecore.daemon.maintenance.manifest import (
@@ -38,6 +44,96 @@ from daecore.operations.recovery import (
     finalize_operation_recovery,
     verify_operation_recovery,
 )
+from daecore.work import WorkArea, WorkError, WorkResult
+
+
+def collect_completed_operation_work(home: Path) -> tuple[WorkResult, ...]:
+    """Retry completed owners independently, with a bounded rotating census."""
+    from daecore._atomic_file import publish_bytes
+    from daecore._exclusive_lock import LockHeldError
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+    owner = WorkArea(home)
+    try:
+        root_info = owner.root.lstat()
+        if not stat.S_ISDIR(root_info.st_mode) or getattr(root_info, 'st_file_attributes', 0) & 0x400:
+            raise WorkError('maintenance work root is linked or not a directory')
+    except FileNotFoundError:
+        return ()
+    except (OSError, WorkError) as exc:
+        return (WorkResult(owner.root, 'failed', str(exc)),)
+    cursor_path = owner.root / '.maintenance-release-cursor'
+    after = ''
+    results = []
+    try:
+        info = cursor_path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, 'st_file_attributes', 0) & 0x400 or info.st_size > 8192):
+            raise WorkError('maintenance cleanup cursor was replaced')
+        after = cursor_path.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeError, WorkError) as exc:
+        results.append(WorkResult(cursor_path, 'deferred', f'maintenance cleanup cursor unavailable: {exc}'))
+    areas = [owner]
+    try:
+        areas.extend(owner.publication_areas())
+    except (OSError, WorkError) as exc:
+        results.append(WorkResult(owner.root, 'failed', f'external maintenance work could not be inspected: {exc}'))
+    deadline = time.monotonic() + 2.0
+
+    def candidates():
+        for area in areas:
+            try:
+                info = area.root.lstat()
+                if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                    raise WorkError('maintenance work root is linked or not a directory')
+                with os.scandir(area.root) as children:
+                    for child in children:
+                        if time.monotonic() >= deadline:
+                            results.append(WorkResult(area.root, 'deferred', 'maintenance cleanup census budget exhausted'))
+                            return
+                        suffix = child.name.removeprefix(MAINTENANCE_RELEASE_KIND + '-')
+                        if (child.name.startswith(MAINTENANCE_RELEASE_KIND + '-') and len(suffix) == 32
+                                and all(char in '0123456789abcdef' for char in suffix)):
+                            yield area, area.root / child.name
+            except FileNotFoundError:
+                continue
+            except (OSError, WorkError) as exc:
+                results.append(WorkResult(area.root, 'failed', str(exc)))
+
+    page = heapq.nsmallest(129, candidates(), key=lambda item: (str(item[1]) <= after, str(item[1])))
+    deadline = time.monotonic() + 2.0
+    visited = None
+    for area, path in page[:128]:
+        if time.monotonic() >= deadline:
+            results.append(WorkResult(path, 'deferred', 'maintenance cleanup budget exhausted'))
+            break
+        visited = path
+        try:
+            if area.retention(path) == 'ready':
+                results.append(area.collect_released(path, seconds=max(0, deadline - time.monotonic())))
+                continue
+            with area.open(path, timeout=0) as group:
+                results.extend(release_completed_work(owner.home, group))
+            if group.cleanup is not None:
+                results.append(group.cleanup)
+        except FileNotFoundError:
+            results.append(WorkResult(path, 'absent', 'completed work was already removed'))
+        except LockHeldError:
+            results.append(WorkResult(path, 'deferred', 'the completed operation still has a live owner'))
+        except Exception as exc:
+            results.append(WorkResult(path, 'failed', str(exc)))
+    if len(page) > 128:
+        results.append(WorkResult(owner.root, 'deferred', 'more completed operations await cleanup'))
+    if visited is not None:
+        try:
+            publish_bytes(cursor_path, str(visited).encode('utf-8'), owner_home=owner.home)
+        except OSError as exc:
+            results.append(WorkResult(cursor_path, 'deferred', f'maintenance cleanup cursor pending: {exc}'))
+    return tuple(results)
 
 
 def _recovery_lease(operation: str):
@@ -131,7 +227,7 @@ def adopt_offline_maintenance(
             original_owner_identity=adopted.original_owner_start_identity,
             adopting_owner_identity=latest.adopter_start_identity,
         )
-        return OfflineMaintenanceFence(
+        handle = OfflineMaintenanceFence(
             config=config,
             lease=lease,
             intent=intent,
@@ -140,6 +236,8 @@ def adopt_offline_maintenance(
             daemon_was_running=adopted.daemon_was_running,
             _daemon_lock=daemon_lock,
         )
+        handle.prepare_completion(timeout_sec=max(0.0, timeout_sec - (time.monotonic() - started_at)))
+        return handle
     except Exception as exc:
         if intent is not None:
             emit_maintenance_event(
@@ -440,6 +538,7 @@ def recover_offline_maintenance(
 
 
 __all__ = [
+    "collect_completed_operation_work",
     "abort_provisional_maintenance",
     "adopt_offline_maintenance",
     "clear_intent_only_maintenance",

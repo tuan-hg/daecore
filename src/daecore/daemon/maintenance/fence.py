@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
+import stat
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from daecore.daemon.lifecycle_gate import (
@@ -27,6 +31,7 @@ from daecore.daemon.maintenance.manifest import (
     abort_maintenance_entry,
     begin_maintenance_manifest,
     complete_maintenance_reopen,
+    maintenance_manifest_path,
     read_maintenance_manifest,
     resume_adopted_maintenance,
     transition_maintenance_manifest,
@@ -40,6 +45,10 @@ from daecore.daemon.maintenance.verification import (
 from daecore.operations.context import OperationContext, current_operation_context
 from daecore.operations.contract import Posture
 from daecore.operations.lease import acquire_operation_admission_lease
+from daecore.operations.recovery import recovery_work_releaser
+from daecore.work import WorkArea, WorkError, WorkResult
+
+MAINTENANCE_RELEASE_KIND = 'maintenance-release'
 
 
 class MaintenanceFenceError(RuntimeError):
@@ -348,6 +357,44 @@ class OfflineMaintenanceFence:
     _verification: MaintenanceVerification | None = None
     _released: bool = False
     restart_on_reopen: bool = True
+    _completion: tuple[Any, Any, Path] | None = None
+
+    def prepare_completion(self, *, timeout_sec: float = 10.0) -> None:
+        """Reserve the completion record before any operation mutation."""
+        from daecore.assurance.access import resolve_assurance_home
+
+        if self._completion is not None:
+            return
+        manifest = self.manifest
+        if recovery_work_releaser(manifest.operation_type, manifest.operation_journal_kind) is None:
+            return
+        home = resolve_assurance_home(config_override=self.config)
+        area = WorkArea.for_publication(home, maintenance_manifest_path())
+        path = area.root / f'{MAINTENANCE_RELEASE_KIND}-{manifest.operation_id}'
+        context = (area.open(path, timeout=timeout_sec) if os.path.lexists(path) else area.allocate(
+            MAINTENANCE_RELEASE_KIND, work_id=manifest.operation_id, state='retained',
+            reason='maintenance reserves its recovery-copy cleanup record',
+            reference=manifest.operation_journal_id,
+            timeout=timeout_sec,
+        ))
+        group = context.__enter__()
+        self._completion = context, group, home
+
+    def _close_completion(self) -> None:
+        completion, self._completion = self._completion, None
+        if completion is None:
+            return
+        context, group, _home = completion
+        try:
+            try:
+                if not os.path.lexists(group.payload):
+                    group.release(reason='maintenance completed no release record')
+            finally:
+                context.__exit__(None, None, None)
+        except Exception:
+            logging.getLogger(__name__).warning(
+                'Maintenance cleanup bookkeeping remains pending at %s', group.path, exc_info=True,
+            )
 
     def _assert_held(self) -> None:
         if self._released:
@@ -588,6 +635,7 @@ class OfflineMaintenanceFence:
     def _release_controls(self) -> None:
         if self._released:
             return
+        self._close_completion()
         try:
             self.operation_context.release_admission_lease()
         finally:
@@ -629,11 +677,7 @@ class OfflineMaintenanceFence:
             raise MaintenanceFenceError(
                 "maintenance manifest does not match completed verification"
             )
-        complete_maintenance_reopen(
-            lease=self.lease,
-            expected_manifest_hash=self.manifest.manifest_hash,
-            expected_intent_hash=self.intent.intent_hash,
-        )
+        _finish_verified_maintenance(self)
         emit_maintenance_event(
             "maintenance.reopened",
             operation=self.manifest.operation,
@@ -735,6 +779,7 @@ def enter_offline_maintenance(
     daemon_was_running = False
     daemon_stopped = False
     clean_abort_allowed = True
+    handle = None
     try:
         intent = begin_maintenance_intent(lease=lease)
         daemon_was_running = _daemon_service_was_running()
@@ -787,6 +832,12 @@ def enter_offline_maintenance(
             admission_lease.release()
             raise
         identity = capture_installation_identity(config)
+        handle = OfflineMaintenanceFence(
+            config=config, lease=lease, intent=intent, manifest=manifest,
+            operation_context=operation_context, daemon_was_running=manifest.daemon_was_running,
+            _daemon_lock=daemon_lock,
+        )
+        handle.prepare_completion(timeout_sec=max(0.0, timeout_sec - (time.monotonic() - started_at)))
         manifest = transition_maintenance_manifest(
             lease=lease,
             expected_manifest_hash=manifest.manifest_hash,
@@ -801,16 +852,11 @@ def enter_offline_maintenance(
             correlation_id=intent.correlation_id,
             frozen_identity_digest=installation_identity_sha256(identity),
         )
-        return OfflineMaintenanceFence(
-            config=config,
-            lease=lease,
-            intent=intent,
-            manifest=manifest,
-            operation_context=operation_context,
-            daemon_was_running=manifest.daemon_was_running,
-            _daemon_lock=daemon_lock,
-        )
+        handle.manifest = manifest
+        return handle
     except Exception as exc:
+        if handle is not None:
+            handle._close_completion()
         clean_abort = False
         if clean_abort_allowed and intent is not None:
             try:
@@ -852,9 +898,74 @@ def enter_offline_maintenance(
         ) from exc
 
 
+def release_completed_work(home: Path, group) -> tuple[WorkResult, ...]:
+    """Use the retired manifest as proof; absence alone releases no snapshot."""
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+    try:
+        info = group.payload.lstat()
+    except FileNotFoundError:
+        group.release(reason='interrupted completion created no release proof')
+        return ()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or getattr(info, 'st_file_attributes', 0) & 0x400 or info.st_size > 1024 * 1024):
+        raise WorkError('completed maintenance record was replaced or is unreadable')
+    manifest = read_maintenance_manifest(group.payload)
+    if (manifest is None or manifest.phase is not MaintenancePhase.REOPENING
+            or manifest.reopen_verification_sha256 is None
+            or group.path.name != f'{MAINTENANCE_RELEASE_KIND}-{manifest.operation_id}'
+            or group.reference != manifest.operation_journal_id):
+        raise WorkError('completed maintenance record does not match its work owner')
+    release = recovery_work_releaser(manifest.operation_type, manifest.operation_journal_kind)
+    if release is None:
+        return (WorkResult(group.path, 'retained', 'the completed operation needs its cleanup owner'),)
+    results = tuple(release(home, manifest.operation_journal_id))
+    if not all(isinstance(item, WorkResult) for item in results):
+        raise WorkError('operation cleanup returned an invalid result')
+    if all(item.status in {'removed', 'absent'} for item in results):
+        group.release(reason='completed maintenance has no remaining recovery copies')
+    return results
+
+
+def _finish_verified_maintenance(fence: OfflineMaintenanceFence) -> None:
+    """Retire completion proof before cleanup, which cannot prevent reopening."""
+    from daecore.operations.contract import Authority, Effect
+
+    manifest = fence.manifest
+    release = recovery_work_releaser(manifest.operation_type, manifest.operation_journal_kind)
+    completion = dict(lease=fence.lease, expected_manifest_hash=manifest.manifest_hash,
+                      expected_intent_hash=fence.intent.intent_hash)
+    if release is None:
+        complete_maintenance_reopen(**completion)
+        return
+    fence.operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+    if fence._completion is None:
+        raise MaintenanceFenceError('maintenance did not reserve its completion record')
+    _context, group, home = fence._completion
+    complete_maintenance_reopen(**completion, completed_path=group.payload)
+    try:
+        from daecore.testing.crashpoints import crashpoint
+        crashpoint('maintenance-completed-before-work-release')
+        results = release_completed_work(home, group)
+        for result in results:
+            if result.status not in {'removed', 'absent'}:
+                logging.getLogger(__name__).warning(
+                    'Maintenance completed; cleanup remains %s: %s (%s)',
+                    result.status, result.path, result.reason,
+                )
+    except Exception:
+        logging.getLogger(__name__).warning(
+            'Maintenance completed; recovery cleanup remains pending at %s', group.path, exc_info=True,
+        )
+
+
 __all__ = [
+    "MAINTENANCE_RELEASE_KIND",
     "DaemonStopResult",
     "MaintenanceFenceError",
     "OfflineMaintenanceFence",
     "enter_offline_maintenance",
+    "release_completed_work",
 ]

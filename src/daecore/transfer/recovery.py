@@ -105,7 +105,7 @@ def snapshot_publication_targets(
     The journal names the receive request it publishes so recovery can tell a
     sealed publication (roll forward) from an unfinished one (roll back).
     """
-    from daecore._atomic_file import atomic_write_bytes
+    from daecore._atomic_file import publish_bytes
     from daecore.storage.index_generations import (
         generation_activation_marker,
         numeric_generations,
@@ -158,8 +158,10 @@ def snapshot_publication_targets(
     manifest['journal_hash'] = rollback_journal_hash(manifest)
     payload = (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode('utf-8')
     manifest_path = rollback_dir / 'manifest.json'
-    if not atomic_write_bytes(manifest_path, payload):
-        raise TransferError('transfer recovery journal could not be published')
+    try:
+        publish_bytes(manifest_path, payload, owner_home=home)
+    except OSError as exc:
+        raise TransferError('transfer recovery journal could not be published') from exc
     return manifest_path
 
 
@@ -315,8 +317,9 @@ class _TransferPublicationRecoveryAdapter:
         home = _home(config)
         try:
             rollback_dir = rollback_dir_path(home, request.journal_id)
-            manifest = load_publication_manifest(rollback_dir, journal_id=request.journal_id)
-            artifact_sha256 = ROLLBACK_FAMILY.snapshot_sha256(rollback_dir)
+            with ROLLBACK_FAMILY.read(home, request.journal_id):
+                manifest = load_publication_manifest(rollback_dir, journal_id=request.journal_id)
+                artifact_sha256 = ROLLBACK_FAMILY.snapshot_sha256(rollback_dir)
         except TransferError as exc:
             raise OperationRecoveryError(str(exc)) from exc
         if _publication_recorded(config, home, manifest['request_id']):
@@ -355,14 +358,15 @@ class _TransferPublicationRecoveryAdapter:
         rollback_dir = rollback_dir_path(home, plan.request.journal_id)
         try:
             if plan.disposition == 'roll_forward':
-                manifest = load_publication_manifest(rollback_dir, journal_id=plan.request.journal_id)
+                with ROLLBACK_FAMILY.read(home, plan.request.journal_id):
+                    manifest = load_publication_manifest(rollback_dir, journal_id=plan.request.journal_id)
                 if not _publication_recorded(config, home, manifest['request_id']):
                     raise TransferError('the recorded publication disappeared after adjudication')
                 return
             operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
             operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
             operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
-            with store_access(home, operation='store import recovery'):
+            with store_access(home, operation='store import recovery'), ROLLBACK_FAMILY.read(home, plan.request.journal_id):
                 restore_publication_targets(rollback_dir, journal_id=plan.request.journal_id)
         except (TransferError, OperationAuthorityError, OSError) as exc:
             raise OperationRecoveryError(f'transfer rollback could not be applied: {exc}') from exc
@@ -397,11 +401,14 @@ class _TransferPublicationRecoveryAdapter:
             raise OperationRecoveryError('transfer recovery context belongs to another operation')
         try:
             operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
-            shutil.rmtree(rollback_dir_path(_home(config), plan.request.journal_id))
         except (TransferError, OperationAuthorityError, OSError) as exc:
             raise OperationRecoveryError(
                 f'transfer recovery snapshot could not be finalized: {exc}'
             ) from exc
+
+    @staticmethod
+    def release_verified_work(home: Path, journal_id: str):
+        return (ROLLBACK_FAMILY.release(home, journal_id),)
 
 
 def _home(config) -> Path:

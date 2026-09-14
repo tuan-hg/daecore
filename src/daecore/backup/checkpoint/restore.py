@@ -282,6 +282,8 @@ def _prepare_stage(
     stage: Path,
     manifest: dict[str, Any],
     master_key: bytes | None,
+    *,
+    owner_home: Path,
 ) -> None:
     if stage.exists():
         raise CheckpointError("restore staging path already exists")
@@ -302,6 +304,7 @@ def _prepare_stage(
                 source,
                 stage / "meta.enc",
                 derive_meta_key(master_key),
+                owner_home=owner_home,
             )
 
     from daecore.security.key_material import derive_project_key
@@ -315,6 +318,7 @@ def _prepare_stage(
                 source,
                 staged_projects / project["id"] / "store.enc",
                 derive_project_key(master_key, project["id"]),
+                owner_home=owner_home,
             )
     shutil.rmtree(read_copies, ignore_errors=True)
 
@@ -347,8 +351,11 @@ def _publish_stage(
     stage: Path,
     manifest: dict[str, Any],
 ) -> None:
+    from daecore.operations.context import require_operation_authority
     from daecore.testing.crashpoints import crashpoint
 
+    require_operation_authority(Authority.CANONICAL_STORE, Effect.REPLACE)
+    require_operation_authority(Authority.KEY_MATERIAL, Effect.MUTATE)
     meta = manifest["canonical"]["meta"]
     live_meta = home / "meta.enc"
     _remove_database(live_meta)
@@ -591,11 +598,6 @@ def _rebuild_derived_index(config: Any, *, required: bool) -> int | None:
     return int(result.get("chunk_count", 0) or 0)
 
 
-def _discard_restore_artifacts(rollback_dir: Path, stage: Path) -> None:
-    backup_core._discard_rollback_dir(rollback_dir)
-    shutil.rmtree(stage, ignore_errors=True)
-
-
 def _clear_breach_after_trusted_restore(home: Path, master_key: bytes | None) -> None:
     """Resolve the external gate only when the restored ledger proves clean."""
     from daecore.assurance.integrity.breach import BreachWatcher
@@ -659,9 +661,15 @@ def _restore_checkpoint_owned(
         from daecore.storage.fs_safety import ensure_active_store_fs
 
         ensure_active_store_fs(home, ack_present=read_virtualization_ack() is not None)
-        rollback_dir = backup_core._restore_rollback_dir(config, journal_id)
-        stage = backup_core._restore_stage_dir_path(config, journal_id)
-        try:
+        from daecore.work import WorkArea
+
+        with (
+            backup_core._RESTORE_ROLLBACK_FAMILY.allocate(home, journal_id) as rollback_work,
+            WorkArea(home).allocate('restore-stage', work_id=journal_id, reason='restore stage is no longer in use') as stage_work,
+        ):
+            rollback_dir = rollback_work.payload
+            rollback_dir.mkdir()
+            stage = stage_work.payload
             with backup_core._store_access_for(config, operation="store restore"):
                 try:
                     backup_core._snapshot_restore_targets(
@@ -669,7 +677,8 @@ def _restore_checkpoint_owned(
                         rollback_dir,
                         journal_id=journal_id,
                     )
-                    _prepare_stage(checkpoint, stage, manifest, master_key)
+                    rollback_work.retain('resumable', reason='maintenance journal may require rollback', reference=journal_id)
+                    _prepare_stage(checkpoint, stage, manifest, master_key, owner_home=home)
                     fence.mark_cutover()
                     fence.operation_context.require(
                         Authority.CANONICAL_STORE,
@@ -722,8 +731,6 @@ def _restore_checkpoint_owned(
                     if isinstance(exc, CheckpointError):
                         raise
                     raise CheckpointError(f"checkpoint restore failed and rolled back: {exc}") from exc
-        finally:
-            shutil.rmtree(stage, ignore_errors=True)
 
         return CheckpointRestoreResult(
             path=checkpoint,
@@ -763,8 +770,6 @@ def restore_checkpoint(
         raise CheckpointError('restore plan targets a different Daecore home')
     operation_type = "daecore.cli.store.restore"
     journal_id = uuid.uuid4().hex
-    rollback_dir = backup_core._restore_rollback_dir_path(config, journal_id)
-    stage = backup_core._restore_stage_dir_path(config, journal_id)
     try:
         with domain_operation_scope(operation_type) as operation:
             fence = enter_offline_maintenance(
@@ -805,10 +810,6 @@ def restore_checkpoint(
                         )
                         reopen(
                             evidence=evidence,
-                            finalize=lambda: _discard_restore_artifacts(
-                                rollback_dir,
-                                stage,
-                            ),
                         )
                     raise
                 fence.verify_current_and_reopen(
@@ -822,10 +823,6 @@ def restore_checkpoint(
                         "project_count": result.project_count,
                         "record_count": result.record_count,
                     },
-                    finalize=lambda: _discard_restore_artifacts(
-                        rollback_dir,
-                        stage,
-                    ),
                 )
                 return result
     except (MaintenanceFenceError, OperationAuthorityError, OperationRefusedError) as exc:

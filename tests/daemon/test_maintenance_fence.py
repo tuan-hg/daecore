@@ -4,6 +4,7 @@ import contextlib
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -82,6 +83,208 @@ def _verification(seed: str = "b") -> MaintenanceVerification:
     )
 
 
+def _completed_restore_with_snapshot(tmp_path, monkeypatch, *, legacy=False):
+    """Use the real fence and work protocol with fixed installation proof inputs."""
+    from daecore.backup.core import _RESTORE_ROLLBACK_FAMILY
+
+    home = tmp_path / 'owner-home'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    config = SimpleNamespace(memory_root=home / 'memory', index_path=home / 'index.db')
+    monkeypatch.setattr(fence_module, '_daemon_service_was_running', lambda: False)
+    monkeypatch.setattr(fence_module, '_quiesce_and_stop_daemon', lambda *_a, **_k: DaemonStopResult(False, 'offline'))
+    monkeypatch.setattr(fence_module, '_daemon_lock_context', contextlib.nullcontext)
+    monkeypatch.setattr(fence_module, 'capture_installation_identity', lambda _config: _identity())
+    monkeypatch.setattr(fence_module, 'verify_reopen_state', lambda *_a, **_k: _verification('a'))
+    journal_id = uuid4().hex
+    if legacy:
+        snapshot = home / f'restore-{journal_id}.rollback'
+        snapshot.mkdir(parents=True)
+        (snapshot / 'store.enc').write_bytes(b'recovery bytes')
+    else:
+        with _RESTORE_ROLLBACK_FAMILY.allocate(home, journal_id) as group:
+            snapshot = group.payload
+            snapshot.mkdir()
+            (snapshot / 'store.enc').write_bytes(b'recovery bytes')
+            group.retain('resumable', reason='the restore still owns this snapshot')
+    return home, config, journal_id, snapshot
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_completed_restore_reopens_while_its_reader_keeps_the_snapshot(
+    isolated_control, tmp_path, monkeypatch, legacy,
+):
+    from daecore.backup.core import _RESTORE_ROLLBACK_FAMILY
+    from daecore.daemon.maintenance.recovery import collect_completed_operation_work
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+
+    home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch, legacy=legacy)
+    with _RESTORE_ROLLBACK_FAMILY.read(home, journal_id):
+        with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+            with enter_offline_maintenance(config, operation_context=operation,
+                                          operation_journal_kind='store-restore-v1',
+                                          operation_journal_id=journal_id) as handle:
+                handle.verify_current_and_reopen(evidence={'outcome': 'restored'})
+        assert read_maintenance_manifest() is None
+        assert read_maintenance_intent() is None
+        assert not read_lifecycle_decision().active
+        assert (snapshot / 'store.enc').read_bytes() == b'recovery bytes'
+        proofs = list((home / 'work').glob('maintenance-release-*/payload'))
+        assert len(proofs) == 1
+        assert read_maintenance_manifest(proofs[0]).phase is MaintenancePhase.REOPENING
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+        outcomes = collect_completed_operation_work(home)
+    assert outcomes and all(item.status in {'removed', 'absent'} for item in outcomes)
+    assert not snapshot.exists()
+    assert not list((home / 'work').glob('maintenance-release-*'))
+
+
+def test_cleanup_exception_keeps_completion_proof_without_stranding_the_fence(
+    isolated_control, tmp_path, monkeypatch,
+):
+    from daecore.backup import core
+    from daecore.daemon.maintenance.recovery import collect_completed_operation_work
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+
+    home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch)
+    def fail(*_args, **_kwargs):
+        raise PermissionError('a scanner still holds the rollback copy')
+    with monkeypatch.context() as failure:
+        failure.setattr(core.STORE_RESTORE_RECOVERY_ADAPTER, 'release_verified_work', fail)
+        with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+            with enter_offline_maintenance(config, operation_context=operation,
+                                          operation_journal_kind='store-restore-v1',
+                                          operation_journal_id=journal_id) as handle:
+                handle.verify_current_and_reopen(evidence={'outcome': 'restored'})
+    assert read_maintenance_manifest() is None and read_maintenance_intent() is None
+    assert snapshot.exists()
+    assert list((home / 'work').glob('maintenance-release-*/payload'))
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+        assert all(item.status in {'removed', 'absent'} for item in collect_completed_operation_work(home))
+    assert not snapshot.exists()
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_process_death_after_completion_leaves_a_collectable_rollback_copy(
+    isolated_control, tmp_path, monkeypatch, legacy,
+):
+    import json
+    import subprocess
+    import sys
+
+    from daecore.daemon.maintenance.recovery import collect_completed_operation_work
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.testing.crashpoints import CRASH_EXIT_CODE
+
+    home, _config_value, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch, legacy=legacy)
+    code = '''
+import contextlib, json, sys
+from pathlib import Path
+from types import SimpleNamespace
+from daecore.daemon.maintenance import fence
+from daecore.daemon.maintenance.manifest import InstallationIdentity
+from daecore.daemon.maintenance.verification import MaintenanceVerification, installation_identity_sha256
+from daecore.operations.contract import Initiator
+from daecore.operations.runtime import operation_scope
+home = Path(sys.argv[1])
+identity = InstallationIdentity(**json.loads(sys.argv[3]))
+fence._daemon_service_was_running = lambda: False
+fence._quiesce_and_stop_daemon = lambda *_a, **_k: fence.DaemonStopResult(False, 'offline')
+fence._daemon_lock_context = contextlib.nullcontext
+fence.capture_installation_identity = lambda _config: identity
+fence.verify_reopen_state = lambda *_a, **_k: MaintenanceVerification(
+    identity, installation_identity_sha256(identity), 'e' * 64, 'f' * 64)
+config = SimpleNamespace(memory_root=home / 'memory', index_path=home / 'index.db')
+with operation_scope('daecore.cli.store.restore', initiator=Initiator.CLI) as operation:
+    with fence.enter_offline_maintenance(config, operation_context=operation,
+            operation_journal_kind='store-restore-v1', operation_journal_id=sys.argv[2]) as handle:
+        handle.verify_current_and_reopen(evidence={'outcome': 'restored'})
+'''
+    result = subprocess.run([sys.executable, '-c', code, str(home), journal_id, json.dumps(_identity().as_dict())],
+                            env={**os.environ, 'DAECORE_CRASHPOINT': 'drill:maintenance-completed-before-work-release'},
+                            capture_output=True, text=True, timeout=25)
+    assert result.returncode == CRASH_EXIT_CODE, result.stdout + result.stderr
+    assert read_maintenance_manifest() is None and read_maintenance_intent() is None
+    assert snapshot.exists()
+    assert list((home / 'work').glob('maintenance-release-*/payload'))
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+        outcomes = collect_completed_operation_work(home)
+    assert outcomes and all(item.status in {'removed', 'absent'} for item in outcomes)
+    assert not snapshot.exists()
+    assert not list((home / 'work').glob('maintenance-release-*'))
+
+
+def test_changed_completion_proof_cannot_release_a_legacy_snapshot(
+    isolated_control, tmp_path, monkeypatch,
+):
+    import json
+
+    from daecore.backup.core import _RESTORE_ROLLBACK_FAMILY
+    from daecore.daemon.maintenance.recovery import collect_completed_operation_work
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+
+    home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch, legacy=True)
+    with _RESTORE_ROLLBACK_FAMILY.read(home, journal_id):
+        with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+            with enter_offline_maintenance(config, operation_context=operation,
+                                          operation_journal_kind='store-restore-v1',
+                                          operation_journal_id=journal_id) as handle:
+                handle.verify_current_and_reopen(evidence={'outcome': 'restored'})
+    proof, = (home / 'work').glob('maintenance-release-*/payload')
+    record = json.loads(proof.read_text(encoding='utf-8'))
+    record['operation_journal_id'] = 'd' * 32
+    proof.write_text(json.dumps(record), encoding='utf-8')
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+        outcomes = collect_completed_operation_work(home)
+    assert any(item.status == 'failed' for item in outcomes)
+    assert (snapshot / 'store.enc').read_bytes() == b'recovery bytes'
+    assert proof.exists()
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_reopen_needs_no_new_work_allocation_after_mutation(
+    isolated_control, tmp_path, monkeypatch, legacy,
+):
+    from daecore.work import WorkArea, WorkError
+
+    home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch, legacy=legacy)
+    def full(*_args, **_kwargs):
+        raise WorkError('work capacity was consumed by another operation')
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+        with enter_offline_maintenance(config, operation_context=operation,
+                                      operation_journal_kind='store-restore-v1',
+                                      operation_journal_id=journal_id) as handle:
+            handle.mark_cutover()
+            with monkeypatch.context() as capacity:
+                capacity.setattr(WorkArea, 'allocate', full)
+                handle.verify_current_and_reopen(evidence={'outcome': 'restored'})
+    assert read_maintenance_manifest() is None and read_maintenance_intent() is None
+    assert not read_lifecycle_decision().active
+    if legacy:
+        assert snapshot.exists()
+        assert list((home / 'work').glob('maintenance-release-*/payload'))
+    else:
+        assert not snapshot.exists()
+
+
+def test_completion_capacity_refusal_happens_before_mutation_and_clears_entry(
+    isolated_control, tmp_path, monkeypatch,
+):
+    from daecore.work import WorkArea, WorkError
+
+    _home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch)
+    def full(*_args, **_kwargs):
+        raise WorkError('work area is full')
+    monkeypatch.setattr(WorkArea, 'allocate', full)
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+        with pytest.raises(MaintenanceFenceError, match='work area is full'):
+            enter_offline_maintenance(config, operation_context=operation,
+                                      operation_journal_kind='store-restore-v1',
+                                      operation_journal_id=journal_id)
+    assert read_maintenance_manifest() is None and read_maintenance_intent() is None
+    assert not read_lifecycle_decision().active
+    assert (snapshot / 'store.enc').read_bytes() == b'recovery bytes'
+
+
 def test_entry_stops_daemon_holds_lock_then_captures_frozen_identity(
     isolated_control: None,
     tmp_path: Path,
@@ -138,7 +341,7 @@ def test_entry_never_extends_the_caller_timeout_for_admission(
 ) -> None:
     observed_timeouts: list[float] = []
     real_acquire = fence_module.acquire_operation_admission_lease
-    clock = iter((100.0, 102.5))
+    clock = iter((100.0, 102.5, 102.5))
 
     monkeypatch.setattr(
         fence_module,
@@ -172,7 +375,7 @@ def test_entry_never_extends_the_caller_timeout_for_admission(
             _config(tmp_path),
             operation_context=operation,
             operation_journal_kind="store-restore-v1",
-            operation_journal_id="restore-timeout-budget",
+            operation_journal_id=uuid4().hex,
             timeout_sec=2.0,
         )
         handle.defer_to_recovery()
@@ -197,7 +400,7 @@ def test_safe_entry_failure_removes_provisional_barriers(
                 _config(tmp_path),
                 operation_context=operation,
                 operation_journal_kind="store-restore",
-                operation_journal_id="restore-1",
+                operation_journal_id=uuid4().hex,
             )
 
     assert read_maintenance_intent() is None
@@ -247,7 +450,7 @@ def test_ambiguous_entry_failure_leaves_durable_recovery_barrier(
                 _config(tmp_path),
                 operation_context=operation,
                 operation_journal_kind="store-restore",
-                operation_journal_id="restore-ambiguous",
+                operation_journal_id=uuid4().hex,
             )
 
     assert read_maintenance_intent() is not None
@@ -283,7 +486,7 @@ def test_reopen_treats_mid_window_user_disable_as_deliberate_service_posture(
             _config(tmp_path),
             operation_context=operation,
             operation_journal_kind="store-restore-v1",
-            operation_journal_id="encrypt-user-disable",
+            operation_journal_id=uuid4().hex,
         )
         handle.begin_verification(
             expected_identity_sha256=installation_identity_sha256(_identity()),
@@ -379,7 +582,7 @@ def test_verified_reopen_clears_barriers_before_restarting_prior_daemon(
             _config(tmp_path),
             operation_context=operation,
             operation_journal_kind="store-restore-v1",
-            operation_journal_id="encrypt-1",
+            operation_journal_id=uuid4().hex,
         )
         selected = handle.begin_verification(
             expected_identity_sha256=installation_identity_sha256(_identity("b")),
@@ -431,7 +634,7 @@ def test_recovery_artifacts_finalize_only_after_selected_identity_is_sealed(
             _config(tmp_path),
             operation_context=operation,
             operation_journal_kind="store-restore-v1",
-            operation_journal_id="restore-finalize",
+            operation_journal_id=uuid4().hex,
         )
         handle.verify_current_and_reopen(
             evidence={"outcome": "restored"},
@@ -470,7 +673,7 @@ def test_reopen_restart_failure_is_reported_after_safe_barrier_clear(
             _config(tmp_path),
             operation_context=operation,
             operation_journal_kind="store-restore-v1",
-            operation_journal_id="encrypt-2",
+            operation_journal_id=uuid4().hex,
         )
         handle.begin_verification(
             expected_identity_sha256=installation_identity_sha256(_identity()),
