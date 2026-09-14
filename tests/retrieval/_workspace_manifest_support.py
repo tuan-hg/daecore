@@ -5,7 +5,7 @@ from pathlib import Path
 
 from daecore import storage
 from daecore.admission.cascade import AdmissionReport
-from daecore.auto_init.walker import DiscoveryInventory
+from daecore.admission.discovery import DiscoveryInventory
 from daecore.retrieval import indexer
 
 

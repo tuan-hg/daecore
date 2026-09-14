@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from daecore.auto_init.walker import (
+from daecore.admission.discovery import (
     DEFAULT_NOISE_IGNORE_PATTERNS,
     INTRINSIC_SKIP_DIRS,
     LARGE_CHANGELOG_BYTES,

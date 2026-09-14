@@ -652,7 +652,7 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 indexer._validated_discovery_inventory(config)
 
     def test_late_candidate_after_admission_refuses_publication(self):
-        from daecore.auto_init.walker import capture_discovery_inventory
+        from daecore.admission.discovery import capture_discovery_inventory
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from daecore.auto_init.walker import DEFAULT_NOISE_IGNORE_PATTERNS
+from daecore.admission.discovery import DEFAULT_NOISE_IGNORE_PATTERNS
 from daecore.config.authority import parse_authority_document
 from daecore.workspace.registry import Registry
 

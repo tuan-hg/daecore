@@ -1,4 +1,4 @@
-"""Convention-based corpus discovery.
+"""Admission's convention-based corpus discovery.
 
 The walker identifies supported files while the admission cascade decides
 whether their content is useful knowledge.  Traversal is bounded and reports
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-import tempfile
+import weakref
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -242,20 +242,29 @@ class DiscoveryInventory:
 class DiscoveryContentSnapshotStore:
     """Short-lived, disk-backed copies of one discovery walk's candidate bytes.
 
-    Snapshot files are stored under an OS temporary directory and named by a
+    Snapshot files are stored in a leased work group and named by a
     hash of their repository-relative path.  Keeping the bytes off-heap avoids
     making peak Python memory proportional to the admitted corpus while still
     letting every later source consumer observe the exact stream admission
     hashed.  The owning build closes the store after source-derived facet
-    planning; ``TemporaryDirectory`` remains a last-resort cleanup guard when a
-    build aborts before that boundary.
+    planning. The shared collector retries removal after an interrupted build.
     """
 
     def __init__(self) -> None:
-        self._temporary_directory = tempfile.TemporaryDirectory(
-            prefix='daecore-discovery-',
-        )
-        self._root = Path(self._temporary_directory.name)
+        from daecore.paths import home
+        from daecore.work import WorkArea
+
+        context = WorkArea(home()).allocate('discovery', reason='discovery input copies are no longer in use')
+        work = context.__enter__()
+        try:
+            work.payload.mkdir(mode=0o700)
+            # Finalize before module teardown as well as on ordinary collection.
+            # A generator's finalizer alone can run after io has disappeared.
+            self._cleanup = weakref.finalize(self, context.__exit__, None, None, None)
+        except BaseException:
+            context.__exit__(None, None, None)
+            raise
+        self._root = work.payload
         self._paths: dict[str, Path] = {}
         self._hashes: dict[str, str] = {}
         self._original_paths: dict[str, Path] = {}
@@ -267,7 +276,7 @@ class DiscoveryContentSnapshotStore:
     def from_export(cls, root: Path, manifest: dict) -> DiscoveryContentSnapshotStore:
         """Rehydrate one trusted install-plan export without recopying live files."""
         store = cls.__new__(cls)
-        store._temporary_directory = None
+        store._cleanup = None  # The frozen install plan owns these copies.
         store._root = Path(root)
         store._paths = {
             str(item['key']): store._root / str(item['snapshot'])
@@ -286,8 +295,8 @@ class DiscoveryContentSnapshotStore:
             for name, keys in manifest['source_plan'].items()
         }
         store._source_inventory = tuple(
-            CandidateFingerprint(rel_path=str(item['key']), sha256=str(item['sha256']))
-            for item in sorted(manifest['files'], key=lambda value: str(value['key']))
+            CandidateFingerprint(rel_path=key, sha256=store._hashes[key])
+            for key in sorted({key for keys in store._source_plan.values() for key in keys})
         )
         store._closed = False
         store.validate_snapshots()
@@ -501,8 +510,8 @@ class DiscoveryContentSnapshotStore:
         self._paths.clear()
         self._hashes.clear()
         self._original_paths.clear()
-        if self._temporary_directory is not None:
-            self._temporary_directory.cleanup()
+        if self._cleanup is not None:
+            self._cleanup()
 
 
 def fingerprint_discovery_candidates(

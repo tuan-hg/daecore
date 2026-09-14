@@ -6,7 +6,7 @@ import time
 from dataclasses import replace
 
 from daecore.admission import cascade
-from daecore.auto_init.walker import Candidate
+from daecore.admission.discovery import Candidate
 
 
 def test_snapshot_capture_parallelizes_without_reordering(tmp_path, monkeypatch):

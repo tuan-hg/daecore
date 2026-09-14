@@ -92,7 +92,7 @@ def _seed_tree(repo: Path) -> None:
 # ---------------------------------------------------------------------------
 
 def test_capture_equals_independently_sealed_build_sources(tmp_path):
-    from daecore.auto_init.walker import DiscoveryContentSnapshotStore
+    from daecore.admission.discovery import DiscoveryContentSnapshotStore
 
     repo = tmp_path / "repo"
     _seed_tree(repo)

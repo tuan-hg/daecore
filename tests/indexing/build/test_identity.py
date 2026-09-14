@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.auto_init.walker import DiscoveryContentSnapshotStore
+from daecore.admission.discovery import DiscoveryContentSnapshotStore
 from daecore.retrieval.build import identity as build_identity
 from daecore.retrieval.build.identity import (
     BuildIdentityError,

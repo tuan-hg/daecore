@@ -75,7 +75,7 @@ def _normalize(
     event is still liveness evidence, but attributing it to a workspace would
     be a guess.
     """
-    from daecore.auto_init.walker import DiscoveryContentSnapshotStore
+    from daecore.admission.discovery import DiscoveryContentSnapshotStore
 
     try:
         resolved = Path(abs_path).resolve()

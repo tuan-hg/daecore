@@ -10,7 +10,7 @@ import pytest
 
 from daecore.admission.cascade import classify_workspace
 from daecore.admission.prototypes import RELEASE_BANDS
-from daecore.auto_init.walker import (
+from daecore.admission.discovery import (
     DiscoveryContentSnapshotStore,
     discover_candidates_with_report,
 )

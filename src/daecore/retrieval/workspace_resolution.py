@@ -737,7 +737,7 @@ def _merge_discovery_lane(
         # admission set. Record that boundary as a walker exclusion so source
         # synthesis still excludes the path from a sibling discovery glob,
         # while the persisted report has one authoritative admission vote.
-        from daecore.auto_init.walker import ExcludedPath
+        from daecore.admission.discovery import ExcludedPath
 
         all_decision_paths = {
             verdict.rel_path
@@ -983,7 +983,7 @@ def _resolve_workspace_config(
     )
     if embed_for_admission:
         if resolved.discovery_content_snapshot_store is None:
-            from daecore.auto_init.walker import DiscoveryContentSnapshotStore
+            from daecore.admission.discovery import DiscoveryContentSnapshotStore
 
             resolved = dataclasses.replace(
                 resolved,

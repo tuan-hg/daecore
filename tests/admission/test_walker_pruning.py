@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from daecore.admission.ignore_policy import compile_pattern_layers
-from daecore.auto_init.walker import (
+from daecore.admission.discovery import (
     DEFAULT_NOISE_IGNORE_PATTERNS,
     INTRINSIC_SKIP_DIRS,
     consider_discovery_file,

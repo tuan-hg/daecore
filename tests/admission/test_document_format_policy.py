@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.auto_init.walker import consider_discovery_file
+from daecore.admission.discovery import consider_discovery_file
 from daecore.parsers.auto import AUTO_PARSER_SUFFIXES, detect_shape
 
 

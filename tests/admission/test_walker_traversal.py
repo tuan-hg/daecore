@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.auto_init.walker import discover_candidates
+from daecore.admission.discovery import discover_candidates
 
 
 def test_discovers_documents_beyond_six_directory_levels(tmp_path):

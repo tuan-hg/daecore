@@ -6,7 +6,7 @@ import pytest
 
 from daecore.admission import cascade
 from daecore.admission.cascade import stage1_classify
-from daecore.auto_init.walker import discover_candidates_with_report
+from daecore.admission.discovery import discover_candidates_with_report
 
 
 def _write(path: Path, text: str) -> None:

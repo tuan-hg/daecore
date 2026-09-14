@@ -94,7 +94,7 @@ def _inventory_payload(inventory: Any | None) -> dict[str, object] | None:
 def _inventory_from_payload(payload: object):
     if payload is None:
         return None
-    from daecore.auto_init.walker import CandidateFingerprint, DiscoveryInventory
+    from daecore.admission.discovery import CandidateFingerprint, DiscoveryInventory
 
     if not isinstance(payload, Mapping):
         raise ValueError("admission receipt inventory must be an object")
@@ -163,7 +163,7 @@ def report_from_payload(payload: object, *, root: Path):
     """Validate and restore one content-free admission decision receipt."""
 
     from daecore.admission.cascade import AdmissionReport
-    from daecore.auto_init.walker import ExcludedPath
+    from daecore.admission.discovery import ExcludedPath
 
     if payload is None:
         return None

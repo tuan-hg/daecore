@@ -3,8 +3,8 @@ from __future__ import annotations
 from unittest import mock
 
 import daecore.admission.cascade as admission
+from daecore.admission.discovery import consider_discovery_file
 from daecore.admission.prototypes import RELEASE_BANDS
-from daecore.auto_init.walker import consider_discovery_file
 
 
 def _write(path, text="useful prose"):

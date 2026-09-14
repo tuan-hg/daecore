@@ -32,7 +32,7 @@ KNOWN_OPTIONAL_TOPLEVEL = frozenset({'scipy'})
 AUTO_PROVENANCE_REGISTER = frozenset({
     'src/daecore/admission/cascade.py',
     'src/daecore/admission/prototypes.py', 'src/daecore/admission/student.py',
-    'src/daecore/auto_init/walker.py', 'src/daecore/config/__init__.py',
+    'src/daecore/admission/discovery.py', 'src/daecore/config/__init__.py',
     'src/daecore/config/loader.py', 'src/daecore/config/schema.py',
     'src/daecore/chunking/contract.py', 'src/daecore/chunking/counter.py',
     'src/daecore/chunking/geometry.py', 'src/daecore/chunking/identity.py', 'src/daecore/chunking/structural.py',

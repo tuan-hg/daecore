@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.auto_init.walker import (
+from daecore.admission.discovery import (
     DEFAULT_NOISE_IGNORE_PATTERNS,
     INTRINSIC_SKIP_DIRS,
     discover_candidates,

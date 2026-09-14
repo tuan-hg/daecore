@@ -120,7 +120,7 @@ def test_jsonl_admission_sample_uses_complete_records_from_three_regions(tmp_pat
         _read_admission_sample,
         _snapshot_candidate,
     )
-    from daecore.auto_init.walker import Candidate
+    from daecore.admission.discovery import Candidate
 
     records = [
         {

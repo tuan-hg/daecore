@@ -178,8 +178,8 @@ def capture_current_inventory(
     or anchor contributes nothing instead of raising.
     """
     # Lazy import: keep the module-level package-layering graph free of a
-    # retrieval -> auto_init edge (matching how the indexer reaches the walker).
-    from daecore.auto_init.walker import DiscoveryContentSnapshotStore
+    # retrieval -> admission discovery edge (matching how the indexer reaches the walker).
+    from daecore.admission.discovery import DiscoveryContentSnapshotStore
 
     source_key = DiscoveryContentSnapshotStore.source_key
     items: list[InventoryItem] = []

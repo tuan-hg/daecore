@@ -44,9 +44,6 @@
   "assurance/ledger.py",
   "assurance/provider_set.py"
  ],
- "auto_init->admission": [
-  "auto_init/walker.py"
- ],
  "config->admission": [
   "config/authority.py"
  ],

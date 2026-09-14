@@ -290,7 +290,7 @@ def load_frozen_refresh_inputs(
             item['sources'], None, repo_root,
             trusted_source_provenance=True,
         ).sources
-        from daecore.auto_init.walker import DiscoveryContentSnapshotStore
+        from daecore.admission.discovery import DiscoveryContentSnapshotStore
 
         snapshot_store = DiscoveryContentSnapshotStore.from_export(
             root / str(item['snapshot_dir']),

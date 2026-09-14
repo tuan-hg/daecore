@@ -553,7 +553,7 @@ def _corpus_event_route(config: Config, abs_path: Path) -> str | None:
     if getattr(config, "admission_report", None) is None or not abs_path.is_file():
         return None
 
-    from daecore.auto_init.walker import consider_discovery_file
+    from daecore.admission.discovery import consider_discovery_file
 
     candidate, _exclusion = consider_discovery_file(
         Path(config.repo_root), abs_path, ignore_rules=ignore_rules,

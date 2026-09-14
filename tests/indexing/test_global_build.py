@@ -224,7 +224,7 @@ def test_global_build_projects_memory_with_zero_corpus_workspaces(tmp_path):
 
 
 def test_global_build_refuses_incomplete_discovery_before_model_work(tmp_path):
-    from daecore.auto_init.walker import DiscoveryInventory
+    from daecore.admission.discovery import DiscoveryInventory
 
     repo = tmp_path / "repo"
     _make_workspace(

@@ -812,7 +812,7 @@ def test_build_config_excludes_walker_dropped_files():
     # The leak: walker file-level excludes (oversize CHANGELOG, empty file) are
     # still physically present, so a `*.md` glob re-finds them. They MUST land in
     # exclude_globs or the synthetic source silently re-admits a dropped file.
-    from daecore.auto_init.walker import ExcludedPath
+    from daecore.admission.discovery import ExcludedPath
 
     report = AdmissionReport(
         root=Path("."),
@@ -987,7 +987,7 @@ def _entry(wsid: str, root: Path, name: str):
 
 
 def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path, controlled_embedder_assets):
-    """The run_auto_init-deletion footgun guard.
+    """Registered workspaces discover knowledge without repository configuration.
 
     A registered workspace with NO daecore.toml must still index its knowledge
     docs (convention discovery via the admission cascade), while an
@@ -1023,7 +1023,7 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path, controlled_embedder
     # NO stanza sources declared — pure convention discovery.
 
     register_workspace(_entry("ws-a", repo, "repo-a"))
-    from daecore.auto_init.walker import DEFAULT_NOISE_IGNORE_PATTERNS
+    from daecore.admission.discovery import DEFAULT_NOISE_IGNORE_PATTERNS
     from daecore.paths import home
     from tests._authority_fixtures import write_authority
     # The packaged template ships the noise defaults as the installation

@@ -78,7 +78,7 @@ from daecore.admission.student import (
     StudentModel,
     load_student_model,
 )
-from daecore.auto_init.walker import (
+from daecore.admission.discovery import (
     Candidate,
     CandidateFingerprint,
     DiscoveryContentSnapshotStore,
@@ -1328,7 +1328,7 @@ def classify_workspace(
     """
     root = resolved_logical_path(root)
     if ignore_rules is None:
-        from daecore.auto_init.walker import _fallback_ignore_rules
+        from daecore.admission.discovery import _fallback_ignore_rules
 
         ignore_rules = _fallback_ignore_rules(root)
     ignore_rules = list(ignore_rules)

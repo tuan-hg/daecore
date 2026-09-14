@@ -43,7 +43,7 @@ LEAF_IMPORTABLE_LEAVES = {"relay"}
 ALLOWED: dict[str, set[str]] = {
     # The root package exposes only lightweight version metadata.
     # Discovery walker + config schema feed classify_workspace/build_config_data.
-    "admission": {"auto_init", "config"},
+    "admission": {"config"},
     # Assurance owns the durable contract/ledger/repair control plane;
     # admitted mutations bind the shared operation authority.
     "assurance": {"operations"},
@@ -125,9 +125,6 @@ ALLOWED: dict[str, set[str]] = {
         "parsers",
         "storage",
     },
-    # The discovery walker sources default noise patterns from the one
-    # packaged configuration authority.
-    "auto_init": {"config"},
     "server": {
         "config",
         "daemon",

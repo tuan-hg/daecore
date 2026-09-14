@@ -94,7 +94,7 @@ def _ws_discovery_inventory_key(workspace_id: str) -> str:
 def _discovery_candidate_inventory(config: Config) -> dict:
     """Return a fresh content-addressed candidate inventory."""
     from daecore.admission.ignore_policy import compiled_patterns_cached
-    from daecore.auto_init.walker import capture_discovery_inventory
+    from daecore.admission.discovery import capture_discovery_inventory
 
     return _discovery_inventory_payload(
         capture_discovery_inventory(
@@ -234,7 +234,7 @@ def _validated_discovery_inventory(config: Config) -> dict:
     if frozen is None:
         return _frozen_discovery_inventory(config)
     from daecore.admission.ignore_policy import compiled_patterns_cached
-    from daecore.auto_init.walker import capture_discovery_inventory
+    from daecore.admission.discovery import capture_discovery_inventory
 
     current = capture_discovery_inventory(
         Path(config.repo_root),
@@ -1502,7 +1502,7 @@ def _validated_build_source_plan(config: Config) -> None:
     snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
     if snapshot_store is None:
         return
-    from daecore.auto_init.walker import CandidateFingerprint
+    from daecore.admission.discovery import CandidateFingerprint
     from daecore.storage.schema import sha256_file
 
     try:
@@ -3411,7 +3411,7 @@ def _sources_matching_zero_files(cfg: Config) -> set[str]:
     `expand_paths` return empty WITHOUT raising — the exact silent collapse a
     declared `[[sources]]` entry suffers when its content is a NON-walker
     suffix (`.rst`, code, yaml, adoc) that the discovery lane cannot re-admit
-    (`auto_init.walker` only sweeps `{.md,.txt,.jsonl}`). Surfaced so the
+    (`admission.discovery` only sweeps `{.md,.txt,.jsonl}`). Surfaced so the
     per-source data-loss guard can refuse to delete a previously-indexed
     source's rows when its glob has silently gone empty.
 
@@ -3466,7 +3466,7 @@ def _guard_declared_source_data_loss(
     The whole-index empty guard keys off total-zero, so it never fires; the
     rebuild's delete-before-reinsert then wipes every row that source
     contributed, and the discovery lane cannot re-admit those suffixes
-    (`auto_init.walker` = `{.md,.txt,.jsonl}`). Result: indexed knowledge gone,
+    (`admission.discovery` = `{.md,.txt,.jsonl}`). Result: indexed knowledge gone,
     no error, no warning.
 
     Polarity note: the admission cascade fails OPEN (uncertain → admit + flag)
@@ -4787,7 +4787,7 @@ def _build_global_index_leased(
                 resolved_workspace_configs[entry.workspace_id] = pcfg
             _require_complete_discovery_snapshot(pcfg)
             if pcfg.discovery_content_snapshot_store is None:
-                from daecore.auto_init.walker import DiscoveryContentSnapshotStore
+                from daecore.admission.discovery import DiscoveryContentSnapshotStore
 
                 pcfg = dataclasses.replace(
                     pcfg,

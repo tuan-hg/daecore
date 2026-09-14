@@ -10,7 +10,7 @@ import pytest
 
 from daecore import storage
 from daecore.admission.cascade import AdmissionReport, FileVerdict
-from daecore.auto_init.walker import CandidateFingerprint, DiscoveryInventory
+from daecore.admission.discovery import CandidateFingerprint, DiscoveryInventory
 from daecore.config.schema import Config, SourceConfig
 from daecore.filesystem_walk import physical_path
 from daecore.parsers.auto import parse_auto_outcome

@@ -773,7 +773,7 @@ _RST_BODY = (
     "Declared reStructuredText source\n"
     "================================\n\n"
     "A genuine knowledge document authored as reStructuredText — a NON-walker\n"
-    "suffix the discovery lane (auto_init.walker sweeps only .md/.txt/.jsonl)\n"
+    "suffix the discovery lane (admission.discovery sweeps only .md/.txt/.jsonl)\n"
     "can never re-admit once its declared glob stops matching.\n\n"
     "Second paragraph with enough prose that the auto parser emits a chunk so\n"
     "the declared source genuinely contributes an indexed row to compare.\n"
