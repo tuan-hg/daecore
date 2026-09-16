@@ -672,9 +672,9 @@ def test_dispatch_prices_single_workspace_full_fallback(tmp_path, monkeypatch, s
     from daecore.retrieval import indexer
 
     config = _config(tmp_path)
-    entry = SimpleNamespace(
-        workspace_id='ws-a', root_path=str(tmp_path), disabled=False,
-    )
+    from daecore.workspace.registry import WorkspaceEntry
+
+    entry = WorkspaceEntry(workspace_id='ws-a', display_name='a', root_path=str(tmp_path))
     registry = SimpleNamespace(workspaces=(entry,), enabled_workspaces=lambda: (entry,))
     monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: registry)
     monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: config)
@@ -704,8 +704,10 @@ def test_dispatch_does_not_escalate_scoped_or_refused_workspace(tmp_path, monkey
     from daecore.retrieval import indexer
 
     config = _config(tmp_path)
-    entries = tuple(SimpleNamespace(
-        workspace_id=name, root_path=str(tmp_path / name), disabled=scope == 'disabled',
+    from daecore.workspace.registry import WorkspaceEntry
+
+    entries = tuple(WorkspaceEntry(
+        workspace_id=name, display_name=name, root_path=str(tmp_path / name), disabled=scope == 'disabled',
     ) for name in ('a', 'b'))
     registry = SimpleNamespace(workspaces=entries)
     monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: registry)

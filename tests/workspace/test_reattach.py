@@ -264,49 +264,40 @@ class TestExecution:
         _entry, plan = self._planned(tmp_path)
         assert revalidate_plan(plan) is None
         _register(Path(plan.new_root), "squatter")
-        assert "registered by another operation" in (revalidate_plan(plan) or "")
+        assert "already registered to squatter" in (revalidate_plan(plan) or "")
 
     def test_a_destination_swallowed_by_another_workspace_is_refused(self, tmp_path):
         _entry, plan = self._planned(tmp_path)
         _register(Path(plan.new_root).parent, "swallower")
-        assert "part of another workspace" in (revalidate_plan(plan) or "")
+        assert "inside swallower" in (revalidate_plan(plan) or "")
 
     def test_a_workspace_added_below_the_destination_invalidates_approval(
         self, tmp_path,
     ):
         _entry, plan = self._planned(tmp_path)
         _register(Path(plan.new_root) / "nested", "nested")
-        assert "contains another registered workspace" in (
+        assert "contains registered workspaces: nested" in (
             revalidate_plan(plan) or ""
         )
 
     def test_a_destination_removed_after_approval_is_refused(self, tmp_path):
         _entry, plan = self._planned(tmp_path)
         Path(plan.new_root).rmdir()
-        assert "no longer a directory" in (revalidate_plan(plan) or "")
+        assert "no longer the verified directory" in (revalidate_plan(plan) or "")
 
-    def test_a_second_reattachment_refuses_while_one_needs_recovery(self, tmp_path):
-        # One journal file means one reattachment at a time; starting a second
-        # would erase the first's only record of what it had already moved.
-        _entry, plan = self._planned(tmp_path)
-        with pytest.raises(RuntimeError):
+    def test_pending_corpus_does_not_block_another_move(self, tmp_path):
+        entry, plan = self._planned(tmp_path)
+        with pytest.raises(RuntimeError, match="index build failed"):
             run_reattach(plan, build_corpus=_RecordingBuilder(fail=True))
+        assert not reattach_journal_path().exists()
+        assert load_registry().get(entry.workspace_id).availability == 'catchup'
         other = _register(tmp_path / "other", "gadget")
         destination = tmp_path / "elsewhere"
         destination.mkdir()
         second = plan_reattach(load_registry(), "gadget", destination)
-        assert second.workspace_id == other.workspace_id
-        with pytest.raises(ReattachRefused, match="another reattachment"):
-            run_reattach(second, build_corpus=_RecordingBuilder())
-
-    def test_a_failed_rebuild_leaves_the_journal_for_recovery(self, tmp_path):
-        entry, plan = self._planned(tmp_path)
-        with pytest.raises(RuntimeError, match="index build failed"):
-            run_reattach(plan, build_corpus=_RecordingBuilder(fail=True))
-        assert reattach_journal_path().exists()
-        moved = load_registry().get(entry.workspace_id)
-        assert Path(moved.root_path) == (tmp_path / "new").resolve()
-
+        run_reattach(second, build_corpus=_RecordingBuilder())
+        assert load_registry().get(other.workspace_id).availability == 'available'
+        assert load_registry().get(entry.workspace_id).availability == 'catchup'
 
 class TestRecovery:
     def _planned(self, tmp_path):
@@ -315,81 +306,95 @@ class TestRecovery:
         new.mkdir()
         return entry, plan_reattach(load_registry(), "widget", new)
 
+    def _interrupted(self, tmp_path):
+        from daecore.workspace import registry as registry_module
+
+        entry, plan = self._planned(tmp_path)
+        original = registry_module._save_registry_unlocked
+
+        def crash(registry):
+            original(registry)
+            raise RuntimeError('crashed after registry publication')
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(registry_module, '_save_registry_unlocked', crash)
+            with pytest.raises(RuntimeError, match='crashed after registry'):
+                run_reattach(plan, build_corpus=_RecordingBuilder())
+        return entry, plan
+
     def test_no_journal_is_nothing_to_recover(self, tmp_path):
         assert recover_reattach().status == "none"
 
+    def test_a_second_reattachment_refuses_while_one_needs_recovery(self, tmp_path):
+        # A failed corpus build hands off to catchup (TestExecution above),
+        # but an interrupted metadata write still owns the single journal.
+        entry, _plan = self._interrupted(tmp_path)
+        journal = reattach_journal_path().read_bytes()
+        other = _register(tmp_path / 'other', 'gadget')
+        destination = tmp_path / 'elsewhere'
+        destination.mkdir()
+        second = plan_reattach(load_registry(), 'gadget', destination)
+        with pytest.raises(ReattachRefused, match='another reattachment'):
+            run_reattach(second)
+        assert reattach_journal_path().read_bytes() == journal
+        assert load_registry().get(other.workspace_id) == other
+        assert recover_reattach().status == 'pending'
+        assert load_registry().get(entry.workspace_id).availability == 'catchup'
+
     def test_a_crash_before_the_registry_write_reverts(self, tmp_path):
         _entry, plan = self._planned(tmp_path)
-        # A journal written but no registry change: the predecessor is intact.
         from daecore.workspace.reattach import SCHEMA_VERSION, _write_record
 
         _write_record({
-            "schema_version": SCHEMA_VERSION,
-            "transaction_id": "t1",
-            "phase": "prepared",
-            "workspace_id": plan.workspace_id,
-            "entry_preimage": plan.entry_preimage,
-            "entry_postimage": plan.entry_postimage,
-            "old_root": plan.old_root,
-            "new_root": plan.new_root,
+            "schema_version": SCHEMA_VERSION, "transaction_id": "t1",
+            "phase": "prepared", "workspace_id": plan.workspace_id,
+            "entry_preimage": plan.entry_preimage, "entry_postimage": plan.entry_postimage,
+            "old_root": plan.old_root, "new_root": plan.new_root,
         })
-        outcome = recover_reattach(build_corpus=_RecordingBuilder())
-        assert outcome.status == "reverted"
+        assert recover_reattach().status == "reverted"
         assert not reattach_journal_path().exists()
 
-    def test_a_crash_after_the_registry_write_completes_the_successor(self, tmp_path):
-        entry, plan = self._planned(tmp_path)
-        with pytest.raises(RuntimeError):
-            run_reattach(plan, build_corpus=_RecordingBuilder(fail=True))
-        builder = _RecordingBuilder()
-        outcome = recover_reattach(build_corpus=builder)
-        assert outcome.status == "completed"
-        assert builder.calls == [entry.workspace_id]
-        assert not reattach_journal_path().exists()
-
-    def test_recovery_is_idempotent(self, tmp_path):
-        _entry, plan = self._planned(tmp_path)
-        with pytest.raises(RuntimeError):
-            run_reattach(plan, build_corpus=_RecordingBuilder(fail=True))
-        assert recover_reattach(build_corpus=_RecordingBuilder()).status == "completed"
-        assert recover_reattach(build_corpus=_RecordingBuilder()).status == "none"
-
-    def test_without_a_builder_an_incomplete_move_is_pending_not_complete(
-        self, tmp_path,
-    ):
-        _entry, plan = self._planned(tmp_path)
-        with pytest.raises(RuntimeError):
-            run_reattach(plan, build_corpus=_RecordingBuilder(fail=True))
+    def test_a_crash_after_the_root_write_hands_off_to_durable_catchup(self, tmp_path):
+        entry, plan = self._interrupted(tmp_path)
         outcome = recover_reattach()
         assert outcome.status == "pending"
         assert "daecore refresh" in outcome.detail
-        assert reattach_journal_path().exists()
+        moved = load_registry().get(entry.workspace_id)
+        assert Path(moved.root_path) == Path(plan.new_root)
+        assert moved.availability == 'catchup'
+        assert not reattach_journal_path().exists()
+        assert recover_reattach().status == "none"
+        assert load_registry().get(entry.workspace_id) == moved
 
-    def test_a_busy_recovery_stays_pending_and_keeps_the_journal(self, tmp_path):
-        _entry, plan = self._planned(tmp_path)
-        with pytest.raises(RuntimeError):
-            run_reattach(plan, build_corpus=_RecordingBuilder(fail=True))
-        outcome = recover_reattach(build_corpus=_RecordingBuilder(fail=True))
-        assert outcome.status == "pending"
-        assert "index build failed" in outcome.detail
-        assert reattach_journal_path().exists()
+    def test_installed_v2_root_moved_journal_drains_without_rebuilding(self, tmp_path):
+        from daecore.workspace import config_transaction as txn
 
-    def test_disabled_during_recovery_waits_for_enable_then_completes(self, tmp_path):
-        entry, plan = self._planned(tmp_path)
-        with pytest.raises(RuntimeError):
-            run_reattach(plan, build_corpus=_RecordingBuilder(fail=True))
+        entry, plan = self._interrupted(tmp_path)
+        path = reattach_journal_path()
+        record = json.loads(path.read_text())
+        record['schema_version'] = 2
+        record['phase'] = 'root_moved'
+        for name in ('entry_preimage', 'entry_postimage'):
+            record[name] = {key: value for key, value in record[name].items()
+                            if key not in txn._OBSERVATION_KEYS}
+        record['record_sha256'] = txn._record_sha256(record)
+        path.write_text(json.dumps(record), encoding='utf-8')
+        assert recover_reattach().status == 'pending'
+        moved = load_registry().get(entry.workspace_id)
+        assert Path(moved.root_path) == Path(plan.new_root) and moved.availability == 'catchup'
+        assert not path.exists()
+
+    def test_disabled_recovery_preserves_disable_and_does_not_hold_the_journal(self, tmp_path):
+        entry, _plan = self._interrupted(tmp_path)
         from daecore.workspace.registry import set_workspace_disabled
 
         set_workspace_disabled(entry.workspace_id, True)
-        builder = _RecordingBuilder()
-        waiting = recover_reattach(build_corpus=builder)
-        assert waiting.status == "pending"
-        assert "daecore enable new" in waiting.detail
-        assert builder.calls == []
-
-        set_workspace_disabled(entry.workspace_id, False)
-        assert recover_reattach(build_corpus=builder).status == "completed"
-        assert builder.calls == [entry.workspace_id]
+        assert recover_reattach().status == "pending"
+        assert not reattach_journal_path().exists()
+        pending = load_registry().get(entry.workspace_id)
+        assert pending.disabled and pending.availability == 'catchup'
+        enabled = set_workspace_disabled(entry.workspace_id, False)
+        assert enabled.availability == 'catchup' and not enabled.disabled
 
     def test_a_corrupt_journal_refuses_rather_than_guessing(self, tmp_path):
         path = reattach_journal_path()
@@ -398,21 +403,17 @@ class TestRecovery:
         assert recover_reattach().status == "corrupt"
 
     def test_a_tampered_journal_fails_its_integrity_check(self, tmp_path):
-        _entry, plan = self._planned(tmp_path)
-        with pytest.raises(RuntimeError):
-            run_reattach(plan, build_corpus=_RecordingBuilder(fail=True))
+        self._interrupted(tmp_path)
         path = reattach_journal_path()
         record = json.loads(path.read_text(encoding="utf-8"))
         record["new_root"] = str(tmp_path / "somewhere-else")
         path.write_text(json.dumps(record), encoding="utf-8")
-        outcome = recover_reattach(build_corpus=_RecordingBuilder())
+        outcome = recover_reattach()
         assert outcome.status == "corrupt"
         assert "integrity" in outcome.detail
 
     def test_current_journal_schema_rejects_missing_outer_fields(self, tmp_path):
-        _entry, plan = self._planned(tmp_path)
-        with pytest.raises(RuntimeError):
-            run_reattach(plan, build_corpus=_RecordingBuilder(fail=True))
+        self._interrupted(tmp_path)
         from daecore.workspace.config_transaction import _record_sha256
 
         path = reattach_journal_path()
@@ -420,19 +421,15 @@ class TestRecovery:
         record.pop("old_root")
         record["record_sha256"] = _record_sha256(record)
         path.write_text(json.dumps(record), encoding="utf-8")
-
-        outcome = recover_reattach(build_corpus=_RecordingBuilder())
-
+        outcome = recover_reattach()
         assert outcome.status == "corrupt"
         assert "fields do not match" in outcome.detail
 
-    def test_a_journal_for_a_forgotten_workspace_refuses(self, tmp_path):
-        entry, plan = self._planned(tmp_path)
-        with pytest.raises(RuntimeError):
-            run_reattach(plan, build_corpus=_RecordingBuilder(fail=True))
+    def test_a_journal_for_a_removed_workspace_refuses(self, tmp_path):
+        self._interrupted(tmp_path)
         from daecore.workspace.registry import Registry, save_registry
 
         save_registry(Registry(workspaces=()))
-        outcome = recover_reattach(build_corpus=_RecordingBuilder())
+        outcome = recover_reattach()
         assert outcome.status == "corrupt"
         assert "no longer registered" in outcome.detail

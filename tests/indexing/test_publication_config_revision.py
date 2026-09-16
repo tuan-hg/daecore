@@ -108,6 +108,106 @@ def test_fresh_home_template_revision_allows_publication(tmp_path):
     assert indexer._config_revision_gate([], root_config=config) is None
 
 
+def test_intake_without_policy_hash_still_checks_root_availability(tmp_path):
+    from dataclasses import replace
+
+    from daecore.workspace.registry import replace_workspace_if_current
+
+    _seed_workspace(tmp_path)
+    sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
+    config = load_config()
+    registry = load_registry()
+    entry = registry.get('ws-a')
+    assert replace_workspace_if_current(entry, replace(entry, availability='missing', availability_revision=1))
+    intake = replace(config, workspace_id='ws-a', policy_hash=None)
+    assert indexer._config_revision_gate([intake], root_config=config, registry=registry) == 'workspace-availability-changed'
+    assert 'config_publication_withheld' in _receipt_kinds()
+
+
+def test_availability_race_after_flip_does_not_relabel_publication(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from daecore.storage import index_generations
+    from daecore.workspace.registry import replace_workspace_if_current
+
+    _seed_workspace(tmp_path)
+    sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
+    config = load_config()
+    prune = index_generations.prune_generations
+
+    def prune_then_disappear(*args, **kwargs):
+        result = prune(*args, **kwargs)
+        entry = load_registry().get('ws-a')
+        assert replace_workspace_if_current(entry, replace(
+            entry, availability='missing', availability_revision=entry.availability_revision + 1,
+        ))
+        return result
+
+    monkeypatch.setattr(index_generations, 'prune_generations', prune_then_disappear)
+    result = _build(config)
+    assert read_pointer(config.index_path) is not None
+    assert 'publication_incomplete' not in result
+    assert 'after publication' in result['unavailable_workspaces']['ws-a']
+    assert not load_registry().serving_workspaces()
+
+
+def test_missing_root_does_not_block_healthy_refresh_or_reappear_in_corpus(tmp_path):
+    missing = _seed_workspace(tmp_path, 'ws-a')
+    healthy = _seed_workspace(tmp_path, 'ws-b')
+    sync_authority_with_registry({key: _docs_stanza(key) for key in ('ws-a', 'ws-b')})
+    assert 'publication_incomplete' not in _build(load_config())
+    (missing / 'docs' / 'guide.md').unlink()
+    (missing / 'docs').rmdir()
+    missing.rmdir()
+    (healthy / 'docs' / 'guide.md').write_text('# Updated\n\nHealthy workspace refresh still publishes its new document content.')
+    result = _build(load_config())
+    assert result['unavailable_workspaces'] == {'ws-a': 'missing'}
+    assert 'publication_incomplete' not in result
+    conn = storage.open_db(load_config().index_path)
+    try:
+        assert {row[0] for row in conn.execute('SELECT workspace_id FROM chunks')} == {'ws-b'}
+    finally:
+        conn.close()
+    assert load_registry().get('ws-a').availability == 'missing'
+
+
+def test_all_confirmed_missing_roots_can_withdraw_only_their_corpus(tmp_path):
+    root = _seed_workspace(tmp_path)
+    sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
+    _build(load_config())
+    (root / 'docs' / 'guide.md').unlink()
+    (root / 'docs').rmdir()
+    root.rmdir()
+    result = _build(load_config())
+    assert 'publication_incomplete' not in result
+    assert result['chunk_count'] == 0
+    assert result['unavailable_workspaces'] == {'ws-a': 'missing'}
+
+
+def test_outage_during_build_withholds_candidate_and_old_completion_cannot_reopen(tmp_path):
+    from daecore.workspace.availability import record_observation
+    from daecore.workspace.filesystem import RootObservation
+
+    _seed_workspace(tmp_path)
+    sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
+    original = pipeline_mod.run_candidate_pipeline
+
+    def unavailable_after_inference(*args, **kwargs):
+        result = original(*args, **kwargs)
+        entry = load_registry().get('ws-a')
+        record_observation(entry, RootObservation('inaccessible', entry.root_path), now=100)
+        return result
+
+    with mock.patch.object(pipeline_mod, 'run_candidate_pipeline', unavailable_after_inference):
+        result = _build(load_config())
+    assert result['publication_incomplete'] == 'workspace-availability-changed'
+    assert read_pointer(load_config().index_path) is None
+    assert load_registry().get('ws-a').availability == 'inaccessible'
+    result = _build(load_config())
+    assert 'publication_incomplete' not in result
+    assert load_registry().get('ws-a').availability == 'available'
+
+
 def test_policy_revision_advancing_mid_build_withholds_publication(tmp_path):
     _seed_workspace(tmp_path)
     sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})

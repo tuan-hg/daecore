@@ -36,6 +36,7 @@ UnresolvedReason = Literal[
     "outside_registered_roots",
     "no_workspaces_registered",
     "workspace_disabled",
+    "workspace_unavailable",
     "registry_unreadable",
 ]
 
@@ -53,6 +54,7 @@ _REASON_PROSE: dict[str, str] = {
     ),
     "no_workspaces_registered": "no workspace has been registered yet",
     "workspace_disabled": "the resolved workspace is disabled",
+    "workspace_unavailable": "the workspace is unavailable or waiting for its corpus to catch up",
     "registry_unreadable": "the workspace registry could not be read",
 }
 
@@ -62,6 +64,7 @@ _REASON_REMEDY: dict[str, str] = {
     "outside_registered_roots": "`daecore absorb <path>` registers it",
     "no_workspaces_registered": "`daecore absorb <path>` registers one",
     "workspace_disabled": "`daecore enable <workspace>` restores it",
+    "workspace_unavailable": "restore the folder, then refresh that workspace if automatic sync is off",
     "registry_unreadable": "`daecore doctor` reports the registry state",
 }
 
@@ -223,6 +226,12 @@ def resolve_request_scope(registry, request_root) -> WorkspaceScope:
         # checkout served by the same singleton daemon.
         if not Path(str(request_root)).expanduser().is_absolute():
             return WorkspaceScope.unresolved("unusable_request_root")
+        lexical = _deepest_owner(registry, root_key(Path(str(request_root)).expanduser().absolute()))
+        if lexical is not None and (lexical.disabled or lexical.availability != 'available'):
+            return WorkspaceScope.unresolved(
+                'workspace_disabled' if lexical.disabled else 'workspace_unavailable',
+                display_name=display_label(lexical, registry), root_path=lexical.root_path,
+            )
         candidate = normalize_root(request_root)
     except (OSError, TypeError, ValueError):
         return WorkspaceScope.unresolved("unusable_request_root")
@@ -234,6 +243,11 @@ def resolve_request_scope(registry, request_root) -> WorkspaceScope:
         return WorkspaceScope.unresolved(
             "workspace_disabled",
             display_name=display_label(best, registry),
+            root_path=str(best.root_path),
+        )
+    if best.availability != 'available':
+        return WorkspaceScope.unresolved(
+            'workspace_unavailable', display_name=display_label(best, registry),
             root_path=str(best.root_path),
         )
     return WorkspaceScope.of(best)
@@ -260,16 +274,8 @@ def current_process_scope() -> WorkspaceScope:
 
 
 def _entry_root_key(entry) -> str:
-    """One registry entry's root as a comparison key, fail-soft.
-
-    A root that no longer resolves (moved, unmounted) still compares by its
-    recorded text, so a broken entry cannot make the whole registry
-    unanswerable.
-    """
-    try:
-        return root_key(normalize_root(entry.root_path))
-    except (OSError, ValueError):
-        return root_key(entry.root_path)
+    """Intake resolved the stored root; scope reads never probe foreign drives."""
+    return root_key(entry.root_path)
 
 
 def _deepest_owner(registry, target: str):
@@ -298,6 +304,11 @@ def workspace_owning_path(registry, path):
     if registry is None or not registry.workspaces:
         return None
     try:
+        supplied = Path(path).expanduser()
+        if supplied.is_absolute():
+            lexical = _deepest_owner(registry, root_key(supplied.absolute()))
+            if lexical is not None and (lexical.disabled or lexical.availability != 'available'):
+                return lexical
         candidate = normalize_root(path)
     except (OSError, TypeError, ValueError):
         return None

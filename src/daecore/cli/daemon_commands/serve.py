@@ -266,21 +266,25 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
         from daecore.workspace.config_transaction import (
             recover_config_transaction,
         )
+        from daecore.workspace.reattach import recover_reattach
 
-        config_recovery = recover_config_transaction()
+        for label, recover in (
+            ('configuration transaction', recover_config_transaction),
+            ('workspace reattachment', recover_reattach),
+        ):
+            outcome = recover()
+            if outcome.status == 'corrupt':
+                term.step('fail', f'{label} needs repair', detail=outcome.detail, stream=sys.stderr)
+                return exit_codes.FAILED
+            if outcome.status != 'none':
+                term.step('warn' if outcome.status == 'pending' else 'ok',
+                          f'{label} recovery: {outcome.status}', detail=outcome.detail or None,
+                          stream=sys.stderr)
     except Exception as exc:  # noqa: BLE001 - render one fail-closed boundary
         term.step(
             'fail',
             'configuration transaction recovery failed',
             detail=f'{type(exc).__name__}: {exc}',
-            stream=sys.stderr,
-        )
-        return exit_codes.FAILED
-    if config_recovery.status == 'corrupt':
-        term.step(
-            'fail',
-            'configuration transaction needs repair',
-            detail=config_recovery.detail,
             stream=sys.stderr,
         )
         return exit_codes.FAILED

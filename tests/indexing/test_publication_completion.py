@@ -807,6 +807,7 @@ def test_recovery_refuses_rather_than_deleting_an_unresolvable_workspaces_files(
     assert outcome is not None
     assert outcome.complete is False
     assert "ws-b" in (outcome.reason or "")
+    assert outcome.requires_rebuild
     assert any(s.endswith("b.md") for s in _published_sources(cfg.index_path)), (
         "an unresolvable workspace must never be reconciled away"
     )

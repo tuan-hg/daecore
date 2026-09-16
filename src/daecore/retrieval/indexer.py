@@ -347,6 +347,7 @@ def _config_revision_gate(
     )
     from daecore.observability.event_log import append_reindex_event
 
+    resolved_configs = tuple(resolved_configs)
     participating = [
         cfg for cfg in resolved_configs
         if getattr(cfg, 'policy_hash', None) is not None
@@ -402,6 +403,18 @@ def _config_revision_gate(
             reason='config-revision-advanced',
         )
         return 'config-revision-advanced'
+    if registry is not None:
+        for cfg in resolved_configs:
+            if not getattr(cfg, 'workspace_id', None):
+                continue
+            sampled = registry.get(cfg.workspace_id)
+            current_entry = current_registry.get(cfg.workspace_id)
+            if (sampled != current_entry or current_entry is None
+                    or current_entry.disabled
+                    or current_entry.availability not in {'available', 'catchup'}):
+                append_reindex_event('config_publication_withheld', 'warn',
+                                     scope=cfg.workspace_id, reason='workspace-availability-changed')
+                return 'workspace-availability-changed'
     for cfg in participating:
         workspace_id = str(cfg.workspace_id)
         try:
@@ -4444,6 +4457,15 @@ def complete_interrupted_publication(config: Config, registry):
         return None
     if _interrupted_publication_pointer(config) is None:
         return None
+    if config.authority_geometry_hash is not None:
+        from daecore.workspace.availability import prepare_refresh
+
+        registry, unavailable = prepare_refresh(registry)
+        if unavailable:
+            # A fresh build can explicitly exclude these roots and earn a new
+            # receipt; the interrupted receipt describes different membership.
+            return PublicationOutcome(complete=False, requires_rebuild=True,
+                                      reason=f'workspace roots are unavailable: {", ".join(unavailable)}; a fresh build must exclude them')
 
     with gens.generation_lease(Path(config.index_path)):
         # Re-read under the lease: a concurrent builder may have completed the
@@ -4526,7 +4548,8 @@ def build_global_index(
     registry,
     *,
     cold: bool = False,
-    workspace_config_overrides: dict[str, Config] | None = None,
+    persist_workspace_availability: bool = True,
+    workspace_config_overrides: dict[str, Config | None] | None = None,
     workspace_source_preimages: (
         dict[str, tuple[tuple[Path, str], ...]] | None
     ) = None,
@@ -4554,6 +4577,7 @@ def build_global_index(
             config,
             registry,
             cold=cold,
+            persist_workspace_availability=persist_workspace_availability,
             workspace_config_overrides=workspace_config_overrides,
             workspace_source_preimages=workspace_source_preimages,
             precommit_validator=precommit_validator,
@@ -4609,7 +4633,8 @@ def _build_global_index_leased(
     registry,
     *,
     cold: bool = False,
-    workspace_config_overrides: dict[str, Config] | None = None,
+    persist_workspace_availability: bool = True,
+    workspace_config_overrides: dict[str, Config | None] | None = None,
     workspace_source_preimages: (
         dict[str, tuple[tuple[Path, str], ...]] | None
     ) = None,
@@ -4745,7 +4770,19 @@ def _build_global_index_leased(
                     "publish an empty index. Re-enable one with "
                     "`daecore enable <workspace>`."
                 )
+        unavailable = {}
+        if config.authority_geometry_hash is not None:
+            from daecore.workspace.availability import prepare_refresh
+
+            registry, unavailable = prepare_refresh(registry, persist=persist_workspace_availability)
         for entry in registry.enabled_workspaces():
+            if entry.workspace_id in unavailable:
+                continue
+            if (workspace_config_overrides is not None
+                    and entry.workspace_id in workspace_config_overrides
+                    and workspace_config_overrides[entry.workspace_id] is None):
+                unavailable[entry.workspace_id] = 'unavailable when sources were approved'
+                continue
             pcfg = (
                 workspace_config_overrides.get(entry.workspace_id)
                 if workspace_config_overrides is not None
@@ -4830,6 +4867,10 @@ def _build_global_index_leased(
                 ),
                 stream=sys.stderr,
             )
+        if unavailable:
+            term.step('skip', 'unavailable workspace roots excluded',
+                      detail='; '.join(f'{key} ({registry.get(key).root_path}): {reason}' for key, reason in unavailable.items()),
+                      stream=sys.stderr)
 
         build_metrics.add_stage("admit", time.perf_counter() - admit_started)
         admit_started = time.perf_counter()
@@ -4910,6 +4951,19 @@ def _build_global_index_leased(
                 and _existing_index_is_populated(str(serving))
                 and not allow_empty
             ):
+                # Root exclusions authorize only their own corpus withdrawal.
+                # A healthy workspace becoming empty, or losing memory rows,
+                # still triggers the original destructive-publication guard.
+                if unavailable:
+                    prior = storage.open_db_readonly(str(serving), allow_wal=True)
+                    try:
+                        owners = prior.execute(
+                            'SELECT DISTINCT workspace_id, memory_id IS NOT NULL FROM chunks'
+                        ).fetchall()
+                    finally:
+                        prior.close()
+                    if all(not memory and owner in unavailable for owner, memory in owners):
+                        return
                 _discard_generation(target)
                 raise EmptyRebuildError(
                     "global rebuild produced 0 chunks across all registered "
@@ -4948,6 +5002,7 @@ def _build_global_index_leased(
                 yield_to_manual_priority=yield_to_manual_priority,
             )
             result['skipped'] = skipped
+            result['unavailable_workspaces'] = unavailable
             result['mode'] = 'cold' if cold else 'full'
 
             _empty_rebuild_guard(result.get('chunk_count', 0))
@@ -5099,6 +5154,15 @@ def _build_global_index_leased(
         with build_metrics.measure("prune"):
             gens.prune_generations(src_path)
         result['metrics'] = build_metrics.as_dict()
+        if ('publication_incomplete' not in result and config.authority_geometry_hash is not None
+                and persist_workspace_availability):
+            from daecore.workspace.availability import mark_caught_up
+
+            for item in prepared:
+                if not mark_caught_up(item.entry):
+                    result.setdefault('unavailable_workspaces', {})[item.entry.workspace_id] = (
+                        'availability changed after publication; catch-up remains pending'
+                    )
         return result
     finally:
         embed_lease.release()
@@ -5112,7 +5176,7 @@ def build_workspace_index(
     workspace_id: str,
     *,
     workspace_config_override: Config | None = None,
-    workspace_config_overrides: dict[str, Config] | None = None,
+    workspace_config_overrides: dict[str, Config | None] | None = None,
     expected_source_preimages: tuple[tuple[Path, str], ...] | None = None,
     yield_to_manual_priority: bool = False,
 ) -> dict:
@@ -5164,6 +5228,10 @@ def build_workspace_index(
         )
     elif workspace_config_override is None:
         workspace_config_override = workspace_config_overrides.get(workspace_id)
+    if (workspace_config_overrides is not None and workspace_id in workspace_config_overrides
+            and workspace_config_overrides[workspace_id] is None):
+        return {'mode': 'workspace', 'skipped': [workspace_id],
+                'publication_incomplete': 'workspace-unavailable-at-approval'}
     source_preimages = (
         {workspace_id: expected_source_preimages}
         if expected_source_preimages is not None else None
@@ -5203,14 +5271,24 @@ def build_workspace_index(
             yield_to_manual_priority=yield_to_manual_priority,
         )
 
+    if config.authority_geometry_hash is not None:
+        from daecore.workspace.availability import prepare_refresh
+
+        registry, unavailable = prepare_refresh(registry, {workspace_id})
+        entry = registry.get(workspace_id)
+        if entry is None:
+            raise ValueError('workspace is no longer registered')
+        if unavailable:
+            return {'mode': 'workspace', 'skipped': [workspace_id],
+                    'unavailable_workspaces': unavailable,
+                    'publication_incomplete': 'workspace-unavailable'}
+
     pcfg = workspace_config_override or _resolve_workspace_config(
         entry, embedder_model=effective_embedder, embed_for_admission=True,
     )
     if pcfg is None:
-        return build_global_index(
-            config, registry,
-            yield_to_manual_priority=yield_to_manual_priority,
-        )
+        return build_global_index(config, registry,
+                                  yield_to_manual_priority=yield_to_manual_priority)
     if pcfg.workspace_id != workspace_id:
         pcfg = dataclasses.replace(pcfg, workspace_id=workspace_id)
     # Same opt-out the global core reads (~2582): lets an operator force a
@@ -5288,6 +5366,13 @@ def build_workspace_index(
             pcfg = _release_discovery_content_snapshot(pcfg)
         gens.prune_generations(src_path)
         _clear_corpus_watcher_pause(scope=workspace_id)
+        if config.authority_geometry_hash is not None:
+            from daecore.workspace.availability import mark_caught_up
+
+            if not mark_caught_up(entry):
+                result.setdefault('unavailable_workspaces', {})[workspace_id] = (
+                    'availability changed after publication; catch-up remains pending'
+                )
         return result
 
 

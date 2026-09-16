@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 import weakref
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -16,9 +16,8 @@ from daecore._atomic_file import atomic_write_bytes
 from daecore.paths import home
 from daecore.work import WorkArea
 
-# 3: workspace items pin the authority policy hash; the retired repo-toml
-# preimage fields (config_path/config_exists/config_sha256) are gone.
-_SCHEMA_VERSION = 3
+# Root exclusions are explicit approved inputs, never an absent source plan.
+_SCHEMA_VERSION = 4
 
 
 def _sha256_bytes(payload: bytes) -> str:
@@ -26,15 +25,7 @@ def _sha256_bytes(payload: bytes) -> str:
 
 
 def _entry_payload(entry: Any) -> dict[str, Any]:
-    return {
-        'workspace_id': entry.workspace_id,
-        'display_name': entry.display_name,
-        'root_path': entry.root_path,
-        'git_remote': entry.git_remote,
-        'added_at': entry.added_at,
-        'disabled': bool(entry.disabled),
-        'source_ref': entry.source_ref,
-    }
+    return asdict(entry)
 
 
 def _registry_payload(registry: Any) -> dict[str, Any]:
@@ -91,7 +82,9 @@ def _resolve_request(request_path: Path, output_root: Path) -> None:
     registry = _registry_from_payload(request['registry'])
     requested = set(str(value) for value in request['workspace_ids'])
     embedder_model = str(request['embedder_model'])
-    from daecore.config.authority import parse_authority_document
+    from daecore.config.authority import parse_authority_document, workspace_policy_hash
+    from daecore.workspace.identity import root_key
+    from daecore.workspace.probes import probe_workspaces
 
     authority_text = request.get('authority')
     if not isinstance(authority_text, str):
@@ -100,8 +93,20 @@ def _resolve_request(request_path: Path, output_root: Path) -> None:
         authority_text.encode('utf-8'), source=None,
     )
     workspaces = []
+    observations = probe_workspaces(tuple(
+        entry for entry in registry.workspaces if entry.workspace_id in requested
+    ))
     for entry in registry.workspaces:
         if entry.workspace_id not in requested:
+            continue
+        observation = observations[entry.workspace_id]
+        if (observation.state != 'present' or entry.availability == 'removing'
+                or root_key(observation.path) != root_key(entry.root_path)):
+            workspaces.append({
+                'workspace_id': entry.workspace_id, 'root_path': entry.root_path,
+                'policy_hash': workspace_policy_hash(authority_doc, entry.workspace_id),
+                'excluded': 'root-unavailable',
+            })
             continue
         config = _resolve_workspace_config(
             entry,
@@ -185,6 +190,8 @@ class FrozenRefreshInputs:
 
     def cleanup(self) -> None:
         for config in self.workspace_configs.values():
+            if config is None:
+                continue
             store = config.discovery_content_snapshot_store
             if store is not None:
                 store.close()
@@ -222,6 +229,10 @@ class FrozenRefreshInputs:
                         f'{workspace_id}: workspace config changed'
                     )
                 config = self.workspace_configs.get(workspace_id)
+                if _root_exclusion(item):
+                    if workspace_id not in self.workspace_configs or config is not None:
+                        raise ValueError('approved root exclusion changed')
+                    continue
                 if config is None:
                     raise ValueError(
                         f'approved refresh config is missing: {workspace_id}'
@@ -239,6 +250,15 @@ class FrozenRefreshInputs:
                 f'approved refresh inputs are not verifiable: '
                 f'{type(exc).__name__}: {exc}'
             ) from exc
+
+
+def _root_exclusion(item: dict) -> bool:
+    if 'excluded' not in item:
+        return False
+    if (set(item) != {'workspace_id', 'root_path', 'policy_hash', 'excluded'}
+            or item['excluded'] != 'root-unavailable'):
+        raise ValueError('invalid approved root exclusion')
+    return True
 
 
 def load_frozen_refresh_inputs(
@@ -293,19 +313,22 @@ def _load_frozen_refresh_inputs(
     )
     for item in manifest['workspaces']:
         workspace_id = str(item['workspace_id'])
-        repo_root = Path(str(item['root_path'])).resolve()
+        # Registered roots are already canonical. Loading approved inputs must
+        # not contact an offline filesystem just to compare their spelling.
+        repo_root = Path(str(item['root_path']))
         entry = registry.get(workspace_id)
-        if entry is None or workspace_id in configs or Path(entry.root_path).resolve() != repo_root:
+        if entry is None or workspace_id in configs or Path(entry.root_path) != repo_root:
             raise ValueError('approved refresh workspace identity does not match its registry')
+        policy = resolve_workspace_policy(authority_doc, workspace_id)
+        if policy.policy_hash != item.get('policy_hash'):
+            raise ValueError(f'{workspace_id}: workspace corpus policy changed after approval')
+        if _root_exclusion(item):
+            configs[workspace_id] = None
+            continue
         snapshot_dir = hashlib.sha256(workspace_id.encode('utf-8')).hexdigest()[:24]
         snapshot_root = root / snapshot_dir
         if item['snapshot_dir'] != snapshot_dir or snapshot_root.resolve().parent != root:
             raise ValueError('approved source snapshots are outside their workspace work directory')
-        policy = resolve_workspace_policy(authority_doc, workspace_id)
-        if policy.policy_hash != item.get('policy_hash'):
-            raise ValueError(
-                f'{workspace_id}: workspace corpus policy changed after approval'
-            )
         # The manifest's registry is the approval-time context; the top-level
         # bijection gate belongs to bare installation loads, not here.
         base = _config_from_authority(

@@ -50,6 +50,32 @@ def _absorb(root: Path, **kw) -> int:
         return cmd_absorb(args)
 
 
+def test_absorb_recreated_root_adopts_it_through_catchup(tmp_path):
+    from contextlib import closing
+
+    from daecore import storage
+    from daecore.config import load_config
+    from daecore.workspace.filesystem import root_identity
+
+    root = tmp_path / 'repo'
+    _make_workspace(root, doc_name='old.md', body='# Old\n\nThe old checkout describes the retired deployment process.\n')
+    assert _absorb(root) == 0
+    original = load_registry().by_root(str(root))
+    (root / 'docs' / 'old.md').unlink()
+    (root / 'docs').rmdir()
+    root.rmdir()
+    _make_workspace(root, doc_name='new.md', body='# New\n\nThe new checkout describes the current deployment process.\n')
+    assert root_identity(root) != original.root_identity
+    assert _absorb(root) == 0
+    adopted = load_registry().get(original.workspace_id)
+    assert adopted.root_identity == root_identity(root)
+    assert adopted.source_ref == original.source_ref and adopted.availability == 'available'
+    with closing(storage.open_db_readonly(load_config().index_path, allow_wal=True)) as conn:
+        paths = {row[0] for row in conn.execute('SELECT source_path FROM chunks WHERE workspace_id=?',
+                                               (original.workspace_id,))}
+    assert 'docs/new.md' in paths and 'docs/old.md' not in paths
+
+
 def test_absorb_refuses_global_config_in_both_argument_positions() -> None:
     env = os.environ.copy()
     env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2] / 'src')

@@ -740,7 +740,7 @@ class WatcherService:
         if reg is not None:
             # A disabled workspace is excluded from the routing map, which excludes
             # it from watch-spec resolution AND per-event ownership in one place.
-            for entry in reg.enabled_workspaces():
+            for entry in reg.serving_workspaces():
                 cfg = _resolve_workspace_config(
                     entry, embedder_model=routing_cfg.embedder_model,
                     manifest_index_path=routing_cfg.index_path,
@@ -882,7 +882,7 @@ class WatcherService:
             return ()
 
 
-    def _apply_delta_event(self, abs_path: Path, config: Config | None = None) -> bool:
+    def _apply_delta_event(self, abs_path: Path, config: Config | None = None) -> bool | None:
         """Worker entry: normalize, delta, log, invalidate caches.
 
         Runs on the queue worker thread. Acquires ``_rebuild_lock`` so
@@ -890,7 +890,8 @@ class WatcherService:
         Queue callers pass the OWNING workspace's ``config`` they resolved at
         enqueue/recovery time; when omitted it is resolved here. ``False`` is a
         bounded RETRY signal to the queue (escalating to scope recovery after
-        repeated failures), not a silent skip.
+        repeated failures), not a silent skip. ``None`` is ordinary backpressure
+        and defers without spending that retry budget.
         """
         from daecore import storage
         from daecore.retrieval.indexer import (
@@ -925,6 +926,13 @@ class WatcherService:
                 return False
         if config is None:
             return True
+        registry = self._cached_registry()
+        from daecore.workspace.identity import root_key
+
+        entry = registry.get(config.workspace_id) if registry is not None else None
+        if (entry is None or entry.disabled or entry.availability != 'available'
+                or root_key(entry.root_path) != root_key(config.repo_root)):
+            return True  # A queued event cannot restore a removed or moved root.
         t0 = time.perf_counter()
         if envconf.get('DAECORE_LIVE_REINDEX_DEBUG'):
             print(f"  APPLY: {abs_path}", file=sys.stderr)
@@ -940,7 +948,13 @@ class WatcherService:
             return True
 
         try:
-            with self._serving.index_updates():
+            from daecore.storage.index_generations import GenerationLeaseHeldError, generation_lease
+
+            with self._serving.index_updates(), generation_lease(config.index_path):
+                current = self._cached_registry().get(entry.workspace_id)
+                if (current is None or current.disabled or current.availability != 'available'
+                        or root_key(current.root_path) != root_key(config.repo_root)):
+                    return True
                 # A file whose bytes the index already projected changes nothing:
                 # a policy change rebuilds the whole workspace and never arrives
                 # as a file event. Ending here keeps a read-triggered or touched
@@ -968,6 +982,10 @@ class WatcherService:
                         result = delta_update_for_file(
                             config, abs_path, document_embedder=document_embedder,
                         )
+        except GenerationLeaseHeldError:
+            # Another process is publishing. The queue retries this event;
+            # ordinary writer backpressure is not an indexing error.
+            return None
         except (
             storage.PassageGeometryMismatchError,
             storage.EmbeddingCompatibilityMismatchError,
@@ -1052,40 +1070,27 @@ class WatcherService:
         stanza or the global ignore layer) can both add and remove files, so a
         per-path delta cannot be authoritative. Rebuild the complete workspace
         through the ordinary generation path, which may reuse valid cached work
-        and never requests ``--cold``. ``prior_config`` is the enqueue-time
-        resolution always re-reads the current authority policy.
+        and never requests ``--cold``. The build core probes the root before
+        resolving its current policy. True means this queue item is finished;
+        obsolete scopes emit a skip receipt without publishing a generation.
         """
-        import dataclasses
-
         from daecore.retrieval.build.vectors import BuildCancelled
-        from daecore.retrieval.indexer import _resolve_workspace_config
         from daecore.retrieval.rebuild import rebuild_index
         try:
             registry = self._cached_registry()
             entry = registry.get(scope) if registry is not None else None
-            if entry is None:
-                raise ValueError(f'workspace {scope!r} is no longer registered')
+            if entry is None or entry.disabled or entry.availability not in {'available', 'catchup'}:
+                reason = 'unregistered' if entry is None else 'disabled' if entry.disabled else entry.availability
+                _append_reindex_event({'kind': 'watcher_rebuild_skipped', 'scope': scope, 'reason': reason})
+                return True
             global_config = _automatic_corpus_config(self._serving.config(), registry)
             if global_config is None:
                 return False
-            fresh = _resolve_workspace_config(
-                entry,
-                embedder_model=global_config.embedder_model,
-                embed_for_admission=True,
-            )
-            if fresh is None:
-                raise ValueError(f'workspace {scope!r} could not be resolved')
-            fresh = dataclasses.replace(
-                fresh,
-                index_path=global_config.index_path,
-                is_global=True,
-            )
             with self._serving.index_updates():
                 result = rebuild_index(
                     global_config,
                     registry,
                     workspace_id=scope,
-                    workspace_config_overrides={scope: fresh},
                     # Automatic background work: steps aside for a live manual
                     # refresh (the BuildCancelled handler below) instead of
                     # holding the generation lease against it. Operator absorb
@@ -1137,6 +1142,14 @@ class WatcherService:
             # pre-publication sentinel may be `{}`, and filling only this scope
             # would strand every other workspace outside live routing.
             self._watcher_workspace_configs = None
+        if scope in result.get('unavailable_workspaces', {}):
+            _append_reindex_event({
+                'kind': 'watcher_rebuild_skipped', 'scope': scope,
+                'reason': 'workspace-unavailable-after-publication',
+                'detail': result['unavailable_workspaces'][scope],
+            })
+            self._ensure_corpus_watch_coverage()
+            return True
         recovery = (
             'workspace-policy-rebuild'
             if result.get('scoped') is True
@@ -1468,11 +1481,10 @@ class WatcherService:
                 if outcome is QueueOutcome.DROP:
                     self._consume_replay_claim(abs_path)
                 return outcome
-            return (
-                QueueOutcome.APPLIED
-                if self._apply_delta_event(Path(abs_path), config)
-                else QueueOutcome.RETRY
-            )
+            applied = self._apply_delta_event(Path(abs_path), config)
+            if applied is None:
+                return QueueOutcome.DEFER
+            return QueueOutcome.APPLIED if applied else QueueOutcome.RETRY
 
 
     def _apply_native_queued_event(self, abs_path: str, scope: str, source):
@@ -1536,7 +1548,10 @@ class WatcherService:
             ) as admitted:
                 if not admitted:
                     return _refused_queue_outcome()
-                if not self._apply_delta_event(path, config):
+                applied = self._apply_delta_event(path, config)
+                if applied is None:
+                    return QueueOutcome.DEFER
+                if not applied:
                     failed.append(path)
             pause = read_corpus_pause(scope=scope)
             if pause is not None:

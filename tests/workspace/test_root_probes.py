@@ -1,0 +1,123 @@
+"""An actually blocked helper cannot hold healthy roots or accumulate workers."""
+import time
+
+from daecore.workspace.filesystem import RootObservation
+from daecore.workspace.probes import RootProbePool, probe_workspaces
+from daecore.workspace.registry import WorkspaceEntry
+
+
+def _probe(root, identity):
+    if root == 'blocked':
+        time.sleep(20)
+    return RootObservation('present', root, identity)
+
+
+def _load_probe():
+    time.sleep(.5)  # A helper importing its payload before its readiness reply.
+    return _probe
+
+
+class _SlowStartingProbe:
+    def __reduce__(self):
+        return _load_probe, ()
+
+
+def test_helper_bootstrap_does_not_spend_the_filesystem_deadline():
+    pool = RootProbePool(timeout=.2, workers=1, probe=_SlowStartingProbe())
+    entry = WorkspaceEntry('ws-abcdefgh', 'healthy', 'healthy')
+    result = None
+    deadline = time.monotonic() + 5
+    try:
+        while result is None and time.monotonic() < deadline:
+            finished = pool.poll((entry,))
+            if finished:
+                result = finished[0][1]
+            time.sleep(.01)
+    finally:
+        pool.close()
+    assert result is not None and result.state == 'present'
+
+
+def test_stuck_io_is_terminated_while_other_roots_complete():
+    entries = [WorkspaceEntry(f'ws-{name}', name, root)
+               for name, root in [('aaaa', 'blocked'), ('bbbb', 'healthy'), ('cccc', 'also-healthy')]]
+    pool = RootProbePool(timeout=1.0, probe=_probe)
+    results = {}
+    started = time.monotonic()
+    longest_poll = 0.0
+    try:
+        while len(results) < 3 and time.monotonic() - started < 8:
+            before = time.monotonic()
+            finished = pool.poll([entry for entry in entries if entry.workspace_id not in results])
+            longest_poll = max(longest_poll, time.monotonic() - before)
+            for entry, observation in finished:
+                results[entry.workspace_id] = observation
+            time.sleep(0.01)
+    finally:
+        pool.close()
+    assert len(results) == 3
+    assert results['ws-bbbb'].state == results['ws-cccc'].state == 'present'
+    assert results['ws-aaaa'].state == 'inaccessible'
+    assert 'timed out' in results['ws-aaaa'].detail
+    assert longest_poll < 0.75, 'poll waited for blocked filesystem I/O'
+    assert time.monotonic() - started < 8
+
+
+def test_refresh_preflight_uses_real_child_probes(tmp_path):
+    root = tmp_path / 'root'
+    root.mkdir()
+    entry = WorkspaceEntry('ws-abcdefgh', 'example', str(root))
+    result = probe_workspaces((entry,))[entry.workspace_id]
+    assert result.state == 'present' and result.identity
+
+
+def test_dead_idle_worker_is_replaced_before_sampling_another_root():
+    pool = RootProbePool(timeout=1., workers=1, probe=_probe)
+    first = WorkspaceEntry('ws-abcdefgh', 'first', 'healthy')
+    second = WorkspaceEntry('ws-ijklmnop', 'second', 'also-healthy')
+
+    def sample(entry):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            for sampled, result in pool.poll((entry,)):
+                if sampled == entry:
+                    return result
+            time.sleep(.01)
+        raise AssertionError('healthy root was never sampled')
+
+    try:
+        assert sample(first).state == 'present'
+        worker = pool._slots[0].process
+        worker.terminate()
+        worker.join(timeout=1)
+        assert sample(second).state == 'present'
+    finally:
+        pool.close()
+
+
+def test_preflight_has_a_deadline_even_if_no_slot_produces_a_result(monkeypatch):
+    from daecore.workspace import probes
+
+    closed = []
+
+    class StalledPool:
+        def __init__(self, **kwargs):
+            pass
+
+        def poll(self, entries):
+            return ()
+
+        def close(self):
+            closed.append(True)
+
+        def batch_timeout(self, count):
+            return 2.0
+
+    clock = iter(range(20))
+    monkeypatch.setattr(probes, 'RootProbePool', StalledPool)
+    monkeypatch.setattr(probes.time, 'monotonic', lambda: next(clock))
+    monkeypatch.setattr(probes.time, 'sleep', lambda _delay: None)
+    entry = WorkspaceEntry('ws-abcdefgh', 'blocked', 'blocked')
+    result = probe_workspaces((entry,), timeout=.1)[entry.workspace_id]
+    assert result.state == 'inaccessible' and 'deadline' in result.detail
+    assert closed == [True]

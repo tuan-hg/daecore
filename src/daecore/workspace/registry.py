@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import math
 import os
 import threading
 import time
@@ -31,12 +32,13 @@ from pathlib import Path
 from daecore.paths import home
 from daecore.workspace.identity import root_key
 
-REGISTRY_VERSION = 2
+REGISTRY_VERSION = 3
 REGISTRY_SIGNATURE_VERSION = 1
 _REGISTRY_KEYS = frozenset({'registry_version', 'workspaces'})
 _WORKSPACE_KEYS = frozenset({
     'workspace_id', 'display_name', 'root_path', 'git_remote', 'added_at',
     'disabled', 'source_ref',
+    'availability', 'missing_since', 'root_identity', 'availability_revision',
 })
 _REGISTRY_LOCK_TIMEOUT_SECONDS = 10.0
 _REGISTRY_LOCK_POLL_SECONDS = 0.01
@@ -73,8 +75,29 @@ class WorkspaceEntry:
     # Minted once with the workspace identity. Rename and reattachment update
     # display attribution only; they never change or alias this reference.
     source_ref: str = ''
+    # Observation is independent of the operator's disable switch. These
+    # fields do not change corpus policy or Registry.signature(). Existing
+    # registrations acquire a filesystem identity on their first good probe.
+    availability: str = 'available'
+    missing_since: float = 0.0
+    root_identity: str = ''
+    availability_revision: int = 0
 
     def __post_init__(self) -> None:
+        if (not isinstance(self.availability, str)
+                or self.availability not in {'available', 'missing', 'inaccessible', 'catchup', 'removing'}):
+            raise ValueError('workspace availability is invalid')
+        if (type(self.missing_since) not in {int, float}
+                or not math.isfinite(self.missing_since) or self.missing_since < 0):
+            raise ValueError('workspace missing_since must be a finite nonnegative timestamp')
+        if not isinstance(self.root_identity, str):
+            raise ValueError('workspace root_identity must be a string')
+        if self.root_identity:
+            from daecore.workspace.filesystem import parse_root_identity
+
+            parse_root_identity(self.root_identity)
+        if type(self.availability_revision) is not int or self.availability_revision < 0:
+            raise ValueError('workspace availability_revision must be a nonnegative integer')
         if self.root_path:
             stored = str(Path(self.root_path)).replace(os.sep, '/')
             if stored != self.root_path:
@@ -117,6 +140,23 @@ class Registry:
                 return p
         return None
 
+    def same_registrations(self, other: Registry) -> bool:
+        """Compare registered intent while allowing independent root observations.
+
+        Physical identities already known to both sides must agree. A first
+        observation may fill an older registration's previously empty identity.
+        """
+        if self.registry_version != other.registry_version or len(self.workspaces) != len(other.workspaces):
+            return False
+        for current, expected in zip(self.workspaces, other.workspaces, strict=True):
+            if current.root_identity and expected.root_identity and current.root_identity != expected.root_identity:
+                return False
+            if dataclasses.replace(current, availability=expected.availability,
+                                   missing_since=expected.missing_since, root_identity=expected.root_identity,
+                                   availability_revision=expected.availability_revision) != expected:
+                return False
+        return True
+
     def by_root(self, root_path: str) -> WorkspaceEntry | None:
         """The workspace registered at exactly this root, or None.
 
@@ -153,6 +193,10 @@ class Registry:
 
     def disabled_workspaces(self) -> tuple[WorkspaceEntry, ...]:
         return tuple(p for p in self.workspaces if p.disabled)
+
+    def serving_workspaces(self) -> tuple[WorkspaceEntry, ...]:
+        """Corpus membership from durable observations; never probe disk on a read."""
+        return tuple(p for p in self.workspaces if not p.disabled and p.availability == 'available')
 
     def signature(self) -> str:
         """Stable hash of registry membership (workspace ids + roots).
@@ -202,6 +246,10 @@ def workspace_entries_equivalent(
         and left.added_at == right.added_at
         and left.disabled == right.disabled
         and left.source_ref == right.source_ref
+        and left.availability == right.availability
+        and left.missing_since == right.missing_since
+        and left.root_identity == right.root_identity
+        and left.availability_revision == right.availability_revision
     )
 
 
@@ -277,7 +325,10 @@ def load_registry() -> Registry:
         raise ValueError(
             f'daecore registry at {path} requires registry_version to be an integer'
         )
-    if raw_version != REGISTRY_VERSION:
+    # The installed predecessor owns v2 registrations. Read those same core
+    # fields into the current model; the next authorized write emits only v3.
+    # Retire this bootstrap reader when v2 installations leave update support.
+    if raw_version not in {2, REGISTRY_VERSION}:
         if raw_version == 1:
             raise ValueError(
                 f'daecore registry at {path} uses registry_version=1; convert '
@@ -299,7 +350,10 @@ def load_registry() -> Registry:
             raise ValueError(
                 f'daecore registry at {path} requires workspaces[{index}] to be a table'
             )
-        unknown = sorted(set(raw) - _WORKSPACE_KEYS)
+        allowed = _WORKSPACE_KEYS
+        if raw_version == 2:
+            allowed = allowed - {'availability', 'missing_since', 'root_identity', 'availability_revision'}
+        unknown = sorted(set(raw) - allowed)
         if unknown:
             raise ValueError(
                 f'daecore registry at {path} requires workspaces[{index}] to '
@@ -346,11 +400,15 @@ def load_registry() -> Registry:
                 added_at=raw.get('added_at') or '',
                 disabled=disabled,
                 source_ref=source_ref,
+                availability=raw.get('availability', 'available'),
+                missing_since=raw.get('missing_since', 0.0),
+                root_identity=raw.get('root_identity', ''),
+                availability_revision=raw.get('availability_revision', 0),
             )
         )
     loaded = Registry(
         workspaces=tuple(workspaces),
-        registry_version=raw_version,
+        registry_version=REGISTRY_VERSION,
     )
     _validate_registry_integrity(loaded)
     return loaded
@@ -399,9 +457,24 @@ def _save_registry_unlocked(registry: Registry) -> Path:
     from daecore._atomic_file import atomic_write_bytes
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
+    from daecore.workspace.identity import normalize_root
 
     require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
     _validate_registry_integrity(registry)
+    previous = load_registry()
+    # Observation-only writes never resolve foreign/offline roots. Every new
+    # or relocated root still passes the physical alias check at publication.
+    checked = dataclasses.replace(registry, workspaces=tuple(
+        dataclasses.replace(entry, root_path=str(normalize_root(entry.root_path)))
+        if (old := previous.get(entry.workspace_id)) is None or old.root_path != entry.root_path
+        else entry
+        for entry in registry.workspaces
+    ))
+    _validate_registry_integrity(checked)
+    for entry, resolved in zip(registry.workspaces, checked.workspaces, strict=True):
+        if (entry.root_path != resolved.root_path
+                and root_key(Path(entry.root_path).absolute()) != root_key(resolved.root_path)):
+            raise ValueError('workspace root must be resolved before registration')
 
     path = registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -411,7 +484,7 @@ def _save_registry_unlocked(registry: Registry) -> Path:
     return path
 
 
-def _validate_registry_integrity(registry: Registry) -> None:
+def _validate_registry_integrity(registry: Registry, *, resolve_roots: bool = False) -> None:
     from daecore.workspace.identity import (
         normalize_root,
         reject_workspace_source_ref_collisions,
@@ -441,7 +514,9 @@ def _validate_registry_integrity(registry: Registry) -> None:
             raise ValueError('workspace registry added_at must be a string')
         if type(entry.disabled) is not bool:
             raise ValueError('workspace registry disabled must be true or false')
-        key = root_key(normalize_root(entry.root_path))
+        # Registered paths are already resolved by intake. Loading or recording
+        # an observation must not touch every root (an offline share can hang).
+        key = root_key(normalize_root(entry.root_path) if resolve_roots else entry.root_path)
         prior = roots.get(key)
         if prior is not None and prior != entry.workspace_id:
             raise ValueError(
@@ -471,6 +546,7 @@ def save_registry(registry: Registry) -> Path:
         effect=Effect.MUTATE,
     ):
         with _registry_writer_lock():
+            _validate_registry_integrity(registry, resolve_roots=True)
             return _save_registry_unlocked(registry)
 
 
@@ -480,6 +556,14 @@ def project_registry_with_entry(
 ) -> tuple[Registry, WorkspaceEntry]:
     """Return the registry state produced by adding or replacing ``entry``."""
     existing = current.get(entry.workspace_id)
+    if existing is not None:
+        # Intake updates registration metadata, not the observation owner's
+        # state. Re-absorption must complete a build before reopening corpus.
+        entry = dataclasses.replace(
+            entry, availability=existing.availability,
+            missing_since=existing.missing_since, root_identity=existing.root_identity,
+            availability_revision=existing.availability_revision,
+        )
     if existing is not None and existing.disabled and not entry.disabled:
         # Re-absorbing a disabled workspace must not silently re-enable it:
         # `daecore enable <workspace>` is the only way back.
@@ -533,20 +617,34 @@ def set_workspace_disabled(workspace_id: str, disabled: bool) -> WorkspaceEntry:
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import domain_authority_scope
+    from daecore.workspace.config_transaction import configuration_writer_locks
 
     with domain_authority_scope(
         internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
         authority=Authority.CONFIGURATION,
         effect=Effect.MUTATE,
     ):
-        with _registry_writer_lock():
+        with configuration_writer_locks(recover=True):
             current = load_registry()
             existing = current.get(workspace_id)
             if existing is None:
                 raise ValueError(
                     f'workspace {workspace_id!r} is not registered'
                 )
-            updated_entry = dataclasses.replace(existing, disabled=disabled)
+            if existing.availability == 'removing' and not existing.missing_since:
+                raise ValueError('workspace removal is already in progress')
+            if existing.disabled == disabled:
+                return existing
+            # Disable cancels expiry; enable cannot revive an old deadline.
+            updated_entry = dataclasses.replace(
+                existing, disabled=disabled, missing_since=0.0,
+                availability_revision=existing.availability_revision + 1,
+                availability=(
+                    'missing' if existing.availability == 'removing'
+                    else 'catchup' if not disabled and existing.availability == 'available'
+                    else existing.availability
+                ),
+            )
             updated = Registry(
                 workspaces=tuple(
                     updated_entry if p.workspace_id == workspace_id else p
@@ -556,6 +654,30 @@ def set_workspace_disabled(workspace_id: str, disabled: bool) -> WorkspaceEntry:
             )
             _save_registry_unlocked(updated)
     return updated_entry
+
+
+def replace_workspace_if_current(expected: WorkspaceEntry, replacement: WorkspaceEntry) -> bool:
+    """Publish one observed transition without overwriting an operator or another probe."""
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+    from daecore.workspace.config_transaction import configuration_writer_locks
+
+    if replacement.workspace_id != expected.workspace_id:
+        raise ValueError('a workspace transition cannot change identity')
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION, effect=Effect.MUTATE,
+    ):
+        with configuration_writer_locks(recover=True):
+            registry = load_registry()
+            if registry.get(expected.workspace_id) != expected:
+                return False
+            _save_registry_unlocked(dataclasses.replace(registry, workspaces=tuple(
+                replacement if entry.workspace_id == expected.workspace_id else entry
+                for entry in registry.workspaces
+            )))
+    return True
 
 
 def _toml_str(value: str) -> str:
@@ -588,6 +710,14 @@ def _emit_registry(registry: Registry) -> str:
         if p.disabled:
             lines.append("disabled = true")
         lines.append(f"source_ref = {_toml_str(p.source_ref)}")
+        if p.availability != 'available':
+            lines.append(f"availability = {_toml_str(p.availability)}")
+        if p.missing_since:
+            lines.append(f"missing_since = {p.missing_since!r}")
+        if p.root_identity:
+            lines.append(f"root_identity = {_toml_str(p.root_identity)}")
+        if p.availability_revision:
+            lines.append(f"availability_revision = {p.availability_revision}")
         lines.append("")
     return "\n".join(lines)
 
@@ -598,6 +728,7 @@ __all__ = [
     "REGISTRY_VERSION",
     "REGISTRY_SIGNATURE_VERSION",
     "set_workspace_disabled",
+    "replace_workspace_if_current",
     "load_registry",
     "load_registry_cached",
     "project_registry_with_entry",

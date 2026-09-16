@@ -446,7 +446,8 @@ def _apply_refresh_install_plan(
         try:
             plan.frozen_inputs.validate()
             for _workspace_id, workspace_config in plan.workspace_configs:
-                _validated_build_source_plan(workspace_config)
+                if workspace_config is not None:
+                    _validated_build_source_plan(workspace_config)
         except DiscoveryInputsDriftedError as exc:
             # The same check the build runs at its own entry, only earlier and
             # under a message that names install. Rerunning install repeats the

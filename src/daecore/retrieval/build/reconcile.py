@@ -133,6 +133,7 @@ class PublicationOutcome:
     applied_deleted: int = 0
     hints_observed: int = 0
     hint_coverage: bool = False
+    requires_rebuild: bool = False
 
 
 class NonQuiescentSourcesError(Exception):

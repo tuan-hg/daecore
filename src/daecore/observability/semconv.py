@@ -519,6 +519,7 @@ _REINDEX_EVENTS = {
         'detail': STR,
         'recovery': STR,
     }),
+    'watcher_rebuild_skipped': _schema({'scope': STR, 'reason': STR}),
     'watcher_paused': _schema({
         # Pauses are per-workspace (watcher-state schema 2); without the
         # scope the audit log cannot tell two workspaces' pauses apart.

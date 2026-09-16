@@ -110,7 +110,7 @@ def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWork
     if registry is None:
         raise ValueError('the workspace registry could not be read; run `daecore doctor`')
     if workspaces == 'all':
-        return CorpusWorkspaceSelection.pinned(*(sorted(w.workspace_id for w in registry.enabled_workspaces())))
+        return CorpusWorkspaceSelection.pinned(*(sorted(w.workspace_id for w in registry.serving_workspaces())))
     if len(set(workspaces)) != len(workspaces):
         raise ValueError('workspace names must not repeat')
     ids = []
@@ -118,10 +118,12 @@ def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWork
         matches = [entry for entry in registry.workspaces
                    if entry.display_name == name or display_label(entry, registry) == name]
         if len(matches) > 1:
-            raise ValueError(f'ambiguous workspace {name!r}; use its exact public name from `daecore workspaces`')
+            raise ValueError(f'ambiguous workspace {name!r}; use its exact public name from `daecore status`')
         if not matches:
-            raise ValueError(f'unknown workspace {name!r}; use its exact public name from `daecore workspaces`')
+            raise ValueError(f'unknown workspace {name!r}; use its exact public name from `daecore status`')
         if matches[0].disabled:
             raise ValueError(f'workspace {name!r} is disabled')
+        if matches[0].availability != 'available':
+            raise ValueError(f'workspace {name!r} is unavailable or waiting for refresh')
         ids.append(matches[0].workspace_id)
     return CorpusWorkspaceSelection.pinned(*sorted(set(ids)))

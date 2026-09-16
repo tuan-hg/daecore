@@ -63,6 +63,19 @@ def test_a_saved_registry_loads_back_as_the_same_value(tmp_path, monkeypatch):
     assert load_registry() == projected
 
 
+def test_internal_registration_rejects_an_alias_of_an_owned_root(tmp_path):
+    from daecore.workspace.registry import register_workspace
+
+    root = tmp_path / 'source'
+    root.mkdir()
+    first = _entry(root=str(root))
+    register_workspace(first)
+    alias = root / '..' / root.name
+    with pytest.raises(ValueError, match='belongs to both'):
+        register_workspace(_entry(pid='ws-bbb', name='other', root=str(alias)))
+    assert load_registry().workspaces == (first,)
+
+
 def test_cached_registry_identity_includes_the_home_path(tmp_path, monkeypatch):
     first_home = tmp_path / 'first'
     second_home = tmp_path / 'other'
@@ -161,3 +174,28 @@ class TestSignature:
         s1 = Registry(workspaces=(a, b)).signature()
         s2 = Registry(workspaces=(b, a)).signature()
         assert s1 == s2
+
+
+def test_installed_v2_registry_bootstraps_once_without_rekeying_or_read_mutation():
+    from dataclasses import replace
+
+    registry = Registry(workspaces=(_entry(),))
+    save_registry(registry)
+    predecessor = registry_path().read_text().replace('registry_version = 3', 'registry_version = 2')
+    registry_path().write_text(predecessor, encoding='utf-8')
+    loaded = load_registry()
+    assert loaded == registry and loaded.registry_version == 3
+    assert registry_path().read_text() == predecessor
+    updated = replace(loaded.workspaces[0], availability='missing', missing_since=123., availability_revision=1)
+    save_registry(Registry(workspaces=(updated,)))
+    assert 'registry_version = 3' in registry_path().read_text()
+    assert load_registry().workspaces == (updated,)
+    assert load_registry().signature() == registry.signature()
+
+
+def test_v2_cannot_smuggle_current_observation_fields():
+    save_registry(Registry(workspaces=(_entry(availability='catchup'),)))
+    invalid = registry_path().read_text().replace('registry_version = 3', 'registry_version = 2')
+    registry_path().write_text(invalid, encoding='utf-8')
+    with pytest.raises(ValueError, match='unsupported key.*availability'):
+        load_registry()

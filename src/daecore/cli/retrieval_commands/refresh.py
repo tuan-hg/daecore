@@ -318,6 +318,7 @@ def _render_refresh_partial_warnings(
     memory_projection_degraded: bool,
     memory_projection_error_type: str | None,
     publication_incomplete,
+    unavailable_workspaces=None,
 ) -> None:
     """Render the shared partial-publication verdict for every refresh path."""
 
@@ -343,6 +344,11 @@ def _render_refresh_partial_warnings(
         )
     if publication_incomplete or memory_projection_degraded:
         term.fix_hint('daecore refresh --all', stream=sys.stderr)
+    if unavailable_workspaces:
+        term.step('warn', 'some workspace corpus remains unavailable',
+                  detail='; '.join(f'{key}: {value}' for key, value in unavailable_workspaces.items()),
+                  stream=sys.stderr)
+        term.fix_hint('daecore status', stream=sys.stderr)
 
 
 def _render_refresh_build_receipt(result: dict) -> int:
@@ -872,6 +878,7 @@ def _cmd_refresh(
         memory_projection_degraded=memory_projection_degraded,
         memory_projection_error_type=result.get('memory_projection_error_type'),
         publication_incomplete=publication_incomplete,
+        unavailable_workspaces=result.get('unavailable_workspaces'),
     )
     _render_refresh_build_receipt(result)
     # Posterior-less memory records are NOT fixed by refresh: it re-projects
@@ -1040,6 +1047,7 @@ def _cmd_refresh(
                     and not restart_failed
                     and not memory_projection_degraded
                     and not publication_incomplete
+                    and not result.get('unavailable_workspaces')
                     else 'partial'
                 ),
                 detail=(
@@ -1068,6 +1076,8 @@ def _cmd_refresh(
         return exit_codes.FAILED
     if memory_projection_degraded or publication_incomplete:
         return exit_codes.DRIFT
+    if result.get('unavailable_workspaces'):
+        return exit_codes.PARTIAL
     return exit_codes.OK
 
 
@@ -1084,7 +1094,7 @@ def _complete_interrupted_publication(config, registry):
     from daecore.retrieval.rebuild import complete_interrupted_publication
 
     outcome = complete_interrupted_publication(config, registry)
-    if outcome is None:
+    if outcome is None or outcome.requires_rebuild:
         return None
     if not outcome.complete:
         note = str(outcome.reason or 'the sources did not settle')
@@ -1353,6 +1363,7 @@ def _cmd_refresh_offline(
         memory_projection_degraded=memory_projection_degraded,
         memory_projection_error_type=result.get('memory_projection_error_type'),
         publication_incomplete=publication_incomplete,
+        unavailable_workspaces=result.get('unavailable_workspaces'),
     )
     _render_refresh_build_receipt(result)
     if flow is not None:
@@ -1363,6 +1374,7 @@ def _cmd_refresh_offline(
                     if chunk_count > 0
                     and not memory_projection_degraded
                     and not publication_incomplete
+                    and not result.get('unavailable_workspaces')
                     else 'partial'
                 ),
                 detail=f'rebuilt {chunk_count} chunk(s) under exclusive maintenance',
@@ -1375,4 +1387,6 @@ def _cmd_refresh_offline(
         )
     if memory_projection_degraded or publication_incomplete:
         return exit_codes.DRIFT
+    if result.get('unavailable_workspaces'):
+        return exit_codes.PARTIAL
     return exit_codes.OK

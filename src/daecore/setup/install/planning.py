@@ -144,6 +144,7 @@ def _print_install_plan(plan: InstallPlan) -> None:
     )
     source_ceiling = sum(
         len(config.sources) for config in frozen_workspace_configs.values()
+        if config is not None
     )
     if not frozen_workspace_configs:
         source_ceiling = len(
@@ -465,12 +466,15 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
     )
 
     def entry() -> WorkspaceEntry:
+        from daecore.workspace.filesystem import root_identity
+
         return WorkspaceEntry(
             workspace_id=identity.workspace_id,
             display_name=identity.display_name,
             root_path=identity.root_path,
             git_remote=identity.git_remote,
             added_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+            root_identity=root_identity(resolved_root),
         )
 
     leftover = [
@@ -1079,6 +1083,7 @@ def prepare_install(opts: InstallOptions, *, flow) -> InstallPlan:
                 source_stores = tuple(
                     config.discovery_content_snapshot_store
                     for config in frozen_inputs.workspace_configs.values()
+                    if config is not None
                 )
                 if any(store is None or not store.has_source_plan for store in source_stores):
                     frozen_inputs.cleanup()

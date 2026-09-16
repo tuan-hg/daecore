@@ -689,7 +689,10 @@ def _rebuild_index(config: Any) -> int:
             repair=REPAIR_ABSORB,
         )
     with manual_build_priority('continuity transfer'):
-        result = rebuild_index(config, registry, cold=True)
+        # This operation owns store/index publication, never configuration.
+        # Probe and exclude unavailable roots under its offline fence without
+        # changing the destination's registry or granting catch-up completion.
+        result = rebuild_index(config, registry, cold=True, persist_workspace_availability=False)
     incomplete = result.get('publication_incomplete')
     if incomplete:
         raise TransferError(f'index publication did not complete: {incomplete}')

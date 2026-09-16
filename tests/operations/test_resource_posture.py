@@ -495,6 +495,22 @@ def test_adapter_rolls_back_when_the_served_identity_never_changed(
     assert plan.verification_mode == "preselected"
 
 
+def test_offline_recovery_cannot_attest_a_publication_that_requires_rebuild(monkeypatch):
+    from daecore.operations.recovery import OperationRecoveryError
+    from daecore.retrieval.build.reconcile import PublicationOutcome
+
+    monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: object())
+    monkeypatch.setattr('daecore.retrieval.indexer.complete_interrupted_publication',
+                        lambda *_: PublicationOutcome(complete=False, requires_rebuild=True, reason='root unavailable'))
+    descriptor = SimpleNamespace(operation_type=REFRESH_OFFLINE_OPERATION_TYPE)
+    plan = SimpleNamespace(request=descriptor, disposition='roll_forward')
+    with pytest.raises(OperationRecoveryError, match='unsettled source changes'):
+        rp.RESOURCE_ESCALATED_REFRESH_RECOVERY_ADAPTER.apply(
+            SimpleNamespace(), plan, operation_context=SimpleNamespace(descriptor=descriptor),
+            recovery_fence=object(),
+        )
+
+
 def test_adapter_apply_refuses_a_foreign_operation_context(tmp_path, monkeypatch):
     # Killing mutation: an apply that trusts any context, letting another
     # operation's authority drive this recovery.

@@ -177,15 +177,20 @@ def rebuild_index(
     workspace_config_overrides=None, workspace_source_preimages=None,
     precommit_validator=None, generation_activator=None,
     yield_to_manual_priority=False,
+    persist_workspace_availability=True,
 ):
     """Select one full, scoped, or embedding-only rebuild of the same kernel.
 
     This is an execution boundary, not operation admission. The caller has
     already resolved its allowed sources and owns any outer recovery fence.
+    Fenced restore/transfer can observe roots without changing configuration; every
+    ordinary refresh also publishes those observations to the registry.
     """
     from daecore.retrieval import indexer
 
     if reembed_only:
+        if not persist_workspace_availability:
+            raise ValueError('workspace observation controls require a whole-index source rebuild')
         if cold or workspace_id is not None:
             raise ValueError('an embedding-only rebuild cannot be cold or workspace-scoped')
         if (workspace_config_overrides is not None or precommit_validator is not None
@@ -193,6 +198,8 @@ def rebuild_index(
             raise ValueError('embedding-only rebuild received unsupported publication controls')
         return indexer.reembed_index(config, generation_activator=generation_activator)
     if workspace_id is not None:
+        if not persist_workspace_availability:
+            raise ValueError('read-only workspace observations require a fenced whole-index rebuild')
         if cold or precommit_validator is not None or generation_activator is not None:
             raise ValueError('workspace rebuild received whole-index publication options')
         options = {}
@@ -218,6 +225,8 @@ def rebuild_index(
         options['cold'] = True
     if yield_to_manual_priority:
         options['yield_to_manual_priority'] = True
+    if not persist_workspace_availability:
+        options['persist_workspace_availability'] = False
     return indexer.build_global_index(config, registry, **options)
 
 

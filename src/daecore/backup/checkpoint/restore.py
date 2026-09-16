@@ -589,7 +589,8 @@ def _rebuild_derived_index(config: Any, *, required: bool) -> int | None:
             "registered workspace is disabled"
         )
     with manual_build_priority("checkpoint restore"):
-        result = rebuild_index(config, registry, cold=True)
+        # Restoring memory/index state must not change workspace configuration.
+        result = rebuild_index(config, registry, cold=True, persist_workspace_availability=False)
     incomplete = result.get("publication_incomplete")
     if incomplete:
         raise CheckpointError(

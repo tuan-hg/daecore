@@ -47,6 +47,22 @@ def _entry(wsid: str, root: Path, name: str) -> WorkspaceEntry:
     )
 
 
+def test_unavailable_tilde_root_never_touches_its_filesystem(tmp_path, monkeypatch):
+    from daecore.workspace import scope
+    from daecore.workspace.registry import Registry
+
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
+    monkeypatch.setenv('HOME', str(tmp_path))
+    entry = WorkspaceEntry('ws-abcdefgh', 'offline', str(tmp_path / 'offline'), availability='inaccessible')
+
+    def forbidden(_root):
+        raise AssertionError('unavailable scope performed filesystem resolution')
+
+    monkeypatch.setattr(scope, 'normalize_root', forbidden)
+    result = resolve_request_scope(Registry(workspaces=(entry,)), '~/offline')
+    assert result.reason == 'workspace_unavailable'
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -213,6 +229,23 @@ class TestResolveRequestScope:
 # ---------------------------------------------------------------------------
 
 class TestCorpusSelectionFromRequest:
+    @pytest.mark.parametrize('state', ['missing', 'inaccessible', 'catchup', 'removing'])
+    def test_unavailable_corpus_is_excluded_from_all_current_and_named_selection(self, tmp_path, state):
+        from dataclasses import replace
+
+        from daecore.workspace.registry import replace_workspace_if_current
+
+        first = _entry('ws-a', tmp_path / 'a', 'repo-a')
+        second = _entry('ws-b', tmp_path / 'b', 'repo-b')
+        register_workspace(first)
+        register_workspace(second)
+        assert replace_workspace_if_current(first, replace(first, availability=state))
+        assert server.resolve_workspace_selection('all').workspace_ids == ('ws-b',)
+        selection = server.resolve_workspace_selection(cwd=str(tmp_path / 'a'))
+        assert selection.reason == 'workspace_unavailable' and not selection.workspace_ids
+        with pytest.raises(ValueError, match='unavailable'):
+            server.resolve_workspace_selection(['repo-a'])
+
     def test_concurrent_requests_from_different_roots_stay_separate(self, tmp_path):
         for name in ('a', 'b', 'c'):
             register_workspace(_entry(f'ws-{name}', tmp_path / name, f'repo-{name}'))

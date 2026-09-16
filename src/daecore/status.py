@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-STATUS_SCHEMA_VERSION = 6
+STATUS_SCHEMA_VERSION = 7
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +74,7 @@ class SystemStatusSnapshot:
     degradation: tuple[str, ...]
     daecore_home: str
     memory_store_present: bool
+    workspaces: tuple[dict[str, Any], ...] = ()
 
     schema_version = STATUS_SCHEMA_VERSION
 
@@ -83,6 +84,7 @@ class SystemStatusSnapshot:
             "runtime": asdict(self.runtime),
             "sync": asdict(self.sync),
             "workspace": asdict(self.workspace),
+            "workspaces": list(self.workspaces),
             "index": asdict(self.index),
             "models": None if self.models is None else asdict(self.models),
             "background_tasks": self.background_tasks,
@@ -134,20 +136,21 @@ def build_status_snapshot(
     except OSError:
         requested = Path(requested_root or Path.cwd()).absolute()
     registry_error: str | None = None
+    workspace_rows = ()
     try:
+        from daecore.workspace.availability import status_rows
         from daecore.workspace.registry import load_registry_cached
 
-        workspace = load_registry_cached().workspace_for_path(requested)
+        registry = load_registry_cached()
+        workspace = registry.workspace_for_path(requested)
+        workspace_rows = status_rows(registry)
     except (OSError, ValueError) as exc:
         workspace = None
         registry_error = f"workspace registry unreadable: {exc}"
     if workspace is None:
         root = None
     else:
-        try:
-            root = Path(workspace.root_path).resolve()
-        except OSError:
-            root = Path(workspace.root_path).absolute()
+        root = Path(workspace.root_path)
     lifecycle = lifecycle_status(project_root=root)
     daemon_raw = build_daemon_snapshot()
     background_tasks = read_task_status(Path(lifecycle.daecore_home) / 'scheduler_state.json')
@@ -267,6 +270,7 @@ def build_status_snapshot(
         else None
     )
     return SystemStatusSnapshot(
+        workspaces=workspace_rows,
         daemon=daemon,
         runtime=runtime,
         sync=sync,

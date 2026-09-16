@@ -82,6 +82,22 @@ def test_source_less_resolution_uses_the_approved_authority_document(
     assert resolved.reranker_model == storage.DEFAULT_RERANKER_MODEL
 
 
+def test_unavailable_root_is_an_explicit_frozen_exclusion(tmp_path, install_work):
+    root = tmp_path / 'missing'
+    registry = Registry(workspaces=(WorkspaceEntry('ws-missing', 'missing', str(root)),))
+    frozen = refresh_snapshot.resolve_frozen_refresh_inputs(
+        registry, ('ws-missing',), embedder_model=storage.DEFAULT_EMBED_MODEL,
+        authority_payload=b'schema_version = 2\n[workspace."ws-missing".discovery]\ncascade = false\n',
+    )
+    try:
+        assert frozen.workspace_configs == {'ws-missing': None}
+        manifest = json.loads(frozen.manifest_path.read_text())
+        assert manifest['workspaces'][0]['excluded'] == 'root-unavailable'
+        assert 'snapshot' not in manifest['workspaces'][0]
+    finally:
+        frozen.cleanup()
+
+
 def test_admission_report_payload_round_trips_content_free_evidence(tmp_path: Path):
     inventory = DiscoveryInventory(
         candidates=(CandidateFingerprint("docs/guide.md", "a" * 64),),

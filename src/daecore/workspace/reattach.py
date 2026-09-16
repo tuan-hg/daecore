@@ -4,17 +4,14 @@ A folder gets renamed, a drive letter changes, a checkout is moved to a bigger
 disk. The workspace is the same workspace: same identity, same memory
 attribution, same source references, same history. Only its location changed.
 
-Nothing infers that move. A new folder sharing a remote, a first commit, or a
-current revision with a workspace whose old root has gone missing is not
-evidence that it *is* that workspace — it is equally likely to be a second
-checkout, and adopting it silently would hand one working copy's corpus to
-another. Reattachment happens because a person named both sides of it.
+Filesystem identity can prove a move; matching contents or Git history cannot.
+Otherwise a person must name both sides of a reattachment. The metadata journal
+hands corpus work to the durable catchup state, so manual sync and disabled
+workspaces never block another relocation.
 
-Two durable facts change together: the registry's record of where the
-workspace lives, and the corpus built from that location. They are bracketed by
-a journal (``<home>/workspace-reattach.json``) so a crash between them converges
-to the exact predecessor or the complete successor, never to a registry
-pointing somewhere the corpus was never built from.
+The journal (``<home>/workspace-reattach.json``) protects the metadata move.
+The registry's catchup state then excludes that workspace from search until
+the ordinary index builder publishes its corpus from the new location.
 
 Identity is preserved by construction rather than by rewriting: corpus rows
 address their files by a workspace-relative path under the unchanged
@@ -29,7 +26,7 @@ from pathlib import Path
 
 from daecore.workspace.config_transaction import _entry_from_payload, _entry_payload
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _RECORD_KEYS = frozenset({
     'schema_version',
     'transaction_id',
@@ -65,7 +62,7 @@ class ReattachPlan:
 
 @dataclass(frozen=True)
 class ReattachRecovery:
-    status: str  # 'none' | 'reverted' | 'completed' | 'pending' | 'corrupt'
+    status: str  # 'none' | 'reverted' | 'pending' | 'corrupt'
     detail: str = ''
 
 
@@ -106,7 +103,27 @@ def _read_record() -> dict | None:
     )
 
 
-def plan_reattach(registry, selector: str, new_root) -> ReattachPlan:
+def _validate_destination(registry, entry, destination: Path, *, replacement: bool = False) -> None:
+    """Intake already resolved stored roots; overlap checks need no filesystem I/O."""
+    from daecore.workspace.identity import root_key
+    from daecore.workspace.scope import display_label
+
+    target = root_key(destination)
+    for other in registry.workspaces:
+        key = root_key(other.root_path)
+        if target == key:
+            if other.workspace_id == entry.workspace_id:
+                if replacement:
+                    continue
+                raise ReattachAlreadyAtRoot(f'{display_label(entry, registry)} is already registered at {destination}')
+            raise ReattachRefused(f'{destination} is already registered to {display_label(other, registry)}')
+        if target.startswith(key + '/'):
+            raise ReattachRefused(f'{destination} is inside {display_label(other, registry)} ({other.root_path})')
+        if other.workspace_id != entry.workspace_id and key.startswith(target + '/'):
+            raise ReattachRefused(f'{destination} contains registered workspaces: {display_label(other, registry)}')
+
+
+def plan_reattach(registry, selector: str, new_root, *, verified_identity: str | None = None) -> ReattachPlan:
     """Resolve exactly one workspace and one destination, or refuse.
 
     Refuses before anything is touched when the selector names no workspace or
@@ -120,9 +137,6 @@ def plan_reattach(registry, selector: str, new_root) -> ReattachPlan:
         display_label,
         resolve_selector,
         selector_argument,
-        workspace_at_root,
-        workspace_owning_path,
-        workspaces_under_root,
     )
 
     if registry is None or not registry.workspaces:
@@ -133,7 +147,7 @@ def plan_reattach(registry, selector: str, new_root) -> ReattachPlan:
         entry = resolve_selector(registry, selector)
     except WorkspaceSelectorError as exc:
         raise ReattachRefused(str(exc)) from exc
-    if entry.disabled:
+    if entry.disabled and verified_identity is None:
         label = display_label(entry, registry)
         token = selector_argument(entry, registry)
         raise ReattachRefused(
@@ -142,58 +156,34 @@ def plan_reattach(registry, selector: str, new_root) -> ReattachPlan:
         )
 
     try:
-        destination = normalize_root(new_root)
+        destination = normalize_root(new_root) if verified_identity is None else Path(new_root)
     except (OSError, TypeError, ValueError) as exc:
         raise ReattachRefused(
             f'the new root {new_root!r} could not be resolved: {exc}'
         ) from exc
-    if not destination.is_dir():
+    if verified_identity is None and not destination.is_dir():
         raise ReattachRefused(
             f'{destination} is not an existing directory'
         )
+    from daecore.workspace.filesystem import parse_root_identity, root_identity
 
-    occupant = workspace_at_root(registry, destination)
-    if occupant is not None:
-        if occupant.workspace_id == entry.workspace_id:
-            raise ReattachAlreadyAtRoot(
-                f'{display_label(entry, registry)} is already registered at '
-                f'{destination}; nothing to reattach'
-            )
-        raise ReattachRefused(
-            f'{destination} is already registered to '
-            f'{display_label(occupant, registry)}; reattach cannot move one '
-            'workspace onto another'
-        )
-    container = workspace_owning_path(registry, destination)
-    if container is not None:
-        # Including the workspace's own current root: a workspace nested inside
-        # a registered root is exactly what intake refuses, and reattachment
-        # must not be the way around that.
-        raise ReattachRefused(
-            f'{destination} is inside {display_label(container, registry)} '
-            f'({container.root_path}); choose a root outside it'
-        )
-    swallowed = tuple(
-        w for w in workspaces_under_root(registry, destination)
-        if w.workspace_id != entry.workspace_id
-    )
-    if swallowed:
-        # The other direction of the same overlap: a destination that contains
-        # another workspace's root would index that workspace's files a second
-        # time under this identity. The workspace's OWN old root inside the
-        # destination is fine — moving up to a parent replaces it.
-        rows = ', '.join(
-            f'{display_label(w, registry)} ({w.root_path})' for w in swallowed
-        )
-        raise ReattachRefused(
-            f'{destination} contains registered workspaces: {rows}; a root '
-            'that swallows another workspace would index its files twice'
-        )
+    destination_identity = root_identity(destination) if verified_identity is None else verified_identity
+    if verified_identity is not None and (
+        not entry.root_identity or verified_identity != entry.root_identity
+        or not all(parse_root_identity(verified_identity)[1:3])
+    ):
+        raise ReattachRefused('the destination is not a proven move of this workspace')
+
+    _validate_destination(registry, entry, destination, replacement=(
+        verified_identity is None and bool(entry.root_identity)
+        and destination_identity != entry.root_identity
+    ))
 
     old_root = Path(entry.root_path)
 
-    provenance = describe_root(destination)
-    note = provenance.describe() or 'no git provenance'
+    provenance = describe_root(destination) if verified_identity is None else None
+    remote = provenance.git_remote if provenance is not None else entry.git_remote
+    note = (provenance.describe() or 'no git provenance') if provenance is not None else 'same filesystem directory'
 
     unpreserved: list[str] = []
     if entry.display_name != destination.name:
@@ -201,9 +191,9 @@ def plan_reattach(registry, selector: str, new_root) -> ReattachPlan:
             f'display name becomes {destination.name!r} '
             f'(was {entry.display_name!r})'
         )
-    if provenance.git_remote != (entry.git_remote or None):
+    if remote != (entry.git_remote or None):
         unpreserved.append(
-            f'recorded git remote becomes {provenance.git_remote or "none"} '
+            f'recorded git remote becomes {remote or "none"} '
             f'(was {entry.git_remote or "none"})'
         )
 
@@ -213,14 +203,16 @@ def plan_reattach(registry, selector: str, new_root) -> ReattachPlan:
         entry,
         display_name=destination.name or entry.display_name,
         root_path=str(destination),
-        git_remote=provenance.git_remote,
+        git_remote=remote,
+        availability='catchup', missing_since=0.0, root_identity=destination_identity,
+        availability_revision=entry.availability_revision + 1,
     )
     return ReattachPlan(
         workspace_id=entry.workspace_id,
         display_name=entry.display_name,
         old_root=str(old_root),
         new_root=str(destination),
-        old_root_exists=old_root.is_dir(),
+        old_root_exists=old_root.is_dir() if verified_identity is None else False,
         entry_preimage=_entry_payload(entry),
         entry_postimage=_entry_payload(postimage),
         provenance_note=note,
@@ -236,14 +228,25 @@ def revalidate_plan(plan: ReattachPlan) -> str | None:
     directory outside every other workspace. Registering something unrelated
     elsewhere does not invalidate a move a person already reviewed.
     """
+    from daecore.workspace.probes import probe_workspaces
+
+    stale = _revalidate_registration(plan)
+    if stale:
+        return stale
+    destination = _entry_from_payload(plan.entry_postimage)
+    observed = probe_workspaces((destination,))[destination.workspace_id]
+    from daecore.workspace.identity import root_key
+
+    if (observed.state != 'present' or observed.identity != destination.root_identity
+            or root_key(observed.path) != root_key(plan.new_root)):
+        return f'{plan.new_root} is no longer the verified directory'
+    return None
+
+
+def _revalidate_registration(plan: ReattachPlan) -> str | None:
     from daecore.workspace.registry import (
         load_registry,
         workspace_entries_equivalent,
-    )
-    from daecore.workspace.scope import (
-        workspace_at_root,
-        workspace_owning_path,
-        workspaces_under_root,
     )
 
     try:
@@ -256,30 +259,24 @@ def revalidate_plan(plan: ReattachPlan) -> str | None:
     if not workspace_entries_equivalent(entry, _entry_from_payload(plan.entry_preimage)):
         return 'the workspace registration changed after the plan was approved'
     destination = Path(plan.new_root)
-    if not destination.is_dir():
-        return f'{destination} is no longer a directory'
-    if workspace_at_root(registry, destination) is not None:
-        return f'{destination} was registered by another operation'
-    container = workspace_owning_path(registry, destination)
-    if container is not None and container.workspace_id != plan.workspace_id:
-        return f'{destination} became part of another workspace'
-    swallowed = tuple(
-        item for item in workspaces_under_root(registry, destination)
-        if item.workspace_id != plan.workspace_id
-    )
-    if swallowed:
-        return f'{destination} now contains another registered workspace'
+    try:
+        _validate_destination(registry, entry, destination, replacement=(
+            bool(entry.root_identity)
+            and plan.entry_postimage.get('root_identity') != entry.root_identity
+        ))
+    except ReattachRefused as exc:
+        return str(exc)
     return None
 
 
-def run_reattach(plan: ReattachPlan, *, build_corpus) -> dict:
-    """Move the root and rebuild its corpus as one recoverable unit.
+def run_reattach(plan: ReattachPlan, *, build_corpus=None) -> dict:
+    """Journal the root move, then optionally run the ordinary corpus builder.
 
     ``build_corpus(workspace_id)`` rebuilds that workspace into a fresh index
     generation and publishes it through the ordinary generation authority. It
     runs after the registry moves, because the build resolves the workspace's
-    files from the registered root; the journal is what makes that ordering
-    safe rather than merely convenient.
+    files from the registered root. Durable catchup state prevents search from
+    using that workspace before the builder finishes.
     """
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -302,6 +299,9 @@ def run_reattach(plan: ReattachPlan, *, build_corpus) -> dict:
         'old_root': plan.old_root,
         'new_root': plan.new_root,
     }
+    stale = revalidate_plan(plan)
+    if stale:
+        raise ReattachRefused(stale)
 
     with domain_authority_scope(
         internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
@@ -317,7 +317,7 @@ def run_reattach(plan: ReattachPlan, *, build_corpus) -> dict:
                     'another reattachment is in progress or needs recovery; '
                     'resolve it before starting a second one'
                 )
-            stale = revalidate_plan(plan)
+            stale = _revalidate_registration(plan)
             if stale:
                 raise ReattachRefused(stale)
             current = load_registry()
@@ -330,161 +330,92 @@ def run_reattach(plan: ReattachPlan, *, build_corpus) -> dict:
                 registry_version=current.registry_version,
             )
             _save_registry_unlocked(updated)
-            record = dict(record, phase='root_moved')
-            _write_record(record)
+            reattach_journal_path().unlink(missing_ok=True)
 
     # The corpus rebuild runs outside the configuration locks: it is long, it
     # opens the index, and holding a registry writer lock across it would block
-    # every other workspace operation for its duration. The journal, not the
-    # lock, is what makes the window recoverable.
+    # every other workspace operation for its duration. The durable catchup
+    # state now owns retry, including after process death.
+    if build_corpus is None or postimage_entry.disabled:
+        # The persisted catchup state now owns unfinished corpus work. This
+        # releases the single metadata journal so manual sync or one disabled
+        # workspace cannot prevent another verified move.
+        return {'corpus_pending': True, 'workspace': plan.workspace_id}
     stats = build_corpus(plan.workspace_id)
-    reattach_journal_path().unlink(missing_ok=True)
+    if stats.get('publication_incomplete'):
+        return stats
+    from daecore.workspace.availability import mark_caught_up
+
+    if not mark_caught_up(postimage_entry):
+        stats.setdefault('unavailable_workspaces', {})[plan.workspace_id] = (
+            'availability changed after publication; catch-up remains pending'
+        )
     return stats
 
 
-def recover_reattach(*, build_corpus=None) -> ReattachRecovery:
-    """Converge an interrupted reattachment to one complete state.
+def recover_reattach() -> ReattachRecovery:
+    """Recover only root metadata; durable catchup owns unfinished indexing."""
+    if not reattach_journal_path().exists():
+        return ReattachRecovery('none')
+    import dataclasses
 
-    ``prepared`` means the registry write had not landed: the predecessor is
-    intact and the journal is dropped. ``root_moved`` means the registry
-    already names the new root, so the successor is the only consistent
-    outcome and the corpus rebuild is completed. Without a builder the
-    condition is reported as pending rather than claimed as finished — an
-    unbuilt corpus under a moved root is not a completed reattachment.
-    """
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import domain_authority_scope
-
-    try:
-        record = _read_record()
-    except (OSError, ValueError) as exc:
-        return ReattachRecovery('corrupt', str(exc))
-    if record is None:
-        return ReattachRecovery('none')
-
     from daecore.workspace.config_transaction import configuration_writer_locks
-    from daecore.workspace.registry import (
-        load_registry,
-        workspace_entries_equivalent,
-    )
+    from daecore.workspace.registry import _save_registry_unlocked, load_registry
 
-    def matches_image(live, image) -> bool:
-        """Compare a journal image while tolerating only availability drift.
+    def matches(live, image):
+        # A deployed journal may predate physical identity capture. An identity
+        # it did pin must still match; observations and disable are independent.
+        return dataclasses.replace(
+            live, disabled=image.disabled, availability=image.availability,
+            missing_since=image.missing_since,
+            root_identity=live.root_identity if image.root_identity else '',
+            availability_revision=image.availability_revision,
+        ) == image
 
-        Enabling a disabled workspace is the documented repair before corpus
-        recovery. It must not make the root-move journal corrupt, while every
-        identity, location, name, provenance, and creation field remains
-        exact.
-        """
-        import dataclasses
-
-        return workspace_entries_equivalent(
-            dataclasses.replace(live, disabled=image.disabled), image,
-        )
-
-    try:
-        preimage = _entry_from_payload(record['entry_preimage'])
-        postimage = _entry_from_payload(record['entry_postimage'])
-    except (KeyError, TypeError, ValueError) as exc:
-        return ReattachRecovery('corrupt', f'journal entry is invalid: {exc}')
-
-    phase = record.get('phase')
     with domain_authority_scope(
         internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
-        authority=Authority.CONFIGURATION,
-        effect=Effect.MUTATE,
+        authority=Authority.CONFIGURATION, effect=Effect.MUTATE,
     ):
         with configuration_writer_locks():
             try:
+                record = _read_record()
+                if record is None:
+                    return ReattachRecovery('none')
+                preimage = _entry_from_payload(record['entry_preimage'])
+                postimage = _entry_from_payload(record['entry_postimage'])
                 registry = load_registry()
-            except (OSError, ValueError) as exc:
-                return ReattachRecovery('corrupt', f'registry unreadable: {exc}')
+            except (KeyError, OSError, TypeError, ValueError) as exc:
+                return ReattachRecovery('corrupt', str(exc))
             live = registry.get(preimage.workspace_id)
             if live is None:
-                return ReattachRecovery(
-                    'corrupt',
-                    'the reattached workspace is no longer registered',
+                return ReattachRecovery('corrupt', 'the reattached workspace is no longer registered')
+            phase = record.get('phase')
+            if phase not in {'prepared', 'root_moved'}:
+                return ReattachRecovery('corrupt', f'unknown reattachment phase {phase!r}')
+            if matches(live, preimage):
+                reattach_journal_path().unlink(missing_ok=True)
+                return ReattachRecovery('reverted', 'the root move did not land or was restored')
+            if not matches(live, postimage):
+                return ReattachRecovery('corrupt', 'the registry matches neither reattachment image')
+            if live.availability == 'available':
+                pending = dataclasses.replace(
+                    live, availability='catchup', missing_since=0.0,
+                    availability_revision=live.availability_revision + 1,
                 )
-            at_preimage = matches_image(live, preimage)
-            at_postimage = matches_image(live, postimage)
-            if phase == 'prepared':
-                if at_preimage:
-                    reattach_journal_path().unlink(missing_ok=True)
-                    return ReattachRecovery(
-                        'reverted', 'the root move never landed',
-                    )
-                if at_postimage:
-                    record = dict(record, phase='root_moved')
-                    _write_record(record)
-                    phase = 'root_moved'
-                else:
-                    return ReattachRecovery(
-                        'corrupt',
-                        'the registry matches neither reattachment image',
-                    )
-            if phase != 'root_moved':
-                return ReattachRecovery(
-                    'corrupt', f'unknown reattachment phase {phase!r}',
-                )
-            if not at_postimage:
-                # Someone converged the registry back to the old root; the
-                # successor cannot be completed from here.
-                if at_preimage:
-                    reattach_journal_path().unlink(missing_ok=True)
-                    return ReattachRecovery(
-                        'reverted', 'the registry was restored to the old root',
-                    )
-                return ReattachRecovery(
-                    'corrupt', 'the registry matches neither reattachment image',
-                )
-
-    if build_corpus is None:
-        return ReattachRecovery(
-            'pending',
-            f'{postimage.display_name} moved to {postimage.root_path}; its '
-            'corpus rebuild did not complete — run `daecore refresh`',
-        )
-    if live.disabled:
-        from daecore.workspace.scope import (
-            command_argument,
-            display_label,
-            selector_argument,
-        )
-
-        label = display_label(live, registry)
-        token = selector_argument(live, registry)
-        path_token = command_argument(postimage.root_path)
-        return ReattachRecovery(
-            'pending',
-            f'{label} moved to {postimage.root_path}, but it is disabled; run '
-            f'`daecore enable {token}` and retry '
-            f'`daecore absorb {path_token} --reattach {token}`',
-        )
-    try:
-        build_corpus(postimage.workspace_id)
-    except Exception as exc:  # noqa: BLE001 - journal keeps the move recoverable
-        from daecore.workspace.scope import (
-            command_argument,
-            display_label,
-            selector_argument,
-        )
-
-        label = display_label(postimage, registry)
-        token = selector_argument(postimage, registry)
-        path_token = command_argument(postimage.root_path)
-        return ReattachRecovery(
-            'pending',
-            f'{label} moved to {postimage.root_path}, but its corpus rebuild '
-            f'is still pending ({type(exc).__name__}: {exc}); retry '
-            f'`daecore absorb {path_token} --reattach {token}`',
-        )
-    reattach_journal_path().unlink(missing_ok=True)
+                _save_registry_unlocked(dataclasses.replace(
+                    registry, workspaces=tuple(pending if item == live else item
+                                               for item in registry.workspaces),
+                ))
+            # Retire this exact journal while its writer lock is held. A slow
+            # corpus build cannot later unlink another workspace's journal.
+            reattach_journal_path().unlink(missing_ok=True)
     return ReattachRecovery(
-        'completed',
-        f'{postimage.display_name} finished reattaching to {postimage.root_path}',
+        'pending', f'{live.display_name} is registered at its new root; '
+        'corpus catch-up is pending — run `daecore refresh` from that folder',
     )
-
 
 __all__ = [
     'ReattachAlreadyAtRoot',

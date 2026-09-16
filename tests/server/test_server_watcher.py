@@ -182,6 +182,12 @@ def test_config_pause_retains_work_and_a_disabled_workspace_drops_it(watched_cor
     assert deltas == []
     clear_corpus_pause(scope='ws-test')
     set_workspace_disabled('ws-test', False)
+    # Re-enabling requires one successful scoped publication before deltas may
+    # serve again. This queue test models that completion; build tests exercise it.
+    from daecore.workspace.availability import mark_caught_up
+    from daecore.workspace.registry import load_registry
+
+    assert mark_caught_up(load_registry().get('ws-test'))
     harness.emit(FileModifiedEvent(str(paths[0])))
     wait_for(lambda: harness.receipts('modified'))
     assert [path for _scope, path, _thread in deltas] == [paths[0]]
@@ -371,3 +377,18 @@ class WindowsNotifyMaskTests(unittest.TestCase):
             )
         finally:
             winapi.WATCHDOG_FILE_NOTIFY_FLAGS = original
+
+
+def test_generation_contention_defers_delta_without_an_error_receipt(watched_corpus, deltas, capsys):
+    from daecore.server.change_queue import QueueOutcome
+    from daecore.storage.index_generations import generation_lease
+
+    harness = watched_corpus
+    path = write_document(harness)
+    service = harness.serving.watchers
+    config = service._config_for_event_path(path)
+    assert config is not None
+    with generation_lease(config.index_path):
+        assert service._apply_corpus_queued_event(str(path), 'ws-test', config) is QueueOutcome.DEFER
+    assert not deltas and not harness.receipts('error')
+    assert 'delta failed' not in capsys.readouterr().err

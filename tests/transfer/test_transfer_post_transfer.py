@@ -258,7 +258,12 @@ def test_a_converted_memory_survives_backup_and_restore_then_final_forget(
 
     target = transferred['a']
     checkpoint = homes.backup_destination(tmp_path / 'checkpoint')
+    registry_path = homes.destination / 'config.toml'
+    authority_path = homes.destination / 'daecore.toml'
+    registry_before, authority_before = registry_path.read_bytes(), authority_path.read_bytes()
     homes.restore_destination(checkpoint)
+    assert registry_path.read_bytes() == registry_before
+    assert authority_path.read_bytes() == authority_before
     restored = homes.read_store(homes.destination, DESTINATION_USER)['records']
     assert target in restored
     assert restored[target].origin_subtype == 'continuity-transfer'

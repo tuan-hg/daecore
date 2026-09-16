@@ -259,7 +259,7 @@ def test_global_build_refuses_incomplete_discovery_before_model_work(tmp_path):
     classifier.assert_not_called()
 
 
-def test_global_build_refuses_to_drop_an_unavailable_registered_workspace(tmp_path):
+def test_global_build_excludes_unavailable_root_and_preserves_healthy_corpus(tmp_path):
     first = tmp_path / "repo-a"
     second = tmp_path / "repo-b"
     _make_workspace(
@@ -283,14 +283,12 @@ def test_global_build_refuses_to_drop_an_unavailable_registered_workspace(tmp_pa
 
     second.rename(tmp_path / "repo-b-unavailable")
 
-    with pytest.raises(
-        indexer.EmptyRebuildError,
-        match="registered workspace.*could not be resolved",
-    ):
-        _build_global(cfg, load_registry())
-
-    assert read_pointer(cfg.index_path) == pointer_before
-    assert _chunks_by_workspace(cfg.index_path) == before
+    result = _build_global(cfg, load_registry())
+    assert 'publication_incomplete' not in result
+    assert 'ws-b' in result['unavailable_workspaces']
+    assert read_pointer(cfg.index_path) != pointer_before
+    assert _chunks_by_workspace(cfg.index_path) == {'ws-a': before['ws-a']}
+    assert load_registry().get('ws-b').availability != 'available'
 
 
 def test_a_survives_b_absorb(tmp_path):

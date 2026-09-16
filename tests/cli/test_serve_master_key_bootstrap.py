@@ -27,6 +27,21 @@ def _config():
     return types.SimpleNamespace()
 
 
+def test_startup_reports_both_metadata_recoveries(monkeypatch, capsys):
+    from daecore.cli.daemon_commands.serve import cmd_serve
+
+    monkeypatch.setattr('daecore.workspace.config_transaction.recover_config_transaction',
+                        lambda: types.SimpleNamespace(status='completed', detail='intake restored'))
+    monkeypatch.setattr('daecore.workspace.reattach.recover_reattach',
+                        lambda: types.SimpleNamespace(status='pending', detail='corpus catch-up needed'))
+    monkeypatch.setattr('daecore.cli.daemon_commands._check_singleton', lambda *_args: 0)
+    assert cmd_serve(types.SimpleNamespace(host='127.0.0.1', port=0, pidfile=None)) == 0
+    output = capsys.readouterr().err
+    assert 'configuration transaction recovery: completed' in output
+    assert 'workspace reattachment recovery: pending' in output
+    assert 'intake restored' in output and 'corpus catch-up needed' in output
+
+
 class ServeKeyMaterialTests(unittest.TestCase):
     def setUp(self) -> None:
         # Every test uses its own tempdir so DAECORE_HOME is isolated

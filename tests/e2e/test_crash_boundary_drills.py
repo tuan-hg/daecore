@@ -98,10 +98,12 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
     from daecore.retrieval import indexer
     from daecore.retrieval.build import pipeline
     from daecore.workspace.registry import (
+        Registry,
         WorkspaceEntry,
         load_registry,
-        register_workspace,
+        save_registry,
     )
+    from daecore.workspace.filesystem import root_identity
 
     repo = Path(sys.argv[1])
 
@@ -130,12 +132,17 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
 
     install_controlled_embedder_assets(Path(os.environ['DAECORE_MODELS_HOME']), pytest.MonkeyPatch())
 
-    register_workspace(WorkspaceEntry(
+    entry = WorkspaceEntry(
         workspace_id='ws-drill',
         display_name='drill',
         root_path=str(repo),
+        root_identity=root_identity(repo),
         added_at='2026-01-01T00:00:00Z',
-    ))
+    )
+    # A drill clones the home and may clone its corpus into a different
+    # directory. Bind the isolated fixture to that directory explicitly;
+    # copying bytes is not a production proof of filesystem identity.
+    save_registry(Registry(workspaces=(entry,)))
 
     # The configuration authority pairs the registration with its stanza;
     # the drill's declared source lives there, not in a repo-local file.

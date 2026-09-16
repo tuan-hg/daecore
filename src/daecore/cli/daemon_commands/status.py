@@ -149,6 +149,16 @@ def cmd_status(args) -> int:
             ],
             stream=sys.stdout,
         )
+    if snapshot.workspaces:
+        term.panel('workspaces', [
+            (item['name'], f"{'disabled' if item['disabled'] else item['availability']} · {item['root']}")
+            for item in snapshot.workspaces
+        ], stream=sys.stdout)
+        for item in snapshot.workspaces:
+            if not item['disabled'] and item['availability'] in {'missing', 'inaccessible'}:
+                term.step('info', f"Locate {item['name']} if it moved",
+                          detail=f"daecore absorb <new-path> --reattach {item['workspace_id']}",
+                          stream=sys.stdout)
     if snapshot.background_tasks['failed_tasks']:
         term.panel(
             'background tasks',

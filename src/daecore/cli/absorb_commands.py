@@ -439,7 +439,6 @@ def _cmd_reattach(args, *, flow) -> int:
         ReattachRefused,
         plan_reattach,
         recover_reattach,
-        revalidate_plan,
         run_reattach,
     )
     from daecore.workspace.registry import load_registry
@@ -460,7 +459,7 @@ def _cmd_reattach(args, *, flow) -> int:
         flow.finish('failed', detail='no destination root was given')
         return exit_codes.USAGE
 
-    recovery = recover_reattach(build_corpus=_reattach_corpus_builder())
+    recovery = recover_reattach()
     if recovery.status == 'corrupt':
         term.step(
             'fail', 'a prior reattachment journal is unreadable',
@@ -475,9 +474,7 @@ def _cmd_reattach(args, *, flow) -> int:
             'warn', 'a prior reattachment is still pending',
             detail=recovery.detail, stream=sys.stderr,
         )
-        flow.finish('partial', detail='prior corpus rebuild is still pending')
-        return exit_codes.PARTIAL
-    if recovery.status in ('completed', 'reverted'):
+    if recovery.status == 'reverted':
         term.step(
             'info', 'prior reattachment recovered',
             detail=recovery.detail, stream=sys.stderr,
@@ -497,6 +494,14 @@ def _cmd_reattach(args, *, flow) -> int:
     try:
         plan = plan_reattach(registry, selector, raw_path)
     except ReattachAlreadyAtRoot as exc:
+        from daecore.workspace.scope import resolve_selector
+
+        current = resolve_selector(registry, selector)
+        if current.availability != 'available':
+            term.step('warn', 'workspace root is registered; corpus catch-up is pending',
+                      detail='run `daecore refresh` from that folder', stream=sys.stderr)
+            flow.finish('partial', detail='corpus catch-up is pending')
+            return exit_codes.PARTIAL
         # The state the user asked for already holds — the same honest no-op
         # contract as repeating absorb against a registered root, and what a
         # retry of a crash-recovered reattachment lands on.
@@ -570,17 +575,6 @@ def _cmd_reattach(args, *, flow) -> int:
         ),
     )
 
-    stale = revalidate_plan(plan)
-    if stale:
-        term.step(
-            'fail', 'approved reattachment is stale',
-            detail=f'{stale}; nothing was moved', stream=sys.stderr,
-        )
-        flow.finish(
-            'failed', detail='approved reattachment no longer matches disk',
-        )
-        return exit_codes.FAILED
-
     flow.stage('apply', 'Moving workspace', detail=plan.new_root)
     try:
         with term.suspend_live_output(stream=sys.stderr):
@@ -593,19 +587,19 @@ def _cmd_reattach(args, *, flow) -> int:
             'failed', detail='reattachment was refused at the write boundary',
         )
         return exit_codes.FAILED
-    except Exception as exc:  # noqa: BLE001 - the journal owns convergence
+    except Exception as exc:  # noqa: BLE001 - durable catchup owns convergence
         term.step(
             'fail', 'reattachment did not complete',
             detail=f'{type(exc).__name__}: {exc}', stream=sys.stderr,
         )
         term.step(
             'warn', 'the workspace root has moved',
-            detail='its corpus rebuild is incomplete and resumes on the next '
-                   '`daecore absorb` (with or without --reattach)',
+            detail='its corpus rebuild is incomplete; automatic sync retries, '
+                   'or run `daecore refresh` from that folder',
             stream=sys.stderr,
         )
         term.fix_hint(
-            f'daecore absorb {plan.new_root} --reattach {selector}',
+            'daecore refresh',
             stream=sys.stderr,
         )
         flow.finish(
@@ -613,6 +607,12 @@ def _cmd_reattach(args, *, flow) -> int:
         )
         return exit_codes.PARTIAL
 
+    if stats.get('publication_incomplete') or stats.get('corpus_pending') or stats.get('unavailable_workspaces'):
+        term.step('warn', 'workspace root moved; corpus catch-up is pending',
+                  detail=str(stats.get('publication_incomplete') or 'run `daecore refresh` from that folder'),
+                  stream=sys.stderr)
+        flow.finish('partial', detail='corpus catch-up is pending')
+        return exit_codes.PARTIAL
     detail = (
         f"{plan.display_name} now lives at {plan.new_root} "
         f"({stats.get('chunk_count', 0)} chunks)"
@@ -707,7 +707,7 @@ def _cmd_absorb(args, *, flow) -> int:
     # rebuild is pending, and this command is about to rebuild anyway.
     from daecore.workspace.reattach import recover_reattach
 
-    reattach_recovery = recover_reattach(build_corpus=_reattach_corpus_builder())
+    reattach_recovery = recover_reattach()
     if reattach_recovery.status == 'corrupt':
         term.step(
             'fail',
@@ -724,9 +724,7 @@ def _cmd_absorb(args, *, flow) -> int:
             'warn', 'a prior reattachment is still pending',
             detail=reattach_recovery.detail, stream=sys.stderr,
         )
-        flow.finish('partial', detail='prior corpus rebuild is still pending')
-        return exit_codes.PARTIAL
-    if reattach_recovery.status in ('completed', 'reverted'):
+    if reattach_recovery.status == 'reverted':
         term.step(
             'info',
             'prior reattachment recovered',
@@ -740,6 +738,18 @@ def _cmd_absorb(args, *, flow) -> int:
     # its own minted identity, even when it shares a remote, a first commit, or
     # a checked-out revision with one already registered.
     registered = workspace_at_root(existing, root)
+    if registered is not None and registered.root_identity:
+        from copy import copy
+
+        from daecore.workspace.filesystem import root_identity
+
+        if root_identity(root) != registered.root_identity:
+            # Re-cloning at the same path is a deliberate identity adoption,
+            # using the same approval, journal and catch-up owner as a move.
+            reattach_args = copy(args)
+            reattach_args.path = str(root)
+            reattach_args.reattach = registered.workspace_id
+            return _cmd_reattach(reattach_args, flow=flow)
     is_update = registered is not None
     flow.stage('preflight', 'Checking workspace path', detail=str(root))
     if registered is None:
@@ -986,6 +996,7 @@ def _cmd_absorb(args, *, flow) -> int:
     target_index = Path(cfg.index_path)
 
     provenance_label = ident.provenance.describe() or 'no git provenance'
+    from daecore.workspace.filesystem import root_identity
 
     plan = AbsorbPlan(
         entry=(
@@ -997,6 +1008,7 @@ def _cmd_absorb(args, *, flow) -> int:
                 root_path=str(root),
                 git_remote=ident.git_remote,
                 added_at=datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                root_identity=root_identity(root),
             )
         ),
         target_index=target_index,
@@ -1252,6 +1264,13 @@ def _cmd_absorb(args, *, flow) -> int:
             'partial',
             detail='workspace registered; index publication remains incomplete',
         )
+        return exit_codes.PARTIAL
+    if stats.get('unavailable_workspaces'):
+        term.step('warn', 'index published; some workspace corpus remains unavailable',
+                  detail='; '.join(f'{key}: {value}' for key, value in stats['unavailable_workspaces'].items()),
+                  stream=sys.stderr)
+        term.fix_hint('daecore status', stream=sys.stderr)
+        flow.finish('partial', detail='workspace registered; corpus availability requires attention')
         return exit_codes.PARTIAL
     n_ws = stats.get('workspaces', 1)
     if stats.get('scoped'):

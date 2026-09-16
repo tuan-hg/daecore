@@ -274,10 +274,9 @@ def test_policy_rebuild_reports_the_actual_publication_outcome(watched_corpus, m
     assert kwargs['yield_to_manual_priority'] is True
     if operation == 'workspace':
         assert not args and kwargs['workspace_id'] == 'ws-test'
-        override = kwargs['workspace_config_overrides']['ws-test']
-        assert override.workspace_id == 'ws-test' and override.is_global
-        assert override.index_path == config.index_path
-        assert override.sources[0].exclude_globs == ('docs/drafts/*',)
+        # The build core owns source resolution after its bounded root probe.
+        # The watcher must not pre-walk a possibly offline filesystem.
+        assert 'workspace_config_overrides' not in kwargs
     kind = {'withheld': 'watcher_rebuild_withheld', 'preempted': 'watcher_rebuild_preempted',
             'failed': 'watcher_policy_rebuild_failed'}.get(outcome, 'watcher_recovered')
     rows = harness.receipts(kind)

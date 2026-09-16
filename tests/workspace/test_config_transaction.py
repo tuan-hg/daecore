@@ -106,6 +106,22 @@ def test_happy_path_lands_both_writes_and_releases_the_journal():
     assert (home() / 'daecore.toml.last-valid').read_bytes() == active
 
 
+def test_installed_v2_intake_journal_drains_through_current_recovery():
+    _seed_installation()
+    entry = load_registry().get('ws-existing')
+    _write_registered_journal(entry)
+    path = txn.config_transaction_path()
+    predecessor = json.loads(path.read_text())
+    predecessor['schema_version'] = 2
+    predecessor['entry'] = {key: value for key, value in predecessor['entry'].items()
+                            if key not in txn._OBSERVATION_KEYS}
+    predecessor['record_sha256'] = txn._record_sha256(predecessor)
+    path.write_text(json.dumps(predecessor), encoding='utf-8')
+    assert txn.recover_config_transaction().status == 'released'
+    assert not path.exists()
+    assert load_registry().get(entry.workspace_id) == entry
+
+
 def test_prior_recovery_and_new_intake_share_one_writer_lock_scope(monkeypatch):
     """No second intake can create a journal between recovery and prepare."""
     _seed_installation()

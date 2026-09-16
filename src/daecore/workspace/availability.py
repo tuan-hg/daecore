@@ -1,0 +1,139 @@
+"""Durable workspace availability, independent of content synchronization.
+
+Only an observed absence on the original accessible storage can start expiry.
+An outage hides corpus but grants no removal authority. A successful return
+clears expiry and requires a scoped publication before corpus serves again.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+
+from daecore.workspace.filesystem import RootObservation
+from daecore.workspace.registry import WorkspaceEntry, replace_workspace_if_current
+
+MISSING_GRACE_SECONDS = 7 * 24 * 60 * 60
+
+
+def status_rows(registry) -> tuple[dict, ...]:
+    """Metadata-only inventory; status never probes or changes workspace state."""
+    return tuple({
+        'workspace_id': entry.workspace_id, 'name': entry.display_name,
+        'root': entry.root_path, 'disabled': entry.disabled,
+        'availability': entry.availability,
+        'missing_since': entry.missing_since or None,
+        'removal_eligible_after': (entry.missing_since + MISSING_GRACE_SECONDS
+                                 if entry.missing_since and not entry.disabled else None),
+    } for entry in registry.workspaces)
+
+
+def observed_entry(entry: WorkspaceEntry, observation: RootObservation, *, now: float) -> WorkspaceEntry:
+    """Pure transition; callers compare the sampled entry again before writing."""
+    if entry.availability == 'removing' and not entry.missing_since:
+        return entry
+    missing_since = 0.0 if entry.disabled else entry.missing_since
+    identity = entry.root_identity
+    if observation.state == 'present':
+        from daecore.workspace.identity import root_key
+
+        if identity and observation.identity != identity:
+            raise ValueError('a different directory cannot inherit workspace registration')
+        identity = observation.identity
+        missing_since = 0.0
+        availability = (
+            'available' if entry.availability == 'available'
+            and root_key(observation.path) == root_key(entry.root_path) else 'catchup'
+        )
+    elif observation.state == 'missing':
+        availability = 'removing' if entry.availability == 'removing' else 'missing'
+        if not entry.disabled and not missing_since:
+            missing_since = now
+    elif observation.state == 'replaced':
+        availability = 'inaccessible'
+        missing_since = 0.0
+    else:
+        availability = 'removing' if entry.availability == 'removing' else 'inaccessible'
+    updated = replace(
+        entry, availability=availability, missing_since=missing_since,
+        root_identity=identity,
+    )
+    if updated == entry:
+        return entry
+    return replace(updated, availability_revision=entry.availability_revision + 1)
+
+
+def record_observation(entry: WorkspaceEntry, observation: RootObservation, *, now: float) -> WorkspaceEntry | None:
+    updated = observed_entry(entry, observation, now=now)
+    if updated == entry:
+        return entry
+    return updated if replace_workspace_if_current(entry, updated) else None
+
+
+def removal_due(entry: WorkspaceEntry, observation: RootObservation, *, now: float) -> bool:
+    """Expiry always needs this pass's positive absence proof, never a cached error."""
+    return (
+        not entry.disabled and entry.availability == 'missing'
+        and observation.state == 'missing' and entry.missing_since > 0
+        and now >= entry.missing_since + MISSING_GRACE_SECONDS
+    )
+
+
+def mark_caught_up(entry: WorkspaceEntry) -> bool:
+    """Open only the exact root/revision whose corpus was successfully published."""
+    from daecore.workspace.registry import load_registry
+
+    if entry.disabled or entry.availability != 'catchup':
+        return (entry.availability == 'available' and not entry.disabled
+                and load_registry().get(entry.workspace_id) == entry)
+    ready = replace(
+        entry, availability='available', missing_since=0.0,
+        availability_revision=entry.availability_revision + 1,
+    )
+    if replace_workspace_if_current(entry, ready):
+        return True
+    return load_registry().get(entry.workspace_id) == ready
+
+
+def prepare_refresh(registry, workspace_ids=None, *, persist: bool = True):
+    """Probe only requested roots; publish exclusions before any source walk.
+
+    A discovered move stays excluded until the relocation transaction changes
+    its registered path. Configuration errors and concurrent registration
+    changes are errors, never permission to drop a workspace from a build.
+    Fenced restore and transfer publication use read-only observations because
+    they own the index but must preserve the destination's configuration.
+    """
+    import time
+
+    from daecore.workspace.identity import root_key
+    from daecore.workspace.probes import probe_workspaces
+    from daecore.workspace.registry import load_registry
+
+    live = load_registry()
+    if not live.same_registrations(registry):
+        raise ValueError('workspace registration changed before refresh; retry the refresh')
+    registry = live
+    entries = tuple(entry for entry in registry.enabled_workspaces()
+                    if workspace_ids is None or entry.workspace_id in workspace_ids)
+    samples = probe_workspaces(entries)
+    excluded = {}
+    updated_entries = {}
+    for entry in entries:
+        sample = samples[entry.workspace_id]
+        updated = (record_observation(entry, sample, now=time.time()) if persist
+                   else observed_entry(entry, sample, now=time.time()))
+        if updated is None:
+            # A daemon observation can win this comparison while the helper
+            # runs. Defer this root, not every healthy root in the refresh.
+            excluded[entry.workspace_id] = 'workspace observation changed; retry this workspace'
+            continue
+        updated_entries[entry.workspace_id] = updated if persist else entry
+        if (sample.state != 'present' or updated.availability == 'removing'
+                or root_key(sample.path) != root_key(updated.root_path)):
+            excluded[entry.workspace_id] = sample.detail or updated.availability
+    live = load_registry()
+    if not live.same_registrations(registry):
+        raise ValueError('workspace registration changed during refresh preflight; retry the refresh')
+    for workspace_id, expected in updated_entries.items():
+        if live.get(workspace_id) != expected:
+            excluded[workspace_id] = 'workspace observation changed; retry this workspace'
+    return live, excluded

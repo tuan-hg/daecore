@@ -20,7 +20,7 @@ _ENTRY = (
         ('registry_version', ''),
         ('registry_version', f'registry_version = "{REGISTRY_VERSION}"\n'),
         ('registry_version', 'registry_version = true\n'),
-        ('registry_version', f'registry_version = {REGISTRY_VERSION - 1}\n'),
+        ('registry_version', f'registry_version = {REGISTRY_VERSION + 1}\n'),
         ('workspaces', f'registry_version = {REGISTRY_VERSION}\nworkspaces = "bad"\n'),
         ('workspaces[0]', f'registry_version = {REGISTRY_VERSION}\nworkspaces = [1]\n'),
         ('workspace_id', _ENTRY.replace('"ws"', '7')),

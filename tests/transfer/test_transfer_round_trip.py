@@ -44,11 +44,17 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
     assert len(seeded['imported_ids']) == 1
     ledger_path = homes.destination / CONSENT_FILENAME
     ledger_before = ledger_path.read_bytes()
+    registry_path = homes.destination / 'config.toml'
+    registry_before = registry_path.read_bytes()
+    authority_path = homes.destination / 'daecore.toml'
+    authority_before = authority_path.read_bytes()
 
     outcome, sent = homes.receive()
 
     assert sent is not None and sent['ok'] is True, sent
     assert outcome.ok is True, outcome.to_dict()
+    assert registry_path.read_bytes() == registry_before
+    assert authority_path.read_bytes() == authority_before
     assert outcome.counts == {
         'records': len(seeded['record_ids']),
         'converted_records': 1,

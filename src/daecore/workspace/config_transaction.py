@@ -1,4 +1,4 @@
-"""Crash-safe workspace-intake transaction over the configuration authority.
+"""Crash-safe workspace membership transaction over the configuration authority.
 
 One intake performs two durable writes that must never diverge: the
 workspace's stanza in ``<home>/daecore.toml`` and its entry in the
@@ -22,10 +22,10 @@ import json
 import time
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _RECORD_KEYS = frozenset({
     'schema_version',
     'transaction_id',
@@ -47,6 +47,7 @@ _ENTRY_KEYS = frozenset({
     'disabled',
     'source_ref',
 })
+_OBSERVATION_KEYS = frozenset({'availability', 'missing_since', 'root_identity', 'availability_revision'})
 _LOCK_TIMEOUT_SECONDS = 10.0
 _LOCK_POLL_SECONDS = 0.05
 
@@ -84,11 +85,15 @@ def _authority_config_lock():
 
 
 @contextmanager
-def configuration_writer_locks():
+def configuration_writer_locks(*, recover: bool = False):
     """Hold the sole lock order for registry/authority coordinated writes."""
     from daecore.workspace.registry import _registry_writer_lock
 
     with _registry_writer_lock(), _authority_config_lock():
+        if recover:
+            outcome = _recover_config_transaction_unlocked()
+            if outcome.status == 'corrupt':
+                raise ValueError(f'configuration recovery is required: {outcome.detail}')
         yield
 
 
@@ -143,10 +148,21 @@ def _read_journal_record(
         raise ValueError(
             f'{path}: {label} journal fields do not match the current schema'
         )
-    if record.get('schema_version') != schema_version:
+    if type(record.get('schema_version')) is not int or record['schema_version'] not in {2, schema_version}:
         raise ValueError(f'{path}: unsupported {label} journal schema')
     if record.get('record_sha256') != _record_sha256(record):
         raise ValueError(f'{path}: {label} journal integrity check failed')
+    if record['schema_version'] == 2:
+        # Drain interrupted transactions from the installed predecessor using
+        # this same recovery owner. New removal/observation fields are v3 only.
+        # Retire this reader when v2 installations leave update support.
+        images = [record['entry']] if 'entry' in record else [
+            record['entry_preimage'], record['entry_postimage'],
+        ]
+        if any(not isinstance(entry, dict) or set(entry) != _ENTRY_KEYS for entry in images):
+            raise ValueError(f'{path}: predecessor {label} journal entry fields are invalid')
+        record['schema_version'] = schema_version
+        record['record_sha256'] = _record_sha256(record)
     return record
 
 
@@ -170,21 +186,14 @@ def _read_record() -> dict | None:
 
 
 def _entry_payload(entry) -> dict:
-    return {
-        'workspace_id': entry.workspace_id,
-        'display_name': entry.display_name,
-        'root_path': entry.root_path,
-        'git_remote': entry.git_remote,
-        'added_at': entry.added_at,
-        'disabled': bool(entry.disabled),
-        'source_ref': entry.source_ref,
-    }
+    return asdict(entry)
 
 
 def _entry_from_payload(payload: dict):
     from daecore.workspace.registry import WorkspaceEntry
 
-    if not isinstance(payload, dict) or set(payload) != _ENTRY_KEYS:
+    if (not isinstance(payload, dict) or not _ENTRY_KEYS <= set(payload)
+            or set(payload) - (_ENTRY_KEYS | _OBSERVATION_KEYS)):
         raise ValueError('workspace journal entry fields do not match the current schema')
     for field in ('workspace_id', 'display_name', 'root_path', 'source_ref'):
         if not isinstance(payload.get(field), str) or not payload[field]:
@@ -205,6 +214,10 @@ def _entry_from_payload(payload: dict):
         added_at=payload['added_at'],
         disabled=payload['disabled'],
         source_ref=payload['source_ref'],
+        availability=payload.get('availability', 'available'),
+        missing_since=payload.get('missing_since', 0.0),
+        root_identity=payload.get('root_identity', ''),
+        availability_revision=payload.get('availability_revision', 0),
     )
 
 

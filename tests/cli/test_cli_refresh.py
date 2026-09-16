@@ -1137,11 +1137,13 @@ def test_refresh_all_rebuilds_every_workspace(monkeypatch, tmp_path):
     assert calls == ["global"]
 
 
-def test_refresh_refuses_registered_workspace_with_missing_root(
+def test_refresh_skips_missing_root_and_publishes_healthy_workspace(
     monkeypatch, tmp_path, capsys, generation_publication_authority,
 ):
-    # A temporary root or mount failure must not silently delete that
-    # workspace's indexed knowledge merely because another workspace is healthy.
+    from daecore.cli import exit_codes
+
+    # Excluding an unavailable root is reported as partial completion while
+    # healthy workspace publication still succeeds.
     repo = tmp_path / "registered-repo"
     (repo / "docs").mkdir(parents=True)
     (repo / "daecore.toml").write_text(
@@ -1192,17 +1194,16 @@ def test_refresh_refuses_registered_workspace_with_missing_root(
     monkeypatch.setattr(indexer, "make_embedder", lambda **_kw: _FakeEmbedder())
     monkeypatch.delenv("DAECORE_CLASSIFIER_DIR", raising=False)
 
-    from daecore.retrieval.indexer import EmptyRebuildError
+    assert retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False)) == exit_codes.PARTIAL
+    from daecore.workspace.registry import load_registry
 
-    with pytest.raises(EmptyRebuildError, match="could not be resolved completely"):
-        retrieval.cmd_refresh(
-            SimpleNamespace(incremental=False, reembed_only=False)
-        )
+    ghost = load_registry().get('ws-ghost')
+    assert ghost.availability == 'inaccessible' and ghost.missing_since == 0
 
     captured = capsys.readouterr()
     combined = captured.out + captured.err
-    assert "workspace root missing, skipping" in combined
-    assert str(ghost_root) in combined
+    assert 'unavailable workspace roots excluded' in combined
+    assert ghost.root_path in combined.replace('\\', '/')
 
 
 # ---------------------------------------------------------------------------

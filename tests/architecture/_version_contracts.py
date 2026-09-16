@@ -61,7 +61,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility='exact', disposition='current',
+        kind='persisted-schema', compatibility='current-with-v2-bootstrap', disposition='current',
         test_owner='tests/workspace/test_registry_round_trip.py', rows={
             'src/daecore/workspace/registry.py:REGISTRY_VERSION': 'workspace.registry',
         },
@@ -75,13 +75,13 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility='exact', disposition='current',
+        kind='persisted-schema', compatibility='current-with-v2-bootstrap', disposition='current',
         test_owner='tests/workspace/test_reattach.py', rows={
             'src/daecore/workspace/reattach.py:SCHEMA_VERSION': 'workspace.reattach-journal',
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility='exact', disposition='current',
+        kind='persisted-schema', compatibility='current-with-v2-bootstrap', disposition='current',
         test_owner='tests/workspace/test_config_transaction.py', rows={
             'src/daecore/workspace/config_transaction.py:SCHEMA_VERSION':
                 'workspace.config-transaction',
@@ -766,6 +766,8 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/setup/plan_file.py:default:version=1': 1,
         'src/daecore/setup/plan_file.py:reader:version=1': 1,
         'src/daecore/workspace/registry.py:reader:raw_version=1': 1,
+        'src/daecore/workspace/registry.py:reader:raw_version=2': 1,
+        'src/daecore/workspace/config_transaction.py:reader:schema_version=2': 1,
     }),
     **_literal_group(disposition='transfer', rows={
         # The sealed receipt and the two maintenance-evidence documents.
@@ -787,6 +789,12 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
 
 
 NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
+    'src/daecore/workspace/registry.py:default:availability_revision=0': LiteralExclusion(
+        1, 'mutable workspace observation counter, not a format version',
+    ),
+    'src/daecore/workspace/registry.py:reader:availability_revision=0': LiteralExclusion(
+        1, 'mutable workspace observation counter, not a format version',
+    ),
     'src/daecore/retrieval/candidate_cache.py:reader:canonical_revision=0': LiteralExclusion(
         1, 'lower bound of a mutable memory change counter, not a format version',
     ),
