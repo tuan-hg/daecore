@@ -42,6 +42,12 @@ def _group(
 
 NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/workspace/test_removal.py', rows={
+            'src/daecore/cli/workspace_commands.py:UNREGISTER_SCHEMA_VERSION': 'cli.unregister-result',
+        },
+    ),
+    **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/daemon/test_runtime_cleanup.py', rows={
             'src/daecore/daemon/activation.py:_RUNTIME_RETIREMENT_SCHEMA_VERSION': 'runtime.retirement-intent',

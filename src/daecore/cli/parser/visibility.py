@@ -44,6 +44,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'sync': VisibilityClass.OPERATOR,
     'refresh': VisibilityClass.INTERNAL,
     'absorb': VisibilityClass.OPERATOR,
+    'unregister': VisibilityClass.OPERATOR,
     # Retrieval & memory core
     'search': VisibilityClass.OPERATOR,
     'remember': VisibilityClass.OPERATOR,

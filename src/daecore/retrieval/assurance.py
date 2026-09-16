@@ -35,6 +35,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:reports stats",
             "cli:search",
             "cli:sync",
+            "cli:unregister",
             "job:automatic-index-build",
             "job:live-reindex-watcher",
             "job:package-convergence",

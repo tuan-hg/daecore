@@ -41,6 +41,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'sync': lazy('sync_commands', 'cmd_sync'),
         'refresh': lazy('retrieval_commands.refresh', 'cmd_refresh'),
         'absorb': lazy('absorb_commands', 'cmd_absorb'),
+        'unregister': lazy('workspace_commands', 'cmd_unregister'),
         # Retrieval & memory core
         'search': lazy('retrieval_commands.search', 'cmd_search'),
         'remember': lazy('memory_commands.remember', 'cmd_remember'),

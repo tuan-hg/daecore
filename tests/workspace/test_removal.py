@@ -1,0 +1,294 @@
+"""Real encrypted withdrawal and configuration-journal recovery boundaries."""
+from contextlib import closing
+
+import pytest
+
+from daecore import storage
+from daecore.config.authority import load_authority_document
+from daecore.memory.index_projection import project_record
+from daecore.retrieval.workspace_withdrawal import finish_removal
+from daecore.storage import index_key
+from daecore.storage.index_payloads import verify_payloads
+from daecore.workspace import config_transaction
+from daecore.workspace.availability import RemovalDeferred, request_removal
+from daecore.workspace.registry import Registry, WorkspaceEntry, load_registry, save_registry
+from tests._authority_fixtures import write_authority
+from tests._helpers.chunks import projected_chunk
+from tests._helpers.records import make_record
+
+pytestmark = pytest.mark.usefixtures('absorb_authority')
+KEY = b'w' * 32
+
+
+@pytest.fixture
+def installation(tmp_path, monkeypatch):
+    target_home = tmp_path / 'home'
+    target_home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(target_home))
+    monkeypatch.setattr(index_key, 'key_for_open', lambda **_: KEY)
+    monkeypatch.setattr(index_key, 'resolve_index_key', lambda **_: KEY)
+    first_root, second_root = tmp_path / 'first', tmp_path / 'second'
+    first_root.mkdir()
+    second_root.mkdir()
+    (first_root / 'source.md').write_text('original document')
+    first = WorkspaceEntry('ws-abcdefgh', 'first', str(first_root))
+    second = WorkspaceEntry('ws-ijklmnop', 'second', str(second_root))
+    save_registry(Registry(workspaces=(first, second)))
+    write_authority(target_home, workspace_ids=(first.workspace_id, second.workspace_id),
+                    top_level='# preserve this operator comment')
+    base = target_home / 'index.db'
+    memory = make_record('a retained memory', workspace_id=first.workspace_id)
+    with closing(storage.open_db(base, encryption_key=KEY)) as conn:
+        storage.init_schema(conn, embed_dim=3)
+        for entry in (first, second):
+            storage.insert_chunk(conn, chunk=projected_chunk(
+                'shared exact passage', workspace_id=entry.workspace_id,
+            ), embedding=[1., 0., 0.], now_epoch=1)
+        project_record(conn, memory, [0., 1., 0.])
+        conn.commit()
+    return first, second, base, memory
+
+
+def test_unregister_preserves_memory_other_workspace_shared_payload_and_source(installation):
+    first, second, base, memory = installation
+    before = base.parent / 'retained.db'
+    storage.snapshot_index_copy(base, before)
+    pending = request_removal(first)
+    assert [entry.workspace_id for entry in load_registry().serving_workspaces()] == [second.workspace_id]
+    result = finish_removal(pending)
+    assert result['removed_chunks'] == 1
+    assert load_registry().get(first.workspace_id) is None
+    assert set(load_authority_document().stanzas) == {second.workspace_id}
+    assert '# preserve this operator comment' in (base.parent / 'daecore.toml').read_text()
+    assert (base.parent.parent / 'first' / 'source.md').read_text() == 'original document'
+    with closing(storage.open_db(base, encryption_key=KEY)) as conn:
+        rows = conn.execute('SELECT workspace_id,memory_id FROM chunks').fetchall()
+        assert sorted(tuple(row) for row in rows) == sorted([
+            (first.workspace_id, memory.id), (second.workspace_id, None),
+        ])
+        verify_payloads(conn)
+        assert conn.execute('SELECT count(*) FROM search_atoms').fetchone()[0] == 2
+    with closing(storage.open_db_readonly(before, encryption_key=KEY, allow_wal=True)) as conn:
+        assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 3
+        verify_payloads(conn)
+
+
+@pytest.mark.parametrize('pending_other_policy', [False, True])
+def test_withdrawal_never_attests_an_unapplied_policy(installation, pending_other_policy):
+    from daecore.config import load_config
+
+    first, _second, base, _memory = installation
+    applied_hash = load_config().registry_signature
+    with closing(storage.open_db(base, encryption_key=KEY)) as conn:
+        storage.set_meta(conn, 'config_hash', applied_hash)
+        conn.commit()
+    if pending_other_policy:
+        path = base.parent / 'daecore.toml'
+        with path.open('a', encoding='utf-8') as output:
+            output.write('\n[workspace."ws-ijklmnop".ignore]\npatterns = ["drafts/**"]\n')
+        assert load_config().registry_signature != applied_hash
+    finish_removal(first)
+    with closing(storage.open_db_readonly(base, encryption_key=KEY, allow_wal=True)) as conn:
+        actual = storage.get_meta(conn, 'config_hash')
+    if pending_other_policy:
+        assert actual == applied_hash
+        assert actual != load_config().registry_signature
+    else:
+        assert actual == load_config().registry_signature
+
+
+def test_read_only_preflight_excludes_missing_roots_without_changing_registry(installation):
+    from pathlib import Path
+
+    from daecore.workspace.availability import prepare_refresh
+    from daecore.workspace.registry import registry_path
+
+    first, second, _base, _memory = installation
+    (Path(first.root_path) / 'source.md').unlink()
+    Path(first.root_path).rmdir()
+    before = registry_path().read_bytes()
+    registry, unavailable = prepare_refresh(load_registry(), persist=False)
+    assert first.workspace_id in unavailable and second.workspace_id not in unavailable
+    assert registry == load_registry()
+    assert registry_path().read_bytes() == before
+
+
+@pytest.mark.parametrize('cancel_pending', [False, True])
+def test_removal_finishes_after_a_crash_between_authority_and_registry(installation, monkeypatch, cancel_pending):
+    first, second, base, _memory = installation
+    from daecore.workspace import registry as registry_module
+
+    pending = request_removal(first)
+    actual_save = registry_module._save_registry_unlocked
+
+    def interrupted(registry):
+        if registry.get(first.workspace_id) is None:
+            raise OSError('crashed before registry publication')
+        return actual_save(registry)
+
+    monkeypatch.setattr(registry_module, '_save_registry_unlocked', interrupted)
+    with pytest.raises(OSError, match='crashed'):
+        finish_removal(pending)
+    assert load_registry().get(first.workspace_id).availability == 'removing'
+    assert config_transaction.config_transaction_path().exists()
+    monkeypatch.setattr(registry_module, '_save_registry_unlocked', actual_save)
+    if cancel_pending:
+        from daecore.workspace.availability import cancel_removal
+
+        with pytest.raises(RemovalDeferred, match='workspace changed'):
+            cancel_removal(pending)
+    else:
+        assert config_transaction.recover_config_transaction().status == 'completed'
+    assert [entry.workspace_id for entry in load_registry().workspaces] == [second.workspace_id]
+    assert set(load_authority_document().stanzas) == {second.workspace_id}
+    with closing(storage.open_db(base, encryption_key=KEY)) as conn:
+        assert conn.execute('SELECT count(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0] == 1
+
+
+def test_automatic_removal_cannot_publish_without_a_new_absence_check(installation):
+    from dataclasses import replace
+
+    from daecore.workspace.registry import replace_workspace_if_current
+
+    first, _second, base, _memory = installation
+    missing = replace(first, availability='missing', missing_since=1)
+    assert replace_workspace_if_current(first, missing)
+    pending = request_removal(missing, automatic=True)
+    with pytest.raises(RemovalDeferred, match='fresh confirmed absence'):
+        finish_removal(pending, confirm_absence=lambda _entry: False)
+    assert load_registry().get(first.workspace_id) is not None
+    with closing(storage.open_db(base, encryption_key=KEY)) as conn:
+        assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 3
+
+
+def test_explicit_removal_takes_over_an_automatic_pending_intent(installation):
+    from dataclasses import replace
+
+    from daecore.workspace.registry import replace_workspace_if_current
+
+    first, _second, _base, _memory = installation
+    missing = replace(first, availability='missing', missing_since=1)
+    assert replace_workspace_if_current(first, missing)
+    automatic = request_removal(missing, automatic=True)
+    assert finish_removal(automatic, approve=lambda _count: True)['removed_chunks'] == 1
+
+
+def test_declined_removal_leaves_registration_and_corpus_intact(installation):
+    first, _second, base, _memory = installation
+    from daecore.storage.index_generations import generation_lease
+
+    def decline(count):
+        assert count == 1
+        # Interactive review must not hold the lease that healthy refreshes use.
+        with generation_lease(base):
+            pass
+        return False
+
+    assert finish_removal(first, approve=decline)['cancelled']
+    assert load_registry().get(first.workspace_id) == first
+    with closing(storage.open_db(base, encryption_key=KEY)) as conn:
+        assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 3
+
+
+def test_pending_removal_can_be_cancelled_without_serving_stale_corpus(installation):
+    from daecore.workspace.availability import cancel_removal
+
+    first, _second, _base, _memory = installation
+    pending = request_removal(first)
+    assert cancel_removal(pending)
+    current = load_registry().get(first.workspace_id)
+    assert current.availability == 'catchup' and current.missing_since == 0
+    with pytest.raises(RemovalDeferred, match='workspace changed'):
+        finish_removal(pending)
+
+
+def test_scoped_preflight_keeps_concurrent_observations_on_other_roots(installation, monkeypatch):
+    from daecore.workspace import probes
+    from daecore.workspace.availability import prepare_refresh, record_observation
+    from daecore.workspace.filesystem import RootObservation
+
+    first, second, _base, _memory = installation
+    before = load_registry()
+    actual_probe = probes.probe_workspaces
+
+    def probe_then_other_outage(entries):
+        samples = actual_probe(entries)
+        record_observation(second, RootObservation('inaccessible', second.root_path), now=100)
+        return samples
+
+    monkeypatch.setattr(probes, 'probe_workspaces', probe_then_other_outage)
+    registry, excluded = prepare_refresh(before, {first.workspace_id})
+    assert not excluded
+    assert registry.get(first.workspace_id).availability == 'available'
+    assert registry.get(second.workspace_id).availability == 'inaccessible'
+
+
+def test_preflight_race_defers_only_the_affected_workspace(installation, monkeypatch):
+    from daecore.workspace import probes
+    from daecore.workspace.availability import prepare_refresh, record_observation
+    from daecore.workspace.filesystem import RootObservation
+
+    first, second, _base, _memory = installation
+    before = load_registry()
+    actual_probe = probes.probe_workspaces
+
+    def probe_then_outage(entries):
+        samples = actual_probe(entries)
+        record_observation(first, RootObservation('inaccessible', first.root_path), now=100)
+        return samples
+
+    monkeypatch.setattr(probes, 'probe_workspaces', probe_then_outage)
+    registry, excluded = prepare_refresh(before)
+    assert set(excluded) == {first.workspace_id}
+    assert registry.get(first.workspace_id).availability == 'inaccessible'
+    assert registry.get(second.workspace_id).availability == 'available'
+
+
+@pytest.mark.parametrize('as_json', [False, True])
+def test_declined_cli_removal_uses_the_skip_convention(installation, monkeypatch, capsys, as_json):
+    import json
+    from types import SimpleNamespace
+
+    from daecore import term
+    from daecore.cli.workspace_commands import cmd_unregister
+
+    first, _second, _base, _memory = installation
+    before = load_registry()
+    monkeypatch.setattr(term, 'confirm', lambda *_args, **_kwargs: False)
+    assert cmd_unregister(SimpleNamespace(workspace=first.workspace_id, yes=False, json=as_json)) == 1
+    captured = capsys.readouterr()
+    if as_json:
+        payload = json.loads(captured.out)
+        assert payload['cancelled'] and not payload['pending'] and not payload['ok']
+    else:
+        assert 'removal not approved' in captured.err
+        assert 'removal incomplete' not in captured.err
+    assert load_registry() == before
+
+
+def test_public_unregister_command_needs_no_index_or_models(tmp_path, monkeypatch):
+    import json
+    import subprocess
+    import sys
+
+    target_home = tmp_path / 'home'
+    target_home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(target_home))
+    root = tmp_path / 'source'
+    root.mkdir()
+    source = root / 'untouched.md'
+    source.write_text('keep this source file')
+    entry = WorkspaceEntry('ws-abcdefgh', 'source', str(root))
+    save_registry(Registry(workspaces=(entry,)))
+    write_authority(target_home, workspace_ids=(entry.workspace_id,))
+    completed = subprocess.run(
+        [sys.executable, '-m', 'daecore.cli', 'unregister', entry.workspace_id, '--yes', '--json'],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert completed.returncode == 0, completed.stderr
+    result = json.loads(completed.stdout)
+    assert result['ok'] and result['memories_retained'] and result['removed_chunks'] == 0
+    assert result['schema_version'] == 1
+    assert not load_registry().workspaces
+    assert not load_authority_document().stanzas
+    assert source.read_text() == 'keep this source file'

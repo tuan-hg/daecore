@@ -22,7 +22,7 @@ import json
 import time
 import uuid
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 SCHEMA_VERSION = 3
@@ -236,6 +236,28 @@ def run_intake_transaction(entry, *, expected_registry=None, compose_authority):
     Returns the updated registry. Crash windows between the two writes are
     journaled; :func:`recover_config_transaction` converges them.
     """
+    return _run_membership_transaction(
+        entry, expected_registry=expected_registry, compose_authority=compose_authority,
+    )
+
+
+def run_removal_transaction(entry, *, expected_registry, compose_authority, before_publish):
+    """Remove one stanza/registration after its prepared corpus withdrawal commits.
+
+    The caller's durable removing state owns retries before this pair starts.
+    ``before_publish`` runs under configuration locks, after exact preimage
+    validation and before either membership write. It must not perform model
+    work or walk source trees.
+    """
+    return _run_membership_transaction(
+        entry, expected_registry=expected_registry, compose_authority=compose_authority,
+        remove=True, before_publish=before_publish,
+    )
+
+
+def _run_membership_transaction(
+    entry, *, expected_registry, compose_authority, remove=False, before_publish=None,
+):
     from daecore.config.authority import (
         authority_config_path,
         parse_authority_document,
@@ -274,7 +296,15 @@ def run_intake_transaction(entry, *, expected_registry=None, compose_authority):
                     'workspace registry changed after action-plan resolution; '
                     'refusing to overwrite concurrent operator state'
                 )
-            updated, entry = project_registry_with_entry(current, entry)
+            workspace_id = entry.workspace_id
+            if remove:
+                if current.get(workspace_id) != entry:
+                    raise ValueError('workspace changed before removal publication')
+                updated = replace(current, workspaces=tuple(
+                    item for item in current.workspaces if item.workspace_id != workspace_id
+                ))
+            else:
+                updated, entry = project_registry_with_entry(current, entry)
             active_path = authority_config_path()
             try:
                 preimage: bytes | None = active_path.read_bytes()
@@ -296,8 +326,9 @@ def run_intake_transaction(entry, *, expected_registry=None, compose_authority):
                 'schema_version': SCHEMA_VERSION,
                 'transaction_id': uuid.uuid4().hex,
                 'phase': 'prepared',
-                'workspace_id': entry.workspace_id,
-                'entry': _entry_payload(entry),
+                'workspace_id': workspace_id,
+                # Null is a desired absence, not a malformed intake entry.
+                'entry': None if remove else _entry_payload(entry),
                 'authority_existed': preimage is not None,
                 'authority_preimage_sha256': (
                     _sha256(preimage) if preimage is not None else None
@@ -311,6 +342,8 @@ def run_intake_transaction(entry, *, expected_registry=None, compose_authority):
                 'registry_preimage_signature': current.signature(),
             }
             _write_record(record)
+            if before_publish is not None:
+                before_publish()
             if composed is not None and not atomic_write_bytes(active_path, new_payload):
                 config_transaction_path().unlink(missing_ok=True)
                 raise OSError(f'could not write {active_path}')
@@ -471,14 +504,20 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
         except (OSError, ValueError) as exc:
             return RecoveryOutcome('corrupt', f'registry unreadable: {exc}')
         try:
-            entry = _entry_from_payload(record.get('entry') or {})
+            entry = _entry_from_payload(record['entry']) if record.get('entry') is not None else None
+            workspace_id = record['workspace_id']
+            if not isinstance(workspace_id, str) or not workspace_id:
+                raise ValueError('journal workspace identity is absent')
+            if entry is not None and entry.workspace_id != workspace_id:
+                raise ValueError('journal workspace identity differs from its entry')
             assert current_payload is not None
             doc = parse_authority_document(current_payload, source=active_path)
         except (AssertionError, AuthorityConfigError, KeyError, TypeError, ValueError) as exc:
             return RecoveryOutcome('corrupt', f'journal postimage is invalid: {exc}')
-        registered = registry.get(entry.workspace_id)
-        if registered is not None:
-            if not workspace_entries_equivalent(registered, entry):
+        registered = registry.get(workspace_id)
+        postimage_matches = registered is None if entry is None else registered is not None
+        if postimage_matches:
+            if entry is not None and not workspace_entries_equivalent(registered, entry):
                 return RecoveryOutcome(
                     'corrupt',
                     'registry entry differs from the journaled intake entry',
@@ -489,9 +528,14 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
             except (AuthorityConfigError, OSError) as exc:
                 return RecoveryOutcome('corrupt', str(exc))
             config_transaction_path().unlink(missing_ok=True)
-            return RecoveryOutcome('completed', 'entry already registered')
+            return RecoveryOutcome('completed', 'membership already published')
         if registry.signature() == record.get('registry_preimage_signature'):
-            updated, _ = project_registry_with_entry(registry, entry)
+            if entry is None:
+                updated = replace(registry, workspaces=tuple(
+                    item for item in registry.workspaces if item.workspace_id != workspace_id
+                ))
+            else:
+                updated, _ = project_registry_with_entry(registry, entry)
             try:
                 validate_authority_document(doc, updated)
                 _save_registry_unlocked(updated)
@@ -503,7 +547,7 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
                 return RecoveryOutcome('corrupt', str(exc))
             config_transaction_path().unlink(missing_ok=True)
             return RecoveryOutcome(
-                'completed', f'registration completed: {entry.workspace_id}',
+                'completed', f'membership completed: {workspace_id}',
             )
         # The registry moved under someone else's hands and the entry is not
         # in it: revert the authority to its exact preimage bytes.
@@ -533,17 +577,17 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
             recovery_copy_path().unlink(missing_ok=True)
         config_transaction_path().unlink(missing_ok=True)
         return RecoveryOutcome(
-            'reverted', f'stanza reverted: {entry.workspace_id}',
+            'reverted', f'stanza reverted: {workspace_id}',
         )
 
     if phase == 'registered':
         try:
             registry = load_registry()
-            entry = _entry_from_payload(record.get('entry') or {})
-            registered = registry.get(entry.workspace_id)
-            if registered is None:
-                raise ValueError('registered phase has no matching registry entry')
-            if not workspace_entries_equivalent(registered, entry):
+            entry = _entry_from_payload(record['entry']) if record.get('entry') is not None else None
+            registered = registry.get(record['workspace_id'])
+            if entry is None and registered is not None:
+                raise ValueError('removed phase still has a registry entry')
+            if entry is not None and (registered is None or not workspace_entries_equivalent(registered, entry)):
                 raise ValueError(
                     'registered phase entry differs from the journaled intake entry'
                 )
@@ -569,4 +613,5 @@ __all__ = [
     'provision_authority',
     'recover_config_transaction',
     'run_intake_transaction',
+    'run_removal_transaction',
 ]

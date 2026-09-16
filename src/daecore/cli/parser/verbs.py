@@ -128,6 +128,14 @@ def _wire_workspace_verbs(sub):
             'and source references'
         ),
     )
+    unregister_p = sub.add_parser(
+        'unregister',
+        help='Remove a workspace and its corpus; retain memories',
+    )
+    unregister_p.add_argument('workspace', metavar='WORKSPACE', help='Exact workspace name')
+    unregister_p.add_argument('--yes', action='store_true', help='Approve removal without prompting')
+    unregister_p.add_argument('--cancel', action='store_true', help='Cancel a pending removal before it commits')
+    unregister_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result')
 
 
 def _wire_lifecycle_verbs(sub):

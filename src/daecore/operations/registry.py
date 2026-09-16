@@ -56,7 +56,7 @@ _CLI_PATHS = (
     "reports stats", "reports sources", "reports memory",
     "reports audit", "reports monitoring", "reports telemetry",
     "models prepare",
-    "sync", "refresh", "absorb", "forget",
+    "sync", "refresh", "absorb", "unregister", "forget",
     "setup", "install", "uninstall", "disable", "version", "update",
     "restart", "enable", "status", "doctor", "serve", "_drift-plan",
     "search", "remember",
@@ -508,6 +508,14 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             (Authority.INDEX_GENERATION, Effect.REPLACE),
         ),
         "resource": "model-heavy",
+    },
+    "unregister": {
+        "claims": _claims(
+            (Authority.CONFIGURATION, Effect.MUTATE),
+            (Authority.CANONICAL_STORE, Effect.OBSERVE),
+            (Authority.INDEX_GENERATION, Effect.REPLACE),
+            (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+        ),
     },
     "_drift-plan": {
         "claims": _claims(

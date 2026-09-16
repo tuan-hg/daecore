@@ -147,6 +147,12 @@ def plan_reattach(registry, selector: str, new_root, *, verified_identity: str |
         entry = resolve_selector(registry, selector)
     except WorkspaceSelectorError as exc:
         raise ReattachRefused(str(exc)) from exc
+    if entry.availability == 'removing' and not entry.missing_since:
+        token = selector_argument(entry, registry)
+        raise ReattachRefused(
+            f'workspace removal is pending; run `daecore unregister {token} --cancel` '
+            'before reattaching it'
+        )
     if entry.disabled and verified_identity is None:
         label = display_label(entry, registry)
         token = selector_argument(entry, registry)

@@ -19,6 +19,7 @@ APPROVED_NORMAL_HELP: frozenset[str] = frozenset({
     'install',
     'setup',
     'absorb',
+    'unregister',
     # Find and preserve continuity. `forget` is one leaf whose positional
     # action words carry `forget status [REQUEST]` and `forget undo REQUEST`;
     # the typed mem_ namespace keeps a memory reference from colliding with

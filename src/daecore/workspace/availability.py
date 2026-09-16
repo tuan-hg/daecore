@@ -137,3 +137,38 @@ def prepare_refresh(registry, workspace_ids=None, *, persist: bool = True):
         if live.get(workspace_id) != expected:
             excluded[workspace_id] = 'workspace observation changed; retry this workspace'
     return live, excluded
+
+
+class RemovalDeferred(RuntimeError):
+    """The sampled registration changed or an automatic absence is unproven."""
+
+
+def request_removal(entry, *, automatic: bool = False):
+    """Durably fence one exact registration; explicit removal cancels any timer."""
+    if automatic and (entry.disabled or entry.availability != 'missing' or not entry.missing_since):
+        raise RemovalDeferred('workspace is no longer eligible for automatic removal')
+    if entry.availability == 'removing' and not entry.missing_since:
+        return entry
+    pending = replace(
+        entry, availability='removing', missing_since=entry.missing_since if automatic else 0.0,
+        availability_revision=entry.availability_revision + 1,
+    )
+    if not replace_workspace_if_current(entry, pending):
+        raise RemovalDeferred('workspace changed before removal was admitted')
+    return pending
+
+
+def cancel_removal(entry: WorkspaceEntry) -> bool:
+    """Cancel a still-pending intent; reopening corpus requires a fresh build.
+
+    Metadata publication holds this same writer lock. Cancellation either wins
+    before it, or observes the already-removed registration and refuses.
+    """
+    if entry.availability != 'removing':
+        return False
+    if not replace_workspace_if_current(entry, replace(
+        entry, availability='catchup', missing_since=0.0,
+        availability_revision=entry.availability_revision + 1,
+    )):
+        raise RemovalDeferred('workspace changed before pending removal could be cancelled')
+    return True

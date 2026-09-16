@@ -102,6 +102,7 @@ CONTRACTED: frozenset[str] = frozenset({
     'reports memory',
     'reports telemetry',
     'sync',
+    'unregister',
 })
 """Stable surfaces using the shared ``schema_version`` + ``ok`` envelope."""
 
