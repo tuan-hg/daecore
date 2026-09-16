@@ -4,6 +4,16 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _isolated_search_cache(monkeypatch):
+    """Warm-up binds a budget to the process-global dense cache and starts a
+    preload; each server test gets its own cache so neither leaks onward."""
+    from daecore.retrieval import dense
+    from daecore.retrieval.resource_budget import DENSE_CACHE_BYTES
+
+    monkeypatch.setattr(dense, 'DENSE_CACHE', dense._ByteCache(DENSE_CACHE_BYTES))
+
+
+@pytest.fixture(autouse=True)
 def _serving_model_posture(_daecore_env_isolation, _reset_loaded_daemon_process_state, monkeypatch):
     from daecore.inference.model.assets import enforce_read_only_model_home
     from daecore.server.lifecycle import close_serving

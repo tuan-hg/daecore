@@ -12,7 +12,12 @@ from daecore.retrieval.dense import _eligibility_mask
 from daecore.storage import lexical as storage
 
 MAX_TERMS = 32
-# A pooled keyword reader reserves one sixteenth of the search cache.
+# A pooled keyword reader keeps decrypted pages up to this share of the live
+# dense ceiling, never more than its components hold, so a reader built under
+# memory pressure fits the shrunk ceiling; whenever the ceiling changes the
+# reader is dropped and rebuilt at the live share. Row residency leaves 15
+# percent of the configured ceiling free for the reader and cold reloads
+# together, so the reader's share stays well inside it.
 READER_PAGE_SHARE = 16
 
 
@@ -66,7 +71,7 @@ def retrieve(connection, owner, queries, selection, *, eligibility_revision=None
             return _eligibility_mask(conn, selection, block)
 
         mask = load() if owner is None or eligibility_revision is None else dense.DENSE_CACHE.get(
-            (owner, selection, block, *eligibility_revision), load, lambda value: value.nbytes + 256)
+            (owner, 'mask', selection, block, *eligibility_revision), load, lambda value: value.nbytes + 256)
         mask_bytes += mask.nbytes + 256
         if mask.any():
             masks.append((block, np.packbits(mask, bitorder='little').tobytes()))

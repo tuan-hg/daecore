@@ -27,9 +27,9 @@ from daecore.storage.read_pool import ReadPoolUnavailable
 from daecore.storage.search_atoms import CODE_BLOCK_ROWS, DENSE_BLOCK_ROWS, code_bytes, sign_codes
 from daecore.storage.vector_encoding import encoded_vector_size, unpack_embeddings
 
-# Frozen resource budgets: steady decrypted search state stays under the
-# 1.5 GiB process cap of the scalability contract. Codes for ten million
-# 768-dimensional occurrences need about 0.97 GiB including identities.
+# The minimum-host envelope is 1.5 GiB and grows with available host memory.
+# Codes for ten million 768-dimensional occurrences need about 0.97 GiB
+# including identities; ranking remains independent of the cache ceiling.
 STRATEGY_ID = 'sign-code-coarse-rescore'
 
 # Coarse head per query form, chosen from the scanned population. Measured on
@@ -86,6 +86,13 @@ def _sweep_threads(configured: int) -> int:
     return max(1, min(physical // 2, SWEEP_THREADS_MAX))
 
 
+# Every cache key is (owner, kind, identity..., epoch, revision). The kind tag
+# names what the entry costs to restore, cheapest first: a single head row,
+# an eligibility mask, the keyword reader, a resident row block (a whole
+# block of vector reads) and last the sign codes every query scans.
+SHRINK_ORDER = {'row': 0, 'mask': 1, 'lexical-reader': 2, 'rows': 3, 'codes': 4}
+
+
 class _ByteCache:
     """Process-wide byte bound with one loader per key and no cached failures.
 
@@ -95,19 +102,30 @@ class _ByteCache:
 
     def __init__(self, capacity):
         self.capacity = capacity
+        self.configured = capacity
         self._lock = Lock()
         self._entries = OrderedDict()
         self._latest = {}
         self._pending = {}
+        self._kind_revisions = {}
         self.bytes = 0
         self.hits = self.misses = self.coalesced = self.evictions = 0
+        self.pressure_events = 0
+        # The envelope this cache serves under and the pressure sampler's
+        # state live on the cache: activating an envelope starts the sampler
+        # over, and replacing the cache isolates both.
+        self.budget = None
+        self.pressure_checked_at = 0.0
+        self.pressure_low_at = 0.0
+        self.pressure_low_samples = 0
+        self.pressure_high_samples = 0
 
     def _evict_locked(self, key):
         self.bytes -= self._entries.pop(key)[1]
         del self._latest[key[:-2]]
 
     def _store_locked(self, key, value, size):
-        # A key is (owner, identity..., epoch, revision). A replaced revision
+        # A key is (owner, kind, identity..., epoch, revision). A replaced revision
         # retires its predecessor at once; a late older load never displaces
         # the newer entry or repopulates a retired owner.
         identity, version = key[:-2], key[-2:]
@@ -133,6 +151,7 @@ class _ByteCache:
                 self.hits += 1
                 return self._entries[key][0]
             future = self._pending.get(key)
+            kind_revision = self._kind_revisions.get(key[1], 0)
             loading = future is None
             if loading:
                 self.misses += 1
@@ -149,7 +168,10 @@ class _ByteCache:
             # The failed loader belongs to another connection/snapshot. Try
             # this request's reader once; never inherit its peer's DB error.
             value = loader()
-            self.store(((key, value, size_of(value)),))
+            size = size_of(value)
+            with self._lock:
+                if self._kind_revisions.get(key[1], 0) == kind_revision:
+                    self._store_locked(key, value, size)
             return value
         try:
             value = loader()
@@ -195,20 +217,151 @@ class _ByteCache:
                 if key[0] is owner:
                     del self._pending[key]
 
+    def _invalidate_pending_locked(self, kind):
+        self._kind_revisions[kind] = self._kind_revisions.get(kind, 0) + 1
+        for key in [key for key in self._pending if key[1] == kind]:
+            del self._pending[key]
+
+    def drop_kind(self, kind):
+        """Evict one kind and prevent its in-flight loads from republishing."""
+        with self._lock:
+            self._invalidate_pending_locked(kind)
+            for key in [key for key in self._entries if key[1] == kind]:
+                self._evict_locked(key)
+                self.evictions += 1
+
     def snapshot(self):
         with self._lock:
             return {'hits': self.hits, 'misses': self.misses, 'coalesced': self.coalesced,
                     'evictions': self.evictions, 'bytes': self.bytes, 'entries': len(self._entries),
-                    'capacity_bytes': self.capacity}
+                    'capacity_bytes': self.capacity, 'configured_bytes': self.configured,
+                    'pressure_events': self.pressure_events}
+
+    def resize(self, capacity):
+        """Lower or raise the ceiling; a lower one evicts now, cheapest reloads first."""
+        with self._lock:
+            if capacity < self.capacity:
+                self._invalidate_pending_locked('rows')
+            self.capacity = int(capacity)
+            if self.bytes <= self.capacity:
+                return
+            # One pass buckets every entry by its kind tag; an unknown tag is
+            # a programming error, never a silent misplacement.
+            victims = [[] for _ in SHRINK_ORDER]
+            for key in self._entries:
+                victims[SHRINK_ORDER[key[1]]].append(key)
+            for keys in victims:
+                for key in keys:
+                    if self.bytes <= self.capacity:
+                        return
+                    self._evict_locked(key)
+                    self.evictions += 1
 
 
 # Codes, encoded rows and eligibility share one LRU. Small indexes can retain
 # accurate rows using space that their codes do not need; large indexes keep
-# the same total ceiling. Their key identities are disjoint: scope/block,
-# numeric atom, and ChunkSelection/block respectively.
+# the same total ceiling. Every key carries its kind tag, so identities of
+# different kinds never collide.
 DENSE_CACHE = _ByteCache(DENSE_CACHE_BYTES)
 
 _capacity_lock = Lock()
+
+
+def configure_capacity(dense_bytes: int, *, budget=None) -> None:
+    """Bind the dense cache to a derived envelope for this process.
+
+    The pressure sampler starts over: readings taken under the envelope
+    this one replaces say nothing about it. A keyword reader built before
+    activation sized its page cache from the floor; it reloads once, at
+    the envelope's share.
+    """
+    with _capacity_lock:
+        DENSE_CACHE.configured = int(dense_bytes)
+        DENSE_CACHE.budget = budget
+        DENSE_CACHE.pressure_checked_at = DENSE_CACHE.pressure_low_at = 0.0
+        DENSE_CACHE.pressure_low_samples = DENSE_CACHE.pressure_high_samples = 0
+        initial = dense_bytes if budget is None else budget.initial_dense_bytes
+        DENSE_CACHE.resize(int(initial))
+        DENSE_CACHE.drop_kind('lexical-reader')
+
+
+# Memory pressure: sampled at most once a second on the query path of a
+# process serving an activated envelope. Three consecutive readings below the
+# host reserve shrink the ceiling by a quarter, never below the floor. A
+# reading with room for the next step restores that step after thirty such
+# readings in a row, or after five quiet minutes since the last low reading,
+# so a sparsely queried process recovers too; never above the configured
+# ceiling. Entries reload later; results never change.
+PRESSURE_SAMPLES = 3
+PRESSURE_STEP = 0.25
+PRESSURE_FLOOR_BYTES = 256 << 20
+RECOVERY_SAMPLES = 30
+RECOVERY_SECONDS = 300.0
+_PRESSURE_INTERVAL_SECONDS = 1.0
+
+
+def observe_memory_pressure(*, now=None, available_bytes=None, reserve_bytes=None) -> bool:
+    """Sample available memory; shrink after sustained pressure, regrow after sustained room.
+
+    Returns whether this call changed the ceiling. Explicit arguments let tests
+    pin the clock and the reading; production reads both from the host, and a
+    failed reading leaves the sampling slot open instead of consuming it.
+    """
+    import time
+
+    cache = DENSE_CACHE
+    now = time.monotonic() if now is None else now
+    with _capacity_lock:
+        if cache.budget is None or now - cache.pressure_checked_at < _PRESSURE_INTERVAL_SECONDS:
+            return False
+    if available_bytes is None:
+        try:
+            import psutil
+
+            available_bytes = int(psutil.virtual_memory().available)
+        except Exception:  # noqa: BLE001 - a failed reading leaves the slot open; a query never fails on it
+            return False
+    if reserve_bytes is None:
+        from daecore.retrieval.resource_budget import ram_reserve_bytes
+
+        reserve_bytes = ram_reserve_bytes()
+    with _capacity_lock:
+        # A concurrent sampler that obtained its own reading in the same slot
+        # yields; the slot is consumed only by a reading actually obtained.
+        if now - cache.pressure_checked_at < _PRESSURE_INTERVAL_SECONDS:
+            return False
+        cache.pressure_checked_at = now
+        if available_bytes < reserve_bytes:
+            cache.pressure_high_samples = 0
+            cache.pressure_low_samples += 1
+            cache.pressure_low_at = now
+            if cache.pressure_low_samples < PRESSURE_SAMPLES:
+                return False
+            cache.pressure_low_samples = 0
+            target = max(PRESSURE_FLOOR_BYTES, int(cache.capacity * (1 - PRESSURE_STEP)))
+            if target >= cache.capacity:
+                return False
+            cache.pressure_events += 1
+        else:
+            cache.pressure_low_samples = 0
+            growth = min(cache.configured, int(cache.capacity / (1 - PRESSURE_STEP))) - cache.capacity
+            if growth <= 0 or available_bytes - reserve_bytes < growth:
+                cache.pressure_high_samples = 0
+                return False
+            cache.pressure_high_samples += 1
+            if cache.pressure_high_samples < RECOVERY_SAMPLES and now - cache.pressure_low_at < RECOVERY_SECONDS:
+                return False
+            cache.pressure_high_samples = 0
+            target = cache.capacity + growth
+        # Resized under the lock, so a concurrent activation cannot be undone
+        # by a ceiling derived from the envelope it replaced.
+        cache.resize(target)
+        # The keyword reader sized its page cache from the ceiling it was
+        # built under, so a shrink the cheaper entries satisfied would leave
+        # it holding the old share; after either change it reloads once, at
+        # the live share.
+        cache.drop_kind('lexical-reader')
+    return True
 
 
 def capacity_snapshot(owner=None) -> dict:
@@ -443,6 +596,8 @@ def retrieve(conn, owner, query_embeddings, limit, selection, *, stats=None, eli
         raise ValueError('query and index vector dimensions differ')
     width = code_bytes(dimension)
     query_codes = sign_codes(queries, dimension).view('<u8').reshape(len(queries), width // 8)
+    if owner is not None:
+        observe_memory_pressure()
     epochs, directory = _directory(conn)
     scopes = sorted(name for name in directory if scope_matches(name, selection.scopes))
     # The running head is kept at the largest possible depth while blocks
@@ -463,7 +618,7 @@ def retrieve(conn, owner, query_embeddings, limit, selection, *, stats=None, eli
             mask = _eligibility_mask(conn, selection, block)
         else:
             mask = DENSE_CACHE.get(
-                (owner, selection, block, *eligibility_revision),
+                (owner, 'mask', selection, block, *eligibility_revision),
                 lambda block=block: _eligibility_mask(conn, selection, block),
                 lambda value: value.nbytes + 256,
             )
@@ -482,7 +637,7 @@ def retrieve(conn, owner, query_embeddings, limit, selection, *, stats=None, eli
                 codes = _load_code_block(conn, scope, block, width)
             else:
                 codes = DENSE_CACHE.get(
-                    (owner, scope, block, epochs['codes'], directory[scope][block]),
+                    (owner, 'codes', scope, block, epochs['codes'], directory[scope][block]),
                     lambda scope=scope, block=block: _load_code_block(conn, scope, block, width),
                     lambda value: value.nbytes,
                 )
@@ -578,7 +733,7 @@ def _accurate_rows(conn, owner, atom_ids, dimension, vector_epoch):
         'SELECT scope, revision FROM search_scope_revisions WHERE scope IN (SELECT value FROM json_each(?))',
         (json.dumps(['dense-block:' + str(block) for block in blocks]),),
     ))
-    keys = {atom: (owner, atom, vector_epoch, int(revisions.get('dense-block:' + str(atom // DENSE_BLOCK_ROWS), 0)))
+    keys = {atom: (owner, 'row', atom, vector_epoch, int(revisions.get('dense-block:' + str(atom // DENSE_BLOCK_ROWS), 0)))
             for atom in atom_ids}
     cached = DENSE_CACHE.lookup(keys.values())
     found = {atom: cached[key] for atom, key in keys.items() if key in cached}

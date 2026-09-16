@@ -545,9 +545,13 @@ def resolve_reserves(snapshot: MemorySnapshot) -> tuple[float, float]:
     else:
         vram_reserve = DEFAULT_VRAM_RESERVE_MB
 
-    ram_override = _env_reserve("DAECORE_RAM_RESERVE_MB")
-    ram_reserve = float(ram_override) if ram_override > 0 else DEFAULT_RAM_RESERVE_MB
-    return vram_reserve, ram_reserve
+    return vram_reserve, ram_reserve_mb()
+
+
+def ram_reserve_mb() -> float:
+    """Host memory kept free of model working sets and the search cache: the override when set, else the default."""
+    override = _env_reserve("DAECORE_RAM_RESERVE_MB")
+    return float(override) if override > 0 else DEFAULT_RAM_RESERVE_MB
 
 
 def load_residency_profile(path) -> ResidencyProfile | None:
@@ -636,5 +640,6 @@ __all__ = [
     "CPU_CONSTRAINED_RULE",
     "DEFAULT_VRAM_RESERVE_MB",
     "DEFAULT_RAM_RESERVE_MB",
+    "ram_reserve_mb",
     "QUANTUM_MB",
 ]

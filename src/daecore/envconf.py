@@ -229,6 +229,11 @@ _REGISTRY: dict[str, EnvVar] = {
         'Worker threads for the native sign-code sweep; 0 = auto (half the physical cores, at least one)',
         OwnerCategory.SEARCH,
     ),
+    'DAECORE_SEARCH_CACHE_MB': EnvVar(
+        'DAECORE_SEARCH_CACHE_MB', int, 0,
+        'Search cache envelope in MiB; 0 = derive from host memory with a 1,536 MiB floor',
+        OwnerCategory.SEARCH,
+    ),
     'DAECORE_EMBED_BATCH_SIZE': EnvVar(
         'DAECORE_EMBED_BATCH_SIZE', int, 64,
         'Embedder batch size', OwnerCategory.SEARCH,

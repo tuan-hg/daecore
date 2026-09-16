@@ -995,6 +995,15 @@ class ServingContext:
 
         _profile_state(first_build=is_first_build, stale=is_stale, skip=skip)
 
+        # One envelope per process, from the operator override or the host's
+        # memory: it sizes the dense cache and what the preload may keep resident.
+        t = time.perf_counter()
+        from daecore.retrieval.resource_budget import activate_search_budget
+
+        budget = activate_search_budget()
+        _profile('search_budget', (time.perf_counter() - t) * 1000)
+        _profile_state(search_budget_source=budget.source, search_budget_mb=budget.limit_bytes >> 20)
+
         # Suppress the lazy stale-check inside ``searcher`` — staleness is
         # owned by this function from here on out.
         with self._singleton_lock:

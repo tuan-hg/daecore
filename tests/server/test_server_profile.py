@@ -7,6 +7,7 @@ import pytest
 
 from daecore import storage
 from daecore.inference.model import registry
+from daecore.retrieval import dense
 from daecore.retrieval.searcher import SemanticSearcher, resolve_rerank_mode
 from daecore.server import lifecycle
 from tests._helpers.chunks import make_chunk, project_chunks
@@ -37,10 +38,14 @@ def test_warmup_records_real_stages_and_only_opt_in_enables_stderr(profile_path,
     create_index(base)
     with lifecycle.ServingContext(config_for_index(base)) as serving:
         serving.warm()
+        budget = dense.DENSE_CACHE.budget
+        assert budget is not None and dense.DENSE_CACHE.configured == budget.dense_bytes
     output = profile_path.read_text(encoding='utf-8')
     assert re.search(r'daecore profile: config_load \d+\.\dms', output)
+    assert re.search(r'daecore profile: search_budget \d+\.\dms', output)
     assert re.search(r'daecore profile: embedder_warmup \d+\.\dms', output)
     assert 'first_build=False' in output and 'skip=False' in output
+    assert f'search_budget_source={budget.source}' in output
     assert ('daecore profile:' in capsys.readouterr().err) is (gate == '1')
 
 
