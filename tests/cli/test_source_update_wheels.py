@@ -34,10 +34,10 @@ def test_build_supplies_local_packages_and_cleans_up(tmp_path, monkeypatch, with
         pass
 
     with pytest.raises(InstallFailed) if install_fails else nullcontext():
-        with update._build_source_wheels(str(source)) as (wheels, version, work):
+        with update._build_source_wheels(str(source)) as (wheels, version, _core):
             assert len(wheels) == (2 if with_native else 1) and version == '0.1.0'
             assert all(Path(wheel).exists() for wheel in wheels)
-            assert all(Path(wheel).parent == work / 'payload' for wheel in wheels)
+            assert {Path(wheel).parent.name for wheel in wheels} == {'payload'}, 'one work payload holds every wheel'
             if install_fails:
                 raise InstallFailed
     assert built == ({'daecore', 'daecore_core'} if with_native else {'daecore'})
@@ -62,6 +62,15 @@ def test_core_build_failure_stops_before_install_and_cleans_up(tmp_path, monkeyp
     assert len(directories) == 1 and not directories[0].exists()
 
 
+def _built_wheels(tmp_path):
+    build = tmp_path / 'build'
+    build.mkdir()
+    wheels = tuple(str(build / name) for name in ('daecore-0.1.0-py3-none-any.whl', 'daecore_core-0.1.0-py3-none-any.whl'))
+    for wheel in wheels:
+        Path(wheel).write_bytes(b'wheel')
+    return wheels
+
+
 @pytest.mark.parametrize('uv', [None, '/tools/uv'])
 def test_runtime_installs_both_local_wheels_in_one_resolution(tmp_path, monkeypatch, uv):
     from types import SimpleNamespace
@@ -73,11 +82,46 @@ def test_runtime_installs_both_local_wheels_in_one_resolution(tmp_path, monkeypa
 
     def run(command, **kwargs):
         commands.append(command)
+        assert all(Path(item).is_file() for item in command[-2:]), 'the installer reads existing wheel files'
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(package_install.subprocess, 'run', run)
-    wheels = ('/build/daecore.whl', '/build/daecore_core.whl')
-    update._runtime_pip_install(wheels, work_path=tmp_path / 'work' / ('source-wheels-' + 'a' * 32))(tmp_path, '0.1.0')
+    wheels = _built_wheels(tmp_path)
+    venv = tmp_path / 'runtime'
+    venv.mkdir()
+    update._runtime_pip_install(wheels)(venv, '0.1.0')
     assert len(commands) == 1
-    assert commands[0][-2:] == list(wheels)
     assert '--no-deps' not in commands[0], 'third-party dependencies must still resolve'
+    assert all(isinstance(item, str) for item in commands[0]), 'the installer receives every argument as text'
+    python = str(package_install.runtime_executable(venv, 'python'))
+    if uv is None:
+        assert commands[0][:4] == [python, '-m', 'pip', 'install'], 'without uv, pip installs the same copies'
+    else:
+        assert commands[0][:6] == [uv, 'pip', 'install', '--compile-bytecode', '--python', python]
+    copies = [Path(item) for item in commands[0][-2:]]
+    assert [copy.name for copy in copies] == [Path(wheel).name for wheel in wheels]
+    assert all(venv not in copy.parents and tmp_path not in copy.parents for copy in copies), \
+        'the installer reads private copies outside both the candidate and the shared work group'
+    assert not any(copy.exists() for copy in copies), 'the copies are gone once the install finished'
+    assert list(venv.iterdir()) == [], 'the candidate carries only what the installer wrote'
+
+
+def test_private_wheel_copies_are_removed_even_when_the_install_fails(tmp_path, monkeypatch):
+    from daecore import package_install
+
+    monkeypatch.setattr(package_install, 'uv_executable', lambda _: '/tools/uv')
+    copies: list[Path] = []
+
+    def refuse(_python, requirements, **_kwargs):
+        copies.extend(Path(item) for item in requirements)
+        raise RuntimeError('resolution failed')
+
+    monkeypatch.setattr(package_install, 'install_packages', refuse)
+    wheels = _built_wheels(tmp_path)
+    venv = tmp_path / 'runtime'
+    venv.mkdir()
+    with pytest.raises(RuntimeError, match='resolution failed'):
+        update._runtime_pip_install(wheels)(venv, '0.1.0')
+    assert len(copies) == 2 and not any(copy.exists() for copy in copies)
+    assert list(venv.iterdir()) == []
+    assert all(Path(wheel).is_file() for wheel in wheels), 'the shared wheels are untouched'

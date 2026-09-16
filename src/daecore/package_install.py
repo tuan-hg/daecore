@@ -45,33 +45,37 @@ def runtime_executable(venv_root: Path, name: str) -> Path:
 
 
 def uv_executable(python_executable: str) -> str | None:
-    """Prefer PATH, then the target's or current runtime's bundled installer."""
-    executable = shutil.which('uv')
-    if executable:
-        return executable
+    """The target's or current runtime's bundled installer, then one on PATH.
+
+    A runtime ships uv as a dependency, so its bundled copy is the version the
+    release was tested with; a uv on PATH is whatever the operator installed
+    and serves only when no runtime carries one.
+    """
     name = 'uv.exe' if sys.platform == 'win32' else 'uv'
     for python in (python_executable, sys.executable):
         candidate = Path(python).parent / name
         if candidate.is_file():
             return str(candidate)
-    return None
+    return shutil.which('uv')
 
 
 def install_packages(python_executable: str, requirements: tuple[str, ...], *,
                      prefer_uv: bool = False, timeout: float | None = None,
-                     work_path: Path | None = None) -> None:
+                     compile: bool = False) -> None:
     """Install into an explicit target, preserving the caller's installer policy.
 
-    Complete runtime installs keep pip's configuration and unrestricted overall
-    duration. Accelerator preparation opts into uv and its own shorter bound.
-    An installer failure never retries with different resolution semantics.
+    Every runtime install prefers uv when a runtime carries one: it links
+    unchanged distributions from its cache, compiles bytecode as pip would when
+    ``compile`` asks for it, and resolves against its own index settings
+    (``UV_INDEX_URL``, ``uv.toml``) rather than pip's. Local wheels arrive as
+    the caller's private copies, so neither installer reads a shared file.
+    Accelerator preparation uses its own shorter bound. An installer failure
+    never retries with different resolution semantics.
     """
-    if prefer_uv and work_path is not None:
-        raise ValueError('shared wheel files require the pip reader lifetime')
     uv = uv_executable(python_executable) if prefer_uv else None
     command = (
-        [uv, 'pip', 'install', '--python', python_executable]
-        if uv else pip_command(python_executable, ('install', *requirements), work_path=work_path)
+        [uv, 'pip', 'install', *(['--compile-bytecode'] if compile else []), '--python', python_executable]
+        if uv else pip_command(python_executable, ('install', *requirements))
     )
     if uv:
         command.extend(requirements)

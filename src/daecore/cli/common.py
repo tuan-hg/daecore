@@ -38,6 +38,7 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
     """
     from daecore.admission.cache import AdmissionDecisionCache, PrototypeCache
     from daecore.backup.checkpoint.engine import collect_checkpoint_artifacts
+    from daecore.cli.update_commands import collect_core_wheels
     from daecore.daemon.activation import collect_runtime_artifacts
     from daecore.daemon.maintenance.recovery import collect_completed_operation_work
     from daecore.daemon.update_transaction import collect_update_artifacts
@@ -53,6 +54,7 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
         (home / 'update-errors', lambda: collect_failure_logs(home)),
         (home / 'recovery', lambda: collect_checkpoint_artifacts(home)),
         (home / 'transfer', lambda: collect_transfer_artifacts(home)),
+        (home / 'core-wheels', lambda: collect_core_wheels(home)),
         (home / 'admission' / 'decisions.sqlite3', lambda: (
             AdmissionDecisionCache(home / 'admission' / 'decisions.sqlite3').collect(),
         )),

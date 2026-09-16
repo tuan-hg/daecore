@@ -34,15 +34,19 @@ from __future__ import annotations
 
 import json
 import os
+import platform
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Iterable
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import term
+from daecore._atomic_file import atomic_copy_file, atomic_write_bytes
 from daecore.cli import data
 from daecore.package_install import runtime_executable as _exe
 from daecore.relay import maintenance_refusal
@@ -182,6 +186,38 @@ _HASH_SKIP_SUFFIXES = {'.pyc', '.pyo'}
 _HASH_SKIP_NAMES = {'.DS_Store'}
 
 
+def _build_inputs(directory: Path, *, output: Path | None = None) -> list[Path]:
+    """Every file under ``directory`` that is a build input.
+
+    Build noise (``__pycache__``, bytecode, ``.DS_Store``), a nested ``.git``
+    and the compiler's ``output`` tree are not inputs; none is traversed.
+    """
+    files: list[Path] = []
+    for current, directories, names in os.walk(directory):
+        directories[:] = [
+            name for name in directories
+            if name not in _HASH_SKIP_DIRS and name != '.git' and Path(current) / name != output
+        ]
+        files.extend(
+            Path(current) / name for name in names
+            if Path(name).suffix not in _HASH_SKIP_SUFFIXES and name not in _HASH_SKIP_NAMES
+        )
+    return files
+
+
+def _digest_inputs(files: list[Path], *, root: Path, seed: bytes = b'') -> str:
+    """SHA-256 over each file's ``root``-relative path and content, in path order."""
+    import hashlib
+
+    digest = hashlib.sha256(seed)
+    for path in sorted(files):
+        digest.update(str(path.relative_to(root)).replace(os.sep, '/').encode('utf-8'))
+        digest.update(b'\0')
+        digest.update(path.read_bytes())
+        digest.update(b'\0')
+    return digest.hexdigest()
+
+
 def source_tree_hash(install_spec: str) -> str | None:
     """Stable content hash of a LOCAL source tree, or None for a published spec.
 
@@ -200,37 +236,17 @@ def source_tree_hash(install_spec: str) -> str | None:
     """
     if not os.path.isdir(install_spec):
         return None
-    import hashlib
     root = Path(install_spec)
     src = root / 'src'
     if not src.is_dir():
         return None
-    files: list[Path] = []
     native = root / 'native'
-    for directory in (src, native):
-        for current, directories, names in os.walk(directory):
-            # Do not traverse compiler output just to discard its individual files.
-            directories[:] = [
-                name for name in directories
-                if name not in _HASH_SKIP_DIRS and name != '.git'
-                and not (Path(current) == native and name == 'target')
-            ]
-            files.extend(
-                Path(current) / name for name in names
-                if Path(name).suffix not in _HASH_SKIP_SUFFIXES and name not in _HASH_SKIP_NAMES
-            )
+    files = [*_build_inputs(src), *_build_inputs(native, output=native / 'target')]
     files.extend(
         root / name for name in ('pyproject.toml', 'README.md', 'LICENSE', 'NOTICE')
         if (root / name).is_file()
     )
-    files.sort()
-    digest = hashlib.sha256()
-    for path in files:
-        digest.update(str(path.relative_to(root)).replace(os.sep, '/').encode('utf-8'))
-        digest.update(b'\0')
-        digest.update(path.read_bytes())
-        digest.update(b'\0')
-    return digest.hexdigest()
+    return _digest_inputs(files, root=root)
 
 
 def _installed_version(venv_root: Path) -> str | None:
@@ -570,6 +586,187 @@ def _refresh_host_configs(exe: str) -> int:
     )
 
 
+# Three entries cover the working revision, the one before it, and a branch
+# an operator moves between; beyond that a stale wheel is only disk.
+_CORE_WHEEL_CACHE_KEEP = 3
+# A writer's staging directory lives for one file copy; an hour-old one was
+# left by a process that died before renaming it into place.
+_CORE_WHEEL_STAGING_GRACE = 3600.0
+
+
+@dataclass(frozen=True)
+class _CompiledCore:
+    """The compiled core an update installs.
+
+    ``built`` is the wheel compiled by this run when no published entry matched
+    ``identity``. It is published for reuse only once a runtime recording this
+    identity has been validated and selected, so the cache never serves a core
+    that no update has run. Deleting ``core-wheels/<identity>`` under the
+    Daecore home forces a rebuild.
+    """
+
+    identity: str
+    built: Path | None
+
+
+def native_core_identity(native: Path) -> str:
+    """Content hash of every native build input, with the tags its wheel carries.
+
+    Deliberately a superset of the build backend's own staging identity: the
+    backend hashes its manifests and ``src/``, this hashes the whole tree it
+    builds from. A superset can only miss a reuse opportunity; it can never
+    serve a wheel built from different source inputs. The compiler's target
+    directory is excluded because it is output, not input. The interpreter tag
+    and machine belong in the key because the wheel is specific to both. The
+    host toolchain is not part of the key: a compiler or linker upgrade leaves
+    a published wheel valid, and the next native source change rebuilds with
+    the new one.
+    """
+    seed = f'{sys.implementation.cache_tag}\0{platform.machine()}\0'.encode()
+    return _digest_inputs(_build_inputs(native, output=native / 'target'), root=native, seed=seed)
+
+
+def _core_wheel_cache() -> Path:
+    from daecore.paths import home
+
+    return home() / 'core-wheels'
+
+
+def _cached_core_wheel(identity: str) -> Path | None:
+    """The one core wheel published for these native inputs, or None.
+
+    A directory holding anything but exactly one ``daecore-core`` wheel is not
+    a usable entry: publication is a directory rename, so a partial entry
+    cannot appear under this name, and an ambiguous or foreign one is a reason
+    to rebuild rather than guess.
+    """
+    from packaging.utils import parse_wheel_filename
+
+    entry = _core_wheel_cache() / identity
+    try:
+        wheels = sorted(entry.glob('*.whl')) if entry.is_dir() else []
+    except OSError:
+        return None
+    if len(wheels) != 1:
+        return None
+    try:
+        name = parse_wheel_filename(wheels[0].name)[0]
+    except ValueError:
+        return None
+    return wheels[0] if name == 'daecore-core' else None
+
+
+def _store_core_wheel(identity: str, wheel: Path) -> str | None:
+    """Publish one core wheel for reuse; the reason when it could not be.
+
+    The entry is assembled under a private temporary name and renamed into
+    place, so a reader either sees a complete entry or none and two writers
+    never share a staging directory. A cache never fails an update: the caller
+    reports the reason and carries on.
+    """
+    cache = _core_wheel_cache()
+    entry = cache / identity
+    staging: Path | None = None
+    try:
+        if entry.exists():
+            return None
+        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=f'.{identity}.', dir=cache))
+        if not atomic_copy_file(wheel, staging / wheel.name):
+            return f'could not copy {wheel.name} into {cache}'
+        staging.replace(entry)
+        staging = None
+        _prune_core_wheels(cache, keep=_CORE_WHEEL_CACHE_KEEP)
+        return None
+    except OSError as exc:
+        return f'{cache}: {exc}'
+    finally:
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def _prune_core_wheels(cache: Path, *, keep: int):
+    """Keep the entries most recently published or reused; remove the rest.
+
+    A staging directory older than the grace period was left by a writer that
+    died before renaming it into place, and goes too. Returns what was removed
+    or could not be, as work results.
+    """
+    from daecore.work import WorkResult
+
+    try:
+        children = list(cache.iterdir())
+    except OSError as exc:
+        return (WorkResult(cache, 'failed', str(exc)),)
+    entries: list[tuple[float, Path]] = []
+    stale: list[tuple[Path, str]] = []
+    now = time.time()
+    for path in children:
+        try:
+            if not path.is_dir():
+                continue
+            modified = path.stat().st_mtime
+        except OSError:
+            continue
+        if not path.name.startswith('.'):
+            entries.append((modified, path))
+        elif now - modified > _CORE_WHEEL_STAGING_GRACE:
+            stale.append((path, 'staging left by an interrupted publication'))
+    entries.sort(reverse=True)
+    stale.extend((path, 'superseded compiled core') for _modified, path in entries[keep:])
+    results = []
+    for path, reason in stale:
+        size = _tree_bytes(path)
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            results.append(WorkResult(path, 'failed', str(exc)))
+        else:
+            results.append(WorkResult(path, 'removed', reason, bytes_removed=size))
+    return tuple(results)
+
+
+def _tree_bytes(path: Path) -> int:
+    try:
+        return sum(item.stat().st_size for item in path.rglob('*') if item.is_file())
+    except OSError:
+        return 0
+
+
+def collect_core_wheels(home: Path):
+    """Bound the compiled-core cache under ``home`` for the artifact janitor."""
+    cache = Path(home) / 'core-wheels'
+    if not cache.is_dir():
+        return ()
+    return _prune_core_wheels(cache, keep=_CORE_WHEEL_CACHE_KEEP)
+
+
+def _record_core_identity(venv_dir: Path, identity: str) -> None:
+    """Bind an installed runtime to the native inputs its core was built from.
+
+    Written beside the runtime rather than into shared update state: the claim
+    is about this artifact, and it stays true for as long as the artifact does.
+    The installed payload digest covers the Daecore package only, so this file
+    changes no fingerprint. The update publishes a built core only when this
+    record names its identity, so a record that could not be written keeps the
+    core out of the cache.
+    """
+    atomic_write_bytes(
+        venv_dir / 'core-identity.json',
+        json.dumps({'schema': 1, 'core_identity': identity}, indent=2).encode('utf-8') + b'\n',
+    )
+
+
+def _installed_core_identity(runtime: Path) -> str | None:
+    """The identity a runtime's install recorded, or None when it recorded none."""
+    try:
+        payload = json.loads((runtime / 'core-identity.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    identity = payload.get('core_identity') if isinstance(payload, dict) and payload.get('schema') == 1 else None
+    return identity if isinstance(identity, str) else None
+
+
 @contextmanager
 def _build_source_wheels(install_spec: str):
     """Keep locally built distributions alive through installation, then clean up.
@@ -577,6 +774,9 @@ def _build_source_wheels(install_spec: str):
     A checkout includes the compiled companion; a standalone Daecore source
     archive does not. Build every local package present, without substituting a
     registry version when its build fails. Published installs have no local work.
+    A compiled core whose inputs match a published build is reused rather than
+    rebuilt; one built here is published by the update once a runtime it was
+    installed into has been validated and selected.
     """
     if not os.path.isdir(install_spec):
         yield None
@@ -590,14 +790,29 @@ def _build_source_wheels(install_spec: str):
     source = Path(install_spec).resolve()
     projects = [('daecore', source, 'Building the Python package')]
     native = source / 'native'
+    core_identity = None
     if native.exists():
         if not (native / 'pyproject.toml').is_file():
             raise RuntimeError(f'compiled source is incomplete: {native / "pyproject.toml"} is missing')
         projects.insert(0, ('daecore-core', native, 'Building the compiled core'))
+        core_identity = native_core_identity(native)
     with WorkArea(home()).allocate('source-wheels', reason='local package installation finished') as work:
         wheel_dir = work.payload
         wheel_dir.mkdir(mode=0o700)
+        cached = _cached_core_wheel(core_identity) if core_identity else None
+        if cached is not None:
+            # The copy is the reuse; a failed copy is an ordinary cache miss.
+            with term.task('Reusing the compiled core', stream=sys.stdout) as progress:
+                if atomic_copy_file(cached, wheel_dir / cached.name):
+                    # Retention follows use: a revision an operator returns to stays published.
+                    with suppress(OSError):
+                        os.utime(cached.parent)
+                else:
+                    progress.set_note('the published wheel could not be copied; rebuilding')
+                    cached = None
         for name, project, label in projects:
+            if name == 'daecore-core' and cached is not None:
+                continue
             with term.task(label, stream=sys.stdout):
                 rc = _run(
                     pip_command(sys.executable, ('wheel', '--no-deps', '-w', str(wheel_dir), str(project)),
@@ -614,15 +829,35 @@ def _build_source_wheels(install_spec: str):
         if sorted(item[0] for item in identities) != sorted(name for name, _, _ in projects):
             raise RuntimeError('source build did not produce exactly the requested local packages')
         version = next(str(item[1]) for item in identities if item[0] == 'daecore')
-        yield tuple(str(path) for path in wheels), version, work.path
+        core = None
+        if core_identity is not None:
+            built = None if cached is not None else next(
+                path for path, item in zip(wheels, identities, strict=True) if item[0] == 'daecore-core'
+            )
+            core = _CompiledCore(core_identity, built)
+        yield tuple(str(path) for path in wheels), version, core
 
 
-def _runtime_pip_install(artifacts: tuple[str, ...], *, work_path: Path):
-    """Bind both local wheels to the ordinary runtime installer."""
+def _runtime_pip_install(artifacts: tuple[str, ...], *, core_identity: str | None = None):
+    """Bind both local wheels to the runtime installer.
+
+    The installer reads the wheels from a private temporary copy made by the
+    process that owns the shared work group, so no shared file is read from
+    another process and the candidate never carries the copy. uv links every
+    unchanged distribution from its cache and writes console scripts for the
+    candidate interpreter, so an update whose dependencies did not change
+    copies almost nothing; it resolves against uv's index settings, not pip's.
+    Without uv, pip installs the same copies.
+    """
     def _install(venv_dir: Path, _target_version: str) -> None:
         from daecore.package_install import install_packages
 
-        install_packages(str(_exe(venv_dir, 'python')), artifacts, work_path=work_path)
+        python = str(_exe(venv_dir, 'python'))
+        with tempfile.TemporaryDirectory(prefix='daecore-install-', ignore_cleanup_errors=True) as staging:
+            copies = tuple(str(shutil.copy2(artifact, Path(staging) / Path(artifact).name)) for artifact in artifacts)
+            install_packages(python, copies, prefer_uv=True, compile=True)
+        if core_identity is not None:
+            _record_core_identity(venv_dir, core_identity)
     return _install
 
 
@@ -1471,14 +1706,15 @@ def _cmd_update(args, *, activate_flow=None, update_lock, build_resources: ExitS
             detail=f'{e}; the current version is unchanged', stream=sys.stderr,
         )
         return exit_codes.FAILED
+    core: _CompiledCore | None = None
     if built is not None:
-        artifacts, base_version, wheel_work = built
+        artifacts, base_version, core = built
         candidate_version = base_version
         # A same-version rebuild of a local tree (changed source, unchanged
         # version) must still land in a fresh runtime dir rather than no-op on
         # the version match, so disambiguate the dir by a source-content hash.
         target_version = f'{base_version}+src{source_hash}' if source_hash else base_version
-        pip_install = _runtime_pip_install(artifacts, work_path=wheel_work)
+        pip_install = _runtime_pip_install(artifacts, core_identity=core.identity if core is not None else None)
     else:
         if published_target_version is None:
             term.step(
@@ -1571,6 +1807,17 @@ def _cmd_update(args, *, activate_flow=None, update_lock, build_resources: ExitS
         notify=_notify,
         update_lock=update_lock,
     )
+    if (
+        core is not None and core.built is not None and outcome.target_dir is not None
+        and outcome.status in ('committed', 'committed-incomplete')
+        and _installed_core_identity(outcome.target_dir) == core.identity
+    ):
+        # Only now has a runtime carrying this core been validated and selected.
+        # The runtime's own record says so, whether this run installed it, a
+        # retry adopted it, or a recovered transition selected it.
+        failure = _store_core_wheel(core.identity, core.built)
+        if failure is not None:
+            term.step('warn', 'compiled core not kept for reuse', detail=failure, stream=sys.stdout)
 
     if outcome.status == 'refused-maintenance':
         payload = outcome.maintenance_payload or {

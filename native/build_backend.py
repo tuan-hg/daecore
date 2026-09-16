@@ -125,10 +125,21 @@ def _rust_environment():
 
 
 def _crypto(root):
-    # Build caches are local to this build unless an operator supplied one.
-    os.environ.setdefault('CONAN_HOME', str(root / 'conan'))
+    # OpenSSL is pinned by recipe revision and options, so Conan's own package
+    # identity governs reuse. Keep the cache beside the staging identities
+    # rather than inside one: a Rust or metadata change must not force a fresh
+    # OpenSSL compilation. An operator-supplied home still wins.
+    owned = str(root.parent / f'conan-{platform.machine()}')
+    # Judged against the owned path rather than presence: this process may
+    # have set the variable itself on an earlier build.
+    supplied = os.environ.get('CONAN_HOME', owned) != owned
+    os.environ.setdefault('CONAN_HOME', owned)
     conan = [sys.executable, '-c', 'import sys; from conan.cli.cli import main; sys.exit(main(sys.argv[1:]))']
-    _run([*conan, 'profile', 'detect', '--exist-ok'])
+    # Re-detect only the cache this backend owns, which now outlives a single
+    # source identity: a stale profile would serve a package built by a
+    # toolchain this machine no longer has. An operator's own cache keeps its
+    # profile, because overwriting one they maintain is not ours to do.
+    _run([*conan, 'profile', 'detect', '--exist-ok' if supplied else '--force'])
     output = root / 'crypto'
     graph = json.loads(_run([
         *conan, 'install', f'--requires={OPENSSL}', '--build=missing', '--format=json',

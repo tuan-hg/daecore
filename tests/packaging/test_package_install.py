@@ -10,15 +10,17 @@ from daecore import package_install
 from daecore.inference import accelerator
 
 
-@pytest.mark.parametrize('location', ['path', 'target', 'current', 'missing'])
+@pytest.mark.parametrize('location', ['path', 'target', 'current', 'both', 'missing'])
 def test_installer_resolution(tmp_path, monkeypatch, location):
+    """A runtime's bundled uv outranks whatever uv is on PATH."""
     target = tmp_path / 'target' / 'python'
     current = tmp_path / 'current' / 'python'
     name = 'uv.exe' if sys.platform == 'win32' else 'uv'
     monkeypatch.setattr(package_install.sys, 'executable', str(current))
-    monkeypatch.setattr(package_install.shutil, 'which', lambda _: '/tools/uv' if location == 'path' else None)
-    expected = '/tools/uv' if location == 'path' else None
-    if location in {'target', 'current'}:
+    on_path = location in {'path', 'both'}
+    monkeypatch.setattr(package_install.shutil, 'which', lambda _: '/tools/uv' if on_path else None)
+    expected = '/tools/uv' if on_path else None
+    if location in {'target', 'current', 'both'}:
         path = (target if location == 'target' else current).parent / name
         path.parent.mkdir()
         path.touch()
@@ -66,8 +68,9 @@ def test_published_updates_use_the_shared_installer(monkeypatch, tmp_path):
     from daecore.daemon.update import _default_pip_install
 
     calls = []
-    monkeypatch.setattr(package_install, 'install_packages', lambda *args: calls.append(args))
+    monkeypatch.setattr(package_install, 'install_packages', lambda *args, **kwargs: calls.append((args, kwargs)))
     _default_pip_install(tmp_path, '0.2.0')
-    python, requirements = calls[0]
+    (python, requirements), options = calls[0]
     assert Path(python).parent.parent == tmp_path
     assert requirements == ('daecore==0.2.0',)
+    assert options == {'prefer_uv': True, 'compile': True}, 'published installs use the installer source installs use'

@@ -1020,11 +1020,11 @@ def _default_create_venv(target_dir: Path) -> None:
 
 
 def _default_pip_install(venv_dir: Path, target_version: str) -> None:
-    """Install the pinned release while preserving pip's operator configuration."""
+    """Install the pinned release with the runtime installer: uv, else pip."""
     from daecore.package_install import install_packages, runtime_executable
 
     python = runtime_executable(venv_dir, 'python')
-    install_packages(str(python), (f'daecore=={target_version}',))
+    install_packages(str(python), (f'daecore=={target_version}',), prefer_uv=True, compile=True)
 
 
 def remove_runtime_tree(path: Path) -> bool:

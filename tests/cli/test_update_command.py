@@ -26,6 +26,7 @@ _REFRESH_ACTION = up._ReconcileAction('schema', ('refresh', '--all'))
 # the owner; the adapter only has to carry it to the operator intact.
 _OUTCOME_DETAIL = {
     'committed': 'the candidate pair is active and verified',
+    'committed-incomplete': 'stored data is committed; startup or cleanup remains incomplete',
     'failed': 'candidate staging failed; the runtime pointer was not promoted',
     'failed-restored': 'daemon verification failed after the pointer moved',
     'restoration-failed': 'the runtime pointer could not be returned',
@@ -497,7 +498,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  ), \
                  mock.patch.object(
                      up, '_build_source_wheels',
-                     return_value=contextlib.nullcontext((('C:/fake/daecore-9.9.9-py3-none-any.whl',), '9.9.9', Path('C:/fake/work/source-wheels-' + 'a' * 32))),
+                     return_value=contextlib.nullcontext((('C:/fake/daecore-9.9.9-py3-none-any.whl',), '9.9.9', None)),
                  ) as build_once, \
                  mock.patch(
                      'daecore.inference.accelerator.detect_runtime_mode',
@@ -511,6 +512,63 @@ class CmdUpdateFlowTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             build_once.assert_called_once()
             self.assertIsNotNone(requests[0].pip_install)
+
+    def test_a_core_built_this_run_is_published_only_for_a_selected_runtime_that_records_it(self):
+        # The cache must never serve a core no update has run: a wheel that
+        # builds but fails candidate validation would otherwise be reused on
+        # every retry. The selected runtime's own record decides, so an adopted
+        # or recovered runtime counts exactly when it carries this core.
+        identity = 'f' * 64
+        for status, recorded, reused, published in (
+            ('committed', identity, False, True),
+            ('committed-incomplete', identity, False, True),
+            ('committed', identity, True, True),
+            ('committed', 'e' * 64, False, False),
+            ('committed', None, False, False),
+            ('failed', identity, False, False),
+        ):
+            with self.subTest(status=status, recorded=recorded, reused=reused):
+                self._assert_core_publication(status, recorded=recorded, reused=reused, published=published)
+
+    def _assert_core_publication(self, status, *, recorded, reused, published):
+        work = Path('C:/fake/work/source-wheels-' + 'a' * 32)
+        wheel = work / 'payload' / 'daecore_core-9.9.9-cp312-cp312-win_amd64.whl'
+        core = up._CompiledCore('f' * 64, wheel)
+        built = ((str(work / 'payload' / 'daecore-9.9.9-py3-none-any.whl'), str(wheel)), '9.9.9', core)
+        promoted = [None]
+
+        def transition(request, **_kwargs):
+            if status == 'failed':
+                return _outcome(status)
+            state = update.update_state_from_payload(request.new_update_state)
+            promoted[0] = Path(state.runtime_target)
+            promoted[0].mkdir(parents=True, exist_ok=True)
+            if recorded is not None:
+                up._record_core_identity(promoted[0], recorded)
+            update.write_update_state(state)
+            return _outcome(status, target_dir=promoted[0], reused_existing=reused)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            src = ws / 'src-tree'
+            src.mkdir()
+            (src / 'pyproject.toml').write_text('[project]\n', encoding='utf-8')
+            package = src / 'src' / 'daecore'
+            package.mkdir(parents=True)
+            (package / '__init__.py').write_text('', encoding='utf-8')
+            with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
+                 mock.patch('daecore.daemon.runtime.current_target', side_effect=lambda: promoted[0]), \
+                 mock.patch('daecore.daemon.activation.run_update_transition', side_effect=transition), \
+                 mock.patch.object(up, '_build_source_wheels', return_value=contextlib.nullcontext(built)), \
+                 mock.patch.object(up, '_store_core_wheel', return_value=None) as store, \
+                 mock.patch('daecore.inference.accelerator.detect_runtime_mode', return_value='cpu'), \
+                 mock.patch.object(up, '_installed_version', return_value='9.9.9'), \
+                 mock.patch.object(up, '_remaining_reconcile_rules', return_value=[]), \
+                 mock.patch.object(up.Path, 'cwd', return_value=ws), \
+                 mock.patch.object(up, '_run', return_value=0):
+                rc = up.cmd_update(self._args(source=str(src), no_restart=True))
+        self.assertEqual(rc == 0, status == 'committed')
+        self.assertEqual(store.call_args_list, [mock.call('f' * 64, wheel)] if published else [])
 
     def test_published_spec_never_builds_a_wheel_and_passes_no_pip_install_override(self):
         # No --source, no recorded source receipt -> the published `daecore`

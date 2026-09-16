@@ -352,3 +352,32 @@ def test_event_semantics_use_the_internal_validator_not_a_retired_cli(
     assert 'daecore verify' not in body
     assert 'test_current_event_writers_pass_whole_home_verification' in body
     assert 'tests/fixtures/event-home' not in body
+
+
+def test_native_release_rehearses_a_prerelease_on_testpypi_before_publishing() -> None:
+    """One core-v tag: its pre-release rehearses on TestPyPI, its release publishes.
+
+    A manual dispatch holds no publishing authority in either direction, so
+    the rehearsal itself runs through the protected release path.
+    """
+    workflow = _load(WORKFLOWS / 'core-publish.yml')
+    assert workflow['on'] == {'release': {'types': ['published', 'released']}}
+    jobs = workflow['jobs']
+    assert set(jobs) == {'build', 'rehearse', 'publish'}
+    assert 'prerelease' in jobs['build']['if'] and repr('released') in jobs['build']['if']
+    for name, environment, action, repository in (
+        ('rehearse', 'core-rehearsal', repr('published'), 'https://test.pypi.org/legacy/'),
+        ('publish', 'core-release', repr('released'), None),
+    ):
+        job = jobs[name]
+        assert job['environment']['name'] == environment
+        assert action in job['if'] and 'github.event.release.prerelease' in job['if']
+        assert ('!github.event.release.prerelease' in job['if']) == (name == 'publish')
+        steps = job['steps']
+        download = next(i for i, s in enumerate(steps) if 'download-artifact' in str(s.get('uses', '')))
+        verify = next(i for i, s in enumerate(steps) if 'check_release.py' in str(s.get('run', '')))
+        upload = next(i for i, s in enumerate(steps) if 'pypi-publish' in str(s.get('uses', '')))
+        assert download < verify < upload
+        assert steps[upload]['with'].get('repository-url') == repository
+        assert steps[upload]['with'].get('skip-existing', False) is (name == 'rehearse'), \
+            'a repeated rehearsal tolerates files TestPyPI already holds; a release never does'

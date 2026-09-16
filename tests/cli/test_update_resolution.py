@@ -229,6 +229,15 @@ class SourceHashTests(unittest.TestCase):
     def test_source_hash_none_for_published_spec(self):
         self.assertIsNone(up.source_tree_hash("daecore"))
 
+    def test_source_hash_of_fixed_inputs_is_pinned(self):
+        # The fingerprint names installed runtime directories and update
+        # receipts; a change to the walk or digest must not move it.
+        from tests._helpers.fingerprint_tree import SOURCE_TREE_HASH, write_fingerprint_tree
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = write_fingerprint_tree(Path(tmp) / 'tree')
+            self.assertEqual(up.source_tree_hash(str(root)), SOURCE_TREE_HASH)
+
     def test_native_source_changes_invalidate_update_without_build_noise(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

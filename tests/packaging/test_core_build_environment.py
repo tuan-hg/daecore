@@ -1,6 +1,8 @@
 """The storage phase uses the same cached Rust environment as wheel packaging."""
 import importlib.util
+import json
 import os
+import platform
 import subprocess
 import sys
 from pathlib import Path
@@ -83,3 +85,47 @@ def test_unusable_pinned_toolchain_fails_before_storage_work(backend, monkeypatc
     with pytest.raises(subprocess.CalledProcessError) as caught:
         backend._prepare()
     assert caught.value is failure
+
+
+def _resolve_crypto(backend, monkeypatch, root, package_folder):
+    """Drive ``_crypto`` with Conan stubbed out, returning its command log."""
+    commands = []
+
+    def run(command, *, cwd=None, capture=False):
+        commands.append(command)
+        if 'install' in command:
+            return json.dumps({'graph': {'nodes': {
+                '1': {'name': 'openssl', 'package_folder': str(package_folder)}}}})
+        return ''
+
+    monkeypatch.setattr(backend, '_run', run)
+    return commands, backend._crypto(root)
+
+
+def test_owned_openssl_cache_outlives_one_source_identity(backend, monkeypatch, tmp_path):
+    # A cache inside the staging identity starts empty after any source change,
+    # which recompiles OpenSSL for a dependency that did not change.
+    monkeypatch.setenv('CONAN_HOME', 'replaced by the backend')  # restored on teardown
+    monkeypatch.delenv('CONAN_HOME')
+    identity = tmp_path / 'storage-build' / 'cpython-312-AMD64-0123456789abcdef'
+    package = tmp_path / 'openssl'
+    commands, resolved = _resolve_crypto(backend, monkeypatch, identity, package)
+    home = Path(os.environ['CONAN_HOME'])
+    assert home == identity.parent / f'conan-{platform.machine()}'
+    assert identity not in home.parents
+    assert resolved == package
+    # The backend owns this cache, so its profile must track the current host.
+    assert commands[0][-3:] == ['profile', 'detect', '--force']
+    # A second build in this process finds the variable it set itself and
+    # still owns the cache.
+    commands, _ = _resolve_crypto(backend, monkeypatch, identity, package)
+    assert commands[0][-3:] == ['profile', 'detect', '--force']
+
+
+def test_supplied_openssl_cache_keeps_its_own_profile(backend, monkeypatch, tmp_path):
+    supplied = tmp_path / 'operator-conan'
+    monkeypatch.setenv('CONAN_HOME', str(supplied))
+    identity = tmp_path / 'storage-build' / 'cpython-312-AMD64-0123456789abcdef'
+    commands, _ = _resolve_crypto(backend, monkeypatch, identity, tmp_path / 'openssl')
+    assert Path(os.environ['CONAN_HOME']) == supplied
+    assert commands[0][-3:] == ['profile', 'detect', '--exist-ok']

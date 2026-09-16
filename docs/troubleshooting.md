@@ -24,9 +24,10 @@ known; `--all` shows the complete checklist.
 Update shows the current step while checking packages, preparing acceleration,
 backing up data, checking models and restarting service. The first source build
 of the compiled core can take several minutes to build its encryption dependency.
-Later builds reuse compiler caches. Accelerator preparation reuses the shared
-uv cache when available. Full runtime installs preserve pip configuration and
-cache behavior; filling either cache for the first time still needs downloads.
+Later builds reuse compiler caches. Accelerator preparation and full runtime
+installs reuse the shared uv cache when a runtime carries uv, reading uv's own
+index settings rather than pip's; filling that cache for the first time still
+needs downloads.
 
 A failed build shows its last error lines and saves the complete output in
 the path printed under `~/.daecore/update-errors/`. The latest five failures
