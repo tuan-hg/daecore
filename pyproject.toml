@@ -39,8 +39,8 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
 dependencies = [
-    # One prebuilt package supplies keyword search and encrypted storage.
-    "daecore-core==0.1.0",
+    # One matching companion supplies encrypted storage and keyword search.
+    "daecore-core==0.2.0",
     # Runtime/update replacement compares release and prerelease identities
     # with PEP 440 semantics before allowing a daemon drain.
     "packaging>=24",

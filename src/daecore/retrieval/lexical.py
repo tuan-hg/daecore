@@ -6,11 +6,14 @@ import re
 
 import numpy as np
 
+from daecore.retrieval import dense
 from daecore.retrieval.channel_fusion import RERANK_MAX
-from daecore.retrieval.dense import DENSE_CACHE, _eligibility_mask
+from daecore.retrieval.dense import _eligibility_mask
 from daecore.storage import lexical as storage
 
 MAX_TERMS = 32
+# A pooled keyword reader reserves one sixteenth of the search cache.
+READER_PAGE_SHARE = 16
 
 
 def ranking_policy():
@@ -34,14 +37,16 @@ def _reader(connection, owner):
     revision, count, length = storage.read_state(conn)
 
     def load():
+        bound = storage.PAGE_CACHE_BYTES if owner is None else min(
+            storage.native_bytes(conn), max(storage.PAGE_CACHE_BYTES, dense.DENSE_CACHE.capacity // READER_PAGE_SHARE))
         try:
-            return storage._native().Reader(storage.Directory(connection), count)
+            return storage._native().Reader(storage.Directory(connection), count, bound)
         except storage._native().LexicalIndexError as exc:
             raise storage.SchemaMismatchError('Index keyword components are unreadable; run `daecore refresh --all`.') from exc
 
-    reader = load() if owner is None else DENSE_CACHE.get(
+    reader = load() if owner is None else dense.DENSE_CACHE.get(
         (owner, 'lexical-reader', 0, revision), load,
-        lambda value: value.resident_bytes + storage.PAGE_CACHE_BYTES + 8192)
+        lambda value: value.resident_bytes + value.cache_capacity + 8192)
     return reader, count, length
 
 
@@ -60,15 +65,19 @@ def retrieve(connection, owner, queries, selection, *, eligibility_revision=None
         def load(block=block):
             return _eligibility_mask(conn, selection, block)
 
-        mask = load() if owner is None or eligibility_revision is None else DENSE_CACHE.get(
+        mask = load() if owner is None or eligibility_revision is None else dense.DENSE_CACHE.get(
             (owner, selection, block, *eligibility_revision), load, lambda value: value.nbytes + 256)
         mask_bytes += mask.nbytes + 256
         if mask.any():
             masks.append((block, np.packbits(mask, bitorder='little').tobytes()))
     ranked = reader.rank(forms, length / count if count else 0, masks, storage.BLOCK_ROWS, RERANK_MAX, list(watched))
     if stats is not None:
-        stats.update(reader_bytes=reader.resident_bytes + storage.PAGE_CACHE_BYTES + 8192,
-                     peak_reader_bytes=reader.peak_bytes + storage.PAGE_CACHE_BYTES + 8192, mask_bytes=mask_bytes)
+        # Both figures reserve the page-cache bound: the live one is what the
+        # envelope charges now, the peak the most the reader has ever held or
+        # reserved, so the peak never reads below the live figure.
+        live = reader.resident_bytes + reader.cache_capacity
+        stats.update(reader_bytes=live + 8192,
+                     peak_reader_bytes=max(reader.peak_bytes, live) + 8192, mask_bytes=mask_bytes)
     return ranked
 
 

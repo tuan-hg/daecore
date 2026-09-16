@@ -100,18 +100,49 @@ struct Document {
     tokens: Vec<(String, usize, usize)>,
 }
 
-#[pyfunction]
-pub fn apply(
+/// One publication owns its directory cache across every bounded batch.
+/// Native merge workers still drain before each apply returns to Python.
+#[pyclass]
+pub struct Writer {
+    directory: Option<SqlDirectory>,
+    writer_bytes: usize,
+}
+
+#[pymethods]
+impl Writer {
+    #[new]
+    fn new(io: Py<PyAny>, writer_bytes: usize, cache_bytes: usize) -> PyResult<Self> {
+        if writer_bytes < 15_000_000 {
+            return Err(PyValueError::new_err("lexical writer budget is too small"));
+        }
+        Ok(Self { directory: Some(SqlDirectory::new(io, cache_bytes)), writer_bytes })
+    }
+
+    fn apply(&self, py: Python<'_>, documents: &str, deleted: Vec<u64>) -> PyResult<()> {
+        let directory = self.directory.as_ref().ok_or_else(|| invalid("lexical writer is closed"))?;
+        apply(py, directory.clone(), documents, deleted, self.writer_bytes)
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(directory) = &self.directory {
+            visit.call(directory.io.as_ref())?;
+        }
+        Ok(())
+    }
+
+    fn __clear__(&mut self) {
+        self.directory = None;
+    }
+}
+
+fn apply(
     py: Python<'_>,
-    io: Py<PyAny>,
+    directory: SqlDirectory,
     documents: &str,
     deleted: Vec<u64>,
     writer_bytes: usize,
 ) -> PyResult<()> {
     let documents: Vec<Document> = serde_json::from_str(documents).map_err(error)?;
-    if writer_bytes < 15_000_000 {
-        return Err(PyValueError::new_err("lexical writer budget is too small"));
-    }
     let schema = schema();
     let content = schema.get_field("content").map_err(error)?;
     let atom = schema.get_field("atom").map_err(error)?;
@@ -157,7 +188,6 @@ pub fn apply(
         ready.push(doc);
     }
     py.detach(move || {
-        let directory = SqlDirectory::new(io);
         let index = if Index::exists(&directory).map_err(error)? {
             let index = Index::open(directory).map_err(error)?;
             if index.schema() != schema {
@@ -225,9 +255,14 @@ pub struct Reader {
 #[pymethods]
 impl Reader {
     #[new]
-    fn new(py: Python<'_>, io: Py<PyAny>, expected_documents: u64) -> PyResult<Self> {
+    fn new(
+        py: Python<'_>,
+        io: Py<PyAny>,
+        expected_documents: u64,
+        cache_bytes: usize,
+    ) -> PyResult<Self> {
         py.detach(|| {
-            let directory = SqlDirectory::new(io);
+            let directory = SqlDirectory::new(io, cache_bytes);
             let index = Index::open(directory.clone()).map_err(error)?;
             if index.schema() != schema() {
                 return Err(invalid("lexical schema mismatch"));
@@ -283,7 +318,27 @@ impl Reader {
             .state
             .as_ref()
             .ok_or_else(|| invalid("lexical reader is closed"))?;
-        Ok(state.directory.buffers.bytes() + state.fields.len() * 4096 + 4096)
+        // Bytes Tantivy retains beyond the page cache; cached pages report
+        // separately so a cache bound can be reserved once.
+        Ok(state.directory.uncached_bytes() + state.fields.len() * 4096 + 4096)
+    }
+
+    #[getter]
+    fn cached_bytes(&self) -> PyResult<usize> {
+        let state = self
+            .state
+            .as_ref()
+            .ok_or_else(|| invalid("lexical reader is closed"))?;
+        Ok(state.directory.cached_bytes())
+    }
+
+    #[getter]
+    fn cache_capacity(&self) -> PyResult<usize> {
+        let state = self
+            .state
+            .as_ref()
+            .ok_or_else(|| invalid("lexical reader is closed"))?;
+        Ok(state.directory.cache_capacity())
     }
 
     #[getter]

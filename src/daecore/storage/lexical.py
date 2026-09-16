@@ -6,7 +6,7 @@ term counts and source changes commit together, after payload durability.
 from __future__ import annotations
 
 import json
-from collections import Counter, OrderedDict
+from collections import Counter
 from contextlib import nullcontext
 from functools import cache
 from threading import RLock
@@ -17,6 +17,9 @@ PAGE_BYTES = 65536
 BLOCK_ROWS = 65536
 WRITER_BYTES = 32 << 20
 BATCH_ROWS = 512
+# Decrypted pages a native directory keeps for one operation: indexing,
+# verification, or a reader outside the search cache. Pooled readers derive a
+# larger bound from the search envelope.
 PAGE_CACHE_BYTES = 2 << 20
 
 DDL = (
@@ -55,9 +58,16 @@ def _native():
     return module
 
 
+
+
 def tokenizer(conn):
     module = _native()
     return module.open_tokenizer(conn, module.__file__)
+
+
+def native_bytes(conn) -> int:
+    """Bytes of every published native component, the most a reader can cache."""
+    return int(conn.execute('SELECT coalesce(sum(length),0) FROM lexical_files WHERE complete=1').fetchone()[0])
 
 
 def read_state(conn) -> tuple[int, int, int]:
@@ -109,8 +119,6 @@ class Directory:
         self.connection = connection
         self.writable = writable
         self.lock = RLock() if writable else nullcontext()
-        self._page_lock = RLock()
-        self._pages = OrderedDict()
         # Only the final, incomplete page of each open native file is mutable.
         # Full pages enter shared storage once, avoiding an object per append.
         self._tails = {}
@@ -135,34 +143,9 @@ class Directory:
         if start == end:
             return b''
         with self.lock:
+            # Native callers keep decrypted pages themselves, so each read is
+            # one run of whole pages or one atomic file.
             first, last = start // PAGE_BYTES, (end - 1) // PAGE_BYTES
-            # Small dictionary probes repeatedly touch the same pages during
-            # merges. Keep a bounded page cache instead of fetching 64 KiB
-            # through Python for every four-byte request.
-            if first == last:
-                key = (name, first)
-                with self._page_lock:
-                    page = self._pages.get(key)
-                    if page is not None:
-                        self._pages.move_to_end(key)
-                if page is None:
-                    row = self.connection().execute(
-                        'SELECT reference,length FROM lexical_pages WHERE name=? AND page=?', key,
-                    ).fetchone()
-                    if row is None:
-                        raise SchemaMismatchError('Index contains missing lexical pages; run `daecore refresh --all`.')
-                    from daecore.storage.index_payloads import payloads
-
-                    page = payloads(self.connection()).read([row[0]])[0]
-                    if len(page) != row[1]:
-                        raise SchemaMismatchError('Index keyword page length differs from its shared payload.')
-                    with self._page_lock:
-                        self._pages[key] = page
-                        while len(self._pages) > PAGE_CACHE_BYTES // PAGE_BYTES:
-                            self._pages.popitem(last=False)
-                return page[start % PAGE_BYTES:start % PAGE_BYTES + end - start]
-            # Large reads are already retained by Tantivy. Return just their
-            # requested bytes, without duplicating them in this page cache.
             rows = self.connection().execute(
                 'SELECT page,reference,length '
                 'FROM lexical_pages WHERE name=? AND page>=? AND page<=? ORDER BY page',
@@ -192,8 +175,6 @@ class Directory:
             view = memoryview(data)
             while view:
                 page, within = divmod(offset, PAGE_BYTES)
-                with self._page_lock:
-                    self._pages.pop((name, page), None)
                 size = min(len(view), PAGE_BYTES - within)
                 tail_page, tail = self._tails.get(name, (page, bytearray()))
                 if tail_page != page or len(tail) != within:
@@ -230,10 +211,6 @@ class Directory:
 
     def delete(self, name):
         with self.lock:
-            with self._page_lock:
-                for key in tuple(self._pages):
-                    if key[0] == name:
-                        del self._pages[key]
             conn = self._writer()
             self._tails.pop(name, None)
             self._write_offsets.pop(name, None)
@@ -280,7 +257,7 @@ def verify_integrity(conn) -> None:
         raise SchemaMismatchError('Lexical counts differ from source membership; run `daecore refresh --all`.')
     _verify_blocks(conn)
     try:
-        _native().Reader(Directory(lambda: conn), count).verify()
+        _native().Reader(Directory(lambda: conn), count, PAGE_CACHE_BYTES).verify()
     except _native().LexicalIndexError as exc:
         raise SchemaMismatchError('Lexical components failed integrity checks; run `daecore refresh --all`.') from exc
 
@@ -302,6 +279,7 @@ def prepare_commit(conn) -> None:
     native = _native()
     words = tokenizer(conn)
     directory = Directory(lambda: conn, writable=True)
+    writer = native.Writer(directory, WRITER_BYTES, PAGE_CACHE_BYTES)
     changed = False
     while True:
         pending = conn.execute(
@@ -359,12 +337,12 @@ def prepare_commit(conn) -> None:
                 else:
                     conn.execute('UPDATE lexical_terms SET documents=documents+? WHERE term=?', (delta, term))
         if added or removed:
-            native.apply(directory, json.dumps(added, ensure_ascii=False), removed, WRITER_BYTES)
+            writer.apply(json.dumps(added, ensure_ascii=False), removed)
             conn.execute('UPDATE lexical_state SET documents=documents+?,tokens=tokens+? WHERE id=1', (document_delta, token_delta))
             changed = True
         conn.executemany('DELETE FROM lexical_pending WHERE atom_id=?', ((row[0],) for row in pending))
     if directory.size('meta.json') is None:
-        native.apply(directory, '[]', [], WRITER_BYTES)
+        writer.apply('[]', [])
         changed = True
     if changed:
         conn.execute('UPDATE lexical_state SET revision=revision+1 WHERE id=1')

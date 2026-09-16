@@ -17,7 +17,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<tokenizer::Tokenizer>()?;
     module.add_function(wrap_pyfunction!(tokenizer::open_tokenizer, module)?)?;
     module.add_class::<index::Reader>()?;
-    module.add_function(wrap_pyfunction!(index::apply, module)?)?;
+    module.add_class::<index::Writer>()?;
     module.add_function(wrap_pyfunction!(scoring::ranking_policy, module)?)?;
     Ok(())
 }

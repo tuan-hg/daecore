@@ -59,7 +59,7 @@ def test_unfinished_keyword_tail_cannot_escape_its_transaction(catalog):
     assert lexical.Directory(lambda: conn).read('unfinished', 0, 12) == b'new contents'
 
 
-def _rank(conn, queries, *, reader=None):
+def _rank(conn, queries, *, reader=None, watched=()):
     native = lexical._native()
     _, count, length = lexical.read_state(conn)
     words = lexical.tokenizer(conn)
@@ -76,8 +76,8 @@ def _rank(conn, queries, *, reader=None):
         mask = masks.setdefault(atom // lexical.BLOCK_ROWS, bytearray(lexical.BLOCK_ROWS // 8))
         mask[(atom % lexical.BLOCK_ROWS) // 8] |= 1 << (atom % 8)
     if reader is None:
-        reader = native.Reader(lexical.Directory(lambda: conn), count)
-    return reader.rank(forms, length / count if count else 0, [(block, bytes(mask)) for block, mask in masks.items()], lexical.BLOCK_ROWS, RERANK_MAX, [])
+        reader = native.Reader(lexical.Directory(lambda: conn), count, lexical.PAGE_CACHE_BYTES)
+    return reader.rank(forms, length / count if count else 0, [(block, bytes(mask)) for block, mask in masks.items()], lexical.BLOCK_ROWS, RERANK_MAX, list(watched))
 
 
 def test_sqlite_and_sqlcipher_tokenizers_keep_independent_provider_state(catalog):
@@ -170,7 +170,7 @@ def test_query_terms_are_normalized_and_deduplicated_before_the_limit(catalog):
     assert 'native_version' not in ranking_policy()
     with pytest.raises(ValueError, match='at most 32'):
         matching(lambda: conn, [' '.join(f'word{i}' for i in range(33))])
-    reader = lexical._native().Reader(lexical.Directory(lambda: conn), 0)
+    reader = lexical._native().Reader(lexical.Directory(lambda: conn), 0, lexical.PAGE_CACHE_BYTES)
     with pytest.raises(ValueError, match='at most 32'):
         reader.matching([f'word{i}' for i in range(33)], lexical.BLOCK_ROWS)
 
@@ -204,7 +204,7 @@ def test_full_tie_rank_counts_only_eligible_matches(catalog):
     for atom in range(1, 201):
         _put(conn, atom, f'anchor common{atom}')
     conn.commit()
-    native = lexical._native().Reader(lexical.Directory(lambda: conn), 200)
+    native = lexical._native().Reader(lexical.Directory(lambda: conn), 200, lexical.PAGE_CACHE_BYTES)
     bits = bytearray(lexical.BLOCK_ROWS // 8)
     for atom in range(1, 81):
         bits[atom // 8] |= 1 << (atom % 8)
@@ -223,7 +223,7 @@ def test_dense_peers_receive_equal_keyword_credit_across_the_cutoff(catalog, siz
     for atom in range(1, size + 1):
         _put(conn, atom, f'anchor marker{atom}')
     conn.commit()
-    reader = lexical._native().Reader(lexical.Directory(lambda: conn), size)
+    reader = lexical._native().Reader(lexical.Directory(lambda: conn), size, lexical.PAGE_CACHE_BYTES)
     mask = bytearray(lexical.BLOCK_ROWS // 8)
     for atom in range(1, size + 1):
         mask[atom // 8] |= 1 << (atom % 8)
@@ -240,29 +240,74 @@ def test_dense_peers_receive_equal_keyword_credit_across_the_cutoff(catalog, siz
     assert scores[outside] > scores[inside]
 
 
-def test_page_cache_bounds_small_read_amplification_across_merges(catalog, monkeypatch):
+def test_native_pages_bound_read_amplification_across_merges(catalog, monkeypatch):
+    """One publication reuses immutable decrypted pages across its native batches."""
+    from collections import Counter
+
     conn, _, _ = catalog
-    requested = []
-    statements = []
-    original = lexical.Directory.read
+    pages_read, writes = [], []
+    read, write = lexical.Directory.read, lexical.Directory.write
+    native = lexical._native()
+    writer_type, passes = native.Writer, [0]
 
-    def measured(self, name, start, end):
-        requested.append(end - start)
-        return original(self, name, start, end)
+    class CountedWriter:
+        def __init__(self, *args):
+            self.writer = writer_type(*args)
 
-    monkeypatch.setattr(lexical.Directory, 'read', measured)
-    conn.set_trace_callback(statements.append)
+        def apply(self, *args):
+            passes[0] += 1
+            return self.writer.apply(*args)
+
+    def measured_read(self, name, start, end):
+        if not name.endswith('.json'):  # atomic files bypass the page cache by design
+            pages_read.extend((name, page)
+                              for page in range(start // lexical.PAGE_BYTES, -(-end // lexical.PAGE_BYTES)))
+        return read(self, name, start, end)
+
+    def measured_write(self, name, offset, data):
+        writes.append(len(data))
+        return write(self, name, offset, data)
+
+    monkeypatch.setattr(native, 'Writer', CountedWriter)
+    monkeypatch.setattr(lexical.Directory, 'read', measured_read)
+    monkeypatch.setattr(lexical.Directory, 'write', measured_write)
     for atom in range(1, 4609):
         _put(conn, atom, f'common evidence unique{atom} bucket{atom % 17}')
     conn.commit()
-    conn.set_trace_callback(None)
-    page_reads = sum('SELECT reference,length FROM lexical_pages' in statement for statement in statements)
-    assert len(requested) > 1000, 'the fixture must reach a native segment merge'
-    assert page_reads > 0, 'the measurement must observe the actual shared-page lookup'
-    assert page_reads < len(requested) // 10, 'small reads must reuse decrypted pages through the merge'
+    assert len(writes) > 40 and passes[0] > 1, 'the fixture must reach a native segment merge across passes'
+    fetched = Counter(pages_read)
+    repeated = sorted((count, *key) for key, count in fetched.items() if count > 1)
+    assert fetched and not repeated, f'a publication must fetch each decrypted page through Python once: {repeated[-5:]}'
     assert lexical.read_state(conn)[1] == 4608
     assert _rank(conn, ['unique4608'])[0][0][0] == 4608
     lexical.verify_integrity(conn)
+
+
+def test_repeated_recalls_reuse_native_pages_within_the_bound(catalog, monkeypatch):
+    conn, _, _ = catalog
+    for atom in range(1, 201):
+        _put(conn, atom, f'anchor common{atom} marker{atom % 7}')
+    conn.commit()
+    reads = []
+    original = lexical.Directory.read
+
+    def measured(self, name, start, end):
+        reads.append(end - start)
+        return original(self, name, start, end)
+
+    monkeypatch.setattr(lexical.Directory, 'read', measured)
+    cached = lexical._native().Reader(lexical.Directory(lambda: conn), 200, lexical.PAGE_CACHE_BYTES)
+    first = _rank(conn, ['anchor marker3'], reader=cached)
+    warm = len(reads)
+    assert warm > 0 and 0 < cached.cached_bytes <= cached.cache_capacity == lexical.PAGE_CACHE_BYTES
+    assert _rank(conn, ['anchor marker3'], reader=cached) == first
+    assert len(reads) == warm, 'a warm recall reads nothing through Python'
+    unbounded = lexical._native().Reader(lexical.Directory(lambda: conn), 200, 0)
+    del reads[:]
+    assert _rank(conn, ['anchor marker3'], reader=unbounded) == first
+    cold = len(reads)
+    assert _rank(conn, ['anchor marker3'], reader=unbounded) == first
+    assert cold > 0 and len(reads) == 2 * cold and unbounded.cached_bytes == 0, 'without a bound every recall reads again'
 
 
 @pytest.mark.parametrize('fault', [encrypted._sqlcipher.OperationalError, MemoryError, TypeError])
@@ -286,11 +331,12 @@ def test_native_buffers_report_retained_and_peak_memory(catalog):
     for atom in range(1, 81):
         _put(conn, atom, f'anchor marker{atom}')
     conn.commit()
-    reader = lexical._native().Reader(lexical.Directory(lambda: conn), 80)
+    reader = lexical._native().Reader(lexical.Directory(lambda: conn), 80, lexical.PAGE_CACHE_BYTES)
     retained = reader.resident_bytes
     _rank(conn, ['anchor marker1', 'anchor marker2'], reader=reader)
     assert reader.resident_bytes == retained
-    assert reader.peak_bytes >= retained
+    assert 0 < reader.cached_bytes <= reader.cache_capacity
+    assert reader.peak_bytes >= retained + reader.cached_bytes
 
 
 def test_deep_integrity_checks_native_membership_and_component_bytes(catalog):
