@@ -2,6 +2,7 @@
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from hashlib import sha256
 from threading import Event
 
@@ -9,7 +10,29 @@ import pytest
 
 from daecore.retrieval import dense
 from daecore.retrieval.searcher import _DenseCacheOwner
+from daecore.storage.profiles import _OK_REPORT
 from tests.retrieval.test_dense_codes import _put
+
+
+@pytest.mark.parametrize('unusable', ['keyword', 'dense'])
+def test_preload_warms_each_usable_lane_independently(native_text_searcher, monkeypatch, unusable):
+    searcher = native_text_searcher
+    monkeypatch.setattr(dense, 'DENSE_CACHE', dense._ByteCache(8 << 20))
+    _put(searcher, 'evidence.md', 'independent lane evidence')
+    if unusable == 'keyword':
+        searcher.conn.execute('UPDATE lexical_state SET documents=documents+1')
+        searcher.conn.commit()
+        searcher._drift = replace(_OK_REPORT, bm25_usable=False)
+    else:
+        searcher._drift = replace(_OK_REPORT, dense_usable=False)
+    report = searcher.preload_search_state()
+    kinds = {key[1] for key in dense.DENSE_CACHE._entries}
+    if unusable == 'keyword':
+        assert report['code_blocks'] == report['row_blocks'] == 1
+        assert 'lexical-reader' not in kinds
+    else:
+        assert report is None
+        assert kinds == {'lexical-reader'}
 
 
 @pytest.mark.parametrize('kind', ['lexical-reader', 'rows'])
@@ -38,6 +61,28 @@ def test_a_load_crossing_a_shrink_cannot_restore_the_old_allocation(kind):
     assert cache.get(key, lambda: cache.capacity, lambda _: 1) == 50
 
 
+def test_preload_yields_when_pressure_arrives_between_batches(native_text_searcher, monkeypatch):
+    searcher = native_text_searcher
+    cache = dense._ByteCache(8 << 20)
+    monkeypatch.setattr(dense, 'DENSE_CACHE', cache)
+    _put(searcher, 'warm.md', 'yield to pressure')
+    with searcher.read_snapshot():
+        expected = searcher._dense_retrieve([1., 0., 0.], 1)
+    cache.discard(searcher._dense_cache_owner)
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def snapshot():
+        with searcher.read_snapshot():
+            yield searcher.conn
+
+    report = dense.preload(snapshot, searcher._dense_cache_owner, 3,
+                           on_batch=lambda: cache.resize(1024))
+    assert report['stopped'] and report['row_blocks'] == 0
+    assert not any(key[1] == 'rows' for key in cache._entries)
+    with searcher.read_snapshot():
+        assert searcher._dense_retrieve([1., 0., 0.], 1) == expected
 
 
 def test_a_waiter_retry_cannot_republish_after_its_kind_is_dropped(monkeypatch):

@@ -148,6 +148,9 @@ class ServingContext:
         self._model_primed = False
         self._searcher: SemanticSearcher | None = None
         self._stale_check_done: bool = False
+        # Set once warm-up has sized the search envelope and scheduled the
+        # first preload; a searcher reopened after that warms itself.
+        self._search_warmed: bool = False
         self._delta_embedder = None
         self._delta_embedder_key: tuple | None = None
         self._searcher_generation_token: tuple[int, float, int] | None = None
@@ -375,7 +378,7 @@ class ServingContext:
                         seen.add(id(resource))
                 self._closed = True
                 self._searcher = self._memory_store = self._delta_embedder = self._model = None
-                self._model_primed = False
+                self._model_primed = self._search_warmed = False
                 self._searcher_generation_token = self._delta_embedder_key = None
         pending = []
         for resource in self._pending_close:
@@ -827,6 +830,11 @@ class ServingContext:
                     continue
                 self._searcher = searcher
                 self._searcher_generation_token = opening_token
+                # A generation reopened after warm-up starts with an empty
+                # share of the search cache; warm it again. Warm-up itself
+                # schedules the first searcher's pass once the envelope exists.
+                if self._search_warmed:
+                    self._schedule_search_preload(searcher)
                 return self._searcher
             else:
                 raise RuntimeError(
@@ -1134,8 +1142,56 @@ class ServingContext:
                     file=sys.stderr,
                 )
 
+        self._search_warmed = True
+        self._schedule_search_preload(searcher)
+
         _profile('total', (time.perf_counter() - t_total) * 1000)
 
+    def _schedule_search_preload(self, searcher) -> None:
+        """Warm one searcher's share of the search cache on a background worker.
+
+        Off the request path: a query arriving meanwhile loads what it needs
+        itself and the preload simply finds those entries present. Each
+        searcher gets its own worker, so a generation reopened while the
+        previous preload winds down is warmed too. A daemon already stopping
+        has no first recall left to warm.
+        """
+        if searcher is None or not envconf.get('DAECORE_SEARCH_PRELOAD'):
+            return
+        try:
+            self.run_background(f'daecore-search-preload-{id(searcher)}', lambda: self._preload_search(searcher))
+        except ServingClosed:
+            _profile_state(search_preload_skipped='stopping')
+        except Exception as exc:  # noqa: BLE001 - optional warming cannot refuse a healthy request
+            _profile_state(search_preload_skipped=type(exc).__name__)
+            print(f'daecore: search preload could not start ({exc})', file=sys.stderr)
+
+    def _preload_search(self, searcher) -> None:
+        """Warm sign codes, the keyword reader and resident rows before the first recall."""
+        from daecore.retrieval.searcher import RetrievalStateChanged
+        from daecore.storage.read_pool import ReadPoolUnavailable
+
+        t = time.perf_counter()
+        try:
+            report = searcher.preload_search_state(should_stop=self._stopping.is_set, pace_seconds=0.002)
+        except (RetrievalStateChanged, ReadPoolUnavailable) as exc:
+            # The searcher reloaded or its readers were busy: ordinary daemon
+            # conditions the pass is designed to yield to, not failures.
+            _profile_state(search_preload_skipped=type(exc).__name__)
+            return
+        except (storage.SchemaMismatchError, storage.EmbedderMismatchError, ValueError) as exc:
+            # Preload is a read: the operator's explicit refresh owns repair.
+            _profile_state(search_preload_failed=type(exc).__name__)
+            print(f'daecore: search preload found an invalid index ({exc}); run `daecore refresh --all`.',
+                  file=sys.stderr)
+            return
+        except Exception as exc:  # noqa: BLE001 — availability work; a failure never blocks serving
+            print(f"daecore: search preload failed ({exc})", file=sys.stderr)
+            return
+        _profile('search_preload', (time.perf_counter() - t) * 1000)
+        if report is not None:
+            _profile_state(search_preload_code_blocks=report['code_blocks'], search_preload_row_blocks=report['row_blocks'],
+                           search_preload_resident=report['rows_resident'], search_preload_stopped=report['stopped'])
 
     def _start_background_rebuild(self, reason: str) -> bool:
         started = self.run_background('daecore-rebuild', self._run_automatic_index_build)

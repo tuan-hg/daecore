@@ -25,7 +25,7 @@ from daecore.retrieval.selection import scope_matches
 from daecore.storage.lexical import SWEEP_THREADS_MAX, hamming_distances
 from daecore.storage.read_pool import ReadPoolUnavailable
 from daecore.storage.search_atoms import CODE_BLOCK_ROWS, DENSE_BLOCK_ROWS, code_bytes, sign_codes
-from daecore.storage.vector_encoding import encoded_vector_size, unpack_embeddings
+from daecore.storage.vector_encoding import decode_rows, encoded_vector_size, unpack_embeddings
 
 # The minimum-host envelope is 1.5 GiB and grows with available host memory.
 # Codes for ten million 768-dimensional occurrences need about 0.97 GiB
@@ -445,28 +445,124 @@ def _load_code_block(conn, scope, block, width):
     return _CodeBlock(start, offsets, codes, prefixes)
 
 
-def _load_rows(conn, atom_ids, dimension):
-    """Encoded vectors with their exact-text identity, read once per atom."""
-    found = {}
-    rows = conn.execute(
-        'SELECT v.rowid, v.embedding_ref, a.text_sha256_bytes FROM vec_chunks v '
-        'JOIN search_atoms a INDEXED BY search_atom_hash_lookup ON a.atom_id=v.rowid '
-        'WHERE v.rowid IN (SELECT value FROM json_each(?))', (json.dumps([int(atom) for atom in atom_ids]),),
-    ).fetchall()
+@dataclass(frozen=True)
+class _RowBlock:
+    """One dense block of encoded vectors kept resident for corpora that fit.
+
+    Only the rows the block holds are stored, packed; ``slots`` maps every
+    offset in the block to its packed row, or -1 where the block has none.
+    Rows are decoded on demand with the same arithmetic as the per-row path,
+    so a resident block and a freshly read row score identically.
+    """
+
+    start: int
+    slots: np.ndarray
+    values: np.ndarray
+    peaks: np.ndarray
+    hashes: np.ndarray
+
+    @property
+    def nbytes(self):
+        return self.slots.nbytes + self.values.nbytes + self.peaks.nbytes + self.hashes.nbytes + 256
+
+
+def row_block_bytes(dimension: int) -> int:
+    """Resident bytes per row: one signed byte per dimension, the peak, the hash and its slot."""
+    return dimension + 4 + 32 + 4
+
+
+# Residency keeps every accurate row in the shared cache when codes, rows and
+# masks together leave this fraction of the envelope free for the keyword
+# reader and cold reloads. Preload checks the live ceiling and stops on a
+# shrink. Queries may use surviving blocks but reload only missing head rows.
+RESIDENCY_FRACTION = 0.85
+
+
+def _code_row_bytes(dimension: int) -> int:
+    return code_bytes(dimension) + 6
+
+
+def row_blocks(conn) -> int:
+    """Dense blocks spanned by the stored vectors, gaps included."""
+    last = conn.execute('SELECT max(rowid) FROM vec_chunks').fetchone()[0]
+    return 0 if last is None else int(last) // DENSE_BLOCK_ROWS + 1
+
+
+def resident_codes_bytes(codes: int, code_blocks: int, dimension: int) -> int:
+    """Resident bytes of that many scope codes held in that many code blocks."""
+    return codes * _code_row_bytes(dimension) + code_blocks * 256
+
+
+def codes_resident(codes: int, code_blocks: int, dimension: int, capacity: int | None = None) -> bool:
+    """Whether that many scope codes, in that many blocks, fit the envelope with room to spare."""
+    capacity = DENSE_CACHE.configured if capacity is None else capacity
+    return code_blocks > 0 and resident_codes_bytes(codes, code_blocks, dimension) <= capacity * RESIDENCY_FRACTION
+
+
+def rows_resident(blocks: int, dimension: int, codes_bytes: int, capacity: int | None = None) -> bool:
+    """Whether the accurate rows of that many dense blocks may stay resident beside those code bytes.
+
+    A text shared by several scopes holds one code per scope, so the codes
+    are charged at their measured size, never as one per atom.
+    """
+    capacity = DENSE_CACHE.configured if capacity is None else capacity
+    needed = codes_bytes + blocks * (DENSE_BLOCK_ROWS * row_block_bytes(dimension) + 256)
+    return blocks > 0 and needed <= capacity * RESIDENCY_FRACTION
+
+
+def _vector_rows(conn, rows, dimension):
+    """The stored vectors behind ``(atom, reference, digest)`` rows, in order.
+
+    Vectors of one wrong width are a dimension mismatch between query and
+    index; a missing payload, mixed widths or a digest that is not 32 bytes
+    is index damage.
+    """
     from daecore.storage.index_payloads import payloads
 
     values = payloads(conn).read(row[1] for row in rows)
-    rows = [(row[0], value, row[2]) for row, value in zip(rows, values, strict=True)]
-    widths = {len(payload) for _, payload, _ in rows if isinstance(payload, bytes)}
-    if len(widths) > 1 or any(not isinstance(payload, bytes) for _, payload, _ in rows):
+    widths = {len(payload) for payload in values if isinstance(payload, bytes)}
+    if len(values) != len(rows) or len(widths) > 1 or any(not isinstance(payload, bytes) for payload in values):
         from daecore.storage.profiles import SchemaMismatchError
 
         raise SchemaMismatchError('Index contains malformed vector bytes. Run `daecore refresh --all` to rebuild.')
     if widths and widths != {encoded_vector_size(dimension)}:
         raise ValueError('query and index vector dimensions differ')
-    for atom_id, payload, digest in rows:
-        found[int(atom_id)] = (payload, bytes(digest))
-    return found
+    if any(not isinstance(row[2], bytes) or len(row[2]) != 32 for row in rows):
+        from daecore.storage.profiles import SchemaMismatchError
+
+        raise SchemaMismatchError('Index contains vectors without valid text identities. Run `daecore refresh --all` to rebuild.')
+    return values
+
+
+def _load_row_block(conn, block, dimension):
+    """Every encoded vector of one dense block, with hashes, ready for gathering."""
+    start = block * DENSE_BLOCK_ROWS
+    rows = conn.execute(
+        'SELECT v.rowid, v.embedding_ref, a.text_sha256_bytes FROM vec_chunks v '
+        'JOIN search_atoms a INDEXED BY search_atom_hash_lookup ON a.atom_id=v.rowid '
+        'WHERE v.rowid>=? AND v.rowid<=? ORDER BY v.rowid', (start, start + DENSE_BLOCK_ROWS - 1),
+    ).fetchall()
+    values = _vector_rows(conn, rows, dimension)
+    decoded = np.frombuffer(b''.join(values), dtype=np.dtype([('peak', '<f4'), ('values', 'i1', (dimension,))]))
+    slots = np.full(DENSE_BLOCK_ROWS, -1, dtype=np.int32)
+    slots[[int(row[0]) - start for row in rows]] = np.arange(len(rows), dtype=np.int32)
+    matrix = np.ascontiguousarray(decoded['values'])
+    peaks = np.ascontiguousarray(decoded['peak'])
+    hashes = np.array([row[2] for row in rows], dtype='S32')
+    for value in (slots, matrix, peaks, hashes):
+        value.flags.writeable = False
+    return _RowBlock(start, slots, matrix, peaks, hashes)
+
+
+def _load_rows(conn, atom_ids, dimension):
+    """Encoded vectors with their exact-text identity, read once per atom."""
+    rows = conn.execute(
+        'SELECT v.rowid, v.embedding_ref, a.text_sha256_bytes FROM vec_chunks v '
+        'JOIN search_atoms a INDEXED BY search_atom_hash_lookup ON a.atom_id=v.rowid '
+        'WHERE v.rowid IN (SELECT value FROM json_each(?))', (json.dumps([int(atom) for atom in atom_ids]),),
+    ).fetchall()
+    values = _vector_rows(conn, rows, dimension)
+    return {int(row[0]): (payload, bytes(row[2])) for row, payload in zip(rows, values, strict=True)}
 
 
 def _top(scores, hashes, limit):
@@ -691,22 +787,23 @@ def retrieve(conn, owner, query_embeddings, limit, selection, *, stats=None, eli
     atoms_by_form = [ids[_nearest(conn, distances, ids, head, prefixes=prefixes, hashes=tie_hashes)].tolist()
                      for distances, ids, prefixes in heads]
     wanted = sorted({atom for atoms in atoms_by_form for atom in atoms})
-    rows = _accurate_rows(conn, owner, wanted, dimension, epochs['vectors'])
-    if len(rows) != len(wanted):
-        from daecore.storage.profiles import SchemaMismatchError
-
-        raise SchemaMismatchError('Index contains sign codes without matching vectors. Run `daecore refresh --all` to rebuild.')
-    touched_bytes += sum(_row_size(value) for value in rows.values())
-    if stats is not None:
-        stats['working_set_bytes'] = touched_bytes
-    if owner is not None and observe_capacity:
-        _observe_working_set(owner, touched_bytes, epochs['codes'])
     # One materialization of the accurate rows serves every form. einsum keeps
     # the rescore off BLAS: it must not change process-wide thread settings
     # while ORT and concurrent queries share the host, and the head is small
     # enough that FP32 accumulation without BLAS is not the bottleneck.
-    matrix = unpack_embeddings([rows[atom][0] for atom in wanted], dimension)
-    hashes = np.array([rows[atom][1] for atom in wanted], dtype='S32')
+    # Row blocks exist only once a preload has decided residency for this
+    # owner; before that a block lookup could only miss. The block count is
+    # read again per query (one B-tree descent, under two microseconds)
+    # because a served generation grows in place, through delta updates
+    # and memory projection, and the fit must not outlive that growth.
+    resident = getattr(owner, 'rows_resident', False) and rows_resident(
+        row_blocks(conn), dimension, getattr(owner, 'resident_codes_bytes', 0))
+    matrix, hashes, row_bytes = _head_rows(conn, owner, wanted, dimension, epochs['vectors'], resident=resident)
+    touched_bytes += row_bytes
+    if stats is not None:
+        stats['working_set_bytes'] = touched_bytes
+    if owner is not None and observe_capacity:
+        _observe_working_set(owner, touched_bytes, epochs['codes'])
     position = {atom: index for index, atom in enumerate(wanted)}
     with np.errstate(invalid='ignore', divide='ignore', over='ignore'):
         norms = np.linalg.norm(matrix, axis=1)
@@ -724,17 +821,21 @@ def _row_size(value):
     return len(value[0]) + len(value[1]) + 160
 
 
-def _accurate_rows(conn, owner, atom_ids, dimension, vector_epoch):
-    """Return {atom_id: (encoded vector, text hash)} through the bounded row cache."""
-    if owner is None:
-        return _load_rows(conn, atom_ids, dimension)
-    blocks = sorted({atom // DENSE_BLOCK_ROWS for atom in atom_ids})
+def _block_revisions(conn, blocks):
     revisions = dict(conn.execute(
         'SELECT scope, revision FROM search_scope_revisions WHERE scope IN (SELECT value FROM json_each(?))',
         (json.dumps(['dense-block:' + str(block) for block in blocks]),),
     ))
-    keys = {atom: (owner, 'row', atom, vector_epoch, int(revisions.get('dense-block:' + str(atom // DENSE_BLOCK_ROWS), 0)))
-            for atom in atom_ids}
+    return {block: int(revisions.get('dense-block:' + str(block), 0)) for block in blocks}
+
+
+def _row_block_key(owner, block, vector_epoch, revision):
+    return (owner, 'rows', block, vector_epoch, revision)
+
+
+def _accurate_rows(conn, owner, atom_ids, dimension, vector_epoch, revisions):
+    """Return {atom_id: (encoded vector, text hash)} through the bounded row cache."""
+    keys = {atom: (owner, 'row', atom, vector_epoch, revisions[atom // DENSE_BLOCK_ROWS]) for atom in atom_ids}
     cached = DENSE_CACHE.lookup(keys.values())
     found = {atom: cached[key] for atom, key in keys.items() if key in cached}
     missing = [atom for atom in atom_ids if atom not in found]
@@ -743,3 +844,148 @@ def _accurate_rows(conn, owner, atom_ids, dimension, vector_epoch):
         DENSE_CACHE.store((keys[atom], value, _row_size(value)) for atom, value in loaded.items())
         found.update(loaded)
     return found
+
+
+def _head_rows(conn, owner, wanted, dimension, vector_epoch, *, resident):
+    """Decoded head rows and hashes in ``wanted`` order, plus the bytes they touched.
+
+    ``wanted`` is the sorted union of the forms' heads. Resident blocks serve
+    the atoms they hold; every other atom takes the
+    per-row cache path, so a query never loads a whole block on its own.
+    Background preload fills the blocks when residency applies.
+    """
+    if not wanted:
+        return np.empty((0, dimension), dtype='<f4'), np.empty(0, dtype='S32'), 0
+    if owner is None:
+        rows = _load_rows(conn, wanted, dimension)
+        _require_complete(rows, wanted)
+        return (unpack_embeddings([rows[atom][0] for atom in wanted], dimension),
+                np.array([rows[atom][1] for atom in wanted], dtype='S32'),
+                sum(_row_size(value) for value in rows.values()))
+    revisions = _block_revisions(conn, sorted({atom // DENSE_BLOCK_ROWS for atom in wanted}))
+    matrix = np.empty((len(wanted), dimension), dtype='<f4')
+    hashes = np.empty(len(wanted), dtype='S32')
+    touched = 0
+    remaining_positions = np.arange(len(wanted))
+    if resident:
+        keys = {block: _row_block_key(owner, block, vector_epoch, revision) for block, revision in revisions.items()}
+        found = DENSE_CACHE.lookup(keys.values())
+        blocks = {block: found[key] for block, key in keys.items() if key in found}
+        if blocks:
+            atoms = np.asarray(wanted, dtype=np.int64)
+            served = np.zeros(len(wanted), dtype=bool)
+            for value in blocks.values():
+                first, last = np.searchsorted(atoms, (value.start, value.start + DENSE_BLOCK_ROWS))
+                slots = value.slots[atoms[first:last] - value.start]
+                if (slots < 0).any():
+                    from daecore.storage.profiles import SchemaMismatchError
+
+                    raise SchemaMismatchError('Index contains sign codes without matching vectors. Run `daecore refresh --all` to rebuild.')
+                matrix[first:last] = decode_rows(value.values[slots], value.peaks[slots])
+                hashes[first:last] = value.hashes[slots]
+                served[first:last] = True
+                touched += int(last - first) * row_block_bytes(dimension)
+            remaining_positions = np.flatnonzero(~served)
+    remaining = [wanted[int(position)] for position in remaining_positions]
+    if remaining:
+        rows = _accurate_rows(conn, owner, remaining, dimension, vector_epoch, revisions)
+        _require_complete(rows, remaining)
+        matrix[remaining_positions] = unpack_embeddings([rows[atom][0] for atom in remaining], dimension)
+        hashes[remaining_positions] = np.array([rows[atom][1] for atom in remaining], dtype='S32')
+        touched += sum(_row_size(value) for value in rows.values())
+    return matrix, hashes, touched
+
+
+def _require_complete(rows, wanted):
+    if len(rows) != len(wanted):
+        from daecore.storage.profiles import SchemaMismatchError
+
+        raise SchemaMismatchError('Index contains sign codes without matching vectors. Run `daecore refresh --all` to rebuild.')
+
+
+# Blocks preloaded under one snapshot: short enough that the pass never holds
+# a read transaction long, few enough pool turns that it does not crowd
+# concurrent recalls.
+PRELOAD_BATCH_BLOCKS = 16
+
+
+def preload(snapshot, owner, dimension, *, should_stop=None, on_batch=None):
+    """Fill the shared cache for one reader ahead of its first query.
+
+    Loads every scope's code blocks when they fit the live envelope
+    and, when the stored rows fit beside them, every accurate row block.
+    Blocks load in short batches, each under its own snapshot from
+    ``snapshot()``, so the pass never holds one read transaction for its
+    whole duration and an entry always carries the revision it was read at.
+    The pass ends between batches when ``should_stop`` says so or the owner
+    retires or the ceiling shrinks; ``on_batch`` runs after each batch, for pacing. Returns
+    content-free counts.
+    """
+    should_stop = should_stop or (lambda: False)
+    report = {'code_blocks': 0, 'row_blocks': 0, 'codes_resident': False, 'rows_resident': False, 'stopped': False}
+    width = code_bytes(dimension)
+    initial_capacity = DENSE_CACHE.capacity
+
+    def stopped():
+        report['stopped'] = should_stop() or owner.retired or DENSE_CACHE.capacity < initial_capacity
+        return report['stopped']
+
+    with snapshot() as conn:
+        _, directory = _directory(conn)
+        pairs = sorted((block, scope) for scope in directory for block in directory[scope])
+        coded = int(conn.execute('SELECT count(*) FROM search_scope_codes').fetchone()[0])
+        resident_codes = resident_codes_bytes(coded, len(pairs), dimension)
+        report['codes_resident'] = codes_resident(coded, len(pairs), dimension, initial_capacity)
+        stored = row_blocks(conn)
+        report['rows_resident'] = report['codes_resident'] and rows_resident(stored, dimension, resident_codes, initial_capacity)
+        blocks = stored if report['rows_resident'] else 0
+    # A pass told to stop before its first batch reports the stop and
+    # leaves the owner on the per-row path.
+    if stopped():
+        return report
+    owner.rows_resident = report['rows_resident']
+    owner.resident_codes_bytes = resident_codes
+
+    def batches(items):
+        for start in range(0, len(items), PRELOAD_BATCH_BLOCKS):
+            if stopped():
+                return
+            yield items[start:start + PRELOAD_BATCH_BLOCKS]
+            if on_batch is not None:
+                on_batch()
+
+    def counted(loader, counter):
+        # A block already present is found, not loaded; only loads count.
+        def load():
+            value = loader()
+            report[counter] += 1
+            return value
+        return load
+
+    for batch in batches(pairs if report['codes_resident'] else []):
+        with snapshot() as conn:
+            epochs, directory = _directory(conn)
+            for block, scope in batch:
+                if stopped():
+                    return report
+                revision = directory.get(scope, {}).get(block)
+                if revision is not None:
+                    DENSE_CACHE.get(
+                        (owner, 'codes', scope, block, epochs['codes'], revision),
+                        counted(lambda conn=conn, scope=scope, block=block: _load_code_block(conn, scope, block, width),
+                                'code_blocks'),
+                        lambda value: value.nbytes,
+                    )
+    for batch in batches(list(range(blocks))):
+        with snapshot() as conn:
+            epochs, _ = _directory(conn)
+            revisions = _block_revisions(conn, batch)
+            for block in batch:
+                if stopped():
+                    return report
+                DENSE_CACHE.get(
+                    _row_block_key(owner, block, epochs['vectors'], revisions[block]),
+                    counted(lambda conn=conn, block=block: _load_row_block(conn, block, dimension), 'row_blocks'),
+                    lambda value: value.nbytes,
+                )
+    return report

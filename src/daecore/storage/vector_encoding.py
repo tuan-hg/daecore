@@ -52,6 +52,17 @@ def pack_embedding(values) -> bytes:
     return struct.pack('<f', peak) + encoded.tobytes()
 
 
+def decode_rows(values, peaks):
+    """Signed-byte rows with their float32 peaks to one float32 matrix: the one decoding arithmetic."""
+    import numpy as np
+
+    matrix = values.astype('<f4')
+    matrix /= 127
+    with np.errstate(invalid='ignore', over='ignore'):
+        matrix *= peaks[:, None]
+    return matrix
+
+
 def unpack_embeddings(payloads, dimension: int):
     """Decode a bounded batch into one contiguous float32 matrix.
 
@@ -67,11 +78,7 @@ def unpack_embeddings(payloads, dimension: int):
     rows = np.frombuffer(b''.join(payloads), dtype=np.dtype([
         ('peak', '<f4'), ('values', 'i1', (dimension,)),
     ]))
-    matrix = rows['values'].astype('<f4')
-    matrix /= 127
-    with np.errstate(invalid='ignore', over='ignore'):
-        matrix *= rows['peak'][:, None]
-    return matrix
+    return decode_rows(rows['values'], rows['peak'])
 
 
 def unpack_embedding(payload: bytes):

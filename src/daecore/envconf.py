@@ -234,6 +234,12 @@ _REGISTRY: dict[str, EnvVar] = {
         'Search cache envelope in MiB; 0 = derive from host memory with a 1,536 MiB floor',
         OwnerCategory.SEARCH,
     ),
+    'DAECORE_SEARCH_PRELOAD': EnvVar(
+        'DAECORE_SEARCH_PRELOAD', bool, True,
+        'Warm sign codes, the keyword reader and resident vector rows in the background after the '
+        'daemon starts, so the first recall does not pay their load',
+        OwnerCategory.SEARCH,
+    ),
     'DAECORE_EMBED_BATCH_SIZE': EnvVar(
         'DAECORE_EMBED_BATCH_SIZE', int, 64,
         'Embedder batch size', OwnerCategory.SEARCH,

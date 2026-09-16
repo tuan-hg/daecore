@@ -61,6 +61,12 @@ class RetrievalStateChanged(RuntimeError):
 @dataclass(eq=False)
 class _DenseCacheOwner:
     retired: bool = False
+    # Set by the preload once it decides row residency; until then queries
+    # take the per-row path instead of probing blocks that cannot exist.
+    rows_resident: bool = False
+    # The resident sign-code bytes the preload measured, charged beside the
+    # rows whenever a query re-checks the fit against the grown block count.
+    resident_codes_bytes: int = 0
     capacity: dict = field(default_factory=dict)
 
 
@@ -396,6 +402,45 @@ class SemanticSearcher:
         from daecore.retrieval.dense import capacity_snapshot
 
         return capacity_snapshot(self._dense_cache_owner)
+
+    def preload_search_state(self, *, should_stop=None, pace_seconds=0.0):
+        """Warm this reader's share of the search cache before the first query.
+
+        Blocks load in short batches, each under its own read snapshot, so
+        the pass never holds one WAL snapshot open for its whole duration, and
+        every entry takes the query path's key at the revision it was read.
+        The pass ends early when this searcher reloads or closes. Returns
+        content-free counts, or None when the dense lane is unusable.
+        """
+        if self.conn is None:
+            return None
+        import time
+        from contextlib import contextmanager
+
+        from daecore.retrieval import dense, lexical
+
+        should_stop = should_stop or (lambda: False)
+
+        def pace():
+            if pace_seconds > 0:
+                time.sleep(pace_seconds)
+
+        @contextmanager
+        def snapshot():
+            with self.read_snapshot():
+                yield self.conn
+
+        with self.read_snapshot():
+            local = self._query_connections
+            owner = local.dense_owner
+            if self._drift is None or self._drift.bm25_usable:
+                lexical._reader(lambda: local.connection, owner)
+            if self._drift is not None and not self._drift.dense_usable:
+                return None
+            dimension = int(storage.get_meta(self.conn, 'embedder_dim') or 0)
+            if dimension <= 0:
+                return None
+        return dense.preload(snapshot, owner, dimension, should_stop=should_stop, on_batch=pace)
 
 
     # ------------------------------------------------------------------
