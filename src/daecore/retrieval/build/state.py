@@ -860,8 +860,11 @@ def _corpus_payload_membership(conn: sqlite3.Connection) -> Iterable[str]:
             f"SELECT {columns} FROM {table} {predicate} ORDER BY id"
         )
         for row in rows:
+            # Digest bytes are bound as their hex form, the identity a row
+            # exposes and the one the JSON payload can carry.
             payload = json.dumps(
-                [row[column] for column in CHUNK_COLUMNS],
+                [value.hex() if isinstance(value, bytes) else value
+                 for value in (row[column] for column in CHUNK_COLUMNS)],
                 ensure_ascii=False,
                 separators=(",", ":"),
             )

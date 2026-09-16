@@ -38,7 +38,7 @@ from daecore.retrieval.build.state import (
     verify_stage_membership,
 )
 from daecore.retrieval.build.vectors import BuildCancelled
-from daecore.storage.schema import FACET_STAMP_COLUMNS
+from daecore.storage.schema import FACET_STAMP_COLUMNS, digest_bytes
 
 # One planning batch targets this many rows but always extends to the end of
 # the current source file (see module docstring).
@@ -49,6 +49,14 @@ _ROW_COLUMNS = (
     "workspace_id, parent_id, passage_content_hash, parent_content_hash, "
     "passage_count"
 )
+
+
+def _passage_digest(value: str) -> bytes | None:
+    """The stored form of one passage hash; a value that is not one matches no row, as before."""
+    try:
+        return digest_bytes("passage_content_hash", value)
+    except ValueError:
+        return None
 
 
 @dataclass
@@ -104,7 +112,7 @@ def facet_cache_for_window(
         str(group[0].get("passage_content_hash") or "")
         for group in groups
     ]
-    parent_hashes = [value for value in parent_hashes if value]
+    parent_hashes = [digest for digest in map(_passage_digest, parent_hashes) if digest is not None]
     parent_placeholders = ",".join("?" for _ in parent_hashes)
     out = {}
     for source in (serving,):
@@ -133,7 +141,7 @@ def facet_cache_for_window(
                     "tau_version, content_ref, source_path, section_path, workspace_id "
                     "FROM chunks WHERE classifier_version IS NOT NULL "
                     "AND workspace_id = ? AND passage_count = 1 "
-                    f"AND parent_content_hash IN ({parent_placeholders})",
+                    f"AND parent_content_hash_bytes IN ({parent_placeholders})",
                     (workspace_id, *parent_hashes),
                 ).fetchall()
                 parent_rows = source.execute(
@@ -141,7 +149,7 @@ def facet_cache_for_window(
                     "tau_version, content_ref, source_path, section_path, workspace_id "
                     "FROM chunk_parents WHERE classifier_version IS NOT NULL "
                     "AND workspace_id = ? "
-                    f"AND parent_content_hash IN ({parent_placeholders})",
+                    f"AND parent_content_hash_bytes IN ({parent_placeholders})",
                     (workspace_id, *parent_hashes),
                 ).fetchall()
             except Exception:

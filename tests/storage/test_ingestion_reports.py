@@ -110,7 +110,7 @@ def test_current_schema_creates_generation_report_tables(tmp_path):
         assert storage.get_meta(conn, "schema_version") == str(storage.SCHEMA_VERSION)
         # Pinned so a schema move forces this test to be re-read rather than
         # carried forward on whatever the code declares.
-        assert storage.SCHEMA_VERSION == 24
+        assert storage.SCHEMA_VERSION == 25
     finally:
         conn.close()
 

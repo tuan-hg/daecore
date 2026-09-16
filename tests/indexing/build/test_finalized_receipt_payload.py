@@ -123,8 +123,8 @@ def test_finalized_receipt_rejects_changed_parent_payload(tmp_path: Path) -> Non
     conn = storage.open_db(path)
     try:
         conn.execute(
-            "UPDATE chunk_parents SET content_ref = ?,content_length=15 WHERE id = ?",
-            (conn.payloads.stage(b'tampered parent').hex(), parent_id),
+            "UPDATE chunk_parents SET content_ref_bytes = ?,content_length=15 WHERE id = ?",
+            (conn.payloads.stage(b'tampered parent'), parent_id),
         )
         conn.commit()
     finally:

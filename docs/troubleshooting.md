@@ -51,7 +51,7 @@ For an interactive purge, omit both flags and type `PURGE` when prompted.
 
 ### Index uses the retired vector storage
 
-Index schema 24 keeps generation metadata separate from shared encrypted text,
+Index schema 25 keeps generation metadata separate from shared encrypted text,
 vectors and keyword pages. Each vector remains a float32 scale followed by one
 signed byte per dimension. An older
 index must be rebuilt; its vectors cannot be reused by

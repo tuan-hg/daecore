@@ -10,14 +10,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.storage.model_policy import EMBED_DIM
-from daecore.storage.schema import CHUNK_COLUMNS, SCHEMA_VERSION
+from daecore.storage.schema import CHUNK_COLUMNS, CHUNK_DIGEST_COLUMNS, SCHEMA_VERSION
 
-CURRENT_CHUNK_COLUMNS = frozenset(CHUNK_COLUMNS)
+CURRENT_CHUNK_COLUMNS = frozenset((*CHUNK_COLUMNS, *CHUNK_DIGEST_COLUMNS))
 PARENT_GEOMETRY_COLUMNS = frozenset({
     "geometry_version",
     "parent_id",
-    "parent_qrel_target_id",
-    "parent_content_hash",
+    "parent_qrel_target_id_bytes",
+    "parent_content_hash_bytes",
     "passage_ordinal",
     "passage_count",
 })
@@ -76,22 +76,20 @@ class EmbedderMismatchError(RuntimeError):
     """
 
 
-def _table_column_diff(
+def chunk_column_diff(
     cur: sqlite3.Cursor,
-    table: str,
-    expected_columns: frozenset[str] = CURRENT_CHUNK_COLUMNS,
+    table: str = 'chunks',
 ) -> tuple[list[str], list[str]]:
+    """Required columns absent or in the wrong storage mode, and extra names."""
     if table not in {"chunks", "chunk_parents"}:
         raise ValueError(f"unsupported chunk table: {table!r}")
-    actual = {row[1] for row in cur.execute(f"PRAGMA table_info({table})")}
+    # Generated hex identities are part of the read contract too.
+    actual = {row[1]: row[6] for row in cur.execute(f"PRAGMA table_xinfo({table})")}
     return (
-        sorted(expected_columns - actual),
-        sorted(actual - expected_columns),
+        sorted(name for name in CURRENT_CHUNK_COLUMNS
+               if actual.get(name) != (2 if name in CHUNK_DIGEST_COLUMNS else 0)),
+        sorted(actual.keys() - CURRENT_CHUNK_COLUMNS),
     )
-
-
-def _chunk_column_diff(cur: sqlite3.Cursor) -> tuple[list[str], list[str]]:
-    return _table_column_diff(cur, "chunks")
 
 
 def _geometry_contract_faults(conn: sqlite3.Connection) -> list[str]:
@@ -164,7 +162,7 @@ def verify_schema(
             f'this daecore expects v{SCHEMA_VERSION}. Run `daecore refresh --all` to rebuild.'
         )
 
-    missing_columns, unexpected_columns = _chunk_column_diff(cur)
+    missing_columns, unexpected_columns = chunk_column_diff(cur)
     if missing_columns or unexpected_columns:
         raise SchemaMismatchError(
             'Index chunks columns do not match the current schema '
@@ -181,7 +179,7 @@ def verify_schema(
         raise SchemaMismatchError(
             "Index has no chunk_parents table. Run `daecore refresh --all` to rebuild."
         )
-    missing_parent_columns, unexpected_parent_columns = _table_column_diff(cur, "chunk_parents")
+    missing_parent_columns, unexpected_parent_columns = chunk_column_diff(cur, "chunk_parents")
     if missing_parent_columns or unexpected_parent_columns:
         raise SchemaMismatchError(
             "Index chunk_parents columns do not match the current schema "
@@ -353,7 +351,7 @@ def check_version_drift(
     # returns between them — the two lane flags below are derived from the
     # COMPLETE set, never from just whichever condition happens to be
     # checked first.
-    missing_columns, unexpected_columns = _chunk_column_diff(cur)
+    missing_columns, unexpected_columns = chunk_column_diff(cur)
     if missing_columns or unexpected_columns:
         return DriftReport(
             'schema-columns', 'fail', False, False, True,
@@ -371,7 +369,7 @@ def check_version_drift(
             "Index has no chunk_parents table; refusing the incomplete current "
             "layout. Run `daecore refresh --all` to rebuild.",
         )
-    missing_parent_columns, unexpected_parent_columns = _table_column_diff(
+    missing_parent_columns, unexpected_parent_columns = chunk_column_diff(
         cur, "chunk_parents",
     )
     if missing_parent_columns or unexpected_parent_columns:

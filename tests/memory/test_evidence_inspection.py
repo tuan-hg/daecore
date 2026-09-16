@@ -37,6 +37,7 @@ def _config(root):
 @pytest.fixture
 def _index_conn(tmp_path):
     from daecore import storage
+    from daecore.storage.schema import digest_column
 
     connections = []
 
@@ -49,7 +50,12 @@ def _index_conn(tmp_path):
         # Text still crosses the real encrypted shared-payload boundary.
         conn.initialize_payloads()
         integer_columns = {'passage_ordinal', 'passage_count', 'created_at', 'updated_at', 'provisional'}
-        columns = ','.join(f'{name} {"INTEGER" if name in integer_columns else "TEXT"}' for name in storage.CHUNK_COLUMNS)
+        digest_columns = {digest_column(name): name for name in storage.CHUNK_DIGEST_COLUMNS}
+        columns = ','.join(
+            f'{name} BLOB, {digest_columns[name]} TEXT GENERATED ALWAYS AS (lower(hex({name}))) VIRTUAL'
+            if name in digest_columns else f'{name} {"INTEGER" if name in integer_columns else "TEXT"}'
+            for name in storage.CHUNK_COLUMNS
+        )
         conn.execute(f'CREATE TABLE chunks ({columns})')
         conn.execute(f'CREATE TABLE chunk_parents ({columns})')
         for original in rows:
@@ -57,6 +63,9 @@ def _index_conn(tmp_path):
             content = row.pop('content')
             row['content_ref'] = conn.payloads.stage(content.encode('utf-8')).hex()
             row['content_length'] = len(content)
+            for name in storage.CHUNK_DIGEST_COLUMNS:
+                if name in row:
+                    row[digest_column(name)] = bytes.fromhex(row.pop(name))
             columns = ', '.join(row)
             placeholders = ', '.join('?' * len(row))
             conn.execute(f'INSERT INTO chunks ({columns}) VALUES ({placeholders})', tuple(row.values()))
@@ -321,7 +330,7 @@ def test_corpus_inspection_returns_exact_occurrence_and_context(_index_conn):
             'content_types': '["decision"]',
             'facet_posteriors': '{"decision": 0.9}',
             'classifier_version': 'clf-x', 'tau_version': 'tau-x',
-            'passage_content_hash': 'hash-a', 'parent_id': None,
+            'passage_content_hash': 'a1' * 32, 'parent_id': None,
         },
         {
             'id': sibling_id, 'content': 'sibling section text',
@@ -335,7 +344,7 @@ def test_corpus_inspection_returns_exact_occurrence_and_context(_index_conn):
     assert payload['lane'] == 'source_projection'
     occurrence = payload['occurrence']
     assert occurrence['content'] == 'exact occurrence text'
-    assert occurrence['identities']['passage_content_hash'] == 'hash-a'
+    assert occurrence['identities']['passage_content_hash'] == 'a1' * 32
     assert occurrence['facet_posteriors'] == {'decision': 0.9}
     assert payload['lineage'] is None
     sibling_ids = [s['chunk_id'] for s in payload['context']['siblings']]
@@ -364,8 +373,8 @@ def test_corpus_inspection_hydrates_parent_and_passage_siblings(_index_conn):
         },
     ])
     conn.execute(
-        'INSERT INTO chunk_parents (id, content_ref, content_length) VALUES (?, ?, ?)',
-        (parent_id, conn.payloads.stage(b'the retained canonical parent body').hex(), len('the retained canonical parent body')),
+        'INSERT INTO chunk_parents (id, content_ref_bytes, content_length) VALUES (?, ?, ?)',
+        (parent_id, conn.payloads.stage(b'the retained canonical parent body'), len('the retained canonical parent body')),
     )
 
     payload = inspect_memory(first_id, index_conn=conn)
@@ -397,8 +406,8 @@ def test_corpus_context_is_the_neighbourhood_not_the_document_opening(parented, 
     ]
     conn = _index_conn(rows)
     conn.execute(
-        'INSERT INTO chunk_parents (id, content_ref, content_length) VALUES (?, ?, ?)',
-        (parent_id, conn.payloads.stage(b'the retained canonical parent body').hex(), len('the retained canonical parent body')),
+        'INSERT INTO chunk_parents (id, content_ref_bytes, content_length) VALUES (?, ?, ?)',
+        (parent_id, conn.payloads.stage(b'the retained canonical parent body'), len('the retained canonical parent body')),
     )
 
     payload = inspect_memory(passage_ids[30], index_conn=conn)
@@ -422,7 +431,7 @@ def test_source_context_never_mixes_equal_paths_from_other_workspaces(parented, 
     for index, (reference, workspace) in enumerate(((target, 'a'), (foreign, 'b'), (sibling, 'a'))):
         rows.append({'id': reference, 'content': f'{workspace} passage {index}',
                      'source': 'docs', 'source_path': 'docs/same.md', 'workspace_id': workspace,
-                     'source_uid': 'source-' + workspace, 'origin': 'declared', 'passage_ordinal': index,
+                     'source_uid': workspace.encode().hex() * 32, 'origin': 'declared', 'passage_ordinal': index,
                      **({'parent_id': corp_ref('same-parent')} if parented else {})})
     conn = _index_conn(rows)
     try:

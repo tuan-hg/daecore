@@ -9,18 +9,9 @@ from tests._helpers.chunks import VECTOR_REFERENCE_DDL
 
 
 def _current_chunks_ddl() -> str:
-    column_types = {
-        'id': 'TEXT PRIMARY KEY',
-        'facet_confidence': 'REAL',
-        'provisional': 'INTEGER',
-        'created_at': 'INTEGER',
-        'updated_at': 'INTEGER',
-    }
-    columns = ', '.join(
-        f'{name} {column_types.get(name, "TEXT")}'
-        for name in storage.CHUNK_COLUMNS
-    )
-    return f'CREATE TABLE chunks ({columns}); CREATE TABLE chunk_parents ({columns})'
+    from daecore.storage.schema import chunks_ddl
+
+    return chunks_ddl('chunks') + ';' + chunks_ddl('chunk_parents')
 
 
 @pytest.fixture(autouse=True)
@@ -145,11 +136,10 @@ class VerifySchemaTests(unittest.TestCase):
     def test_verify_does_not_drop_chunks(self):
         """The whole point: a failed verify must leave the corpus intact."""
         self._build_minimal_schema()
-        reference = self.conn.payloads.stage(b'body').hex()
-        self.conn.execute('''
-            INSERT INTO chunks (id, source, content_ref, content_length, created_at, updated_at)
-            VALUES ('a', 'docs', ?, 4, 0, 0)
-        ''', (reference,))
+        from tests._helpers.chunks import make_chunk, project_chunks
+
+        chunk = project_chunks([make_chunk('body', source='docs')], source_name='docs')[0]
+        storage.insert_chunk(self.conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=0)
         self.conn.commit()
         # Force a mismatch by mutating the version meta.
         storage.set_meta(self.conn, 'schema_version', '999')

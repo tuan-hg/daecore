@@ -437,6 +437,7 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
     parent_id = _row_get(row, 'parent_id')
     workspace_id = _row_get(row, 'workspace_id')
     source_uid = _row_get(row, 'source_uid')
+    source_uid = bytes.fromhex(source_uid) if source_uid else None
     chunk_id = str(row['id'])
     if parent_id and str(parent_id) != chunk_id:
         try:
@@ -458,7 +459,7 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
         try:
             siblings = index_conn.execute(
                 'SELECT id, passage_ordinal, content_ref FROM chunks '
-                'WHERE parent_id = ? AND workspace_id IS ? AND source_uid IS ? '
+                'WHERE parent_id = ? AND workspace_id IS ? AND source_uid_bytes IS ? '
                 'AND id != ? AND memory_id IS NULL '
                 'ORDER BY (passage_ordinal IS NULL), '
                 'ABS(passage_ordinal - ?), passage_ordinal LIMIT ?',
@@ -493,7 +494,7 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
         try:
             neighbors = index_conn.execute(
                 'SELECT rowid, id, section_path, content_ref FROM chunks '
-                'WHERE source_path = ? AND workspace_id IS ? AND source_uid IS ? '
+                'WHERE source_path = ? AND workspace_id IS ? AND source_uid_bytes IS ? '
                 'AND id != ? AND memory_id IS NULL '
                 'ORDER BY ABS(rowid - ?), rowid LIMIT ?',
                 (str(source_path), workspace_id, source_uid, chunk_id, target_rowid, _SIBLING_LIMIT),

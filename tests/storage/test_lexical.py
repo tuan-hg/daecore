@@ -18,8 +18,10 @@ def catalog(tmp_path):
     path = tmp_path / 'index.enc'
     key = bytes(range(32))
     conn = open_db(path, encryption_key=key)
-    conn.execute('CREATE TABLE search_atoms(atom_id INTEGER PRIMARY KEY, text_sha256 TEXT NOT NULL, content_length INTEGER NOT NULL)')
-    conn.execute('CREATE INDEX search_atom_hash_lookup ON search_atoms(atom_id,text_sha256)')
+    conn.execute('CREATE TABLE search_atoms(atom_id INTEGER PRIMARY KEY, text_sha256_bytes BLOB NOT NULL, '
+                 'text_sha256 TEXT GENERATED ALWAYS AS (lower(hex(text_sha256_bytes))) VIRTUAL, '
+                 'content_length INTEGER NOT NULL)')
+    conn.execute('CREATE INDEX search_atom_hash_lookup ON search_atoms(atom_id,text_sha256_bytes)')
     lexical.initialize(conn)
     conn.execute(f'CREATE TRIGGER atom_insert AFTER INSERT ON search_atoms BEGIN {lexical.INSERT_BODY} END')
     conn.execute(f'CREATE TRIGGER atom_delete AFTER DELETE ON search_atoms BEGIN {lexical.DELETE_BODY} END')
@@ -32,7 +34,8 @@ def catalog(tmp_path):
 
 def _put(conn, atom, content, *, digest=None):
     conn.payloads.stage(content.encode())
-    conn.execute('INSERT INTO search_atoms VALUES(?,?,?)', (atom, digest or hashlib.sha256(content.encode()).hexdigest(), len(content)))
+    conn.execute('INSERT INTO search_atoms VALUES(?,?,?)',
+                 (atom, bytes.fromhex(digest) if digest else hashlib.sha256(content.encode()).digest(), len(content)))
 
 
 def test_unfinished_keyword_tail_cannot_escape_its_transaction(catalog):

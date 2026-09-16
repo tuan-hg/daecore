@@ -36,6 +36,7 @@ from daecore.retrieval.resource_budget import INDEX_PAGE_CACHE_KIB
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage import decode_content_types, decode_posteriors
 from daecore.storage.encrypted import DB_ERRORS, DB_OPERATIONAL_ERRORS
+from daecore.storage.schema import drop_digest_storage
 
 
 class SearchResults(list):
@@ -777,13 +778,14 @@ class SemanticSearcher:
             return {}, None
         placeholders = ','.join('?' for _ in atom_ids)
         rows = self.conn.execute(
-            f'SELECT atom_id, text_sha256 FROM search_atoms WHERE atom_id IN ({placeholders})',
+            'SELECT atom_id, text_sha256_bytes FROM search_atoms INDEXED BY search_atom_hash_lookup '
+            f'WHERE atom_id IN ({placeholders})',
             tuple(atom_ids),
         ).fetchall()
-        from daecore.storage.index_payloads import read_texts
+        from daecore.storage.index_payloads import read_text_payloads
 
-        texts = read_texts(self.conn, (row[1] for row in rows))
-        by_id = {int(row[0]): (str(row[1]), text) for row, text in zip(rows, texts, strict=True)}
+        texts = read_text_payloads(self.conn, (row[1] for row in rows))
+        by_id = {int(row[0]): (row[1].hex(), text) for row, text in zip(rows, texts, strict=True)}
         if len(by_id) != len(atom_ids):
             raise RuntimeError('ranked search text is missing from its query snapshot')
         passages = [by_id[atom_id][1] for atom_id in atom_ids]
@@ -825,15 +827,17 @@ class SemanticSearcher:
         if not atom_ids or self.conn is None:
             return []
         selected = selection if selection is not None else ChunkSelection()
-        from daecore.storage.index_payloads import read_texts
+        from daecore.storage.index_payloads import read_text_payloads
 
         placeholders = ','.join('?' for _ in atom_ids)
         atoms = self.conn.execute(
-            f'SELECT atom_id,text_sha256 FROM search_atoms WHERE atom_id IN ({placeholders})',
+            'SELECT atom_id,text_sha256_bytes FROM search_atoms INDEXED BY search_atom_hash_lookup '
+            f'WHERE atom_id IN ({placeholders})',
             tuple(int(atom) for atom in atom_ids),
         ).fetchall()
-        texts = read_texts(self.conn, (row[1] for row in atoms))
+        texts = read_text_payloads(self.conn, (row[1] for row in atoms))
         text_by_atom = {int(row[0]): text for row, text in zip(atoms, texts, strict=True)}
+        digest_by_atom = {int(row[0]): row[1] for row in atoms}
         if len(text_by_atom) != len(set(atom_ids)):
             raise RuntimeError('ranked search text is missing from its query snapshot')
         result = []
@@ -863,22 +867,23 @@ class SemanticSearcher:
             ids = [row['id'] for row in references]
             placeholders = ','.join('?' for _ in ids)
             by_id = {row['id']: row for row in self.conn.execute(
-                'SELECT c.rowid AS chunk_rowid, c.*, a.text_sha256 FROM chunks c '
-                'JOIN search_atoms a ON a.atom_id=? '
+                'SELECT c.rowid AS chunk_rowid, c.* FROM chunks c '
                 f'WHERE c.id IN ({placeholders}) AND ({selected.sql})',
-                (int(atom_id), *ids, *selected.parameters),
+                (*ids, *selected.parameters),
             )}
             if len(by_id) != len(ids):
                 raise RuntimeError('ranked search text has no eligible canonical occurrence')
             rows = [by_id[chunk_id] for chunk_id in ids]
-            if any(row['content_ref'] != row['text_sha256'] for row in rows):
+            digest = digest_by_atom[int(atom_id)]
+            if any(row['content_ref_bytes'] != digest for row in rows):
                 raise RuntimeError('ranked search text differs from its canonical occurrence')
             count = int(self.conn.execute(
                 'SELECT count(*) FROM search_occurrences c '
                 f'WHERE c.atom_id=? AND ({selected.sql})', (int(atom_id), *selected.parameters),
             ).fetchone()[0])
-            representative = dict(rows[0])
+            representative = drop_digest_storage(dict(rows[0]))
             representative.pop('content_ref')
+            representative['text_sha256'] = digest.hex()
             representative['content'] = text_by_atom[int(atom_id)]
             representative['rowid'] = int(atom_id)
             representative['provenance_count'] = count
@@ -1012,7 +1017,7 @@ class SemanticSearcher:
                             'c.memory_id IS NULL OR EXISTS ('
                             'SELECT 1 FROM canonical_memory.record_queries r '
                             'WHERE r.id=c.memory_id AND (' + eligible + ') '
-                            'AND r.content_sha256=(SELECT a.text_sha256 '
+                            'AND r.content_sha256=(SELECT lower(hex(a.text_sha256_bytes)) '
                             'FROM chunk_search_atoms reference JOIN search_atoms a '
                             'INDEXED BY search_atom_hash_lookup ON a.atom_id=reference.atom_id '
                             'WHERE reference.chunk_id=c.id))', parameters,
@@ -1045,9 +1050,9 @@ class SemanticSearcher:
                                     # no new text enters the candidate set.
                                     corpus_selection = selected & ChunkSelection.corpus()
                                     atom = self.conn.execute(
-                                        'SELECT atom_id FROM search_atoms WHERE text_sha256=? AND '
+                                        'SELECT atom_id FROM search_atoms WHERE text_sha256_bytes=? AND '
                                         + corpus_selection.atom_predicate('search_atoms.atom_id'),
-                                        (row['search_text_id'], *corpus_selection.parameters),
+                                        (bytes.fromhex(row['search_text_id']), *corpus_selection.parameters),
                                     ).fetchone()
                                     corpus_rows = self._fetch_rows(
                                         [atom[0]], selection=corpus_selection,

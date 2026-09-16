@@ -10,9 +10,10 @@ import sqlite3
 
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.storage.model_policy import EMBED_DIM
-from daecore.storage.profiles import SchemaMismatchError
+from daecore.storage.profiles import SchemaMismatchError, chunk_column_diff
 from daecore.storage.schema import (
     CHUNK_COLUMNS,
+    CHUNK_DIGEST_COLUMNS,
     FACET_STAMP_COLUMNS,
     INGESTION_REPORT_ENTRIES_DDL,
     INGESTION_REPORT_PATH_INDEX_DDL,
@@ -20,6 +21,8 @@ from daecore.storage.schema import (
     PROJECTION_IDENTITY_SCHEMA,
     SCHEMA_VERSION,
     chunks_ddl,
+    digest_bytes,
+    digest_column,
 )
 from daecore.storage.search_atoms import (
     bind_chunk_text,
@@ -207,26 +210,18 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         existing_version = row[0] if row is not None else None
 
     # Inspect before any DDL so an unsupported database is refused unchanged.
-    column_names: set[str] = set()
-    if chunks_exists:
-        column_names = {row[1] for row in cur.execute("PRAGMA table_info(chunks)")}
     parents_exists = bool(
         cur.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_parents'"
         ).fetchone()
-    )
-    parent_columns = (
-        {row[1] for row in cur.execute("PRAGMA table_info(chunk_parents)")}
-        if parents_exists
-        else set()
     )
     existing_layout = chunks_exists or parents_exists
     needs_rebuild = existing_layout and (
         not chunks_exists
         or not parents_exists
         or existing_version != str(SCHEMA_VERSION)
-        or column_names != set(CHUNK_COLUMNS)
-        or parent_columns != set(CHUNK_COLUMNS)
+        or any(chunk_column_diff(cur))
+        or any(chunk_column_diff(cur, 'chunk_parents'))
         or bool(search_schema_faults(conn))
     )
     if needs_rebuild:
@@ -247,9 +242,9 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
     CREATE INDEX IF NOT EXISTS idx_chunks_source ON chunks(source);
     CREATE INDEX IF NOT EXISTS idx_chunks_workspace_id ON chunks(workspace_id)
         WHERE workspace_id IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS idx_chunks_source_uid ON chunks(source_uid);
+    CREATE INDEX IF NOT EXISTS idx_chunks_source_uid ON chunks(source_uid_bytes);
     CREATE INDEX IF NOT EXISTS idx_chunks_revision_occurrence
-        ON chunks(revision_occurrence_id, atom_identity);
+        ON chunks(revision_occurrence_id_bytes, atom_identity_bytes);
     CREATE INDEX IF NOT EXISTS idx_chunks_corpus_state ON chunks(corpus_state)
         WHERE corpus_state IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_chunks_parent_id ON chunks(parent_id);
@@ -408,6 +403,9 @@ def _chunk_row_values(
     missing = sorted(name for name in required if row.get(name) is None)
     if missing:
         raise ValueError(f"chunk is not fully projected; missing {missing}")
+    for name in CHUNK_DIGEST_COLUMNS:
+        if row.get(name) is not None:
+            row[digest_column(name)] = digest_bytes(name, row[name])
     return tuple(row.get(column) for column in CHUNK_COLUMNS)
 
 
@@ -430,7 +428,7 @@ def _upsert_chunk_row(
     values = _chunk_row_values(chunk, chunk_id_value=chunk_id_value,
                                now_epoch=now_epoch, deferred_facets=deferred_facets)
     reference = payloads(conn).stage(chunk['content'].encode('utf-8'))
-    if reference.hex() != values[CHUNK_COLUMNS.index('content_ref')]:
+    if reference != values[CHUNK_COLUMNS.index('content_ref_bytes')]:
         raise ValueError('search text digest matches different passage bytes')
 
     columns = ", ".join(CHUNK_COLUMNS)

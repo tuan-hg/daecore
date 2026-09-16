@@ -419,8 +419,8 @@ class ReembedOnlyTests(unittest.TestCase):
                 before = _stored_vector_bytes(conn)
                 atom, digest = conn.payloads.text_atom('orphan text')
                 assert digest == exact_text_sha256('orphan text')
-                conn.execute('INSERT INTO search_atoms(atom_id,text_sha256,content_length) VALUES (?, ?, ?)',
-                             (atom, digest, len('orphan text')))
+                conn.execute('INSERT INTO search_atoms(atom_id,text_sha256_bytes,content_length) VALUES (?, ?, ?)',
+                             (atom, bytes.fromhex(digest), len('orphan text')))
                 conn.commit()
             finally:
                 conn.close()

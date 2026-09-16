@@ -38,7 +38,7 @@ class RegisteredRerankerBoundaryTests(unittest.TestCase):
         atom, digest = instance.conn.payloads.text_atom('passage body')
         assert atom == 1
         assert digest == hashlib.sha256(b'passage body').hexdigest()
-        instance.conn.execute('INSERT INTO search_atoms VALUES(?, ?, ?)', (atom, digest, len('passage body')))
+        instance.conn.execute('INSERT INTO search_atoms VALUES(?, ?, ?)', (atom, bytes.fromhex(digest), len('passage body')))
         instance.conn.commit()
         return instance
 

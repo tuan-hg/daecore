@@ -34,7 +34,7 @@ def _corpus_activity(conn, workspace_ids):
             'SELECT c.id, c.observed_at AS activity_at FROM search_occurrences c '
             f'WHERE ({allowed.sql}) AND c.observed_at IS NOT NULL '
             'AND NOT EXISTS (SELECT 1 FROM chunk_search_atoms prior '
-            'WHERE prior.source_uid=c.source_uid '
+            'WHERE prior.source_uid_bytes=c.source_uid_bytes '
             'AND (prior.passage_ordinal,prior.chunk_id)<(c.passage_ordinal,c.id) '
             "AND prior.memory_id IS NULL AND prior.corpus_state='live' "
             'AND prior.invalid_at IS NULL AND prior.served_to IS NULL) '

@@ -230,8 +230,10 @@ class _CodeBlock:
 
 def _load_code_block(conn, scope, block, width):
     start = block * CODE_BLOCK_ROWS
+    # The hash prefix comes from the stored digest bytes so the covering index
+    # serves it; the hex column is virtual and would force a row read.
     rows = conn.execute(
-        'SELECT c.atom_id, c.code, substr(a.text_sha256,1,4) FROM search_scope_codes c '
+        'SELECT c.atom_id, c.code, substr(a.text_sha256_bytes,1,2) FROM search_scope_codes c '
         'LEFT JOIN search_atoms a INDEXED BY search_atom_hash_lookup ON a.atom_id=c.atom_id '
         'WHERE c.scope=? AND c.atom_id>=? AND c.atom_id<=? ORDER BY c.atom_id',
         (scope, start, start + CODE_BLOCK_ROWS - 1),
@@ -248,12 +250,11 @@ def _load_code_block(conn, scope, block, width):
         # A consistent stored width that differs from the query's is a geometry
         # mismatch between query and index, not damage to the index.
         raise ValueError('query and index vector dimensions differ')
-    try:
-        prefixes = np.array([int(row[2], 16) for row in rows], dtype=np.uint16)
-    except (TypeError, ValueError) as exc:
+    if any(not isinstance(row[2], bytes) or len(row[2]) != 2 for row in rows):
         from daecore.storage.profiles import SchemaMismatchError
 
-        raise SchemaMismatchError('Index contains sign codes without valid text identities. Run `daecore refresh --all` to rebuild.') from exc
+        raise SchemaMismatchError('Index contains sign codes without valid text identities. Run `daecore refresh --all` to rebuild.')
+    prefixes = np.array([int.from_bytes(row[2], 'big') for row in rows], dtype=np.uint16)
     offsets = np.array([int(row[0]) - start for row in rows], dtype=np.uint16)
     codes = np.frombuffer(b''.join(row[1] for row in rows), dtype='<u8').reshape(len(rows), width // 8)
     for value in (offsets, codes, prefixes):
@@ -265,7 +266,7 @@ def _load_rows(conn, atom_ids, dimension):
     """Encoded vectors with their exact-text identity, read once per atom."""
     found = {}
     rows = conn.execute(
-        'SELECT v.rowid, v.embedding_ref, a.text_sha256 FROM vec_chunks v '
+        'SELECT v.rowid, v.embedding_ref, a.text_sha256_bytes FROM vec_chunks v '
         'JOIN search_atoms a INDEXED BY search_atom_hash_lookup ON a.atom_id=v.rowid '
         'WHERE v.rowid IN (SELECT value FROM json_each(?))', (json.dumps([int(atom) for atom in atom_ids]),),
     ).fetchall()
@@ -281,7 +282,7 @@ def _load_rows(conn, atom_ids, dimension):
     if widths and widths != {encoded_vector_size(dimension)}:
         raise ValueError('query and index vector dimensions differ')
     for atom_id, payload, digest in rows:
-        found[int(atom_id)] = (payload, bytes.fromhex(digest))
+        found[int(atom_id)] = (payload, bytes(digest))
     return found
 
 
@@ -323,7 +324,7 @@ def _nearest(conn, distances, ids, limit, *, prefixes, hashes):
     missing = [int(atom) for atom in ids[peers] if int(atom) not in hashes]
     if missing:
         hashes.update(conn.execute(
-            'SELECT atom_id, text_sha256 FROM search_atoms INDEXED BY search_atom_hash_lookup '
+            'SELECT atom_id, text_sha256_bytes FROM search_atoms INDEXED BY search_atom_hash_lookup '
             'WHERE atom_id IN (SELECT value FROM json_each(?))',
             (json.dumps(missing),),
         ).fetchall())
@@ -331,7 +332,8 @@ def _nearest(conn, distances, ids, limit, *, prefixes, hashes):
         from daecore.storage.profiles import SchemaMismatchError
 
         raise SchemaMismatchError('Index contains orphan sign codes. Run `daecore refresh --all` to rebuild.')
-    order = np.argsort(np.array([hashes[int(atom)] for atom in ids[peers]], dtype='S64'))
+    # Digest bytes order exactly as their lowercase hex does.
+    order = np.argsort(np.array([hashes[int(atom)] for atom in ids[peers]], dtype='S32'))
     return np.concatenate((better, earlier, peers[order[:needed]]))
 
 

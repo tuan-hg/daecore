@@ -463,10 +463,12 @@ missing current column, or retired column refuses both retrieval lanes.
 Within the current layout, an unavailable FTS or vector component can visibly
 degrade to the remaining healthy lane. `daecore refresh --all` builds a new
 encrypted current-schema generation and atomically flips the serving pointer.
-Schema 24 stores text, vectors and native keyword pages once in a shared,
-encrypted catalog beside the generation files. Each generation retains its own
-searchable metadata. Payloads are durable before metadata can refer to them;
-readers and rollback snapshots protect everything they still need. Existing
+Schema 25 stores text, vectors and native keyword pages once in a shared,
+encrypted catalog beside the generation files, and holds each SHA-256 identity
+as 32 bytes behind a virtual column that reads as the familiar lowercase hex.
+Each generation retains its own searchable metadata. Payloads are durable
+before metadata can refer to them; readers and rollback snapshots protect
+everything they still need. Existing
 maintenance reclaims withdrawn references and unused catalogs. A generation
 file alone is therefore not a complete copy of retrieval storage. Canonical
 checkpoints continue to exclude this derived data and rebuild it on restore.

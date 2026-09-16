@@ -29,7 +29,8 @@ _ELIGIBILITY_FIELDS = (
     'memory_id', 'invalid_at', 'served_to', 'corpus_state',
     'content_types', 'workspace_id', 'source',
 )
-_OCCURRENCE_FIELDS = (*_ELIGIBILITY_FIELDS, 'corpus_date', 'observed_at', 'source_uid', 'passage_ordinal')
+_OCCURRENCE_FIELDS = (*_ELIGIBILITY_FIELDS, 'corpus_date', 'observed_at', 'source_uid_bytes', 'passage_ordinal')
+_OCCURRENCE_TYPES = {'source_uid_bytes': 'BLOB', 'passage_ordinal': 'INTEGER'}
 
 _VECTOR_VIEW_DDL = """CREATE VIEW IF NOT EXISTS chunk_vectors AS
     SELECT chunks.rowid AS rowid, vec_chunks.embedding_ref AS embedding_ref
@@ -194,22 +195,24 @@ _DDL = (
         scope TEXT PRIMARY KEY,
         revision INTEGER NOT NULL CHECK (typeof(revision)='integer' AND revision>=0)
     )""",
+    # The text hash is stored as 32 bytes; the hex form readers expose is a
+    # virtual column, so lookups and the covering index name the bytes.
     """CREATE TABLE IF NOT EXISTS search_atoms (
         atom_id INTEGER PRIMARY KEY,
-        text_sha256 TEXT NOT NULL UNIQUE CHECK (
-            length(text_sha256)=64 AND text_sha256 NOT GLOB '*[^0-9a-f]*'
+        text_sha256_bytes BLOB NOT NULL UNIQUE CHECK (
+            typeof(text_sha256_bytes)='blob' AND length(text_sha256_bytes)=32
         ),
+        text_sha256 TEXT GENERATED ALWAYS AS (lower(hex(text_sha256_bytes))) VIRTUAL,
         content_length INTEGER NOT NULL CHECK(content_length>=0)
     )""",
     # Ranking needs the stable text hash without reading the passage body.
     # The rowid table keeps that body on the same pages as its identity.
     """CREATE INDEX IF NOT EXISTS search_atom_hash_lookup
-        ON search_atoms(atom_id, text_sha256)""",
+        ON search_atoms(atom_id, text_sha256_bytes)""",
     f"""CREATE TABLE IF NOT EXISTS chunk_search_atoms (
         chunk_id TEXT NOT NULL UNIQUE REFERENCES chunks(id),
         atom_id INTEGER NOT NULL REFERENCES search_atoms(atom_id),
-        {', '.join(field + ' TEXT' for field in _OCCURRENCE_FIELDS if field != 'passage_ordinal')},
-        passage_ordinal INTEGER,
+        {', '.join(f'{field} {_OCCURRENCE_TYPES.get(field, "TEXT")}' for field in _OCCURRENCE_FIELDS)},
         timeline_at TEXT GENERATED ALWAYS AS (
             CASE WHEN length(corpus_date)=10 AND date(corpus_date, '+0 days')=corpus_date
             THEN corpus_date || 'T00:00:00.000000Z' END
@@ -221,7 +224,7 @@ _DDL = (
     """CREATE INDEX IF NOT EXISTS search_occurrence_activity
         ON chunk_search_atoms(workspace_id, observed_at DESC, chunk_id DESC)""",
     """CREATE INDEX IF NOT EXISTS search_occurrence_source
-        ON chunk_search_atoms(source_uid, passage_ordinal, chunk_id)""",
+        ON chunk_search_atoms(source_uid_bytes, passage_ordinal, chunk_id)""",
     f"""CREATE VIEW IF NOT EXISTS search_occurrences AS
         SELECT r.atom_id, r.chunk_id AS id, {', '.join('r.' + field for field in _OCCURRENCE_FIELDS)},
             r.timeline_at
@@ -347,7 +350,7 @@ def search_integrity_faults(conn) -> list[str]:
         'missing or mismatched text reference': (
             'SELECT 1 FROM chunks c LEFT JOIN chunk_search_atoms r ON r.chunk_id=c.id '
             'LEFT JOIN search_atoms a ON a.atom_id=r.atom_id '
-            'WHERE a.atom_id IS NULL OR c.content_ref<>a.text_sha256 '
+            'WHERE a.atom_id IS NULL OR c.content_ref_bytes<>a.text_sha256_bytes '
             'OR c.content_length<>a.content_length LIMIT 1'
         ),
         'orphan text reference': (
@@ -476,28 +479,33 @@ def chunk_vector_relation(conn) -> str:
     raise SchemaMismatchError(f'unsupported vector projection schema: {version}')
 
 
-def exact_text_sha256(content: str) -> str:
+def exact_text_digest(content: str) -> bytes:
     """Hash the actual UTF-8 passage bytes, with no normalization."""
-    return hashlib.sha256(content.encode('utf-8')).hexdigest()
+    return hashlib.sha256(content.encode('utf-8')).digest()
+
+
+def exact_text_sha256(content: str) -> str:
+    """The exact text digest as lowercase hex, the form readers expose."""
+    return exact_text_digest(content).hex()
 
 
 def bind_chunk_text(conn, *, chunk_id: str, content: str) -> int:
     """Bind a persisted chunk to its immutable text within the caller's transaction."""
     chunk = conn.execute(
-        'SELECT content_ref, ' + ', '.join(_OCCURRENCE_FIELDS) + ' FROM chunks WHERE id=?', (chunk_id,),
+        'SELECT content_ref_bytes, ' + ', '.join(_OCCURRENCE_FIELDS) + ' FROM chunks WHERE id=?', (chunk_id,),
     ).fetchone()
-    if chunk is None or chunk[0] != exact_text_sha256(content):
+    digest = exact_text_digest(content)
+    if chunk is None or chunk[0] != digest:
         raise ValueError('search text must match a persisted chunk')
-    digest = exact_text_sha256(content)
     row = conn.execute(
-        'SELECT atom_id FROM search_atoms WHERE text_sha256=?', (digest,),
+        'SELECT atom_id FROM search_atoms WHERE text_sha256_bytes=?', (digest,),
     ).fetchone()
     if row is None:
         from daecore.storage.index_payloads import payloads
 
         atom_id, _ = payloads(conn).text_atom(content)
         conn.execute(
-            'INSERT INTO search_atoms(atom_id,text_sha256,content_length) VALUES (?, ?, ?)',
+            'INSERT INTO search_atoms(atom_id,text_sha256_bytes,content_length) VALUES (?, ?, ?)',
             (atom_id, digest, len(content)),
         )
     else:

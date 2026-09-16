@@ -16,6 +16,7 @@ from itertools import islice
 from pathlib import Path
 
 from daecore.storage.profiles import SchemaMismatchError
+from daecore.storage.schema import drop_digest_storage
 from daecore.storage.shared_objects import SharedObjects, path_locator
 
 STAGING_BYTES = 32 << 20
@@ -24,29 +25,32 @@ BINDING_DDL = (
     'CREATE TABLE shared_payloads (id INTEGER PRIMARY KEY CHECK(id=1), '
     'catalog TEXT NOT NULL, catalog_identity TEXT NOT NULL, root TEXT NOT NULL)'
 )
+# Every reference column holds the 32 payload bytes; the withdrawal table and
+# the transient keyword queue keep hex. A trigger on the update of a stored
+# column fires; one on the virtual hex column never would.
 RETENTION_DDL = (
     'CREATE TABLE IF NOT EXISTS payload_withdrawals ('
     "reference TEXT PRIMARY KEY CHECK(length(reference)=64 AND reference NOT GLOB '*[^0-9a-f]*')) WITHOUT ROWID",
-    'CREATE INDEX IF NOT EXISTS parent_payload_reference ON chunk_parents(content_ref)',
+    'CREATE INDEX IF NOT EXISTS parent_payload_reference ON chunk_parents(content_ref_bytes)',
     'CREATE INDEX IF NOT EXISTS vector_payload_reference ON vec_chunks(embedding_ref)',
     'CREATE INDEX IF NOT EXISTS keyword_payload_reference ON lexical_pages(reference)',
     'CREATE INDEX IF NOT EXISTS pending_payload_reference ON lexical_pending(text_sha256)',
     *(
         f'CREATE TRIGGER IF NOT EXISTS {table}_payload_delete AFTER DELETE ON {table} BEGIN '
-        f'INSERT OR IGNORE INTO payload_withdrawals VALUES({reference}); END'
-        for table, reference in (
-            ('search_atoms', 'OLD.text_sha256'), ('chunk_parents', 'OLD.content_ref'),
-            ('vec_chunks', 'lower(hex(OLD.embedding_ref))'), ('lexical_pages', 'lower(hex(OLD.reference))'),
+        f'INSERT OR IGNORE INTO payload_withdrawals VALUES(lower(hex(OLD.{column}))); END'
+        for table, column in (
+            ('search_atoms', 'text_sha256_bytes'), ('chunk_parents', 'content_ref_bytes'),
+            ('vec_chunks', 'embedding_ref'), ('lexical_pages', 'reference'),
         )
     ),
     *(
         f'CREATE TRIGGER IF NOT EXISTS {table}_payload_update AFTER UPDATE OF {column} ON {table} '
         f'WHEN OLD.{column}<>NEW.{column} BEGIN '
-        f'INSERT OR IGNORE INTO payload_withdrawals VALUES({reference}); END'
-        for table, column, reference in (
-            ('chunk_parents', 'content_ref', 'OLD.content_ref'),
-            ('vec_chunks', 'embedding_ref', 'lower(hex(OLD.embedding_ref))'),
-            ('lexical_pages', 'reference', 'lower(hex(OLD.reference))'),
+        f'INSERT OR IGNORE INTO payload_withdrawals VALUES(lower(hex(OLD.{column}))); END'
+        for table, column in (
+            ('chunk_parents', 'content_ref_bytes'),
+            ('vec_chunks', 'embedding_ref'),
+            ('lexical_pages', 'reference'),
         )
     ),
 )
@@ -75,17 +79,36 @@ def retention_schema_faults(conn) -> list[str]:
     return faults
 
 
+def _digest_storage(conn, table: str, name: str) -> tuple[str, bool]:
+    """Stored digest column and encoding of a retained descriptor.
+
+    Rollback snapshots and reclamation also read predecessor descriptors;
+    serving still admits only the current schema. Inspect physical columns
+    once per bounded operation, keeping inverse lookups on their indexes.
+    """
+    columns = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}
+    if name + '_bytes' in columns and name not in columns:
+        return name + '_bytes', False
+    if name in columns and name + '_bytes' not in columns:
+        return name, True
+    raise SchemaMismatchError(f'Index has no unambiguous stored {table}.{name} payload reference.')
+
+
 def unreferenced_payloads(conn, keys: list[bytes]) -> set[bytes]:
     """Check a bounded cleanup batch through inverse indexes, never body scans."""
     if not keys:
         return set()
     if len(keys) > BATCH_ROWS:
         raise ValueError('payload inspection requires a bounded batch')
+    text, text_hex = _digest_storage(conn, 'search_atoms', 'text_sha256')
+    parent, parent_hex = _digest_storage(conn, 'chunk_parents', 'content_ref')
+    text_reference = 'lower(hex(r.reference))' if text_hex else 'r.reference'
+    parent_reference = 'lower(hex(r.reference))' if parent_hex else 'r.reference'
     values = ','.join('(?)' for _ in keys)
     rows = conn.execute(
         f'WITH requested(reference) AS (VALUES {values}) SELECT reference FROM requested r '
-        'WHERE NOT EXISTS (SELECT 1 FROM search_atoms WHERE text_sha256=lower(hex(r.reference))) '
-        'AND NOT EXISTS (SELECT 1 FROM chunk_parents WHERE content_ref=lower(hex(r.reference))) '
+        f'WHERE NOT EXISTS (SELECT 1 FROM search_atoms WHERE {text}={text_reference}) '
+        f'AND NOT EXISTS (SELECT 1 FROM chunk_parents WHERE {parent}={parent_reference}) '
         'AND NOT EXISTS (SELECT 1 FROM vec_chunks WHERE embedding_ref=r.reference) '
         'AND NOT EXISTS (SELECT 1 FROM lexical_pages WHERE reference=r.reference) '
         'AND NOT EXISTS (SELECT 1 FROM lexical_pending WHERE text_sha256=lower(hex(r.reference)))', keys,
@@ -302,20 +325,33 @@ def payloads(conn) -> IndexPayloads:
     return owner
 
 
-def read_texts(conn, references: Iterable[str]) -> list[str]:
+def read_text_payloads(conn, keys: Iterable[bytes]) -> list[str]:
+    """Shared texts by their stored digests; a malformed payload or reference is a schema fault."""
     try:
-        keys = [bytes.fromhex(value) for value in references]
         return [value.decode('utf-8') for value in payloads(conn).read(keys)]
     except (UnicodeDecodeError, TypeError, ValueError) as exc:
         raise SchemaMismatchError('Shared retrieval text or its reference is invalid.') from exc
 
 
+def read_texts(conn, references: Iterable[str]) -> list[str]:
+    try:
+        keys = [bytes.fromhex(value) for value in references]
+    except (TypeError, ValueError) as exc:
+        raise SchemaMismatchError('Shared retrieval text or its reference is invalid.') from exc
+    return read_text_payloads(conn, keys)
+
+
 def hydrate_text_rows(conn, rows) -> list[dict]:
-    """Restore semantic chunk dictionaries at a bounded storage-read boundary."""
+    """Restore semantic chunk dictionaries at a bounded storage-read boundary.
+
+    A whole stored row also carries the digest bytes behind its hex
+    identities; the semantic dictionary keeps only the hex form.
+    """
     result = [dict(row) for row in rows]
     texts = read_texts(conn, (row['content_ref'] for row in result))
     for row, text in zip(result, texts, strict=True):
         row.pop('content_ref')
+        drop_digest_storage(row)
         row['content'] = text
     return result
 
@@ -328,8 +364,8 @@ def reference_batches(conn):
     Python set or SQL temporary sort.
     """
     for table, column, hexadecimal in (
-        ('search_atoms', 'text_sha256', True),
-        ('chunk_parents', 'content_ref', True),
+        ('search_atoms', *_digest_storage(conn, 'search_atoms', 'text_sha256')),
+        ('chunk_parents', *_digest_storage(conn, 'chunk_parents', 'content_ref')),
         ('lexical_pending', 'text_sha256', True),
         ('vec_chunks', 'embedding_ref', False),
         ('lexical_pages', 'reference', False),
@@ -362,15 +398,15 @@ def verify_payloads(conn) -> None:
         inconsistent = conn.execute(
             'SELECT 1 FROM chunks c LEFT JOIN chunk_search_atoms r ON r.chunk_id=c.id '
             'LEFT JOIN search_atoms a ON a.atom_id=r.atom_id '
-            'WHERE a.atom_id IS NULL OR c.content_ref<>a.text_sha256 '
+            'WHERE a.atom_id IS NULL OR c.content_ref_bytes<>a.text_sha256_bytes '
             'OR c.content_length<>a.content_length LIMIT 1',
         ).fetchone()
         if inconsistent:
             raise SchemaMismatchError('Index passage text differs from its shared search identity.')
-        for table, reference in (('search_atoms', 'text_sha256'), ('chunk_parents', 'content_ref')):
+        for table, reference in (('search_atoms', 'text_sha256_bytes'), ('chunk_parents', 'content_ref_bytes')):
             cursor = conn.execute(f'SELECT {reference},content_length FROM {table}')
             while rows := cursor.fetchmany(BATCH_ROWS):
-                texts = read_texts(conn, (row[0] for row in rows))
+                texts = read_text_payloads(conn, [row[0] for row in rows])
                 if any(len(text) != row[1] for text, row in zip(texts, rows, strict=True)):
                     raise SchemaMismatchError('Index text length differs from its shared payload.')
         cursor = conn.execute('SELECT v.embedding_ref,c.code FROM vec_chunks v LEFT JOIN vec_codes c ON c.rowid=v.rowid')

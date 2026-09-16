@@ -100,7 +100,6 @@ from daecore.storage.profiles import (  # noqa: F401
     IndexProfile,
     PassageGeometryMismatchError,
     SchemaMismatchError,
-    _chunk_column_diff,
     _count_rows,
     _ensure_meta_table,
     _table_present,
@@ -115,6 +114,7 @@ from daecore.storage.profiles import (  # noqa: F401
 )
 from daecore.storage.schema import (  # noqa: F401
     CHUNK_COLUMNS,
+    CHUNK_DIGEST_COLUMNS,
     INGESTION_REPORT_ENTRIES_DDL,
     INGESTION_REPORT_PATH_INDEX_DDL,
     INGESTION_REPORTS_DDL,

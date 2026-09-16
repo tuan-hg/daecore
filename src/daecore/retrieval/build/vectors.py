@@ -71,7 +71,7 @@ def reuse_serving_vectors(
     last_atom = 0
     while True:
         pending = candidate.execute(
-            'SELECT a.atom_id, a.text_sha256, c.rowid FROM search_atoms a '
+            'SELECT a.atom_id, a.text_sha256_bytes, c.rowid FROM search_atoms a '
             'JOIN chunks c ON c.id=('
             'SELECT r.chunk_id FROM chunk_search_atoms r JOIN chunks occurrence ON occurrence.id=r.chunk_id '
             'WHERE r.atom_id=a.atom_id AND occurrence.memory_id IS NULL ORDER BY r.chunk_id LIMIT 1) '
@@ -84,9 +84,9 @@ def reuse_serving_vectors(
         last_atom = int(pending[-1][0])
         placeholders = ','.join('?' for _ in pending)
         found = serving.execute(
-            'SELECT a.text_sha256, v.embedding_ref FROM search_atoms a '
+            'SELECT a.text_sha256_bytes, v.embedding_ref FROM search_atoms a '
             'JOIN vec_chunks v ON v.rowid=a.atom_id '
-            f'WHERE a.text_sha256 IN ({placeholders}) AND EXISTS ('
+            f'WHERE a.text_sha256_bytes IN ({placeholders}) AND EXISTS ('
             'SELECT 1 FROM chunk_search_atoms r JOIN chunks c ON c.id=r.chunk_id '
             'WHERE r.atom_id=a.atom_id AND c.memory_id IS NULL)',
             [row[1] for row in pending],
@@ -131,7 +131,7 @@ def _prepare_missing_vector_order(candidate, *, include_memory: bool = False) ->
         "JOIN chunks ON chunks.id=(SELECT r.chunk_id FROM chunk_search_atoms r "
         "JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id "
         f"{occurrence_filter} ORDER BY r.chunk_id LIMIT 1) "
-        "WHERE v.rowid IS NULL ORDER BY a.content_length DESC, a.text_sha256"
+        "WHERE v.rowid IS NULL ORDER BY a.content_length DESC, a.text_sha256_bytes"
     )
     candidate.commit()
     return int(

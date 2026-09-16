@@ -80,18 +80,13 @@ def detect_corpus_state(
 def read_previous_source_revisions(conn) -> dict[str, PreviousSourceRevision]:
     """Read one internally consistent current revision per logical source."""
 
+    # Inspect the readable columns, including generated identities. Rebuilds
+    # preserve revision history independently of its physical storage layout.
     columns = {
-        str(row[1]) for row in conn.execute("PRAGMA table_info(chunks)").fetchall()
+        str(row[1]) for row in conn.execute("PRAGMA table_xinfo(chunks)").fetchall()
     }
-    required = {
-        "source_uid",
-        "content_revision_id",
-        "revision_occurrence_id",
-        "observed_at",
-        "served_from",
-        "memory_id",
-        "served_to",
-    }
+    required = {"source_uid", "content_revision_id", "revision_occurrence_id",
+                "observed_at", "served_from", "memory_id", "served_to"}
     if not required <= columns:
         return {}
     revisions: dict[str, PreviousSourceRevision] = {}

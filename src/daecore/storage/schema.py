@@ -34,8 +34,12 @@ class MemoryProjectionIdentity:
     passage_content_hash: str
     qrel_target_id: str
 
-CHUNK_COLUMNS = (
-    "id",
+# SHA-256 identities are stored as 32 bytes and exposed under these names as
+# lowercase hex through virtual columns, so readers keep the hex form while
+# the table and its indexes hold half the bytes. Writers, indexes and lookups
+# use the stored column; a virtual column has no index and hides from
+# ``PRAGMA table_info``.
+CHUNK_DIGEST_COLUMNS = (
     "qrel_target_id",
     "source_uid",
     "revision_occurrence_id",
@@ -43,17 +47,70 @@ CHUNK_COLUMNS = (
     "content_blob_id",
     "atom_identity",
     "passage_content_hash",
+    "parent_qrel_target_id",
+    "parent_content_hash",
+    "content_ref",
+)
+
+
+def digest_column(name: str) -> str:
+    """The stored 32-byte column behind one hex identity column."""
+    return name + "_bytes"
+
+
+CHUNK_DIGEST_STORAGE = tuple(digest_column(name) for name in CHUNK_DIGEST_COLUMNS)
+
+
+def drop_digest_storage(row: dict) -> dict:
+    """Remove the stored digest bytes from a whole chunk row; the hex identities stay."""
+    for column in CHUNK_DIGEST_STORAGE:
+        row.pop(column, None)
+    return row
+
+
+_DIGEST_HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def digest_bytes(name: str, value: object) -> bytes:
+    """The 32 bytes of one lowercase hex SHA-256 identity, refused otherwise."""
+    if not isinstance(value, str) or _DIGEST_HEX.fullmatch(value) is None:
+        raise ValueError(f"{name} must be a lowercase SHA-256 hex digest")
+    return bytes.fromhex(value)
+
+
+def _digest_column_ddl(name: str, *, unique: bool = False) -> str:
+    stored = digest_column(name)
+    constraint = " UNIQUE" if unique else ""
+    return (
+        f"{stored:<28} BLOB NOT NULL{constraint} CHECK (\n"
+        f"        typeof({stored}) = 'blob' AND length({stored}) = 32\n"
+        f"    ),\n"
+        f"    {name:<28} TEXT GENERATED ALWAYS AS (lower(hex({stored}))) VIRTUAL"
+    )
+
+
+# The stored columns in canonical order: the insert list, the layout check
+# and the publication membership digest all read this tuple.
+CHUNK_COLUMNS = (
+    "id",
+    "qrel_target_id_bytes",
+    "source_uid_bytes",
+    "revision_occurrence_id_bytes",
+    "content_revision_id_bytes",
+    "content_blob_id_bytes",
+    "atom_identity_bytes",
+    "passage_content_hash_bytes",
     "projection_version",
     "geometry_version",
     "parent_id",
-    "parent_qrel_target_id",
-    "parent_content_hash",
+    "parent_qrel_target_id_bytes",
+    "parent_content_hash_bytes",
     "passage_ordinal",
     "passage_count",
     "source",
     "source_path",
     "section_path",
-    "content_ref",
+    "content_ref_bytes",
     "content_length",
     "date",
     "type",
@@ -93,6 +150,7 @@ CHUNK_COLUMNS = (
     "created_at",
     "updated_at",
 )
+assert set(CHUNK_DIGEST_STORAGE) <= set(CHUNK_COLUMNS)
 
 # The classifier-owned facet stamp columns. Deferred (candidate-build) staging
 # leaves these NULL on insert and PRESERVES existing values on upsert: a
@@ -245,40 +303,18 @@ CREATE TABLE {existence}{table} (
     id                           TEXT PRIMARY KEY CHECK (
         {_ID_CHECK}
     ),
-    qrel_target_id               TEXT NOT NULL UNIQUE CHECK (
-        length(qrel_target_id) = 64 AND qrel_target_id NOT GLOB '*[^0-9a-f]*'
-    ),
-    source_uid                   TEXT NOT NULL CHECK (
-        length(source_uid) = 64 AND source_uid NOT GLOB '*[^0-9a-f]*'
-    ),
-    revision_occurrence_id       TEXT NOT NULL CHECK (
-        length(revision_occurrence_id) = 64
-        AND revision_occurrence_id NOT GLOB '*[^0-9a-f]*'
-    ),
-    content_revision_id          TEXT NOT NULL CHECK (
-        length(content_revision_id) = 64 AND content_revision_id NOT GLOB '*[^0-9a-f]*'
-    ),
-    content_blob_id              TEXT NOT NULL CHECK (
-        length(content_blob_id) = 64 AND content_blob_id NOT GLOB '*[^0-9a-f]*'
-    ),
-    atom_identity                TEXT NOT NULL CHECK (
-        length(atom_identity) = 64 AND atom_identity NOT GLOB '*[^0-9a-f]*'
-    ),
-    passage_content_hash         TEXT NOT NULL CHECK (
-        length(passage_content_hash) = 64
-        AND passage_content_hash NOT GLOB '*[^0-9a-f]*'
-    ),
+    {_digest_column_ddl("qrel_target_id", unique=True)},
+    {_digest_column_ddl("source_uid")},
+    {_digest_column_ddl("revision_occurrence_id")},
+    {_digest_column_ddl("content_revision_id")},
+    {_digest_column_ddl("content_blob_id")},
+    {_digest_column_ddl("atom_identity")},
+    {_digest_column_ddl("passage_content_hash")},
     projection_version           TEXT NOT NULL,
     geometry_version             TEXT NOT NULL,
     parent_id                    TEXT NOT NULL,
-    parent_qrel_target_id        TEXT NOT NULL CHECK (
-        length(parent_qrel_target_id) = 64
-        AND parent_qrel_target_id NOT GLOB '*[^0-9a-f]*'
-    ),
-    parent_content_hash          TEXT NOT NULL CHECK (
-        length(parent_content_hash) = 64
-        AND parent_content_hash NOT GLOB '*[^0-9a-f]*'
-    ),
+    {_digest_column_ddl("parent_qrel_target_id")},
+    {_digest_column_ddl("parent_content_hash")},
     passage_ordinal              INTEGER NOT NULL CHECK (passage_ordinal >= 0),
     passage_count                INTEGER NOT NULL CHECK (
         passage_count >= 1 AND passage_ordinal < passage_count
@@ -286,9 +322,7 @@ CREATE TABLE {existence}{table} (
     source                       TEXT NOT NULL,
     source_path                  TEXT,
     section_path                 TEXT,
-    content_ref                  TEXT NOT NULL CHECK (
-        length(content_ref)=64 AND content_ref NOT GLOB '*[^0-9a-f]*'
-    ),
+    {_digest_column_ddl("content_ref")},
     content_length               INTEGER NOT NULL CHECK(content_length>=0),
     date                         TEXT,
     type                         TEXT,
@@ -577,6 +611,8 @@ def stable_qrel_target_id(
 
 __all__ = [
     "CHUNK_COLUMNS",
+    "CHUNK_DIGEST_COLUMNS",
+    "CHUNK_DIGEST_STORAGE",
     "CorpusRevisionIdentity",
     "FACET_STAMP_COLUMNS",
     "INGESTION_REPORT_ENTRIES_DDL",
@@ -590,6 +626,9 @@ __all__ = [
     "canonical_json",
     "chunks_ddl",
     "corpus_revision_identity",
+    "digest_bytes",
+    "digest_column",
+    "drop_digest_storage",
     "normalize_content",
     "normalize_path",
     "normalized_source_projection",

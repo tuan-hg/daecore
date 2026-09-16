@@ -250,22 +250,22 @@ class Directory:
     def hash(self, atom):
         with self.lock:
             row = self.connection().execute(
-                'SELECT text_sha256 FROM search_atoms INDEXED BY search_atom_hash_lookup WHERE atom_id=?', (atom,),
+                'SELECT text_sha256_bytes FROM search_atoms INDEXED BY search_atom_hash_lookup WHERE atom_id=?', (atom,),
             ).fetchone()
             if row is None:
                 raise SchemaMismatchError('Index contains an orphan lexical identity; run `daecore refresh --all`.')
-            return bytes.fromhex(row[0])
+            return bytes(row[0])
 
     def verify_documents(self, documents):
         """Check native identities and exact lengths in bounded batches."""
         expected = {int(atom): (int(length), int(prefix)) for atom, length, prefix in documents}
         rows = self.connection().execute(
-            'SELECT a.atom_id,d.tokens,a.text_sha256 FROM search_atoms a '
+            'SELECT a.atom_id,d.tokens,a.text_sha256_bytes FROM search_atoms a '
             'JOIN lexical_documents d ON d.atom_id=a.atom_id '
             'WHERE a.atom_id IN (SELECT value FROM json_each(?))',
             (json.dumps(list(expected)),),
         ).fetchall()
-        actual = {int(row[0]): (int(row[1]), int(row[2][:8], 16)) for row in rows}
+        actual = {int(row[0]): (int(row[1]), int.from_bytes(row[2][:4], 'big')) for row in rows}
         if len(expected) != len(documents) or actual != expected:
             raise SchemaMismatchError('Lexical document membership differs from its source; run `daecore refresh --all`.')
 

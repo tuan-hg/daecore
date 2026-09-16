@@ -216,8 +216,8 @@ def test_wrong_reference_content_blocks_publication(index):
     from daecore.retrieval.build.state import BuildStateIntegrityError, _verify_search_integrity
 
     rowid = _put(index, 'docs/a.md', 'anchor text')
-    changed = payloads(index).stage(b'changed').hex()
-    index.execute('UPDATE chunks SET content_ref=?,content_length=7 WHERE rowid=?', (changed, rowid))
+    changed = payloads(index).stage(b'changed')
+    index.execute('UPDATE chunks SET content_ref_bytes=?,content_length=7 WHERE rowid=?', (changed, rowid))
     with pytest.raises(BuildStateIntegrityError, match='missing or mismatched text reference'):
         _verify_search_integrity(index)
 

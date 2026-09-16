@@ -6,17 +6,18 @@ from pathlib import Path
 import numpy as np
 
 from daecore import storage
-from daecore.storage.schema import CHUNK_COLUMNS
+from daecore.storage.schema import CHUNK_COLUMNS, digest_column
 from daecore.storage.search_atoms import chunk_vector_relation
 
 # Columns that legitimately differ between two independent builds of the same
 # content: occurrence identities fold the build's own served_from boundary into
-# their hashes, the temporal stamps read the build clock, and the row epochs
-# are write times. Everything else on the current chunks schema must match.
+# their hashes (stored as digest bytes), the temporal stamps read the build
+# clock, and the row epochs are write times. Everything else on the current
+# chunks schema must match.
 _VOLATILE_COLUMNS = frozenset({
-    "qrel_target_id",
-    "parent_qrel_target_id",
-    "revision_occurrence_id",
+    digest_column("qrel_target_id"),
+    digest_column("parent_qrel_target_id"),
+    digest_column("revision_occurrence_id"),
     "valid_at",
     "observed_at",
     "served_from",
@@ -27,6 +28,7 @@ _VOLATILE_COLUMNS = frozenset({
 _CHUNK_COLUMNS = tuple(
     column for column in CHUNK_COLUMNS if column not in _VOLATILE_COLUMNS
 )
+assert _VOLATILE_COLUMNS < set(CHUNK_COLUMNS), "volatile columns must name stored chunk columns"
 
 
 def _rows(conn, query: str):

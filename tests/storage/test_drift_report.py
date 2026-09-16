@@ -21,14 +21,16 @@ _COLUMN_TYPES = {
     'updated_at': 'INTEGER',
 }
 _ALL_COLUMNS = tuple(
-    (name, _COLUMN_TYPES.get(name, 'TEXT'))
-    for name in storage.CHUNK_COLUMNS
+    (name, f'TEXT GENERATED ALWAYS AS (lower(hex({name}_bytes))) VIRTUAL'
+     if name in storage.CHUNK_DIGEST_COLUMNS else
+     'BLOB' if name.endswith('_bytes') else _COLUMN_TYPES.get(name, 'TEXT'))
+    for name in (*storage.CHUNK_COLUMNS, *storage.CHUNK_DIGEST_COLUMNS)
 )
 _PARENT_GEOMETRY_COLUMNS = frozenset({
     'geometry_version',
     'parent_id',
-    'parent_qrel_target_id',
-    'parent_content_hash',
+    'parent_qrel_target_id_bytes',
+    'parent_content_hash_bytes',
     'passage_ordinal',
     'passage_count',
 })
@@ -55,7 +57,8 @@ class CheckVersionDriftTests(unittest.TestCase):
                embedder_dim=str(_DIM), embedder_model=_MODEL, omit_columns=(),
                extra_columns=()):
         version = str(storage.SCHEMA_VERSION) if version is None else version
-        cols = [(n, t) for n, t in _ALL_COLUMNS if n not in omit_columns]
+        cols = [(n, t) for n, t in _ALL_COLUMNS if n not in omit_columns
+                and not (n in storage.CHUNK_DIGEST_COLUMNS and n + '_bytes' in omit_columns)]
         cols += [(name, 'TEXT') for name in extra_columns]
         col_defs = ', '.join(f'{n} {t}' for n, t in cols)
         self.conn.executescript(f'''
@@ -73,7 +76,7 @@ class CheckVersionDriftTests(unittest.TestCase):
         init_search_schema(self.conn)
         from daecore.storage.index_payloads import initialize_retention
 
-        if with_parents and 'content_ref' not in omit_columns:
+        if with_parents and 'content_ref_bytes' not in omit_columns:
             initialize_retention(self.conn)
         if not with_vec:
             self.conn.execute('DROP TABLE vec_chunks')
@@ -137,11 +140,30 @@ class CheckVersionDriftTests(unittest.TestCase):
         self.assertIn('source_path', r.message)
 
     def test_missing_core_column_refuses(self):
-        self._build(omit_columns=('content_ref',))
+        self._build(omit_columns=('content_ref_bytes',))
         r = self._report()
         self.assertEqual((r.kind, r.severity), ('schema-columns', 'fail'))
         self.assertTrue(r.refuse)
         self.assertFalse(r.dense_usable or r.bm25_usable)
+
+    def test_missing_generated_identity_refuses(self):
+        self._build(omit_columns=('source_uid',))
+        r = self._report()
+        self.assertEqual((r.kind, r.severity), ('schema-columns', 'fail'))
+        self.assertTrue(r.refuse)
+        self.assertFalse(r.dense_usable or r.bm25_usable)
+        with self.assertRaises(storage.SchemaMismatchError):
+            storage.init_schema(self.conn)
+
+    def test_a_writable_identity_cannot_impersonate_the_generated_hex_view(self):
+        self._build(omit_columns=('source_uid',))
+        self.conn.execute('ALTER TABLE chunks ADD COLUMN source_uid TEXT')
+        self.conn.commit()
+        report = self._report()
+        self.assertTrue(report.refuse)
+        self.assertIn('source_uid', report.message)
+        with self.assertRaises(storage.SchemaMismatchError):
+            storage.init_schema(self.conn)
 
     def test_current_chunk_columns_matches_init_schema(self):
         # CURRENT_CHUNK_COLUMNS is the reader/doctor source of truth for a
@@ -153,7 +175,7 @@ class CheckVersionDriftTests(unittest.TestCase):
             probe = storage.open_db(str(Path(td) / 'probe.db'))
             try:
                 storage.init_schema(probe)
-                actual = {row[1] for row in probe.execute('PRAGMA table_info(chunks)')}
+                actual = {row[1] for row in probe.execute('PRAGMA table_xinfo(chunks)')}
             finally:
                 probe.close()
         self.assertEqual(set(storage.CURRENT_CHUNK_COLUMNS), actual)

@@ -643,7 +643,8 @@ def test_code_cache_offsets_preserve_every_sqlite_identity(native_text_searcher,
     text = 'compact identity'
     digest = hashlib.sha256(text.encode()).hexdigest()
     conn.payloads.stage(text.encode())
-    conn.execute('INSERT INTO search_atoms(atom_id,text_sha256,content_length) VALUES(?,?,?)', (atom, digest, len(text)))
+    conn.execute('INSERT INTO search_atoms(atom_id,text_sha256_bytes,content_length) VALUES(?,?,?)',
+                 (atom, bytes.fromhex(digest), len(text)))
     conn.execute('INSERT INTO search_scope_codes(scope,atom_id,code) VALUES(?,?,?)',
                  ('corpus:x', atom, bytes(8)))
     block = dense._load_code_block(conn, 'corpus:x', atom // dense.CODE_BLOCK_ROWS, 8)
