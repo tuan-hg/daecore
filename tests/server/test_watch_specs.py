@@ -209,7 +209,13 @@ def test_pending_corpus_revision_stays_unwatched_until_publication_on_a_later_ti
     assert len(harness.observers) == 1 and not harness.observers[0].is_alive()
     assert harness.serving.watchers.snapshot()['corpus']['watch_count'] == 0
     _publish_config(harness.serving.config())
-    harness.serving.watchers.reconcile_corpus()
+    from tests._helpers.watching import wait_for
+
+    def started():
+        harness.serving.watchers.reconcile_corpus()
+        return len(harness.observers) == 2 and harness.observers[-1].is_alive()
+
+    wait_for(started, timeout=8)
     assert len(harness.observers) == 2 and harness.observers[-1].is_alive()
     assert harness.serving.watchers.snapshot()['corpus']['watch_count'] == 1
 
@@ -273,6 +279,8 @@ def test_published_nested_workspace_extends_coverage_and_keeps_scope_and_replay_
 
 def test_workspace_root_return_is_detected_without_an_existing_observer(watched_corpus):
     from daecore.server.lifecycle import close_serving, get_context
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.watching import wait_for
 
     harness = watched_corpus
     close_serving()
@@ -281,11 +289,50 @@ def test_workspace_root_return_is_detected_without_an_existing_observer(watched_
     try:
         harness.serving = get_context()
         harness.serving.watchers.start_corpus()
-        harness.serving.watchers.reconcile_corpus()
+        def unavailable():
+            harness.serving.watchers.reconcile_corpus()
+            return load_registry().get('ws-test').availability == 'inaccessible'
+
+        wait_for(unavailable)
         assert not harness.observers[0].is_alive()
     finally:
         offline.rename(harness.root)
-    assert harness.serving.watchers.reconcile_corpus(on_available=None) == ()
+    assert harness.serving.watchers.reconcile_corpus(on_available=None) is None
     rebuilds = []
-    assert harness.serving.watchers.reconcile_corpus(on_available=rebuilds.append) == ('ws-test',)
+    def returned():
+        harness.serving.watchers.reconcile_corpus(on_available=rebuilds.append)
+        return bool(rebuilds)
+
+    wait_for(returned, timeout=8)
     assert rebuilds == ['ws-test']
+
+
+def test_failed_watch_removal_keeps_ownership_for_retry(watched_corpus, monkeypatch):
+    from daecore.workspace.registry import set_workspace_disabled
+
+    service = watched_corpus.serving.watchers
+    observer = watched_corpus.observers[-1]
+    original = observer.unschedule
+    owned = dict(service._watcher_watches)
+    assert owned
+    set_workspace_disabled('ws-test', True)
+    service._invalidate_workspace_routing()
+
+    def fail(_watch):
+        raise OSError('emitter temporarily busy')
+
+    monkeypatch.setattr(observer, 'unschedule', fail)
+    assert service._ensure_corpus_watch_coverage() is False
+    assert service._watcher_watches == owned
+    monkeypatch.setattr(observer, 'unschedule', original)
+    assert service._ensure_corpus_watch_coverage() is True
+    assert not service._watcher_watches and not observer.emitters
+
+
+def test_empty_routing_view_keeps_existing_healthy_watches(watched_corpus, monkeypatch):
+    service = watched_corpus.serving.watchers
+    owned = dict(service._watcher_watches)
+    assert owned
+    monkeypatch.setattr(service, '_resolve_watch_specs', lambda _config: [])
+    assert service._ensure_corpus_watch_coverage() is False
+    assert service._watcher_watches == owned

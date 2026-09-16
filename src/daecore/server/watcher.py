@@ -659,11 +659,11 @@ class WatcherService:
         self._corpus_blocked_identities: dict = {}
         self._watcher_observer = None
         self._watcher_started: bool = False
-        self._watcher_started_lock: threading.Lock = threading.Lock()
+        self._watcher_started_lock = threading.RLock()
         self._watcher_watch_count: int = 0
         self._watcher_requested_watch_count: int = 0
         self._watcher_handler = None
-        self._watcher_scheduled_paths: set[str] | None = None
+        self._watcher_watches: dict[str, object] = {}
         self._watcher_root_config = None
         self._startup_replay_pending: dict[str, str] = {}
         self._startup_replay_lock: threading.Lock = threading.Lock()
@@ -681,7 +681,7 @@ class WatcherService:
         self._routing_memo_lock = threading.Lock()
         self._registry_memo = None
         self._native_routes_memo = None
-        self._availability_memo = {"identity": None, "available": None}
+        self._workspace_lifecycle = None
 
 
     def _workspace_config_map(self) -> dict[str, Config] | None:
@@ -741,6 +741,9 @@ class WatcherService:
             # A disabled workspace is excluded from the routing map, which excludes
             # it from watch-spec resolution AND per-event ownership in one place.
             for entry in reg.serving_workspaces():
+                if (self._workspace_lifecycle is not None
+                        and not self._workspace_lifecycle.verified_for_watching(entry)):
+                    continue
                 cfg = _resolve_workspace_config(
                     entry, embedder_model=routing_cfg.embedder_model,
                     manifest_index_path=routing_cfg.index_path,
@@ -791,33 +794,21 @@ class WatcherService:
             return None
         return ws_map.get(entry.workspace_id)
 
-
-    def _retry_corpus_watcher_start(self) -> None:
-        """Start corpus watching once a previously pending routing view publishes."""
-        if (
-            self._watcher_started
-            or self._serving.index_build_in_progress()
-            or self._lifecycle_stopping.is_set()
-        ):
-            return
-        # A transient pending routing view returns an empty map without memoizing
-        # it. Once publication catches up, resolution fills the memo and watching
-        # can start on this otherwise unchanged lifecycle tick.
-        if self._workspace_config_map():
-            self._ensure_corpus_watch_coverage()
+    def _unverified_workspace(self, abs_path: Path):
+        """Retain events while the first root probe is pending, without source I/O."""
+        if self._workspace_lifecycle is None:
+            return None
+        entry = self._cached_registry().workspace_for_path(abs_path)
+        if (entry is not None and not entry.disabled and entry.availability == 'available'
+                and not self._workspace_lifecycle.verified_for_watching(entry)):
+            return entry
+        return None
 
 
-    def reconcile_corpus(self, *, on_available=None) -> tuple[str, ...]:
-        """Resume repaired scopes and reconcile workspace availability.
-
-        On a change the routing map is invalidated and ``on_available`` requests
-        the canonical cache-aware workspace rebuild. Watch coverage extends only
-        after publication makes that workspace routable. A disabled or missing
-        root's old OS watch is left scheduled; events route to no config and drop,
-        avoiding a dependency on watchdog unschedule support.
-        """
+    def reconcile_corpus(self, *, on_available=None) -> None:
+        """Wake bounded availability checks without touching source roots on this tick."""
         if self._lifecycle_stopping.is_set():
-            return ()
+            return
         if _automatic_sync_enabled():
             # A quiet workspace has no new event after a manual refresh. The
             # daemon's existing maintenance tick owns recovery; health only
@@ -828,58 +819,27 @@ class WatcherService:
             if corpus_queue is not None:
                 for scope in blocked_scopes:
                     self._maybe_unblock_corpus_scope(corpus_queue, scope)
-        from daecore.workspace.registry import registry_path
+        if self._workspace_lifecycle is None:
+            from daecore.server.workspace_lifecycle import WorkspaceLifecycle
 
-        try:
-            reg = self._cached_registry()
-            if reg is None:
-                return ()
-            enabled_entries = tuple(reg.enabled_workspaces())
-            root_states: tuple[tuple[str, bool], ...] = tuple(
-                (
-                    entry.workspace_id,
-                    Path(entry.root_path).is_dir(),
-                )
-                for entry in sorted(enabled_entries, key=lambda item: item.workspace_id)
+            self._workspace_lifecycle = WorkspaceLifecycle(
+                self._serving, on_change=self._invalidate_workspace_routing,
+                on_watch=self._refresh_workspace_watches,
             )
-            identity = (_stat_identity(registry_path()), root_states)
-            if identity == self._availability_memo.get('identity'):
-                self._retry_corpus_watcher_start()
-                return ()
-            available_now = {
-                workspace_id for workspace_id, present in root_states if present
-            }
-            previous = self._availability_memo.get("available")
-            with self._config_lock:
-                self._watcher_workspace_configs = None
-            if previous is None:
-                self._availability_memo['identity'] = identity
-                self._availability_memo['available'] = available_now
-                return ()
-            newly_available = tuple(sorted(available_now - previous))
-            if not newly_available:
-                self._availability_memo['identity'] = identity
-                self._availability_memo['available'] = available_now
-                return ()
-            if on_available is None:
-                # Serve can tick before the config observer is constructed. Do
-                # not consume the one transition that owns the rebuild request.
-                return ()
-            for workspace_id in newly_available:
-                on_available(workspace_id)
-            self._availability_memo['identity'] = identity
-            self._availability_memo['available'] = available_now
-            return newly_available
-        except Exception as exc:  # noqa: BLE001 - the poller swallows; surface + retry
-            # Do not consume the transition: retry scheduling/rebuild dispatch on
-            # the next lifecycle tick instead of waiting for another external edit.
-            self._availability_memo["identity"] = None
-            print(
-                "daecore live-reindex: workspace availability reconcile failed "
-                f"({exc}); retrying on the next tick",
-                file=sys.stderr,
-            )
-            return ()
+        self._workspace_lifecycle.wake(on_available=on_available)
+
+    def _invalidate_workspace_routing(self) -> None:
+        with self._config_lock:
+            self._watcher_workspace_configs = None
+
+    def _refresh_workspace_watches(self) -> bool:
+        if not _automatic_sync_enabled() or self._lifecycle_stopping.is_set():
+            return True
+        if self._serving.index_build_in_progress():
+            return False
+        if not self._watcher_started and not self._cached_registry().serving_workspaces():
+            return True
+        return self._ensure_corpus_watch_coverage()
 
 
     def _apply_delta_event(self, abs_path: Path, config: Config | None = None) -> bool | None:
@@ -916,6 +876,8 @@ class WatcherService:
         # event log names the cause.
         if config is None:
             try:
+                if self._unverified_workspace(abs_path) is not None:
+                    return None
                 config = self._config_for_event_path(abs_path)
             except Exception as e:  # noqa: BLE001 — never crash the queue worker
                 print(
@@ -1511,6 +1473,15 @@ class WatcherService:
         if self._scope_workspace_disabled(scope):
             self._release_replay_claims(scope)
             return QueueOutcome.DROP
+        if payload is None:
+            entry = self._cached_registry().get(scope)
+            if entry is None or entry.disabled or entry.availability != 'available':
+                return QueueOutcome.DROP
+            if self._unverified_workspace(Path(entry.root_path)) is not None:
+                return QueueOutcome.DEFER
+            payload = self._workspace_config_map().get(scope)
+            if payload is None:
+                return QueueOutcome.DEFER
         pause = read_corpus_pause(scope=scope)
         if pause is not None:
             if not _pause_retains_corpus_work(pause):
@@ -1714,6 +1685,10 @@ class WatcherService:
             except Exception:  # noqa: BLE001 - native routing is best-effort
                 return False
         try:
+            unverified = self._unverified_workspace(path)
+            if unverified is not None:
+                queue = self._corpus_change_queue(config)
+                return bool(queue and queue.enqueue(str(path), scope=unverified.workspace_id, payload=None))
             corpus_config = self._config_for_event_path(path)
         except Exception:
             return False
@@ -1845,6 +1820,10 @@ class WatcherService:
                 **_queue_fields(queues['native']),
             },
             'configuration': configuration,
+            'workspace_lifecycle': (
+                self._workspace_lifecycle.snapshot() if self._workspace_lifecycle is not None
+                else {'errors': {}, 'pending': []}
+            ),
         }
 
 
@@ -1940,6 +1919,8 @@ class WatcherService:
                 if not _is_corpus_event_candidate(candidate):
                     return False
                 try:
+                    if service._unverified_workspace(candidate) is not None:
+                        return True
                     match_cfg = service._config_for_event_path(candidate)
                     if match_cfg is None:
                         return False
@@ -2096,53 +2077,72 @@ class WatcherService:
         return [(root, True) for root in roots.values()]
 
 
-    def _ensure_corpus_watch_coverage(self) -> None:
-        """Extend corpus watching from the fully published routing view.
+    def _ensure_corpus_watch_coverage(self) -> bool:
+        """Reconcile corpus watches with the fully published routing view.
 
         Config reconciliation may finish before the file watcher starts, or may
         make a previously unavailable workspace routable while an observer is
         already running. In the first case the ordinary start path owns setup; in
-        the second, schedule only roots not already covered. Calling this before
+        the second, retire obsolete watches and add uncovered roots. Calling this before
         publication would race live policy against the served generation, so the
         rebuild callbacks above are its only callers.
         """
-        if self._lifecycle_stopping.is_set():
-            return
-        if not self._watcher_started:
-            self.start_corpus()
-            return
-        observer = self._watcher_observer
-        handler = self._watcher_handler
-        config = self._watcher_root_config
-        if observer is None or handler is None or config is None:
-            return
-        try:
-            specs = self._resolve_watch_specs(config)
-        except Exception as exc:  # noqa: BLE001 - keep existing coverage alive
-            print(
-                'daecore live-reindex: refreshed watch coverage could not be '
-                f'resolved ({exc})',
-                file=sys.stderr,
-            )
-            return
-        scheduled = self._watcher_scheduled_paths
-        if scheduled is None:
-            scheduled = set()
-            self._watcher_scheduled_paths = scheduled
-        for path, recursive in specs:
-            key = str(path).replace('\\', '/').lower()
-            if key in scheduled:
-                continue
+        with self._watcher_started_lock:
+            if self._lifecycle_stopping.is_set():
+                return False
+            if not self._watcher_started:
+                self.start_corpus()
+                return self._watcher_started
+            observer = self._watcher_observer
+            handler = self._watcher_handler
+            config = self._watcher_root_config
+            if observer is None or handler is None or config is None:
+                return False
             try:
-                observer.schedule(handler, str(path), recursive=recursive)
-            except Exception as exc:  # noqa: BLE001 - one root cannot stop others
+                specs = self._resolve_watch_specs(config)
+            except Exception as exc:  # noqa: BLE001 - keep existing coverage alive
                 print(
-                    f'daecore live-reindex: cannot watch {path} ({exc}); skipping',
+                    'daecore live-reindex: refreshed watch coverage could not be '
+                    f'resolved ({exc})',
                     file=sys.stderr,
                 )
-            else:
-                scheduled.add(key)
-                self._watcher_watch_count += 1
+                return False
+            scheduled = self._watcher_watches
+            self._watcher_requested_watch_count = len(specs)
+            from daecore.workspace.identity import root_key
+
+            desired = {root_key(path) for path, _ in specs}
+            retained = set()
+            if getattr(config, 'is_global', False):
+                # A pending/unreadable routing revision is not evidence that
+                # existing healthy roots disappeared. Keep their OS watches
+                # and retry coverage; delta routing still gates publication.
+                retained = {root_key(entry.root_path)
+                            for entry in self._cached_registry().serving_workspaces()}
+            for key in set(scheduled) - desired:
+                if key in retained:
+                    continue
+                try:
+                    observer.unschedule(scheduled[key])
+                except Exception as exc:  # retain ownership so the next pass can retry
+                    print(f'daecore live-reindex: cannot retire watch {key} ({exc})', file=sys.stderr)
+                else:
+                    scheduled.pop(key)
+            for path, recursive in specs:
+                key = root_key(path)
+                if key in scheduled:
+                    continue
+                try:
+                    watch = observer.schedule(handler, str(path), recursive=recursive)
+                except Exception as exc:  # noqa: BLE001 - one root cannot stop others
+                    print(
+                        f'daecore live-reindex: cannot watch {path} ({exc}); skipping',
+                        file=sys.stderr,
+                    )
+                else:
+                    scheduled[key] = watch
+            self._watcher_watch_count = len(scheduled)
+            return set(scheduled) == desired
 
 
     def reconcile_native_coverage(self) -> None:
@@ -2585,9 +2585,12 @@ class WatcherService:
                 )
                 return
             scheduled_specs: list[tuple[Path, bool]] = []
+            scheduled_watches = {}
+            from daecore.workspace.identity import root_key
+
             for path, recursive in specs:
                 try:
-                    observer.schedule(handler, str(path), recursive=recursive)
+                    watch = observer.schedule(handler, str(path), recursive=recursive)
                 except Exception as e:  # noqa: BLE001 — one bad watch must not abort others
                     print(
                         f"daecore live-reindex: cannot watch {path} ({e}); skipping",
@@ -2595,6 +2598,7 @@ class WatcherService:
                     )
                 else:
                     scheduled_specs.append((path, recursive))
+                    scheduled_watches[root_key(path)] = watch
             if not scheduled_specs:
                 # An observer with no scheduled watches starts cleanly and observes
                 # nothing — indistinguishable from a healthy watcher unless the
@@ -2625,9 +2629,7 @@ class WatcherService:
 
             self._watcher_observer = observer
             self._watcher_handler = handler
-            self._watcher_scheduled_paths = {
-                str(path).replace("\\", "/").lower() for path, _r in scheduled_specs
-            }
+            self._watcher_watches = scheduled_watches
             self._watcher_root_config = config
             self._watcher_started = True
             self._watcher_watch_count = len(scheduled_specs)
@@ -2789,6 +2791,11 @@ class WatcherService:
         deadline = time.monotonic() + max(0.0, timeout)
         self._lifecycle_stopping.set()
         failures = []
+        if self._workspace_lifecycle is not None:
+            try:
+                self._workspace_lifecycle.close(timeout=max(0.0, deadline - time.monotonic()))
+            except Exception as exc:
+                failures.append(exc)
         for lane, lock in (('corpus', self._watcher_started_lock), ('native', self._native_watcher_started_lock)):
             if not lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
                 failures.append(TimeoutError(f'{lane} observer startup is still running'))

@@ -1175,11 +1175,9 @@ def _start_lifecycle_watcher(pidfile, *, baseline_doc=None):
                 return
             try:
                 with serving.request():
-                    # Workspace availability reconciliation rides the same poll: a
-                    # `daecore enable <workspace>` or a previously offline root
-                    # returning schedules its watch and queues the canonical cached
-                    # rebuild without a daemon restart. The quiet cost is one registry
-                    # stat plus one directory-presence stat per enabled workspace.
+                    # Root probes run in bounded helper processes, independent of
+                    # automatic sync. This tick only publishes completed samples
+                    # and dispatches work; it never visits workspace filesystems.
                     try:
                         watcher = serving.watchers
                         watcher.reconcile_corpus(

@@ -37,6 +37,9 @@ _MUTATION_UNITS = {
         "live-reindex-watcher",
         "native-memory-sync",
     },
+    "src/daecore/server/workspace_lifecycle.py": {
+        "workspace-availability", "workspace-lifecycle",
+    },
     "src/daecore/memory/projection_outbox.py": {
         "projection-outbox",
     },

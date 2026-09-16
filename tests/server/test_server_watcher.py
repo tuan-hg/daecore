@@ -35,6 +35,23 @@ def idle(harness):
     return state['queue_depth'] == state['inflight'] == state['dirty_scopes'] == 0
 
 
+def test_event_waits_for_the_first_root_probe(watched_corpus, deltas):
+    harness = watched_corpus
+    service = harness.serving.watchers
+    service.reconcile_corpus()
+    path = write_document(harness)
+    harness.emit(FileCreatedEvent(str(path)))
+    wait_for(lambda: service.snapshot()['corpus']['oldest_deferred_age_seconds'] is not None)
+    assert not deltas
+
+    def drained():
+        service.reconcile_corpus()
+        return bool(deltas) and idle(harness)
+
+    wait_for(drained, timeout=10)
+    assert [item[1] for item in deltas] == [path]
+
+
 @pytest.fixture
 def deltas(monkeypatch):
     calls = []
@@ -46,6 +63,21 @@ def deltas(monkeypatch):
 
     monkeypatch.setattr(indexer, 'delta_update_for_file', delta)
     return calls
+
+
+def test_generation_contention_defers_delta_without_an_error_receipt(watched_corpus, deltas, capsys):
+    from daecore.server.change_queue import QueueOutcome
+    from daecore.storage.index_generations import generation_lease
+
+    harness = watched_corpus
+    path = write_document(harness)
+    service = harness.serving.watchers
+    config = service._config_for_event_path(path)
+    assert config is not None
+    with generation_lease(config.index_path):
+        assert service._apply_corpus_queued_event(str(path), 'ws-test', config) is QueueOutcome.DEFER
+    assert not deltas and not harness.receipts('error')
+    assert 'delta failed' not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('watched_corpus', [60000], indirect=True)
@@ -253,13 +285,17 @@ def test_returned_workspace_transition_retries_until_the_rebuild_is_accepted(wat
     set_workspace_disabled('ws-test', True)
     harness.serving.watchers.reconcile_corpus(on_available=rebuilds.append)
     set_workspace_disabled('ws-test', False)
-    assert harness.serving.watchers.reconcile_corpus(on_available=None) == ()
+    assert harness.serving.watchers.reconcile_corpus(on_available=None) is None
     if callback_fails:
         def failed(scope):
             raise OSError('configuration observer not ready')
-        assert harness.serving.watchers.reconcile_corpus(on_available=failed) == ()
-    assert harness.serving.watchers.reconcile_corpus(on_available=rebuilds.append) == ('ws-test',)
-    assert harness.serving.watchers.reconcile_corpus(on_available=rebuilds.append) == ()
+        assert harness.serving.watchers.reconcile_corpus(on_available=failed) is None
+    def dispatched():
+        harness.serving.watchers.reconcile_corpus(on_available=rebuilds.append)
+        return bool(rebuilds)
+
+    wait_for(dispatched)
+    assert harness.serving.watchers.reconcile_corpus(on_available=rebuilds.append) is None
     assert rebuilds == ['ws-test']
 
 
@@ -377,18 +413,3 @@ class WindowsNotifyMaskTests(unittest.TestCase):
             )
         finally:
             winapi.WATCHDOG_FILE_NOTIFY_FLAGS = original
-
-
-def test_generation_contention_defers_delta_without_an_error_receipt(watched_corpus, deltas, capsys):
-    from daecore.server.change_queue import QueueOutcome
-    from daecore.storage.index_generations import generation_lease
-
-    harness = watched_corpus
-    path = write_document(harness)
-    service = harness.serving.watchers
-    config = service._config_for_event_path(path)
-    assert config is not None
-    with generation_lease(config.index_path):
-        assert service._apply_corpus_queued_event(str(path), 'ws-test', config) is QueueOutcome.DEFER
-    assert not deltas and not harness.receipts('error')
-    assert 'delta failed' not in capsys.readouterr().err

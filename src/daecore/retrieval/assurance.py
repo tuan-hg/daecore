@@ -40,6 +40,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "job:live-reindex-watcher",
             "job:package-convergence",
             "job:projection-outbox",
+            "job:workspace-lifecycle",
             "mcp:recall",
             "mcp:recent_context",
             "mcp:recall_timeline",

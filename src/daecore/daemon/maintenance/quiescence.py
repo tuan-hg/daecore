@@ -36,6 +36,7 @@ def _durable_gate_closed() -> bool:
 _INDEX_MUTATION_UNITS = frozenset({
     "automatic-index-build",
     "live-reindex-watcher",
+    "workspace-lifecycle",
 })
 
 

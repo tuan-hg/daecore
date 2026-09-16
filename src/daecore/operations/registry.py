@@ -117,6 +117,7 @@ BACKGROUND_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
         "mcp-tool-execution", "live-reindex-watcher", "native-memory-sync",
         "projection-outbox", "cli-activation-drift-capture",
         "release-notice", "artifact-prune", "memory-store-initialize",
+        "workspace-availability", "workspace-lifecycle",
         # Completed response writes record canonical history under their own
         # admitted operation, after the read-only tool scope has ended.
         "recall-return",
@@ -769,7 +770,14 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             else _claims(
                 (Authority.CONFIGURATION, Effect.MUTATE),
             )
-            if name == "release-notice"
+            if name in {"release-notice", "workspace-availability"}
+            else _claims(
+                (Authority.CONFIGURATION, Effect.MUTATE),
+                (Authority.CANONICAL_STORE, Effect.OBSERVE),
+                (Authority.INDEX_GENERATION, Effect.REPLACE),
+                (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+            )
+            if name == "workspace-lifecycle"
             else _claims(
                 (Authority.CONFIGURATION, Effect.OBSERVE),
                 (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
