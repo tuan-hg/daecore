@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import random
 import sqlite3
 
 import numpy as np
@@ -517,3 +518,157 @@ def test_generation_copy_shares_pages_with_independent_rollback_protection(catal
         conn.execute('DELETE FROM search_atoms WHERE atom_id=79')
         conn.commit()
         assert _rank(copied, ['distinct79 common']) == expected
+
+
+def test_pruned_scoring_matches_the_full_population_oracle_with_ties_and_peers(catalog):
+    """Common query words carry almost no weight, so most documents cannot reach
+    the retained cutoff; skipping them must leave membership, order, scores,
+    tie ranks and dense-peer credit exactly as a full traversal produces."""
+    conn, _, _ = catalog
+    reference = sqlite3.connect(':memory:')
+    reference.execute('CREATE VIRTUAL TABLE words USING fts5(content)')
+    rng = random.Random(1729)
+    rare = [f'rare{i}' for i in range(12)]
+    texts = []
+    for _ in range(400):
+        parts = ['alpha', 'beta', 'gamma'] * rng.randint(1, 3)
+        for word in rng.sample(rare, rng.randint(0, 3)):
+            parts += [word] * rng.randint(1, 4)
+        parts += ['filler'] * rng.randint(0, 10)
+        rng.shuffle(parts)
+        texts.append(' '.join(parts))
+    # Eighty byte-distinct texts with identical tokens share one exact score;
+    # two rare words in a two-token text outrank almost every other document,
+    # so the first form's cutoff falls inside this tie group.
+    texts += ['rare0 rare1' + ' ' * pad for pad in range(80)]
+    try:
+        for atom, content in enumerate(texts, 1):
+            _put(conn, atom, content)
+            reference.execute('INSERT INTO words(rowid,content) VALUES(?,?)', (atom, content))
+        conn.commit()
+        digests = dict(conn.execute('SELECT atom_id,text_sha256 FROM search_atoms'))
+        queries = ['alpha beta gamma rare0 rare1', 'alpha beta gamma filler rare2 rare3 rare4',
+                   'gamma rare5 rare6 rare7 rare8 rare9 rare10 rare11 alpha beta']
+        expected_by_form = []
+        for query in queries:
+            terms = lexical.tokenizer(conn).tokens(query)
+            match = ' OR '.join('"' + word + '"' for word, _, _ in terms)
+            scored = {row[0]: row[1] for row in reference.execute(
+                'SELECT rowid,-bm25(words) FROM words WHERE words MATCH ?', (match,)).fetchall()}
+            grouped = {}
+            for atom, score in scored.items():
+                grouped.setdefault(round(score, 9), []).append(atom)
+            ordered = sorted(scored, key=lambda atom: (-scored[atom], digests[atom]))
+            ranks = {}
+            for atom in scored:
+                key = round(scored[atom], 9)
+                above = sum(len(members) for value, members in grouped.items() if value > key)
+                ranks[atom] = above + (len(grouped[key]) + 1) / 2
+            expected_by_form.append((scored, ordered, ranks))
+        # Watched peers: a member of the cutoff tie that lost the hash order, one
+        # below the cutoff, and one already selected.
+        scored, ordered, _ = expected_by_form[0]
+        cutoff = scored[ordered[RERANK_MAX - 1]]
+        tied_outside = next(atom for atom in ordered[RERANK_MAX:] if round(scored[atom], 9) == round(cutoff, 9))
+        below = next(atom for atom in reversed(ordered) if round(scored[atom], 9) < round(cutoff, 9))
+        watched = [tied_outside, below, ordered[0]]
+        results = _rank(conn, queries, watched=watched)
+        for form, (found, (scored, ordered, ranks)) in enumerate(zip(results, expected_by_form, strict=True)):
+            assert len(ordered) > RERANK_MAX
+            head = found[:RERANK_MAX]
+            assert [row[0] for row in head] == ordered[:RERANK_MAX]
+            np.testing.assert_allclose([row[1] for row in head], [scored[atom] for atom in ordered[:RERANK_MAX]],
+                                       atol=1e-14, rtol=1e-14)
+            assert [row[2] for row in head] == [ranks[atom] for atom in ordered[:RERANK_MAX]]
+            extra = {row[0]: row for row in found[RERANK_MAX:]}
+            if form == 0:
+                assert set(extra) == {tied_outside}
+                assert extra[tied_outside][2] == ranks[tied_outside]
+                np.testing.assert_allclose(extra[tied_outside][1], scored[tied_outside], atol=1e-14, rtol=1e-14)
+            else:
+                assert all(round(scored.get(atom, 0.0), 9) >= round(scored[ordered[RERANK_MAX - 1]], 9)
+                           for atom in extra)
+            assert below not in extra
+    finally:
+        reference.close()
+
+
+def test_common_terms_contribute_through_seeks_and_scans_alike(catalog):
+    """Once the rare words fix the cutoff, a word in every document is looked
+    up by seeking to each candidate while a word in half of them is scanned
+    across the window; both routes must reproduce the full-traversal oracle."""
+    conn, _, _ = catalog
+    reference = sqlite3.connect(':memory:')
+    reference.execute('CREATE VIRTUAL TABLE words USING fts5(content)')
+    rng = random.Random(4242)
+    texts = []
+    for atom in range(1, 3001):
+        parts = ['common', f'doc{atom}'] + ['mid'] * (atom % 2)
+        if atom % 50 == 1:
+            parts += ['rare1'] * rng.randint(1, 3)
+        if atom % 50 == 26:
+            parts += ['rare2'] * rng.randint(1, 3)
+        parts += [f'fill{i}' for i in rng.choices(range(10), k=rng.randint(0, 12))]
+        rng.shuffle(parts)
+        texts.append(' '.join(parts))
+    try:
+        for atom, content in enumerate(texts, 1):
+            _put(conn, atom, content)
+            reference.execute('INSERT INTO words(rowid,content) VALUES(?,?)', (atom, content))
+        conn.commit()
+        digests = dict(conn.execute('SELECT atom_id,text_sha256 FROM search_atoms'))
+        queries = ['common mid rare1 rare2', 'rare2 common mid']
+        expected_by_form = []
+        for query in queries:
+            terms = lexical.tokenizer(conn).tokens(query)
+            match = ' OR '.join('"' + word + '"' for word, _, _ in terms)
+            scored = {row[0]: row[1] for row in reference.execute(
+                'SELECT rowid,-bm25(words) FROM words WHERE words MATCH ?', (match,)).fetchall()}
+            grouped = {}
+            for atom, score in scored.items():
+                grouped.setdefault(round(score, 9), []).append(atom)
+            ordered = sorted(scored, key=lambda atom: (-scored[atom], digests[atom]))
+            ranks = {}
+            for atom in scored:
+                key = round(scored[atom], 9)
+                above = sum(len(members) for value, members in grouped.items() if value > key)
+                ranks[atom] = above + (len(grouped[key]) + 1) / 2
+            expected_by_form.append((scored, ordered, ranks))
+        scored, ordered, _ = expected_by_form[0]
+        cutoff = scored[ordered[RERANK_MAX - 1]]
+        below = next(atom for atom in reversed(ordered) if round(scored[atom], 9) < round(cutoff, 9))
+        results = _rank(conn, queries, watched=[below, ordered[0]])
+        for found, (scored, ordered, ranks) in zip(results, expected_by_form, strict=True):
+            assert len(ordered) == 3000 and scored[ordered[RERANK_MAX - 1]] > 1.0
+            head = found[:RERANK_MAX]
+            assert [row[0] for row in head] == ordered[:RERANK_MAX]
+            np.testing.assert_allclose([row[1] for row in head], [scored[atom] for atom in ordered[:RERANK_MAX]],
+                                       atol=1e-14, rtol=1e-14)
+            assert [row[2] for row in head] == [ranks[atom] for atom in ordered[:RERANK_MAX]]
+            assert below not in {row[0] for row in found[RERANK_MAX:]}
+    finally:
+        reference.close()
+
+
+def test_credited_peers_resolve_hash_prefix_collisions_before_ordering(catalog):
+    conn, _, _ = catalog
+    # These byte-distinct, single-token texts share their first four digest
+    # bytes. Atom order deliberately opposes full-digest order.
+    peers = ('anchor !::?:...', 'anchor -:.,??..')
+    hashes = [hashlib.sha256(text.encode()).hexdigest() for text in peers]
+    assert hashes[0][:8] == hashes[1][:8] and hashes[0] > hashes[1]
+    atom = 0
+    for count in range(1, 1000):
+        text = 'anchor ' + '.' * count
+        if hashlib.sha256(text.encode()).hexdigest() < hashes[1]:
+            atom += 1
+            _put(conn, atom, text)
+            if atom == RERANK_MAX:
+                break
+    assert atom == RERANK_MAX
+    for atom, text in enumerate(peers, RERANK_MAX + 1):
+        _put(conn, atom, text)
+    conn.commit()
+    ranked = _rank(conn, ['anchor'], watched=[51, 52])[0]
+    assert [hit[0] for hit in ranked[RERANK_MAX:]] == [52, 51]
+    assert len({(hit[1], hit[2]) for hit in ranked}) == 1, 'every peer retains the complete tie rank'
