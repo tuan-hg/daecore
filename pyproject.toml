@@ -39,7 +39,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
 dependencies = [
-    # One matching companion supplies encrypted storage and keyword search.
+    # One matching companion supplies encrypted storage and both retrieval lanes.
     "daecore-core==0.2.0",
     # Runtime/update replacement compares release and prerelease identities
     # with PEP 440 semantics before allowing a daemon drain.
@@ -75,9 +75,8 @@ dependencies = [
     "tokenizers>=0.20,<1",
     # numpy upper bound deliberately unpinned: fastembed 0.8.0 requires
     # numpy>=2.1 on Python 3.13 while the broader ecosystem has settled
-    # past the 1.x→2.x ABI break. The 2.0 floor is the API surface this
-    # codebase relies on: the coarse dense stage scans sign codes with
-    # `numpy.bitwise_count`, which 1.x does not provide.
+    # past the 1.x→2.x ABI break. Qualification uses this dependency line;
+    # sign-code scanning itself is owned by the native kernel.
     "numpy>=2.0",
     # Human-facing terminal surfaces (status and Doctor tables plus
     # install/refresh progress) use Rich. MCP tools and hooks must keep

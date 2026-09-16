@@ -224,6 +224,11 @@ _REGISTRY: dict[str, EnvVar] = {
         'Intra-op thread cap for resident ONNX sessions; 0 = auto (min(4, cpu_count))',
         OwnerCategory.SEARCH,
     ),
+    'DAECORE_SEARCH_THREADS': EnvVar(
+        'DAECORE_SEARCH_THREADS', int, 0,
+        'Worker threads for the native sign-code sweep; 0 = auto (half the physical cores, at least one)',
+        OwnerCategory.SEARCH,
+    ),
     'DAECORE_EMBED_BATCH_SIZE': EnvVar(
         'DAECORE_EMBED_BATCH_SIZE', int, 64,
         'Embedder batch size', OwnerCategory.SEARCH,

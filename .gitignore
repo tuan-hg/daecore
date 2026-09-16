@@ -67,6 +67,9 @@ tmprev*/
 # Python build output (`python -m build` produces wheels + sdists here).
 /dist/
 
+# Native companion wheels built locally (`pip wheel ./native --wheel-dir core-wheels`).
+/core-wheels*/
+
 # Generated Node dependency trees are never committed.
 **/node_modules/
 

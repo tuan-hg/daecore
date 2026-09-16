@@ -3,21 +3,26 @@
 Every eligible partition is scanned as packed 1-bit codes held in a bounded
 process cache (one byte per eight dimensions per occurrence, plus identity).
 Only the coarse head is decoded into float32 rows, so accurate-vector reads
-stay proportional to the head rather than the corpus. Each query form scores
-every block once; ties and clamping follow the exact cosine contract.
+stay proportional to the head rather than the corpus. The native kernel scores
+every block once for all query forms in a single pass; ties and clamping
+follow the exact cosine contract.
 """
 from __future__ import annotations
 
 import json
+import os
 from collections import OrderedDict
 from concurrent.futures import Future
 from dataclasses import dataclass
+from functools import cache
 from threading import Lock
 
 import numpy as np
 
+from daecore import envconf
 from daecore.retrieval.resource_budget import DENSE_CACHE_BYTES
 from daecore.retrieval.selection import scope_matches
+from daecore.storage.lexical import SWEEP_THREADS_MAX, hamming_distances
 from daecore.storage.read_pool import ReadPoolUnavailable
 from daecore.storage.search_atoms import CODE_BLOCK_ROWS, DENSE_BLOCK_ROWS, code_bytes, sign_codes
 from daecore.storage.vector_encoding import encoded_vector_size, unpack_embeddings
@@ -54,6 +59,31 @@ def coarse_head(population: int) -> int:
         if population < bound:
             return head
     return HEAD_MAX
+
+
+# The sweep is the only multi-threaded compute in the process; it shares the
+# host with ONNX sessions and concurrent requests, so it takes half the
+# physical cores unless the operator sets a count.
+def sweep_threads() -> int:
+    """Worker threads for the native sign-code sweep."""
+    return _sweep_threads(int(envconf.get('DAECORE_SEARCH_THREADS')))
+
+
+@cache
+def _sweep_threads(configured: int) -> int:
+    # The host topology cannot change within the process; probe it once.
+    if configured > 0:
+        return min(configured, SWEEP_THREADS_MAX)
+    try:
+        import psutil
+
+        physical = psutil.cpu_count(logical=False)
+    except Exception:  # noqa: BLE001 - a failed optional host probe uses a conservative estimate
+        physical = None
+    if not physical:
+        # Logical CPUs cannot reveal SMT topology; assume two per core.
+        physical = max(1, (os.cpu_count() or 2) // 2)
+    return max(1, min(physical // 2, SWEEP_THREADS_MAX))
 
 
 class _ByteCache:
@@ -298,6 +328,11 @@ def _top(scores, hashes, limit):
     return positions[np.lexsort((hashes[positions], -scores[positions]))]
 
 
+def _joined(parts):
+    """One array from per-scope parts; a single part is used as it is, never copied."""
+    return parts[0] if len(parts) == 1 else np.concatenate(parts)
+
+
 def _nearest(conn, distances, ids, limit, *, prefixes, hashes):
     """Smallest Hamming distances, with exact-text ties at the cutoff.
 
@@ -417,6 +452,7 @@ def retrieve(conn, owner, query_embeddings, limit, selection, *, stats=None, eli
     population = examined = 0
     touched_bytes = 0
     mask_bytes = 0
+    threads = sweep_threads()
     blocks = sorted({block for scope in scopes for block in directory[scope]})
     for block in blocks:
         # One bounded eligibility mask serves every scope and query form.
@@ -455,24 +491,28 @@ def retrieve(conn, owner, query_embeddings, limit, selection, *, stats=None, eli
                 continue
             examined += len(codes.offsets)
             accepted = eligible[codes.offsets]
-            ids = codes.ids[accepted]
+            whole = bool(accepted.all())
+            ids = codes.ids if whole else codes.ids[accepted]
             if not len(ids):
                 continue
             eligible[ids - start] = False
             population += len(ids)
             block_ids.append(ids)
-            block_codes.append(codes.codes[accepted])
-            block_prefixes.append(codes.prefixes[accepted])
+            # A block whose rows are all eligible, the usual case, is scored
+            # in place; only a filtered block gathers a copy.
+            block_codes.append(codes.codes if whole else codes.codes[accepted])
+            block_prefixes.append(codes.prefixes if whole else codes.prefixes[accepted])
         if not block_ids:
             continue
         # Deduplication above bounds this union to one block. Prune once per
         # block, not once per workspace inside it: the same total ordering
         # produces the same head without repeating encrypted tie-hash reads.
-        ids = np.concatenate(block_ids)
-        matrix = np.concatenate(block_codes)
-        prefixes = np.concatenate(block_prefixes)
+        ids = _joined(block_ids)
+        matrix = _joined(block_codes)
+        prefixes = _joined(block_prefixes)
+        block_distances = hamming_distances(matrix, query_codes, width, threads)
         for form in range(len(forms)):
-            distances = np.bitwise_count(matrix ^ query_codes[form]).sum(axis=1)
+            distances = block_distances[form]
             candidates = ids
             candidate_prefixes = prefixes
             if heads[form] is not None:

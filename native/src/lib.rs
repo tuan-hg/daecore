@@ -2,6 +2,7 @@
 use pyo3::prelude::*;
 
 mod directory;
+mod hamming;
 mod index;
 mod membership;
 mod scoring;
@@ -10,6 +11,7 @@ mod tokenizer;
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("BLOCK_ROWS", membership::ROWS)?;
+    module.add("SWEEP_THREADS_MAX", hamming::MAX_THREADS)?;
     module.add(
         "LexicalIndexError",
         module.py().get_type::<index::LexicalIndexError>(),
@@ -19,5 +21,6 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<index::Reader>()?;
     module.add_class::<index::Writer>()?;
     module.add_function(wrap_pyfunction!(scoring::ranking_policy, module)?)?;
+    module.add_function(wrap_pyfunction!(hamming::hamming_distances, module)?)?;
     Ok(())
 }

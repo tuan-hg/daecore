@@ -39,7 +39,10 @@ native components and their dependencies.
 Run storage and retrieval tests from the Daecore source tree after installing the
 wheel. The companion smoke checks encryption, keyed reopen, refusal without a key,
 and the keyword tokenizer. It does not replace Daecore's transaction, recovery,
-ranking, or scale checks.
+ranking, or scale checks. The crate's own unit tests (the sign-code kernel, the
+scorer's seek-or-scan rule and the page cache) run with `cargo test --locked`
+from `native/`, with `PYO3_PYTHON` naming the development interpreter and
+`CARGO_TARGET_DIR` kept apart from the wheel's build directory.
 
 `daecore update --source <checkout>` builds both local packages and installs their
 wheels together. It does not need a published `daecore-core` when its source is
