@@ -69,9 +69,9 @@ def test_dependency_wheels_are_captured_and_bound_for_both_installers(box, tmp_p
 
     monkeypatch.setattr(runner.subprocess, 'run', child)
     drive.run('update')
-    constraint = box.root / 'dependencies' / 'constraints.txt'
+    constraint = box.root / 'candidate-dependencies' / 'constraints.txt'
     assert observed[0]['PIP_CONSTRAINT'] == observed[0]['UV_CONSTRAINT'] == constraint.as_uri()
-    captured = box.root / 'dependencies' / wheel.name
+    captured = box.root / 'candidate-dependencies' / wheel.name
     assert hashlib.sha256(captured.read_bytes()).hexdigest() == digest
     assert constraint.read_text().strip() == f'daecore-core @ {captured.as_uri()}#sha256={digest}'
     book.close()
@@ -85,7 +85,40 @@ def test_dependency_override_cannot_replace_main_artifact_or_lie_about_identity(
     book = _receipt(tmp_path, roles=box.roles())
     with pytest.raises(ValueError):
         runner.Runner(box, book).bind_dependency_wheels([wheel])
-    assert not (box.root / 'dependencies').exists()
+    assert not (box.root / 'candidate-dependencies').exists()
+    book.close()
+
+
+def test_update_dependencies_keep_both_artifacts_and_switch_only_future_children(box, tmp_path, monkeypatch):
+    book = _receipt(tmp_path, roles=box.roles())
+    drive = runner.Runner(box, book)
+    observed = []
+
+    def child(command, **kwargs):
+        observed.append(kwargs['env'])
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    monkeypatch.setattr(runner.subprocess, 'run', child)
+    digests = {}
+    for role in ('baseline', 'candidate'):
+        directory = tmp_path / role
+        directory.mkdir()
+        wheel = directory / 'daecore_core-0.1.0-py3-none-any.whl'
+        with ZipFile(wheel, 'w') as archive:
+            archive.writestr('daecore_core-0.1.0.dist-info/METADATA', 'Name: daecore-core\nVersion: 0.1.0\n')
+            archive.writestr('daecore_core/identity', role)
+        digests[role] = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        drive.bind_dependency_wheels([wheel], artifact_role=role)
+        drive.run('version')
+    for position, role in enumerate(('baseline', 'candidate')):
+        captured = box.root / f'{role}-dependencies' / wheel.name
+        assert hashlib.sha256(captured.read_bytes()).hexdigest() == digests[role]
+        constraint = captured.parent / 'constraints.txt'
+        assert observed[position]['PIP_CONSTRAINT'] == observed[position]['UV_CONSTRAINT'] == constraint.as_uri()
+        assert book.payload['artifact'][f'{role}_dependency_wheels'][0]['sha256'] == digests[role]
+    drive.bind_dependency_wheels([])
+    drive.run('version')
+    assert 'PIP_CONSTRAINT' not in observed[-1] and 'UV_CONSTRAINT' not in observed[-1]
     book.close()
 
 

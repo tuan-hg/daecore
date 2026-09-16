@@ -79,5 +79,7 @@ python scripts/verify_installation.py --manifest dist/release-custody.json --dep
 ```
 
 The verifier copies and hashes each supplied dependency inside its sandbox. Both
-pip and uv use the same captured bytes throughout installation and subsequent
-updates. Ordinary public installs resolve the released dependency from PyPI.
+pip and uv use those captured bytes. For an update that changes the native API,
+pass the predecessor wheel with `--baseline-dependency-wheel` and the candidate
+with `--dependency-wheel`; the verifier changes bindings only after proving the
+predecessor's state. Ordinary public installs resolve the released dependency from PyPI.

@@ -392,6 +392,16 @@ def test_update_profile_requires_an_explicit_baseline(verify_installation) -> No
     assert caught.value.code == 2
 
 
+def test_predecessor_wheel_requires_an_explicit_candidate_wheel(verify_installation, capsys) -> None:
+    with pytest.raises(SystemExit) as caught:
+        verify_installation.main([
+            '--profile', 'update', '--baseline-manifest', 'predecessor.json',
+            '--baseline-dependency-wheel', 'predecessor.whl',
+        ])
+    assert caught.value.code == 2
+    assert 'requires --dependency-wheel for the candidate' in capsys.readouterr().err
+
+
 def test_non_update_profile_refuses_a_baseline_manifest(
     verify_installation,
     tmp_path,

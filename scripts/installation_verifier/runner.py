@@ -186,9 +186,11 @@ class Runner:
         # transcript is the only chance to keep what they said.
         self.attachments: list[tuple[str, str]] = []
 
-    def bind_dependency_wheels(self, wheels: list[Path]) -> None:
-        """Use the same exact dependency bytes for install and every update child."""
+    def bind_dependency_wheels(self, wheels: list[Path], *, artifact_role: str = 'candidate') -> None:
+        """Capture exact dependency bytes for one side of an installed update."""
+        _artifact_step('dependencies', artifact_role)
         if not wheels:
+            self._dependency_constraint = None
             return
         declarations = []
         names = set()
@@ -214,7 +216,7 @@ class Runner:
             with path.open('rb') as handle:
                 digest = hashlib.file_digest(handle, 'sha256').hexdigest()
             declarations.append((path, name, version, digest))
-        target = self.box.root / 'dependencies'
+        target = self.box.root / f'{artifact_role}-dependencies'
         target.mkdir()
         constraints, facts = [], []
         for path, name, version, digest in declarations:
@@ -227,7 +229,7 @@ class Runner:
             facts.append({'name': name, 'version': version, 'wheel': path.name, 'sha256': digest})
         constraint = target / 'constraints.txt'
         constraint.write_text('\n'.join(constraints) + '\n', encoding='utf-8')
-        self.receipt.artifact(dependency_wheels=facts)
+        self.receipt.artifact(**{f'{artifact_role}_dependency_wheels': facts})
         self._dependency_constraint = constraint
 
     # -- child execution ---------------------------------------------------

@@ -1169,6 +1169,7 @@ def exercise_update(
     candidate_source: Path,
     crash_at: str | None = None,
     accelerator: str = 'cpu',
+    candidate_dependency_wheels: list[Path] | None = None,
 ) -> bool:
     """Promote one explicit supported baseline and prove state continuity."""
     capability = drive.run("update", "--help", timeout=120)
@@ -1242,6 +1243,9 @@ def exercise_update(
     )
     if not baseline_complete:
         return False
+
+    if candidate_dependency_wheels is not None:
+        drive.bind_dependency_wheels(candidate_dependency_wheels)
 
     try:
         source = equivalence.freeze_candidate_source(

@@ -216,7 +216,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         '--dependency-wheel', type=Path, action='append', default=[],
-        help='Exact unpublished dependency wheel to use throughout this sandbox; repeat for distinct packages.',
+        help='Exact candidate dependency wheel; also used for the baseline unless separately supplied.',
+    )
+    parser.add_argument(
+        '--baseline-dependency-wheel', type=Path, action='append', default=[],
+        help='Exact predecessor dependency wheel for the update profile; repeat for distinct packages.',
     )
     parser.add_argument(
         '--pipx-python',
@@ -287,6 +291,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error('--profile update requires --baseline-manifest')
     if not profile.requires_baseline and args.baseline_manifest is not None:
         parser.error('--baseline-manifest is accepted only by --profile update')
+    if not profile.requires_baseline and args.baseline_dependency_wheel:
+        parser.error('--baseline-dependency-wheel is accepted only by --profile update')
+    if args.baseline_dependency_wheel and not args.dependency_wheel:
+        parser.error('--baseline-dependency-wheel requires --dependency-wheel for the candidate')
 
     manifest = args.manifest.resolve()
     if not manifest.is_file():
@@ -389,7 +397,10 @@ def main(argv: list[str] | None = None) -> int:
 
     cacheable = False
     try:
-        drive.bind_dependency_wheels(args.dependency_wheel)
+        drive.bind_dependency_wheels(
+            args.baseline_dependency_wheel or args.dependency_wheel,
+            artifact_role='baseline' if args.baseline_dependency_wheel else 'candidate',
+        )
         pipx_runtime = tooling.ensure_pipx(tooling_root, args.pipx_python)
         leaked = sandbox.assert_no_ambient_leak()
         receipt.environment_policy(
@@ -552,6 +563,7 @@ def _exercise_update(
         candidate_source=args.candidate_source,
         crash_at=args.update_crash_at,
         accelerator=args.accelerator,
+        candidate_dependency_wheels=args.dependency_wheel if args.baseline_dependency_wheel else None,
     )
 
 
