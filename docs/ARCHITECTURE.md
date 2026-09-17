@@ -138,7 +138,7 @@ avoids scanning history on every update. Uncertain cleanup preserves evidence
 and does not revoke a verified update's result.
 
 The dependency structure is an enforced invariant, not a convention:
-`tests/core/test_architecture_layering.py` walks every module-level import,
+`tests/architecture/test_layering.py` walks every module-level import,
 relative spellings resolved, including imports executed by class bodies and
 exception-group handlers, and fails on any package edge outside its
 `ALLOWED` table — in both directions, so the table can neither drift behind

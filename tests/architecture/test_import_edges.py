@@ -1,6 +1,6 @@
 """Reverse function-local import ratchet over src/daecore.
 
-The module-level layering guard (``tests/core/test_architecture_layering.py``)
+The module-level layering guard (``tests/architecture/test_layering.py``)
 sees only module-level imports. A function-local import from package A into
 package B while B imports A at module level is a cycle that guard cannot see:
 the lazy spelling hides the reverse dependency. Every such pair, with the

@@ -73,7 +73,6 @@ from daecore.cli.relocation_state import (
 )
 from daecore.paths import home as daecore_home
 from daecore.storage.fs_safety import invalidate_path
-from daecore.work import WorkArea, WorkError
 
 _DAEMON_STOP_TIMEOUT = 5.0
 
@@ -225,6 +224,10 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             reason="source home is inert under an interrupted relocation",
             action_hint="Retry the same relocation command after reviewing `daecore status`.",
         )
+    # The work area is reached only on this path, as in every other
+    # command module that touches it.
+    from daecore.work import WorkArea, WorkError
+
     try:
         WorkArea(source).require_relocation_ready()
     except (OSError, WorkError) as exc:
@@ -568,6 +571,10 @@ def relocate_home(
 
     # The offline caller now excludes new operations and the daemon has
     # stopped. Recheck before creating even the rollback backup.
+    # The work area is reached only on this path, as in every other
+    # command module that touches it.
+    from daecore.work import WorkArea, WorkError
+
     try:
         WorkArea(source).require_relocation_ready()
     except (OSError, WorkError) as exc:
