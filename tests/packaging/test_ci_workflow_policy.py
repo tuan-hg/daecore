@@ -282,14 +282,15 @@ def test_lint_covers_the_workflow_files(test_workflow) -> None:
     assert 'actionlint' in body and 'ruff check' in body
 
 
-def test_the_contract_job_installs_its_collection_dependencies_without_a_cuda_payload(test_workflow) -> None:
-    """Marker filtering happens after collection, and tracked test modules
-    import scipy, scikit-learn, torch and onnx at module scope; torch alone
-    comes from its CPU index, first, so nothing else resolves from there."""
+def test_the_contract_job_installs_only_what_collection_needs(test_workflow) -> None:
+    """Marker filtering happens after collection, so every test module is
+    imported here. The training stack is not installed: those modules skip
+    themselves when Torch is absent, which keeps a multi-hundred-megabyte
+    download out of a job that never runs them."""
     body = _runs(test_workflow, 'contracts')
-    torch = body.index('download.pytorch.org/whl/cpu torch')
-    extras = body.index(".[dev,eval,training]")
-    assert torch < extras
+    assert ".[dev]'" in body
+    for absent in ('torch', 'onnx', 'eval,training', 'download.pytorch.org'):
+        assert absent not in body, f'the contracts job still installs {absent}'
     assert 'tests/architecture tests/packaging' in body
     assert 'test_current_event_writers_pass_whole_home_verification' in body
     assert 'daecore verify' not in body and 'tests/fixtures/event-home' not in body
