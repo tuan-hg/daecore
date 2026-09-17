@@ -8,6 +8,7 @@ refused outright rather than interpreted.
 from __future__ import annotations
 
 import io
+import os
 import tarfile
 import zipfile
 from pathlib import Path
@@ -109,12 +110,13 @@ def test_unsafe_wheel_member_paths_are_rejected(residue, tmp_path: Path, name: s
         list(residue.wheel_members(wheel))
 
 
-def test_backslash_member_paths_cannot_survive_a_wheel_round_trip(tmp_path: Path) -> None:
+def test_a_backslash_wheel_member_is_rewritten_or_refused(residue, tmp_path: Path) -> None:
     """`ZipInfo` rewrites ``os.sep`` on both write and read.
 
-    On Windows a backslash member therefore cannot be reconstructed through
-    ``zipfile`` at all; the rule is proven against the shared validator and, at
-    archive level, against the source archive, whose format preserves the byte.
+    Where the separator is a backslash the member cannot be reconstructed
+    through ``zipfile`` at all. Where a backslash is an ordinary character in a
+    name it survives the round trip, and the shared validator is what refuses
+    it, so the rule holds on every platform for a different reason.
     """
     wheel = tmp_path / 'w.whl'
     entry = zipfile.ZipInfo('placeholder')
@@ -123,7 +125,14 @@ def test_backslash_member_paths_cannot_survive_a_wheel_round_trip(tmp_path: Path
         zf.writestr(entry, b'x')
 
     with zipfile.ZipFile(wheel) as zf:
-        assert [info.filename for info in zf.infolist()] == ['daecore/x.py']
+        names = [info.filename for info in zf.infolist()]
+
+    if os.sep == '\\':
+        assert names == ['daecore/x.py'], 'the separator is rewritten, so the member cannot exist'
+        return
+    assert names == ['daecore\\x.py']
+    with pytest.raises(residue.ArchiveError, match='backslash'):
+        list(residue.wheel_members(wheel))
 
 
 def test_wheel_symlink_entries_are_rejected(residue, tmp_path: Path) -> None:

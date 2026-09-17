@@ -600,11 +600,13 @@ def test_daemon_identity_rejects_a_health_fingerprint_mismatch(
 
 # --- shadow detection -------------------------------------------------------
 
-def test_a_checkout_package_root_is_reported_as_shadowed() -> None:
+def test_a_checkout_package_root_is_reported_as_shadowed(tmp_path) -> None:
     repo = sandbox.repository_root()
 
     assert not sandbox.shadow_free(str(repo / 'src' / 'daecore' / '__init__.py'))
-    assert sandbox.shadow_free(r'C:\somewhere\site-packages\daecore\__init__.py')
+    # Outside the checkout on any platform: a Windows-shaped literal resolves
+    # under the working directory elsewhere, which would be inside the repo.
+    assert sandbox.shadow_free(str(tmp_path / 'site-packages' / 'daecore' / '__init__.py'))
 
 
 def test_import_proof_requires_this_sandbox_venv(box, tmp_path, monkeypatch) -> None:

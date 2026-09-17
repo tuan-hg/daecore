@@ -150,8 +150,8 @@ def test_directml_rebuilds_once_before_retrying_unpublished_pairs(reranker, monk
     closed = []
     created = []
     run = reranker.session.run
-    memory = lambda **_kwargs: DeviceMemory('DmlExecutionProvider', 'worker', 8 << 30,
-                                           None, 7 << 30, 0, ('dxgi',))
+    def memory(**_kwargs):
+        return DeviceMemory('DmlExecutionProvider', 'worker', 8 << 30, None, 7 << 30, 0, ('dxgi',))
 
     def fail(_names, _feeds):
         if fault != 'allocation':

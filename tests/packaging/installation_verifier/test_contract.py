@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -314,10 +315,13 @@ def test_receipt_replace_retries_brief_windows_readers_but_reports_denied_writes
 
 
 def test_sandbox_paths_are_replaced_by_role_names(tmp_path) -> None:
-    book = _receipt(tmp_path, roles={r'C:\dt\abc\home': 'sandbox_home'})
+    # A role is an absolute path, and what counts as absolute is the running
+    # platform's answer: a Windows-shaped literal is a relative name elsewhere.
+    home = tmp_path / 'abc' / 'home'
+    book = _receipt(tmp_path, roles={str(home): 'sandbox_home'})
 
-    assert book.redact(r'store at C:\dt\abc\home\projects') == (
-        'store at <sandbox_home>\\projects'
+    assert book.redact(f'store at {home / "projects"}') == (
+        f'store at <sandbox_home>{os.sep}projects'
     )
 
 
@@ -336,12 +340,14 @@ def test_profile_label_cannot_smuggle_an_operator_path(tmp_path) -> None:
 
 def test_the_longest_role_wins_so_a_prefix_cannot_mask_it(tmp_path) -> None:
     """`sandbox_root` prefixes every other role and must not swallow them."""
+    root = tmp_path / 'abc'
+    home = root / 'home'
     book = _receipt(
         tmp_path,
-        roles={r'C:\dt\abc': 'sandbox_root', r'C:\dt\abc\home': 'sandbox_home'},
+        roles={str(root): 'sandbox_root', str(home): 'sandbox_home'},
     )
 
-    assert book.redact(r'C:\dt\abc\home') == '<sandbox_home>'
+    assert book.redact(str(home)) == '<sandbox_home>'
 
 
 def test_an_operator_path_in_the_receipt_is_reported(tmp_path) -> None:
@@ -388,7 +394,7 @@ def test_a_verified_run_root_under_an_operator_parent_is_not_a_false_leak(
     ))
 
     assert book.operator_path_leaks() == []
-    assert book.payload['steps'][0]['detail'] == '<sandbox_root>\\home'
+    assert book.payload['steps'][0]['detail'] == f'<sandbox_root>{os.sep}home'
     book.close()
 
 
