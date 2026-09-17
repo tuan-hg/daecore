@@ -12,12 +12,13 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parent
 PLATFORMS = ('manylinux', 'win_amd64', 'macosx_x86_64', 'macosx_arm64')
+PYTHONS = ('cp312', 'cp313', 'cp314')
 
 
 def check(directory: Path, version: str) -> None:
     wheels = sorted(directory.glob('*.whl'))
     sources = sorted(directory.glob('*.tar.gz'))
-    expected = {(python, platform) for python in ('cp312', 'cp313') for platform in PLATFORMS}
+    expected = {(python, platform) for python in PYTHONS for platform in PLATFORMS}
     found = set()
     for path in wheels:
         with ZipFile(path) as archive:
@@ -60,7 +61,9 @@ def check(directory: Path, version: str) -> None:
             if not required.issubset(names) or not any(name.endswith('/licenses/NOTICE') for name in names):
                 raise ValueError(f'wheel is missing its wrapper or license notices: {path.name}')
     if found != expected or len(sources) != 1:
-        raise ValueError(f'release needs all eight platform wheels and one source archive; missing={sorted(expected-found)}')
+        raise ValueError(
+            f'release needs all {len(expected)} platform wheels and one source archive; missing={sorted(expected-found)}'
+        )
     source = sources[0]
     prefix = f'daecore_core-{version}/'
     if source.name != f'daecore_core-{version}.tar.gz':

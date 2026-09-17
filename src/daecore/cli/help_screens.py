@@ -64,6 +64,12 @@ class DesignedVerbParser(argparse.ArgumentParser):
     operators should not see a different visual system at that delegation seam.
     """
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Python 3.14's argparse colours its own help wherever the terminal
+        # allows; this parser's chrome comes from restyled_verb_help alone.
+        self.color = False
+
     def error(self, message):
         render_usage_error(self.prog, message)
         self.exit(exit_codes.USAGE)

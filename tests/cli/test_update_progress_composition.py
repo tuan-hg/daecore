@@ -177,7 +177,10 @@ def test_currency_checks_have_a_loader_before_the_update_header(monkeypatch):
 
 def test_large_failed_build_keeps_full_log_and_bounds_terminal_output(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    command = [sys.executable, '-c', "import sys; print('warning\\n' * 10000); print('compiler failed', file=sys.stderr); sys.exit(1)"]
+    # Unbuffered, as a compiler streams: Python 3.14's larger default buffer
+    # would otherwise hold the whole stdout burst until exit and place the
+    # stderr line first in the merged transcript.
+    command = [sys.executable, '-u', '-c', "import sys; print('warning\\n' * 10000); print('compiler failed', file=sys.stderr); sys.exit(1)"]
     assert update._run(command, check=False, quiet=True) == 1
     rendered = capsys.readouterr().err
     assert 'compiler failed' in rendered and 'update-errors' in rendered

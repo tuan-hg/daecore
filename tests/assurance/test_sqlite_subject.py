@@ -37,12 +37,14 @@ def test_real_wal_changes_are_visible_but_shared_memory_is_excluded(tmp_path):
 def test_unreadable_wal_is_not_normalized_to_empty(tmp_path, monkeypatch):
     path = tmp_path / 'subject.sqlite3'
     wal = path.with_name(path.name + '-wal')
-    original = Path.stat
+    # The observation is one lstat of the sidecar; since Python 3.14 the other
+    # pathlib queries no longer route through it.
+    original = Path.lstat
     def denied(target, *args, **kwargs):
         if target == wal:
             raise PermissionError('stat denied')
         return original(target, *args, **kwargs)
-    monkeypatch.setattr(Path, 'stat', denied)
+    monkeypatch.setattr(Path, 'lstat', denied)
     assert sqlite_subject_identity(path)['wal'] == {'state': 'unreadable', 'error': 'PermissionError'}
 
 
@@ -50,7 +52,7 @@ def test_a_zero_byte_reparse_file_retains_exact_file_facts(tmp_path, monkeypatch
     path = tmp_path / 'subject.sqlite3'
     wal = path.with_name(path.name + '-wal')
     wal.touch()
-    original = Path.stat
+    original = Path.lstat
     def reparse_stat(target, *args, **kwargs):
         result = original(target, *args, **kwargs)
         if target != wal:
@@ -58,7 +60,7 @@ def test_a_zero_byte_reparse_file_retains_exact_file_facts(tmp_path, monkeypatch
         facts = {name: getattr(result, name) for name in dir(result) if name.startswith('st_')}
         facts['st_file_attributes'] = facts.get('st_file_attributes', 0) | 0x400
         return SimpleNamespace(**facts)
-    monkeypatch.setattr(Path, 'stat', reparse_stat)
+    monkeypatch.setattr(Path, 'lstat', reparse_stat)
     observed = sqlite_subject_identity(path)['wal']
     assert observed['state'] == 'file'
     assert observed['size'] == 0

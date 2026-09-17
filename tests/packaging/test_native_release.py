@@ -25,12 +25,28 @@ def test_runtime_requires_the_new_companion_api_version():
     assert not requirement.specifier.contains('0.1.0'), 'the predecessor has an incompatible native API'
 
 
+def test_every_supported_python_is_declared_in_every_place_that_names_one():
+    import tomllib
+
+    main = tomllib.loads((ROOT.parent / 'pyproject.toml').read_text(encoding='utf-8'))['project']
+    native = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+    supported = ('3.12', '3.13', '3.14')
+    assert main['requires-python'] == native['project']['requires-python'] == '>=3.12,<3.15'
+    classifiers = [c.rsplit(' ', 1)[1] for c in main['classifiers'] if c.startswith('Programming Language :: Python :: 3.')]
+    assert tuple(classifiers) == supported
+    assert native['tool']['cibuildwheel']['build'] == [f'cp{v.replace(".", "")}-*' for v in supported]
+    spec = importlib.util.spec_from_file_location('native_release', ROOT / 'check_release.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.PYTHONS == tuple(f'cp{v.replace(".", "")}' for v in supported)
+
+
 @pytest.fixture
 def release(tmp_path):
     spec = importlib.util.spec_from_file_location('native_release', ROOT / 'check_release.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    for python in ('cp312', 'cp313'):
+    for python in ('cp312', 'cp313', 'cp314'):
         for platform in ('manylinux_2_28_x86_64', 'win_amd64', 'macosx_10_13_x86_64', 'macosx_11_0_arm64'):
             wheel = tmp_path / f'daecore_core-0.1.0-{python}-{python}-{platform}.whl'
             suffix = 'pyd' if platform == 'win_amd64' else 'so'
@@ -60,7 +76,7 @@ def test_release_requires_every_platform_and_both_native_components(release):
     module.check(directory, '0.1.0')
     wheel = next(directory.glob('*-win_amd64.whl'))
     wheel.unlink()
-    with pytest.raises(ValueError, match='all eight'):
+    with pytest.raises(ValueError, match='all 12 platform wheels'):
         module.check(directory, '0.1.0')
 
 
@@ -129,7 +145,8 @@ def test_native_ci_builds_the_same_wheels_consumed_by_source_ci():
     import yaml
 
     workflow = yaml.safe_load((ROOT.parent / '.github/workflows/core-build.yml').read_text())
-    assert set(workflow['jobs']['wheels']['strategy']['matrix']['os']) == {
+    platforms = workflow[True]['workflow_call']['inputs']['platforms']['default']
+    assert set(yaml.safe_load(platforms)) == {
         'ubuntu-latest', 'windows-latest', 'macos-latest', 'macos-15-intel',
     }
     for job in workflow['jobs'].values():
