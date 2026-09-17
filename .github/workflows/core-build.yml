@@ -3,8 +3,8 @@ name: native storage wheels
 # Builds the compiled core (daecore-core) for the platforms it is asked for.
 #
 # The verification workflow calls this with Linux alone for an ordinary push
-# and with every platform when the push changed native sources; the native
-# publication workflow calls it with every platform. A wheel set is cached by
+# and with Linux and Windows when the push changed native sources; a release,
+# and a manual run of this workflow, build every platform. A wheel set is cached by
 # the exact native inputs that produced it, so unchanged inputs cost no build,
 # and the OpenSSL build cache is kept beside the checkout so a changed core
 # still reuses its encryption dependency. Both caches are keyed on this file

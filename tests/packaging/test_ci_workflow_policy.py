@@ -17,6 +17,7 @@ should be read as evidence that any platform passed.
 """
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -287,9 +288,9 @@ def test_lint_covers_the_workflow_files(test_workflow) -> None:
 
 def test_the_contract_job_installs_only_what_collection_needs(test_workflow) -> None:
     """Marker filtering happens after collection, so every test module is
-    imported here. The training stack is not installed: those modules skip
-    themselves when Torch is absent, which keeps a multi-hundred-megabyte
-    download out of a job that never runs them."""
+    imported here. The research extras are not installed: the evaluation
+    conftest leaves the modules that need them uncollected, which keeps
+    roughly 750 MB out of a job that runs almost none of their tests."""
     body = _runs(test_workflow, 'contracts')
     assert ".[dev]'" in body
     for absent in ('torch', 'onnx', 'eval,training', 'download.pytorch.org'):
@@ -405,6 +406,37 @@ def test_the_native_release_builds_every_platform(core_publish_workflow) -> None
 
 
 # --- Dependency updates -------------------------------------------------------------
+
+def test_every_smoke_test_the_contracts_job_skips_is_declared_here() -> None:
+    """A smoke test the verification tier does not run must be named.
+
+    The contracts job installs no research extras, so the evaluation conftest
+    leaves the modules needing them uncollected. A file that is never visited
+    cannot trip the root conftest's zero-collection guard, so losing a smoke
+    test that way would be silent. Pinning the intersection makes it an edit:
+    marking a test in an excluded module, or excluding a module that holds
+    one, fails here until the decision is recorded.
+    """
+    conftest = REPO / 'tests' / 'eval' / 'conftest.py'
+    excluded = {
+        node.value
+        for node in ast.walk(ast.parse(conftest.read_text(encoding='utf-8')))
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.endswith('.py')
+    }
+    assert excluded, 'the evaluation conftest no longer names any module'
+    carries_smoke = {
+        path.name
+        for path in (REPO / 'tests' / 'eval').glob('test_*.py')
+        if 'pytest.mark.smoke' in path.read_text(encoding='utf-8')
+    }
+    assert excluded & carries_smoke == {'test_classifier_compression.py'}, (
+        'the smoke tests continuous integration does not run have changed; '
+        'quantization is excluded because it reaches Torch through '
+        'onnxruntime.tools, and anything else needs its own decision'
+    )
+
 
 def test_dependency_updates_arrive_monthly_and_grouped() -> None:
     """One grouped pull request per ecosystem per month bounds what the
