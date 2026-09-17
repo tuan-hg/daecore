@@ -119,9 +119,11 @@ full suite is the developer's gate above and never runs in CI.
   release is published as a pre-release: the wheel is exercised on every
   supported operating system and Python version, uploaded to TestPyPI, and
   read back from there by digest. Converting the pre-release into a release
-  publishes to PyPI. Each upload waits in a protected environment for one
-  approval and accepts only release tags. Publish the compiled core before the
-  main package that requires it.
+  publishes to PyPI, and that conversion is the human step between a rehearsal
+  and anything public. Each upload runs in an environment that accepts only
+  its own release tags; a required reviewer on those environments needs a
+  public repository, so it is added when this one becomes public. Publish the
+  compiled core before the main package that requires it.
 
 `ci-gate` is the one aggregator; a branch rule that requires anything should
 require only that name.
