@@ -16,6 +16,7 @@ from unittest import mock
 
 import pytest
 
+from daecore.cli import core_wheels
 from daecore.cli import update_commands as up
 from daecore.daemon import activation, runtime, update
 
@@ -533,7 +534,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
     def _assert_core_publication(self, status, *, recorded, reused, published):
         work = Path('C:/fake/work/source-wheels-' + 'a' * 32)
         wheel = work / 'payload' / 'daecore_core-9.9.9-cp312-cp312-win_amd64.whl'
-        core = up._CompiledCore('f' * 64, wheel)
+        core = core_wheels.CompiledCore('f' * 64, wheel)
         built = ((str(work / 'payload' / 'daecore-9.9.9-py3-none-any.whl'), str(wheel)), '9.9.9', core)
         promoted = [None]
 
@@ -544,7 +545,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
             promoted[0] = Path(state.runtime_target)
             promoted[0].mkdir(parents=True, exist_ok=True)
             if recorded is not None:
-                up._record_core_identity(promoted[0], recorded)
+                core_wheels.record_core_identity(promoted[0], recorded)
             update.write_update_state(state)
             return _outcome(status, target_dir=promoted[0], reused_existing=reused)
 
@@ -560,7 +561,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch('daecore.daemon.runtime.current_target', side_effect=lambda: promoted[0]), \
                  mock.patch('daecore.daemon.activation.run_update_transition', side_effect=transition), \
                  mock.patch.object(up, '_build_source_wheels', return_value=contextlib.nullcontext(built)), \
-                 mock.patch.object(up, '_store_core_wheel', return_value=None) as store, \
+                 mock.patch.object(core_wheels, 'store_core_wheel', return_value=None) as store, \
                  mock.patch('daecore.inference.accelerator.detect_runtime_mode', return_value='cpu'), \
                  mock.patch.object(up, '_installed_version', return_value='9.9.9'), \
                  mock.patch.object(up, '_remaining_reconcile_rules', return_value=[]), \

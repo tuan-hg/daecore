@@ -61,6 +61,12 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/cli/test_core_wheel_cache.py', rows={
+            'src/daecore/cli/core_wheels.py:CORE_IDENTITY_SCHEMA_VERSION': 'runtime.core-identity-record',
+        },
+    ),
+    **_group(
         kind='persisted-schema', compatibility='drain-v1-pending', disposition='current',
         test_owner='tests/storage/test_janitor.py', rows={
             'src/daecore/storage/janitor.py:_AUDIT_SCHEMA_VERSION': 'storage.pending-prune-audit',

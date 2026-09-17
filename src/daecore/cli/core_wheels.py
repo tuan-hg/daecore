@@ -1,0 +1,244 @@
+"""Reuse of the compiled core across source updates.
+
+A source update compiles ``daecore-core`` from ``native/``. When nothing under
+that tree changed, the wheel an earlier update built and a selected runtime
+recorded is reused instead. The cache lives under the Daecore home and the
+artifact janitor bounds it. This module also owns the two fingerprints an
+update derives from build inputs: the source tree hash that names runtime
+directories and the native identity that names cache entries.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import shutil
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from daecore._atomic_file import atomic_copy_file, atomic_write_bytes
+
+# The record beside an installed runtime naming the native inputs its core was
+# built from.
+CORE_IDENTITY_SCHEMA_VERSION = 1
+
+# Three entries cover the working revision, the one before it, and a branch
+# an operator moves between; beyond that a stale wheel is only disk.
+_KEEP = 3
+# A writer's staging directory lives for one file copy; an hour-old one was
+# left by a process that died before renaming it into place.
+_STAGING_GRACE = 3600.0
+
+_SKIP_DIRS = {'__pycache__'}
+_SKIP_SUFFIXES = {'.pyc', '.pyo'}
+_SKIP_NAMES = {'.DS_Store'}
+
+
+def build_inputs(directory: Path, *, output: Path | None = None) -> list[Path]:
+    """Every file under ``directory`` that is a build input.
+
+    Build noise (``__pycache__``, bytecode, ``.DS_Store``), a nested ``.git``
+    and the compiler's ``output`` tree are not inputs; none is traversed.
+    """
+    files: list[Path] = []
+    for current, directories, names in os.walk(directory):
+        directories[:] = [
+            name for name in directories
+            if name not in _SKIP_DIRS and name != '.git' and Path(current) / name != output
+        ]
+        files.extend(
+            Path(current) / name for name in names
+            if Path(name).suffix not in _SKIP_SUFFIXES and name not in _SKIP_NAMES
+        )
+    return files
+
+
+def digest_inputs(files: list[Path], *, root: Path, seed: bytes = b'') -> str:
+    """SHA-256 over each file's ``root``-relative path and content, in path order."""
+    digest = hashlib.sha256(seed)
+    for path in sorted(files):
+        digest.update(str(path.relative_to(root)).replace(os.sep, '/').encode('utf-8'))
+        digest.update(b'\0')
+        digest.update(path.read_bytes())
+        digest.update(b'\0')
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class CompiledCore:
+    """The compiled core an update installs.
+
+    ``built`` is the wheel compiled by this run when no published entry matched
+    ``identity``. It is published for reuse only once a runtime recording this
+    identity has been validated and selected, so the cache never serves a core
+    that no update has run. Deleting ``core-wheels/<identity>`` under the
+    Daecore home forces a rebuild.
+    """
+
+    identity: str
+    built: Path | None
+
+
+def native_core_identity(native: Path) -> str:
+    """Content hash of every native build input, with the tags its wheel carries.
+
+    Deliberately a superset of the build backend's own staging identity: the
+    backend hashes its manifests and ``src/``, this hashes the whole tree it
+    builds from. A superset can only miss a reuse opportunity; it can never
+    serve a wheel built from different source inputs. The compiler's target
+    directory is excluded because it is output, not input. The interpreter tag
+    and machine belong in the key because the wheel is specific to both. The
+    host toolchain is not part of the key: a compiler or linker upgrade leaves
+    a published wheel valid, and the next native source change rebuilds with
+    the new one.
+    """
+    seed = f'{sys.implementation.cache_tag}\0{platform.machine()}\0'.encode()
+    return digest_inputs(build_inputs(native, output=native / 'target'), root=native, seed=seed)
+
+
+def _cache_root() -> Path:
+    from daecore.paths import home
+
+    return home() / 'core-wheels'
+
+
+def cached_core_wheel(identity: str) -> Path | None:
+    """The one core wheel published for these native inputs, or None.
+
+    A directory holding anything but exactly one ``daecore-core`` wheel is not
+    a usable entry: publication is a directory rename, so a partial entry
+    cannot appear under this name, and an ambiguous or foreign one is a reason
+    to rebuild rather than guess.
+    """
+    from packaging.utils import parse_wheel_filename
+
+    entry = _cache_root() / identity
+    try:
+        wheels = sorted(entry.glob('*.whl')) if entry.is_dir() else []
+    except OSError:
+        return None
+    if len(wheels) != 1:
+        return None
+    try:
+        name = parse_wheel_filename(wheels[0].name)[0]
+    except ValueError:
+        return None
+    return wheels[0] if name == 'daecore-core' else None
+
+
+def store_core_wheel(identity: str, wheel: Path) -> str | None:
+    """Publish one core wheel for reuse; the reason when it could not be.
+
+    The entry is assembled under a private temporary name and renamed into
+    place, so a reader either sees a complete entry or none and two writers
+    never share a staging directory. A cache never fails an update: the caller
+    reports the reason and carries on.
+    """
+    cache = _cache_root()
+    entry = cache / identity
+    staging: Path | None = None
+    try:
+        if entry.exists():
+            return None
+        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=f'.{identity}.', dir=cache))
+        if not atomic_copy_file(wheel, staging / wheel.name):
+            return f'could not copy {wheel.name} into {cache}'
+        staging.replace(entry)
+        staging = None
+        _prune(cache, keep=_KEEP)
+        return None
+    except OSError as exc:
+        return f'{cache}: {exc}'
+    finally:
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def _prune(cache: Path, *, keep: int):
+    """Keep the entries most recently published or reused; remove the rest.
+
+    A staging directory older than the grace period was left by a writer that
+    died before renaming it into place, and goes too. Returns what was removed
+    or could not be, as work results.
+    """
+    from daecore.work import WorkResult
+
+    try:
+        children = list(cache.iterdir())
+    except OSError as exc:
+        return (WorkResult(cache, 'failed', str(exc)),)
+    entries: list[tuple[float, Path]] = []
+    stale: list[tuple[Path, str]] = []
+    now = time.time()
+    for path in children:
+        try:
+            if not path.is_dir():
+                continue
+            modified = path.stat().st_mtime
+        except OSError:
+            continue
+        if not path.name.startswith('.'):
+            entries.append((modified, path))
+        elif now - modified > _STAGING_GRACE:
+            stale.append((path, 'staging left by an interrupted publication'))
+    entries.sort(reverse=True)
+    stale.extend((path, 'superseded compiled core') for _modified, path in entries[keep:])
+    results = []
+    for path, reason in stale:
+        size = _tree_bytes(path)
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            results.append(WorkResult(path, 'failed', str(exc)))
+        else:
+            results.append(WorkResult(path, 'removed', reason, bytes_removed=size))
+    return tuple(results)
+
+
+def _tree_bytes(path: Path) -> int:
+    try:
+        return sum(item.stat().st_size for item in path.rglob('*') if item.is_file())
+    except OSError:
+        return 0
+
+
+def collect_core_wheels(home: Path):
+    """Bound the compiled-core cache under ``home`` for the artifact janitor."""
+    cache = Path(home) / 'core-wheels'
+    if not cache.is_dir():
+        return ()
+    return _prune(cache, keep=_KEEP)
+
+
+def record_core_identity(venv_dir: Path, identity: str) -> None:
+    """Bind an installed runtime to the native inputs its core was built from.
+
+    Written beside the runtime rather than into shared update state: the claim
+    is about this artifact, and it stays true for as long as the artifact does.
+    The installed payload digest covers the Daecore package only, so this file
+    changes no fingerprint. The update publishes a built core only when this
+    record names its identity, so a record that could not be written keeps the
+    core out of the cache.
+    """
+    payload = {'schema': CORE_IDENTITY_SCHEMA_VERSION, 'core_identity': identity}
+    atomic_write_bytes(
+        venv_dir / 'core-identity.json',
+        json.dumps(payload, indent=2).encode('utf-8') + b'\n',
+    )
+
+
+def installed_core_identity(runtime: Path) -> str | None:
+    """The identity a runtime's install recorded, or None when it recorded none."""
+    try:
+        payload = json.loads((runtime / 'core-identity.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict) or payload.get('schema') != CORE_IDENTITY_SCHEMA_VERSION:
+        return None
+    identity = payload.get('core_identity')
+    return identity if isinstance(identity, str) else None
