@@ -60,26 +60,29 @@ entry forces a rebuild.
 
 ## Release
 
-`core-build.yml` builds and tests CPython 3.12 and 3.13 wheels on Windows x64,
-Linux x64, and both macOS architectures. The same workflow supplies candidate
-wheels to Daecore's source and installed-package CI jobs. Linux wheels use the
-manylinux 2.28 baseline. A source archive remains available to source builders.
-Package metadata limits installation to these two Python minors.
+`core-build.yml` builds and tests CPython 3.12, 3.13 and 3.14 wheels on
+Windows x64, Linux x64, and both macOS architectures. A wheel set is cached by
+the exact native inputs that produced it, so the verification workflow rebuilds
+only when those inputs change, and only for Linux unless the change touched
+this directory. Linux wheels use the manylinux 2.28 baseline. A source archive
+remains available to source builders. Package metadata limits installation to
+these three Python minors.
 
 Publish a companion release with a `core-v<version>` tag after reviewing its
 platform results, in two steps on that one tag. Publishing the GitHub release as
 a pre-release rehearses `core-publish.yml`: a build from the tag is verified and
-uploaded to TestPyPI, proving the trusted-publisher binding and upload
-acceptance before anything public exists. Changing the pre-release into a
-release builds from the tag again and publishes to PyPI. The release run checks
-its own build and does not depend on the rehearsal having run, so the two steps
-are the operator's procedure. Each run checks the tag, all eight wheels, their
-metadata, required components, notices, and source archive before publication. Configure the
-TestPyPI and PyPI projects `daecore-core` with that workflow as their trusted
-publisher, bound to the protected `core-rehearsal` and `core-release` GitHub
-environments respectively; a manual dispatch can publish to neither. Publish this
-dependency before releasing a Daecore package that requires it. Main-package tags
-remain `v<version>`.
+uploaded to TestPyPI, then one wheel is read back from TestPyPI, compared by
+digest with the one that run built, installed and exercised. Changing the
+pre-release into a release builds from the tag again and publishes to PyPI. The
+release run checks its own build and does not depend on the rehearsal having
+run, so the two steps are the operator's procedure. Each run checks the tag, all
+twelve wheels, their metadata, required components, notices, and source archive
+before publication. Configure the TestPyPI and PyPI projects `daecore-core` with
+that workflow as their trusted publisher, bound to the protected `core-testpypi`
+and `core-pypi` GitHub environments respectively; a manual dispatch can publish
+to neither. Publish this dependency before releasing a Daecore package that
+requires it: the main package's own rehearsal installs the compiled core from
+the public index. Main-package tags remain `v<version>`.
 The main release gate installs its wheel from PyPI with a binary-only native
 dependency and runs the native smoke check before publishing.
 

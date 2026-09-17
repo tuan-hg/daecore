@@ -1,39 +1,47 @@
 name: publish
 
-# Release to PyPI via Trusted Publishers (OIDC).
+# Two release events on one `v<version>` tag of the main package:
 #
-# Trigger: a GitHub Release published from a tag matching ``v*.*.*``.
-# Trusted Publishers wires the PyPI project to this exact workflow + repo
-# via OIDC; no long-lived API token lives in the repo or in Actions secrets.
-# A daemon-side Sigstore verification step is intentionally NOT shipped —
-# the install primitive trusts PyPI as the upstream of record;
-# extra verification would add ops surface without raising the trust floor.
+#   * publishing the GitHub release as a PRE-release rehearses this workflow
+#     (`rehearse`): the custody bundle is built from the tag, the attested
+#     wheel is installed with the published compiled core on every supported
+#     operating system and Python version, the bundle is uploaded to TestPyPI
+#     under the `testpypi` environment, and the exact wheel is read back from
+#     TestPyPI and compared byte for byte with the one this run built;
+#   * changing that pre-release into a release (`released`) builds from the
+#     tag again and publishes to PyPI under the `pypi` environment.
 #
-# Actions are pinned by full commit SHA rather than tag: a tag is mutable, so
-# a tag-pinned action can change what runs inside a job that holds publishing
-# credentials without any change to this repository.
+# The compiled core must already be released on PyPI: every install here
+# resolves daecore-core from the public index, binary only. The release run
+# does not depend on the rehearsal having run; GitHub cannot chain the two
+# events, so the two-step order is the operator's procedure.
 #
-# Artifacts are built only by ``scripts/build_release.py``, never by a plain
-# ``python -m build``: the builder enforces exactly one wheel and one source
-# archive, proves version/tag identity, required payload, residue, metadata,
-# and wheel/source runtime equivalence, and emits the custody manifest that
-# binds those bytes. ``workflow_dispatch`` builds the same bundle without a
-# tag, which produces a rehearsal manifest and does not publish.
+# Trusted Publishers binds each registry to this file and one environment, so
+# no long-lived token lives in the repository. Actions are pinned by commit:
+# a tag is mutable, so a tag-pinned action could change what runs inside a job
+# that holds publishing credentials without any change here. Artifacts are
+# built only by scripts/build_release.py, which enforces exactly one wheel and
+# one source archive, proves version and tag identity, required payload,
+# residue and metadata, and emits the custody manifest that every consumer
+# re-verifies before use.
 
 on:
   release:
-    types: [published]
-  workflow_dispatch: {}
+    types: [published, released]
 
 permissions:
   contents: read
 
 jobs:
   build:
-    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
+    # A release that arrives already final fires `published` too; only its
+    # `released` run builds, so one tag is built once per publication.
+    if: >-
+      ${{ startsWith(github.event.release.tag_name, 'v')
+          && ((github.event.action == 'published' && github.event.release.prerelease)
+              || (github.event.action == 'released' && !github.event.release.prerelease)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
-
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
@@ -41,49 +49,31 @@ jobs:
           # builder proves the tag peels to the candidate revision, which a
           # shallow commit-only checkout cannot answer.
           fetch-depth: 0
-
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: '3.12'
-
       - name: Install build tooling
         # Twine is required, not optional: the builder fails loudly rather
         # than skipping metadata validation when it is absent.
         run: |
           python -m pip install --upgrade pip
           python -m pip install build twine
-
       - name: Build and verify the release pair
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           # A release event that carries no tag must fail here. Falling through
-          # to the untagged branch would build a rehearsal bundle whose own
-          # manifest says it is not publishable, and the publish step below
-          # would then upload it anyway.
+          # to an untagged build would produce a rehearsal bundle whose own
+          # manifest says it is not publishable.
           if [ "$EVENT_NAME" = "release" ] && [ -z "$RELEASE_TAG" ]; then
             echo "::error::release event carried no tag; refusing to build a publishable candidate"
             exit 1
           fi
-          if [ -n "$RELEASE_TAG" ]; then
-            python scripts/build_release.py --release-tag "$RELEASE_TAG"
-          else
-            python scripts/build_release.py
-          fi
-
-      - name: Verify the published native dependency
-        if: github.event_name == 'release'
-        # A release must install from the public index without a compiler or
-        # a private wheel directory. Publish the checked companion first.
-        run: |
-          python -m pip install --index-url https://pypi.org/simple --only-binary=daecore-core dist/packages/*.whl
-          python -m pip check
-          python native/smoke.py
-
+          python scripts/build_release.py --release-tag "$RELEASE_TAG"
       - name: Upload release custody bundle
-        # The publishing job re-verifies these exact bytes against the
-        # manifest instead of trusting this process or the artifact transfer.
+        # Every later job re-verifies these exact bytes against the manifest
+        # instead of trusting this process or the artifact transfer.
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: release-custody
@@ -92,9 +82,142 @@ jobs:
             dist/release-custody.json
           if-no-files-found: error
 
-  publish:
-    if: github.event_name == 'release'
+  wheel-smoke:
+    name: wheel entry points (${{ matrix.os }}, py${{ matrix.python-version }})
+    # The cheap check the launch contract puts on the whole supported matrix:
+    # the attested wheel installs with the published core, imports, exposes
+    # its entry points and its core storage works. Installed-system scenarios
+    # stay with scripts/verify_installation.py.
     needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ['3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Download the custody bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: release-custody
+          path: dist
+      - name: Re-verify downloaded release bytes
+        run: python scripts/build_release.py --verify-manifest dist/release-custody.json
+      - name: Install the exact wheel with the published compiled core
+        shell: bash
+        run: |
+          set -euo pipefail
+          wheel=$(ls dist/packages/*.whl)
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://pypi.org/simple --only-binary=daecore-core "$wheel"
+      - name: Dependency resolution is complete
+        run: python -m pip check
+      - name: Console entry points load
+        shell: bash
+        # Loaded rather than executed with `--help`: the MCP server exits
+        # non-zero on `--help` by design, and loading proves the import chain
+        # with a meaningful exit status.
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import importlib.metadata as metadata
+          names = {'daecore', 'daecore-mcp'}
+          found = {
+              entry.name: entry
+              for entry in metadata.entry_points(group='console_scripts')
+              if entry.name in names
+          }
+          missing = names - set(found)
+          if missing:
+              raise SystemExit(f'wheel exposes no console script for {sorted(missing)}')
+          for name, entry in sorted(found.items()):
+              entry.load()
+              print(f'{name}: loaded {entry.value}')
+          PY
+      - name: The installed package reports its version
+        run: daecore --version
+      - name: The compiled core works on this platform
+        run: python native/smoke.py
+
+  rehearse:
+    if: >-
+      ${{ startsWith(github.event.release.tag_name, 'v')
+          && github.event.action == 'published' && github.event.release.prerelease }}
+    needs: [build, wheel-smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/daecore
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Download the custody bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: release-custody
+          path: dist
+      - name: Re-verify downloaded release bytes
+        run: python scripts/build_release.py --verify-manifest dist/release-custody.json
+      - name: Rehearse publication on TestPyPI
+        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33  # release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/packages
+          # Rehearsing one tag again re-proves the publisher binding and the
+          # checks above; TestPyPI refuses a filename it already holds. The
+          # read-back below then compares against the bytes it already holds,
+          # and a rebuild that differs is a red result, correctly.
+          skip-existing: true
+      - name: Read the exact wheel back from TestPyPI
+        shell: bash
+        # Downloaded alone, by exact version, from TestPyPI only, and compared
+        # by digest with the wheel this run attested before anything is
+        # installed: TestPyPI hosts unrelated uploads under real package names,
+        # so resolving dependencies there would install whatever sorts highest.
+        run: |
+          set -euo pipefail
+          wheel=$(ls dist/packages/*.whl)
+          name=$(basename "$wheel")
+          version=$(echo "$name" | cut -d- -f2)
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if python -m pip download --no-deps --only-binary=:all: \
+                 --index-url https://test.pypi.org/simple/ --dest readback "daecore==$version"; then
+              break
+            fi
+            if [ "$attempt" = 10 ]; then
+              echo "::error::TestPyPI never served daecore==$version"
+              exit 1
+            fi
+            sleep 30
+          done
+          python - "$wheel" "readback/$name" <<'PY'
+          import hashlib
+          import sys
+          built, served = (hashlib.sha256(open(path, 'rb').read()).hexdigest() for path in sys.argv[1:])
+          if built != served:
+              raise SystemExit(f'TestPyPI serves different bytes for this version: built {built}, served {served}')
+          print(f'read back {sys.argv[2]}: sha256 {served}')
+          PY
+          python -m pip install --index-url https://pypi.org/simple --only-binary=daecore-core "readback/$name"
+          python -m pip check
+          daecore --version
+
+  publish:
+    if: >-
+      ${{ startsWith(github.event.release.tag_name, 'v')
+          && github.event.action == 'released' && !github.event.release.prerelease }}
+    needs: [build, wheel-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -102,33 +225,27 @@ jobs:
       id-token: write
     environment:
       # Only this release-only job enters the Trusted Publisher environment
-      # and receives an OIDC token. Manual rehearsals stop in the unprivileged
-      # build job above.
-      name: release
+      # for PyPI and receives an OIDC token.
+      name: pypi
       url: https://pypi.org/p/daecore
-
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: '3.12'
-
       - name: Download release custody bundle
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           name: release-custody
           path: dist
-
       - name: Re-verify downloaded release bytes
         run: python scripts/build_release.py --verify-manifest dist/release-custody.json
-
       - name: Publish to PyPI
-        # Pin to the OIDC-aware official action.  No `password:` field —
-        # the action handles the token exchange via the GitHub OIDC
-        # provider that Trusted Publishers expects.  The publisher sees the
-        # package directory only; the custody manifest is a sibling of it
-        # and can never be mistaken for a distribution.
+        # No `password:` field: the action exchanges the job's OIDC token for
+        # a short-lived upload token. The publisher sees the package directory
+        # only; the custody manifest is a sibling of it and can never be
+        # mistaken for a distribution. The step repeats the release condition
+        # so a trigger added to `on:` later still cannot reach it.
         if: github.event_name == 'release'
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33  # release/v1
         with:

@@ -105,6 +105,27 @@ For an implementation change:
    be bounded;
 5. run `ruff check src tests tools scripts` and `git diff --check`.
 
+### Continuous integration tiers
+
+Hosted runners prove what a developer machine cannot, and nothing else. The
+full suite is the developer's gate above and never runs in CI.
+
+- **Every push, pull request and Monday**, on Linux alone and in minutes:
+  lint of the source and the workflow files, the architecture and packaging
+  contracts, the smoke gate, and the attested wheel installed with the
+  compiled core and its entry points loaded. The compiled core is rebuilt only
+  when its native inputs change, for every platform when they do.
+- **A release candidate**, when a `v<version>` or `core-v<version>` GitHub
+  release is published as a pre-release: the wheel is exercised on every
+  supported operating system and Python version, uploaded to TestPyPI, and
+  read back from there by digest. Converting the pre-release into a release
+  publishes to PyPI. Each upload waits in a protected environment for one
+  approval and accepts only release tags. Publish the compiled core before the
+  main package that requires it.
+
+`ci-gate` is the one aggregator; a branch rule that requires anything should
+require only that name.
+
 ### Installed candidate profiles
 
 Source tests do not prove the wheel, pipx launcher, user-scoped host wiring,

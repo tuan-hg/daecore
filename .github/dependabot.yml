@@ -1,0 +1,27 @@
+# Version bumps arrive as one grouped pull request per ecosystem per month, so
+# the per-push tier runs a few times a month for them rather than once per
+# dependency. Security updates are governed by the repository's security
+# settings and open as soon as an advisory lands.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      python-dependencies:
+        patterns: ['*']
+  - package-ecosystem: cargo
+    directory: /native
+    schedule:
+      interval: monthly
+    groups:
+      rust-dependencies:
+        patterns: ['*']
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']

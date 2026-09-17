@@ -1,18 +1,20 @@
 name: publish native storage
 
-# Two release events on one `core-v<version>` tag:
+# Two release events on one `core-v<version>` tag of the compiled core:
 #
 #   * publishing the GitHub release as a PRE-release rehearses this workflow
-#     (`rehearse`): a build from the tag is verified and uploaded to TestPyPI
-#     under the rehearsal environment, proving the trusted-publisher binding
-#     and upload acceptance before anything public exists;
+#     (`rehearse`): the wheels for every platform and supported Python are
+#     built from the tag, verified, uploaded to TestPyPI under the
+#     `core-testpypi` environment, and one is read back from TestPyPI,
+#     compared byte for byte with the one this run built, installed and
+#     exercised;
 #   * changing that pre-release into a release (`released`) builds from the
-#     tag again and publishes to PyPI (`publish`).
+#     tag again and publishes to PyPI under the `core-pypi` environment.
 #
 # The release run does not depend on the rehearsal having run: GitHub cannot
 # chain the two events, so the two-step order is the operator's procedure.
-# Each run verifies its own build; the rehearsal qualifies the process, not
-# the exact bytes the release run publishes.
+# Each run verifies its own build; the rehearsal qualifies the process, and
+# the read-back proves the registry serves the attested bytes.
 #
 # Publishing authority exists only in those two release-event jobs, each in
 # its own protected environment; a manual dispatch cannot enter either. The
@@ -33,7 +35,7 @@ jobs:
     if: >-
       ${{ startsWith(github.event.release.tag_name, 'core-v')
           && ((github.event.action == 'published' && github.event.release.prerelease)
-              || github.event.action == 'released') }}
+              || (github.event.action == 'released' && !github.event.release.prerelease)) }}
     uses: ./.github/workflows/core-build.yml
 
   rehearse:
@@ -42,21 +44,21 @@ jobs:
           && github.event.action == 'published' && github.event.release.prerelease }}
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
     environment:
-      name: core-rehearsal
+      name: core-testpypi
       url: https://test.pypi.org/p/daecore-core
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           pattern: core-*
           path: core-dist
@@ -69,14 +71,47 @@ jobs:
           python -m pip install twine
           python -m twine check core-dist/*
       - name: Rehearse publication on TestPyPI
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33
+        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33  # release/v1
         with:
           repository-url: https://test.pypi.org/legacy/
           packages-dir: core-dist
           # Rehearsing one tag again re-proves the publisher binding and the
-          # checks above; TestPyPI refuses a filename it already holds, so
-          # upload acceptance is proved by a version's first rehearsal.
+          # checks above; TestPyPI refuses a filename it already holds. The
+          # read-back below then compares against the bytes it already holds,
+          # and a rebuild that differs is a red result, correctly.
           skip-existing: true
+      - name: Read this platform's wheel back from TestPyPI
+        shell: bash
+        # Downloaded alone, by exact version, from TestPyPI only, compared by
+        # digest with the wheel this run verified, then installed and
+        # exercised. The compiled core has no dependencies, so nothing else
+        # is resolved from TestPyPI.
+        run: |
+          set -euo pipefail
+          version=$(python -c "import tomllib; print(tomllib.load(open('native/Cargo.toml', 'rb'))['package']['version'])")
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if python -m pip download --no-deps --only-binary=:all: \
+                 --index-url https://test.pypi.org/simple/ --dest readback "daecore-core==$version"; then
+              break
+            fi
+            if [ "$attempt" = 10 ]; then
+              echo "::error::TestPyPI never served daecore-core==$version"
+              exit 1
+            fi
+            sleep 30
+          done
+          served=$(ls readback/*.whl)
+          name=$(basename "$served")
+          python - "core-dist/$name" "$served" <<'PY'
+          import hashlib
+          import sys
+          built, served = (hashlib.sha256(open(path, 'rb').read()).hexdigest() for path in sys.argv[1:])
+          if built != served:
+              raise SystemExit(f'TestPyPI serves different bytes for this version: built {built}, served {served}')
+          print(f'read back {sys.argv[2]}: sha256 {served}')
+          PY
+          python -m pip install "$served"
+          python native/smoke.py
 
   publish:
     if: >-
@@ -89,16 +124,16 @@ jobs:
       contents: read
       id-token: write
     environment:
-      name: core-release
+      name: core-pypi
       url: https://pypi.org/p/daecore-core
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           pattern: core-*
           path: core-dist
@@ -111,6 +146,9 @@ jobs:
           python -m pip install twine
           python -m twine check core-dist/*
       - name: Publish verified native distributions
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33
+        # The step repeats the release condition so a trigger added to `on:`
+        # later still cannot reach it.
+        if: github.event_name == 'release'
+        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33  # release/v1
         with:
           packages-dir: core-dist

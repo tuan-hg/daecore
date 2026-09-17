@@ -1,7 +1,23 @@
 name: native storage wheels
 
+# Builds the compiled core (daecore-core) for the platforms it is asked for.
+#
+# The verification workflow calls this with Linux alone for an ordinary push
+# and with every platform when the push changed native sources; the native
+# publication workflow calls it with every platform. A wheel set is cached by
+# the exact native inputs that produced it, so unchanged inputs cost no build,
+# and the OpenSSL build cache is kept beside the checkout so a changed core
+# still reuses its encryption dependency. Both caches are keyed on this file
+# too, so a builder or image change never serves stale wheels.
+
 on:
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      platforms:
+        description: JSON list of runner labels to build on
+        type: string
+        required: false
+        default: '["ubuntu-latest", "windows-latest", "macos-latest", "macos-15-intel"]'
   workflow_dispatch: {}
 
 permissions:
@@ -14,21 +30,50 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
+        os: ${{ fromJSON(inputs.platforms || '["ubuntu-latest", "windows-latest", "macos-latest", "macos-15-intel"]') }}
+    env:
+      # One OpenSSL cache per runner, beside the checkout. Linux builds run in
+      # a container that mounts the host filesystem at /host, so the same
+      # directory is addressed through that mount there.
+      CONAN_HOME: ${{ startsWith(matrix.os, 'ubuntu') && format('/host{0}/.ci-conan', github.workspace) || format('{0}/.ci-conan', github.workspace) }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: '3.12'
+      - name: Restore wheels built from these exact native inputs
+        id: wheels
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: core-wheels
+          key: core-wheels-v1-${{ matrix.os }}-${{ hashFiles('native/src/**', 'native/python/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/pyproject.toml', 'native/build_backend.py', 'native/smoke.py', 'native/LICENSE', 'native/NOTICE', 'native/README.md', '.github/workflows/core-build.yml') }}
+      - name: Restore the OpenSSL build cache
+        if: steps.wheels.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .ci-conan
+          key: conan-v1-${{ matrix.os }}-${{ hashFiles('native/build_backend.py', '.github/workflows/core-build.yml') }}
       - name: Build and exercise platform wheels
+        if: steps.wheels.outputs.cache-hit != 'true'
         env:
           CIBW_ARCHS: auto64
-          # Source builders own these caches; neither ships in a wheel.
-          CONAN_HOME: ${{ runner.temp }}/daecore-conan
+          # The container build receives the cache location as a passed
+          # variable; the environment table in native/pyproject.toml, which
+          # puts cargo on PATH, stays in force.
+          CIBW_ENVIRONMENT_PASS_LINUX: CONAN_HOME
         run: |
           python -m pip install cibuildwheel==4.2.1
           python -m cibuildwheel native --output-dir core-wheels
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - name: Keep the wheel set for unchanged native inputs
+        # Saved only after a complete, exercised build. A single cache step
+        # saves in its post-job hook whatever the build left behind, so a
+        # build that died halfway would be served as complete forever after.
+        if: steps.wheels.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: core-wheels
+          key: ${{ steps.wheels.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: core-${{ matrix.os }}
           path: core-wheels/*.whl
@@ -37,8 +82,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: '3.12'
       - name: Build source distribution
@@ -46,7 +91,7 @@ jobs:
           python -m pip install build twine
           python -m build --sdist native --outdir core-source
           python -m twine check core-source/*
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: core-source
           path: core-source/*.tar.gz
