@@ -36,7 +36,8 @@ test-command = "python {package}/smoke.py"
 
 [tool.cibuildwheel.linux]
 manylinux-x86_64-image = "manylinux_2_28"
-# OpenSSL's configure script needs Perl modules that the manylinux image,
-# built on a minimal RHEL-family perl, does not carry.
-before-all = "dnf -y install perl-IPC-Cmd perl-Data-Dumper && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none"
+# OpenSSL's build needs the full core Perl module set. Its own NOTES-PERL
+# says RPM-based distributions must install `perl-core` rather than just
+# `perl`, which is what the manylinux image carries.
+before-all = "dnf -y install perl-core && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none"
 environment = { PATH = "$HOME/.cargo/bin:$PATH" }
