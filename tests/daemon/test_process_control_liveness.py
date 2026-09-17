@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -35,6 +36,25 @@ def test_process_alive_tracks_a_real_child():
     finally:
         child.kill()
         child.wait(timeout=60)
+
+
+def test_an_exited_child_no_one_has_waited_on_is_not_alive():
+    """A stopped child stays addressable until its parent reaps it.
+
+    On POSIX ``os.kill(pid, 0)`` keeps succeeding for that process, so a
+    caller holding only the pid would read a daemon it spawned as running
+    long after it stopped. Nothing here waits on the child before asking,
+    which is exactly the position such a caller is in.
+    """
+    child = _sleeping_child()
+    try:
+        child.kill()
+        deadline = time.monotonic() + 10.0
+        while control.process_alive(child.pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert control.process_alive(child.pid) is False
+    finally:
+        child.wait()
 
 
 def test_nonpositive_pids_are_never_alive():

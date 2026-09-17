@@ -217,6 +217,10 @@ def _windows_process_object_exited(handle) -> bool | None:
     return None
 
 
+# The kernel's process table, shared by the two readers below.
+_PROCESS_TABLE = Path("/proc")
+
+
 def process_alive(pid: int) -> bool:
     """Return true when ``pid`` is currently alive without killing it.
 
@@ -224,6 +228,11 @@ def process_alive(pid: int) -> bool:
     it remains open, so ``OpenProcess`` succeeding proves only that the pid is
     still addressable, not that the process still runs. The wait below is what
     separates the two: a signaled process object has already exited.
+
+    POSIX needs the same separation for a different reason: ``os.kill(pid,
+    0)`` keeps succeeding for a child that has exited and not yet been
+    reaped, so a daemon this process spawned would read as running forever
+    once it stopped, and termination would report failure after stopping it.
 
     Undecidable answers stay on the conservative side and report alive.
     Reporting a live daemon as dead would let a second one spawn past the
@@ -245,11 +254,34 @@ def process_alive(pid: int) -> bool:
         return exited is not True
     try:
         os.kill(pid, 0)
-        return True
     except PermissionError:
         return True
     except OSError:
         return False
+    return not _exited_unreaped(pid)
+
+
+def _exited_unreaped(pid: int) -> bool:
+    """Whether the process table reports this pid as exited but not reaped.
+
+    Only a definite answer counts: where the table is unreadable, or an entry
+    is not the shape this expects, the conservative answer above stands. A
+    platform without this table keeps the previous behaviour, so a caller
+    there still waits out its timeout rather than acting on a guess. The name
+    in an entry can carry spaces and parentheses of its own, so the state code
+    is read from the last closing parenthesis rather than by counting fields.
+    """
+    try:
+        entry = (_PROCESS_TABLE / str(pid) / "stat").read_text(
+            encoding="ascii", errors="replace",
+        )
+    except OSError:
+        return False
+    # The executable name sits in parentheses and may itself contain spaces
+    # and parentheses, so the state code follows the LAST closing one.
+    _, closed, rest = entry.rpartition(")")
+    fields = rest.split()
+    return bool(closed) and bool(fields) and fields[0] == "Z"
 
 
 def _process_executable(pid: int) -> str | None:
@@ -274,7 +306,7 @@ def _process_executable(pid: int) -> str | None:
         finally:
             _close_windows_handle(handle)
 
-    proc_exe = Path("/proc") / str(pid) / "exe"
+    proc_exe = _PROCESS_TABLE / str(pid) / "exe"
     try:
         return os.readlink(proc_exe)
     except OSError:
