@@ -20,9 +20,12 @@ name: tests
 # on a release candidate.
 #
 # The compiled core comes from the native workflow: Linux alone on an
-# ordinary push, every platform when the push changed native sources, so the
-# cached wheel sets for the other platforms follow native changes rather
-# than release day. Unchanged native inputs cost no build at all.
+# ordinary push, and Windows as well when the push changed native sources.
+# Unchanged native inputs cost no build at all. macOS is not built here: it is
+# a portability target rather than a supported platform, and its two runners
+# bill at ten times the Linux rate, which was most of the cost of one native
+# change. A release proves it, and the native workflow can be run directly to
+# check it on demand.
 #
 # ci-gate is the only aggregator and the only name a branch rule should
 # require: matrix job names change with the supported set, and a required
@@ -69,24 +72,24 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          all='["ubuntu-latest", "windows-latest", "macos-latest", "macos-15-intel"]'
-          linux='["ubuntu-latest"]'
+          changed='["ubuntu-latest", "windows-latest"]'
+          unchanged='["ubuntu-latest"]'
           case "$EVENT" in
             push) base="$BEFORE" ;;
             pull_request) base="$BASE" ;;
-            *) echo "platforms=$linux" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            *) echo "platforms=$unchanged" >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac
-          # A first push or a force push has no usable predecessor: every
-          # platform is built so the caches never fall behind a native change.
+          # A first push or a force push has no usable predecessor: the
+          # compiled set is built so the caches never fall behind a change.
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] \
              || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            echo "platforms=$all" >> "$GITHUB_OUTPUT"
+            echo "platforms=$changed" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if git diff --quiet "$base" HEAD -- native .github/workflows/core-build.yml; then
-            echo "platforms=$linux" >> "$GITHUB_OUTPUT"
+            echo "platforms=$unchanged" >> "$GITHUB_OUTPUT"
           else
-            echo "platforms=$all" >> "$GITHUB_OUTPUT"
+            echo "platforms=$changed" >> "$GITHUB_OUTPUT"
           fi
 
   native:

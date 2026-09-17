@@ -114,7 +114,9 @@ full suite is the developer's gate above and never runs in CI.
   lint of the source and the workflow files, the architecture and packaging
   contracts, the smoke gate, and the attested wheel installed with the
   compiled core and its entry points loaded. The compiled core is rebuilt only
-  when its native inputs change, for every platform when they do.
+  when its native inputs change, and then for Linux and Windows alone; macOS
+  is a portability target whose runners bill ten times the Linux rate, so a
+  release proves it.
 - **A release candidate**, when a `v<version>` or `core-v<version>` GitHub
   release is published as a pre-release: the wheel is exercised on every
   supported operating system and Python version, uploaded to TestPyPI, and

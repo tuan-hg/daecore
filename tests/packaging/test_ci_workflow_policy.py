@@ -33,6 +33,9 @@ DEPENDABOT = REPO / '.github' / 'dependabot.yml'
 
 SUPPORTED_PYTHONS = {'3.12', '3.13', '3.14'}
 ALL_PLATFORMS = ['ubuntu-latest', 'windows-latest', 'macos-latest', 'macos-15-intel']
+# What the verification tier builds when native sources change. macOS is
+# absent by decision, not by omission; the test below pins that.
+VERIFIED_PLATFORMS = ['ubuntu-latest', 'windows-latest']
 PUBLISHING_ENVIRONMENTS = {'testpypi', 'pypi', 'core-testpypi', 'core-pypi'}
 
 # A 40-character hex commit SHA. A tag is mutable, so a tag-pinned action can
@@ -298,17 +301,24 @@ def test_the_contract_job_installs_only_what_collection_needs(test_workflow) -> 
 
 
 def test_native_builds_follow_native_changes(test_workflow, core_build_workflow) -> None:
-    """Linux alone on an ordinary push; every platform when native sources
-    changed, when a push has no usable predecessor, and by default when the
-    native workflow is called without a platform list."""
+    """Linux alone on an ordinary push, Windows as well when native sources
+    changed or a push has no usable predecessor, and every platform by default,
+    which is what a release calls.
+
+    macOS is deliberately outside the verification tier: it is a portability
+    target rather than a supported platform, and its two runners bill at ten
+    times the Linux rate, which was most of the cost of one native change.
+    """
     native = test_workflow['jobs']['native']
     assert native['uses'] == './.github/workflows/core-build.yml'
     assert native['with']['platforms'] == '${{ needs.changes.outputs.platforms }}'
     decision = _runs(test_workflow, 'changes')
     assert '0000000000000000000000000000000000000000' in decision
     assert '-- native .github/workflows/core-build.yml' in decision
-    for platform in ALL_PLATFORMS:
+    for platform in VERIFIED_PLATFORMS:
         assert platform in decision
+    for platform in set(ALL_PLATFORMS) - set(VERIFIED_PLATFORMS):
+        assert platform not in decision, f'{platform} bills too much for a per-change build'
     platforms = core_build_workflow['on']['workflow_call']['inputs']['platforms']
     assert yaml.safe_load(platforms['default']) == ALL_PLATFORMS
     matrix = core_build_workflow['jobs']['wheels']['strategy']['matrix']['os']
