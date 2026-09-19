@@ -99,7 +99,8 @@ class TomlBlockEngine:
             )
 
         existing_text = normalise_newlines(existing).rstrip('\n') + '\n'
-        existing_blocks = {b.sentinel: b for b in _scan_sentinel_blocks(existing_text)}
+        existing_block_sequence = _scan_sentinel_blocks(existing_text)
+        existing_blocks = {b.sentinel: b for b in existing_block_sequence}
         existing_marker = _scan_template_marker(existing_text)
 
         new_text, spliced_block_text = _splice_blocks(
@@ -183,17 +184,24 @@ class TomlBlockEngine:
                 rationale='Codex TOML already matches the current Daecore template.',
             )
 
-        # CUSTOMIZED detection: recorded INSTALLED_HASH does not match
-        # the current concatenated owned-block hash → user edited.
-        if existing_marker is not None and existing_marker.installed_hash is not None:
-            current_owned_hash = compute_content_hash(
-                ''.join(existing_blocks[b.sentinel].text for b in template_blocks
-                        if b.sentinel in existing_blocks)
-            ) if existing_blocks else ''
-            if (
-                current_owned_hash
-                and current_owned_hash != existing_marker.installed_hash
-            ):
+        # CUSTOMIZED detection: the recorded INSTALLED_HASH must match the
+        # owned blocks on disk. The template that recorded it may have
+        # shipped blocks this one renamed or dropped, so both renderings a
+        # template can have written are tried: the blocks this template
+        # ships, in its order, and every owned-namespace block on disk in
+        # file order. A user edit matches neither.
+        if existing_marker is not None and existing_marker.installed_hash is not None and existing_blocks:
+            namespaces = _owned_namespaces(template_blocks)
+            untouched = {
+                compute_content_hash(''.join(
+                    existing_blocks[b.sentinel].text for b in template_blocks if b.sentinel in existing_blocks
+                )),
+                compute_content_hash(''.join(
+                    block.text for block in existing_block_sequence
+                    if _in_owned_namespace(block.sentinel, namespaces)
+                )),
+            }
+            if existing_marker.installed_hash not in untouched:
                 return MergePlan(
                     action=MergeAction.CUSTOMIZED,
                     target_path=Path('<unbound>'),
@@ -687,6 +695,12 @@ def _mcp_servers_without_transport(text: str, names: set[str]) -> list[str]:
     return broken
 
 
+def _in_owned_namespace(sentinel: str, namespaces: set[str]) -> bool:
+    """Whether a version-stripped sentinel lies within one of the owned roots."""
+    base = sentinel.rsplit('@', 1)[0]
+    return any(base == ns or base.startswith(ns + '.') for ns in namespaces)
+
+
 def _owned_namespaces(template_blocks: list[SentinelBlock]) -> set[str]:
     """Version-stripped sentinel roots the template owns.
 
@@ -729,13 +743,10 @@ def _prune_stale_owned_blocks(
     namespaces = _owned_namespaces(template_blocks)
     if not namespaces:
         return lines
-    stale: list[SentinelBlock] = []
-    for block in _scan_sentinel_blocks(''.join(lines)):
-        if block.sentinel in template_sentinels:
-            continue
-        base = block.sentinel.rsplit('@', 1)[0]
-        if any(base == ns or base.startswith(ns + '.') for ns in namespaces):
-            stale.append(block)
+    stale = [
+        block for block in _scan_sentinel_blocks(''.join(lines))
+        if block.sentinel not in template_sentinels and _in_owned_namespace(block.sentinel, namespaces)
+    ]
     if not stale:
         return lines
     pruned = list(lines)

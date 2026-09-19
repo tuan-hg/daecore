@@ -12,6 +12,14 @@ Notable changes to Daecore are recorded here. The format follows
   Parser contract 4 invalidates incompatible reusable build candidates. New
   replay tooling checks source preservation and token limits; installation and
   a full source refresh remain separate steps.
+- **Fixed: `daecore setup` refreshes an untouched Codex config whose owned
+  blocks a newer template renamed or dropped (2026-09-17).** The customized
+  check compared the recorded owned-block hash only against the blocks the
+  current template still ships, so a renamed block (the `inspect` tool
+  table, for example) made every untouched file look hand-edited and left
+  it stale. The check now accepts either rendering the installing template
+  could have written; an edited block is still reported as customized and
+  left alone.
 - **Changed: the five-facet classifier is the GLiClass single-pass bundle,
   qualified on CPU, CUDA, and DirectML (2026-09-06).** The shipped classifier
   pin moves to `Daecore/gliclass-std-base-v3-5facet-qint8-v2` at one immutable

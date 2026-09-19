@@ -1487,3 +1487,35 @@ class EngineRemoveTests:
         )
         assert removed is False
         assert stripped == installed
+
+
+TOML_TEMPLATE_RENAMED = (
+    '# _daecore_owned: codex.mcp_servers.daecore@1\n'
+    '[mcp_servers.daecore]\n'
+    "command = 'py'\n"
+    "args = ['relay.py']\n"
+    '\n'
+    '# _daecore_owned: codex.mcp_servers.daecore.settings@1\n'
+    '[mcp_servers.daecore.settings]\n'
+    "DAECORE_DAEMON_PORT = '7424'\n"
+)
+
+
+@pytest.mark.parametrize('template, renamed_table', [
+    (TOML_TEMPLATE_RENAMED, '[mcp_servers.daecore.settings]'),
+    (TOML_TEMPLATE, None),
+], ids=['renamed', 'removed'])
+def test_toml_block_changed_by_a_newer_template_refreshes_an_untouched_file(template, renamed_table):
+    """A file the installing template wrote in full is refreshed when the current
+    template renames or removes a block; an edited block remains customized."""
+    engine = TomlBlockEngine()
+    installed = engine.plan(None, TOML_TEMPLATE_MULTI, '1.0.0', template_hash='aa11bb22').payload
+
+    renamed = engine.plan(installed, template, '1.0.0', template_hash='cc33dd44')
+    assert renamed.action == MergeAction.STALE_REFRESH
+    if renamed_table:
+        assert renamed_table in renamed.payload
+    assert '[mcp_servers.daecore.env]' not in renamed.payload
+
+    edited = installed.replace("DAECORE_DAEMON_PORT = '7424'", "DAECORE_DAEMON_PORT = '9999'")
+    assert engine.plan(edited, template, '1.0.0', template_hash='cc33dd44').action == MergeAction.CUSTOMIZED
