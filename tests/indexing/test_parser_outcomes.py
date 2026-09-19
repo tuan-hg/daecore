@@ -35,7 +35,8 @@ def _peak_bytes(call) -> tuple[object, int]:
 def test_parse_auto_preserves_list_compatibility_and_deterministic_outcome(tmp_path):
     path = _write(
         tmp_path / "guide.md",
-        "## Overview\n\nA deterministic section body long enough to clear the floor.\n",
+        "# Guide\n\n## Retries\n\n3\n\n"
+        "## Recovery\n\nRestart after checking the durable job status and recording the failure.\n",
     )
 
     first = _outcome(path)
@@ -48,6 +49,75 @@ def test_parse_auto_preserves_list_compatibility_and_deterministic_outcome(tmp_p
     assert first.input_content_hash == hashlib.sha256(path.read_bytes()).hexdigest()
     assert first.input_bytes == len(path.read_bytes())
     assert first.verdict.shape == "sections"
+    assert [(chunk["section_path"], chunk["content"]) for chunk in first.chunks] == [
+        ("## Retries", "Guide\n\n## Retries\n\n3"),
+        (
+            "## Recovery",
+            "Guide\n\n## Recovery\n\n"
+            "Restart after checking the durable job status and recording the failure.",
+        ),
+    ]
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    ("name", "content", "expected"),
+    [
+        ("limits.txt", "Retries: 3.\n", "Retries: 3."),
+        ("events.log", "Exit: 0\n", "Exit: 0"),
+        ("notes.texinfo", "Retries: 3.\n", "notes\n\nRetries: 3.\n"),
+        (
+            "lessons.md",
+            "## 2026-01-01\n\n- TRAP: retry 3\n- \n",
+            "TRAP: retry 3",
+        ),
+        (
+            "2026-01-01-limit.md",
+            "# Limits\n\n## Retries\n\n3\n",
+            "Limits\n\n## Retries\n\n3",
+        ),
+    ],
+)
+def test_short_payload_survives_auto_dispatch(tmp_path, name, content, expected):
+    outcome = _outcome(_write(tmp_path / name, content))
+
+    assert outcome.disposition == "parsed"
+    assert [chunk["content"] for chunk in outcome.chunks] == [expected]
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("Ready.\n\n## Retries\n\n3\n", "limits\n\nReady."),
+        ("---\nretries: 3\n---\n\n## Status\n\nReady.\n", "limits\n\n---\nretries: 3\n---"),
+    ],
+)
+def test_short_preamble_and_frontmatter_facts_are_not_title_frames(tmp_path, content, expected):
+    outcome = _outcome(_write(tmp_path / "limits.md", content))
+
+    assert len(outcome.chunks) == 2
+    assert outcome.chunks[0]["content"] == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [("blank.txt", " \n\t"), ("heading.md", "# Heading only\n"), ("empty.md", "## Empty\n\n")],
+)
+def test_empty_bodies_do_not_become_searchable_frames(tmp_path, name, content):
+    assert _outcome(_write(tmp_path / name, content)).chunks == []
+
+
+def test_existing_larger_preamble_keeps_its_content_identity(tmp_path):
+    title = "Previously indexed operational recovery reference"
+    outcome = _outcome(_write(
+        tmp_path / "guide.md",
+        f"# {title}\n\n## Recovery\n\n"
+        "Restart after checking the durable job status and recording the failure.\n",
+    ))
+
+    assert len(outcome.chunks) == 2
+    assert outcome.chunks[0].get("section_path") is None
+    assert outcome.chunks[0]["content"] == f"{title}\n\n# {title}"
 
 
 @pytest.mark.parametrize(

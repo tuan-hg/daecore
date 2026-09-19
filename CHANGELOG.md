@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: short facts survive parsing (2026-09-19).** Nonempty section values,
+  plaintext notes and dated list entries retain their source context. Native
+  imports preserve frontmatter facts and keep oversized title recovery bounded.
+  Parser contract 4 invalidates incompatible reusable build candidates. New
+  replay tooling checks source preservation and token limits; installation and
+  a full source refresh remain separate steps.
 - **Changed: the five-facet classifier is the GLiClass single-pass bundle,
   qualified on CPU, CUDA, and DirectML (2026-09-06).** The shipped classifier
   pin moves to `Daecore/gliclass-std-base-v3-5facet-qint8-v2` at one immutable

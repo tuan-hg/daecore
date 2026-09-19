@@ -256,7 +256,13 @@ def _build_section_chunks(
     lead_text = lead if lead is not None else title
     original = content
     if strip_document_head:
-        content = _strip_document_head(content, title)
+        stripped = _strip_document_head(content, title)
+        # Native imports formerly retried the original text when every stripped
+        # body was below 30 characters. Keep that already-indexed head (which may
+        # contain facts absent from the lead) while recovering the short bodies.
+        # This threshold preserves that fallback; it never excludes a payload.
+        if any(len(body) >= 30 for _, body in _iter_section_leaves(stripped)):
+            content = stripped
 
     def _split(text: str, budget: int) -> list[str]:
         if paragraph_pack:
@@ -264,8 +270,19 @@ def _build_section_chunks(
         return _split_long_body(text, max_chars=budget)
 
     for path, body in _iter_section_leaves(content):
-        if not body or len(body) < 30:
+        if not body:
             continue
+        # Recover short payloads without introducing a title-only row that
+        # the former floor omitted. Preserve previously emitted larger chunks'
+        # bytes; adding a chunk can still change the source's projected identity.
+        if len(body) < 30 and not path:
+            title_only = re.fullmatch(r'# ([^\r\n]+)', body.strip())
+            if title_only and (
+                title is None  # The caller explicitly disabled the H1 title.
+                or (title_only.group(1) == title and lead_text
+                    and lead_text.startswith(title))
+            ):
+                continue
         prefix_parts: list[str] = []
         if lead_text:
             prefix_parts.append(lead_text)
@@ -313,7 +330,7 @@ def _build_section_chunks(
                 section_path=section_path,
             ))
     if not chunks and strip_document_head:
-        # Stripping the head left every section under the floor. Rebuild from
+        # Stripping the head left no section body. Rebuild from
         # the unstripped text so the parser still bounds the output: the
         # caller's whole-file fallback is the one unbounded path, and a
         # pathological title must be segmented here, not stored raw there.
@@ -449,7 +466,7 @@ def parse_dated_entries(
         if date_match:
             current_date = date_match.group(1)
             continue
-        if line.startswith('- ') and len(line) > 20:
+        if line.startswith('- '):
             type_match = label_re.match(line)
             entry_type = type_match.group(1) if type_match else 'UNKNOWN'
             embedded = bullet_date_re.match(line)
@@ -1337,9 +1354,10 @@ def parse_plaintext_blocks(
     ~MAX_SECTION_CHARS chars with the shared structural overlap,
     sentence-boundary-preferring at cuts.
 
-    Semantic / embedding-similarity chunking is DELIBERATELY not the default
-    here — the literature consistently shows fixed-size+overlap matching or
-    beating semantic split in production RAG.
+    Boundaries are deterministic. Model-based semantic splitting would add
+    inference solely to choose cuts; structural splitting and exact token
+    sizing are sufficient for this contract. This is a cost and complexity
+    choice, not a claim of measured superiority over semantic splitting.
 
     Optional metadata from filename: YYYY-MM-DD prefix sets `date`; file
     stem becomes `title` (override with `title_from_filename = false`).
@@ -1368,7 +1386,7 @@ def parse_plaintext_blocks(
             if re.match(r'^line \d+ segment \d+/\d+\n', block)
             else block.strip()
         )
-        if len(body) < 30:
+        if not body:
             continue
         section_path = (
             f'block {i + 1}/{len(blocks)}' if len(blocks) > 1 else None

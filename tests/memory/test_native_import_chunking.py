@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from daecore.chunking.structural import MAX_SECTION_CHARS
 from daecore.memory.native_import.mapping import NATIVE_PARSER_OPTIONS
 from daecore.parsers.auto import parse_auto
@@ -127,24 +129,35 @@ def test_frontmatter_lead_ignores_block_scalars_and_empty_values() -> None:
 
 
 def test_head_stripping_never_leaves_a_file_with_zero_chunks(tmp_path) -> None:
-    """When every section body sits under the floor once the head is gone, the
-    parser rebuilds from the unstripped text so the caller never reaches its
-    unbounded whole-file fallback — including for a pathological title."""
+    """Recover short facts without losing the formerly emitted head fallback,
+    and bound the output even when the title consumes the whole envelope."""
     from daecore.memory.native_import.mapping import NATIVE_PARSER_OPTIONS
     from daecore.parsers.builtin import MAX_SECTION_CHARS, parse_sections
 
     tiny = tmp_path / 'tiny.md'
     tiny.write_text(
-        '---\ndescription: a tiny note\n---\n# Notes\n\n## A\n\ntiny\n',
+        '---\ndescription: a tiny note\nretries: 3\n---\n# Notes\n\n## A\n\ntiny\n',
         encoding='utf-8',
     )
-    assert len(parse_sections(tiny, 'src', NATIVE_PARSER_OPTIONS, tmp_path)) >= 1
+    chunks = parse_sections(tiny, 'src', NATIVE_PARSER_OPTIONS, tmp_path)
+    assert [chunk['content'] for chunk in chunks] == [
+        'Notes — a tiny note\n\n---\ndescription: a tiny note\nretries: 3\n---\n# Notes',
+        'Notes — a tiny note\n\n## A\n\ntiny',
+    ]
+    assert [chunk.get('section_path') for chunk in chunks] == [None, '## A']
 
     huge = tmp_path / 'huge.md'
     huge.write_text(
         '# ' + 'T' * 200_000 + '\n\n## Body\n\nshort body line\n',
         encoding='utf-8',
     )
+    chunks = parse_sections(huge, 'src', NATIVE_PARSER_OPTIONS, tmp_path)
+    assert len(chunks) > 1
+    assert all(len(chunk['content']) <= MAX_SECTION_CHARS for chunk in chunks)
+
+    # Even with no body, stripping a giant native title must not send the
+    # importer back to its unbounded whole-file fallback.
+    huge.write_text('# ' + 'T' * 200_000 + '\n', encoding='utf-8')
     chunks = parse_sections(huge, 'src', NATIVE_PARSER_OPTIONS, tmp_path)
     assert len(chunks) > 1
     assert all(len(chunk['content']) <= MAX_SECTION_CHARS for chunk in chunks)
@@ -162,3 +175,35 @@ def test_default_options_keep_the_windowed_geometry(tmp_path) -> None:
     assert not any(chunk['content'].startswith(lead) for chunk in chunks)
     # The frontmatter block is body text under the default geometry.
     assert 'name: retrieval-trace' in chunks[0]['content']
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_native_import_persists_short_fact_beside_long_section(tmp_path, monkeypatch):
+    from daecore.memory.native_import import (
+        discover_native_memory_sources,
+        import_native_memory_sources,
+    )
+    from daecore.memory.store import MemoryStore
+    from tests._helpers.native_import import _config, _grant_consent, _wire_home
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    memory_dir = fake_home / '.codex' / 'memories'
+    memory_dir.mkdir(parents=True)
+    (memory_dir / 'raw_memories.md').write_text(
+        '# Operations\n\n## Retries\n\n3\n\n## Recovery\n\n'
+        'Restart after checking the durable job status and recording the failure.\n',
+        encoding='utf-8',
+    )
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    config = _config(tmp_path)
+
+    report = import_native_memory_sources(config, [source], classifier=None)
+    records = MemoryStore(config).list_records(include_inactive=True)
+
+    assert report.records_imported == 2
+    assert {record.metadata['_daecore_parser_section_path']: record.content for record in records} == {
+        '## Retries': 'Operations\n\n## Retries\n\n3',
+        '## Recovery': 'Operations\n\n## Recovery\n\n'
+        'Restart after checking the durable job status and recording the failure.',
+    }
