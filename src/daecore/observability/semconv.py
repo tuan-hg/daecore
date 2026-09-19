@@ -163,6 +163,17 @@ _MCP_EVENTS = {
         'retry_after_ms': INT,
         'current_count': INT,
     }),
+    # A call refused before dispatch for naming an argument the tool does not
+    # accept. The SDK's own rejection happens before any tool body or audit
+    # hook, so without this row that failure leaves no trace at all. Argument
+    # keys only; a refused call's values are never recorded.
+    'mcp_tool_invalid_arguments': _schema(optional={
+        'tool': STR,
+        'requester': STR,
+        'client_id': STR,
+        'unknown_arguments': LIST,
+        'accepted_arguments': LIST,
+    }),
     'recall_return': _schema({'outcome': STR, 'credited': INT}),
     'mcp_connection_opened': _schema({
         'connection_id': STR,

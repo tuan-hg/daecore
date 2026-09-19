@@ -37,6 +37,7 @@ MCP_TOOL_STORE_LOCKED_ERROR_CODE = -32033
 MCP_TOOL_MAINTENANCE_ERROR_CODE = -32035
 MCP_TOOL_OPERATION_REFUSED_ERROR_CODE = -32036
 MCP_TOOL_WARMING_ERROR_CODE = -32037
+MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE = -32038
 MCP_TOOL_TIMEOUT_HARD_EXIT_CODE = 124
 # Retry hint for a first-run bundle download. Deliberately far above the warm
 # hint: a client polling every few seconds against a multi-minute download
@@ -52,6 +53,11 @@ _ACTIVE_TIMED_WORKERS = 0
 # state where a cold singleton is not a multi-second ONNX load, so the gate
 # must never fire for them.
 _CONTENT_READINESS_TOOLS: set[str] = set()
+# Accepted argument names per tool, copied from the published schema when the
+# registry is hardened. Unknown names are screened against this before
+# dispatch; see `_refuse_unknown_arguments` for why that screen exists here
+# rather than being left to the SDK's own validation.
+_TOOL_ARGUMENT_NAMES: dict[str, frozenset[str]] = {}
 _TOOL_REQUEST: ContextVar[tuple[float, float] | None] = ContextVar(
     'daecore_tool_request', default=None,
 )
@@ -86,6 +92,75 @@ async def _wait_content_path_ready_async(tool_timeout_sec: float) -> None:
         return
 
 
+def _emit_invalid_arguments(
+    tool_name: str,
+    ctx: Any | None,
+    unknown: list[str],
+    accepted: list[str],
+) -> None:
+    """Best-effort audit row; telemetry can never change a tool's result."""
+    try:
+        from mcp.server.mcpserver import Context
+
+        from daecore.observability.event_log import append_mcp_event
+
+        # Middleware receives the low-level SDK context. Preserve its metadata
+        # through the same Context interface the tool-body attribution uses.
+        attribution_ctx = Context(request_context=ctx) if ctx is not None else None
+        runtime, session = extract_agent_attribution(attribution_ctx)
+        append_mcp_event(
+            'mcp_tool_invalid_arguments',
+            'warn',
+            tool=tool_name,
+            requester=runtime,
+            client_id=telemetry_client_id(runtime, session),
+            unknown_arguments=unknown,
+            accepted_arguments=accepted,
+            action_hint='agent should re-read the tool schema before retrying',
+        )
+    except Exception:  # noqa: BLE001 — audit failure cannot surface to the caller
+        pass
+
+
+def _refuse_unknown_arguments(tool_name: str, arguments: Mapping, ctx: Any | None) -> None:
+    """Refuse an unknown argument name with the set the tool does accept.
+
+    Every registered model forbids unknown fields, but that rejection is
+    raised inside the SDK's argument validation and converted to an error
+    result before the tool body, `mcp_tool_guard`, or any audit row is
+    reached. So the one failure that cannot be recovered from the message
+    alone — an unknown NAME, where the caller is told what is refused but
+    never what is accepted — is also the one failure the server keeps no
+    record of. Screening names here fixes both.
+
+    Only names are screened. A missing or wrong-typed field already names the
+    field it is about, so the SDK's validation stays the single owner of
+    those. No replacement is suggested: the nearest string is not the
+    intended argument often enough to be worth the confident wrong answer.
+    """
+    accepted = _TOOL_ARGUMENT_NAMES.get(tool_name)
+    if accepted is None:
+        return
+    unknown = sorted(set(arguments) - accepted)
+    if not unknown:
+        return
+    accepted_list = sorted(accepted)
+    _emit_invalid_arguments(tool_name, ctx, unknown, accepted_list)
+    raise MCPError(
+        code=MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE,
+        message=(
+            f"{tool_name} received unknown argument(s): {', '.join(unknown)}. "
+            f"It accepts: {', '.join(accepted_list) or 'no arguments'}."
+        ),
+        data={
+            'tool': tool_name,
+            'unknown_arguments': unknown,
+            'accepted_arguments': accepted_list,
+            'recovery': 're-read the tool schema; argument names are not interchangeable',
+        },
+    )
+
+
 class ToolRequestMiddleware:
     """Start every tool's clock before readiness and SDK worker scheduling."""
 
@@ -97,6 +172,12 @@ class ToolRequestMiddleware:
                 with get_context().request():
                     return await call_next(ctx)
             return await call_next(ctx)
+
+        arguments = params.get('arguments')
+        if isinstance(arguments, Mapping):
+            # Before the readiness wait and worker scheduling: a call that
+            # cannot validate should not first pay for a model load.
+            _refuse_unknown_arguments(tool_name, arguments, ctx)
 
         started = time.perf_counter()
         timeout_sec = _resolve_timeout_seconds()
@@ -118,6 +199,7 @@ def harden_registered_tool_arguments(fastmcp: Any) -> None:
     if not isinstance(tools, dict):
         raise RuntimeError('MCPServer tool registry is unavailable')
     content_readiness_tools: set[str] = set()
+    argument_names: dict[str, frozenset[str]] = {}
     for name, tool in tools.items():
         metadata = getattr(tool, 'fn_metadata', None)
         model = getattr(metadata, 'arg_model', None)
@@ -131,10 +213,15 @@ def harden_registered_tool_arguments(fastmcp: Any) -> None:
                 f'MCPServer tool {name!r} did not reject unknown arguments'
             )
         tool.parameters = parameters
+        # Arm the pre-dispatch name screen from the schema clients are served,
+        # so the accepted set can never drift from the published contract.
+        argument_names[name] = frozenset(parameters.get('properties', {}))
         if getattr(tool.fn, '_daecore_content_readiness', False):
             content_readiness_tools.add(name)
     _CONTENT_READINESS_TOOLS.clear()
     _CONTENT_READINESS_TOOLS.update(content_readiness_tools)
+    _TOOL_ARGUMENT_NAMES.clear()
+    _TOOL_ARGUMENT_NAMES.update(argument_names)
 
 
 @functools.cache

@@ -12,6 +12,20 @@ Notable changes to Daecore are recorded here. The format follows
   Parser contract 4 invalidates incompatible reusable build candidates. New
   replay tooling checks source preservation and token limits; installation and
   a full source refresh remain separate steps.
+- **Changed: an unknown tool argument now names the arguments that exist
+  (2026-09-18).** Every tool refuses fields it does not declare, but that
+  refusal was raised during argument validation, before any tool body ran.
+  The caller was told which name was rejected and never which names are
+  accepted, and the server kept no record that the call happened at all, so
+  the mistake was neither recoverable from the message nor countable
+  afterwards. An agent that guessed `corrected_content` on
+  `supersede_memory` learned nothing about `new_content` and could only
+  guess again. Argument names are now screened against the published schema
+  before dispatch, and the refusal lists the accepted set and leaves an
+  `mcp_tool_invalid_arguments` row. Missing and wrong-typed fields are
+  unchanged, because those messages already name the field they concern. No
+  replacement is suggested: the nearest name to `corrected_content` is
+  `correction_reason`, which is the wrong one.
 - **Fixed: `daecore setup` refreshes an untouched Codex config whose owned
   blocks a newer template renamed or dropped (2026-09-17).** The customized
   check compared the recorded owned-block hash only against the blocks the
