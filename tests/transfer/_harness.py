@@ -467,7 +467,6 @@ class TransferHomes:
                         origin_subtype=kind,
                         content_types=['observation'],
                         workspace_id=None,
-                        tags=['imported', kind, 'memory_summary'],
                         evidence={'source_path': path, 'provenance': kind},
                         metadata={
                             'type': 'constraint',

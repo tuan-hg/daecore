@@ -1,0 +1,61 @@
+"""Canonical memory projection comparison at the convergence boundary."""
+from __future__ import annotations
+
+import json
+from contextlib import closing
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from daecore import storage
+from daecore.inference.model.registry import embed_model_fingerprint
+from daecore.memory.index_projection import converge_projection, record_to_chunk
+from daecore.memory.store import MemoryStore
+from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+from tests._helpers.execution_profile import stamp_active_embedding_execution
+from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.operation_authority import offline_store_operation
+from tests._helpers.records import make_record
+from tests._helpers.serving_index import config_for_index, create_index
+
+
+def _index(config):
+    create_index(config.index_path)
+    with closing(storage.open_db(config.index_path)) as conn:
+        stamp_active_embedding_execution(conn)
+        storage.set_meta(conn, 'embedder_fingerprint', embed_model_fingerprint(config.embedder_model))
+        conn.commit()
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('microsecond', [0, 1])
+def test_projection_convergence_clears_obsolete_memory_metadata_without_reembedding(tmp_path, microsecond):
+    at = datetime(2026, 1, 1, microsecond=microsecond, tzinfo=UTC)
+    record = make_record('The canonical body is the only indexed memory text.', created_at=at, updated_at=at)
+    config = config_for_index(tmp_path / 'index.db')
+    _index(config)
+    vector = [0.125] * storage.infer_embed_dim(config.embedder_model)
+    with closing(storage.open_db(config.index_path)) as conn:
+        storage.upsert_memory_chunk(conn, chunk=record_to_chunk(record), embedding=vector, now_epoch=1)
+        conn.execute('UPDATE chunks SET metadata=?, zone=? WHERE memory_id=?',
+                     (json.dumps({'tags': ['obsolete'], 'annotations': [{'content': 'An obsolete attachment copy.'}]}),
+                      'obsolete.memory.zone', record.id))
+        conn.commit()
+
+    def unexpected_embedding(_texts):
+        raise AssertionError('unchanged content must reuse its verified vector')
+
+    with closing(MemoryStore(config, encryption_key=b'p' * 32)) as store:
+        set_exact_record_state(store, [record])
+        for obligation in store.backend.pending_projection():
+            store.backend.complete_projection(obligation.seq)
+        with offline_store_operation(INTERNAL_OPERATION_TYPES['runtime-update']) as context:
+            result = converge_projection(config, store, fence=SimpleNamespace(operation_context=context),
+                                         embed_fn=unexpected_embedding)
+            assert result['memory_records'] == 1 and result['completed_obligations'] == 1
+            assert converge_projection(config, store, fence=SimpleNamespace(operation_context=context),
+                                       embed_fn=unexpected_embedding)['completed_obligations'] == 0
+    with closing(storage.open_db_readonly(config.index_path)) as conn:
+        row = conn.execute('SELECT metadata, zone FROM chunks WHERE memory_id=?', (record.id,)).fetchone()
+        assert row['metadata'] is None and row['zone'] is None

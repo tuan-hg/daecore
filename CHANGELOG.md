@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: retire canonical memory tags and spatial fields.** Generated and
+  imported records no longer store `tags`, `zone`, or `code_anchors`, and
+  memory writes reject those retired arguments. Native imports, inspection,
+  recall and evaluation no longer produce or consume them. Tags no longer
+  contribute to memory lexical scores. Corpus chunks keep their source zones.
+  Memory projection contract 3 clears obsolete metadata and zones while
+  reusing compatible vectors for unchanged text. The change belongs to the
+  unreleased format that requires external conversion before installation.
+
 - **Fixed: unfinished correction replacements have one explicit owner.**
   Supersede and merge keep a prepared replacement hidden through
   `pending_winner_for`, replacing the visibility flag and metadata marker.

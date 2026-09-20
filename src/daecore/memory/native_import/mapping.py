@@ -359,7 +359,6 @@ def _import_chunk(
         content_types=routing_types,
         workspace_id=source.workspace_id,
         **identity,
-        tags=['imported', source.kind, item.prefix],
         evidence={
             'source_path': source_path,
             'content_hash': content_hash,

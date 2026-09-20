@@ -30,7 +30,6 @@ def test_remember_persists_generated_memory_record(tmp_path) -> None:
         record = store.remember(
             "Mirror Daecore changes to the sibling OSS repo.",
             producer_id="agent",
-            tags=["mirror", "daecore"],
         ).record
     with _store(tmp_path) as reopened:
         loaded = reopened.get(record.id)
@@ -39,7 +38,19 @@ def test_remember_persists_generated_memory_record(tmp_path) -> None:
         # A new revision is active under automatic lifecycle policy.
         assert loaded.attention_state() is Attention.ACTIVE
         assert loaded.tier_mode is TierMode.AUTO
-        assert loaded.tags == ["mirror", "daecore"]
+        assert not {'tags', 'zone', 'code_anchors'} & loaded.to_dict().keys()
+
+
+@pytest.mark.parametrize('argument,value', [
+    ('tags', ['ops']), ('zone', 'api'),
+    ('code_anchors', [{'file_path_pattern': 'src/api.py', 'symbol_name': 'serve'}]),
+])
+def test_remember_refuses_retired_coordinates_before_writing(tmp_path, argument, value) -> None:
+    with _store(tmp_path) as store:
+        with pytest.raises(TypeError, match=argument):
+            store.remember('A write with a retired coordinate.', **{argument: value})
+        assert store.list_records(include_inactive=True) == []
+        assert store.list_events() == []
 
 
 def test_a_new_record_is_active_until_its_derived_deadline(tmp_path) -> None:

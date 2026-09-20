@@ -46,7 +46,6 @@ def _tokens(text: str) -> set[str]:
 def _record_text(record: MemoryRecord) -> str:
     return ' '.join([
         record.content,
-        ' '.join(record.tags),
         ' '.join(record.linked_memory_ids),
     ])
 

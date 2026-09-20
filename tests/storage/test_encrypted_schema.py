@@ -285,7 +285,7 @@ def test_unowned_auxiliary_table_is_outside_the_current_store_contract() -> None
             "triggers.*hostile",
         ),
         ("CREATE VIEW leaked_records AS SELECT * FROM records", "views.*leaked_records"),
-        ("CREATE INDEX extra_zone ON records(zone)", "indexes.*extra_zone"),
+        ("CREATE INDEX extra_origin ON records(origin)", "indexes.*extra_origin"),
     ],
 )
 def test_store_refuses_unowned_schema_objects(

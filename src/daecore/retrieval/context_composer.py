@@ -119,10 +119,8 @@ def _memory_item(
         'origin': record.origin.value,
         'origin_subtype': record.origin_subtype,
         'governance': governance(record.origin).value,
-        'zone': record.zone,
         'score': hit.score,
         'score_kind': score_kind,
-        'tags': list(record.tags),
         'linked_memory_ids': list(record.linked_memory_ids),
         'content_types': list(record.content_types or []),
         'facet_posteriors': (

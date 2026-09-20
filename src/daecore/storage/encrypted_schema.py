@@ -53,7 +53,6 @@ RECORD_COLUMNS = (
     "content_type",
     "content_types",
     "facet_confidence",
-    "zone",
     "valid_at",
     "invalid_at",
     "observed_at",
@@ -115,7 +114,6 @@ CREATE TABLE {existence}{table} (
     facet_confidence             REAL CHECK (
         facet_confidence IS NULL OR facet_confidence BETWEEN 0.0 AND 1.0
     ),
-    zone                         TEXT NOT NULL,
     valid_at                     TEXT NOT NULL,
     invalid_at                   TEXT,
     observed_at                  TEXT NOT NULL,

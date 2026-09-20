@@ -104,7 +104,6 @@ def test_a_live_record_is_scrubbed_by_the_same_rule_as_its_payload() -> None:
         f'The body quotes {QUOTED} as plain text.',
         tier_mode=TierMode.PINNED_LONG,
         linked_memory_ids=[LINKED],
-        tags=[LINKED, 'kept'],
         evidence={'cites': LINKED},
         metadata={
             ALTERNATE_PHRASINGS_KEY: [f'A reworded body quoting {QUOTED} too.'],
@@ -130,7 +129,6 @@ def test_a_live_record_is_scrubbed_by_the_same_rule_as_its_payload() -> None:
     )
     assert record.metadata['annotations'][0]['evidence_refs'] == []
     assert record.linked_memory_ids == []
-    assert record.tags == ['kept']
     assert record.evidence == {}
     assert ERASED_REFERENCE_TEXT in record.metadata['note']
     assert scrub_record_fields(record, {LINKED, QUOTED, ANNOTATION_LINK}) is False

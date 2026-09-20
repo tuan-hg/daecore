@@ -1,11 +1,9 @@
-"""Coordinate enums and CodeAnchor dataclass for multi-axis memory classification."""
+"""Coordinate enums for memory classification and governance."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from enum import Enum
-from typing import Any
 
 from daecore.memory.lifecycle import Attention, MemoryTier, TierMode
 
@@ -187,32 +185,9 @@ def primary_content_type(
     return sorted(pool)[0]
 
 
-@dataclass
-class CodeAnchor:
-    file_path_pattern: str
-    symbol_name: str
-    ast_node_hash: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "file_path_pattern": self.file_path_pattern,
-            "symbol_name": self.symbol_name,
-            "ast_node_hash": self.ast_node_hash,
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> CodeAnchor:
-        return cls(
-            file_path_pattern=data["file_path_pattern"],
-            symbol_name=data["symbol_name"],
-            ast_node_hash=data.get("ast_node_hash"),
-        )
-
-
 __all__ = [
     "Attention",
     "CLASSIFIER_FACETS",
-    "CodeAnchor",
     "ContentType",
     "CorpusState",
     "Governance",

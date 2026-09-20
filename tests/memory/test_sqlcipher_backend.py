@@ -49,7 +49,6 @@ def _make_record(idx: int):
         created_at=created,
         updated_at=created,
         observed_at=created,
-        zone='unanchored',
     )
 
 
@@ -123,7 +122,6 @@ class SqlcipherBackendTests(unittest.TestCase):
                 self.assertEqual(got.dormant_at, orig.dormant_at)
                 self.assertEqual(got.auto_long_until, orig.auto_long_until)
                 self.assertEqual(got.content_types, orig.content_types)
-                self.assertEqual(got.zone, orig.zone)
                 self.assertAlmostEqual(
                     got.facet_confidence, orig.facet_confidence, places=4
                 )

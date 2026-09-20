@@ -22,7 +22,7 @@ from tests._helpers.records import make_record
 
 def _base() -> MemoryRecord:
     return make_record(
-        'c', tier_mode=TierMode.PINNED_LONG, content_types=['trap'], zone='api',
+        'c', tier_mode=TierMode.PINNED_LONG, content_types=['trap'],
     )
 
 

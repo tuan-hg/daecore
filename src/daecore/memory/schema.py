@@ -539,13 +539,10 @@ class MemoryRecord:
     created_at: datetime = field(default_factory=utc_now)
     updated_at: datetime = field(default_factory=utc_now)
     linked_memory_ids: list[str] = field(default_factory=list)
-    tags: list[str] = field(default_factory=list)
     evidence: dict[str, Any] = field(default_factory=dict)
     superseded_by: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     content_type: str | None = None
-    zone: str = 'unanchored'
-    code_anchors: list[dict[str, Any]] = field(default_factory=list)
     valid_at: datetime | None = None
     invalid_at: datetime | None = None
     observed_at: datetime | None = None
@@ -694,13 +691,10 @@ class MemoryRecord:
             'created_at': format_time(self.created_at),
             'updated_at': format_time(self.updated_at),
             'linked_memory_ids': list(self.linked_memory_ids),
-            'tags': list(self.tags),
             'evidence': dict(self.evidence),
             'superseded_by': self.superseded_by,
             'metadata': dict(self.metadata),
             'content_type': self.content_type,
-            'zone': self.zone,
-            'code_anchors': list(self.code_anchors),
             'valid_at': format_time(self.valid_at) if self.valid_at else None,
             'invalid_at': format_time(self.invalid_at) if self.invalid_at else None,
             'observed_at': format_time(self.observed_at) if self.observed_at else None,
@@ -746,13 +740,10 @@ class MemoryRecord:
             created_at=parse_time(data.get('created_at')),
             updated_at=parse_time(data.get('updated_at')),
             linked_memory_ids=list(data.get('linked_memory_ids') or []),
-            tags=list(data.get('tags') or []),
             evidence=dict(data.get('evidence') or {}),
             superseded_by=data.get('superseded_by'),
             metadata=dict(data.get('metadata') or {}),
             content_type=data.get('content_type'),
-            zone=data.get('zone') or 'unanchored',
-            code_anchors=list(data.get('code_anchors') or []),
             valid_at=parse_time(data.get('valid_at')) if data.get('valid_at') else None,
             invalid_at=parse_time(data.get('invalid_at')) if data.get('invalid_at') else None,
             observed_at=parse_time(data.get('observed_at')) if data.get('observed_at') else parse_time(data.get('created_at')),

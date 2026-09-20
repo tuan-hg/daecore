@@ -80,7 +80,6 @@ def _record_labels(
         "origin": record.origin.value,
         "origin_subtype": record.origin_subtype,
         "governance": governance(record.origin).value,
-        "zone": record.zone,
         "content_types": index_content_types(record),
         "facet_posteriors": record.facet_posteriors,
         "classifier_version": record.classifier_version,

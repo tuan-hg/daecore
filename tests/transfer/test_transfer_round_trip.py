@@ -95,7 +95,6 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
     assert NATIVE_CONTENT in converted.content
     assert converted.workspace_id is None
     assert converted.evidence == {}
-    assert converted.tags == []
     assert set(converted.metadata) == {CONTINUITY_PROVENANCE_KEY}
     provenance = converted.metadata[CONTINUITY_PROVENANCE_KEY]
     assert provenance['kinds'] == ['codex']

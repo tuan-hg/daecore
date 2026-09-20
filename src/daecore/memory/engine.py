@@ -20,9 +20,6 @@ from typing import TYPE_CHECKING, Any
 from daecore.memory.backend_errors import MemoryStoreLockTimeout, MemoryStoreWriteError
 from daecore.memory.coordinate_runtime import authored_origin
 from daecore.memory.coordinates import (
-    CodeAnchor as _CodeAnchor,
-)
-from daecore.memory.coordinates import (
     primary_content_type as _primary_content_type,
 )
 from daecore.memory.lifecycle import (
@@ -49,7 +46,6 @@ from daecore.memory.schema import (
     validate_memory_content,
 )
 from daecore.memory.validation import validate_record as _validate_record
-from daecore.memory.zone import derive_zone as _derive_zone
 
 # Write-path classifier. Built once per process on the first
 # free-form remember (no declared types); None when unconfigured or when the
@@ -361,7 +357,6 @@ class Engine:
         self,
         target: MemoryRecord,
         *,
-        tags: list[str] | None,
         evidence: dict[str, Any] | None,
         origin: str,
         origin_subtype: str | None,
@@ -390,8 +385,6 @@ class Engine:
         lifecycle credit. ``target`` may have an id different from the
         just-computed content id; all writes key off ``target.id``.
         """
-        if tags:
-            target.tags = sorted(set(target.tags).union(tags))
         if evidence:
             target.evidence.update(evidence)
         # Corroboration: the content-only id collapses the same insight written
@@ -577,7 +570,6 @@ class Engine:
         *,
         producer_id: str = 'agent',
         content_types: list[str] | None = None,
-        tags: list[str] | None = None,
         evidence: dict[str, Any] | None = None,
         now=None,
         linked_memory_ids: list[str] | None = None,
@@ -586,8 +578,6 @@ class Engine:
         overload_threshold: int = DEFAULT_OVERLOAD_THRESHOLD,
         overload_window_hours: float = DEFAULT_OVERLOAD_WINDOW_HOURS,
         content_type: str | None = None,
-        zone: str | None = None,
-        code_anchors: list[dict[str, Any]] | None = None,
         valid_at=None,
         invalid_at=None,
         observed_at=None,
@@ -731,7 +721,6 @@ class Engine:
                     )
                 reinforced = self._reinforce_existing_locked(
                     existing,
-                    tags=tags,
                     evidence=evidence,
                     origin=origin,
                     origin_subtype=origin_subtype,
@@ -755,7 +744,6 @@ class Engine:
             if matched is not None and may_earn_lifecycle_events(matched):
                 reinforced = self._reinforce_existing_locked(
                     matched,
-                    tags=tags,
                     evidence=evidence,
                     origin=origin,
                     origin_subtype=origin_subtype,
@@ -797,11 +785,6 @@ class Engine:
             # restored snapshot for drift. The flag rides on the CREATED event
             # metadata in the encrypted store, so it survives daemon restarts.
             skew_detected = valid_at is not None and valid_at < resolved_observed_at
-            resolved_zone = zone or 'unanchored'
-            resolved_code_anchors = list(code_anchors or [])
-            if resolved_code_anchors and resolved_zone == 'unanchored':
-                anchors = [_CodeAnchor.from_dict(a) for a in resolved_code_anchors]
-                resolved_zone = _derive_zone(anchors)
             # Stamp the origin workspace at creation from the writing
             # request's own evidence. NULL when that request resolved to no
             # workspace -- an unattributed memory is honest, an invented one is
@@ -830,15 +813,12 @@ class Engine:
                 origin_subtype=origin_subtype,
                 content_types=list(resolved_content_types),
                 facet_confidence=facet_confidence,
-                tags=list(tags or []),
                 evidence=dict(evidence or {}),
                 created_at=created_at,
                 updated_at=created_at,
                 linked_memory_ids=list(linked_memory_ids or []),
                 metadata=metadata,
                 content_type=resolved_content_type,
-                zone=resolved_zone,
-                code_anchors=resolved_code_anchors,
                 valid_at=valid_at,
                 invalid_at=invalid_at,
                 pending_winner_for=_pending_winner_for,

@@ -2571,7 +2571,6 @@ def _record_row(
             float(d['facet_confidence'])
             if d.get('facet_confidence') is not None else None
         ),
-        d.get('zone'),
         d.get('valid_at'),
         d.get('invalid_at'),
         d.get('observed_at'),

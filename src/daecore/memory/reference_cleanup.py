@@ -5,7 +5,7 @@ preserved alternate phrasing, and the exact text of an additive annotation. A
 ``mem_`` token that appears inside one is text the user wrote, not a durable
 link, so it is neither collected as a reference nor rewritten when its referent
 is erased. Annotation ``evidence_refs`` remain structural and are scrubbed.
-Everything else on the record -- links, supersession, tags, evidence, event
+Everything else on the record -- links, supersession, evidence, event
 reasons, and non-body event metadata -- is structural.
 """
 from __future__ import annotations
@@ -211,7 +211,7 @@ def scrub_record_fields(record: Any, erased: set[str]) -> bool:
         record.superseded_by = superseded_by
         record.superseded_at = superseded_at
         changed = True
-    for field_name in ('linked_memory_ids', 'tags', 'evidence', 'code_anchors'):
+    for field_name in ('linked_memory_ids', 'evidence'):
         value, field_changed = scrub_owned_references(getattr(record, field_name), erased)
         if field_changed:
             setattr(record, field_name, value)

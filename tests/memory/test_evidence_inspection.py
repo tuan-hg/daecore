@@ -90,7 +90,6 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
     linked = _remember_typed(store, 'linked memory', ['mechanism'])
     record = _remember_typed(
         store, 'inspectable memory', ['decision'],
-        tags=['ops'],
         linked_memory_ids=[linked.id],
     )
     record = store.set_tier_mode(record.id, 'pinned_long')
@@ -98,6 +97,7 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
 
     assert payload['lane'] == 'owned_memory'
     assert payload['record']['id'] == record.id
+    assert not {'tags', 'zone', 'code_anchors'} & payload['record'].keys()
     assert payload['record']['content'] == 'inspectable memory'
     assert payload['record']['facet_posteriors']['decision'] == pytest.approx(0.95)
     assert payload['record']['classifier_version'] == 'test-clf'

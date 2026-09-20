@@ -75,7 +75,6 @@ def _connection_with_record(
         created_at=now,
         updated_at=now,
         observed_at=now,
-        zone="unanchored",
         metadata=metadata or {},
     )
     connection.execute(

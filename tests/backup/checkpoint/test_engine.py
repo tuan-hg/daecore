@@ -66,7 +66,6 @@ def _record(record_label: str):
         created_at=now,
         updated_at=now,
         observed_at=now,
-        zone="unanchored",
     )
 
 

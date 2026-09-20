@@ -119,7 +119,6 @@ _DRIVER = textwrap.dedent(
             created_at=NOW,
             updated_at=NOW,
             observed_at=NOW,
-            zone="unanchored",
         )
 
 

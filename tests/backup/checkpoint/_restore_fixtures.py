@@ -87,7 +87,6 @@ def _record(record_id: str, content: str):
         created_at=now,
         updated_at=now,
         observed_at=now,
-        zone="unanchored",
     )
 
 

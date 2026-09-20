@@ -27,13 +27,13 @@ from daecore.storage.schema import (
     PROJECTION_VERSION,
     memory_projection_identity,
 )
-from daecore.time_utils import format_time, utc_now
+from daecore.time_utils import format_time, sortable_time, utc_now
 
 # Increment when canonical memory records project to materially different
 # retrieval rows under otherwise identical record and model artifacts.
 # Lifecycle fields stay out of the current projection: tier and attention are
 # derived store truth, and the index carries no relevance-adjacent state.
-PROJECTION_CONTRACT_VERSION = 2
+PROJECTION_CONTRACT_VERSION = 3
 MEMORY_GEOMETRY_VERSION = "memory-record.v1"
 
 def index_content_types(record: MemoryRecord) -> list[str]:
@@ -77,9 +77,7 @@ def record_to_chunk(
         'section_path': None,
         'title': None,
         'type': 'memory',
-        'metadata': {
-            'tags': list(record.tags or []),
-        },
+        'metadata': None,
         'content_type': primary,
         'content_types': kinds,
         'facet_confidence': record.facet_confidence,
@@ -91,12 +89,13 @@ def record_to_chunk(
         'origin_subtype': record.origin_subtype,
         'corpus_state': None,
         'corpus_state_reason': None,
-        'zone': record.zone if record.zone and record.zone != 'unanchored' else None,
+        # Source zones belong to corpus chunks, not canonical memory.
+        'zone': None,
         'valid_at': format_time(record.valid_at) if record.valid_at else None,
         'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
         'corpus_date': format_time(observed)[:10] if observed else None,
         'source_authored_at': format_time(record.valid_at) if record.valid_at else None,
-        'observed_at': format_time(observed),
+        'observed_at': sortable_time(format_time(observed)),
         'served_from': served,
         'served_to': None,
         'edit_episode_id': None,
