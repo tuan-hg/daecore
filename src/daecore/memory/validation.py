@@ -77,6 +77,17 @@ def validate_record(record: MemoryRecord) -> None:
             'facet_confidence must equal the primary facet posterior from '
             'the complete classifier stamp'
         )
+    if record.pending_winner_for is not None and (
+        record.invalid_at is not None or record.superseded_by is not None
+    ):
+        raise RecordValidationError(
+            'a pending correction winner cannot be closed or superseded'
+        )
+    if record.pending_winner_for is not None:
+        require_canonical_kind(record.pending_winner_for, EvidenceKind.MEMORY,
+                               operation='pending correction winner')
+        if origin is not Origin.AUTHORED or record.pending_winner_for == record.id:
+            raise RecordValidationError('a pending winner must be owned and name another memory')
     if record.valid_at is None or record.observed_at is None:
         raise RecordValidationError('valid_at and observed_at are required')
     if record.invalid_at is not None and record.invalid_at < record.valid_at:

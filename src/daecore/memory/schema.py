@@ -550,6 +550,8 @@ class MemoryRecord:
     invalid_at: datetime | None = None
     observed_at: datetime | None = None
     superseded_at: datetime | None = None
+    # An unfinished correction owns this replacement until atomic activation.
+    pending_winner_for: str | None = None
     # Classifier stamp provenance. facet_posteriors is None only when
     # classification was unavailable and the record degraded to observation;
     # otherwise it carries the full per-facet probability map so re-thresholding
@@ -654,7 +656,10 @@ class MemoryRecord:
 
     @property
     def is_current(self) -> bool:
-        return self.invalid_at is None and self.superseded_by is None
+        return (
+            self.invalid_at is None and self.superseded_by is None
+            and self.pending_winner_for is None
+        )
 
     @property
     def is_owned(self) -> bool:
@@ -700,6 +705,7 @@ class MemoryRecord:
             'invalid_at': format_time(self.invalid_at) if self.invalid_at else None,
             'observed_at': format_time(self.observed_at) if self.observed_at else None,
             'superseded_at': format_time(self.superseded_at) if self.superseded_at else None,
+            'pending_winner_for': self.pending_winner_for,
             'facet_posteriors': dict(self.facet_posteriors) if self.facet_posteriors else None,
             'classifier_version': self.classifier_version,
             'tau_version': self.tau_version,
@@ -751,6 +757,7 @@ class MemoryRecord:
             invalid_at=parse_time(data.get('invalid_at')) if data.get('invalid_at') else None,
             observed_at=parse_time(data.get('observed_at')) if data.get('observed_at') else parse_time(data.get('created_at')),
             superseded_at=parse_time(data.get('superseded_at')) if data.get('superseded_at') else None,
+            pending_winner_for=data.get('pending_winner_for'),
             facet_posteriors=(
                 dict(data['facet_posteriors'])
                 if isinstance(data.get('facet_posteriors'), dict)

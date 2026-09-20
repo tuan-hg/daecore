@@ -56,13 +56,6 @@ _AUTHORS_CAP = 32  # bound a long correction lineage so it can't bloat a record
 # minted — never a pre-existing record that new_content happened to collapse onto.
 SAC_REPLACEMENT_MARKER = '_sac_corrects'
 
-# Marker on a replacement minted with a closed validity interval, cleared when
-# the paired supersession activates it in the same atomic commit. Its
-# presence on a still-hidden record marks an interrupted correction a content-
-# addressed retry (or a doctor sweep) can complete — and distinguishes the record
-# from a genuinely retired revision.
-SAC_PENDING_WINNER_MARKER = '_sac_pending_winner'
-
 # Denormalized correction provenance stamped on the WINNER at supersede time:
 # which memory it corrected + why + the correction id. Recall surfaces this O(1)
 # ("corrected mem_X: <reason>") without scanning the event log — same rationale as
@@ -292,6 +285,24 @@ def _commit_correction_under_lock(
 # Supersede (SAC entry point)
 # --------------------------------------------------------------------------
 
+def _require_correction_winner(
+    expected: MemoryRecord,
+    fresh: MemoryRecord | None,
+    *,
+    target_ids: set[str],
+    activate: bool,
+) -> MemoryRecord:
+    """Validate the prepared replacement again before changing any target."""
+    if fresh is None or fresh.incarnation_id != expected.incarnation_id:
+        raise CorrectionError('replacement memory is unavailable or was recreated; read it again')
+    if not fresh.is_owned or (
+        not fresh.is_current
+        and not (activate and fresh.pending_winner_for in target_ids)
+    ):
+        raise CorrectionError('replacement memory is neither current nor pending for this correction')
+    return fresh
+
+
 def supersede_record(
     store: Any,
     target_id: str,
@@ -316,10 +327,10 @@ def supersede_record(
     revert retires exactly that replacement and never a bystander.
 
     ``activate_winner`` closes the replace crash-window: the caller mints the
-    replacement with a closed interval plus the pending marker so a crash
+    replacement with a pending-winner owner so a crash
     before this commit leaves it out of recall, then sets ``activate_winner`` so
     THIS commit flips the pending winner to ACTIVE in the SAME write that hides
-    the target — recall never sees both. The flip is gated on the pending marker,
+    the target — recall never sees both. The flip is gated on the pending-winner owner,
     so it never activates a pre-existing record ``new_content`` collapsed onto.
 
     Refuses missing/already-superseded targets and source-anchored classes.
@@ -359,30 +370,29 @@ def supersede_record(
                 'source document instead — a supersede would be undone by the next reindex'
             )
         snapshot = capture_snapshot(target)  # fresh, BEFORE mutation
-        # Mutate the record objects that live in `records` so the write persists
-        # them; fall back to the passed winner only for its id if it vanished
-        # (concurrent forget) — its back-link simply won't persist, which is fine.
-        fresh_winner = records.get(winner_id) if winner_id is not None else None
-        winner_for_fields = fresh_winner if fresh_winner is not None else winner
-        apply_supersession_fields(target, winner_for_fields, now=now)
+        fresh_winner = (
+            _require_correction_winner(winner, records.get(winner_id),
+                                       target_ids={target.id}, activate=activate_winner)
+            if winner is not None else None
+        )
+        apply_supersession_fields(target, fresh_winner, now=now)
         winner_activated = False
         if fresh_winner is not None:
             wmeta = dict(fresh_winner.metadata or {})
             if (
                 activate_winner
                 and not fresh_winner.is_current
-                and wmeta.get(SAC_PENDING_WINNER_MARKER) == target.id
+                and fresh_winner.pending_winner_for == target.id
             ):
-                # The replacement was minted with a closed interval so a crash
+                # The replacement was minted with a pending owner so a crash
                 # before this commit kept it out of recall. Activate it in the SAME
                 # write that hides the target — recall never sees both — and drop
-                # the pending marker now the correction has completed. Gated on the
-                # marker, so a pre-existing record new_content collapsed onto (no
-                # marker) is never resurrected here.
+                # pending owner now the correction has completed. A pre-existing
+                # record has no such owner and is never resurrected here.
                 fresh_winner.invalid_at = None
                 fresh_winner.superseded_by = None
                 fresh_winner.superseded_at = None
-                wmeta.pop(SAC_PENDING_WINNER_MARKER, None)
+                fresh_winner.pending_winner_for = None
                 fresh_winner.updated_at = now
                 winner_activated = True
             if winner_created or winner_activated:
@@ -431,8 +441,8 @@ def supersede_record(
             'winner_id': winner_id,
             'mode': 'replace' if winner_id is not None else 'retire',
         }
-        # fresh_winner (when present) took supersession back-links and possibly
-        # the activation flip; a vanished winner mutated only a stale copy.
+        # A replacement carries the back-links and activation change; a pure
+        # retirement changes only its target.
         changed = [target] if fresh_winner is None else [target, fresh_winner]
         return [event], result, changed
 
@@ -474,7 +484,7 @@ def merge_records(
     merge). ``winner_created`` / ``activate_winner`` carry the same crash-window
     semantics as :func:`supersede_record`: the caller mints the winner HIDDEN, and
     this commit flips it ACTIVE in the same write that hides the targets, gated on
-    the pending marker so a pre-existing record ``new_content`` collapsed onto is
+    the pending-winner owner so a pre-existing record ``new_content`` collapsed onto is
     never resurrected or marked.
 
     Refuses missing / already-retired / source-anchored targets. Emits one
@@ -500,12 +510,9 @@ def merge_records(
 
     def _mutate(records):
         _recheck_evidence_refs(records, evidence_refs, evidence_ref_resolver)
-        # Mutate the winner object that lives in `records` so winner-side writes
-        # (linked_memory_ids, activation, markers) persist; fall back to the passed
-        # winner only if it vanished (concurrent forget) — its back-links then
-        # simply won't persist, same benign fallback as supersede.
-        fresh_winner = records.get(winner_id)
-        winner_for_fields = fresh_winner if fresh_winner is not None else winner
+        fresh_winner = _require_correction_winner(
+            winner, records.get(winner_id), target_ids=set(targets), activate=activate_winner,
+        )
 
         # Validate EVERY target before mutating ANY — a refusal aborts the whole
         # merge with nothing written (all-or-nothing; a torn merge never persists).
@@ -541,7 +548,7 @@ def merge_records(
         events: list[MemoryEvent] = []
         for target in resolved:
             snapshot = capture_snapshot(target)
-            apply_supersession_fields(target, winner_for_fields, now=now)
+            apply_supersession_fields(target, fresh_winner, now=now)
             append_author(target, build_author_entry(
                 runtime=runtime, session=session, model=model, action='superseded',
                 now=now, correction_id=correction_id,
@@ -566,36 +573,35 @@ def merge_records(
                 },
             ))
 
-        # Winner side: activate the hidden mint (gated on the pending marker, so a
+        # Winner side: activate the hidden mint (gated on the pending-winner owner, so a
         # pre-existing record new_content collapsed onto is never resurrected), then
         # stamp the merge marker + multi-valued provenance.
         winner_activated = False
-        if fresh_winner is not None:
-            wmeta = dict(fresh_winner.metadata or {})
-            if (
-                activate_winner
-                and not fresh_winner.is_current
-                and wmeta.get(SAC_PENDING_WINNER_MARKER) in targets
-            ):
-                fresh_winner.invalid_at = None
-                fresh_winner.superseded_by = None
-                fresh_winner.superseded_at = None
-                wmeta.pop(SAC_PENDING_WINNER_MARKER, None)
-                fresh_winner.updated_at = now
-                winner_activated = True
-            if winner_created or winner_activated:
-                # Cycle-back + mode marker for revert, and denormalized provenance so
-                # recall surfaces "merged mem_A, mem_B: <reason>" O(1). Gated on
-                # created/activated so a collapse onto a pre-existing record (no
-                # mint) is never marked — revert then leaves that bystander alone.
-                wmeta[SAC_MERGE_MARKER] = list(targets)
-                wmeta[SAC_CORRECTION_PROVENANCE_KEY] = {
-                    'target_ids': list(targets),
-                    'reason': reason,
-                    'correction_id': correction_id,
-                    'at': format_time(now),
-                }
-            fresh_winner.metadata = wmeta
+        wmeta = dict(fresh_winner.metadata or {})
+        if (
+            activate_winner
+            and not fresh_winner.is_current
+            and fresh_winner.pending_winner_for in targets
+        ):
+            fresh_winner.invalid_at = None
+            fresh_winner.superseded_by = None
+            fresh_winner.superseded_at = None
+            fresh_winner.pending_winner_for = None
+            fresh_winner.updated_at = now
+            winner_activated = True
+        if winner_created or winner_activated:
+            # Cycle-back + mode marker for revert, and denormalized provenance so
+            # recall surfaces "merged mem_A, mem_B: <reason>" O(1). Gated on
+            # created/activated so a collapse onto a pre-existing record (no
+            # mint) is never marked — revert then leaves that bystander alone.
+            wmeta[SAC_MERGE_MARKER] = list(targets)
+            wmeta[SAC_CORRECTION_PROVENANCE_KEY] = {
+                'target_ids': list(targets),
+                'reason': reason,
+                'correction_id': correction_id,
+                'at': format_time(now),
+            }
+        fresh_winner.metadata = wmeta
 
         result = {
             'correction_id': correction_id,
@@ -603,7 +609,7 @@ def merge_records(
             'winner_id': winner_id,
             'mode': 'merge',
         }
-        changed = list(resolved) if fresh_winner is None else [*resolved, fresh_winner]
+        changed = [*resolved, fresh_winner]
         return events, result, changed
 
     result = _commit_correction_under_lock(store, _mutate)
@@ -1063,7 +1069,6 @@ __all__ = [
     'CorrectionError',
     'SAC_CORRECTION_PROVENANCE_KEY',
     'SAC_MERGE_MARKER',
-    'SAC_PENDING_WINNER_MARKER',
     'SAC_REPLACEMENT_MARKER',
     'annotate_record',
     'annotations_for',

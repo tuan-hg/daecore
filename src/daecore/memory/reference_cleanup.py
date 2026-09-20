@@ -197,6 +197,11 @@ def scrub_record_fields(record: Any, erased: set[str]) -> bool:
     """
 
     changed = False
+    if record.pending_winner_for in erased:
+        # Cancellation retains the body as an empty interval, never publishing it.
+        record.pending_winner_for = None
+        record.invalid_at = record.valid_at
+        changed = True
     superseded_by, superseded_at, supersession_changed = _scrub_supersession(
         record.superseded_by,
         record.superseded_at,
@@ -307,6 +312,11 @@ def scrub_record_references(
     if pair_changed:
         rewritten['superseded_by'] = superseded_by
         rewritten['superseded_at'] = superseded_at
+        changed = True
+    pending_target = payload.get('pending_winner_for')
+    if isinstance(pending_target, str) and pending_target in erased:
+        rewritten['pending_winner_for'] = None
+        rewritten['invalid_at'] = payload['valid_at']
         changed = True
     if has_metadata:
         scrubbed, metadata_changed = scrub_record_metadata(metadata, erased)

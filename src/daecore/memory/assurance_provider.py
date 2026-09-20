@@ -46,7 +46,6 @@ def inspect_memory_connection(
     """Fully validate lifecycle links on an already read-only connection."""
     from daecore.memory.correction import (
         SAC_CORRECTION_PROVENANCE_KEY,
-        SAC_PENDING_WINNER_MARKER,
     )
     from daecore.memory.record_holds import decode_record, payload_sha256
     from daecore.memory.schema import (
@@ -83,6 +82,7 @@ def inspect_memory_connection(
             or row["superseded_by"] != record.superseded_by
             or str(row["correction_revision_identity"])
             != record.correction_revision_identity
+            or row["pending_winner_for"] != record.pending_winner_for
             or row["invalid_at"]
             != (format_time(record.invalid_at) if record.invalid_at else None)
         ):
@@ -193,7 +193,7 @@ def inspect_memory_connection(
                 correction_faults += 1
     for record in records.values():
         metadata = record.metadata or {}
-        if SAC_PENDING_WINNER_MARKER in metadata:
+        if record.pending_winner_for is not None:
             correction_faults += 1
         provenance = metadata.get(SAC_CORRECTION_PROVENANCE_KEY)
         if isinstance(provenance, dict) and provenance.get("correction_id") not in corrections:

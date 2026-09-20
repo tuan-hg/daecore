@@ -21,6 +21,8 @@ def canonical_selection_sql(consent: dict, *, current: bool = False, database: s
                      'r.source_consent_key IN (SELECT value FROM json_each(?))))')
         parameters = (json.dumps(keys),)
     predicate += f' AND NOT EXISTS (SELECT 1 FROM {database}.record_holds h WHERE h.record_id=r.id)'
+    # An unfinished replacement is not evidence, including on historical reads.
+    predicate += ' AND r.pending_winner_for IS NULL'
     if current:
         predicate += ' AND r.invalid_at IS NULL AND r.superseded_by IS NULL'
     return predicate, parameters

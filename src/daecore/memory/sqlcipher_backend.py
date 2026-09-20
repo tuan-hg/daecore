@@ -684,7 +684,8 @@ class SqlcipherBackend:
             conn.execute('BEGIN')
             try:
                 current = conn.execute(
-                    'SELECT COUNT(*) FROM records WHERE invalid_at IS NULL AND superseded_by IS NULL'
+                    'SELECT COUNT(*) FROM records WHERE invalid_at IS NULL AND superseded_by IS NULL '
+                    'AND pending_winner_for IS NULL'
                 ).fetchone()[0]
                 held = conn.execute('SELECT COUNT(*) FROM record_holds').fetchone()[0]
                 pending, failed, oldest = conn.execute(
@@ -933,6 +934,7 @@ class SqlcipherBackend:
                 'SELECT ? UNION SELECT r.id FROM records r JOIN history h ON r.superseded_by=h.id) '
                 'SELECT r.id, r.payload FROM history h JOIN records r ON r.id=h.id '
                 'WHERE r.id NOT IN (SELECT record_id FROM record_holds) '
+                'AND r.pending_winner_for IS NULL '
                 'AND daecore_history_known_at(r.created_at, r.superseded_at, r.invalid_at) '
                 'ORDER BY r.created_at, r.id', (head_id,),
             )
@@ -1111,7 +1113,7 @@ class SqlcipherBackend:
             tuple(payload.get(field) for field in (
                 'id', 'incarnation_id', 'content', 'origin', 'origin_subtype',
                 'created_at', 'observed_at', 'valid_at', 'invalid_at',
-                'superseded_by', 'superseded_at', 'correction_revision_identity',
+                'superseded_by', 'superseded_at', 'pending_winner_for', 'correction_revision_identity',
             )),
             (payload.get('metadata') or {}).get('_daecore_source_consent_key'),
         )
@@ -1547,7 +1549,8 @@ class SqlcipherBackend:
 
             for survivor_id in sorted(affected_records - erased):
                 row = conn.execute(
-                    'SELECT payload FROM records WHERE id = ?',
+                    'SELECT payload, valid_at, superseded_by, superseded_at, pending_winner_for, invalid_at '
+                    'FROM records WHERE id = ?',
                     (survivor_id,),
                 ).fetchone()
                 if row is None:
@@ -1559,21 +1562,34 @@ class SqlcipherBackend:
                         continue
                     if not isinstance(payload, dict):
                         continue
-                    rewritten, changed = scrub_record_references(payload, erased)
-                    if not changed or not isinstance(rewritten, dict):
-                        continue
-                    if rewritten.get('superseded_by') is None:
-                        rewritten['superseded_at'] = None
+                    pending_target = payload.get('pending_winner_for')
+                    if not isinstance(pending_target, str) or pending_target not in erased:
+                        pending_target = row['pending_winner_for'] if row['pending_winner_for'] in erased else None
+                    pending_erased = pending_target is not None
+                    scrub_input = payload
+                    if pending_erased:
+                        scrub_input = {**payload, 'valid_at': row['valid_at'],
+                                       'pending_winner_for': pending_target}
+                    rewritten, changed = scrub_record_references(scrub_input, erased)
+                    if scrub_input is not payload:
+                        if 'valid_at' in payload:
+                            rewritten['valid_at'] = payload['valid_at']
+                        else:
+                            rewritten.pop('valid_at', None)
                     raw = json.dumps(rewritten, sort_keys=True)
+                    fields = ('superseded_by', 'superseded_at', 'pending_winner_for', 'invalid_at')
+                    state = [rewritten.get(key) if rewritten.get(key) != payload.get(key) else row[key]
+                             for key in fields]
+                    if row['superseded_by'] in erased:
+                        state[:2] = [None, None]
+                    if pending_erased:
+                        state[2:] = [None, row['valid_at']]
+                    if not changed and state == [row[key] for key in fields]:
+                        continue
                     conn.execute(
-                        'UPDATE records SET payload = ?, superseded_by = ?, '
-                        'superseded_at = ? WHERE id = ?',
-                        (
-                            raw,
-                            rewritten.get('superseded_by'),
-                            rewritten.get('superseded_at'),
-                            survivor_id,
-                        ),
+                        'UPDATE records SET payload = ?, superseded_by = ?, superseded_at = ?, '
+                        'pending_winner_for = ?, invalid_at = ? WHERE id = ?',
+                        (raw, *state, survivor_id),
                     )
                     conn.execute(
                         'UPDATE record_holds SET payload_sha256 = ? '
@@ -2560,6 +2576,7 @@ def _record_row(
         d.get('invalid_at'),
         d.get('observed_at'),
         d.get('superseded_at'),
+        d.get('pending_winner_for'),
         d.get('tier_mode'),
         d.get('dormant_at'),
         d.get('auto_long_until'),

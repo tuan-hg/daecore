@@ -361,6 +361,15 @@ the only writers for their respective namespaces.
 - `annotate_memory(target_memory_id, content, model, evidence_refs?)` — append attributed context when the original memory remains coherent. One authoritative event backs the denormalized note; no annotation changes content, lifecycle, tier, or ranking.
 - `health()` — diagnostic: chunk_count, embedder, schema_version, ranking health, per-source breakdown
 
+A correction may save its replacement before the final correction commits.
+`pending_winner_for` names its target and excludes that unfinished replacement
+from relevance, timeline and historical selection. Staging verifies the target
+under the writer lock. A retry must match that owner; the final transaction
+rechecks the replacement incarnation and state before retiring the originals
+and clearing the owner together. Erasing the target clears
+the pending reference and closes the replacement without publishing it. The
+payload, indexed state and held-record cleanup preserve the same rule.
+
 MCP writes require a caller-declared `model` string or explicit null. The existing encrypted mutation events record `client`, `model`, and `session`; creation remains distinct from later contributions. Notes use `client` and `model` alongside their authoritative event identity, and store assurance checks that those values agree. Unknown attribution stays null. CLI, import and internal callers may omit model evidence; no serving model or client label supplies it implicitly.
 
 Index rebuild is operator-owned through `daecore refresh`; the MCP surface cannot request one.

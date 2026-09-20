@@ -413,6 +413,61 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
     mint and supersession leaves it out of recall — never both visible. A
     content-addressed retry re-finds the hidden record and completes."""
 
+    def test_a_foreign_pending_replacement_has_an_actionable_refusal(self):
+        store = serving_context().memory_store()
+        owner = store.remember('Owner of a different unfinished correction.').record
+        target = store.remember('Target of the requested correction.').record
+        second = store.remember('Another target of the requested correction.').record
+        content = 'The replacement reserved by the other correction.'
+        pending = store.remember(content, _pending_winner_for=owner.id).record
+        events = len(store.list_events())
+
+        results = [
+            server_tools_correction.supersede_memory(
+                target_memory_id=target.id, correction_reason='replace',
+                new_content=content, model=None,
+            ),
+            server_tools_correction.merge_memories(
+                target_memory_ids=[target.id, second.id], correction_reason='merge',
+                new_content=content, model=None,
+            ),
+        ]
+
+        for result in results:
+            packet = json.loads(_text(result))
+            self.assertFalse(packet['ok'])
+            self.assertEqual(packet['code'], 'pending_correction_collision')
+            self.assertIn('finish that correction', packet['error'])
+        self.assertEqual(len(store.list_events()), events)
+        self.assertTrue(store.get(target.id).is_current)
+        self.assertTrue(store.get(second.id).is_current)
+        self.assertEqual(store.get(pending.id).pending_winner_for, owner.id)
+
+    def test_target_retired_during_staging_does_not_mint_an_orphan(self):
+        from unittest import mock
+
+        from daecore.memory.correction import supersede_record
+
+        store = serving_context().memory_store()
+        target = store.remember('The port before a concurrent correction.').record
+        remember = store.remember
+
+        def retire_before_mint(content, **kwargs):
+            supersede_record(store, target.id, reason='another correction won the race')
+            return remember(content, **kwargs)
+
+        with mock.patch.object(store, 'remember', side_effect=retire_before_mint):
+            result = json.loads(_text(server_tools_correction.supersede_memory(
+                target_memory_id=target.id, correction_reason='move the port',
+                new_content='The proposed replacement port.', model=None,
+            )))
+
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['code'], 'correction_failed')
+        self.assertIn('pending correction target', result['error'])
+        self.assertEqual([record.id for record in store.list_records(include_inactive=True)], [target.id])
+        self.assertFalse(store.get(target.id).is_current)
+
     def test_replace_on_retired_target_mints_no_orphan(self):
         # Already-retired target is refused BEFORE remember — no winner minted.
         from daecore.memory.correction import supersede_record
@@ -433,12 +488,11 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
     def test_residual_supersede_failure_leaves_winner_hidden(self):
         # If supersession fails AFTER the replacement is minted (simulated crash /
         # concurrent retire of the target), the replacement stays HIDDEN — it was
-        # minted with a closed interval and never flipped — so recall never
+        # minted with a pending owner and never flipped — so recall never
         # surfaces both.
         from unittest import mock
 
         from daecore.memory.correction import (
-            SAC_PENDING_WINNER_MARKER,
             CorrectionError,
         )
         from daecore.memory.correction import supersede_record as real_supersede
@@ -465,7 +519,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         self.assertFalse(winners[0].is_current)  # hidden, not recallable
         # Pending marker present → an interrupted correction a retry can complete.
         self.assertEqual(
-            (winners[0].metadata or {}).get(SAC_PENDING_WINNER_MARKER), rec.id,
+            winners[0].pending_winner_for, rec.id,
         )
 
     def test_replace_retry_after_failure_self_heals(self):
@@ -477,7 +531,6 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         from unittest import mock
 
         from daecore.memory.correction import (
-            SAC_PENDING_WINNER_MARKER,
             SAC_REPLACEMENT_MARKER,
             CorrectionError,
         )
@@ -510,7 +563,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         self.assertEqual(len(winners), 1)  # no second record minted
         winner = winners[0]
         self.assertTrue(winner.is_current)  # activated by the flip
-        self.assertNotIn(SAC_PENDING_WINNER_MARKER, winner.metadata or {})  # cleared
+        self.assertIsNone(winner.pending_winner_for)
         self.assertEqual(
             (winner.metadata or {}).get(SAC_REPLACEMENT_MARKER), target.id,
         )  # cycle-back marker stamped on the retry path
@@ -519,7 +572,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
     def test_collapse_failure_does_not_retire_bystander(self):
         # HIGH regression: when new_content collapses onto a PRE-EXISTING record, a
         # failed supersession must NOT retire that record — it is a good independent
-        # memory we did not author. The flip gates on the pending marker (which a
+        # memory we did not author. The flip gates on the pending owner (which a
         # collapsed-onto record lacks) and there is no compensation, so the bystander
         # is never touched beyond a benign back-link.
         from unittest import mock
@@ -613,8 +666,8 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
 
     def test_oserror_in_commit_leaves_winner_hidden(self):
         # MEDIUM regression: an OSError (write fault) during the core commit is
-        # caught, and the replacement stays HIDDEN (minted with a closed
-        # interval), never surfacing both records.
+        # caught, and the replacement stays HIDDEN (minted with a pending
+        # owner), never surfacing both records.
         from unittest import mock
 
         from daecore.memory.correction import supersede_record as real_supersede

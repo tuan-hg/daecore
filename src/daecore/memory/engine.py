@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from daecore.memory.backend_errors import MemoryStoreLockTimeout
+from daecore.memory.backend_errors import MemoryStoreLockTimeout, MemoryStoreWriteError
 from daecore.memory.coordinate_runtime import authored_origin
 from daecore.memory.coordinates import (
     CodeAnchor as _CodeAnchor,
@@ -608,9 +608,7 @@ class Engine:
         client: str | None = None,
         model: str | None = None,
         session: str | None = None,
-        _defer_visibility: bool = False,
-        _allow_near_duplicate: bool = True,
-        _required_inactive_metadata: dict[str, Any] | None = None,
+        _pending_winner_for: str | None = None,
     ) -> RememberWriteResult:
         # A caller-supplied limit may only NARROW the global ceiling: it is a
         # test seam, never a way to widen the safety bound.
@@ -670,6 +668,13 @@ class Engine:
         created_at = now or utc_now()
         metadata = dict(metadata or {})
         record_id = memory_id(content)
+        if _pending_winner_for is not None:
+            from daecore.evidence_identity import EvidenceKind, require_canonical_kind
+
+            require_canonical_kind(_pending_winner_for, EvidenceKind.MEMORY,
+                                   operation='pending correction winner')
+            if _pending_winner_for == record_id:
+                raise ValueError('a pending winner must name another memory')
         candidate_id: str | None = None
         warnings: list[str] = []
 
@@ -679,7 +684,7 @@ class Engine:
         # acquired, so a concurrent insert, forget, or correction cannot make
         # this optimistic preflight authoritative.
         if (
-            _allow_near_duplicate
+            _pending_winner_for is None
             and self._near_dup_enabled
             and self._b.get_record(record_id) is None
         ):
@@ -697,19 +702,28 @@ class Engine:
             overload_threshold=overload_threshold,
             overload_window_hours=overload_window_hours,
         ) as (existing, matched, last_seen_observed_at, overload):
-            if existing:
-                required_inactive_metadata = dict(
-                    _required_inactive_metadata or {}
-                )
-                inactive_retry_owned = (
-                    _defer_visibility
-                    and bool(required_inactive_metadata)
-                    and all(
-                        (existing.metadata or {}).get(key) == value
-                        for key, value in required_inactive_metadata.items()
+            if _pending_winner_for is not None:
+                # The target may change after tool preflight. Stage only while
+                # it can still own this correction, under the same writer lock.
+                target = self._b.get_record(_pending_winner_for)
+                if target is None or not target.is_current:
+                    raise MemoryStoreWriteError(
+                        f'pending correction target {_pending_winner_for!r} is no longer current; '
+                        'read the target again before retrying'
                     )
+            if existing:
+                inactive_retry_owned = (
+                    _pending_winner_for is not None
+                    and existing.pending_winner_for == _pending_winner_for
+                    and existing.invalid_at is None
+                    and existing.superseded_by is None
                 )
                 if not existing.is_current and not inactive_retry_owned:
+                    if existing.pending_winner_for is not None:
+                        raise ValueError(
+                            f'memory content matches inactive revision {existing.id!r} '
+                            'pending for another correction; finish that correction or use different content'
+                        )
                     raise ValueError(
                         f'memory content matches inactive revision {existing.id!r}; '
                         'inspect or revert its correction before remembering '
@@ -826,7 +840,8 @@ class Engine:
                 zone=resolved_zone,
                 code_anchors=resolved_code_anchors,
                 valid_at=valid_at,
-                invalid_at=(created_at if _defer_visibility else invalid_at),
+                invalid_at=invalid_at,
+                pending_winner_for=_pending_winner_for,
                 observed_at=resolved_observed_at,
                 superseded_at=superseded_at,
                 facet_posteriors=dict(facet_posteriors) if facet_posteriors else None,

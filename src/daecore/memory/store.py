@@ -524,9 +524,7 @@ class MemoryStore:
         client: str | None = None,
         model: str | None = None,
         session: str | None = None,
-        _defer_visibility: bool = False,
-        _allow_near_duplicate: bool = True,
-        _required_inactive_metadata: dict[str, Any] | None = None,
+        _pending_winner_for: str | None = None,
     ) -> RememberWriteResult:
         return self._engine.remember(
             content,
@@ -549,9 +547,7 @@ class MemoryStore:
             client=client,
             model=model,
             session=session,
-            _defer_visibility=_defer_visibility,
-            _allow_near_duplicate=_allow_near_duplicate,
-            _required_inactive_metadata=_required_inactive_metadata,
+            _pending_winner_for=_pending_winner_for,
         )
 
     @_canonical_store_mutation

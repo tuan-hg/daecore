@@ -1,6 +1,7 @@
 """Targeted reference cleanup and independent request recovery."""
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -174,3 +175,60 @@ def test_erasure_keeps_a_survivor_alternate_phrasing_that_quotes_the_erased_id(t
     restored = store.get(survivor.id)
     assert restored.linked_memory_ids == []
     assert restored.metadata[ALTERNATE_PHRASINGS_KEY] == [wording, target.id]
+
+
+@pytest.mark.parametrize('held', [False, True, 'missing_valid', 'missing_pending', 'malformed_pending'],
+                         ids=['readable', 'held', 'held-missing-date', 'held-missing-pending', 'held-bad-pending'])
+def test_erasing_a_target_unlinks_its_pending_winner_without_publishing_it(tmp_path, held):
+    from daecore.memory.record_holds import PayloadFailure, create_hold, payload_sha256
+    from daecore.memory.reference_cleanup import scrub_record_references
+
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    target = _remember(store, 'The claim being corrected.')
+    pending = _remember(store, 'Uncommitted replacement.', _pending_winner_for=target.id)
+    carried, changed = scrub_record_references(pending.to_dict(), {target.id})
+    assert changed and carried['pending_winner_for'] is None
+    assert carried['invalid_at'] == carried['valid_at']
+    _schedule(config, target)
+    connection = store.backend._connection()
+    if held:
+        malformed = {**pending.to_dict(), 'origin': 'invalid-origin'}
+        if held == 'missing_valid':
+            malformed.pop('valid_at')
+        elif held == 'missing_pending':
+            malformed.pop('pending_winner_for')
+        elif held == 'malformed_pending':
+            malformed['pending_winner_for'] = [target.id]
+        raw = json.dumps(malformed)
+        with store._locked():
+            connection.execute('UPDATE records SET payload = ? WHERE id = ?', (raw, pending.id))
+            create_hold(connection, record_id=pending.id, raw_payload=raw,
+                        failure=PayloadFailure('payload_schema_invalid', pending.schema_version),
+                        current_runtime_identity='erasure-test')
+            connection.commit()
+    execute_due_forgets(config, now=_DUE, store=store)
+    row = connection.execute(
+        'SELECT payload, pending_winner_for, invalid_at, valid_at FROM records WHERE id = ?', (pending.id,),
+    ).fetchone()
+    assert row['pending_winner_for'] is None and row['invalid_at'] == row['valid_at']
+    if held:
+        survivor = json.loads(row['payload'])
+        assert survivor['pending_winner_for'] is None and survivor['invalid_at'] == row['valid_at']
+        if held == 'missing_valid':
+            assert 'valid_at' not in survivor, 'erasure must not repair unrelated damaged payload fields'
+        else:
+            assert survivor['valid_at'] == row['valid_at']
+        assert survivor['content'] == pending.content and survivor['origin'] == 'invalid-origin'
+        assert connection.execute(
+            'SELECT payload_sha256 FROM record_holds WHERE record_id = ?', (pending.id,),
+        ).fetchone()[0] == payload_sha256(row['payload'])
+    else:
+        survivor = store.get(pending.id)
+        assert survivor.content == pending.content
+        assert survivor.pending_winner_for is None
+        assert not survivor.is_current and survivor.invalid_at == survivor.valid_at
+        assert list(store.backend.historical_versions_at(survivor.id, _DUE)) == []
+    assert store.backend._connection().execute(
+        'SELECT COUNT(*) FROM durable_reference_index WHERE target_id = ?', (target.id,),
+    ).fetchone()[0] == 0

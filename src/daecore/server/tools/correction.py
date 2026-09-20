@@ -155,7 +155,6 @@ def supersede_memory(
     )
     from daecore.memory.correction import (
         AUTHORS_KEY,
-        SAC_PENDING_WINNER_MARKER,
         CorrectionError,
         author_chain,
         build_author_entry,
@@ -245,15 +244,20 @@ def supersede_memory(
             prospective_winner is not None
             and not prospective_winner.is_current
             # ...unless it is THIS correction's own hidden pending winner from an
-            # interrupted attempt (marker == target): that record is meant to be
+            # interrupted attempt (pending_winner_for == target): that record is meant to be
             # re-found and activated by the retry, not refused.
-            and (prospective_winner.metadata or {}).get(SAC_PENDING_WINNER_MARKER) != target_memory_id
+            and prospective_winner.pending_winner_for != target_memory_id
         ):
             # new_content content-addresses onto an already-retired record. remember
             # would reinforce-and-return it WITHOUT activating it (activate() blocks
-            # terminal states) and WITHOUT the pending marker (reinforce ignores it),
+            # terminal states) and WITHOUT ownership of this correction,
             # so the supersede would point the target at a hidden winner — both vanish
             # from recall. Refuse rather than silently hide the corrected content.
+            if prospective_winner.pending_winner_for is not None:
+                return _failed(packet, 'pending_correction_collision', (
+                    f"new_content matches unfinished replacement `{prospective_id}` for another correction; "
+                    "finish that correction or use different content."
+                ))
             return _failed(packet, 'retired_collision', (
                 f"new_content matches an existing retired memory `{prospective_id}`; "
                 f"superseding `{target_memory_id}` "
@@ -268,12 +272,8 @@ def supersede_memory(
                     action='authored', now=now,
                 ),
             ],
-            # Pending marker: the core's supersession commit flips this record from
-            # hidden to ACTIVE only because the marker matches the target id, so a
-            # pre-existing record new_content collapses onto is never resurrected.
-            SAC_PENDING_WINNER_MARKER: target_memory_id,
         }
-        # Mint the replacement with a closed validity interval so a
+        # Mint the replacement with a pending-winner owner so a
         # crash between this commit and the supersession below leaves it OUT of
         # recall — the original stays the only visible record (the benign
         # pre-correction state), never both. The supersession commit
@@ -294,14 +294,10 @@ def supersede_memory(
                 linked_memory_ids=[target.id],
                 metadata=replacement_meta,
                 now=now,
-                _defer_visibility=True,
-                _allow_near_duplicate=False,
-                _required_inactive_metadata={
-                    SAC_PENDING_WINNER_MARKER: target_memory_id,
-                },
+                _pending_winner_for=target_memory_id,
                 workspace_id=target.workspace_id,
             )
-        except (MemoryStoreWriteError, StoreAccessBusyError, OSError) as exc:
+        except (MemoryStoreWriteError, StoreAccessBusyError, OSError, ValueError) as exc:
             return _failed(packet, 'correction_failed', str(exc),
                            retryable=isinstance(exc, StoreAccessBusyError))
         winner = remembered.record
@@ -328,7 +324,7 @@ def supersede_memory(
             now=now,
         )
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
-        # The replacement was minted with a closed interval, so a refused or
+        # The replacement was minted with a pending-winner owner, so a refused or
         # failed supersession leaves it out of recall — benign, never "both
         # visible". A content-addressed retry re-finds it (exact-dup), and the
         # supersession commit activates it; nothing surfaces both records, so there
@@ -411,7 +407,6 @@ def merge_memories(
     )
     from daecore.memory.correction import (
         AUTHORS_KEY,
-        SAC_PENDING_WINNER_MARKER,
         CorrectionError,
         author_chain,
         build_author_entry,
@@ -527,13 +522,18 @@ def merge_memories(
         prospective_winner is not None
         and not prospective_winner.is_current
         # ...unless it is THIS merge's own hidden pending winner from an interrupted
-        # attempt (its marker is one of these targets): the retry re-finds + activates it.
-        and (prospective_winner.metadata or {}).get(SAC_PENDING_WINNER_MARKER) not in set(distinct)
+        # attempt (its owner is one of these targets): the retry re-finds + activates it.
+        and prospective_winner.pending_winner_for not in distinct
     ):
         # new_content content-addresses onto an already-retired record; remember would
-        # reinforce-and-return it still terminal + marker-less, so the merge would
+        # reinforce-and-return it still terminal without correction ownership, so the merge would
         # consolidate into a hidden winner — the consolidated content would never
         # surface. Refuse (same hazard as the supersede replace path).
+        if prospective_winner.pending_winner_for is not None:
+            return _failed(packet, 'pending_correction_collision', (
+                f"new_content matches unfinished replacement `{prospective_id}` for another correction; "
+                "finish that correction or use different content."
+            ))
         return _failed(packet, 'retired_collision', (
             f"new_content matches an existing retired memory `{prospective_id}`; "
             "merging onto a retired record "
@@ -550,12 +550,8 @@ def merge_memories(
                 action='authored', now=now,
             ),
         ],
-        # Pending marker: the core's merge commit flips this record hidden→ACTIVE
-        # only because the marker is one of the merged targets, so a pre-existing
-        # record new_content collapses onto is never resurrected.
-        SAC_PENDING_WINNER_MARKER: distinct[0],
     }
-    # Mint the consolidated record with a closed validity interval so a crash between this mint and
+    # Mint the consolidated record with a pending-winner owner so a crash between this mint and
     # the merge commit leaves it OUT of recall — the targets stay the only visible
     # records (benign pre-correction state), never both. The merge commit
     # (activate_winner) flips it ACTIVE in the SAME write that hides the targets.
@@ -571,14 +567,10 @@ def merge_memories(
             linked_memory_ids=list(distinct),
             metadata=replacement_meta,
             now=now,
-            _defer_visibility=True,
-            _allow_near_duplicate=False,
-            _required_inactive_metadata={
-                SAC_PENDING_WINNER_MARKER: distinct[0],
-            },
+            _pending_winner_for=distinct[0],
             workspace_id=winner_workspace_id,
         )
-    except (MemoryStoreWriteError, StoreAccessBusyError, OSError) as exc:
+    except (MemoryStoreWriteError, StoreAccessBusyError, OSError, ValueError) as exc:
         return _failed(packet, 'correction_failed', str(exc),
                        retryable=isinstance(exc, StoreAccessBusyError))
     winner = remembered.record

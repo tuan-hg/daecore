@@ -336,3 +336,13 @@ def test_mirrored_memory_never_carries_alternate_phrasings() -> None:
     rec.metadata[ALTERNATE_PHRASINGS_KEY] = ['mirrored.']
     with pytest.raises(RecordValidationError, match='alternate phrasings'):
         validate_record(rec)
+
+
+@pytest.mark.parametrize('closed_by', ['invalid_at', 'superseded_by'])
+def test_pending_winner_cannot_also_be_closed_or_superseded(closed_by: str) -> None:
+    rec = _base()
+    rec.pending_winner_for = mem_ref('correction-target')
+    validate_record(rec)
+    setattr(rec, closed_by, rec.created_at if closed_by == 'invalid_at' else mem_ref('winner'))
+    with pytest.raises(RecordValidationError, match='pending correction winner'):
+        validate_record(rec)

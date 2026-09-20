@@ -29,9 +29,10 @@ from daecore.storage.query_projection import (
     RECORDS_FTS_DDL,
 )
 
-# Version 13 records completed response writes. Only current formats are
-# accepted; one-time data preparation is external to the runtime.
-ENCRYPTED_SCHEMA_VERSION = 13
+# Version 14 separates unfinished correction ownership from retirement and
+# binds payload schema 12. Only current formats are accepted; one-time data
+# preparation is external to the runtime.
+ENCRYPTED_SCHEMA_VERSION = 14
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -57,6 +58,7 @@ RECORD_COLUMNS = (
     "invalid_at",
     "observed_at",
     "superseded_at",
+    "pending_winner_for",
     "tier_mode",
     "dormant_at",
     "auto_long_until",
@@ -80,6 +82,7 @@ def records_ddl(table: str = "records", *, if_not_exists: bool = True) -> str:
     # not its placement — states which authority may change it.
     _ID_CHECK = sql_reference_check("id", (EvidenceKind.MEMORY, EvidenceKind.IMPORTED))
     _SUPERSEDED_CHECK = sql_reference_check("superseded_by", EvidenceKind.MEMORY)
+    _PENDING_CHECK = sql_reference_check("pending_winner_for", EvidenceKind.MEMORY)
     return f"""
 CREATE TABLE {existence}{table} (
     id                           TEXT PRIMARY KEY CHECK (
@@ -117,6 +120,9 @@ CREATE TABLE {existence}{table} (
     invalid_at                   TEXT,
     observed_at                  TEXT NOT NULL,
     superseded_at                TEXT,
+    pending_winner_for           TEXT CHECK (
+        pending_winner_for IS NULL OR ({_PENDING_CHECK})
+    ),
     tier_mode                    TEXT CHECK (
         tier_mode IS NULL
         OR tier_mode IN ('auto', 'pinned_long')
@@ -150,6 +156,7 @@ CREATE TABLE {existence}{table} (
             AND auto_long_until IS NULL
         )
     ),
+    CHECK (pending_winner_for IS NULL OR (invalid_at IS NULL AND superseded_by IS NULL)),
     CHECK (invalid_at IS NULL OR invalid_at >= valid_at),
     CHECK (
         (superseded_by IS NULL AND superseded_at IS NULL)

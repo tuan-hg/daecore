@@ -9,7 +9,6 @@ from daecore.memory import MemoryEventType
 from daecore.memory.coordinates import Origin
 from daecore.memory.correction import (
     SAC_MERGE_MARKER,
-    SAC_PENDING_WINNER_MARKER,
     CorrectionError,
     annotate_record,
     annotations_for,
@@ -52,8 +51,7 @@ def _hidden_winner(store: MemoryStore, content: str, target_id: str):
     return _remember(
         store,
         content,
-        invalid_at=NOW,
-        metadata={SAC_PENDING_WINNER_MARKER: target_id},
+        _pending_winner_for=target_id,
     )
 
 
@@ -352,3 +350,101 @@ def test_correction_commit_failure_persists_neither_record_nor_event(store, monk
 
     assert store.get(target.id).is_current
     assert store.list_events() == events_before
+
+
+@pytest.mark.parametrize('target_id', ['', False, 'imp_' + 'a' * 64])
+def test_pending_winner_requires_an_exact_owned_target_before_writing(store, target_id):
+    with pytest.raises((TypeError, ValueError)):
+        _remember(store, 'Uncommitted replacement.', _pending_winner_for=target_id)
+    assert store.list_records(include_inactive=True) == []
+    assert store.list_events() == []
+
+
+
+def test_pending_winner_is_fenced_without_metadata_and_only_its_target_can_retry(store):
+    first = _remember(store, 'First target.')
+    other = _remember(store, 'Other target.')
+    pending = _remember(store, 'Replacement.', _pending_winner_for=first.id)
+    assert not pending.is_current and pending.pending_winner_for == first.id
+    assert store.backend.health_counts()['current_memories'] == 2, 'an uncommitted winner is not current'
+    before = store.get(pending.id).to_dict()
+    with pytest.raises(ValueError, match='inactive revision'):
+        _remember(store, 'Replacement.', _pending_winner_for=other.id)
+    assert store.get(pending.id).to_dict() == before
+
+
+
+@pytest.mark.parametrize('state', ['missing', 'retired'])
+def test_pending_winner_refuses_a_target_that_cannot_own_the_correction(store, state):
+    from daecore.memory.store import MemoryStoreWriteError
+
+    target_id = mem_ref('missing-correction-target')
+    if state == 'retired':
+        target = _remember(store, 'A target already retired by another correction.')
+        target_id = target.id
+        supersede_record(store, target_id, reason='retired before staging', now=NOW)
+    before = [record.to_dict() for record in store.list_records(include_inactive=True)], len(store.list_events())
+
+    with pytest.raises(MemoryStoreWriteError, match='pending correction target.*current'):
+        _hidden_winner(store, 'An orphan replacement must not be minted.', target_id)
+
+    assert ([record.to_dict() for record in store.list_records(include_inactive=True)],
+            len(store.list_events())) == before
+
+
+def test_pending_winner_stays_out_of_sql_selection_and_historical_reads(store):
+    from daecore.memory.policy import canonical_selection_sql
+
+    target = _remember(store, 'The currently visible decision.')
+    winner = _hidden_winner(store, 'The replacement awaiting activation.', target.id)
+
+    def selected(current):
+        predicate, params = canonical_selection_sql({}, current=current)
+        with store.backend.query_snapshot() as reader:
+            return {row['id'] for row in reader._connection().execute(
+                f'SELECT r.id FROM record_queries r WHERE {predicate}', params,
+            )}
+
+    assert selected(False) == selected(True) == {target.id}
+    assert list(store.backend.historical_versions_at(winner.id, NOW)) == []
+    revision = store.backend.query_revision()
+
+    supersede_record(store, target.id, reason='activate the prepared correction',
+                     winner=winner, activate_winner=True, now=NOW)
+
+    assert selected(False) == {target.id, winner.id}
+    assert selected(True) == {winner.id}
+    assert store.get(winner.id).pending_winner_for is None
+    assert store.backend.query_revision() > revision
+
+
+@pytest.mark.parametrize('operation', ['supersede', 'merge'])
+@pytest.mark.parametrize('state', ['missing', 'retired', 'foreign_pending', 'recreated'])
+def test_correction_refuses_an_unusable_replacement_without_retiring_targets(store, operation, state):
+    targets = [_remember(store, 'First retained target.'), _remember(store, 'Second retained target.')]
+    if state == 'missing':
+        # The prepared object can outlive the row if erasure wins the race.
+        winner = make_record('A replacement that no longer exists.')
+    elif state == 'foreign_pending':
+        owner = _remember(store, 'A different correction target.')
+        winner = _hidden_winner(store, 'A different correction replacement.', owner.id)
+    else:
+        winner = _remember(store, 'A previously prepared replacement.')
+        if state == 'retired':
+            supersede_record(store, winner.id, reason='retired before activation', now=NOW)
+        else:
+            recreated = store.get(winner.id)
+            recreated.incarnation_id = 'e' * 64
+            set_exact_record_state(store, [recreated])
+    before = {record.id: record.to_dict() for record in store.list_records(include_inactive=True)}, len(store.list_events())
+
+    with pytest.raises(CorrectionError, match='replacement'):
+        if operation == 'supersede':
+            supersede_record(store, targets[0].id, reason='replace', winner=winner,
+                             activate_winner=True, now=NOW)
+        else:
+            merge_records(store, [record.id for record in targets], reason='merge',
+                          winner=winner, activate_winner=True, now=NOW)
+
+    assert ({record.id: record.to_dict() for record in store.list_records(include_inactive=True)},
+            len(store.list_events())) == before

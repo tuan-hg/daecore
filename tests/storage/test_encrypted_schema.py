@@ -334,3 +334,24 @@ def test_every_noncurrent_store_is_refused_by_the_single_version_gate(
     message = str(caught.value)
     assert f"store={version}" in message
     assert "only opens the current store schema" in message
+
+
+@pytest.mark.parametrize('column', ['invalid_at', 'superseded_by'])
+def test_pending_winner_constraint_rejects_a_closed_or_superseded_revision(tmp_path, column) -> None:
+    from contextlib import closing
+
+    from daecore.memory.schema import format_time
+    from daecore.memory.store import MemoryStore
+    from daecore.storage.encrypted import DB_ERRORS
+    from tests._helpers.evidence_ids import mem_ref
+
+    with closing(MemoryStore(tmp_path, encryption_key=b'p' * 32)) as store:
+        record = store.remember('An uncommitted replacement.').record
+        conn = store.backend._connection()
+        conn.execute('UPDATE records SET pending_winner_for = ? WHERE id = ?',
+                     (mem_ref('correction-target'), record.id))
+        conn.commit()
+        value = format_time(record.created_at) if column == 'invalid_at' else mem_ref('winner')
+        with pytest.raises(DB_ERRORS, match='CHECK constraint failed'):
+            conn.execute(f'UPDATE records SET {column} = ? WHERE id = ?', (value, record.id))
+        conn.rollback()

@@ -6,6 +6,17 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: unfinished correction replacements have one explicit owner.**
+  Supersede and merge keep a prepared replacement hidden through
+  `pending_winner_for`, replacing the visibility flag and metadata marker.
+  Staging rechecks the target under the writer lock; a missing or retired
+  target cannot acquire an orphan replacement. Activation rechecks the exact
+  replacement incarnation and ownership before retiring any target. It clears the pending
+  owner in the same transaction that retires the originals. Erasure cancels
+  pending ownership without publishing the replacement, including quarantined
+  records. Canonical store schema 14 requires the planned external conversion
+  before installation.
+
 - **Changed: MCP writes require declared model provenance.** `remember`,
   `annotate_memory`, `supersede_memory`, `merge_memories`, and
   `revert_correction` require `model`: the caller's exact model name or explicit
