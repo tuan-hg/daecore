@@ -48,7 +48,6 @@ def _make_record(idx: int):
         workspace_id='ws-unit-test',
         created_at=created,
         updated_at=created,
-        observed_at=created,
     )
 
 
@@ -125,8 +124,8 @@ class SqlcipherBackendTests(unittest.TestCase):
                 self.assertAlmostEqual(
                     got.facet_confidence, orig.facet_confidence, places=4
                 )
-                # observed_at survives the JSON serialization boundary.
-                self.assertEqual(got.observed_at, orig.observed_at)
+                # Creation time survives the JSON serialization boundary.
+                self.assertEqual(got.created_at, orig.created_at)
                 # multi-axis fields preserved
                 self.assertEqual(got.content_type, orig.content_type)
                 self.assertEqual(got.origin, orig.origin)

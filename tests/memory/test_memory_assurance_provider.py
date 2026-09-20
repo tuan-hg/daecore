@@ -74,7 +74,6 @@ def _connection_with_record(
         content_types=["mechanism"],
         created_at=now,
         updated_at=now,
-        observed_at=now,
         metadata=metadata or {},
     )
     connection.execute(

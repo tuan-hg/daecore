@@ -36,7 +36,6 @@ def _record(content: str = 'durable body') -> MemoryRecord:
         content_types=['mechanism'],
         created_at=now,
         updated_at=now,
-        observed_at=now,
         content_type='mechanism',
     )
 
@@ -63,7 +62,6 @@ def _imported_record(content: str) -> MemoryRecord:
         content_types=['mechanism'],
         created_at=now,
         updated_at=now,
-        observed_at=now,
         content_type='mechanism',
     )
 
@@ -186,7 +184,6 @@ record = MemoryRecord(
     content_types=['mechanism'],
     created_at=now,
     updated_at=now,
-    observed_at=now,
     content_type='mechanism',
 )
 backend = SqlcipherBackend(memory_dir, b'q' * 32)

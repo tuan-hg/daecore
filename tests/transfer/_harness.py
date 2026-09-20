@@ -176,7 +176,6 @@ class TransferHomes:
                     tier_mode=TierMode.PINNED_LONG,
                     created_at=base + timedelta(minutes=index),
                     updated_at=base + timedelta(minutes=index),
-                    observed_at=base + timedelta(minutes=index),
                 )
                 for index, content in enumerate(contents)
             ]
@@ -480,7 +479,6 @@ class TransferHomes:
                         },
                         created_at=at,
                         updated_at=at,
-                        observed_at=at,
                     ))
                     events.append(MemoryEvent(
                         record_id=record_id,

@@ -52,7 +52,7 @@ def record_to_chunk(
     kinds = index_content_types(record)
     posteriors = record.facet_posteriors or None
     primary = primary_content_type(kinds)
-    observed = record.observed_at or record.created_at
+    observed = record.created_at
     served = served_from or format_time(utc_now())
     identity = memory_projection_identity(
         memory_id=record.id,
@@ -91,10 +91,10 @@ def record_to_chunk(
         'corpus_state_reason': None,
         # Source zones belong to corpus chunks, not canonical memory.
         'zone': None,
-        'valid_at': format_time(record.valid_at) if record.valid_at else None,
+        'valid_at': format_time(record.created_at),
         'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
-        'corpus_date': format_time(observed)[:10] if observed else None,
-        'source_authored_at': format_time(record.valid_at) if record.valid_at else None,
+        'corpus_date': None,
+        'source_authored_at': None,
         'observed_at': sortable_time(format_time(observed)),
         'served_from': served,
         'served_to': None,

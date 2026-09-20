@@ -149,3 +149,34 @@ def test_explicit_recall_finds_current_memory_without_granting_credit(monkeypatc
     assert (after.dormant_at, after.dormancy_basis_event_id, after.auto_long_until) == (
         before.dormant_at, before.dormancy_basis_event_id, before.auto_long_until,
     )
+
+
+@pytest.mark.parametrize('operation', ['remember', 'annotate', 'supersede', 'merge', 'revert'])
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_local_write_clock_refusal_is_explicit_and_leaves_no_partial_records(operation):
+    from daecore.memory.correction import supersede_record
+    from daecore.server.tools import correction
+
+    store = get_context().memory_store()
+    future = utc_now() + timedelta(hours=1)
+    target = store.remember('A claim written under a future clock.', now=future).record
+    peer = store.remember('An independent retained claim.', now=future).record
+    kwargs = {'model': 'test-model'}
+    if operation == 'remember':
+        tool, kwargs = memory.remember, {**kwargs, 'content': target.content}
+    elif operation == 'annotate':
+        tool, kwargs = correction.annotate_memory, {**kwargs, 'target_memory_id': target.id, 'content': 'A note.'}
+    elif operation == 'supersede':
+        tool, kwargs = correction.supersede_memory, {**kwargs, 'target_memory_id': target.id,
+            'correction_reason': 'Replace.', 'new_content': 'The corrected claim.'}
+    elif operation == 'merge':
+        tool, kwargs = correction.merge_memories, {**kwargs, 'target_memory_ids': [target.id, peer.id],
+            'correction_reason': 'Consolidate.', 'new_content': 'A combined claim.'}
+    else:
+        result = supersede_record(store, target.id, reason='Retire.', now=future)
+        tool, kwargs = correction.revert_correction, {**kwargs, 'correction_id': result['correction_id']}
+    before = [record.to_dict() for record in store.list_records()], len(store.list_events())
+    result = json.loads(text_of(tool(**kwargs)))
+    assert not result['ok'] and result['outcome'] == 'refused' and result['code'] == 'write_time_before_state'
+    assert result['retryable'] is False
+    assert ([record.to_dict() for record in store.list_records()], len(store.list_events())) == before

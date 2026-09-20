@@ -88,14 +88,7 @@ def validate_record(record: MemoryRecord) -> None:
                                operation='pending correction winner')
         if origin is not Origin.AUTHORED or record.pending_winner_for == record.id:
             raise RecordValidationError('a pending winner must be owned and name another memory')
-    if record.valid_at is None or record.observed_at is None:
-        raise RecordValidationError('valid_at and observed_at are required')
-    if record.invalid_at is not None and record.invalid_at < record.valid_at:
-        raise RecordValidationError('invalid_at cannot precede valid_at')
-    if (record.superseded_by is None) != (record.superseded_at is None):
-        raise RecordValidationError(
-            'superseded_by and superseded_at must be present together'
-        )
+    # Writers validate chronology against the retained state and its events.
     if re.fullmatch(r'[0-9a-f]{64}', str(record.correction_revision_identity or '')) is None:
         raise RecordValidationError(
             'correction_revision_identity must be a SHA-256 hex digest'

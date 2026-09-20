@@ -86,7 +86,6 @@ def _record(record_id: str, content: str):
         workspace_id="default",
         created_at=now,
         updated_at=now,
-        observed_at=now,
     )
 
 

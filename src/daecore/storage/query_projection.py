@@ -11,8 +11,25 @@ from collections.abc import Mapping
 
 RECORD_QUERY_COLUMNS = (
     'timeline_at', 'content_sha256', 'source_consent_key', 'source_path',
-    'origin', 'invalid_at', 'superseded_by', 'superseded_at', 'pending_winner_for',
+    'origin', 'invalid_at', 'superseded_by', 'pending_winner_for',
 )
+
+def padded_time_sql(column: str) -> str:
+    """One stored time as a fixed-precision SQL expression.
+
+    Stored times come from one formatter that omits the fraction at a whole
+    second, while projected times run through ``sortable_time`` and always
+    carry it. Comparing the two forms directly succeeds only when the instant
+    happens to have a fractional part, so every SQL comparison between them
+    pads first. Triggers cannot call the formatter, so this is the read-side
+    half of that contract.
+    """
+    return (
+        f"CASE WHEN length({column}) = 20 "
+        f"THEN substr({column}, 1, 19) || '.000000Z' ELSE {column} END"
+    )
+
+
 def record_query_values(values: Mapping) -> tuple:
     """Derive indexed fields from the same values written to the canonical row."""
     from daecore.time_utils import sortable_time
@@ -22,12 +39,12 @@ def record_query_values(values: Mapping) -> tuple:
     consent = metadata.get('_daecore_source_consent_key')
     path = metadata.get('_daecore_source_path')
     return (
-        sortable_time(values.get('valid_at') or values.get('observed_at') or values.get('created_at')),
+        sortable_time(values.get('created_at')),
         hashlib.sha256(values['content'].encode('utf-8')).hexdigest(),
         consent if isinstance(consent, str) else None,
         path if isinstance(path, str) else None,
         values['origin'], values.get('invalid_at'), values.get('superseded_by'),
-        sortable_time(values.get('superseded_at')), values.get('pending_winner_for'),
+        values.get('pending_winner_for'),
     )
 
 
@@ -64,7 +81,6 @@ RECORD_QUERIES_DDL = """CREATE TABLE IF NOT EXISTS record_queries (
     origin TEXT NOT NULL CHECK (origin IN ('authored', 'imported')),
     invalid_at TEXT,
     superseded_by TEXT,
-    superseded_at TEXT,
     pending_winner_for TEXT
 )"""
 
@@ -95,13 +111,12 @@ QUERY_TRIGGERS = (
             INSERT INTO records_fts(rowid, content) VALUES (NEW.rowid, NEW.content);
         END""",
     """CREATE TRIGGER IF NOT EXISTS records_query_state_update
-        AFTER UPDATE OF origin, invalid_at, superseded_by, superseded_at, pending_winner_for ON records
+        AFTER UPDATE OF origin, invalid_at, superseded_by, pending_winner_for ON records
         WHEN OLD.origin IS NOT NEW.origin OR OLD.invalid_at IS NOT NEW.invalid_at
-            OR OLD.superseded_by IS NOT NEW.superseded_by OR OLD.superseded_at IS NOT NEW.superseded_at
+            OR OLD.superseded_by IS NOT NEW.superseded_by
             OR OLD.pending_winner_for IS NOT NEW.pending_winner_for
         BEGIN UPDATE record_queries SET origin=NEW.origin, invalid_at=NEW.invalid_at,
             superseded_by=NEW.superseded_by,
-            superseded_at=CASE WHEN NEW.superseded_at IS NULL THEN NULL ELSE superseded_at END,
             pending_winner_for=NEW.pending_winner_for
             WHERE rowid=NEW.rowid; END""",
     """CREATE TRIGGER IF NOT EXISTS events_activity_delete AFTER DELETE ON events

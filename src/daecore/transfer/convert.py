@@ -188,7 +188,6 @@ class NativeTarget:
     kinds: set[str] = field(default_factory=set)
     first_seen: datetime | None = None
     last_seen: datetime | None = None
-    observed_at: datetime | None = None
     invalid_at: datetime | None = None
     any_current: bool = False
     count: int = 0
@@ -206,8 +205,6 @@ class NativeTarget:
         updated = record.updated_at
         self.first_seen = created if self.first_seen is None else min(self.first_seen, created)
         self.last_seen = updated if self.last_seen is None else max(self.last_seen, updated)
-        observed = record.observed_at or created
-        self.observed_at = observed if self.observed_at is None else min(self.observed_at, observed)
         if record.is_current:
             self.any_current = True
         elif record.invalid_at is not None:
@@ -467,8 +464,6 @@ def build_converted_record(
         content_types=list(winner['content_types']),
         created_at=target.first_seen,
         updated_at=max(target.last_seen, target.first_seen),
-        observed_at=target.observed_at or target.first_seen,
-        valid_at=target.first_seen,
         invalid_at=None if target.any_current else target.invalid_at,
         linked_memory_ids=_combined_links(contributors),
         evidence={},

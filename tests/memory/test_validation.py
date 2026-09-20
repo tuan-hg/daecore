@@ -27,7 +27,7 @@ def _base() -> MemoryRecord:
 
 
 def test_valid_record_passes() -> None:
-    assert MEMORY_RECORD_VALIDATOR_REVISION == 4
+    assert MEMORY_RECORD_VALIDATOR_REVISION == 5
     validate_record(_base())  # no raise
 
 
@@ -193,38 +193,12 @@ def test_facet_confidence_must_match_the_stamp() -> None:
         validate_record(rec)
 
 
-def test_missing_valid_at_raises() -> None:
-    # valid_at / observed_at are required on current records.
+def test_invalid_at_equal_to_created_at_is_valid() -> None:
+    # A revision closed at the instant it opened is an empty but legal
+    # interval: [t, t) contains no instant, so nothing ever reads it as live.
     rec = _base()
-    rec.valid_at = None
-    with pytest.raises(RecordValidationError, match='valid_at'):
-        validate_record(rec)
-
-
-def test_invalid_at_before_valid_at_raises() -> None:
-    rec = _base()
-    rec.valid_at = datetime(2026, 5, 1, tzinfo=UTC)
-    rec.invalid_at = datetime(2026, 4, 1, tzinfo=UTC)  # before valid_at
-    with pytest.raises(RecordValidationError, match='invalid_at'):
-        validate_record(rec)
-
-
-def test_invalid_at_equal_to_valid_at_is_valid() -> None:
-    # Equal timestamps allowed — instant transition
-    rec = _base()
-    now = datetime(2026, 5, 1, tzinfo=UTC)
-    rec.valid_at = now
-    rec.invalid_at = now
+    rec.invalid_at = rec.created_at
     validate_record(rec)  # no raise
-
-
-def test_superseded_by_requires_superseded_at() -> None:
-    # Construction auto-stamps superseded_at; only a direct mutation can split
-    # the pair, and validation enforces it.
-    rec = _base()
-    rec.superseded_by = mem_ref('other')
-    with pytest.raises(RecordValidationError, match='superseded'):
-        validate_record(rec)
 
 
 def test_correction_revision_identity_must_be_sha256_hex() -> None:
@@ -269,7 +243,6 @@ def test_imported_identity_requires_and_matches_its_source_identity() -> None:
 
     rec = _base()
     rec.superseded_by = imp_ref('source-owned-winner')
-    rec.superseded_at = rec.updated_at
     with pytest.raises(RecordValidationError, match='accepts mem_'):
         validate_record(rec)
 
@@ -280,8 +253,7 @@ def test_imported_identity_requires_and_matches_its_source_identity() -> None:
 
 
 def test_null_optional_fields_are_valid() -> None:
-    # The fields that remain nullable on a current record. valid_at,
-    # observed_at, and content_type are required and no longer in this set.
+    # Nullable fields in the current record contract.
     rec = _base()
     rec.invalid_at = None
     rec.facet_posteriors = None
@@ -329,7 +301,6 @@ def test_mirrored_memory_never_carries_alternate_phrasings() -> None:
         metadata={IMPORTED_SOURCE_UID_KEY: uid},
         created_at=at,
         updated_at=at,
-        observed_at=at,
     )
     validate_record(rec)
 
@@ -346,3 +317,12 @@ def test_pending_winner_cannot_also_be_closed_or_superseded(closed_by: str) -> N
     setattr(rec, closed_by, rec.created_at if closed_by == 'invalid_at' else mem_ref('winner'))
     with pytest.raises(RecordValidationError, match='pending correction winner'):
         validate_record(rec)
+
+
+@pytest.mark.parametrize('field', ['created_at', 'updated_at'])
+@pytest.mark.parametrize('value', [None, '', False])
+def test_persisted_record_dates_cannot_default_to_the_read_time(field, value):
+    payload = _base().to_dict()
+    payload[field] = value
+    with pytest.raises(ValueError, match=field):
+        MemoryRecord.from_dict(payload)

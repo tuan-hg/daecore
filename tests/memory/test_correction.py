@@ -72,7 +72,6 @@ def test_pure_retire_closes_validity_and_preserves_the_record(store) -> None:
     assert retired is not None and not retired.is_current
     assert retired.invalid_at == NOW
     assert retired.superseded_by is None
-    assert retired.superseded_at is None
     assert retired.content == target.content
     assert score_memory(retired, "service port") is None
     assert author_chain(retired)[-1]["action"] == "superseded"
@@ -109,7 +108,6 @@ def test_supersede_event_carries_only_current_revert_fields(store) -> None:
 
     assert event.metadata["snapshot"] == {
         "superseded_by": None,
-        "superseded_at": None,
         "invalid_at": None,
     }
 

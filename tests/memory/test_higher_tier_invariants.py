@@ -74,6 +74,8 @@ def _minimal_record_dict(
         'id': record_id or memory_id(content),
         'incarnation_id': '1' * 64,
         'content': content,
+        'created_at': '2026-01-01T00:00:00Z',
+        'updated_at': '2026-01-01T00:00:00Z',
         'tier_mode': tier_mode,
         'origin': 'authored',
         'origin_subtype': 'agent',
@@ -83,10 +85,7 @@ def _minimal_record_dict(
         'superseded_by': None,
         'metadata': {},
         'content_type': 'observation',
-        'valid_at': None,
         'invalid_at': None,
-        'observed_at': None,
-        'superseded_at': None,
     }
 
 
@@ -364,6 +363,7 @@ class SchemaVersionStampingTests(unittest.TestCase):
             'event_id': memory_event_id(),
             'record_id': mem_ref('aabbccddeeff00112233'),
             'event_type': MemoryEventType.CREATED.value,
+            'created_at': '2026-01-01T00:00:00Z',
         }
         event = MemoryEvent.from_dict(d)
         self.assertEqual(event.schema_version, MEMORY_SCHEMA_VERSION)

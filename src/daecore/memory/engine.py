@@ -512,8 +512,8 @@ class Engine:
         """Hold the writer lock with one stable creation observation.
 
         Exact and near-duplicate writes need only point lookups. A genuinely new
-        record also needs the store-wide observation-time maximum, but that
-        column scan runs before the writer lock. The record-only revision token
+        record also needs intake-pressure telemetry, read before the lock.
+        The record-only revision token
         ignores projection, delivery, and other unrelated commits. If records
         change between observation and admission, release the lock and retry a
         bounded number of times.
@@ -530,11 +530,9 @@ class Engine:
                 and may_earn_lifecycle_events(preflight_matched)
             )
             creation_token = None
-            last_seen_observed_at = None
             intake_pressure = None
             if preflight_existing is None and not preflight_match_eligible:
                 creation_token = self._b.record_revision()
-                last_seen_observed_at = self._b.last_observed_at()
                 intake_pressure = self.intake_pressure(
                     now=created_at,
                     threshold=overload_threshold,
@@ -558,7 +556,7 @@ class Engine:
                     or creation_token != self._b.record_revision()
                 ):
                     continue
-                yield existing, matched, last_seen_observed_at, intake_pressure
+                yield existing, matched, intake_pressure
                 return
         raise MemoryStoreLockTimeout(
             'memory records changed continuously while preparing a write; retry'
@@ -578,10 +576,6 @@ class Engine:
         overload_threshold: int = DEFAULT_OVERLOAD_THRESHOLD,
         overload_window_hours: float = DEFAULT_OVERLOAD_WINDOW_HOURS,
         content_type: str | None = None,
-        valid_at=None,
-        invalid_at=None,
-        observed_at=None,
-        superseded_at=None,
         # Classifier stamp provenance. Callers that already classified the
         # content (restoration/import and the index projector round-trip)
         # pass these through; free-form writes get them from the write-path
@@ -691,7 +685,12 @@ class Engine:
             created_at=created_at,
             overload_threshold=overload_threshold,
             overload_window_hours=overload_window_hours,
-        ) as (existing, matched, last_seen_observed_at, overload):
+        ) as (existing, matched, overload):
+            # Sample the live clock after lock admission; explicit dates stay exact.
+            created_at = now or utc_now()
+            write_target = existing if existing is not None else matched
+            if write_target is not None and (existing is not None or may_earn_lifecycle_events(write_target)):
+                self._b.require_write_time((write_target.id,), created_at)
             if _pending_winner_for is not None:
                 # The target may change after tool preflight. Stage only while
                 # it can still own this correction, under the same writer lock.
@@ -701,6 +700,7 @@ class Engine:
                         f'pending correction target {_pending_winner_for!r} is no longer current; '
                         'read the target again before retrying'
                     )
+                self._b.require_write_time((_pending_winner_for,), created_at)
             if existing:
                 inactive_retry_owned = (
                     _pending_winner_for is not None
@@ -772,19 +772,6 @@ class Engine:
             resolved_content_type = (
                 content_type or _primary_content_type(resolved_content_types)
             )
-            resolved_observed_at = observed_at if observed_at is not None else created_at
-            # observed_at must not regress per daemon installation.
-            # Clamp forward against the most-recent observed_at already on disk so
-            # a backdated write (cross-machine restore, clock skew) cannot pull
-            # the per-daemon time origin backwards.
-            if last_seen_observed_at is not None and resolved_observed_at < last_seen_observed_at:
-                resolved_observed_at = last_seen_observed_at
-            # Source-provided valid_at earlier than local observed_at is a
-            # legitimate cross-machine restore signal — accept the write but
-            # raise bi_temporal_skew_detected so an operator can review the
-            # restored snapshot for drift. The flag rides on the CREATED event
-            # metadata in the encrypted store, so it survives daemon restarts.
-            skew_detected = valid_at is not None and valid_at < resolved_observed_at
             # Stamp the origin workspace at creation from the writing
             # request's own evidence. NULL when that request resolved to no
             # workspace -- an unattributed memory is honest, an invented one is
@@ -803,7 +790,8 @@ class Engine:
                     'model': model,
                     'session': session,
                     **({'overload': overload} if overload['overloaded'] else {}),
-                    **({'bi_temporal_skew_detected': True} if skew_detected else {}),
+                    # Birth did not publish this replacement, even if later canceled.
+                    **({'created_pending_correction': True} if _pending_winner_for is not None else {}),
                 },
             )
             record = MemoryRecord(
@@ -819,11 +807,7 @@ class Engine:
                 linked_memory_ids=list(linked_memory_ids or []),
                 metadata=metadata,
                 content_type=resolved_content_type,
-                valid_at=valid_at,
-                invalid_at=invalid_at,
                 pending_winner_for=_pending_winner_for,
-                observed_at=resolved_observed_at,
-                superseded_at=superseded_at,
                 facet_posteriors=dict(facet_posteriors) if facet_posteriors else None,
                 classifier_version=classifier_version,
                 tau_version=tau_version,
@@ -884,8 +868,8 @@ class Engine:
         dormant revision — the derivation latches dormancy across the change.
         """
         mode = TierMode(mode)
-        at = now or utc_now()
         with self._store._locked():
+            at = now or utc_now()
             record = self._b.get_record(record_id)
             if record is None:
                 raise ValueError(f'memory {record_id!r} does not exist')
@@ -894,6 +878,7 @@ class Engine:
                     f'memory {record_id!r} is not an exact current owned '
                     'revision; tier applies only to owned memory'
                 )
+            self._b.require_write_time((record_id,), at)
             before_materialization = record.to_dict()
             self._materialize_lifecycle(record, pending_events=[], now=at)
             if record.tier_mode is mode:

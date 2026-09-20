@@ -322,7 +322,7 @@ def test_memory_snapshot_counts_only_its_published_facts_in_one_pass(
     retired = make_record(
         'retired owned memory',
         superseded_by=active.id,
-        superseded_at=now,
+        invalid_at=now,
     )
     imported = make_record('withheld imported memory', origin=Origin.IMPORTED)
     records = (active, dormant, retired, imported)

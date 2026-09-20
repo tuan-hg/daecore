@@ -247,5 +247,5 @@ def test_inspection_renders_retained_predecessors(tmp_path, canonical_store_auth
         winner = store.remember('Corrected wording.', now=at + timedelta(seconds=1)).record
         supersede_record(store, prior.id, winner=winner, reason='Corrected.', now=at + timedelta(seconds=2))
         rendered = render_inspection_markdown(inspect_evidence(winner.id, store=store))
-    assert 'predecessor' in rendered and 'superseded_at' in rendered
+    assert 'predecessor' in rendered and 'invalid_at' in rendered
     assert '2026-01-01T00:00:02' in rendered

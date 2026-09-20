@@ -41,8 +41,8 @@ def _resolve(items, at, backend):
 @pytest.fixture
 def thread(backend):
     head = make_record('stable release', created_at=T2)
-    middle = make_record('beta release', created_at=T1, superseded_by=head.id, superseded_at=T2)
-    first = make_record('alpha release', created_at=T0, superseded_by=middle.id, superseded_at=T1)
+    middle = make_record('beta release', created_at=T1, superseded_by=head.id, invalid_at=T2)
+    first = make_record('alpha release', created_at=T0, superseded_by=middle.id, invalid_at=T1)
     commit_test_records(backend, [first, middle, head])
     return first, middle, head
 
@@ -73,7 +73,7 @@ def test_long_chain_does_not_cut_off_old_history_or_decode_every_payload(backend
 
     records = [make_record(f'revision {i}', created_at=T0 + timedelta(seconds=i),
                            superseded_by=memory_id(f'revision {i+1}') if i < count-1 else None,
-                           superseded_at=T0 + timedelta(seconds=i+1) if i < count-1 else None)
+                           invalid_at=T0 + timedelta(seconds=i+1) if i < count-1 else None)
                for i in range(count)]
     commit_test_records(backend, records)
     decoded = []
@@ -92,8 +92,8 @@ def test_long_chain_does_not_cut_off_old_history_or_decode_every_payload(backend
 
 def test_merge_versions_share_one_inherited_slot_and_never_publish_hidden_full_bodies(backend, monkeypatch):
     head = make_record('merged current conclusion', created_at=T2)
-    left = make_record('first branch ' * 900, created_at=T0, superseded_by=head.id, superseded_at=T2)
-    right = make_record('second branch ' * 900, created_at=T0, superseded_by=head.id, superseded_at=T2)
+    left = make_record('first branch ' * 900, created_at=T0, superseded_by=head.id, invalid_at=T2)
+    right = make_record('second branch ' * 900, created_at=T0, superseded_by=head.id, invalid_at=T2)
     commit_test_records(backend, [head, left, right])
     items, outside = _resolve([_selected(head)], T1, backend)
     assert outside == [] and len(items) == 1
@@ -109,7 +109,7 @@ def test_merge_versions_share_one_inherited_slot_and_never_publish_hidden_full_b
 
 def test_large_merge_refuses_instead_of_silently_omitting_historical_versions(backend):
     head = make_record('current merged result', created_at=T2)
-    priors = [make_record(f'branch {i}', created_at=T0, superseded_by=head.id, superseded_at=T2) for i in range(257)]
+    priors = [make_record(f'branch {i}', created_at=T0, superseded_by=head.id, invalid_at=T2) for i in range(257)]
     commit_test_records(backend, [head, *priors])
     with pytest.raises(HistoricalContextTooLarge, match='timeline'):
         _resolve([_selected(head)], T1, backend)

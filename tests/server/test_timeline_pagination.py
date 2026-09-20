@@ -49,7 +49,7 @@ def test_every_match_is_pageable_in_both_directions_without_model_calls(timeline
     searcher, backend, _, page = timeline
     for i in range(61):
         _dated(searcher, f'{i}.md', f'ANCHOR source {i}', f'2026-09-{i % 20 + 1:02}')
-    records = [make_record(f'anchor canonical only {i}', valid_at=datetime(2026, 9, 1, tzinfo=UTC)
+    records = [make_record(f'anchor canonical only {i}', created_at=datetime(2026, 9, 1, tzinfo=UTC)
                            + timedelta(days=i)) for i in range(23)]
     commit_test_records(backend, records)
     _dated(searcher, 'other.md', 'anchor other workspace', '2026-09-01', workspace='b')
@@ -78,21 +78,21 @@ def test_every_match_is_pageable_in_both_directions_without_model_calls(timeline
 def test_date_bounds_include_the_whole_day_and_report_the_date_basis(timeline):
     searcher, backend, _, page = timeline
     _dated(searcher, 'source.md', 'anchor dated source', '2026-09-02')
-    records = [make_record(f'anchor instant {hour}', valid_at=datetime(2026, 9, 2, hour, tzinfo=UTC))
+    records = [make_record(f'anchor instant {hour}', created_at=datetime(2026, 9, 2, hour, tzinfo=UTC))
                for hour in (0, 23)]
-    records.append(make_record('anchor outside', valid_at=datetime(2026, 9, 3, tzinfo=UTC)))
+    records.append(make_record('anchor outside', created_at=datetime(2026, 9, 3, tzinfo=UTC)))
     commit_test_records(backend, records)
     result = page(from_date='2026-09-02', to_date='2026-09-02')
     assert len(result['items']) == 3
     assert {(item['time_basis'], item['time_precision']) for item in result['items']} == {
-        ('corpus_date', 'day'), ('valid_at', 'instant')}
+        ('corpus_date', 'day'), ('created_at', 'instant')}
     assert all(item['timeline_at'].startswith('2026-09-02T') for item in result['items'])
 
 
 def test_one_unreadable_memory_does_not_hide_other_timeline_evidence(timeline):
     searcher, backend, _, page = timeline
     _dated(searcher, 'source.md', 'anchor healthy source', '2026-09-02')
-    records = [make_record(f'anchor canonical {i}', valid_at=datetime(2026, 9, 2, tzinfo=UTC)) for i in range(2)]
+    records = [make_record(f'anchor canonical {i}', created_at=datetime(2026, 9, 2, tzinfo=UTC)) for i in range(2)]
     commit_test_records(backend, records)
     conn = backend._connection()
     conn.execute('UPDATE records SET payload=? WHERE id=?', ('{"content": false}', records[0].id))
@@ -107,8 +107,8 @@ def test_one_unreadable_memory_does_not_hide_other_timeline_evidence(timeline):
 def test_damaged_runs_keep_bounded_pages_and_a_continuation_to_healthy_evidence(timeline, monkeypatch):
     searcher, backend, _, page = timeline
     at = datetime(2026, 9, 1, tzinfo=UTC)
-    damaged = [make_record(f'anchor damaged {i}', valid_at=at + timedelta(seconds=i)) for i in range(45)]
-    healthy = make_record('anchor later healthy memory', valid_at=at + timedelta(days=2))
+    damaged = [make_record(f'anchor damaged {i}', created_at=at + timedelta(seconds=i)) for i in range(45)]
+    healthy = make_record('anchor later healthy memory', created_at=at + timedelta(days=2))
     commit_test_records(backend, [*damaged, healthy])
     conn = backend._connection()
     conn.executemany("UPDATE records SET payload='{}' WHERE id=?", [(r.id,) for r in damaged])
@@ -239,7 +239,7 @@ def test_revoked_population_is_scanned_once_and_does_not_hide_later_matches(time
 def test_keyword_token_rules_agree_across_corpus_and_canonical_memory(timeline, query, text):
     searcher, backend, policy, _ = timeline
     _dated(searcher, 'words.md', text, '2026-09-02')
-    record = make_record(text, valid_at=datetime(2026, 9, 2, tzinfo=UTC))
+    record = make_record(text, created_at=datetime(2026, 9, 2, tzinfo=UTC))
     commit_test_records(backend, [record])
     result = timeline_page(query, searcher=searcher, memory_backend=backend,
                            selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: policy)
@@ -254,3 +254,18 @@ def test_invalid_temporal_arguments_are_explicit(timeline, kwargs):
     with pytest.raises(TimelineError) as exc:
         timeline[3](**kwargs)
     assert exc.value.code == 'invalid_request'
+
+
+def test_backdated_independent_creation_invalidates_a_live_timeline_cursor(timeline):
+    _, backend, _, page = timeline
+    at = datetime(2026, 9, 2, tzinfo=UTC)
+    records = [make_record(f'anchor recorded {i}', created_at=at, updated_at=at) for i in range(22)]
+    commit_test_records(backend, records)
+    cursor = page()['cursor']
+    earlier = make_record('anchor after a backward clock step', created_at=at - timedelta(days=1),
+                          updated_at=at - timedelta(days=1))
+    commit_test_records(backend, [earlier])
+    with pytest.raises(TimelineError) as exc:
+        page(cursor=cursor)
+    assert exc.value.code == 'cursor_stale'
+    assert page()['items'][0]['reference'] == earlier.id

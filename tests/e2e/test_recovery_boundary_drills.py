@@ -118,7 +118,6 @@ _DRIVER = textwrap.dedent(
             workspace_id="default",
             created_at=NOW,
             updated_at=NOW,
-            observed_at=NOW,
         )
 
 

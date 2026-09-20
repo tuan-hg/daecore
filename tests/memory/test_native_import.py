@@ -238,7 +238,6 @@ def test_import_persists_provenance_attribution_and_type_mapping(tmp_path, monke
     assert record.classifier_version == 'test-clf'
     assert record.schema_version == MEMORY_SCHEMA_VERSION
     assert record.is_current
-    assert record.observed_at is not None
     assert record.metadata['_daecore_provenance'] == 'imported:claude-code'
     assert record.metadata['_daecore_imported_prefix'] == 'feedback'
     assert record.metadata['_daecore_source_path'].endswith('feedback_rules.md')

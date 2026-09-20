@@ -91,7 +91,7 @@ def test_retired_projection_rows_cannot_fill_the_memory_candidate_window(native_
             record.invalid_at = utc_now() + timedelta(seconds=1)
         else:
             record.superseded_by = wanted.id
-            record.superseded_at = utc_now() + timedelta(seconds=1)
+            record.invalid_at = utc_now() + timedelta(seconds=1)
     _project(native_text_searcher, wanted, vector=(0.5, 0.5, 0.0))
     commit_test_records(backend, [*records, wanted])
     results = native_text_searcher.hybrid_search(

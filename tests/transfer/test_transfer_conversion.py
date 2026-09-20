@@ -84,7 +84,6 @@ def test_an_unrepresentable_converted_record_returns_a_typed_refusal() -> None:
         },
         first_seen=when,
         last_seen=when,
-        observed_at=when,
         any_current=True,
         count=1,
         winner_id=winner['id'],
@@ -159,7 +158,6 @@ def test_a_full_owned_metadata_fifo_accepts_one_more_native_copy() -> None:
         kinds={'codex'},
         first_seen=when,
         last_seen=when,
-        observed_at=when,
         any_current=True,
         count=2,
     )
@@ -196,7 +194,6 @@ def test_manifest_conversion_split_is_proved_by_request_bound_events() -> None:
         kinds={'codex'},
         first_seen=when,
         last_seen=when,
-        observed_at=when,
         any_current=True,
         count=1,
         winner_id=winner['id'],

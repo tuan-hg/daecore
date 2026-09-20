@@ -1,0 +1,132 @@
+"""Local changes cannot precede the state they change; stored dates are never clamped."""
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from daecore.memory.correction import (
+    annotate_record,
+    revert_correction,
+    supersede_record,
+)
+from daecore.memory.store import MemoryStore
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+EARLY = datetime(2026, 1, 1, tzinfo=UTC)
+LATE = EARLY + timedelta(seconds=1)
+
+
+@pytest.fixture
+def store(tmp_path):
+    value = MemoryStore(tmp_path, encryption_key=b't' * 32)
+    yield value
+    value.close()
+
+
+def test_independent_backdated_write_is_allowed_but_annotating_future_state_is_not(store):
+    latest = store.remember('Created under the later clock.', now=LATE).record
+    independent = store.remember('Independent earlier-clock write.', now=EARLY).record
+    assert independent.created_at == EARLY and latest.created_at == LATE
+    before = store.get(latest.id).to_dict(), len(store.list_events())
+    with pytest.raises(ValueError, match='clock'):
+        annotate_record(store, latest.id, content='Must not appear before its parent.', now=EARLY)
+    assert (store.get(latest.id).to_dict(), len(store.list_events())) == before
+
+
+
+
+def test_revert_cannot_rewrite_a_period_from_before_its_correction(store):
+    target = store.remember('A claim later retired.', now=EARLY).record
+    correction = supersede_record(store, target.id, reason='No longer correct.', now=LATE)
+    before = store.get(target.id).to_dict(), len(store.list_events())
+    with pytest.raises(ValueError, match='clock'):
+        revert_correction(store, correction['correction_id'], reason='Undo.', now=EARLY)
+    assert (store.get(target.id).to_dict(), len(store.list_events())) == before
+
+
+def test_retirement_checks_event_time_at_fractional_second_precision(store):
+    created_at = EARLY + timedelta(microseconds=1)
+    target = store.remember('A local retirement must follow creation.', now=created_at).record
+    with pytest.raises(ValueError, match='clock'):
+        supersede_record(store, target.id, reason='Too early.', now=EARLY)
+    assert store.get(target.id).is_current
+    supersede_record(store, target.id, reason='Correct instant.', now=created_at + timedelta(microseconds=1))
+    assert store.get(target.id).invalid_at == created_at + timedelta(microseconds=1)
+
+
+def test_a_missing_stored_column_date_is_an_integrity_error_not_clock_skew(store):
+    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+
+    parent = store.remember('A record with damaged query columns.', now=EARLY).record
+    conn = store.backend._connection()
+    conn.execute('UPDATE records SET updated_at=? WHERE id=?', ('', parent.id))
+    conn.commit()
+    with pytest.raises(MemoryStoreIntegrityError, match='invalid stored timestamp'):
+        annotate_record(store, parent.id, content='Cannot infer its chronology.', now=LATE)
+
+
+@pytest.mark.parametrize('operation', ['remember', 'annotate', 'tier'])
+def test_live_clock_is_sampled_after_waiting_for_the_writer_lock(store, monkeypatch, operation):
+    parent = store.remember('A record changed while a later caller waited.', now=LATE).record
+    clock = [EARLY]
+    monkeypatch.setattr('daecore.memory.engine.utc_now', lambda: clock[0])
+    monkeypatch.setattr('daecore.memory.correction.utc_now', lambda: clock[0])
+    locked = store._locked
+
+    @contextmanager
+    def after_wait():
+        with locked():
+            clock[0] = LATE + timedelta(seconds=1)
+            yield
+
+    monkeypatch.setattr(store, '_locked', after_wait)
+    if operation == 'remember':
+        store.remember(parent.content)
+    elif operation == 'annotate':
+        annotate_record(store, parent.id, content='The queued note.')
+    else:
+        store.set_tier_mode(parent.id, 'pinned_long')
+    assert max(event.created_at for event in store.subject_events_for_record(parent.id)) == clock[0]
+
+
+def test_pending_replacement_checks_its_target_before_saving_anything(store):
+    from daecore.memory.backend_errors import MemoryWriteTimeError
+    from daecore.memory.schema import memory_id
+
+    parent = store.remember('A future-dated correction target.', now=LATE).record
+    body = 'This replacement must not be staged in its past.'
+    before = store.get(parent.id).to_dict(), store.list_events()
+    with pytest.raises(MemoryWriteTimeError):
+        store.remember(body, now=EARLY, _pending_winner_for=parent.id)
+    assert store.get(memory_id(body)) is None
+    assert (store.get(parent.id).to_dict(), store.list_events()) == before
+
+
+def test_ineligible_duplicate_candidate_does_not_block_independent_creation(store):
+    candidate = store.remember('An obsolete later-dated candidate.', now=LATE).record
+    supersede_record(store, candidate.id, reason='Retired.', now=LATE)
+    store.configure_near_duplicate_probe(threshold=0.9, probe=lambda _content: (candidate.id, 1.0))
+
+    result = store.remember('An independent earlier observation.', now=EARLY)
+
+    assert result.record.id != candidate.id
+    assert result.record.created_at == EARLY
+
+
+def test_concurrent_exact_winner_ignores_the_unused_near_duplicate_clock(store, tmp_path):
+    from contextlib import closing
+
+    candidate = store.remember('The probe candidate has a later clock.', now=LATE).record
+    with closing(MemoryStore(tmp_path, encryption_key=b't' * 32)) as concurrent:
+        def probe(content):
+            # The exact record appears after the optimistic lookup but before
+            # admission. It alone owns the ensuing reaffirmation.
+            concurrent.remember(content, now=EARLY)
+            return candidate.id, 1.0
+
+        store.configure_near_duplicate_probe(threshold=0.9, probe=probe)
+        result = store.remember('The concurrently saved exact body.', now=EARLY)
+
+    assert result.record.content == 'The concurrently saved exact body.'
+    assert result.record.created_at == EARLY
+    assert store.get(candidate.id).to_dict() == candidate.to_dict()

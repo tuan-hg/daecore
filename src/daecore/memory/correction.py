@@ -3,7 +3,7 @@ hard-correction primitive.
 
 SAC is the second (and only other) way a memory leaves recall, paired with
 ``forget``. Where ``forget`` removes content entirely, SAC is **lossless**: the
-target's valid interval is closed and the row remains bi-temporally queryable,
+target's valid interval is closed and the row remains historically queryable,
 available as a training
 hard-negative, and reversible at any time. Equilibrium (a bounded
 *recallable* set) without sacrificing the "brain without the forgetting flaw"
@@ -23,7 +23,9 @@ superseded". SAC emits ``SUPERSEDED`` with a revert snapshot.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
+from functools import cache
 from typing import Any
 
 from daecore.evidence_identity import EvidenceKind, mint
@@ -82,13 +84,13 @@ class CorrectionError(ValueError):
 
 
 def _recheck_evidence_refs(
-    records: dict[str, MemoryRecord],
+    get_record: Callable[[str], MemoryRecord | None],
     evidence_refs: list[str] | None,
     evidence_ref_resolver: Any | None,
 ) -> None:
     try:
         ensure_evidence_refs_available(
-            records,
+            {ref: get_record(ref) for ref in evidence_refs or ()},
             evidence_refs,
             evidence_ref_resolver,
         )
@@ -179,16 +181,12 @@ def capture_snapshot(record: MemoryRecord) -> dict[str, Any]:
     Captured up front, never after a partial mutation."""
     return {
         'superseded_by': record.superseded_by,
-        'superseded_at': format_time(record.superseded_at) if record.superseded_at else None,
         'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
     }
 
 
 def _restore_snapshot(record: MemoryRecord, snapshot: dict[str, Any], *, now: datetime) -> None:
     record.superseded_by = snapshot.get('superseded_by')
-    record.superseded_at = (
-        parse_time(snapshot['superseded_at']) if snapshot.get('superseded_at') else None
-    )
     record.invalid_at = (
         parse_time(snapshot['invalid_at']) if snapshot.get('invalid_at') else None
     )
@@ -227,11 +225,10 @@ def apply_supersession_fields(
     validity interval is not one of them.
 
     ``winner=None`` is a pure retire: the interval closes without claiming a
-    successor. A replacement sets both successor fields.
+    successor. A replacement also names its successor.
     """
     target.invalid_at = now
     target.superseded_by = winner.id if winner is not None else None
-    target.superseded_at = now if winner is not None else None
     target.updated_at = now
     if winner is not None:
         winner.linked_memory_ids = sorted(set(winner.linked_memory_ids).union([target.id]))
@@ -248,11 +245,12 @@ def _commit_correction_under_lock(
     store: Any,
     mutate,
     *,
+    now: datetime | None = None,
     enqueue_projection: bool = True,
 ) -> Any:
     """Persist a correction's records and events, plus any needed projection.
 
-    ``mutate(records)`` receives the record map read fresh INSIDE the lock (never a
+    ``mutate(get_record, at)`` reads named records fresh INSIDE the lock (never a
     stale pre-lock copy), enforces its preconditions — raising ``CorrectionError``
     to abort with nothing written — mutates the intended records in place, and
     returns ``(events, result, changed)`` where ``changed`` lists exactly the
@@ -264,11 +262,15 @@ def _commit_correction_under_lock(
     does not.
     """
     with store._locked():
-        records = store._backend.read_records()
-        events, result, changed = mutate(records)
+        # A write only reads its named participants. Repeated references share
+        # one mutable object for this transaction; unrelated bodies stay unread.
+        get_record = cache(store._backend.get_record)
+        events, result, changed = mutate(get_record, now or utc_now())
         # Defensive dedup: a closure may report the same record twice (e.g. a
         # target that is also the cycle-back winner in a pathological chain).
         changed = list({id(record): record for record in changed}.values())
+        if events:
+            store._backend.require_write_time((record.id for record in changed), min(event.created_at for event in events))
         from daecore.memory.validation import validate_record
 
         for record in changed:
@@ -340,7 +342,6 @@ def supersede_record(
     Returns ``{correction_id, target_id, winner_id, mode}`` where mode is
     ``retire`` or ``replace``.
     """
-    now = now or utc_now()
     reason = (reason or '').strip()
     if not reason:
         raise CorrectionError('supersede requires a non-empty correction reason')
@@ -352,11 +353,11 @@ def supersede_record(
     correction_id = new_correction_id()
     winner_id = winner.id if winner is not None else None
 
-    def _mutate(records):
-        _recheck_evidence_refs(records, evidence_refs, evidence_ref_resolver)
+    def _mutate(get_record, now):
+        _recheck_evidence_refs(get_record, evidence_refs, evidence_ref_resolver)
         # Re-read + validate the target INSIDE the commit lock so the precondition
         # is authoritative against a concurrent supersede/forget, not stale.
-        target = records.get(target_id)
+        target = get_record(target_id)
         if target is None:
             raise CorrectionError(f'supersede target {target_id!r} not found')
         if not target.is_current:
@@ -371,7 +372,7 @@ def supersede_record(
             )
         snapshot = capture_snapshot(target)  # fresh, BEFORE mutation
         fresh_winner = (
-            _require_correction_winner(winner, records.get(winner_id),
+            _require_correction_winner(winner, get_record(winner_id),
                                        target_ids={target.id}, activate=activate_winner)
             if winner is not None else None
         )
@@ -391,7 +392,6 @@ def supersede_record(
                 # record has no such owner and is never resurrected here.
                 fresh_winner.invalid_at = None
                 fresh_winner.superseded_by = None
-                fresh_winner.superseded_at = None
                 fresh_winner.pending_winner_for = None
                 fresh_winner.updated_at = now
                 winner_activated = True
@@ -446,7 +446,7 @@ def supersede_record(
         changed = [target] if fresh_winner is None else [target, fresh_winner]
         return [event], result, changed
 
-    result = _commit_correction_under_lock(store, _mutate)
+    result = _commit_correction_under_lock(store, _mutate, now=now)
     return result
 
 
@@ -492,7 +492,6 @@ def merge_records(
     ``merge=True`` + the full ``merge_targets`` list + that target's revert
     snapshot). Returns ``{correction_id, target_ids, winner_id, mode='merge'}``.
     """
-    now = now or utc_now()
     reason = (reason or '').strip()
     if not reason:
         raise CorrectionError('merge requires a non-empty correction reason')
@@ -508,17 +507,17 @@ def merge_records(
     correction_id = new_correction_id()
     winner_id = winner.id
 
-    def _mutate(records):
-        _recheck_evidence_refs(records, evidence_refs, evidence_ref_resolver)
+    def _mutate(get_record, now):
+        _recheck_evidence_refs(get_record, evidence_refs, evidence_ref_resolver)
         fresh_winner = _require_correction_winner(
-            winner, records.get(winner_id), target_ids=set(targets), activate=activate_winner,
+            winner, get_record(winner_id), target_ids=set(targets), activate=activate_winner,
         )
 
         # Validate EVERY target before mutating ANY — a refusal aborts the whole
         # merge with nothing written (all-or-nothing; a torn merge never persists).
         resolved: list[MemoryRecord] = []
         for tid in targets:
-            target = records.get(tid)
+            target = get_record(tid)
             if target is None:
                 raise CorrectionError(f'merge target {tid!r} not found')
             if not target.is_current:
@@ -585,7 +584,6 @@ def merge_records(
         ):
             fresh_winner.invalid_at = None
             fresh_winner.superseded_by = None
-            fresh_winner.superseded_at = None
             fresh_winner.pending_winner_for = None
             fresh_winner.updated_at = now
             winner_activated = True
@@ -612,7 +610,7 @@ def merge_records(
         changed = [*resolved, fresh_winner]
         return events, result, changed
 
-    result = _commit_correction_under_lock(store, _mutate)
+    result = _commit_correction_under_lock(store, _mutate, now=now)
     return result
 
 
@@ -664,7 +662,6 @@ def revert_correction(
     ``linked_memory_ids``, or reinforcement side effects when ``new_content``
     collapsed onto an existing record) — acceptable because ``linked_memory_ids``
     is not a recall filter and a cycled-back replacement is itself retired."""
-    now = now or utc_now()
 
     events = _find_supersession_events(store, correction_id)
     if not events:
@@ -698,8 +695,8 @@ def revert_correction(
         (meta.get('replacement_created') or meta.get('winner_activated')) and winner_id
     )
 
-    def _mutate(records):
-        target = records.get(target_id)
+    def _mutate(get_record, now):
+        target = get_record(target_id)
         if target is None:
             raise CorrectionError(f"correction {correction_id!r} target {target_id!r} not found")
         if not _matches_correction_revision(target, event, winner_id):
@@ -714,7 +711,7 @@ def revert_correction(
             # successor. Refuse — revert the newer correction first (LIFO). A winner
             # superseded back onto the same target (a crashed prior revert's cycle-back,
             # superseded_by == target_id) or pure-retired (None) is not a live fork.
-            w = records.get(winner_id)
+            w = get_record(winner_id)
             if (
                 w is not None
                 and (w.metadata or {}).get(SAC_REPLACEMENT_MARKER) == target_id
@@ -733,7 +730,7 @@ def revert_correction(
         ))
         changed = [target]
         if cycle_back_winner:
-            winner = records.get(winner_id)
+            winner = get_record(winner_id)
             # Cycle back only a replacement THIS correction authored (marked at
             # supersede time). Guards the rare case where new_content collapsed onto
             # a pre-existing record — that shared record must not be retired here.
@@ -778,7 +775,7 @@ def revert_correction(
         }
         return [event_out], result, changed
 
-    return _commit_correction_under_lock(store, _mutate)
+    return _commit_correction_under_lock(store, _mutate, now=now)
 
 
 def _revert_merge(
@@ -790,7 +787,7 @@ def _revert_merge(
     session: str | None,
     model: str | None,
     reason: str | None,
-    now: datetime,
+    now: datetime | None,
 ) -> dict[str, Any]:
     """Restore EVERY target of an N→1 merge and retire the consolidated winner.
 
@@ -813,13 +810,13 @@ def _revert_merge(
         for e in events
     }
 
-    def _mutate(records):
+    def _mutate(get_record, now):
         # Fail-closed against forking the chain: if the consolidated winner was
         # ITSELF later superseded by a further correction, restoring all merged
         # targets now would leave them active alongside that live successor. Refuse
         # — revert the newer correction first. A winner pure-retired with no successor
         # (superseded_by None, e.g. by this revert's own crashed retry) is not a fork.
-        _w = records.get(winner_id) if winner_id else None
+        _w = get_record(winner_id) if winner_id else None
         if (
             _w is not None
             and (_w.metadata or {}).get(SAC_MERGE_MARKER)
@@ -837,7 +834,7 @@ def _revert_merge(
         # catches (also the idempotency guard: a second revert finds them restored).
         resolved: list[MemoryRecord] = []
         for tid in snap_by_target:
-            target = records.get(tid)
+            target = get_record(tid)
             if target is None:
                 raise CorrectionError(
                     f"merge {correction_id!r} target {tid!r} not found"
@@ -882,7 +879,7 @@ def _revert_merge(
         # as the single path guards its cycle-back with SAC_REPLACEMENT_MARKER.
         winner_retired = False
         if winner_id:
-            winner = records.get(winner_id)
+            winner = get_record(winner_id)
             prov = (winner.metadata or {}).get(SAC_CORRECTION_PROVENANCE_KEY) if winner else None
             if (
                 winner is not None
@@ -919,7 +916,7 @@ def _revert_merge(
         }
         return events_out, result, changed
 
-    return _commit_correction_under_lock(store, _mutate)
+    return _commit_correction_under_lock(store, _mutate, now=now)
 
 
 # --------------------------------------------------------------------------
@@ -994,7 +991,6 @@ def annotate_record(
     source-owned content. Corpus ``corp_`` evidence changes at its source and is
     not an annotation target, though it may be cited through ``evidence_refs``.
     """
-    now = now or utc_now()
     content = (content or '').strip()
     if not content:
         raise CorrectionError('annotate requires non-empty content')
@@ -1003,12 +999,12 @@ def annotate_record(
             f'annotation content exceeds {ANNOTATION_CONTENT_MAX} characters'
         )
 
-    def _mutate(records):
-        _recheck_evidence_refs(records, evidence_refs, evidence_ref_resolver)
+    def _mutate(get_record, now):
+        _recheck_evidence_refs(get_record, evidence_refs, evidence_ref_resolver)
         # Read + mutate the target under the commit lock so a concurrent supersede
         # (or another annotate) is never clobbered by a stale whole-record write —
         # the same hazard the supersede/revert atomic commit closes.
-        target = records.get(target_id)
+        target = get_record(target_id)
         if target is None:
             raise CorrectionError(f'annotate target {target_id!r} not found')
         from daecore.sync.consent import imported_record_is_eligible
@@ -1060,6 +1056,7 @@ def annotate_record(
     return _commit_correction_under_lock(
         store,
         _mutate,
+        now=now,
         enqueue_projection=False,
     )
 

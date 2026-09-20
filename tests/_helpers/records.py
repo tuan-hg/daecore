@@ -65,13 +65,23 @@ def make_created_event(
     *,
     at: datetime | None = None,
     reason: str = 'seeded',
+    tier_mode: TierMode | str | None = None,
 ) -> MemoryEvent:
-    """Build the creation event paired with an exact test record."""
+    """Build the creation event paired with an exact test record.
+
+    ``tier_mode`` goes where the engine puts it: a creation event's metadata is
+    where the initial mode is derived FROM, so a pin seeded only on the record
+    would be re-derived away the moment anything materializes lifecycle.
+    """
     return MemoryEvent(
         record_id=record_id,
         event_type=MemoryEventType.CREATED,
         created_at=at or utc_now(),
         reason=reason,
+        metadata=(
+            {} if tier_mode is None
+            else {'tier_mode': getattr(tier_mode, 'value', tier_mode)}
+        ),
     )
 
 
@@ -86,19 +96,82 @@ def remember_long(store, content: str, *, now=None, **kwargs):
     )
 
 
-def commit_test_records(backend, records) -> None:
-    """Persist test records through the ordinary atomic transaction."""
-    values = list(records.values() if isinstance(records, dict) else records)
+def make_superseded_event(
+    target_id: str,
+    *,
+    winner_id: str | None,
+    at: datetime,
+    correction_id: str,
+    authored: bool,
+) -> MemoryEvent:
+    """Build the event a supersession writes — the record of a closed interval.
+
+    ``authored`` says the correction minted its own winner, which is what opens
+    that winner's interval here rather than at its creation.
+    """
+    return MemoryEvent(
+        record_id=target_id,
+        event_type=MemoryEventType.SUPERSEDED,
+        created_at=at,
+        reason='seeded supersession',
+        metadata={
+            'correction_id': correction_id,
+            'target_id': target_id,
+            'winner_id': winner_id,
+            'replacement_created': authored,
+            'winner_activated': False,
+        },
+    )
+
+
+def lifecycle_events_for(records: list[MemoryRecord]) -> list[MemoryEvent]:
+    """The events the product would have written for this exact record state.
+
+    History is read from the append-only log rather than from the record
+    columns, so a fixture seeding a closed validity interval has to seed the
+    supersession that closed it. A winner the correction MINTED is the one
+    whose creation instant IS the supersession instant — the single ``now``
+    both sides of a real correction share — which is what tells it apart from
+    a pre-existing record the new content collapsed onto.
+    """
+    from daecore.memory.correction import new_correction_id
+
+    created_at_by_id = {record.id: record.created_at for record in records}
     events = [
-        make_created_event(record.id, at=record.updated_at)
-        for record in values
+        make_created_event(
+            record.id, at=record.created_at, tier_mode=record.tier_mode,
+        )
+        for record in records
     ]
-    backend.commit_record_events(values, events)
+    corrections: dict[tuple[str | None, datetime], str] = {}
+    for record in records:
+        if record.invalid_at is None or record.pending_winner_for is not None:
+            continue
+        key = (record.superseded_by, record.invalid_at)
+        events.append(make_superseded_event(
+            record.id,
+            winner_id=record.superseded_by,
+            at=record.invalid_at,
+            correction_id=corrections.setdefault(key, new_correction_id()),
+            authored=(
+                record.superseded_by is not None
+                and created_at_by_id.get(record.superseded_by) == record.invalid_at
+            ),
+        ))
+    return events
+
+
+def commit_test_records(backend, records, events=()) -> None:
+    """Persist test records, with the history they imply, in one transaction."""
+    values = list(records.values() if isinstance(records, dict) else records)
+    backend.commit_record_events(values, [*lifecycle_events_for(values), *events])
 
 
 __all__ = [
     "commit_test_records",
+    "lifecycle_events_for",
     "make_created_event",
     "make_record",
+    "make_superseded_event",
     "remember_long",
 ]

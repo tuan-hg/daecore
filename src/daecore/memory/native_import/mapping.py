@@ -345,7 +345,6 @@ def _import_chunk(
 
     primary = primary_content_type(routing_types) or ContentType.OBSERVATION.value
     now = datetime.now(tz=UTC)
-    observed_at = prior.observed_at if prior and prior.observed_at else now
     # Imported records are mirrored projections: the external source owns
     # their content and liveness, so they carry no Daecore tier, attention,
     # or lifecycle deadline. The schema layer enforces that; nothing is
@@ -373,7 +372,6 @@ def _import_chunk(
         classifier_version=classifier_version,
         tau_version=tau_version,
         declared_types=[item.memory_type],
-        observed_at=observed_at,
     )
     t_write = time.perf_counter()
     _save_native_record(

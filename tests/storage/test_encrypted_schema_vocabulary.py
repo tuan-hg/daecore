@@ -28,8 +28,8 @@ def test_records_table_accepts_only_current_tier_modes() -> None:
         'id', 'incarnation_id', 'content', 'origin', 'origin_subtype',
         'created_at', 'updated_at',
         'superseded_by', 'correction_revision_identity', 'content_type',
-        'content_types', 'facet_confidence', 'valid_at', 'invalid_at',
-        'observed_at', 'superseded_at', 'tier_mode', 'dormant_at',
+        'content_types', 'facet_confidence', 'invalid_at',
+        'pending_winner_for', 'tier_mode', 'dormant_at',
         'auto_long_until', 'schema_version', 'payload',
     )
 
@@ -39,9 +39,8 @@ def test_records_table_accepts_only_current_tier_modes() -> None:
             'content', 'authored', 'test',
             '2026-08-25T00:00:00+00:00', '2026-08-25T00:00:00+00:00',
             None, 'a' * 64, 'observation', '["observation"]', None,
-            '2026-08-25T00:00:00+00:00', None,
-            '2026-08-25T00:00:00+00:00', None, mode,
-            '2026-09-24T00:00:00+00:00', None, MEMORY_SCHEMA_VERSION, '{}',
+            None, None, mode,
+            '2026-08-25T00:00:00+00:00', None, MEMORY_SCHEMA_VERSION, '{}',
         )
         placeholders = ', '.join('?' for _ in columns)
         conn.execute(

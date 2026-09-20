@@ -27,6 +27,7 @@ from daecore.storage.query_projection import (
     QUERY_TRIGGERS,
     RECORD_QUERIES_DDL,
     RECORDS_FTS_DDL,
+    padded_time_sql,
 )
 
 # Version 14 separates unfinished correction ownership from retirement and
@@ -53,10 +54,7 @@ RECORD_COLUMNS = (
     "content_type",
     "content_types",
     "facet_confidence",
-    "valid_at",
     "invalid_at",
-    "observed_at",
-    "superseded_at",
     "pending_winner_for",
     "tier_mode",
     "dormant_at",
@@ -114,10 +112,7 @@ CREATE TABLE {existence}{table} (
     facet_confidence             REAL CHECK (
         facet_confidence IS NULL OR facet_confidence BETWEEN 0.0 AND 1.0
     ),
-    valid_at                     TEXT NOT NULL,
     invalid_at                   TEXT,
-    observed_at                  TEXT NOT NULL,
-    superseded_at                TEXT,
     pending_winner_for           TEXT CHECK (
         pending_winner_for IS NULL OR ({_PENDING_CHECK})
     ),
@@ -154,12 +149,7 @@ CREATE TABLE {existence}{table} (
             AND auto_long_until IS NULL
         )
     ),
-    CHECK (pending_winner_for IS NULL OR (invalid_at IS NULL AND superseded_by IS NULL)),
-    CHECK (invalid_at IS NULL OR invalid_at >= valid_at),
-    CHECK (
-        (superseded_by IS NULL AND superseded_at IS NULL)
-        OR (superseded_by IS NOT NULL AND superseded_at IS NOT NULL)
-    )
+    CHECK (pending_winner_for IS NULL OR (invalid_at IS NULL AND superseded_by IS NULL))
 )
 """
 
@@ -462,8 +452,11 @@ INDEX_DDL = (
     *QUERY_INDEX_DDL,
     "CREATE INDEX IF NOT EXISTS idx_records_origin ON records(origin, origin_subtype)",
     "CREATE INDEX IF NOT EXISTS idx_records_superseded_by ON records(superseded_by)",
-    "CREATE INDEX IF NOT EXISTS idx_events_record_id ON events(record_id)",
+    "CREATE INDEX IF NOT EXISTS idx_events_record_id ON events(record_id, event_type)",
+    "CREATE INDEX IF NOT EXISTS idx_events_winner ON events("
+    "event_type, json_extract(payload, '$.metadata.winner_id'), record_id)",
     "CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at)",
+    f"CREATE INDEX IF NOT EXISTS idx_events_record_time ON events(record_id, {padded_time_sql('created_at')} DESC)",
     "CREATE INDEX IF NOT EXISTS idx_bindings_record_id ON memory_source_bindings(record_id)",
     "CREATE INDEX IF NOT EXISTS idx_bindings_source_path ON memory_source_bindings(source_path)",
     "CREATE INDEX IF NOT EXISTS idx_projection_outbox_enqueued ON projection_outbox(enqueued_at, seq)",

@@ -11,6 +11,7 @@ from daecore.memory.policy import canonical_selection_sql, memory_context_filter
 from daecore.retrieval import candidate_cache
 from daecore.retrieval.searcher import RetrievalStateChanged
 from daecore.retrieval.selection import ChunkSelection
+from daecore.storage.query_projection import padded_time_sql
 
 ACTIVITY_LIMIT = 10
 EXCERPT_CHARS = 800
@@ -76,7 +77,7 @@ def _memory_activity(reader, consent):
                 "SELECT 1 FROM record_queries prior "
                 f"WHERE prior.id={alias}.source_record_id "
                 f"AND prior.superseded_by={alias}.activity_record_id "
-                f"AND prior.superseded_at={alias}.activity_at))"
+                f"AND {padded_time_sql('prior.invalid_at')}={alias}.activity_at))"
             )
 
         cursor = conn.execute(

@@ -81,7 +81,7 @@ def test_merge_into_existing_head_uses_transition_time_once(recent):
     events = []
     for loser in losers:
         loser.superseded_by = head.id
-        loser.superseded_at = loser.invalid_at = at
+        loser.invalid_at = at
         events.append(MemoryEvent(record_id=loser.id, event_type=MemoryEventType.SUPERSEDED,
                                   created_at=at, metadata={'winner_id': head.id, 'merge': True}))
     backend.commit_correction(losers, events)

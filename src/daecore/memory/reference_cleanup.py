@@ -176,16 +176,17 @@ def scrub_record_metadata(metadata: Any, erased: set[str]) -> tuple[Any, bool]:
     return _restore_exact_bodies(rewritten), changed
 
 
-def _scrub_supersession(
-    superseded_by: Any,
-    superseded_at: Any,
-    erased: set[str],
-) -> tuple[Any, Any, bool]:
-    """Keep the validated supersession pair together when its target is erased."""
+def _scrub_supersession(superseded_by: Any, erased: set[str]) -> tuple[Any, bool]:
+    """Drop a supersession edge whose winner was erased.
+
+    The interval the edge closed stays closed: `invalid_at` records when this
+    revision stopped being current, which remains true whether or not the
+    record that replaced it still exists.
+    """
 
     if isinstance(superseded_by, str) and superseded_by in erased:
-        return None, None, True
-    return superseded_by, superseded_at, False
+        return None, True
+    return superseded_by, False
 
 
 def scrub_record_fields(record: Any, erased: set[str]) -> bool:
@@ -200,16 +201,11 @@ def scrub_record_fields(record: Any, erased: set[str]) -> bool:
     if record.pending_winner_for in erased:
         # Cancellation retains the body as an empty interval, never publishing it.
         record.pending_winner_for = None
-        record.invalid_at = record.valid_at
+        record.invalid_at = record.created_at
         changed = True
-    superseded_by, superseded_at, supersession_changed = _scrub_supersession(
-        record.superseded_by,
-        record.superseded_at,
-        erased,
-    )
+    superseded_by, supersession_changed = _scrub_supersession(record.superseded_by, erased)
     if supersession_changed:
         record.superseded_by = superseded_by
-        record.superseded_at = superseded_at
         changed = True
     for field_name in ('linked_memory_ids', 'evidence'):
         value, field_changed = scrub_owned_references(getattr(record, field_name), erased)
@@ -304,19 +300,14 @@ def scrub_record_references(
     rewritten, changed = scrub_owned_references(structural, erased)
     if not isinstance(rewritten, dict):
         return dict(payload), False
-    superseded_by, superseded_at, pair_changed = _scrub_supersession(
-        payload.get('superseded_by'),
-        payload.get('superseded_at'),
-        erased,
-    )
+    superseded_by, pair_changed = _scrub_supersession(payload.get('superseded_by'), erased)
     if pair_changed:
         rewritten['superseded_by'] = superseded_by
-        rewritten['superseded_at'] = superseded_at
         changed = True
     pending_target = payload.get('pending_winner_for')
     if isinstance(pending_target, str) and pending_target in erased:
         rewritten['pending_winner_for'] = None
-        rewritten['invalid_at'] = payload['valid_at']
+        rewritten['invalid_at'] = payload['created_at']
         changed = True
     if has_metadata:
         scrubbed, metadata_changed = scrub_record_metadata(metadata, erased)

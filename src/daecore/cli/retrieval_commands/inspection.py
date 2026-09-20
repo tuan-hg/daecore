@@ -154,7 +154,7 @@ def render_inspection_markdown(payload: dict) -> str:
             for prior in lineage.get('predecessors') or []:
                 lines.append(
                     f"- predecessor `{shown(prior['id'])}` "
-                    f"superseded_at `{prior['superseded_at']}`"
+                    f"invalid_at `{prior['invalid_at']}`"
                 )
             if lineage.get('merge_of'):
                 lines.append(

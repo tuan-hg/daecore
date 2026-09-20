@@ -19,7 +19,7 @@ from mcp.server.mcpserver import Context
 
 from daecore.evidence_identity import EvidenceIdentityError
 from daecore.memory.access_lock import StoreAccessBusyError
-from daecore.memory.backend_errors import MemoryStoreWriteError
+from daecore.memory.backend_errors import MemoryStoreWriteError, MemoryWriteTimeError
 from daecore.memory.reference import resolve_evidence_reference
 from daecore.server.application import mcp
 
@@ -293,10 +293,11 @@ def supersede_memory(
                 session=agent_session,
                 linked_memory_ids=[target.id],
                 metadata=replacement_meta,
-                now=now,
                 _pending_winner_for=target_memory_id,
                 workspace_id=target.workspace_id,
             )
+        except MemoryWriteTimeError as exc:
+            return _failed(packet, exc.code, str(exc), refused=True)
         except (MemoryStoreWriteError, StoreAccessBusyError, OSError, ValueError) as exc:
             return _failed(packet, 'correction_failed', str(exc),
                            retryable=isinstance(exc, StoreAccessBusyError))
@@ -321,8 +322,9 @@ def supersede_memory(
             model=model,
             evidence_refs=evidence_refs,
             evidence_ref_resolver=_resolve_corpus_evidence_ref,
-            now=now,
         )
+    except MemoryWriteTimeError as exc:
+        return _failed(packet, exc.code, str(exc), refused=True)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         # The replacement was minted with a pending-winner owner, so a refused or
         # failed supersession leaves it out of recall — benign, never "both
@@ -558,6 +560,10 @@ def merge_memories(
     from daecore.memory.remember import RememberDisposition
 
     try:
+        # Refuse an already time-reversing merge before staging its body.
+        # Commit rechecks every participant after any intervening write.
+        with store._locked():
+            store.backend.require_write_time(distinct, utc_now())
         remembered = store.remember(
             new_content,
             producer_id=memory_producer_id(agent_runtime),
@@ -566,10 +572,11 @@ def merge_memories(
             session=agent_session,
             linked_memory_ids=list(distinct),
             metadata=replacement_meta,
-            now=now,
             _pending_winner_for=distinct[0],
             workspace_id=winner_workspace_id,
         )
+    except MemoryWriteTimeError as exc:
+        return _failed(packet, exc.code, str(exc), refused=True)
     except (MemoryStoreWriteError, StoreAccessBusyError, OSError, ValueError) as exc:
         return _failed(packet, 'correction_failed', str(exc),
                        retryable=isinstance(exc, StoreAccessBusyError))
@@ -592,8 +599,9 @@ def merge_memories(
             model=model,
             evidence_refs=evidence_refs,
             evidence_ref_resolver=_resolve_corpus_evidence_ref,
-            now=now,
         )
+    except MemoryWriteTimeError as exc:
+        return _failed(packet, exc.code, str(exc), refused=True)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         # The winner was minted HIDDEN, so a refused/failed merge leaves it out of
         # recall — benign, never "all visible". A content-addressed retry re-finds it
@@ -684,6 +692,8 @@ def revert_correction(
             model=model,
             reason=reason,
         )
+    except MemoryWriteTimeError as exc:
+        return _failed(packet, exc.code, str(exc), refused=True)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         return _failed(packet, 'correction_failed', str(e),
                        retryable=isinstance(e, StoreAccessBusyError))
@@ -801,6 +811,8 @@ def annotate_memory(
             model=model,
             evidence_ref_resolver=_resolve_corpus_evidence_ref,
         )
+    except MemoryWriteTimeError as exc:
+        return _failed(packet, exc.code, str(exc), refused=True)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         return _failed(packet, 'correction_failed', str(e),
                        retryable=isinstance(e, StoreAccessBusyError))

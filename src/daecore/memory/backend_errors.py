@@ -8,6 +8,13 @@ class MemoryStoreWriteError(RuntimeError):
     """The canonical memory store could not confirm persistence."""
 
 
+class MemoryWriteTimeError(ValueError):
+    """A local change would precede the retained state it changes."""
+
+    code = 'write_time_before_state'
+    retryable = False
+
+
 class MemoryStoreIntegrityError(RuntimeError):
     """Stored memory cannot be read completely under the current contract."""
 
@@ -32,4 +39,5 @@ __all__ = [
     "MemoryQueryChanged",
     "MemoryStoreLockTimeout",
     "MemoryStoreWriteError",
+    "MemoryWriteTimeError",
 ]

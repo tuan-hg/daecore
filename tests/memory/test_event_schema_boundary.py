@@ -45,3 +45,23 @@ def test_ownerless_event_vocabulary_is_not_a_runtime_compatibility_surface(
 ) -> None:
     with pytest.raises(ValueError):
         MemoryEvent(record_id=mem_ref("x"), event_type=retired)
+
+
+@pytest.mark.parametrize('event_type,value', [
+    (MemoryEventType.CREATED, 1), (MemoryEventType.CREATED, None),
+    (MemoryEventType.CREATED, 'true'), (MemoryEventType.REAFFIRMED, True),
+])
+def test_unpublished_creation_is_a_typed_birth_fact(event_type, value) -> None:
+    with pytest.raises(ValueError, match='created_pending_correction'):
+        MemoryEvent(record_id=mem_ref('x'), event_type=event_type,
+                    metadata={'created_pending_correction': value})
+
+
+
+@pytest.mark.parametrize('value', [None, '', False])
+def test_persisted_event_time_cannot_default_to_the_read_time(value):
+    event = MemoryEvent(record_id=mem_ref('x'), event_type=MemoryEventType.CREATED)
+    payload = event.to_dict()
+    payload['created_at'] = value
+    with pytest.raises(ValueError, match='created_at'):
+        MemoryEvent.from_dict(payload)

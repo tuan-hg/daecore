@@ -10,6 +10,7 @@ import logging
 
 from mcp.server.mcpserver import Context
 
+from daecore.memory.backend_errors import MemoryWriteTimeError
 from daecore.server.application import mcp
 
 # mcp is bound before tools is imported
@@ -137,6 +138,8 @@ def remember(
         )
         if not isinstance(outcome, RememberWriteResult):
             raise TypeError("remember engine did not return a typed result")
+    except MemoryWriteTimeError as exc:
+        return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {exc}')
     except (MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         return _remember_failed('write_not_persisted', f"ERROR: memory write was not persisted: {e}",
                                 retryable=isinstance(e, StoreAccessBusyError))

@@ -291,7 +291,6 @@ def test_a_restamp_does_not_move_lifecycle_state_of_a_dormant_record(
         tier_mode=TierMode.AUTO,
         created_at=NOW - timedelta(days=400),
         updated_at=NOW - timedelta(days=400),
-        observed_at=NOW - timedelta(days=400),
         dormant_at=NOW - timedelta(days=370),
         dormancy_basis_event_type=MemoryEventType.CREATED.value,
         dormancy_basis_event_at=NOW - timedelta(days=400),

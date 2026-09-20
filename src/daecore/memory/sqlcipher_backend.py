@@ -13,7 +13,7 @@ the final-erasure engine:
     return recording, mirror reconciliation, native-mirror removal, permanent erasure,
     continuity-transfer publication), each of which touches additional tables
     or carries its own idempotency and recovery contract
-  - ``list_events()`` / ``last_observed_at()``
+  - ``list_events()``
 
 There is no general whole-table record or event writer: a semantic
 record change commits its lifecycle event in the same transaction. The sole
@@ -891,9 +891,49 @@ class SqlcipherBackend:
             return None
         return self._decode_or_hold(row)
 
+    def require_write_time(self, record_ids: Iterable[str], at: datetime) -> None:
+        """Refuse a local change earlier than its records or retained events.
+
+        Call under the canonical writer lock, before mutating storage. The
+        event-time index includes annotation and lifecycle changes even when
+        the body dates stay unchanged. Independent creations skip this guard.
+        """
+        from daecore.memory.backend_errors import MemoryWriteTimeError
+        from daecore.storage.query_projection import padded_time_sql
+
+        at = parse_time(at)
+        conn = self._connection()
+        event_time = padded_time_sql('created_at')
+        for record_id in dict.fromkeys(record_ids):
+            row = conn.execute(
+                'SELECT created_at, updated_at, invalid_at FROM records WHERE id=?', (record_id,),
+            ).fetchone()
+            if row is None:
+                continue
+            times = [value for value in row if value is not None]
+            try:
+                if any(not isinstance(value, str) or not value for value in times):
+                    raise ValueError('missing stored date')
+                stored_times = [parse_time(value) for value in times]
+                latest_event = conn.execute(
+                    f'SELECT {event_time} AS at FROM events WHERE record_id=? '
+                    f'ORDER BY {event_time} DESC LIMIT 1', (record_id,),
+                ).fetchone()
+                if latest_event is not None:
+                    stored_times.append(parse_time(latest_event['at']))
+                latest = max(stored_times)
+            except (ValueError, TypeError, OverflowError) as exc:
+                raise MemoryStoreIntegrityError(f'memory {record_id} has an invalid stored timestamp') from exc
+            if at < latest:
+                raise MemoryWriteTimeError(
+                    f'the clock time {format_time(at)} precedes retained state at {format_time(latest)} '
+                    f'for {record_id}; no change was saved. Correct the clock or wait until that time. '
+                    'Existing timestamps were preserved.'
+                )
+
     def predecessors_of(self, record_id: str) -> list[MemoryRecord]:
         """Records whose ``superseded_by`` points at ``record_id`` — the reverse
-        supersession edge, used to walk a bi-temporal chain backward from a head.
+        supersession edge, used to walk a correction chain backward from a head.
 
         Served from ``idx_records_superseded_by`` so it stays cheap as the
         tombstone set grows. Usually 0 or 1 row; >1 only under content-addressed
@@ -911,32 +951,37 @@ class SqlcipherBackend:
         return [record for record in decoded if record is not None]
 
     def historical_versions_at(self, head_id: str, at: datetime):
-        """Stream versions known at an instant through indexed reverse lineage.
+        """Stream the versions the store actually held at an instant.
 
-        SQLite walks identities and dates; only matching payloads are decoded.
-        UNION terminates even corrupt cycles. No arbitrary chain-depth cutoff
-        may turn an older, retained version into a false out-of-period result.
-        The caller owns the enclosing query snapshot. An unreadable matching
-        version yields None so the caller can disclose incomplete coverage.
+        Validity comes from the append-only event log, never from the record's
+        mutable columns. A revert restores ``invalid_at`` and ``superseded_by``
+        in place, so a column-derived interval rewrites the past every time a
+        correction is undone; the log keeps the supersession AND its revert, so
+        a record can hold several disjoint intervals and each one stays true.
+
+        Lineage is the correction graph. No arbitrary chain-depth cutoff may
+        turn an older, retained version into a false out-of-period result, and
+        UNION terminates even corrupt cycles. A held row and an uncommitted
+        mint are fenced by current state rather than by an interval: neither is
+        history. The caller owns the enclosing query snapshot. An unreadable
+        matching version yields None so the caller can disclose incomplete
+        coverage.
         """
         conn = self._connection()
-
-        def known_at(created, superseded, invalid):
-            start = parse_time(created)
-            end = parse_time(superseded or invalid) if superseded or invalid else None
-            return start <= at and (end is None or at < end)
-
-        conn.create_function('daecore_history_known_at', 3, known_at, deterministic=True)
+        matched = _versions_known_at(
+            conn.execute(_HISTORY_BOUNDARY_SQL, (head_id,)).fetchall(), at,
+        )
+        if not matched:
+            return
         cursor = None
         try:
+            placeholders = ','.join('?' for _ in matched)
             cursor = conn.execute(
-                'WITH RECURSIVE history(id) AS ('
-                'SELECT ? UNION SELECT r.id FROM records r JOIN history h ON r.superseded_by=h.id) '
-                'SELECT r.id, r.payload FROM history h JOIN records r ON r.id=h.id '
-                'WHERE r.id NOT IN (SELECT record_id FROM record_holds) '
+                f'SELECT r.id, r.payload FROM records r WHERE r.id IN ({placeholders}) '
+                'AND r.id NOT IN (SELECT record_id FROM record_holds) '
                 'AND r.pending_winner_for IS NULL '
-                'AND daecore_history_known_at(r.created_at, r.superseded_at, r.invalid_at) '
-                'ORDER BY r.created_at, r.id', (head_id,),
+                'ORDER BY r.created_at, r.id',
+                tuple(sorted(matched)),
             )
             while rows := cursor.fetchmany(64):
                 for row in rows:
@@ -948,7 +993,6 @@ class SqlcipherBackend:
         finally:
             if cursor is not None:
                 cursor.close()
-            conn.create_function('daecore_history_known_at', 3, None)
 
     def record_exists(self, record_id: str) -> bool:
         """Identity-level presence check — held rows included.
@@ -1112,8 +1156,8 @@ class SqlcipherBackend:
         return (
             tuple(payload.get(field) for field in (
                 'id', 'incarnation_id', 'content', 'origin', 'origin_subtype',
-                'created_at', 'observed_at', 'valid_at', 'invalid_at',
-                'superseded_by', 'superseded_at', 'pending_winner_for', 'correction_revision_identity',
+                'created_at', 'invalid_at',
+                'superseded_by', 'pending_winner_for', 'correction_revision_identity',
             )),
             (payload.get('metadata') or {}).get('_daecore_source_consent_key'),
         )
@@ -1549,7 +1593,7 @@ class SqlcipherBackend:
 
             for survivor_id in sorted(affected_records - erased):
                 row = conn.execute(
-                    'SELECT payload, valid_at, superseded_by, superseded_at, pending_winner_for, invalid_at '
+                    'SELECT payload, created_at, superseded_by, pending_winner_for, invalid_at '
                     'FROM records WHERE id = ?',
                     (survivor_id,),
                 ).fetchone()
@@ -1568,26 +1612,26 @@ class SqlcipherBackend:
                     pending_erased = pending_target is not None
                     scrub_input = payload
                     if pending_erased:
-                        scrub_input = {**payload, 'valid_at': row['valid_at'],
+                        scrub_input = {**payload, 'created_at': row['created_at'],
                                        'pending_winner_for': pending_target}
                     rewritten, changed = scrub_record_references(scrub_input, erased)
                     if scrub_input is not payload:
-                        if 'valid_at' in payload:
-                            rewritten['valid_at'] = payload['valid_at']
+                        if 'created_at' in payload:
+                            rewritten['created_at'] = payload['created_at']
                         else:
-                            rewritten.pop('valid_at', None)
+                            rewritten.pop('created_at', None)
                     raw = json.dumps(rewritten, sort_keys=True)
-                    fields = ('superseded_by', 'superseded_at', 'pending_winner_for', 'invalid_at')
+                    fields = ('superseded_by', 'pending_winner_for', 'invalid_at')
                     state = [rewritten.get(key) if rewritten.get(key) != payload.get(key) else row[key]
                              for key in fields]
                     if row['superseded_by'] in erased:
-                        state[:2] = [None, None]
+                        state[0] = None
                     if pending_erased:
-                        state[2:] = [None, row['valid_at']]
+                        state[1:] = [None, row['created_at']]
                     if not changed and state == [row[key] for key in fields]:
                         continue
                     conn.execute(
-                        'UPDATE records SET payload = ?, superseded_by = ?, superseded_at = ?, '
+                        'UPDATE records SET payload = ?, superseded_by = ?, '
                         'pending_winner_for = ?, invalid_at = ? WHERE id = ?',
                         (raw, *state, survivor_id),
                     )
@@ -1969,7 +2013,6 @@ class SqlcipherBackend:
         ]
         return occurrence
 
-
     # ------------------------------------------------------------------
     # Durable projection outbox + encrypted classifier stamp ledger
     # ------------------------------------------------------------------
@@ -2126,27 +2169,6 @@ class SqlcipherBackend:
                 'SELECT payload FROM stamp_ledger ORDER BY seq ASC'
             ).fetchall()
         ]
-
-    def last_observed_at(self):
-        """Return the latest observation without rehydrating record payloads.
-
-        Stored records may contain any valid ISO-8601 offset
-        or fractional precision, so comparison happens on parsed datetimes
-        rather than SQLite string order. Remember performs this column-only
-        scan before taking the canonical writer lock.
-        """
-        conn = self._connection()
-        latest = None
-        for row in conn.execute('SELECT id, observed_at FROM records').fetchall():
-            try:
-                observed = parse_time(str(row['observed_at'])).astimezone(UTC)
-            except (TypeError, ValueError) as exc:
-                raise MemoryStoreIntegrityError(
-                    f"record {str(row['id'])!r} has an invalid observed_at"
-                ) from exc
-            if latest is None or observed > latest:
-                latest = observed
-        return latest
 
     # ------------------------------------------------------------------
     # Public API — events
@@ -2571,10 +2593,7 @@ def _record_row(
             float(d['facet_confidence'])
             if d.get('facet_confidence') is not None else None
         ),
-        d.get('valid_at'),
         d.get('invalid_at'),
-        d.get('observed_at'),
-        d.get('superseded_at'),
         d.get('pending_winner_for'),
         d.get('tier_mode'),
         d.get('dormant_at'),
@@ -2582,6 +2601,111 @@ def _record_row(
         int(d['schema_version']),
         json.dumps(d, sort_keys=True),
     )
+
+
+_HISTORY_BOUNDARY_SQL = """
+WITH RECURSIVE lineage(id) AS (
+    SELECT ?
+    UNION
+    SELECT e.record_id FROM lineage l CROSS JOIN events e
+      ON json_extract(e.payload, '$.metadata.winner_id') = l.id
+     WHERE e.event_type = 'superseded'
+    UNION
+    SELECT json_extract(e.payload, '$.metadata.winner_id') FROM lineage l CROSS JOIN events e
+      ON e.record_id = l.id
+     WHERE e.event_type = 'superseded'
+       AND json_extract(e.payload, '$.metadata.winner_id') IS NOT NULL
+), boundaries(seq) AS (
+    SELECT e.rowid FROM lineage l CROSS JOIN events e ON e.record_id = l.id
+     WHERE e.event_type IN ('created', 'superseded', 'correction_reverted')
+    UNION
+    SELECT e.rowid FROM lineage l CROSS JOIN events e
+      ON json_extract(e.payload, '$.metadata.winner_id') = l.id
+     WHERE e.event_type IN ('superseded', 'correction_reverted')
+)
+SELECT e.record_id AS record_id, e.event_type AS event_type,
+       e.created_at AS created_at,
+       json_extract(e.payload, '$.metadata.winner_id') AS winner_id,
+       json_extract(e.payload, '$.metadata.correction_id') AS correction_id,
+       json_extract(e.payload, '$.metadata.replacement_created') AS replacement_created,
+       json_extract(e.payload, '$.metadata.winner_activated') AS winner_activated,
+       json_type(e.payload, '$.metadata.created_pending_correction') AS pending_creation_type
+  FROM boundaries b CROSS JOIN events e ON e.rowid = b.seq
+"""
+"""The correction graph around one head, then every boundary event on it.
+
+CROSS JOIN keeps each discovered identity outside its indexed event lookup;
+the planner must not scan all installation events to find one selected chain.
+
+``winner_id`` is walked in BOTH directions. A reverted merge winner is
+pure-retired and no longer points at anything, so a backwards-only walk loses
+exactly the version that was current while the merge stood.
+
+Deliberately unordered: a stored instant omits the fraction on a whole second,
+so SQL string order puts `...T00:00:00Z` AFTER `...T00:00:00.000001Z`. Order is
+decided once the instants are parsed, and having it look decided here would
+invite someone to rely on it.
+"""
+
+
+def _versions_known_at(rows, at: datetime) -> set[str]:
+    """Record ids whose reconstructed validity covers ``at``.
+
+    Validity is the half-open interval ``[opened, closed)``, so a
+    correction's own instant belongs to its winner and never to the record it
+    replaced. A correction that AUTHORED its winner owns both ends of that
+    winner's interval — it opens at the supersession and closes again if the
+    correction is reverted — which is also why a winner minted before a crash
+    and committed only on the retry opens when it became visible rather than
+    when it was written. A record the new content merely collapsed onto was
+    authored by nobody here, so its own interval is left alone.
+    """
+    authored: dict[str, str] = {}
+    for row in rows:
+        if (
+            row['event_type'] == 'superseded'
+            and row['winner_id']
+            and (row['replacement_created'] or row['winner_activated'])
+        ):
+            authored[str(row['correction_id'])] = str(row['winner_id'])
+    minted = set(authored.values())
+    marks: dict[str, list[tuple[datetime, bool]]] = {}
+
+    def mark(record_id: str, row, *, opening: bool) -> None:
+        moment = parse_time(row['created_at'])
+        if moment <= at:
+            marks.setdefault(record_id, []).append((moment, opening))
+
+    for row in rows:
+        record_id, kind = str(row['record_id']), row['event_type']
+        winner_id = str(row['winner_id']) if row['winner_id'] else None
+        correction_id = str(row['correction_id']) if row['correction_id'] else None
+        if kind == 'created':
+            pending_creation_type = row['pending_creation_type']
+            if pending_creation_type not in (None, 'true', 'false'):
+                raise MemoryStoreIntegrityError('creation does not establish the initial visibility state')
+            if record_id not in minted and pending_creation_type != 'true':
+                mark(record_id, row, opening=True)
+        elif kind == 'superseded':
+            mark(record_id, row, opening=False)
+            if winner_id and authored.get(correction_id) == winner_id:
+                mark(winner_id, row, opening=True)
+        elif kind == 'correction_reverted':
+            mark(record_id, row, opening=True)
+            if winner_id and authored.get(correction_id) == winner_id:
+                mark(winner_id, row, opening=False)
+
+    known = set()
+    for record_id, boundaries in marks.items():
+        latest = max(moment for moment, _opening in boundaries)
+        states = {opening for moment, opening in boundaries if moment == latest}
+        if len(states) != 1:
+            # Opposing changes at an equal timestamp do not establish a
+            # unique time interval.
+            raise MemoryStoreIntegrityError('historical boundary order is ambiguous at the recorded timestamp')
+        if True in states:
+            known.add(record_id)
+    return known
 
 
 def _event_row(

@@ -41,7 +41,6 @@ def _record(content: str, attention: Attention, *, current: bool = True) -> Memo
     # so a retired revision is built by giving it a successor.
     extra = {} if current else {
         'superseded_by': memory_id(f'{content} successor'),
-        'superseded_at': datetime(2026, 7, 1, tzinfo=UTC),
     }
     return MemoryRecord(
         id=memory_id(content),

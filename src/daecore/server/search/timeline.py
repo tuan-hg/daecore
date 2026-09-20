@@ -170,9 +170,7 @@ def _memory_page(reader, consent, terms, lower, upper, after, direction):
         items.append({'reference': record.id,
                       'text': record.content, 'kind': 'owned_memory' if record.is_owned else 'source_projection',
                       'timeline_at': row['timeline_at'], 'time_precision': 'instant',
-                      'time_basis': ('valid_at' if record.valid_at else
-                                     'observed_at' if record.observed_at else 'created_at'),
-                      'valid_at': record.valid_at.isoformat() if record.valid_at else None,
+                      'time_basis': 'created_at',
                       'invalid_at': record.invalid_at.isoformat() if record.invalid_at else None,
                       'superseded_by': record.superseded_by})
     return items, unreadable

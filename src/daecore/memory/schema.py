@@ -45,7 +45,7 @@ from daecore.time_utils import (
 # Independent payload-validator revision for record-hold revalidation. Schema
 # and validator semantics move separately: a validator-only fix must still
 # cause held rows to be reconsidered without pretending the payload changed.
-MEMORY_RECORD_VALIDATOR_REVISION = 4
+MEMORY_RECORD_VALIDATOR_REVISION = 5
 
 # An annotation is one additive note about an otherwise coherent memory. The
 # note is denormalized onto the record for O(1) recall rendering and linked to
@@ -458,6 +458,14 @@ def parse_time(value: str | datetime | None) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def _payload_time(data: dict[str, Any], name: str, *, kind: str) -> datetime:
+    """Persisted chronology must be present; creation defaults cannot repair history."""
+    value = data.get(name)
+    if not isinstance(value, str | datetime) or not value:
+        raise ValueError(f'memory {kind} payload is missing {name}')
+    return parse_time(value)
+
+
 def normalize_content(content: str) -> str:
     """Return the canonical body used by durable owned-memory identity.
 
@@ -543,10 +551,7 @@ class MemoryRecord:
     superseded_by: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     content_type: str | None = None
-    valid_at: datetime | None = None
     invalid_at: datetime | None = None
-    observed_at: datetime | None = None
-    superseded_at: datetime | None = None
     # An unfinished correction owns this replacement until atomic activation.
     pending_winner_for: str | None = None
     # Classifier stamp provenance. facet_posteriors is None only when
@@ -606,8 +611,6 @@ class MemoryRecord:
             self.classifier_version,
             self.tau_version,
         )
-        self.valid_at = self.valid_at or self.created_at
-        self.observed_at = self.observed_at or self.created_at
         self.corroboration_count = max(1, int(self.corroboration_count))
         if self.correction_revision_identity is None:
             self.correction_revision_identity = correction_revision_identity(
@@ -615,10 +618,7 @@ class MemoryRecord:
                 self.content,
             )
         if self.superseded_by is not None:
-            self.superseded_at = self.superseded_at or self.invalid_at or self.updated_at
-            self.invalid_at = self.invalid_at or self.superseded_at
-        elif self.superseded_at is not None:
-            raise ValueError('superseded_at requires superseded_by')
+            self.invalid_at = self.invalid_at or self.updated_at
         if self.is_owned:
             # A new owned revision starts auto, effectively short, and active:
             # creation is itself the first qualifying anchor. Writers that
@@ -695,10 +695,7 @@ class MemoryRecord:
             'superseded_by': self.superseded_by,
             'metadata': dict(self.metadata),
             'content_type': self.content_type,
-            'valid_at': format_time(self.valid_at) if self.valid_at else None,
             'invalid_at': format_time(self.invalid_at) if self.invalid_at else None,
-            'observed_at': format_time(self.observed_at) if self.observed_at else None,
-            'superseded_at': format_time(self.superseded_at) if self.superseded_at else None,
             'pending_winner_for': self.pending_winner_for,
             'facet_posteriors': dict(self.facet_posteriors) if self.facet_posteriors else None,
             'classifier_version': self.classifier_version,
@@ -737,17 +734,14 @@ class MemoryRecord:
                 float(data['facet_confidence'])
                 if data.get('facet_confidence') is not None else None
             ),
-            created_at=parse_time(data.get('created_at')),
-            updated_at=parse_time(data.get('updated_at')),
+            created_at=_payload_time(data, 'created_at', kind='record'),
+            updated_at=_payload_time(data, 'updated_at', kind='record'),
             linked_memory_ids=list(data.get('linked_memory_ids') or []),
             evidence=dict(data.get('evidence') or {}),
             superseded_by=data.get('superseded_by'),
             metadata=dict(data.get('metadata') or {}),
             content_type=data.get('content_type'),
-            valid_at=parse_time(data.get('valid_at')) if data.get('valid_at') else None,
             invalid_at=parse_time(data.get('invalid_at')) if data.get('invalid_at') else None,
-            observed_at=parse_time(data.get('observed_at')) if data.get('observed_at') else parse_time(data.get('created_at')),
-            superseded_at=parse_time(data.get('superseded_at')) if data.get('superseded_at') else None,
             pending_winner_for=data.get('pending_winner_for'),
             facet_posteriors=(
                 dict(data['facet_posteriors'])
@@ -801,6 +795,8 @@ class MemoryEvent:
     schema_version: int = MEMORY_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
+        if not isinstance(self.created_at, datetime):
+            raise ValueError('memory event created_at must be a datetime')
         self.schema_version = _require_current_schema_value(
             self.schema_version,
             kind='event',
@@ -816,6 +812,10 @@ class MemoryEvent:
             (EvidenceKind.MEMORY, EvidenceKind.IMPORTED),
             operation='durable lifecycle-event storage',
         )
+        if 'created_pending_correction' in self.metadata:
+            if (self.event_type is not MemoryEventType.CREATED
+                    or type(self.metadata['created_pending_correction']) is not bool):
+                raise ValueError('created_pending_correction must be a boolean on a created event')
         raw_tier_mode = self.metadata.get('tier_mode')
         if (
             self.event_type is MemoryEventType.TIER_MODE_CHANGED
@@ -846,7 +846,7 @@ class MemoryEvent:
         return cls(
             record_id=data['record_id'],
             event_type=MemoryEventType(data['event_type']),
-            created_at=parse_time(data.get('created_at')),
+            created_at=_payload_time(data, 'created_at', kind='event'),
             reason=data.get('reason'),
             metadata=dict(data.get('metadata') or {}),
             event_id=str(data['event_id']),

@@ -37,6 +37,7 @@ class MemoryEventFutureVersionGuardTests(unittest.TestCase):
             'event_id': memory_event_id(),
             'record_id': mem_ref('rec-1'),
             'event_type': next(iter(MemoryEventType)).value,
+            'created_at': '2026-01-01T00:00:00Z',
             'schema_version': version,
         }
 

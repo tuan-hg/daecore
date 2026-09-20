@@ -6,6 +6,17 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: memory time has one creation date and one retirement boundary.**
+  Canonical records retain `created_at`, `updated_at` and `invalid_at`; the
+  redundant `valid_at`, `observed_at` and `superseded_at` fields are removed.
+  Independent writes preserve their actual dates. Reaffirmations, corrections,
+  annotations and tier changes refuse a clock earlier than retained state, and
+  sample live time after
+  acquiring the writer lock. Historical bodies follow saved correction and
+  revert events, so undoing a correction preserves the periods it stood.
+  Corpus timestamps remain source-owned. This belongs to the unreleased
+  format requiring external conversion before installation.
+
 - **Changed: retire canonical memory tags and spatial fields.** Generated and
   imported records no longer store `tags`, `zone`, or `code_anchors`, and
   memory writes reject those retired arguments. Native imports, inspection,

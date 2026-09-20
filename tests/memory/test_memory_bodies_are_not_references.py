@@ -71,16 +71,17 @@ def test_erasure_scrubbing_preserves_every_body_verbatim() -> None:
     assert ERASED_REFERENCE_TEXT in scrubbed['metadata']['note']
 
 
-def test_payload_scrubbing_clears_the_whole_supersession_pair() -> None:
+def test_erasing_a_successor_preserves_the_retirement_boundary() -> None:
     payload = _payload()
     payload['superseded_by'] = LINKED
-    payload['superseded_at'] = '2026-09-01T00:00:00Z'
+    payload['invalid_at'] = '2026-09-01T00:00:00Z'
 
     scrubbed, changed = scrub_record_references(payload, {LINKED})
 
     assert changed is True
     assert scrubbed['superseded_by'] is None
-    assert scrubbed['superseded_at'] is None
+
+    assert scrubbed['invalid_at'] == payload['invalid_at']
 
 
 def test_structural_scrubbing_outside_a_record_is_unchanged() -> None:
@@ -321,7 +322,6 @@ def test_reference_projection_upgrade_never_opens_with_a_stale_index(
 def test_malformed_unhashable_supersession_is_left_for_typed_validation() -> None:
     payload = _payload()
     payload['superseded_by'] = ['not', 'a', 'reference']
-    payload['superseded_at'] = '2026-09-01T00:00:00Z'
 
     scrubbed, changed = scrub_record_references(payload, {LINKED})
 

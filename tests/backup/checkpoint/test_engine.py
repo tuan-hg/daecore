@@ -65,7 +65,6 @@ def _record(record_label: str):
         workspace_id="ws-checkpoint",
         created_at=now,
         updated_at=now,
-        observed_at=now,
     )
 
 

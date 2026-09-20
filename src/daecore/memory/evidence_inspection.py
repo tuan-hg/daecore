@@ -212,10 +212,7 @@ def _record_payload(record: MemoryRecord) -> dict[str, Any]:
         'declared_types': list(record.declared_types) if record.declared_types else None,
         'created_at': _time(record.created_at),
         'updated_at': _time(record.updated_at),
-        'valid_at': _time(record.valid_at),
         'invalid_at': _time(record.invalid_at),
-        'observed_at': _time(record.observed_at),
-        'superseded_at': _time(record.superseded_at),
         'corroboration_count': record.corroboration_count,
         'linked_memory_ids': list(record.linked_memory_ids),
         'provenance': dict(record.evidence),
@@ -275,7 +272,7 @@ def _lineage_payload(
         {
             'id': prior.id,
             'revision_identity': prior.correction_revision_identity,
-            'superseded_at': _time(prior.superseded_at),
+            'invalid_at': _time(prior.invalid_at),
         }
         for prior in priors[:_PREDECESSOR_LIMIT]
     ]

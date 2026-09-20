@@ -24,7 +24,6 @@ from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import prepare_memory_context
 from tests._helpers.evidence_ids import corr_ref
-from tests._helpers.memory_state import set_exact_record_state
 
 _CREATED = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC)
 _HEAD_CONTENT = 'kappa converged head'
@@ -41,7 +40,7 @@ def _record(
     retired=False,
     created_at=None,
     superseded_by=None,
-    superseded_at=None,
+    invalid_at=None,
 ):
     metadata = {}
     if corroborations is not None:
@@ -65,9 +64,8 @@ def _record(
         metadata=metadata,
         created_at=created,
         updated_at=created,
-        invalid_at=(superseded_at or created) if retired else None,
+        invalid_at=(invalid_at or created) if retired else None,
         superseded_by=superseded_by,
-        superseded_at=superseded_at,
         content_type='observation',
     )
 
@@ -81,7 +79,9 @@ def _store(tmp_path, records):
     )
     store = MemoryStore(config)
     _OPEN_STORES.append(store)
-    set_exact_record_state(store, records)
+    from tests._helpers.records import commit_test_records
+
+    commit_test_records(store.backend, records)
     return store
 
 
@@ -175,7 +175,7 @@ def _convergent_chain(tmp_path):
             _PREDECESSOR_CONTENT,
             workspace_id='ws-a', retired=True,
             created_at=_T_OLD,
-            superseded_by=_HEAD_ID, superseded_at=_T_SUPERSEDED,
+            superseded_by=_HEAD_ID, invalid_at=_T_SUPERSEDED,
         ),
         head,
     ])
