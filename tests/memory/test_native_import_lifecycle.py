@@ -186,7 +186,8 @@ def test_positive_file_removal_withdraws_and_reactivation_preserves_annotation(
     tmp_path,
     monkeypatch,
 ):
-    from daecore.memory.correction import annotate_record, annotations_for
+    from daecore.memory.annotations import active_annotations
+    from daecore.memory.correction import annotate_record
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
@@ -230,14 +231,15 @@ def test_positive_file_removal_withdraws_and_reactivation_preserves_annotation(
     assert restored.skipped_unchanged == 0
     assert len(records) == 1
     assert records[0].is_current
-    assert annotations_for(records[0])[0]['content'] == 'operator verified this note'
+    assert active_annotations(records[0])[0]['content'] == 'operator verified this note'
 
 
 def test_missing_source_directory_is_transient_and_preserves_annotations(
     tmp_path,
     monkeypatch,
 ):
-    from daecore.memory.correction import annotate_record, annotations_for
+    from daecore.memory.annotations import active_annotations
+    from daecore.memory.correction import annotate_record
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
@@ -267,7 +269,7 @@ def test_missing_source_directory_is_transient_and_preserves_annotations(
     assert report.records_withdrawn == 0
     assert len(records) == 1
     assert records[0].is_current
-    assert annotations_for(records[0])[0]['content'] == (
+    assert active_annotations(records[0])[0]['content'] == (
         'used while implementing the mirror safety contract'
     )
     assert states[records[0].id].transient_unavailable is True

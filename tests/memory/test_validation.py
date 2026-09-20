@@ -16,6 +16,7 @@ from daecore.memory.schema import (
     TierMode,
 )
 from daecore.memory.validation import RecordValidationError, validate_record
+from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import evt_ref, imp_ref, mem_ref
 from tests._helpers.records import make_record
 
@@ -31,6 +32,15 @@ def test_valid_record_passes() -> None:
     validate_record(_base())  # no raise
 
 
+@pytest.mark.parametrize('field', ['created_at', 'updated_at'])
+@pytest.mark.parametrize('value', [None, '', False])
+def test_persisted_record_dates_cannot_default_to_the_read_time(field, value):
+    payload = _base().to_dict()
+    payload[field] = value
+    with pytest.raises(ValueError, match=field):
+        MemoryRecord.from_dict(payload)
+
+
 def test_record_metadata_is_a_required_object() -> None:
     rec = _base()
     rec.metadata = None  # type: ignore[assignment] - exercise the runtime boundary
@@ -42,14 +52,10 @@ def test_record_metadata_is_a_required_object() -> None:
 @pytest.mark.parametrize('key', ['annotations', 'annotations_stale'])
 def test_annotation_storage_has_one_closed_additive_note_shape(key: str) -> None:
     rec = _base()
-    rec.metadata[key] = [{
-        'event_id': evt_ref('annotation'),
-        'content': 'Additional context without rewriting the memory.',
-        'evidence_refs': [mem_ref('evidence')],
-        'client': 'test',
-        'model': None,
-        'at': '2026-08-29T00:00:00Z',
-    }]
+    rec.metadata[key] = [make_annotation(
+        'Additional context without rewriting the memory.', event_id=evt_ref('annotation'),
+        at='2026-08-29T00:00:00Z',
+    )]
     validate_record(rec)
 
     rec.metadata[key][0]['class'] = 'confirmed'
@@ -63,28 +69,19 @@ def test_annotation_storage_has_one_closed_additive_note_shape(key: str) -> None
 )
 def test_annotation_storage_requires_a_canonical_timestamp(timestamp: str) -> None:
     rec = _base()
-    rec.metadata['annotations'] = [{
-        'event_id': evt_ref('annotation'),
-        'content': 'Additional context without rewriting the memory.',
-        'evidence_refs': [],
-        'client': 'test',
-        'model': None,
-        'at': timestamp,
-    }]
+    rec.metadata['annotations'] = [make_annotation(
+        'Additional context without rewriting the memory.', event_id=evt_ref('annotation'), at=timestamp,
+    )]
 
     with pytest.raises(RecordValidationError, match='timestamp'):
         validate_record(rec)
 
 
 def test_annotation_storage_rejects_duplicate_event_links_across_collections() -> None:
-    note = {
-        'event_id': evt_ref('annotation'),
-        'content': 'Additional context without rewriting the memory.',
-        'evidence_refs': [],
-        'client': 'test',
-        'model': None,
-        'at': '2026-08-29T00:00:00Z',
-    }
+    note = make_annotation(
+        'Additional context without rewriting the memory.', event_id=evt_ref('annotation'),
+        at='2026-08-29T00:00:00Z',
+    )
     rec = _base()
     rec.metadata['annotations'] = [dict(note)]
     rec.metadata['annotations_stale'] = [dict(note)]
@@ -101,7 +98,24 @@ def test_annotated_event_refuses_the_retired_classified_shape() -> None:
             metadata={
                 'annotation_class': 'confirmed',
                 'content': 'Checked.',
-                'evidence_refs': [],
+                'citations': [],
+                'revision': 'a' * 32,
+                'client': 'test',
+                'model': None,
+                'session': None,
+            },
+        )
+
+
+def test_annotated_event_revision_must_derive_from_its_own_event() -> None:
+    with pytest.raises(ValueError, match='derive from its own event'):
+        MemoryEvent(
+            record_id=mem_ref('annotated'),
+            event_type=MemoryEventType.ANNOTATED,
+            metadata={
+                'content': 'Checked.',
+                'citations': [],
+                'revision': 'a' * 32,
                 'client': 'test',
                 'model': None,
                 'session': None,
@@ -193,12 +207,32 @@ def test_facet_confidence_must_match_the_stamp() -> None:
         validate_record(rec)
 
 
+def test_payload_dates_alone_do_not_reject_a_transferred_retirement() -> None:
+    rec = _base()
+    rec.created_at = datetime(2026, 5, 1, tzinfo=UTC)
+    rec.invalid_at = datetime(2026, 4, 1, tzinfo=UTC)
+    # Receipt can precede a preserved foreign creation date. The real local
+    # write fence is exercised in test_write_chronology; a payload has no
+    # event history from which to infer an installation's clock boundary.
+    validate_record(rec)
+
+
 def test_invalid_at_equal_to_created_at_is_valid() -> None:
     # A revision closed at the instant it opened is an empty but legal
     # interval: [t, t) contains no instant, so nothing ever reads it as live.
     rec = _base()
     rec.invalid_at = rec.created_at
     validate_record(rec)  # no raise
+
+
+@pytest.mark.parametrize('closed_by', ['invalid_at', 'superseded_by'])
+def test_pending_winner_cannot_also_be_closed_or_superseded(closed_by: str) -> None:
+    rec = _base()
+    rec.pending_winner_for = mem_ref('correction-target')
+    validate_record(rec)
+    setattr(rec, closed_by, rec.created_at if closed_by == 'invalid_at' else mem_ref('winner'))
+    with pytest.raises(RecordValidationError, match='pending correction winner'):
+        validate_record(rec)
 
 
 def test_correction_revision_identity_must_be_sha256_hex() -> None:
@@ -307,22 +341,3 @@ def test_mirrored_memory_never_carries_alternate_phrasings() -> None:
     rec.metadata[ALTERNATE_PHRASINGS_KEY] = ['mirrored.']
     with pytest.raises(RecordValidationError, match='alternate phrasings'):
         validate_record(rec)
-
-
-@pytest.mark.parametrize('closed_by', ['invalid_at', 'superseded_by'])
-def test_pending_winner_cannot_also_be_closed_or_superseded(closed_by: str) -> None:
-    rec = _base()
-    rec.pending_winner_for = mem_ref('correction-target')
-    validate_record(rec)
-    setattr(rec, closed_by, rec.created_at if closed_by == 'invalid_at' else mem_ref('winner'))
-    with pytest.raises(RecordValidationError, match='pending correction winner'):
-        validate_record(rec)
-
-
-@pytest.mark.parametrize('field', ['created_at', 'updated_at'])
-@pytest.mark.parametrize('value', [None, '', False])
-def test_persisted_record_dates_cannot_default_to_the_read_time(field, value):
-    payload = _base().to_dict()
-    payload[field] = value
-    with pytest.raises(ValueError, match=field):
-        MemoryRecord.from_dict(payload)

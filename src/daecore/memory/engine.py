@@ -342,11 +342,12 @@ class Engine:
         event: MemoryEvent,
         *,
         now: datetime,
+        extra_events: list[MemoryEvent] | None = None,
     ) -> MemoryRecord:
         """Materialize the derived state and commit record+event atomically."""
         self._materialize_lifecycle(record, pending_events=[event], now=now)
         record.updated_at = now
-        self._b.commit_record_events([record], [event])
+        self._b.commit_record_events([record], [event, *(extra_events or [])])
         return record
 
     # ------------------------------------------------------------------
@@ -367,6 +368,8 @@ class Engine:
         client: str | None = None,
         model: str | None = None,
         session: str | None = None,
+        citations: tuple[Any, ...] = (),
+        corpus_resolver: Any | None = None,
     ) -> MemoryRecord:
         """Reinforce an already-stored record instead of inserting a twin.
 
@@ -439,6 +442,15 @@ class Engine:
                 if len(phrasings) > ALTERNATE_PHRASINGS_CAP:
                     phrasings = phrasings[-ALTERNATE_PHRASINGS_CAP:]
                 target.metadata[ALTERNATE_PHRASINGS_KEY] = phrasings
+        if citations and not may_earn_lifecycle_events(target):
+            from daecore.memory.citations import CitationError
+
+            # Only a current owned revision asserts citations; a superseded
+            # one keeps the set it retired with.
+            raise CitationError(
+                'citation_source_retired',
+                f'{target.id} is not a current owned revision, so its citations cannot change',
+            )
         if exact_duplicate and may_earn_lifecycle_events(target):
             event = MemoryEvent(
                 record_id=target.id,
@@ -447,8 +459,23 @@ class Engine:
                 reason='duplicate remember reaffirmed existing memory',
                 metadata={'client': client, 'model': model, 'session': session},
             )
+            extra: list[MemoryEvent] = []
+            if citations:
+                from daecore.memory.citations import (
+                    apply_citation_delta,
+                    resolve_citation_entries,
+                )
+
+                entries = resolve_citation_entries(
+                    citations, source_record=target, store=self._store,
+                    corpus_resolver=corpus_resolver, now=created_at,
+                )
+                extra.append(apply_citation_delta(
+                    target, operation='reaffirm', added=entries,
+                    client=client, model=model, session=session, now=created_at,
+                ))
             return self._commit_lifecycle_event(
-                target, event, now=created_at,
+                target, event, now=created_at, extra_events=extra,
             )
         event = MemoryEvent(
             record_id=target.id,
@@ -589,9 +616,16 @@ class Engine:
         # remember MCP tool and the CLI verb). None means the caller had no
         # workspace evidence: the record is stored unattributed.
         workspace_id: str | None = None,
+        # Write attribution: the MCP client the host declared, the authoring
+        # model the caller declared, and the connection episode. Absent
+        # evidence stays null; nothing here is inferred from the producer.
         client: str | None = None,
         model: str | None = None,
         session: str | None = None,
+        # Citation requests for the authored body, resolved and minted under
+        # the writer lock against the record actually committed.
+        citations: tuple[Any, ...] = (),
+        corpus_resolver: Any | None = None,
         _pending_winner_for: str | None = None,
     ) -> RememberWriteResult:
         # A caller-supplied limit may only NARROW the global ceiling: it is a
@@ -686,7 +720,9 @@ class Engine:
             overload_threshold=overload_threshold,
             overload_window_hours=overload_window_hours,
         ) as (existing, matched, overload):
-            # Sample the live clock after lock admission; explicit dates stay exact.
+            # Admission, inference and lock waits can span another write. Use
+            # the actual commit clock, while preserving an explicit test/import
+            # timestamp verbatim for the chronological refusal below.
             created_at = now or utc_now()
             write_target = existing if existing is not None else matched
             if write_target is not None and (existing is not None or may_earn_lifecycle_events(write_target)):
@@ -730,6 +766,8 @@ class Engine:
                     client=client,
                     model=model,
                     session=session,
+                    citations=citations,
+                    corpus_resolver=corpus_resolver,
                 )
                 return RememberWriteResult(
                     record=reinforced,
@@ -742,6 +780,12 @@ class Engine:
             # its identity, but near-duplicate suppression grants no lifecycle
             # credit and never revives it.
             if matched is not None and may_earn_lifecycle_events(matched):
+                if citations:
+                    from daecore.memory.citations import NearDuplicateCitationRefusal
+
+                    # The new text would only reinforce a different body; its
+                    # citations must not attach there. Refuse before any effect.
+                    raise NearDuplicateCitationRefusal(matched.id)
                 reinforced = self._reinforce_existing_locked(
                     matched,
                     evidence=evidence,
@@ -790,7 +834,8 @@ class Engine:
                     'model': model,
                     'session': session,
                     **({'overload': overload} if overload['overloaded'] else {}),
-                    # Birth did not publish this replacement, even if later canceled.
+                    # This birth fact survives cancellation. The mutable owner
+                    # belongs only on the record; creation did not publish it.
                     **({'created_pending_correction': True} if _pending_winner_for is not None else {}),
                 },
             )
@@ -820,6 +865,21 @@ class Engine:
             materialize_lifecycle(
                 record, events=[created_event], now=created_at,
             )
+            citation_events: list[MemoryEvent] = []
+            if citations:
+                from daecore.memory.citations import (
+                    apply_citation_delta,
+                    resolve_citation_entries,
+                )
+
+                entries = resolve_citation_entries(
+                    citations, source_record=record, store=self._store,
+                    corpus_resolver=corpus_resolver, now=created_at,
+                )
+                citation_events.append(apply_citation_delta(
+                    record, operation='create', added=entries,
+                    client=client, model=model, session=session, now=created_at,
+                ))
             _validate_record(record)
             stamp_entry = (
                 self._stamp_ledger_entry(record, created_at)
@@ -830,6 +890,7 @@ class Engine:
                 record,
                 created_event,
                 stamp_entry=stamp_entry,
+                extra_events=citation_events,
             )
             return RememberWriteResult(
                 record=record,
@@ -1119,3 +1180,90 @@ class Engine:
                 return 0
             self._b.commit_record_events(restamped, events)
         return len(restamped)
+
+    def update_citations(
+        self,
+        record_id: str,
+        *,
+        citations_revision: str,
+        add: tuple[Any, ...],
+        remove: tuple[str, ...],
+        corpus_resolver: Any | None,
+        client: str | None,
+        model: str | None,
+        session: str | None,
+        now=None,
+    ) -> dict[str, Any]:
+        """Change one current owned memory's citation set under its revision token.
+
+        Everything is validated under the writer lock against the fresh
+        record: ownership, currency, the token, every target and quote, and
+        the add/remove sets. A stale token conflicts unless the retained
+        events prove this exact delta already applied from that token and
+        nothing changed since, in which case the earlier result is returned
+        without a new event. The
+        body, creator, classifier stamp, ``updated_at`` and lifecycle stay
+        untouched; only the citation set, its token and its event change.
+        """
+        from daecore.memory.citations import (
+            CitationError,
+            CitationRevisionConflict,
+            already_applied,
+            apply_citation_delta,
+            citation_deltas_from,
+            citations_revision_for,
+            resolve_citation_entries,
+        )
+
+        with self._store._locked():
+            at = now or utc_now()
+            record = self._b.get_record(record_id)
+            if record is None or not record.is_current or not record.is_owned:
+                raise CitationError(
+                    'citation_source_unavailable',
+                    f'{record_id} is not a current owned memory; only current owned bodies edit citations',
+                )
+            removed = list(dict.fromkeys(remove))
+            if not add and not removed:
+                raise CitationError('empty_request', 'update_citations needs at least one addition or removal')
+            # Comparing the token is local, while resolving targets reads the
+            # corpus index under the writer lock. A token that advanced
+            # nothing can never prove a lost response applied, so it
+            # conflicts before any of that work happens.
+            current = citations_revision_for(record)
+            stale = citations_revision != current
+            stale_message = (f'citations_revision {citations_revision} is stale; '
+                             f'inspect {record.id} for the current token and retry')
+            deltas = (citation_deltas_from(self._own_events(record.id), previous_revision=citations_revision)
+                      if stale else [])
+            if stale and not deltas:
+                raise CitationRevisionConflict(stale_message)
+            entries = resolve_citation_entries(
+                add, source_record=record, store=self._store, corpus_resolver=corpus_resolver, now=at,
+            )
+            if stale:
+                proven = already_applied(
+                    deltas, added_entries=entries, current_entries=record.citations, removed=removed,
+                )
+                # A lost response is proven applied only while the delta it
+                # produced is still the head of the chain. A proof naming a
+                # superseded token would report a change as in force after a
+                # later edit moved or reverted it, and hand back a token the
+                # next write refuses.
+                if proven is not None and proven == current:
+                    return {'outcome': 'already_applied', 'revision': proven, 'added': [], 'removed': [], 'reasserted': []}
+                raise CitationRevisionConflict(stale_message)
+            self._b.require_write_time([record.id], at)
+            event = apply_citation_delta(
+                record, operation='update', added=entries, removed=removed,
+                client=client, model=model, session=session, now=at,
+            )
+            _validate_record(record)
+            self._b.commit_correction([record], [event], enqueue_projection=False)
+            metadata = event.metadata
+            return {
+                'outcome': 'updated', 'revision': metadata['revision'],
+                'added': [entry['edge_id'] for entry in metadata['added']
+                          if entry['edge_id'] not in metadata['reasserted']],
+                'removed': list(metadata['removed']), 'reasserted': list(metadata['reasserted']),
+            }

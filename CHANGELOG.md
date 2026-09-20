@@ -92,6 +92,58 @@ Notable changes to Daecore are recorded here. The format follows
   it stale. The check now accepts either rendering the installing template
   could have written; an edited block is still reported as customized and
   left alone.
+- **Fixed: historical annotation snapshots (2026-09-19).**
+  Historical recall replays annotation edits and withdrawals at the requested
+  date, including a memory alone when no notes existed then.
+- **Changed: notes are bounded, editable, and cite their evidence
+  (2026-09-17).** `annotate_memory` takes `operation` (`add`, `edit`,
+  `withdraw`); a note is identified by its creation event and an opaque
+  revision that edit and withdraw must present, edits author retained
+  versions with the editor attributed and the original creator kept, and
+  a withdrawal removes the note from the active view while its versions
+  stay history. Notes cite through `citations` in the same shape as
+  `remember`, replacing the `evidence_refs` id list; an edit carries
+  omitted citations only while their quoted words still occur once in the
+  new text. A memory holds at most 16 active notes and the seventeenth is
+  refused instead of evicting one; an identical active note is reported
+  `unchanged`. Recall shows per memory an exact active `total`, up to two
+  whole notes within 512 note characters, at most 2,048 serialized note
+  preview characters per response, and a `More notes; inspect.` hint whenever a
+  note is omitted; counts and hints use the overall metadata budget separately
+  and survive preview trimming. `inspect` lists
+  every active note with its pointer, revision, citations, and
+  attribution. Note edits and withdrawals cross a continuity transfer with
+  the creation they chain to, so the destination replays the same active
+  set; a transfer that would carry more than 16 active notes onto one
+  memory refuses before mutation.
+- **Added: memory cites its evidence (2026-09-17).** `remember` accepts
+  `citations`: up to 32 exact `mem_`, `imp_`, or `corp_` ids a read tool
+  returned, each optionally narrowed to a quote that occurs once in the
+  citing body or the cited record. A citation is a typed `edge_`
+  relationship bound to the cited words: an owned target by its incarnation
+  and content revision; imported and corpus targets by source identity and
+  passage content or an exact quote, so unrelated edits leave it valid. An
+  unusable citation refuses the whole write before any effect, and a
+  near-duplicate with citations refuses instead of silently absorbing them.
+  The new `update_citations(id, citations_revision, model, add?, remove?)`
+  tool adds or retracts citations on one current owned memory without
+  touching its body, notes, or lifecycle; the token from the last write or
+  `inspect` must match, a stale token refuses, and an identical retry
+  reports the change as already applied. Records carry the materialized set
+  and token, one authoritative citation-change event per write records the
+  delta with its client, model, and session, `inspect` discloses both, the
+  assurance provider replays the chain, and erasure or a source disconnect
+  drops whole entries whose target is gone, quotes included, from records,
+  notes and history alike. A transfer refuses, naming the pair, when two
+  citations would become one on the destination because their targets
+  convert to the same memory. `supersede_memory` and `merge_memories` take `citations`
+  for the corrected body, which starts with exactly those and inherits none,
+  and `reason_citations` for the correction reason, recorded on the
+  correction event in place of the retired `evidence_refs` id list; a
+  replacement that collapses onto an existing memory is cited only inside
+  the correction transaction, and `revert_correction` removes from a
+  surviving winner only the citations that correction alone introduced,
+  refusing atomically when the citation history no longer replays.
 - **Changed: the five-facet classifier is the GLiClass single-pass bundle,
   qualified on CPU, CUDA, and DirectML (2026-09-06).** The shipped classifier
   pin moves to `Daecore/gliclass-std-base-v3-5facet-qint8-v2` at one immutable

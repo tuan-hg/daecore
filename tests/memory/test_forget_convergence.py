@@ -17,6 +17,7 @@ from daecore.memory.forget import (
 )
 from daecore.memory.schema import MemoryEvent, MemoryEventType
 from daecore.memory.store import MemoryStore
+from tests._helpers.annotations import make_annotation
 
 _NOW = datetime(2026, 8, 29, 12, tzinfo=UTC)
 _DUE = _NOW + FORGET_DELAY + timedelta(seconds=1)
@@ -38,6 +39,15 @@ def _remember(store, content, **kwargs):
     return store.remember(content, now=_NOW, **kwargs).record
 
 
+def _citation_of(target) -> dict:
+    return {
+        'edge_id': 'edge_' + 'c' * 64, 'target_id': target.id,
+        'target_binding': {'incarnation_id': target.incarnation_id, 'content_revision': target.correction_revision_identity},
+        'source_quote': None, 'source_span': None, 'target_quote': None, 'target_span': None,
+        'at': '2026-08-29T12:00:00Z',
+    }
+
+
 def _schedule(config, record):
     return schedule_forget(
         config, plan_forget(config, reference=record.id), now=_NOW,
@@ -54,14 +64,10 @@ def test_erasure_scrubs_record_and_event_references_via_reverse_index(tmp_path):
         linked_memory_ids=[target.id],
         evidence={'related': target.id},
         metadata={
-            'annotations': [{
-                'event_id': 'evt_' + 'a' * 64,
-                'content': f'note cites {target.id}',
-                'evidence_refs': [target.id],
-                'client': 'test',
-                'model': None,
-                'at': '2026-08-29T12:00:00Z',
-            }],
+            'annotations': [make_annotation(
+                f'note cites {target.id}', event_id='evt_' + 'a' * 64, at='2026-08-29T12:00:00Z',
+                citations=[_citation_of(target)],
+            )],
         },
     )
     event = MemoryEvent(
@@ -81,7 +87,7 @@ def test_erasure_scrubs_record_and_event_references_via_reverse_index(tmp_path):
     assert restored.evidence == {}
     annotation = restored.metadata['annotations'][0]
     assert annotation['content'] == f'note cites {target.id}'
-    assert annotation['evidence_refs'] == []
+    assert annotation['citations'] == []
     event_row = store.backend._connection().execute(
         'SELECT reason, payload FROM events WHERE event_id = ?',
         (event.event_id,),
@@ -114,67 +120,6 @@ def test_erasure_does_not_scan_unrelated_record_payloads(tmp_path):
         and ' where ' not in statement
         for statement in normalized
     )
-
-
-def test_one_failed_request_does_not_starve_a_later_due_request(
-    tmp_path, monkeypatch,
-):
-    config = _config(tmp_path)
-    store = MemoryStore(config)
-    first = _remember(store, 'first request')
-    second = _remember(store, 'second request')
-    first_request = _schedule(config, first)
-    second_request = _schedule(config, second)
-    original = store.backend.commit_erasure
-    def _fail_first(*args, **kwargs):
-        targets = args[0]
-        if first.id in targets:
-            raise OSError('first request failed')
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(store.backend, 'commit_erasure', _fail_first)
-    with pytest.raises(ForgetSweepPartialError):
-        execute_due_forgets(config, now=_DUE, store=store)
-
-    assert find_request(config, first_request.request_id).status == 'executing'
-    assert find_request(config, second_request.request_id).status == 'completed'
-    assert store.get(first.id) is not None
-    assert store.get(second.id) is None
-
-
-@pytest.fixture(autouse=True)
-def _ambient_operation_authority():
-    from daecore.operations.contract import Initiator
-    from daecore.operations.runtime import operation_scope
-
-    with operation_scope(
-        'daecore.background.due_forget_sweep',
-        initiator=Initiator.SCHEDULER,
-    ):
-        yield
-
-
-def test_erasure_keeps_a_survivor_alternate_phrasing_that_quotes_the_erased_id(tmp_path):
-    """A wording is a memory body; ordinary forget never rewrites one."""
-    from daecore.memory.schema import ALTERNATE_PHRASINGS_KEY
-
-    config = _config(tmp_path)
-    store = MemoryStore(config)
-    target = _remember(store, 'target')
-    wording = f'see {target.id} for the trap'
-    survivor = _remember(
-        store,
-        'survivor',
-        linked_memory_ids=[target.id],
-        metadata={ALTERNATE_PHRASINGS_KEY: [wording, target.id]},
-    )
-    _schedule(config, target)
-
-    execute_due_forgets(config, now=_DUE, store=store)
-
-    restored = store.get(survivor.id)
-    assert restored.linked_memory_ids == []
-    assert restored.metadata[ALTERNATE_PHRASINGS_KEY] == [wording, target.id]
 
 
 @pytest.mark.parametrize('held', [False, True, 'missing_created', 'missing_pending', 'malformed_pending'],
@@ -232,3 +177,88 @@ def test_erasing_a_target_unlinks_its_pending_winner_without_publishing_it(tmp_p
     assert store.backend._connection().execute(
         'SELECT COUNT(*) FROM durable_reference_index WHERE target_id = ?', (target.id,),
     ).fetchone()[0] == 0
+
+
+def test_one_failed_request_does_not_starve_a_later_due_request(
+    tmp_path, monkeypatch,
+):
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    first = _remember(store, 'first request')
+    second = _remember(store, 'second request')
+    first_request = _schedule(config, first)
+    second_request = _schedule(config, second)
+    original = store.backend.commit_erasure
+    def _fail_first(*args, **kwargs):
+        targets = args[0]
+        if first.id in targets:
+            raise OSError('first request failed')
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store.backend, 'commit_erasure', _fail_first)
+    with pytest.raises(ForgetSweepPartialError):
+        execute_due_forgets(config, now=_DUE, store=store)
+
+    assert find_request(config, first_request.request_id).status == 'executing'
+    assert find_request(config, second_request.request_id).status == 'completed'
+    assert store.get(first.id) is not None
+    assert store.get(second.id) is None
+
+
+def test_erasure_does_not_copy_unrelated_malformed_held_state_into_columns(tmp_path):
+    from daecore.memory.record_holds import PayloadFailure, create_hold
+
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    target = _remember(store, 'An erased link target.')
+    survivor = _remember(store, 'A quarantined survivor.', linked_memory_ids=[target.id])
+    _schedule(config, target)
+    connection = store.backend._connection()
+    malformed = {**survivor.to_dict(), 'invalid_at': 'not-a-time'}
+    raw = json.dumps(malformed)
+    with store._locked():
+        connection.execute('UPDATE records SET payload=? WHERE id=?', (raw, survivor.id))
+        create_hold(connection, record_id=survivor.id, raw_payload=raw,
+                    failure=PayloadFailure('payload_schema_invalid', survivor.schema_version),
+                    current_runtime_identity='erasure-test')
+        connection.commit()
+    execute_due_forgets(config, now=_DUE, store=store)
+    row = connection.execute('SELECT invalid_at, payload FROM records WHERE id=?', (survivor.id,)).fetchone()
+    assert row['invalid_at'] is None
+    payload = json.loads(row['payload'])
+    assert payload['linked_memory_ids'] == [] and payload['invalid_at'] == 'not-a-time'
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority():
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        'daecore.background.due_forget_sweep',
+        initiator=Initiator.SCHEDULER,
+    ):
+        yield
+
+
+def test_erasure_keeps_a_survivor_alternate_phrasing_that_quotes_the_erased_id(tmp_path):
+    """A wording is a memory body; ordinary forget never rewrites one."""
+    from daecore.memory.schema import ALTERNATE_PHRASINGS_KEY
+
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    target = _remember(store, 'target')
+    wording = f'see {target.id} for the trap'
+    survivor = _remember(
+        store,
+        'survivor',
+        linked_memory_ids=[target.id],
+        metadata={ALTERNATE_PHRASINGS_KEY: [wording, target.id]},
+    )
+    _schedule(config, target)
+
+    execute_due_forgets(config, now=_DUE, store=store)
+
+    restored = store.get(survivor.id)
+    assert restored.linked_memory_ids == []
+    assert restored.metadata[ALTERNATE_PHRASINGS_KEY] == [wording, target.id]

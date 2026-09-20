@@ -9,28 +9,23 @@ from pathlib import Path
 
 import pytest
 
-from daecore.evidence_identity import (
-    AmbiguousEvidenceReference,
-    EvidenceKind,
-)
 from daecore.memory.action_preflight import (
     MemoryActionIntent,
     MemoryActionRefusal,
     PreparedMemoryAction,
     prepare_memory_action,
 )
+from daecore.memory.annotations import active_annotations
 from daecore.memory.coordinates import Attention
 from daecore.memory.correction import (
     CorrectionError,
     annotate_record,
-    annotations_for,
     merge_records,
     supersede_record,
 )
 from daecore.memory.remember import RememberDisposition, RememberWriteResult
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now as _utc_now
-from tests._helpers.evidence_ids import colliding_refs, corp_ref, mem_ref
 from tests._helpers.memory_state import set_exact_record_state
 
 
@@ -137,43 +132,19 @@ def test_near_duplicate_probe_failure_is_fail_soft_and_visible(tmp_path: Path) -
     assert result.warnings == ("near_duplicate_probe_unavailable",)
 
 
-def test_annotate_allows_active_and_dormant_targets_and_validates_evidence(
+def test_annotate_allows_active_and_dormant_targets(
     tmp_path: Path,
 ) -> None:
     store = MemoryStore(tmp_path)
     target = store.remember("the worker polls every ten seconds").record
-    evidence = store.remember("the deployed worker config confirms ten seconds").record
 
     ready = prepare_memory_action(
         MemoryActionIntent.ANNOTATE,
         store=store,
         target_memory_ids=[target.id],
         content="checked against the deployed config",
-        evidence_refs=[evidence.id],
     )
     assert isinstance(ready, PreparedMemoryAction)
-
-    invalid = _refusal(
-        prepare_memory_action(
-            MemoryActionIntent.ANNOTATE,
-            store=store,
-            target_memory_ids=[target.id],
-            content="checked",
-            evidence_refs=["missing-evidence"],
-        )
-    )
-    assert invalid.code == "action_preflight.invalid_evidence_refs"
-
-    missing = _refusal(
-        prepare_memory_action(
-            MemoryActionIntent.ANNOTATE,
-            store=store,
-            target_memory_ids=[target.id],
-            content="checked",
-            evidence_refs=[mem_ref("absent evidence")],
-        )
-    )
-    assert missing.code == "action_preflight.evidence_unavailable"
 
     # Dormancy is the stored deadline moving into the past, not a flag.
     target.dormant_at = _utc_now() - timedelta(days=1)
@@ -186,46 +157,6 @@ def test_annotate_allows_active_and_dormant_targets_and_validates_evidence(
         content="used during recovery",
     )
     assert isinstance(dormant, PreparedMemoryAction)
-
-
-def test_evidence_ambiguity_and_store_failure_remain_distinct_refusals(
-    tmp_path: Path,
-) -> None:
-    store = MemoryStore(tmp_path)
-    target = store.remember("the deployed interval is ten seconds").record
-    shared = "a" * 32
-    first, second = colliding_refs(EvidenceKind.CORPUS, shared, "1", "2")
-
-    def ambiguous(_reference: str) -> str:
-        raise AmbiguousEvidenceReference(
-            "the abbreviation names two corpus rows",
-            (first, second),
-        )
-
-    refusal = _refusal(prepare_memory_action(
-        MemoryActionIntent.ANNOTATE,
-        store=store,
-        target_memory_ids=[target.id],
-        content="checked",
-        evidence_refs=[f"corp_{shared}"],
-        evidence_ref_resolver=ambiguous,
-    ))
-    assert refusal.code == "action_preflight.ambiguous_evidence_ref"
-    assert "two corpus rows" in refusal.message
-
-    def unavailable(_reference: str) -> str:
-        raise OSError("index is locked")
-
-    refusal = _refusal(prepare_memory_action(
-        MemoryActionIntent.ANNOTATE,
-        store=store,
-        target_memory_ids=[target.id],
-        content="checked",
-        evidence_refs=[first],
-        evidence_ref_resolver=unavailable,
-    ))
-    assert refusal.code == "action_preflight.evidence_lookup_failed"
-    assert "retry" in refusal.message
 
 
 def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
@@ -259,14 +190,13 @@ def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
             store,
             prepared.target_memory_ids[0],
             content=prepared.content or "",
-            evidence_refs=list(prepared.evidence_refs),
         )
 
     after = store.get(target.id)
     assert after is not None
     assert not after.is_current
     assert after.attention_state() is Attention.ACTIVE
-    assert annotations_for(after)[0]["content"] == "historical correction verified"
+    assert active_annotations(after)[0]["content"] == "historical correction verified"
 
 
 def test_prepared_values_are_normalized_immutable_and_commit_exactly(
@@ -274,22 +204,17 @@ def test_prepared_values_are_normalized_immutable_and_commit_exactly(
 ) -> None:
     store = MemoryStore(tmp_path)
     target = store.remember("the worker polls every ten seconds").record
-    evidence = store.remember("the deployed config confirms ten seconds").record
-    raw_ref = f"  {evidence.id}  "
     prepared = _prepared(
         prepare_memory_action(
             MemoryActionIntent.ANNOTATE,
             store=store,
             target_memory_ids=[f"  {target.id}  "],
             content="  checked against current evidence  ",
-            evidence_refs=[raw_ref, raw_ref],
         )
     )
 
     assert prepared.target_memory_ids == (target.id,)
     assert prepared.content == "checked against current evidence"
-    # The typed reference is the whole reference; the wrapper is retired.
-    assert prepared.evidence_refs == (evidence.id,)
     with pytest.raises(FrozenInstanceError):
         prepared.content = "changed"  # type: ignore[misc]
 
@@ -306,14 +231,11 @@ def test_prepared_values_are_normalized_immutable_and_commit_exactly(
             store,
             prepared.target_memory_ids[0],
             content=prepared.content,
-            evidence_refs=list(prepared.evidence_refs),
         )
     stored = store.get(target.id)
     assert stored is not None
     assert stored.metadata["annotations"][0]["content"] == prepared.content
-    assert stored.metadata["annotations"][0]["evidence_refs"] == list(
-        prepared.evidence_refs
-    )
+    assert stored.metadata["annotations"][0]["citations"] == []
 
 
 def test_remember_preparation_carries_resolved_workspace_and_origin(tmp_path: Path) -> None:
@@ -424,7 +346,6 @@ def test_merge_rechecks_workspace_attribution_inside_commit_lock(tmp_path: Path)
             list(prepared.target_memory_ids),
             reason=prepared.correction_reason or "",
             winner=winner,
-            evidence_refs=list(prepared.evidence_refs),
         )
 
 
@@ -443,33 +364,6 @@ def test_supersede_refuses_non_string_replacement_content(tmp_path: Path) -> Non
     )
 
     assert result.code == "action_preflight.invalid_content"
-
-
-def test_commit_rechecks_stale_corpus_evidence(tmp_path: Path) -> None:
-    store = MemoryStore(tmp_path)
-    target = store.remember("active target").record
-    evidence = corp_ref('current')
-    available = {evidence}
-    prepared = _prepared(
-        prepare_memory_action(
-            MemoryActionIntent.ANNOTATE,
-            store=store,
-            target_memory_ids=[target.id],
-            content="checked",
-            evidence_refs=[evidence],
-            evidence_ref_resolver=lambda ref: ref if ref in available else None,
-        )
-    )
-    available.clear()
-
-    with pytest.raises(CorrectionError, match="evidence became unavailable"):
-        annotate_record(
-            store,
-            prepared.target_memory_ids[0],
-            content=prepared.content or "",
-            evidence_refs=list(prepared.evidence_refs),
-            evidence_ref_resolver=lambda ref: ref if ref in available else None,
-        )
 
 
 def test_every_public_agent_mutation_adapter_prepares_its_request() -> None:
@@ -547,14 +441,12 @@ def test_imported_memory_admits_annotation_and_refuses_owned_rewrites(
             store=store,
             target_memory_ids=[imported.id],
             content="checked against the ledger format doc",
-            evidence_refs=[evidence.id],
         )
     )
     committed = annotate_record(
         store,
         ready.target_memory_ids[0],
         content=ready.content,
-        evidence_refs=list(ready.evidence_refs),
     )
     assert committed["target_id"] == imported.id
 

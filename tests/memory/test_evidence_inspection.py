@@ -96,8 +96,11 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
     payload = inspect_evidence(record.id, store=store)
 
     assert payload['lane'] == 'owned_memory'
+    assert payload['id'] == record.id
     assert payload['record']['id'] == record.id
     assert not {'tags', 'zone', 'code_anchors'} & payload['record'].keys()
+    assert not {'memory_id', 'reference', 'kind', 'evidence_refs'} & payload['record'].keys()
+    assert payload['record']['provenance'] == {}
     assert payload['record']['content'] == 'inspectable memory'
     assert payload['record']['facet_posteriors']['decision'] == pytest.approx(0.95)
     assert payload['record']['classifier_version'] == 'test-clf'
@@ -197,13 +200,19 @@ def test_owned_inspection_walks_supersession_chain_both_ways(tmp_path):
     assert original_view['lineage']['chain_head'] == winner.id
 
 
-def test_inspection_is_read_only(tmp_path):
+def test_inspection_is_read_only(tmp_path, canonical_store_authority):
+    from daecore.memory.correction import annotate_record
+    from daecore.memory.schema import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
+
     store = MemoryStore(_config(tmp_path))
     record = _remember_typed(store, 'read only proof', ['constraint'])
+    annotate_record(store, record.id, content='A separate note.', runtime='test')
     before = store.get(record.id).to_dict()
     events_before = len(store.list_events())
 
-    inspect_evidence(record.id, store=store)
+    detail = inspect_evidence(record.id, store=store)
+    assert [note['content'] for note in detail['annotations']['active']] == ['A separate note.']
+    assert not {ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY} & detail['record']['metadata'].keys()
 
     assert store.get(record.id).to_dict() == before
     assert len(store.list_events()) == events_before
@@ -342,7 +351,10 @@ def test_corpus_inspection_returns_exact_occurrence_and_context(_index_conn):
     payload = inspect_evidence(target_id, index_conn=conn)
 
     assert payload['lane'] == 'source_projection'
+    assert payload['id'] == target_id
     occurrence = payload['occurrence']
+    assert occurrence['id'] == target_id
+    assert not {'chunk_id', 'reference', 'kind'} & occurrence.keys()
     assert occurrence['content'] == 'exact occurrence text'
     assert occurrence['identities']['passage_content_hash'] == 'a1' * 32
     assert occurrence['facet_posteriors'] == {'decision': 0.9}

@@ -293,11 +293,8 @@ def _memory_record_facts(
 ) -> dict[str, Any]:
     """Count only the content-free facts the public report publishes."""
     from daecore.evidence_identity import EvidenceKind, parse_canonical
-    from daecore.memory.correction import (
-        SAC_CORRECTION_PROVENANCE_KEY,
-        annotations_for,
-    )
-    from daecore.memory.schema import has_complete_facet_stamp
+    from daecore.memory.correction import SAC_CORRECTION_PROVENANCE_KEY
+    from daecore.memory.schema import ANNOTATIONS_KEY, has_complete_facet_stamp
 
     owned = {
         'records': 0,
@@ -359,7 +356,7 @@ def _memory_record_facts(
             history['retired_revisions'] += 1
             if record.superseded_by:
                 history['retired_with_successor'] += 1
-        if annotations_for(record):
+        if (record.metadata or {}).get(ANNOTATIONS_KEY):
             history['annotated_records'] += 1
         if not has_complete_facet_stamp(
             record.content_types,

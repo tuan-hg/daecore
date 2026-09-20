@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime
 from typing import Any
 
@@ -45,6 +46,13 @@ def make_record(
             'imported:codex',
         )
         metadata.setdefault('_daecore_source_kind', 'codex')
+        # Every real mirror carries the hash of the passage it reflects; a
+        # citation to a mirror binds it, so a fixture without one is a state
+        # the importer cannot produce.
+        metadata.setdefault(
+            '_daecore_chunk_hash',
+            'sha256:' + hashlib.sha256(content.encode('utf-8')).hexdigest(),
+        )
         overrides['metadata'] = metadata
     default_id = (
         imp_ref(content)

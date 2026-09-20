@@ -11,6 +11,7 @@ from daecore.memory.search import MemorySearchHit
 from daecore.retrieval import context_composer as composer
 from daecore.retrieval.presentation import FOCUS_VALUES
 from daecore.server.packets import RecallPacket
+from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
 from tests._helpers.recall_packet import packaged
 from tests._helpers.records import make_record
@@ -26,7 +27,7 @@ def _bundle(items, focus='general'):
 @pytest.mark.parametrize('metadata', [
     None,
     {},
-    {'annotations_summary': [{'content': 'Related context.', 'event_id': evt_ref('note')}]},
+    {'annotations_summary': [make_annotation('Related context.', event_id=evt_ref('note'))]},
     {'lifecycle': {'attention': 'dormant', 'dormant_at': '2020-01-01T00:00:00Z',
                    'credited_deliveries': 0}},
 ], ids=['empty', 'complete', 'additive-note', 'long-dormant-unused'])
@@ -103,11 +104,15 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
 def test_note_text_is_dropped_before_source_labels_without_changing_evidence():
     items = [{'memory_id': mem_ref(str(i)), 'text': f'Exact body {i}.',
               'source_path': f'source-{i}.md',
-              'annotations_summary': [{'content': '\\"\n' * 170} for _ in range(16)]}
+              'annotations_summary': [{'content': '\\"\n' * 170, 'event_id': evt_ref(f'{i}-{n}'),
+                                       'at': f'2026-09-{n + 1:02d}T00:00:00Z'} for n in range(16)]}
              for i in range(3)]
     packet = packaged(_bundle(items))
     assert packet['metadata_omitted'] is True
-    assert any('annotations' not in item for item in packet['items'])
+    # Note text goes first, but the disclosure header never leaves.
+    assert all(item['annotations']['total'] == 16 for item in packet['items'])
+    assert all(item['annotations']['hint'] == 'More notes; inspect.' for item in packet['items'])
+    assert any(item['annotations']['items'] == [] for item in packet['items'])
     assert [item['source_path'] for item in packet['items']] == [item['source_path'] for item in items]
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
     for item in packet['items']:
@@ -119,18 +124,18 @@ def test_note_text_is_dropped_before_source_labels_without_changing_evidence():
 @pytest.mark.parametrize('focus', ['general', 'trap'])
 def test_history_displays_only_the_returned_versions_notes_and_corrections(historical_correction, focus):
     version = {'memory_id': mem_ref('historical'), 'text': 'Earlier exact words.',
-               'annotations_summary': [{'content': 'Note on the earlier words.'}]}
+               'annotations_summary': [make_annotation('Note on the earlier words.')]}
     if historical_correction:
         version['correction'] = {'corrected_memory_id': mem_ref('earliest'), 'reason': 'Earlier reason.'}
     bundle = _bundle([{
         'memory_id': mem_ref('current'), 'text': '', 'historical_versions': [version],
-        'annotations_summary': [{'content': 'Note on the current words.'}],
+        'annotations_summary': [make_annotation('Note on the current words.')],
         'correction': {'corrected_memory_id': mem_ref('not-returned'), 'reason': 'Current reason.'},
     }], focus=focus)
     packet = packaged(bundle)
     slot = packet['items'][0]
     assert 'annotations' not in slot and 'correction' not in slot
-    assert slot['versions'][0]['annotations'] == ['Note on the earlier words.']
+    assert slot['versions'][0]['annotations'] == {'total': 1, 'items': [{'content': 'Note on the earlier words.'}]}
     assert ('replace earlier memories' in packet['inspection_hint']) is historical_correction
     if historical_correction:
         assert slot['versions'][0]['correction'] == {'replaces': [mem_ref('earliest')], 'reason': 'Earlier reason.'}

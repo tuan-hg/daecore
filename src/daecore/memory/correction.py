@@ -29,9 +29,21 @@ from functools import cache
 from typing import Any
 
 from daecore.evidence_identity import EvidenceKind, mint
-from daecore.memory.action_preflight import (
-    MemoryActionValidationError,
-    ensure_evidence_refs_available,
+from daecore.memory.annotations import (
+    AnnotationError,
+    active_annotations,
+    build_note_entry,
+    citation_bindings,
+    stale_annotations,
+)
+from daecore.memory.citations import (
+    apply_citation_delta,
+    correction_exclusive_citations,
+    rebind_note_citation_entries,
+    refuse_retired_targets,
+    resolve_citation_entries,
+    resolve_note_citation_entries,
+    resolve_reason_citation_entries,
 )
 from daecore.memory.coordinate_runtime import correction_rights
 from daecore.memory.schema import (
@@ -42,9 +54,11 @@ from daecore.memory.schema import (
     MemoryEventType,
     MemoryRecord,
     format_time,
+    memory_event_id,
     parse_time,
     utc_now,
 )
+from daecore.memory.schema import annotation_revision as annotation_revision_of
 
 # Authorship chain lives in metadata: no current reader filters on it.
 # — revert keys off `correction_id`, authority is trivial — so a first-class
@@ -83,19 +97,62 @@ class CorrectionError(ValueError):
     target, source-anchored class, or unknown correction."""
 
 
-def _recheck_evidence_refs(
-    get_record: Callable[[str], MemoryRecord | None],
-    evidence_refs: list[str] | None,
-    evidence_ref_resolver: Any | None,
-) -> None:
-    try:
-        ensure_evidence_refs_available(
-            {ref: get_record(ref) for ref in evidence_refs or ()},
-            evidence_refs,
-            evidence_ref_resolver,
-        )
-    except MemoryActionValidationError as exc:
-        raise CorrectionError(str(exc)) from exc
+def _cite_winner(
+    winner: MemoryRecord | None,
+    citations: tuple[Any, ...],
+    *,
+    store: Any,
+    corpus_resolver: Any | None,
+    correction_id: str,
+    runtime: str | None,
+    session: str | None,
+    model: str | None,
+    now: datetime,
+    retired: frozenset[str] = frozenset(),
+) -> list[MemoryEvent]:
+    """Attach the body citations a correction supplies to its winner, in its commit.
+
+    A replacement starts with exactly the citations the caller supplied;
+    nothing is inherited from the records it corrects. A reused winner
+    receives them inside the correction transaction only, so a refused or
+    failed correction leaves its existing citations untouched. ``retired``
+    names the records this correction retires: targets resolve against
+    committed rows, which still show them current, so they are refused here.
+    """
+    if not citations:
+        return []
+    if winner is None:
+        raise CorrectionError('the record to cite from is no longer in the store; refusing the correction')
+    entries = resolve_citation_entries(
+        citations, source_record=winner, store=store, corpus_resolver=corpus_resolver, now=now,
+    )
+    refuse_retired_targets(entries, retired)
+    return [apply_citation_delta(
+        winner, operation='correction', added=entries,
+        client=runtime, model=model, session=session, now=now, correction_id=correction_id,
+    )]
+
+
+def _uncite_winner(
+    store: Any,
+    winner: MemoryRecord,
+    *,
+    correction_id: str,
+    runtime: str | None,
+    session: str | None,
+    model: str | None,
+    now: datetime,
+) -> tuple[list[MemoryEvent], list[str]]:
+    """Remove from a surviving winner only the citations this correction alone introduced."""
+    history = store.subject_events_for_record(winner.id)
+    exclusive = correction_exclusive_citations(winner, history, correction_id=correction_id)
+    if not exclusive:
+        return [], []
+    event = apply_citation_delta(
+        winner, operation='revert', added=[], removed=exclusive,
+        client=runtime, model=model, session=session, now=now, correction_id=correction_id,
+    )
+    return [event], exclusive
 
 
 def is_source_anchored(record: MemoryRecord) -> bool:
@@ -225,7 +282,7 @@ def apply_supersession_fields(
     validity interval is not one of them.
 
     ``winner=None`` is a pure retire: the interval closes without claiming a
-    successor. A replacement also names its successor.
+    successor. A replacement sets both successor fields.
     """
     target.invalid_at = now
     target.superseded_by = winner.id if winner is not None else None
@@ -266,6 +323,10 @@ def _commit_correction_under_lock(
         # one mutable object for this transaction; unrelated bodies stay unread.
         get_record = cache(store._backend.get_record)
         events, result, changed = mutate(get_record, now or utc_now())
+        # The no-op decision still needs the fresh, locked read above; it does
+        # not need a write transaction once every precondition has passed.
+        if not events and not changed:
+            return result
         # Defensive dedup: a closure may report the same record twice (e.g. a
         # target that is also the cycle-back winner in a pathological chain).
         changed = list({id(record): record for record in changed}.values())
@@ -316,8 +377,9 @@ def supersede_record(
     runtime: str | None = None,
     session: str | None = None,
     model: str | None = None,
-    evidence_refs: list[str] | None = None,
-    evidence_ref_resolver: Any | None = None,
+    citations: tuple[Any, ...] = (),
+    reason_citations: tuple[Any, ...] = (),
+    corpus_resolver: Any | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Retire ``target_id`` from recall, losslessly and reversibly.
@@ -329,11 +391,17 @@ def supersede_record(
     revert retires exactly that replacement and never a bystander.
 
     ``activate_winner`` closes the replace crash-window: the caller mints the
-    replacement with a pending-winner owner so a crash
+    replacement with a pending-winner fence so a crash
     before this commit leaves it out of recall, then sets ``activate_winner`` so
     THIS commit flips the pending winner to ACTIVE in the SAME write that hides
-    the target — recall never sees both. The flip is gated on the pending-winner owner,
+    the target — recall never sees both. The flip is gated on the pending marker,
     so it never activates a pre-existing record ``new_content`` collapsed onto.
+
+    ``citations`` are the winner's body citations, attached in this commit;
+    ``reason_citations`` are the evidence for the reason and live on the
+    ``SUPERSEDED`` event. Both are :class:`~daecore.memory.citations.CitationInput`
+    tuples resolved under the commit lock, so an unusable one refuses the
+    whole correction with nothing written.
 
     Refuses missing/already-superseded targets and source-anchored classes.
     Emits one rich ``SUPERSEDED`` event carrying ``correction_id`` and the revert
@@ -349,12 +417,17 @@ def supersede_record(
 
     if winner is not None and winner.id == target_id:
         raise CorrectionError('a record cannot supersede itself')
+    if citations and winner is None:
+        raise CorrectionError('a retire has no replacement body to cite from')
 
     correction_id = new_correction_id()
     winner_id = winner.id if winner is not None else None
 
     def _mutate(get_record, now):
-        _recheck_evidence_refs(get_record, evidence_refs, evidence_ref_resolver)
+        reason_entries = resolve_reason_citation_entries(
+            reason_citations, correction_id=correction_id, reason=reason,
+            store=store, corpus_resolver=corpus_resolver, now=now,
+        )
         # Re-read + validate the target INSIDE the commit lock so the precondition
         # is authoritative against a concurrent supersede/forget, not stale.
         target = get_record(target_id)
@@ -385,11 +458,13 @@ def supersede_record(
                 and not fresh_winner.is_current
                 and fresh_winner.pending_winner_for == target.id
             ):
-                # The replacement was minted with a pending owner so a crash
-                # before this commit kept it out of recall. Activate it in the SAME
-                # write that hides the target — recall never sees both — and drop
-                # pending owner now the correction has completed. A pre-existing
-                # record has no such owner and is never resurrected here.
+                # The replacement was minted fenced by `pending_winner_for`, so a
+                # crash before this commit left it unreachable AND distinguishable
+                # from a deliberate retire. Activate it in the SAME write that
+                # hides the target — recall never sees both — and clear the fence
+                # now the correction has completed. Gated on the fence naming this
+                # target, so a pre-existing record new_content collapsed onto is
+                # never resurrected here.
                 fresh_winner.invalid_at = None
                 fresh_winner.superseded_by = None
                 fresh_winner.pending_winner_for = None
@@ -413,6 +488,11 @@ def supersede_record(
                     'at': format_time(now),
                 }
             fresh_winner.metadata = wmeta
+        citation_events = _cite_winner(
+            fresh_winner, citations, store=store, corpus_resolver=corpus_resolver,
+            correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
+            retired=frozenset({target.id}),
+        )
         append_author(target, build_author_entry(
             runtime=runtime, session=session, model=model, action='superseded',
             now=now, correction_id=correction_id,
@@ -429,7 +509,7 @@ def supersede_record(
                 'replacement_created': bool(winner_id is not None and winner_created),
                 'winner_activated': winner_activated,
                 'snapshot': snapshot,
-                'evidence_refs': list(evidence_refs or []),
+                'reason_citations': reason_entries,
                 'client': runtime,
                 'model': model,
                 'session': session,
@@ -444,7 +524,7 @@ def supersede_record(
         # A replacement carries the back-links and activation change; a pure
         # retirement changes only its target.
         changed = [target] if fresh_winner is None else [target, fresh_winner]
-        return [event], result, changed
+        return [event, *citation_events], result, changed
 
     result = _commit_correction_under_lock(store, _mutate, now=now)
     return result
@@ -465,8 +545,9 @@ def merge_records(
     runtime: str | None = None,
     session: str | None = None,
     model: str | None = None,
-    evidence_refs: list[str] | None = None,
-    evidence_ref_resolver: Any | None = None,
+    citations: tuple[Any, ...] = (),
+    reason_citations: tuple[Any, ...] = (),
+    corpus_resolver: Any | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Merge ≥2 memories into one winner — supersede every target in favour of a
@@ -484,7 +565,7 @@ def merge_records(
     merge). ``winner_created`` / ``activate_winner`` carry the same crash-window
     semantics as :func:`supersede_record`: the caller mints the winner HIDDEN, and
     this commit flips it ACTIVE in the same write that hides the targets, gated on
-    the pending-winner owner so a pre-existing record ``new_content`` collapsed onto is
+    the pending marker so a pre-existing record ``new_content`` collapsed onto is
     never resurrected or marked.
 
     Refuses missing / already-retired / source-anchored targets. Emits one
@@ -508,7 +589,10 @@ def merge_records(
     winner_id = winner.id
 
     def _mutate(get_record, now):
-        _recheck_evidence_refs(get_record, evidence_refs, evidence_ref_resolver)
+        reason_entries = resolve_reason_citation_entries(
+            reason_citations, correction_id=correction_id, reason=reason,
+            store=store, corpus_resolver=corpus_resolver, now=now,
+        )
         fresh_winner = _require_correction_winner(
             winner, get_record(winner_id), target_ids=set(targets), activate=activate_winner,
         )
@@ -542,37 +626,7 @@ def merge_records(
                 "merge targets have different workspace attributions"
             )
 
-        # All validated — hide each target and emit its SUPERSEDED event (carrying
-        # its own pre-mutation snapshot, captured BEFORE the field mutation).
-        events: list[MemoryEvent] = []
-        for target in resolved:
-            snapshot = capture_snapshot(target)
-            apply_supersession_fields(target, fresh_winner, now=now)
-            append_author(target, build_author_entry(
-                runtime=runtime, session=session, model=model, action='superseded',
-                now=now, correction_id=correction_id,
-            ))
-            events.append(MemoryEvent(
-                record_id=target.id,
-                event_type=MemoryEventType.SUPERSEDED,
-                created_at=now,
-                reason=reason,
-                metadata={
-                    'correction_id': correction_id,
-                    'target_id': target.id,
-                    'winner_id': winner_id,
-                    'merge': True,
-                    'merge_targets': list(targets),
-                    'replacement_created': bool(winner_created),
-                    'snapshot': snapshot,
-                    'evidence_refs': list(evidence_refs or []),
-                    'client': runtime,
-                    'model': model,
-                    'session': session,
-                },
-            ))
-
-        # Winner side: activate the hidden mint (gated on the pending-winner owner, so a
+        # Winner side: activate the hidden mint (gated on the pending marker, so a
         # pre-existing record new_content collapsed onto is never resurrected), then
         # stamp the merge marker + multi-valued provenance.
         winner_activated = False
@@ -600,6 +654,42 @@ def merge_records(
                 'at': format_time(now),
             }
         fresh_winner.metadata = wmeta
+
+        # All validated — hide each target and emit its SUPERSEDED event (carrying
+        # its own pre-mutation snapshot, captured BEFORE the field mutation).
+        events: list[MemoryEvent] = []
+        for target in resolved:
+            snapshot = capture_snapshot(target)
+            apply_supersession_fields(target, fresh_winner, now=now)
+            append_author(target, build_author_entry(
+                runtime=runtime, session=session, model=model, action='superseded',
+                now=now, correction_id=correction_id,
+            ))
+            events.append(MemoryEvent(
+                record_id=target.id,
+                event_type=MemoryEventType.SUPERSEDED,
+                created_at=now,
+                reason=reason,
+                metadata={
+                    'correction_id': correction_id,
+                    'target_id': target.id,
+                    'winner_id': winner_id,
+                    'merge': True,
+                    'merge_targets': list(targets),
+                    'replacement_created': bool(winner_created),
+                    'winner_activated': winner_activated,
+                    'snapshot': snapshot,
+                    'reason_citations': reason_entries,
+                    'client': runtime,
+                    'model': model,
+                    'session': session,
+                },
+            ))
+        events.extend(_cite_winner(
+            fresh_winner, citations, store=store, corpus_resolver=corpus_resolver,
+            correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
+            retired=frozenset(targets),
+        ))
 
         result = {
             'correction_id': correction_id,
@@ -657,11 +747,14 @@ def revert_correction(
     EVERY merged target and retires the consolidated winner as a pure retire (it
     has no single predecessor to point back at).
 
-    Restores the TARGET exactly to its pre-supersession state. It does not unwind
-    winner-side write residue (the back-link added to a replacement's
-    ``linked_memory_ids``, or reinforcement side effects when ``new_content``
-    collapsed onto an existing record) — acceptable because ``linked_memory_ids``
-    is not a recall filter and a cycled-back replacement is itself retired."""
+    Restores the TARGET exactly to its pre-supersession state. A winner that
+    survives the revert (``new_content`` collapsed onto an existing record)
+    keeps everything except the citations this correction alone introduced;
+    a citation history that no longer replays refuses the whole revert. It
+    does not unwind other winner-side residue (the back-link added to a
+    replacement's ``linked_memory_ids``, or reinforcement side effects) —
+    acceptable because ``linked_memory_ids`` is not a recall filter and a
+    cycled-back replacement is itself retired."""
 
     events = _find_supersession_events(store, correction_id)
     if not events:
@@ -729,23 +822,34 @@ def revert_correction(
             now=now, correction_id=correction_id,
         ))
         changed = [target]
-        if cycle_back_winner:
-            winner = get_record(winner_id)
-            # Cycle back only a replacement THIS correction authored (marked at
-            # supersede time). Guards the rare case where new_content collapsed onto
-            # a pre-existing record — that shared record must not be retired here.
-            if (
-                winner is not None
-                and winner.is_current
-                and (winner.metadata or {}).get(SAC_REPLACEMENT_MARKER) == target.id
-            ):
-                # Cycle the authored replacement back out of recall, pointing at the
-                # restored original (lossless — the replacement is retired, not deleted).
-                apply_supersession_fields(winner, target, now=now)
-                append_author(winner, build_author_entry(
-                    runtime=runtime, session=session, model=model, action='reverted',
-                    now=now, correction_id=correction_id,
-                ))
+        citation_events: list[MemoryEvent] = []
+        citations_removed: list[str] = []
+        winner = get_record(winner_id) if winner_id else None
+        # Cycle back only a replacement THIS correction authored (marked at
+        # supersede time). Guards the rare case where new_content collapsed onto
+        # a pre-existing record — that shared record must not be retired here.
+        if (
+            cycle_back_winner
+            and winner is not None
+            and winner.is_current
+            and (winner.metadata or {}).get(SAC_REPLACEMENT_MARKER) == target.id
+        ):
+            # Cycle the authored replacement back out of recall, pointing at the
+            # restored original (lossless — the replacement is retired, not deleted).
+            apply_supersession_fields(winner, target, now=now)
+            append_author(winner, build_author_entry(
+                runtime=runtime, session=session, model=model, action='reverted',
+                now=now, correction_id=correction_id,
+            ))
+            changed.append(winner)
+        elif winner is not None and winner.is_current:
+            # The winner outlives the correction; only the citations it alone
+            # introduced leave with it.
+            citation_events, citations_removed = _uncite_winner(
+                store, winner, correction_id=correction_id,
+                runtime=runtime, session=session, model=model, now=now,
+            )
+            if citations_removed:
                 changed.append(winner)
         event_out = MemoryEvent(
             record_id=target.id,
@@ -772,8 +876,9 @@ def revert_correction(
             'restored_current': target.is_current,
             'replacement_retired': cycle_back_winner,
             'winner_id': winner_id,
+            'citations_removed': citations_removed,
         }
-        return [event_out], result, changed
+        return [event_out, *citation_events], result, changed
 
     return _commit_correction_under_lock(store, _mutate, now=now)
 
@@ -878,6 +983,7 @@ def _revert_merge(
         # bystander new_content collapsed onto (unmarked) is left untouched, exactly
         # as the single path guards its cycle-back with SAC_REPLACEMENT_MARKER.
         winner_retired = False
+        citations_removed: list[str] = []
         if winner_id:
             winner = get_record(winner_id)
             prov = (winner.metadata or {}).get(SAC_CORRECTION_PROVENANCE_KEY) if winner else None
@@ -894,9 +1000,17 @@ def _revert_merge(
                     now=now, correction_id=correction_id,
                 ))
                 winner_retired = True
+            elif winner is not None and winner.is_current:
+                # A bystander the consolidated body collapsed onto survives; only
+                # the citations this merge alone introduced leave with it.
+                citation_events, citations_removed = _uncite_winner(
+                    store, winner, correction_id=correction_id,
+                    runtime=runtime, session=session, model=model, now=now,
+                )
+                events_out.extend(citation_events)
 
         changed = list(resolved)
-        if winner_retired:
+        if winner_retired or citations_removed:
             changed.append(winner)
         result = {
             'correction_id': correction_id,
@@ -913,6 +1027,7 @@ def _revert_merge(
             'replacement_retired': winner_retired,
             'winner_id': winner_id,
             'mode': 'merge',
+            'citations_removed': citations_removed,
         }
         return events_out, result, changed
 
@@ -923,23 +1038,12 @@ def _revert_merge(
 # Annotate (additive context)
 # --------------------------------------------------------------------------
 
-def annotations_for(record: MemoryRecord) -> list[dict[str, Any]]:
-    # The schema is closed and the only nested mutable field is evidence_refs.
-    # Copy that shape directly instead of recursively walking every immutable
-    # string on each recall hit or whole-store report.
-    return [
-        {**entry, 'evidence_refs': list(entry['evidence_refs'])}
-        for entry in (record.metadata or {}).get(ANNOTATIONS_KEY) or []
-    ]
-
-
-def _append_annotation(record: MemoryRecord, entry: dict[str, Any]) -> None:
-    chain = annotations_for(record)
-    chain.append(entry)
-    if len(chain) > ANNOTATIONS_CAP:
-        chain = chain[-ANNOTATIONS_CAP:]
+def _set_active_annotations(record: MemoryRecord, entries: list[dict[str, Any]]) -> None:
     meta = dict(record.metadata or {})
-    meta[ANNOTATIONS_KEY] = chain
+    if entries:
+        meta[ANNOTATIONS_KEY] = entries
+    else:
+        meta.pop(ANNOTATIONS_KEY, None)
     record.metadata = meta
 
 
@@ -969,28 +1073,7 @@ def correction_summary(record: MemoryRecord) -> dict[str, Any] | None:
     return summary
 
 
-def annotate_record(
-    store: Any,
-    target_id: str,
-    *,
-    content: str,
-    evidence_refs: list[str] | None = None,
-    runtime: str | None = None,
-    session: str | None = None,
-    model: str | None = None,
-    evidence_ref_resolver: Any | None = None,
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    """Append context to a coherent memory without rewriting its content.
-
-    Denormalises a capped entry onto the record (so recall surfaces it O(1)) and
-    appends an ``ANNOTATED`` audit event. Content, lifecycle, facet confidence,
-    and ranking are deliberately untouched — a memory that is *wrong* is fixed
-    with supersede, not nudged. Owned ``mem_`` and imported ``imp_`` records may
-    receive notes; an imported note is local context and never rewrites its
-    source-owned content. Corpus ``corp_`` evidence changes at its source and is
-    not an annotation target, though it may be cited through ``evidence_refs``.
-    """
+def _note_content(content: str | None) -> str:
     content = (content or '').strip()
     if not content:
         raise CorrectionError('annotate requires non-empty content')
@@ -998,29 +1081,119 @@ def annotate_record(
         raise CorrectionError(
             f'annotation content exceeds {ANNOTATION_CONTENT_MAX} characters'
         )
+    return content
+
+
+def _annotation_target(get_record: Callable[[str], MemoryRecord | None], target_id: str) -> MemoryRecord:
+    """The note's parent, read under the commit lock and checked for eligibility."""
+    target = get_record(target_id)
+    if target is None:
+        raise CorrectionError(f'annotate target {target_id!r} not found')
+    from daecore.sync.consent import imported_record_is_eligible
+
+    if not imported_record_is_eligible(target):
+        raise CorrectionError(
+            f'{target_id!r} belongs to a disconnected native source'
+        )
+    if is_annotate_denied(target):
+        raise CorrectionError(
+            f'{target_id!r} is source-anchored ({target.origin.value}); its '
+            'content re-syncs from a source document, so an annotation would be '
+            'lost on reindex — cite the source from a note on owned memory instead'
+        )
+    return target
+
+
+def _active_note(
+    target: MemoryRecord, annotation_event_id: str, *, revision: str,
+) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
+    """Locate one active note by its creation pointer and check its revision."""
+    active = active_annotations(target)
+    for index, entry in enumerate(active):
+        if entry['event_id'] == annotation_event_id:
+            if entry['revision'] != revision:
+                raise AnnotationError(
+                    'annotation_revision_stale',
+                    f'note {annotation_event_id} on {target.id} has moved on; inspect the '
+                    'memory for its current revision and retry',
+                )
+            return active, index, entry
+    if any(entry['event_id'] == annotation_event_id for entry in stale_annotations(target)):
+        raise AnnotationError(
+            'annotation_stale',
+            f'note {annotation_event_id} describes an earlier body of {target.id} and is '
+            'retained history, not editable; add a new note for the current body',
+        )
+    raise AnnotationError(
+        'annotation_unknown', f'{annotation_event_id} is not an active note of {target.id}',
+    )
+
+
+def _note_result(target: MemoryRecord, outcome: str, entry: dict[str, Any] | None, active_count: int) -> dict[str, Any]:
+    return {
+        'target_id': target.id,
+        'outcome': outcome,
+        'annotation_event_id': entry['event_id'] if entry else None,
+        'annotation_revision': entry['revision'] if entry else None,
+        'annotation_count': active_count,
+    }
+
+
+def _require_annotation_room(target: MemoryRecord, active: list[dict[str, Any]]) -> None:
+    if len(active) >= ANNOTATIONS_CAP:
+        raise AnnotationError(
+            'annotation_capacity',
+            f'{target.id} already carries {ANNOTATIONS_CAP} active notes; edit or '
+            'withdraw one before adding another',
+        )
+
+
+def annotate_record(
+    store: Any,
+    target_id: str,
+    *,
+    content: str,
+    citations: tuple[Any, ...] = (),
+    corpus_resolver: Any | None = None,
+    runtime: str | None = None,
+    session: str | None = None,
+    model: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Add one note to a coherent memory without rewriting its content.
+
+    The note is a bounded projection on the record (so recall surfaces it
+    O(1)) of one ``ANNOTATED`` event that owns it; the event's identity is
+    the note's pointer for later edits and its revision is derived from that
+    event. ``citations`` belong to the note only and are resolved under the
+    commit lock with the note text as their source. A note identical in text
+    and citation bindings to an active one is reported ``unchanged`` with no
+    new event; the seventeenth active note is refused, never evicted.
+    Content, lifecycle, facet confidence, and ranking are untouched.
+    """
+    content = _note_content(content)
 
     def _mutate(get_record, now):
-        _recheck_evidence_refs(get_record, evidence_refs, evidence_ref_resolver)
-        # Read + mutate the target under the commit lock so a concurrent supersede
-        # (or another annotate) is never clobbered by a stale whole-record write —
-        # the same hazard the supersede/revert atomic commit closes.
-        target = get_record(target_id)
-        if target is None:
-            raise CorrectionError(f'annotate target {target_id!r} not found')
-        from daecore.sync.consent import imported_record_is_eligible
-
-        if not imported_record_is_eligible(target):
-            raise CorrectionError(
-                f'{target_id!r} belongs to a disconnected native source'
-            )
-        if is_annotate_denied(target):
-            raise CorrectionError(
-                f'{target_id!r} is source-anchored ({target.origin.value}); its '
-                'content re-syncs from a source document, so an annotation would be '
-                'lost on reindex — reference the source via evidence_refs instead'
-            )
+        target = _annotation_target(get_record, target_id)
+        active = active_annotations(target)
+        # Distinct text cannot be an unchanged note. Refuse a full set before
+        # reading its citation targets; equal text still needs fresh bindings
+        # to establish whether the request is genuinely unchanged.
+        if not any(entry['content'] == content for entry in active):
+            _require_annotation_room(target, active)
         agent_client = (runtime or '').strip() or None
         agent_session = (session or '').strip() or None
+        event_id = memory_event_id()
+        revision = annotation_revision_of(event_id)
+        entries = resolve_note_citation_entries(
+            citations, annotation_event_id=event_id, revision=revision, content=content,
+            store=store, corpus_resolver=corpus_resolver, now=now,
+        )
+        requested = citation_bindings(entries)
+        for entry in active:
+            if entry['content'] == content and citation_bindings(entry['citations']) == requested:
+                return [], _note_result(target, 'unchanged', entry, len(active)), []
+        _require_annotation_room(target, active)
         event = MemoryEvent(
             record_id=target.id,
             event_type=MemoryEventType.ANNOTATED,
@@ -1028,30 +1201,26 @@ def annotate_record(
             # Event reasons are system-authored summaries. The caller's exact
             # note stays in typed metadata and cannot masquerade as one.
             reason='annotation added',
+            event_id=event_id,
             metadata={
                 'content': content,
-                'evidence_refs': list(evidence_refs or []),
+                'citations': entries,
+                'revision': revision,
                 'client': agent_client,
                 'model': model,
                 'session': agent_session,
             },
         )
-        _append_annotation(target, {
-            'event_id': event.event_id,
-            'content': content,
-            'evidence_refs': list(evidence_refs or []),
-            'client': agent_client,
-            'model': model,
-            'at': format_time(now),
-        })
+        entry = build_note_entry(
+            event_id=event_id, revision=revision, content=content, citations=entries,
+            at=now, client=agent_client, model=model,
+        )
+        active.append(entry)
+        _set_active_annotations(target, active)
         # ``updated_at`` identifies a content revision, not every metadata
         # write. The note has its own timestamp; leaving the revision time
         # unchanged also prevents annotation from reordering retrieval history.
-        result = {
-            'target_id': target.id,
-            'annotation_count': len(annotations_for(target)),
-        }
-        return [event], result, [target]
+        return [event], _note_result(target, 'annotated', entry, len(active)), [target]
 
     return _commit_correction_under_lock(
         store,
@@ -1061,6 +1230,120 @@ def annotate_record(
     )
 
 
+def edit_annotation(
+    store: Any,
+    target_id: str,
+    *,
+    annotation_event_id: str,
+    annotation_revision: str,
+    content: str,
+    citations: tuple[Any, ...] | None = None,
+    corpus_resolver: Any | None = None,
+    runtime: str | None = None,
+    session: str | None = None,
+    model: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Author a new version of one active note.
+
+    The note keeps its pointer; the version chains to ``annotation_revision``
+    and a stale token refuses without partial change. ``citations`` of
+    ``None`` carries the current citations onto the new text only when every
+    cited quote still occurs exactly once in it; an empty tuple clears them;
+    a tuple replaces the whole set atomically. The original creator stays on
+    the creation event; the editor is attributed on this version.
+    """
+    content = _note_content(content)
+
+    def _mutate(get_record, now):
+        target = _annotation_target(get_record, target_id)
+        active, index, current = _active_note(target, annotation_event_id, revision=annotation_revision)
+        agent_client = (runtime or '').strip() or None
+        agent_session = (session or '').strip() or None
+        event_id = memory_event_id()
+        revision = annotation_revision_of(event_id)
+        if citations is None:
+            entries = rebind_note_citation_entries(
+                current['citations'], annotation_event_id=annotation_event_id,
+                revision=revision, content=content,
+            )
+        else:
+            entries = resolve_note_citation_entries(
+                citations, annotation_event_id=annotation_event_id, revision=revision,
+                content=content, store=store, corpus_resolver=corpus_resolver, now=now,
+            )
+        if current['content'] == content and citation_bindings(entries) == citation_bindings(current['citations']):
+            return [], _note_result(target, 'unchanged', current, len(active)), []
+        event = MemoryEvent(
+            record_id=target.id,
+            event_type=MemoryEventType.ANNOTATION_EDITED,
+            created_at=now,
+            reason='annotation edited',
+            event_id=event_id,
+            metadata={
+                'annotation_event_id': annotation_event_id,
+                'revision': revision,
+                'previous_revision': current['revision'],
+                'content': content,
+                'citations': entries,
+                'client': agent_client,
+                'model': model,
+                'session': agent_session,
+            },
+        )
+        entry = build_note_entry(
+            event_id=annotation_event_id, revision=revision, content=content, citations=entries,
+            at=now, client=agent_client, model=model,
+        )
+        active[index] = entry
+        _set_active_annotations(target, active)
+        return [event], _note_result(target, 'edited', entry, len(active)), [target]
+
+    return _commit_correction_under_lock(store, _mutate, now=now, enqueue_projection=False)
+
+
+def withdraw_annotation(
+    store: Any,
+    target_id: str,
+    *,
+    annotation_event_id: str,
+    annotation_revision: str,
+    runtime: str | None = None,
+    session: str | None = None,
+    model: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Remove one active note from the current view; its versions stay retained."""
+
+    def _mutate(get_record, now):
+        target = _annotation_target(get_record, target_id)
+        active, index, current = _active_note(target, annotation_event_id, revision=annotation_revision)
+        event_id = memory_event_id()
+        event = MemoryEvent(
+            record_id=target.id,
+            event_type=MemoryEventType.ANNOTATION_WITHDRAWN,
+            created_at=now,
+            reason='annotation withdrawn',
+            event_id=event_id,
+            metadata={
+                'annotation_event_id': annotation_event_id,
+                'revision': annotation_revision_of(event_id),
+                'previous_revision': current['revision'],
+                'client': (runtime or '').strip() or None,
+                'model': model,
+                'session': (session or '').strip() or None,
+            },
+        )
+        del active[index]
+        _set_active_annotations(target, active)
+        # A withdrawn note has no current version, so there is no revision to
+        # hand back: edit and withdraw both need an active one.
+        withdrawn = {'event_id': annotation_event_id, 'revision': None}
+        return [event], _note_result(target, 'withdrawn', withdrawn, len(active)), [target]
+
+    return _commit_correction_under_lock(store, _mutate, now=now, enqueue_projection=False)
+
+
 __all__ = [
     'AUTHORS_KEY',
     'CorrectionError',
@@ -1068,7 +1351,7 @@ __all__ = [
     'SAC_MERGE_MARKER',
     'SAC_REPLACEMENT_MARKER',
     'annotate_record',
-    'annotations_for',
+    'edit_annotation',
     'append_author',
     'apply_supersession_fields',
     'author_chain',
@@ -1081,4 +1364,5 @@ __all__ = [
     'new_correction_id',
     'revert_correction',
     'supersede_record',
+    'withdraw_annotation',
 ]

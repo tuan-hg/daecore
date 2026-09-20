@@ -9,8 +9,9 @@ import json
 from collections import Counter
 from typing import Any
 
+from daecore.memory.annotations import annotation_previews
 from daecore.memory.coordinates import governance
-from daecore.memory.correction import annotations_for, correction_summary
+from daecore.memory.correction import correction_summary
 from daecore.memory.policy import memory_context_filter_reason
 from daecore.memory.search import MemorySearchHit, score_memory
 from daecore.memory.store import MemoryStore
@@ -119,6 +120,7 @@ def _memory_item(
         'origin': record.origin.value,
         'origin_subtype': record.origin_subtype,
         'governance': governance(record.origin).value,
+        'corroboration_count': record.corroboration_count,
         'score': hit.score,
         'score_kind': score_kind,
         'linked_memory_ids': list(record.linked_memory_ids),
@@ -129,7 +131,7 @@ def _memory_item(
         'classifier_version': record.classifier_version,
         'tau_version': record.tau_version,
         'lifecycle': lifecycle,
-        'annotations_summary': annotations_for(record),
+        'annotations_summary': annotation_previews(record),
         # Winner-side correction provenance ("corrected mem_X: <reason>"), O(1)
         # from denormalized metadata; None unless this record superseded another.
         'correction': correction_summary(record),
@@ -243,6 +245,8 @@ def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
         'section_path': result.get('section_path'),
         'score': result.get('score'),
         'lifecycle': None,
+        # A source passage is not an assertion anyone can corroborate.
+        'corroboration_count': None,
         'evidence': result.get('evidence') or {
             'retrieval_pipeline': 'corpus_hybrid',
             'chunk_id': result.get('chunk_id'),
@@ -253,7 +257,8 @@ def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
     # order stay the upstream retrieval order rather than channel order.
     for key in ('fused_rank', 'hybrid_rank', 'score_kind', 'rerank_score',
                 'search_text_id', 'provenance', 'provenance_count', 'created_at',
-                'revised_at', 'usefulness_probability', 'selection_confident', 'served_from', 'served_to'):
+                'revised_at', 'usefulness_probability', 'selection_confident', 'served_from', 'served_to',
+                'corroboration_count'):
         if result.get(key) is not None:
             item[key] = result[key]
     return item

@@ -20,6 +20,7 @@ from daecore.memory.lifecycle import (
     TierMode,
     derive_lifecycle,
 )
+from daecore.memory.schema import ANNOTATIONS_CAP
 from daecore.memory.store import MemoryStore
 
 NOW = datetime(2026, 6, 24, tzinfo=UTC)
@@ -65,6 +66,9 @@ def test_concurrent_annotation_and_tier_writes_lose_no_events_or_state(
     tmp_path,
 ) -> None:
     iterations = 30
+    # A memory holds at most ANNOTATIONS_CAP active notes, so the annotator
+    # fills the ceiling while the pinner keeps flipping the tier past it.
+    notes = ANNOTATIONS_CAP
     store = MemoryStore(tmp_path)
     try:
         record = store.remember("a record with concurrent additive notes").record
@@ -74,7 +78,7 @@ def test_concurrent_annotation_and_tier_writes_lose_no_events_or_state(
         def annotator() -> None:
             try:
                 start.wait()
-                for index in range(iterations):
+                for index in range(notes):
                     annotate_record(
                         store,
                         record.id,
@@ -110,7 +114,7 @@ def test_concurrent_annotation_and_tier_writes_lose_no_events_or_state(
             event for event in events
             if event.event_type is MemoryEventType.ANNOTATED
         ]
-        assert len(annotations) == iterations
+        assert len(annotations) == notes
         # Whichever order the two writers interleaved in, the record must end
         # up storing exactly what its own ledger derives.
         assert _derived_matches_stored(

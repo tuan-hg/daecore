@@ -423,9 +423,6 @@
   "_embedder_providers",
   "_ensure_cuda_ready"
  ],
- "daecore.memory.action_preflight": [
-  "_resolve_evidence"
- ],
  "daecore.memory.engine": [
   "_get_write_classifier",
   "_write_classifier",

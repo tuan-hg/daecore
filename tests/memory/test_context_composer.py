@@ -204,18 +204,15 @@ class ContextComposerTests(unittest.TestCase):
         self.assertEqual(item["lifecycle"]["attention"], "active")
         self.assertEqual(item["lifecycle"]["policy_id"], record.lifecycle_policy_id)
 
-    def test_memory_item_carries_the_class_free_annotation_with_attribution(self):
+    def test_memory_item_carries_only_the_note_preview_fields(self):
         from daecore.retrieval.context_composer import _memory_item
+        from tests._helpers.annotations import make_annotation
 
         record = make_record('annotated recall evidence')
-        record.metadata['annotations'] = [{
-            'event_id': evt_ref('annotation'),
-            'content': 'Verified against the current implementation.',
-            'evidence_refs': [record.id],
-            'client': 'codex',
-            'model': None,
-            'at': '2026-08-29T00:00:00Z',
-        }]
+        record.metadata['annotations'] = [make_annotation(
+            'Verified against the current implementation.', event_id=evt_ref('annotation'),
+            client='codex', at='2026-08-29T00:00:00Z',
+        )]
 
         item = _memory_item(
             MemorySearchHit(record, score=0.5, reasons=['hybrid=0.5000']),
@@ -223,7 +220,12 @@ class ContextComposerTests(unittest.TestCase):
             now=_utc_now(),
         )
 
-        self.assertEqual(item['annotations_summary'], record.metadata['annotations'])
+        note = record.metadata['annotations'][0]
+        self.assertEqual(item['annotations_summary'], [{
+            'content': 'Verified against the current implementation.',
+            'event_id': note['event_id'], 'at': '2026-08-29T00:00:00Z',
+        }])
+        self.assertEqual(note['client'], 'codex')
         self.assertNotIn('class', item['annotations_summary'][0])
 
     def test_a_mirrored_record_carries_no_lifecycle_payload(self):

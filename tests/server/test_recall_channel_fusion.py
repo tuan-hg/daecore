@@ -831,8 +831,11 @@ def test_recall_as_of_resolves_history_over_the_fused_results(
     body = _text(server_tools_recall.recall('how does the deploy pipeline work?', as_of='2020-01-01'))
     assert len(reranker.calls) == 1
     assert applied['selected_count'] == 3
-    assert json.loads(body)['as_of']['out_of_period'] == 3
-    assert json.loads(body)['as_of']['applied'] is True
+    packet = json.loads(body)
+    assert packet['as_of']['omitted'] == 3
+    assert packet['as_of']['out_of_period'] == 0
+    assert {gap['reason'] for gap in packet['historical_gaps']} == {'mirror_not_historical'}
+    assert packet['as_of']['applied'] is True
 
 
 def test_recall_reconstituting_corpus_keeps_one_pass(fused_recall, monkeypatch):
@@ -845,6 +848,29 @@ def test_recall_reconstituting_corpus_keeps_one_pass(fused_recall, monkeypatch):
     _text(server_tools_recall.recall('how does the deploy pipeline work?'))
 
     assert len(reranker.calls) == 1
+
+
+def test_historical_gap_in_a_retained_slot_does_not_count_as_an_omitted_slot(fused_recall, monkeypatch):
+    fused_recall()
+    observed = {}
+
+    def partial_history(items, at, store, **kwargs):
+        observed['selected'] = len(items)
+        # Two slots survive. The first discloses a damaged contributor while
+        # retaining healthy evidence from its other provenance.
+        retained = tuple({**item, 'rank_inherited': True} for item in items[:2])
+        gaps = [{'reference': item.get('memory_id') or item.get('chunk_id'),
+                 'ranked_text_id': item.get('search_text_id'), 'reason': reason}
+                for item, reason in ((items[0], 'memory_record_unreadable'),
+                                     (items[-1], 'mirror_not_historical'))]
+        return retained, gaps
+
+    monkeypatch.setattr('daecore.memory.as_of.resolve_selected_as_of', partial_history)
+    packet = json.loads(_text(server_tools_recall.recall('how does the deploy pipeline work?', as_of='2020-01-01')))
+    assert observed['selected'] == 3
+    assert packet['as_of'] == {'requested': '2020-01-01', 'applied': True,
+                               'substituted': 2, 'omitted': 1, 'out_of_period': 0}
+    assert len(packet['historical_gaps']) == 2 and len(packet['items']) == 2
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

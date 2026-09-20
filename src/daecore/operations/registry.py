@@ -105,7 +105,7 @@ MCP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
         "annotate_memory", "health", "inspect", "merge_memories",
         "recall", "recent_context", "timeline",
         "remember", "revert_correction",
-        "supersede_memory",
+        "supersede_memory", "update_citations",
     )
 }
 

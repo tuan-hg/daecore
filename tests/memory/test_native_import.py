@@ -1208,7 +1208,8 @@ def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch
     never saw. The annotation moves to the stale-archive key (auditable, no live reader)
     while the authorship chain — bound to record identity, not body —
     carries forward."""
-    from daecore.memory.correction import AUTHORS_KEY, annotate_record, annotations_for
+    from daecore.memory.annotations import active_annotations
+    from daecore.memory.correction import AUTHORS_KEY, annotate_record
     from daecore.memory.schema import ANNOTATIONS_STALE_KEY
 
     fake_home = _wire_home(monkeypatch, tmp_path)
@@ -1228,7 +1229,7 @@ def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch
         content='operator verified this note',
     )
     annotated = store.get(record.id)
-    assert len(annotations_for(annotated)) == 1
+    assert len(active_annotations(annotated)) == 1
     had_authors = bool((annotated.metadata or {}).get(AUTHORS_KEY))
 
     # Edit the source and re-sync — the record is rebuilt with NEW content.
@@ -1238,7 +1239,7 @@ def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch
 
     rebuilt = MemoryStore(cfg).get(record.id)
     assert rebuilt.content == 'raw_memories\n\nUpdated raw memory.'  # the rebuild happened
-    assert annotations_for(rebuilt) == []  # never live on unjudged text
+    assert active_annotations(rebuilt) == []  # never live on unjudged text
     stale = (rebuilt.metadata or {}).get(ANNOTATIONS_STALE_KEY) or []
     assert len(stale) == 1  # archived, not dropped
     assert stale[0]['content'] == 'operator verified this note'
@@ -1252,7 +1253,8 @@ def test_resync_preserves_annotations_when_the_body_is_unchanged(
     """A rebuild that does NOT change the body (here: reactivation of an
     archived record) keeps operator annotations live — the judgment still
     describes exactly the text it was attached to."""
-    from daecore.memory.correction import annotate_record, annotations_for
+    from daecore.memory.annotations import active_annotations
+    from daecore.memory.correction import annotate_record
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
@@ -1281,7 +1283,7 @@ def test_resync_preserves_annotations_when_the_body_is_unchanged(
     rebuilt = MemoryStore(cfg).get(record.id)
     assert rebuilt.content == 'raw_memories\n\nFirst raw memory.'  # body unchanged
     assert rebuilt.is_current  # the rebuild happened
-    annotations = annotations_for(rebuilt)
+    annotations = active_annotations(rebuilt)
     assert len(annotations) == 1  # judgment still live on the judged text
     assert annotations[0]['content'] == 'operator verified this note'
 

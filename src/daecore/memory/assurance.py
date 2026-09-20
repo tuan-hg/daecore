@@ -44,6 +44,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "mcp:remember",
             "mcp:revert_correction",
             "mcp:supersede_memory",
+            "mcp:update_citations",
         ),
         persisted_authority_refs=(
             "authority:store:conversations",
@@ -91,8 +92,8 @@ def assurance_declarations() -> FeatureDeclarations:
                 capability_id=_CAPABILITY_ID,
                 title="Durable memory stewardship",
                 purpose=(
-                    "Create, correct, consolidate, or restore owned memory, and append "
-                    "notes to owned or imported memory."
+                    "Create, correct, consolidate, or restore owned memory, cite the "
+                    "evidence behind it, and append notes to owned or imported memory."
                 ),
                 use_when=(
                     "reusable knowledge changed, owned memory needs correction, or "

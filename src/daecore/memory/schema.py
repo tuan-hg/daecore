@@ -63,30 +63,64 @@ ANNOTATIONS_CAP = 16
 ALTERNATE_PHRASINGS_KEY = 'alternate_phrasings'
 ALTERNATE_PHRASINGS_CAP = 32
 ANNOTATION_CONTENT_MAX = 512
-ANNOTATION_EVIDENCE_REFS_MAX = 32
+ANNOTATION_CITATIONS_MAX = 32
+# A note is identified by its creation event and versioned by an opaque
+# revision derived from its latest version event. ``client`` is the MCP
+# client the host declared and ``model`` the authoring model the caller
+# declared for that latest version; either is null when unknown, never a
+# placeholder. The original creator lives on the creation event.
 ANNOTATION_ENTRY_FIELDS = frozenset({
-    'event_id', 'content', 'evidence_refs', 'client', 'model', 'at',
+    'event_id', 'revision', 'content', 'citations', 'client', 'model', 'at',
 })
 ANNOTATION_EVENT_FIELDS = frozenset({
-    'content', 'evidence_refs', 'client', 'model', 'session',
+    'content', 'citations', 'revision', 'client', 'model', 'session',
 })
+ANNOTATION_EDIT_EVENT_FIELDS = frozenset({
+    'annotation_event_id', 'revision', 'previous_revision', 'content', 'citations',
+    'client', 'model', 'session',
+})
+ANNOTATION_WITHDRAW_EVENT_FIELDS = frozenset({
+    'annotation_event_id', 'revision', 'previous_revision', 'client', 'model', 'session',
+})
+REVISION_TOKEN_WIDTH = 32
 
 
-def _validate_annotation_refs(raw: object) -> list[str]:
-    if not isinstance(raw, list) or any(type(ref) is not str for ref in raw):
-        raise ValueError('annotation evidence_refs must be a list of references')
-    if len(raw) > ANNOTATION_EVIDENCE_REFS_MAX or len(set(raw)) != len(raw):
+def is_revision_token(raw: object) -> bool:
+    """Whether ``raw`` is an opaque revision token: 32 lowercase hex characters.
+
+    A note version and a citation set both carry a revision minted by
+    truncating a sha256 digest, so one rule decides whether a stored or
+    supplied token is usable at all.
+    """
+    return (
+        type(raw) is str
+        and len(raw) == REVISION_TOKEN_WIDTH
+        and all(char in '0123456789abcdef' for char in raw)
+    )
+
+
+def annotation_revision(version_event_id: str) -> str:
+    """The opaque revision one note version carries: derived from its event."""
+    return hashlib.sha256(f'annotation.v1\n{version_event_id}'.encode()).hexdigest()[:REVISION_TOKEN_WIDTH]
+
+
+def _validate_annotation_revision(raw: object, name: str = 'revision') -> str:
+    if not is_revision_token(raw):
+        raise ValueError(f'annotation {name} must be a {REVISION_TOKEN_WIDTH}-character hex token')
+    return raw
+
+
+def _validate_annotation_citations(raw: object) -> list[dict[str, Any]]:
+    from daecore.memory.citations import validate_citation_entries
+
+    if not isinstance(raw, list) or len(raw) > ANNOTATION_CITATIONS_MAX:
         raise ValueError(
-            'annotation evidence_refs must contain at most '
-            f'{ANNOTATION_EVIDENCE_REFS_MAX} distinct references'
+            f'annotation citations must be a list of at most {ANNOTATION_CITATIONS_MAX} entries'
         )
-    for ref in raw:
-        require_canonical_kind(
-            ref,
-            (EvidenceKind.MEMORY, EvidenceKind.IMPORTED, EvidenceKind.CORPUS),
-            operation='durable annotation evidence',
-        )
-    return list(raw)
+    try:
+        return validate_citation_entries(raw, record_id=None)
+    except ValueError as exc:
+        raise ValueError(f'annotation {exc}') from exc
 
 
 def _validate_annotation_content(raw: object) -> str:
@@ -114,16 +148,17 @@ def validate_annotation_entry(raw: object) -> dict[str, Any]:
 
     if not isinstance(raw, dict) or set(raw) != ANNOTATION_ENTRY_FIELDS:
         raise ValueError(
-            'annotation entry must contain exactly event_id, content, '
-            'evidence_refs, client, model, and at'
+            'annotation entry must contain exactly event_id, revision, content, '
+            'citations, client, model, and at'
         )
     require_canonical_kind(
         raw['event_id'],
         EvidenceKind.EVENT,
         operation='durable annotation storage',
     )
+    _validate_annotation_revision(raw['revision'])
     _validate_annotation_content(raw['content'])
-    _validate_annotation_refs(raw['evidence_refs'])
+    _validate_annotation_citations(raw['citations'])
     _validate_attribution(raw['client'], 'client')
     _validate_attribution(raw['model'], 'model')
     if (
@@ -138,22 +173,50 @@ def validate_annotation_entry(raw: object) -> dict[str, Any]:
     return dict(raw)
 
 
-def validate_annotation_event_metadata(raw: object) -> dict[str, Any]:
-    """Validate the authoritative event metadata for one annotation note."""
+def _validate_annotation_session(raw: object) -> None:
+    if raw is not None and (type(raw) is not str or not raw.strip()):
+        raise ValueError('annotation session must be null or a non-empty string')
+
+
+def validate_annotation_event_metadata(raw: object, *, event_id: str) -> dict[str, Any]:
+    """Validate the authoritative event metadata for one new note."""
 
     if not isinstance(raw, dict) or set(raw) != ANNOTATION_EVENT_FIELDS:
         raise ValueError(
-            'annotated event metadata must contain exactly content, '
-            'evidence_refs, client, model, and session'
+            'annotated event metadata must contain exactly content, citations, '
+            'revision, client, model, and session'
         )
     _validate_annotation_content(raw['content'])
-    _validate_annotation_refs(raw['evidence_refs'])
+    _validate_annotation_citations(raw['citations'])
+    if _validate_annotation_revision(raw['revision']) != annotation_revision(event_id):
+        raise ValueError('annotated event revision must derive from its own event')
     _validate_attribution(raw['client'], 'client')
     _validate_attribution(raw['model'], 'model')
-    if raw['session'] is not None and (
-        type(raw['session']) is not str or not raw['session'].strip()
-    ):
-        raise ValueError('annotation session must be null or a non-empty string')
+    _validate_annotation_session(raw['session'])
+    return dict(raw)
+
+
+def validate_annotation_change_metadata(
+    raw: object, *, event_id: str, withdrawal: bool,
+) -> dict[str, Any]:
+    """Validate one edit or withdrawal of an existing note."""
+
+    expected = ANNOTATION_WITHDRAW_EVENT_FIELDS if withdrawal else ANNOTATION_EDIT_EVENT_FIELDS
+    kind = 'annotation_withdrawn' if withdrawal else 'annotation_edited'
+    if not isinstance(raw, dict) or set(raw) != expected:
+        raise ValueError(f'{kind} event metadata must contain exactly ' + ', '.join(sorted(expected)))
+    require_canonical_kind(
+        raw['annotation_event_id'], EvidenceKind.EVENT, operation='annotation change',
+    )
+    if _validate_annotation_revision(raw['revision']) != annotation_revision(event_id):
+        raise ValueError(f'{kind} event revision must derive from its own event')
+    _validate_annotation_revision(raw['previous_revision'], 'previous_revision')
+    if not withdrawal:
+        _validate_annotation_content(raw['content'])
+        _validate_annotation_citations(raw['citations'])
+    _validate_attribution(raw['client'], 'client')
+    _validate_attribution(raw['model'], 'model')
+    _validate_annotation_session(raw['session'])
     return dict(raw)
 
 
@@ -395,14 +458,24 @@ class MemoryEventType(str, Enum):
     # coherent memory. The note is denormalised onto the record's metadata for
     # O(1) recall surfacing and audited here. It never changes lifecycle state.
     ANNOTATED = 'annotated'
+    # One later version of a note, chained to the version it replaces by
+    # revision; the note keeps its creation event as its pointer.
+    ANNOTATION_EDITED = 'annotation_edited'
+    # The note leaves the active set; its versions stay retained history.
+    ANNOTATION_WITHDRAWN = 'annotation_withdrawn'
     SOURCE_WITHDRAWN = 'source_withdrawn'
     HOLD_CREATED = 'hold_created'
     HOLD_RELEASED = 'hold_released'
     HOLD_REVALIDATION_FAILED = 'hold_revalidation_failed'
+    # One replayable change to an owned record's citation set: added and
+    # removed entries, reasserted edges, the revision chain, and who asked.
+    # The materialized set on the record is a projection of these events.
+    CITATIONS_CHANGED = 'citations_changed'
 
 
 ACTIVITY_EVENT_TYPES = (
     MemoryEventType.CREATED, MemoryEventType.ANNOTATED,
+    MemoryEventType.ANNOTATION_EDITED, MemoryEventType.ANNOTATION_WITHDRAWN,
     MemoryEventType.CORRECTION_REVERTED, MemoryEventType.SUPERSEDED,
 )
 
@@ -552,7 +625,9 @@ class MemoryRecord:
     metadata: dict[str, Any] = field(default_factory=dict)
     content_type: str | None = None
     invalid_at: datetime | None = None
-    # An unfinished correction owns this replacement until atomic activation.
+    # Set while a correction's winner is minted but not yet committed.
+    # A crash leaves the row unreachable rather than indistinguishable
+    # from a deliberate retire, which `invalid_at` alone could not say.
     pending_winner_for: str | None = None
     # Classifier stamp provenance. facet_posteriors is None only when
     # classification was unavailable and the record degraded to observation;
@@ -574,6 +649,11 @@ class MemoryRecord:
     workspace_id: str | None = None
     corroboration_count: int = 1
     correction_revision_identity: str | None = None
+    # Citations this owned body asserts, materialized from its
+    # ``citations_changed`` events, and the opaque token of that set.
+    # ``None`` for the token means the set was never changed.
+    citations: list[dict[str, Any]] = field(default_factory=list)
+    citations_revision: str | None = None
     # Owned-memory lifecycle materialization — projections of the single
     # event-derived lifecycle (`memory/lifecycle.py`), recomputed by every
     # lifecycle writer and always revalidatable against the typed events.
@@ -704,6 +784,8 @@ class MemoryRecord:
             'workspace_id': self.workspace_id,
             'corroboration_count': self.corroboration_count,
             'correction_revision_identity': self.correction_revision_identity,
+            'citations': [dict(entry) for entry in self.citations],
+            'citations_revision': self.citations_revision,
             'tier_mode': self.tier_mode.value if self.tier_mode else None,
             'dormant_at': format_time(self.dormant_at) if self.dormant_at else None,
             'auto_long_until': (
@@ -757,6 +839,8 @@ class MemoryRecord:
             workspace_id=data.get('workspace_id'),
             corroboration_count=max(1, int(data.get('corroboration_count', 1))),
             correction_revision_identity=data.get('correction_revision_identity'),
+            citations=[dict(entry) for entry in (data.get('citations') or [])],
+            citations_revision=data.get('citations_revision'),
             tier_mode=(
                 TierMode(data['tier_mode']) if data.get('tier_mode') else None
             ),
@@ -825,7 +909,23 @@ class MemoryEvent:
         if raw_tier_mode is not None:
             TierMode(str(raw_tier_mode))
         if self.event_type is MemoryEventType.ANNOTATED:
-            validate_annotation_event_metadata(self.metadata)
+            validate_annotation_event_metadata(self.metadata, event_id=self.event_id)
+        elif self.event_type in (
+            MemoryEventType.ANNOTATION_EDITED, MemoryEventType.ANNOTATION_WITHDRAWN,
+        ):
+            validate_annotation_change_metadata(
+                self.metadata, event_id=self.event_id,
+                withdrawal=self.event_type is MemoryEventType.ANNOTATION_WITHDRAWN,
+            )
+        elif self.event_type is MemoryEventType.CITATIONS_CHANGED:
+            from daecore.memory.citations import validate_citations_event_metadata
+
+            validate_citations_event_metadata(self.metadata, record_id=self.record_id)
+        elif self.event_type is MemoryEventType.SUPERSEDED and 'reason_citations' in self.metadata:
+            from daecore.memory.citations import validate_citation_entries
+
+            validate_citation_entries(self.metadata['reason_citations'], record_id=None)
+
 
     def to_dict(self) -> dict[str, Any]:
         return {

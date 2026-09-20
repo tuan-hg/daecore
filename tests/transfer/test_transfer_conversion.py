@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 import daecore
+from tests._helpers.annotations import make_annotation
 from tests.transfer._harness import (
     CLAUDE_CONTENT,
     CODEX_CONSENT_KEY,
@@ -100,76 +101,6 @@ def test_an_unrepresentable_converted_record_returns_a_typed_refusal() -> None:
     assert refused.value.code == 'continuity_merge_unrepresentable'
 
 
-def test_a_full_owned_metadata_fifo_accepts_one_more_native_copy() -> None:
-    """Normal capped state must transfer through the same FIFO policy as live writes."""
-    from daecore.memory.schema import (
-        ALTERNATE_PHRASINGS_CAP,
-        ALTERNATE_PHRASINGS_KEY,
-        ANNOTATIONS_CAP,
-        ANNOTATIONS_KEY,
-        memory_id,
-    )
-    from daecore.transfer.convert import NativeTarget, merge_native_into_owned
-    from tests._helpers.evidence_ids import evt_ref, imp_ref
-    from tests._helpers.records import make_record
-
-    body = 'A capped owned record can still move to another installation.'
-    owned = make_record(body)
-    old_phrasings = [f'older wording {index}' for index in range(ALTERNATE_PHRASINGS_CAP)]
-    old_notes = [
-        {
-            'event_id': evt_ref(f'old annotation {index}'),
-            'content': f'older note {index}',
-            'evidence_refs': [],
-            'client': 'test',
-            'model': None,
-            'at': f'2026-08-{index + 1:02d}T00:00:00Z',
-        }
-        for index in range(ANNOTATIONS_CAP)
-    ]
-    owned.metadata = {
-        ALTERNATE_PHRASINGS_KEY: old_phrasings,
-        ANNOTATIONS_KEY: old_notes,
-    }
-    incoming_phrasing = 'newest wording from native memory'
-    incoming_note = {
-        'event_id': evt_ref('new annotation'),
-        'content': 'newest note from native memory',
-        'evidence_refs': [],
-        'client': 'test',
-        'model': None,
-        'at': '2026-09-01T00:00:00Z',
-    }
-    note_contributor = {
-        'id': imp_ref('one more native copy'),
-        'content': body,
-        'metadata': {ANNOTATIONS_KEY: [incoming_note]},
-        'linked_memory_ids': [],
-    }
-    phrasing_contributor = {
-        'id': imp_ref('one more native wording'),
-        'content': incoming_phrasing,
-        'metadata': {},
-        'linked_memory_ids': [],
-    }
-    when = datetime(2026, 9, 1, tzinfo=UTC)
-    target = NativeTarget(
-        target_id=memory_id(body),
-        kinds={'codex'},
-        first_seen=when,
-        last_seen=when,
-        any_current=True,
-        count=2,
-    )
-
-    merged = merge_native_into_owned(
-        owned.to_dict(),
-        target,
-        contributors=[note_contributor, phrasing_contributor],
-    )
-
-    assert merged['metadata'][ALTERNATE_PHRASINGS_KEY] == old_phrasings
-    assert merged['metadata'][ANNOTATIONS_KEY] == old_notes
 
 
 def test_manifest_conversion_split_is_proved_by_request_bound_events() -> None:
@@ -231,18 +162,18 @@ def test_unconverted_imported_links_refuse_but_quoted_note_text_remains_text() -
     imported = 'imp_' + 'd' * 64
     event_id = 'evt_' + 'e' * 64
 
-    def _payload(evidence_refs: list[str]) -> dict:
+    def _payload(cited: list[str]) -> dict:
         record = make_record('an owned record carrying a native citation')
-        record.metadata = {
-            'annotations': [{
-                'event_id': event_id,
-                'content': f'The note quotes {imported} as exact prose.',
-                'evidence_refs': evidence_refs,
-                'client': 'test',
-                'model': None,
+        note = make_annotation(
+            f'The note quotes {imported} as exact prose.', event_id=event_id, at='2026-09-01T00:00:00Z',
+            citations=[{
+                'edge_id': 'edge_' + 'c' * 64, 'target_id': target,
+                'target_binding': {'source_uid': 'native:' + 'a' * 32, 'passage_content_hash': 'b' * 64},
+                'source_quote': None, 'source_span': None, 'target_quote': None, 'target_span': None,
                 'at': '2026-09-01T00:00:00Z',
-            }],
-        }
+            } for target in cited],
+        )
+        record.metadata = {'annotations': [note]}
         return record.to_dict()
 
     MemberValidator().observe('record', _payload([]))
@@ -471,7 +402,7 @@ def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> 
     quoting = f'The old note {native_id} is quoted inside this body verbatim.'
     linker_id = homes.link_owned_record_to(quoting, native_id, seeded=seeded)
     note = f'This annotation quotes {native_id} as text.'
-    homes.annotate_source_record(linker_id, note, evidence_refs=[native_id])
+    homes.annotate_source_record(linker_id, note, cites=[native_id])
     seeded['events'] += 1
     homes.prepare_destination()
 
@@ -488,7 +419,18 @@ def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> 
     assert target not in linker.content
     annotation = linker.metadata['annotations'][0]
     assert annotation['content'] == note
-    assert annotation['evidence_refs'] == [target]
+    (cited,) = annotation['citations']
+    converted = records[target]
+    assert cited['target_id'] == target and cited['target_binding'] == {
+        'incarnation_id': converted.incarnation_id, 'content_revision': converted.correction_revision_identity,
+    }
+    from daecore.memory.citations import CitationTarget, note_edge_identity
+
+    assert cited['edge_id'] == note_edge_identity(
+        annotation_event_id=annotation['event_id'], revision=annotation['revision'],
+        target=CitationTarget(id=target, content='', binding=cited['target_binding']),
+        source_quote=None, target_quote=None,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -612,8 +554,8 @@ def test_the_same_source_state_always_produces_the_same_manifest(homes) -> None:
 
 def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None:
     """Source files do not move; a citation to one stays a typed dead reference."""
-    from daecore.memory.action_preflight import _resolve_evidence
     from daecore.memory.assurance_provider import inspect_memory_lifecycle_deep
+    from daecore.memory.citations import CitationError, resolve_citation_target
     from daecore.memory.schema import ANNOTATIONS_KEY, memory_id
 
     corpus_ref = 'corp_' + 'ab' * 32
@@ -622,7 +564,7 @@ def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None
     homes.annotate_source_record(
         native_id,
         'The absorbed design document says the same thing.',
-        evidence_refs=[corpus_ref],
+        cites=[corpus_ref],
     )
     seeded['events'] += 1
     homes.prepare_destination()
@@ -635,14 +577,16 @@ def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None
     records = _destination_records(homes)
     annotation = records[target].metadata[ANNOTATIONS_KEY][0]
     # The citation crosses as typed historical evidence, not as a corpus row.
-    assert annotation['evidence_refs'] == [corpus_ref]
+    assert [entry['target_id'] for entry in annotation['citations']] == [corpus_ref]
     assert not [
         record_id for record_id in records if record_id.startswith('corp_')
     ]
 
     # With no corpus behind it the reference resolves to nothing: it can never
-    # satisfy an evidence-availability check.
-    assert _resolve_evidence(records, corpus_ref, None) is None
+    # satisfy a citation resolution.
+    with pytest.raises(CitationError) as unavailable:
+        resolve_citation_target(corpus_ref, store=None, corpus_resolver=None)
+    assert unavailable.value.code == 'citation_target_unavailable'
 
     # And an intentionally excluded corpus is not an integrity fault.
     inspection = inspect_memory_lifecycle_deep(
@@ -1045,6 +989,9 @@ def test_every_event_type_has_an_explicit_conversion_ruling() -> None:
         MemoryEventType.TIER_MODE_CHANGED.value,
         MemoryEventType.SUPERSEDED.value,
         MemoryEventType.CORRECTION_REVERTED.value,
+        # Mirrored memory cannot assert citations, so a citation change on a
+        # native record is a source the destination cannot interpret.
+        MemoryEventType.CITATIONS_CHANGED.value,
     }
     kept = transferable_native_event_types()
     assert {member.value for member in MemoryEventType} == (
@@ -1152,3 +1099,413 @@ def test_every_host_field_the_importer_writes_is_named_by_the_guard() -> None:
 
     assert written, 'the importer metadata keys could not be read'
     assert written <= HOST_FIELDS | {IMPORTED_SOURCE_UID_KEY}
+
+
+@pytest.mark.parametrize('surface', ['active', 'archived', 'annotated', 'annotation_edited'])
+@pytest.mark.parametrize('field', ['event_id', 'revision'])
+@pytest.mark.parametrize('invalid', ['missing', None, 'None'])
+def test_rekeying_note_citations_refuses_missing_or_invalid_note_identity(surface, field, invalid):
+    from copy import deepcopy
+
+    from daecore.evidence_identity import EvidenceKind, derive
+    from daecore.transfer.contracts import TransferRefusal
+    from daecore.transfer.convert import rekey_event_citations, rekey_record_citations
+    from tests._helpers.evidence_ids import imp_ref, mem_ref
+
+    source, destination = imp_ref('target'), mem_ref('converted')
+    entry = {'edge_id': derive(EvidenceKind.EDGE, 'note'), 'target_id': source,
+             'target_binding': {'source_uid': 'source', 'passage_content_hash': 'hash'},
+             'source_quote': None, 'source_span': None, 'target_quote': None, 'target_span': None,
+             'at': '2026-09-01T00:00:00Z'}
+    note = make_annotation('Citing note.', citations=[entry])
+    if invalid == 'missing':
+        note.pop(field)
+    else:
+        note[field] = invalid
+    if surface in {'active', 'archived'}:
+        key = 'annotations' if surface == 'active' else 'annotations_stale'
+        payload = {'metadata': {key: [note]}}
+        rekey = rekey_record_citations
+        extra = {}
+    else:
+        metadata = {k: v for k, v in note.items() if k != 'event_id'}
+        payload = {'event_type': surface, 'metadata': metadata}
+        if surface == 'annotated':
+            if 'event_id' in note:
+                payload['event_id'] = note['event_id']
+        elif 'event_id' in note:
+            metadata['annotation_event_id'] = note['event_id']
+        rekey = rekey_event_citations
+        extra = {'citing_incarnations': {}, 'edge_map': {}}
+    before = deepcopy(payload)
+    binding = {'incarnation_id': 'a' * 32, 'content_revision': 'b' * 64}
+    with pytest.raises(TransferRefusal) as refused:
+        rekey(payload, mapping={source: destination}, bindings={destination: binding}, **extra)
+    assert refused.value.code == 'source_state_inconsistent'
+    assert payload == before, 'refusal must not partly rewrite retained history'
+    # A held note whose target is not converted still passes through exactly;
+    # this is not a second, eager validator for unrelated historical payloads.
+    unchanged, edges = rekey(payload, mapping={imp_ref('other'): destination},
+                             bindings={destination: binding}, **extra)
+    assert unchanged == before and edges == {}
+
+
+@pytest.mark.parametrize('field', ['created_at', 'id', 'at', 'event_id'])
+@pytest.mark.parametrize('damage', ['missing', None, ''])
+def test_conversion_refuses_missing_ordering_facts_without_fabricating_dates(field, damage):
+    from copy import deepcopy
+
+    from daecore.transfer.contracts import TransferRefusal
+    from daecore.transfer.convert import NativeTarget, merge_native_into_owned
+    from tests._helpers.records import make_record
+
+    owned = make_record('An existing owned statement.').to_dict()
+    native = make_record(owned['content'], origin='imported', origin_subtype='codex')
+    target = NativeTarget(owned['id'])
+    target.observe(record=native, kind='codex')
+    payload = native.to_dict()
+    if field in {'at', 'event_id'}:
+        note = make_annotation('A retained note.')
+        payload['metadata']['annotations'] = [note]
+        damaged = note
+    else:
+        damaged = payload
+    if damage == 'missing':
+        damaged.pop(field)
+    else:
+        damaged[field] = damage
+    before = deepcopy(payload)
+    with pytest.raises(TransferRefusal) as refused:
+        merge_native_into_owned(owned, target, contributors=[payload])
+    assert refused.value.code == 'source_state_inconsistent'
+    assert payload == before
+
+
+@pytest.mark.parametrize('created_at', ['2026-09-01T00:00:00Z', '2026-09-01T00:00:00'])
+def test_a_full_owned_note_set_refuses_one_more_native_note_but_takes_a_wording(created_at) -> None:
+    """Active notes are a ceiling: a collision that would exceed it refuses before mutation."""
+    from daecore.memory.schema import (
+        ALTERNATE_PHRASINGS_CAP,
+        ALTERNATE_PHRASINGS_KEY,
+        ANNOTATIONS_CAP,
+        ANNOTATIONS_KEY,
+        memory_id,
+    )
+    from daecore.transfer.convert import NativeTarget, merge_native_into_owned
+    from tests._helpers.evidence_ids import evt_ref, imp_ref
+    from tests._helpers.records import make_record
+
+    body = 'A capped owned record can still move to another installation.'
+    owned = make_record(body)
+    old_phrasings = [f'older wording {index}' for index in range(ALTERNATE_PHRASINGS_CAP)]
+    old_notes = [
+        make_annotation(
+            f'older note {index}', event_id=evt_ref(f'old annotation {index}'),
+            at=f'2026-08-{index + 1:02d}T00:00:00Z',
+        )
+        for index in range(ANNOTATIONS_CAP)
+    ]
+    owned.metadata = {
+        ALTERNATE_PHRASINGS_KEY: old_phrasings,
+        ANNOTATIONS_KEY: old_notes,
+    }
+    incoming_phrasing = 'newest wording from native memory'
+    incoming_note = make_annotation(
+        'newest note from native memory', event_id=evt_ref('new annotation'), at='2026-09-01T00:00:00Z',
+    )
+    note_contributor = {
+        'id': imp_ref('one more native copy'),
+        'created_at': created_at,
+        'content': body,
+        'metadata': {ANNOTATIONS_KEY: [incoming_note]},
+        'linked_memory_ids': [],
+    }
+    phrasing_contributor = {
+        'id': imp_ref('one more native wording'),
+        'created_at': created_at,
+        'content': incoming_phrasing,
+        'metadata': {},
+        'linked_memory_ids': [],
+    }
+    when = datetime(2026, 9, 1, tzinfo=UTC)
+    target = NativeTarget(
+        target_id=memory_id(body),
+        kinds={'codex'},
+        first_seen=when,
+        last_seen=when,
+        any_current=True,
+        count=2,
+    )
+
+    from daecore.transfer.contracts import TransferRefusal
+
+    with pytest.raises(TransferRefusal) as refused:
+        merge_native_into_owned(
+            owned.to_dict(),
+            target,
+            contributors=[note_contributor, phrasing_contributor],
+        )
+    assert refused.value.code == 'source_state_inconsistent' and 'ceiling' in str(refused.value)
+
+    merged = merge_native_into_owned(
+        owned.to_dict(),
+        target,
+        contributors=[phrasing_contributor],
+    )
+    assert merged['metadata'][ALTERNATE_PHRASINGS_KEY] == old_phrasings
+    assert merged['metadata'][ANNOTATIONS_KEY] == old_notes
+
+
+def test_note_edits_and_withdrawals_cross_with_their_chain(homes) -> None:
+    """A converted record's note events still replay to the notes it carries."""
+    from daecore.memory.annotations import annotations_match, reduce_annotations
+    from daecore.memory.schema import ANNOTATIONS_KEY, memory_id
+
+    seeded = homes.seed_source()
+    (first,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
+    kept = homes.annotate_source_record(first, 'First draft of the note.')
+    edited = homes.revise_source_note(
+        first, event_id=kept['annotation_event_id'], revision=kept['annotation_revision'],
+        content='Second draft of the note.',
+    )
+    gone = homes.annotate_source_record(first, 'A note the operator withdrew.')
+    homes.revise_source_note(
+        first, event_id=gone['annotation_event_id'], revision=gone['annotation_revision'],
+    )
+    seeded['events'] += 4
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True
+
+    target = memory_id(DECIMAL_NOTE)
+    destination = homes.read_store(homes.destination, DESTINATION_USER)
+    live = destination['records'][target].metadata[ANNOTATIONS_KEY]
+    assert [(item['content'], item['revision']) for item in live] == [
+        ('Second draft of the note.', edited['annotation_revision']),
+    ]
+    events = [event for event in destination['event_list'] if event.record_id == target]
+    assert sorted(
+        event.event_type.value for event in events if event.event_type.value.startswith('annotat')
+    ) == ['annotated', 'annotated', 'annotation_edited', 'annotation_withdrawn']
+    # Deep assurance replays exactly this chain against the denormalized notes.
+    replayed, consistent = reduce_annotations(events)
+    assert consistent and annotations_match(live, replayed)
+
+
+def test_citations_of_native_memory_are_rebound_to_the_converted_record(homes) -> None:
+    """A citation follows its target into its owned identity: new binding, new edge, same quote."""
+    from daecore.memory.citations import (
+        CitationInput,
+        CitationTarget,
+        edge_identity,
+        reason_edge_identity,
+        reduce_citations,
+    )
+    from daecore.memory.schema import memory_id
+
+    seeded = homes.seed_source()
+    (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
+    quote = 'never a binary float'
+    citing_id = homes.remember_on_source(
+        'Money handling follows the decimal rule.',
+        citations=(CitationInput(native_id, target_quote=quote),),
+    )
+    stale_id = homes.remember_on_source('Money handling may use floats.')
+    winner_id = homes.supersede_on_source(
+        stale_id, 'Money handling never uses floats.',
+        reason_citations=(CitationInput(native_id, source_quote='corrected'),),
+    )
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True
+
+    target = memory_id(DECIMAL_NOTE)
+    destination = homes.read_store(homes.destination, DESTINATION_USER)
+    records = destination['records']
+    converted = records[target]
+    citing = records[citing_id]
+    (entry,) = citing.citations
+    binding = {
+        'incarnation_id': converted.incarnation_id,
+        'content_revision': converted.correction_revision_identity,
+    }
+    assert entry['target_id'] == target and entry['target_binding'] == binding
+    assert entry['target_quote'] == quote and entry['target_span'] == [
+        len(DECIMAL_NOTE) - len(quote) - 1, len(DECIMAL_NOTE) - 1,
+    ]
+    assert entry['edge_id'] == edge_identity(
+        source_id=citing.id, source_incarnation_id=citing.incarnation_id,
+        target=CitationTarget(id=target, content=converted.content, binding=binding),
+        source_quote=None, target_quote=quote,
+    )
+    history = [
+        event for event in destination['event_list']
+        if event.record_id == citing.id and event.event_type.value == 'citations_changed'
+    ]
+    replayed, revision, consistent = reduce_citations(history, incarnation_id=citing.incarnation_id)
+    assert consistent and revision == citing.citations_revision
+    assert [item['edge_id'] for item in replayed] == [entry['edge_id']]
+
+    (superseded,) = [
+        event for event in destination['event_list']
+        if event.record_id == stale_id and event.event_type.value == 'superseded'
+    ]
+    (reason,) = superseded.metadata['reason_citations']
+    assert reason['target_id'] == target and reason['target_binding'] == binding
+    assert reason['edge_id'] == reason_edge_identity(
+        correction_id=superseded.metadata['correction_id'],
+        target=CitationTarget(id=target, content=converted.content, binding=binding),
+        source_quote='corrected', target_quote=None,
+    )
+    assert records[winner_id].is_current and native_id not in repr(superseded.metadata)
+
+
+@pytest.mark.parametrize('missing_field', ['at', 'event_id'])
+def test_malformed_native_notes_refuse_before_combining(homes, missing_field):
+    from daecore.transfer.contracts import Endpoint, TransferRefusal
+    from daecore.transfer.request import new_receive_request
+    from tests.transfer._harness import free_port
+
+    seeded = homes.seed_source()
+    target = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)[0]
+    homes.annotate_source_record(target, 'Source note.')
+    with homes.as_source():
+        store = _open_source_store()
+        try:
+            connection = store.backend._connection()
+            payload = json.loads(connection.execute('SELECT payload FROM records WHERE id = ?', (target,)).fetchone()[0])
+            del payload['metadata']['annotations'][0][missing_field]
+            connection.execute('UPDATE records SET payload = ? WHERE id = ?', (json.dumps(payload), target))
+            connection.commit()
+        finally:
+            store.close()
+    request, _key = new_receive_request(endpoint=Endpoint('127.0.0.1', free_port()))
+    with pytest.raises(TransferRefusal) as refused:
+        homes.capture_snapshot(request)
+    assert refused.value.code == 'source_state_inconsistent'
+
+
+def test_two_citations_that_would_merge_on_conversion_refuse_before_anything_ships(homes) -> None:
+    """Two mirrored chunks with one body become one owned memory; two citations of
+    them with the same quote would become one edge, which no record may carry
+    twice and no history could replay to. The sender refuses and names them."""
+    from daecore.memory.citations import CitationInput
+    from daecore.transfer.contracts import Endpoint, TransferRefusal
+    from daecore.transfer.request import new_receive_request
+    from tests.transfer._harness import free_port
+
+    seeded = homes.seed_source()
+    first, second = homes.add_native_records([DECIMAL_NOTE, DECIMAL_NOTE], seeded=seeded)
+    quote = 'never a binary float'
+    citing_id = homes.remember_on_source(
+        'Money handling follows the decimal rule.',
+        citations=(CitationInput(first, target_quote=quote), CitationInput(second, target_quote=quote)),
+    )
+    request, _key = new_receive_request(endpoint=Endpoint('127.0.0.1', free_port()))
+
+    with pytest.raises(TransferRefusal) as refused:
+        homes.capture_snapshot(request)
+    assert refused.value.code == 'source_state_inconsistent'
+    message = str(refused.value)
+    assert citing_id in message and 'update_citations' in message
+    source = homes.read_store(homes.source, SOURCE_USER)['records'][citing_id]
+    assert all(entry['edge_id'] in message for entry in source.citations), 'both citations are named'
+
+
+def test_a_merged_pair_that_survives_only_in_history_still_refuses(homes) -> None:
+    """Removing one of the pair on the source leaves both in the record's
+    history; re-keyed, that history would replay to an empty set while the
+    record still cites. The refusal names the remaining remedy."""
+    from daecore.config import load_config
+    from daecore.memory.citations import CitationInput, citations_revision_for
+    from daecore.memory.store import MemoryStore
+    from daecore.transfer.contracts import Endpoint, TransferRefusal
+    from daecore.transfer.request import new_receive_request
+    from tests.transfer._harness import canonical_mutation, free_port
+
+    seeded = homes.seed_source()
+    first, second = homes.add_native_records([DECIMAL_NOTE, DECIMAL_NOTE], seeded=seeded)
+    citing_id = homes.remember_on_source(
+        'Money handling follows the decimal rule.',
+        citations=(CitationInput(first), CitationInput(second)),
+    )
+    with homes.as_source():
+        store = MemoryStore(load_config())
+        try:
+            record = store.get(citing_id)
+            doomed = next(entry['edge_id'] for entry in record.citations if entry['target_id'] == second)
+            with canonical_mutation():
+                store.update_citations(citing_id, citations_revision=citations_revision_for(record), remove=(doomed,))
+            assert [entry['target_id'] for entry in store.get(citing_id).citations] == [first]
+        finally:
+            store.close()
+    request, _key = new_receive_request(endpoint=Endpoint('127.0.0.1', free_port()))
+
+    with pytest.raises(TransferRefusal) as refused:
+        homes.capture_snapshot(request)
+    assert refused.value.code == 'source_state_inconsistent'
+    assert citing_id in str(refused.value) and 'supersede' in str(refused.value)
+
+
+def test_a_retracted_citation_history_follows_the_record_into_its_owned_identity(homes) -> None:
+    """A record that cited a native memory and retracted it ships history bound to the
+    destination's identity for that memory, edge and binding included."""
+    from daecore.config import load_config
+    from daecore.memory.citations import (
+        CitationInput,
+        CitationTarget,
+        edge_identity,
+        reduce_citations,
+    )
+    from daecore.memory.schema import memory_id
+    from daecore.memory.store import MemoryStore
+    from tests.transfer._harness import canonical_mutation
+
+    seeded = homes.seed_source()
+    (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
+    citing_id = homes.remember_on_source(
+        'Money handling follows the decimal rule.', citations=(CitationInput(native_id),),
+    )
+    with homes.as_source():
+        store = MemoryStore(load_config())
+        try:
+            with canonical_mutation():
+                record = store.get(citing_id)
+                (old_entry,) = record.citations
+                store.update_citations(
+                    citing_id, citations_revision=record.citations_revision, remove=(old_entry['edge_id'],),
+                )
+        finally:
+            store.close()
+    homes.prepare_destination()
+
+    outcome, sent = homes.receive()
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True
+
+    target = memory_id(DECIMAL_NOTE)
+    destination = homes.read_store(homes.destination, DESTINATION_USER)
+    converted = destination['records'][target]
+    citing = destination['records'][citing_id]
+    assert citing.citations == []
+    binding = {
+        'incarnation_id': converted.incarnation_id,
+        'content_revision': converted.correction_revision_identity,
+    }
+    history = [
+        event for event in destination['event_list']
+        if event.record_id == citing.id and event.event_type.value == 'citations_changed'
+    ]
+    replayed, revision, consistent = reduce_citations(history, incarnation_id=citing.incarnation_id)
+    assert consistent and replayed == [] and revision == citing.citations_revision
+    (added,) = [entry for event in history for entry in event.metadata.get('added') or []]
+    assert added['target_id'] == target and added['target_binding'] == binding
+    assert added['edge_id'] == edge_identity(
+        source_id=citing.id, source_incarnation_id=citing.incarnation_id,
+        target=CitationTarget(id=target, content=converted.content, binding=binding),
+        source_quote=None, target_quote=None,
+    )

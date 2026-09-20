@@ -133,26 +133,26 @@ def test_corrupt_history_keeps_other_selected_evidence_and_reports_the_gap(backe
     writer = backend._connection()
     writer.execute('UPDATE records SET payload=? WHERE id=?', ('{"content": false}', corrupt.id))
     writer.commit()
-    corpus = {'memory_id': corp_ref('healthy-history'), 'channel': 'corpus', 'text': 'healthy source',
-              'search_text_id': exact_text_sha256('healthy source'), 'served_from': T0.isoformat()}
-    items, gaps = _resolve([_selected(thread[-1]), corpus], T0, backend)
-    assert [item['text'] for item in items] == ['healthy source']
+    healthy = make_record('healthy owned history', created_at=T0)
+    commit_test_records(backend, [healthy])
+    items, gaps = _resolve([_selected(thread[-1]), _selected(healthy)], T0, backend)
+    assert [item['text'] for item in items] == ['healthy owned history']
     assert items[0]['rank'] == 2
     assert gaps == [{'reference': thread[-1].id, 'ranked_text_id': _selected(thread[-1])['search_text_id'],
                      'reason': 'memory_record_unreadable'}]
     assert writer.execute('SELECT count(*) FROM record_holds').fetchone()[0] == 0
 
 
-def test_corpus_only_history_never_opens_memory_and_respects_serving_interval():
+@pytest.mark.parametrize('at', [T0, T1, T2])
+def test_corpus_only_history_discloses_the_gap_without_opening_memory(at):
     item = {'memory_id': corp_ref('source'), 'chunk_id': corp_ref('source'),
             'channel': 'corpus', 'kind': 'source_projection', 'text': 'exact source',
             'served_from': T0.isoformat(), 'served_to': T2.isoformat()}
     def factory():
         pytest.fail('corpus-only history must not open a canonical store')
-    items, outside = resolve_selected_as_of((item,), T1, factory)
-    assert len(items) == 1 and outside == []
-    items, outside = resolve_selected_as_of((item,), T2, factory)
-    assert items == () and outside[0]['reason'] == 'out_of_period'
+    items, outside = resolve_selected_as_of((item,), at, factory)
+    assert items == () and outside[0]['reason'] == 'mirror_not_historical'
+    assert outside[0]['reference'] == item['chunk_id']
 
 
 def test_out_of_period_sidecar_does_not_renumber_surviving_slots(backend, thread):
@@ -173,3 +173,63 @@ def test_invalid_historical_timestamps_are_rejected(value):
 
 def test_date_and_offset_parse_to_the_same_instant():
     assert parse_as_of('2026-03-01') == parse_as_of('2026-03-01T02:00:00+02:00')
+
+
+def test_a_mirror_is_a_disclosed_gap_not_its_current_body_stamped_as_past(backend, monkeypatch):
+    """An imported record reflects its source now, so it resolves no past.
+
+    Re-sync rewrites a mirror's body under the same identity and retains no
+    predecessor. Substituting it would hand back today's text carrying the
+    date the path was first imported, which asserts a past this store never
+    kept. The evidence is omitted and the omission is named.
+    """
+    from daecore.memory import native_import
+
+    monkeypatch.setattr(native_import, 'consent_state',
+                        lambda: {'imported:codex': {'enabled': True}})
+    mirror = make_record('mirrored guidance as it reads today', created_at=T0,
+                         origin='imported', origin_subtype='codex',
+                         metadata={'_daecore_source_consent_key': 'imported:codex'})
+    commit_test_records(backend, [mirror])
+    item = {**_selected(mirror), 'kind': 'source_projection', 'origin': 'imported'}
+
+    resolved, outside = _resolve([item], T1, backend)
+
+    assert resolved == ()
+    assert [gap['reason'] for gap in outside] == ['mirror_not_historical']
+    assert outside[0]['reference'] == mirror.id
+
+
+def test_a_coalesced_unreadable_memory_and_mirror_has_one_gap(backend, monkeypatch):
+    monkeypatch.setattr('daecore.memory.native_import.consent_state',
+                        lambda: {'imported:codex': {'enabled': True}})
+    owned = make_record('unreadable owned passage', created_at=T0)
+    mirror = make_record('mirrored passage', created_at=T0, origin='imported',
+                         origin_subtype='codex',
+                         metadata={'_daecore_source_consent_key': 'imported:codex'})
+    commit_test_records(backend, [owned, mirror])
+    connection = backend._connection()
+    connection.execute('UPDATE records SET payload=? WHERE id=?', ('{}', owned.id))
+    connection.commit()
+    selected = _selected(owned)
+    selected['provenance'].append({'memory_id': mirror.id})
+    items, gaps = _resolve([selected], T0, backend)
+    assert items == ()
+    assert [gap['reason'] for gap in gaps] == ['memory_record_unreadable']
+
+
+def test_a_coalesced_slot_keeps_healthy_history_and_discloses_an_unreadable_contributor(backend):
+    healthy = make_record('retained owned passage', created_at=T0)
+    damaged = make_record('unreadable owned passage', created_at=T0)
+    commit_test_records(backend, [healthy, damaged])
+    connection = backend._connection()
+    connection.execute('UPDATE records SET payload=? WHERE id=?', ('{}', damaged.id))
+    connection.commit()
+    selected = _selected(healthy)
+    selected['provenance'].append({'memory_id': damaged.id})
+
+    items, gaps = _resolve([selected], T0, backend)
+
+    assert len(items) == 1 and items[0]['memory_id'] == healthy.id
+    assert items[0]['text'] == healthy.content
+    assert [gap['reason'] for gap in gaps] == ['memory_record_unreadable']

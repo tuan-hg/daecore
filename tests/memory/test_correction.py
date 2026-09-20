@@ -6,12 +6,12 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory import MemoryEventType
+from daecore.memory.annotations import active_annotations
 from daecore.memory.coordinates import Origin
 from daecore.memory.correction import (
     SAC_MERGE_MARKER,
     CorrectionError,
     annotate_record,
-    annotations_for,
     author_chain,
     correction_summary,
     merge_records,
@@ -53,6 +53,26 @@ def _hidden_winner(store: MemoryStore, content: str, target_id: str):
         content,
         _pending_winner_for=target_id,
     )
+
+
+@pytest.mark.parametrize('target_id', ['', False, 'imp_' + 'a' * 64])
+def test_pending_winner_requires_an_exact_owned_target_before_writing(store, target_id):
+    with pytest.raises((TypeError, ValueError)):
+        _remember(store, 'Uncommitted replacement.', _pending_winner_for=target_id)
+    assert store.list_records(include_inactive=True) == []
+    assert store.list_events() == []
+
+
+def test_pending_winner_is_fenced_without_metadata_and_only_its_target_can_retry(store):
+    first = _remember(store, 'First target.')
+    other = _remember(store, 'Other target.')
+    pending = _remember(store, 'Replacement.', _pending_winner_for=first.id)
+    assert not pending.is_current and pending.pending_winner_for == first.id
+    assert store.backend.health_counts()['current_memories'] == 2, 'an uncommitted winner is not current'
+    before = store.get(pending.id).to_dict()
+    with pytest.raises(ValueError, match='inactive revision'):
+        _remember(store, 'Replacement.', _pending_winner_for=other.id)
+    assert store.get(pending.id).to_dict() == before
 
 
 def test_pure_retire_closes_validity_and_preserves_the_record(store) -> None:
@@ -253,7 +273,7 @@ def test_imported_memory_can_be_annotated_but_not_superseded(store) -> None:
     )
 
     assert annotation["target_id"] == imported.id
-    assert annotations_for(store.get(imported.id))[-1]["content"] == (
+    assert active_annotations(store.get(imported.id))[-1]["content"] == (
         "Used during verification."
     )
     with pytest.raises(CorrectionError, match="source-anchored"):
@@ -265,11 +285,13 @@ def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
     before = store.get(target.id)
     pending_before = list(store.backend.pending_projection())
 
+    from daecore.memory.citations import CitationInput
+
     annotate_record(
         store,
         target.id,
         content="Checked against the implementation.",
-        evidence_refs=[target.id],
+        citations=(CitationInput(target.id),),
         runtime="codex",
         now=NOW + timedelta(seconds=1),
     )
@@ -282,7 +304,7 @@ def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
     assert after.dormant_at == before.dormant_at
     assert after.dormancy_basis_event_id == before.dormancy_basis_event_id
     assert store.backend.pending_projection() == pending_before
-    summary = annotations_for(after)[-1]
+    summary = active_annotations(after)[-1]
     assert summary["content"] == "Checked against the implementation."
     assert "class" not in summary
     assert summary["event_id"].startswith("evt_")
@@ -297,15 +319,17 @@ def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
     # Public readers return an isolated copy without the recursive-copy cost
     # on every recall hit. Mutating either nested level cannot alter storage.
     summary['content'] = 'caller mutation'
-    summary['evidence_refs'].append(mem_ref('caller'))
-    stored = annotations_for(store.get(target.id))[-1]
+    summary['citations'].append({'edge_id': mem_ref('caller')})
+    stored = active_annotations(store.get(target.id))[-1]
     assert stored['content'] == 'Checked against the implementation.'
-    assert stored['evidence_refs'] == [target.id]
+    assert [c['target_id'] for c in stored['citations']] == [target.id]
 
 
-def test_annotations_are_fifo_capped(store) -> None:
+def test_active_notes_are_a_ceiling_never_a_queue(store) -> None:
+    from daecore.memory.annotations import AnnotationError
+
     target = _remember(store, "Bounded annotation target.")
-    for index in range(20):
+    for index in range(16):
         annotate_record(
             store,
             target.id,
@@ -313,10 +337,12 @@ def test_annotations_are_fifo_capped(store) -> None:
             now=NOW + timedelta(seconds=index),
         )
 
-    annotations = annotations_for(store.get(target.id))
+    with pytest.raises(AnnotationError, match='16 active notes'):
+        annotate_record(store, target.id, content='annotation-16', now=NOW + timedelta(seconds=16))
+    annotations = active_annotations(store.get(target.id))
     assert len(annotations) == 16
-    assert annotations[0]["content"] == "annotation-4"
-    assert annotations[-1]["content"] == "annotation-19"
+    assert annotations[0]["content"] == "annotation-0"
+    assert annotations[-1]["content"] == "annotation-15"
 
 
 def test_annotation_refuses_oversized_content_without_partial_storage(store) -> None:
@@ -331,7 +357,7 @@ def test_annotation_refuses_oversized_content_without_partial_storage(store) -> 
             now=NOW,
         )
 
-    assert annotations_for(store.get(target.id)) == []
+    assert active_annotations(store.get(target.id)) == []
     assert store.list_events() == before_events
 
 
@@ -348,28 +374,6 @@ def test_correction_commit_failure_persists_neither_record_nor_event(store, monk
 
     assert store.get(target.id).is_current
     assert store.list_events() == events_before
-
-
-@pytest.mark.parametrize('target_id', ['', False, 'imp_' + 'a' * 64])
-def test_pending_winner_requires_an_exact_owned_target_before_writing(store, target_id):
-    with pytest.raises((TypeError, ValueError)):
-        _remember(store, 'Uncommitted replacement.', _pending_winner_for=target_id)
-    assert store.list_records(include_inactive=True) == []
-    assert store.list_events() == []
-
-
-
-def test_pending_winner_is_fenced_without_metadata_and_only_its_target_can_retry(store):
-    first = _remember(store, 'First target.')
-    other = _remember(store, 'Other target.')
-    pending = _remember(store, 'Replacement.', _pending_winner_for=first.id)
-    assert not pending.is_current and pending.pending_winner_for == first.id
-    assert store.backend.health_counts()['current_memories'] == 2, 'an uncommitted winner is not current'
-    before = store.get(pending.id).to_dict()
-    with pytest.raises(ValueError, match='inactive revision'):
-        _remember(store, 'Replacement.', _pending_winner_for=other.id)
-    assert store.get(pending.id).to_dict() == before
-
 
 
 @pytest.mark.parametrize('state', ['missing', 'retired'])

@@ -52,6 +52,24 @@ class PresentedCorrection(TypedDict):
     reason: NotRequired[str]
 
 
+class PresentedNote(TypedDict):
+    content: str
+
+
+class PresentedAnnotations(TypedDict):
+    """One memory's note disclosure: the exact active count and the shown notes.
+
+    ``total`` counts eligible active notes; the shown count is the length
+    of ``items``. Whenever notes are omitted the hint names the inspection
+    path. Previews may be dropped, but the count and hint are required:
+    a response that cannot hold even this disclosure is refused explicitly.
+    """
+
+    total: int
+    items: list[PresentedNote]
+    hint: NotRequired[str]
+
+
 class PresentedEvidence(TypedDict):
     rank: int | str
     id: str
@@ -59,13 +77,14 @@ class PresentedEvidence(TypedDict):
     section_path: NotRequired[str]
     recorded_at: NotRequired[str]
     revised_at: NotRequired[str]
-    annotations: NotRequired[list[str]]
+    annotations: NotRequired[PresentedAnnotations]
     correction: NotRequired[PresentedCorrection]
     below_relevance_threshold: NotRequired[bool]
     shortened: NotRequired[bool]
     original_chars: NotRequired[int]
     historical_versions: NotRequired[int]
     metadata_omitted: NotRequired[bool]
+    corroboration_count: NotRequired[int]
 
 
 class LabelCoverage(TypedDict):
@@ -185,7 +204,10 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
     else:
         # A historical group is only a slot; its versions own these facts.
         if item.get('annotations_summary'):
-            result['annotations'] = [note['content'] for note in item['annotations_summary']]
+            # Notes are admitted into ``items`` by the packet assembler under
+            # the response-wide bounds; the total is fixed here from the same
+            # canonical snapshot the item was read from.
+            result['annotations'] = {'total': len(item['annotations_summary']), 'items': []}
         correction = item.get('correction')
         if correction:
             detail: PresentedCorrection = {}
@@ -218,6 +240,9 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
                 value = value[:limit - 1] + '…'
                 result['metadata_omitted'] = True
             result[field] = value
+    corroborated = item.get('corroboration_count')
+    if isinstance(corroborated, int) and corroborated > 1:
+        result['corroboration_count'] = corroborated
     if focus in {'decision', 'constraint', 'trap'}:
         if kind != 'corpus' and item.get('created_at'):
             result['recorded_at'] = str(item['created_at'])[:10]
@@ -231,7 +256,13 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
 # Removal order sacrifices secondary labels before the primary source citation.
 # Correction details may be large after a merge. Their reading-map positions
 # and response-level inspection hint remain even when the details do not fit.
-OPTIONAL_METADATA = ('annotations', 'recorded_at', 'revised_at', 'section_path', 'correction', 'source_path')
+# Note text is trimmed separately; its disclosure header is required.
+OPTIONAL_METADATA = ('recorded_at', 'revised_at', 'section_path', 'correction', 'source_path')
+
+# Per-memory note preview bounds and the response-wide bound on every note block.
+NOTES_PER_MEMORY_MAX = 2
+NOTE_TEXT_PER_MEMORY_MAX = 512
+NOTE_PREVIEWS_CHARS_MAX = 2_048
 
 
 def focus_map(items: list[dict], focus: str) -> dict[str, list[int]]:

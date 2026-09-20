@@ -16,6 +16,7 @@ from daecore.reports import (
 )
 from daecore.reports.snapshots import _index_memory_facts
 from daecore.storage.ingestion_reports import IngestionReportEntry
+from tests._helpers.annotations import make_annotation
 from tests._helpers.chunks import projected_chunk
 from tests._helpers.evidence_ids import evt_ref
 from tests._helpers.records import make_record
@@ -304,14 +305,9 @@ def test_memory_snapshot_counts_only_its_published_facts_in_one_pass(
         tau_version='tau',
         facet_confidence=0.99,
         metadata={
-            'annotations': [{
-                'event_id': evt_ref('report annotation'),
-                'content': 'A bounded additive note.',
-                'evidence_refs': [],
-                'client': 'test',
-                'model': None,
-                'at': '2026-08-30T00:00:00Z',
-            }],
+            'annotations': [make_annotation(
+                'A bounded additive note.', event_id=evt_ref('report annotation'), at='2026-08-30T00:00:00Z',
+            )],
             'content_budget': {'truncated': True},
         },
     )

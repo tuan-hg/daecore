@@ -8,29 +8,22 @@ Operator maintenance commands do not use this adapter layer.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
 from daecore.evidence_identity import (
     OWNED_MEMORY_KINDS,
-    AmbiguousEvidenceReference,
     EvidenceIdentityError,
     EvidenceKind,
-    UnknownEvidenceReference,
-    parse_lookup,
     require_canonical_kind,
 )
 from daecore.memory.reference import resolve_record_reference
 from daecore.memory.schema import (
     ANNOTATION_CONTENT_MAX,
-    ANNOTATION_EVIDENCE_REFS_MAX,
     MemoryRecord,
 )
 
-EvidenceRefResolver = Callable[[str], str | None]
-_MAX_EVIDENCE_REF_BYTES = 512
 _MAX_REASON_CHARS = 256
 
 
@@ -62,14 +55,9 @@ class PreparedMemoryAction:
     content: str | None = None
     target_memory_ids: tuple[str, ...] = ()
     correction_reason: str | None = None
-    evidence_refs: tuple[str, ...] = ()
     correction_id: str | None = None
     producer_id: str | None = None
     workspace_id: str | None = None
-
-
-class MemoryActionValidationError(ValueError):
-    """A prepared action cannot be committed against current evidence."""
 
 
 PreparedActionResult = PreparedMemoryAction | MemoryActionRefusal
@@ -81,190 +69,6 @@ def _refuse(
     message: str,
 ) -> MemoryActionRefusal:
     return MemoryActionRefusal(action=action, code=code, message=message)
-
-
-def _normalize_evidence_refs(
-    evidence_refs: list[str] | None,
-) -> tuple[tuple[str, ...] | None, MemoryActionRefusal | None]:
-    if evidence_refs is None:
-        return (), None
-    if not isinstance(evidence_refs, list):
-        return None, _refuse(
-            None,
-            "action_preflight.invalid_evidence_refs",
-            "evidence_refs must be a list of non-empty evidence ids.",
-        )
-    refs: list[str] = []
-    for ref in evidence_refs:
-        if not isinstance(ref, str) or not ref.strip():
-            return None, _refuse(
-                None,
-                "action_preflight.invalid_evidence_refs",
-                "evidence_refs must contain only non-empty strings.",
-            )
-        normalized = ref.strip()
-        if len(normalized.encode("utf-8")) > _MAX_EVIDENCE_REF_BYTES:
-            return None, _refuse(
-                None,
-                "action_preflight.invalid_evidence_refs",
-                f"evidence ref exceeds {_MAX_EVIDENCE_REF_BYTES} UTF-8 bytes.",
-            )
-        if normalized not in refs:
-            refs.append(normalized)
-    if len(refs) > ANNOTATION_EVIDENCE_REFS_MAX:
-        return None, _refuse(
-            None,
-            "action_preflight.invalid_evidence_refs",
-            'evidence_refs exceeds the '
-            f'{ANNOTATION_EVIDENCE_REFS_MAX}-reference limit.',
-        )
-    return tuple(refs), None
-
-
-def _resolve_evidence(
-    records: Mapping[str, MemoryRecord] | None,
-    ref: str,
-    evidence_ref_resolver: EvidenceRefResolver | None,
-    *,
-    store: Any | None = None,
-    consent: dict[str, dict[str, Any]] | None = None,
-) -> str | None:
-    parsed = parse_lookup(ref)
-    if parsed.kind in {EvidenceKind.MEMORY, EvidenceKind.IMPORTED}:
-        try:
-            if records is not None:
-                canonical = require_canonical_kind(
-                    ref,
-                    parsed.kind,
-                    operation='durable correction evidence',
-                ).text
-                record = records.get(canonical)
-                if record is None:
-                    return None
-                from daecore.sync.consent import imported_record_is_eligible
-
-                return (
-                    canonical
-                    if imported_record_is_eligible(record, consent)
-                    else None
-                )
-            canonical = resolve_record_reference(
-                store,
-                ref,
-                expected=parsed.kind,
-                operation='durable correction evidence',
-            )
-            record = store.get(canonical)
-            if record is None:
-                return None
-            from daecore.sync.consent import imported_record_is_eligible
-
-            return (
-                canonical
-                if imported_record_is_eligible(record, consent)
-                else None
-            )
-        except UnknownEvidenceReference:
-            return None
-    if parsed.kind is not EvidenceKind.CORPUS or evidence_ref_resolver is None:
-        return None
-    try:
-        resolved = evidence_ref_resolver(ref)
-        if resolved is None:
-            return None
-        return require_canonical_kind(
-            resolved,
-            EvidenceKind.CORPUS,
-            operation='durable correction evidence',
-        ).text
-    except UnknownEvidenceReference:
-        return None
-
-
-def _check_evidence(
-    action: MemoryActionIntent,
-    store: Any,
-    evidence_refs: list[str] | None,
-    evidence_ref_resolver: EvidenceRefResolver | None,
-) -> tuple[tuple[str, ...] | None, MemoryActionRefusal | None]:
-    refs, refusal = _normalize_evidence_refs(evidence_refs)
-    if refusal is not None:
-        return None, MemoryActionRefusal(action, refusal.code, refusal.message)
-    assert refs is not None
-    canonical: list[str] = []
-    consent: dict[str, dict[str, Any]] | None = None
-    for ref in refs:
-        try:
-            if parse_lookup(ref).kind is EvidenceKind.IMPORTED and consent is None:
-                from daecore.memory.native_import import consent_state
-
-                consent = consent_state()
-            resolved = _resolve_evidence(
-                None,
-                ref,
-                evidence_ref_resolver,
-                store=store,
-                consent=consent,
-            )
-        except AmbiguousEvidenceReference as exc:
-            return None, _refuse(
-                action,
-                'action_preflight.ambiguous_evidence_ref',
-                str(exc),
-            )
-        except EvidenceIdentityError as exc:
-            return None, _refuse(
-                action,
-                'action_preflight.invalid_evidence_refs',
-                str(exc),
-            )
-        except Exception as exc:  # noqa: BLE001 - preserve a typed refusal boundary
-            return None, _refuse(
-                action,
-                'action_preflight.evidence_lookup_failed',
-                'evidence lookup could not be completed; retry after the '
-                f'store or index is available ({type(exc).__name__}: {exc})',
-            )
-        if resolved is None:
-            return None, _refuse(
-                action,
-                "action_preflight.evidence_unavailable",
-                "evidence ref is not accessible in the current store/generation: "
-                f"{ref!r}",
-            )
-        if resolved not in canonical:
-            canonical.append(resolved)
-    return tuple(canonical), None
-
-
-def ensure_evidence_refs_available(
-    records: Mapping[str, MemoryRecord],
-    evidence_refs: tuple[str, ...] | list[str] | None,
-    evidence_ref_resolver: EvidenceRefResolver | None,
-) -> None:
-    """Recheck prepared refs against the fresh commit snapshot."""
-
-    consent: dict[str, dict[str, Any]] | None = None
-    for ref in evidence_refs or ():
-        try:
-            if parse_lookup(ref).kind is EvidenceKind.IMPORTED and consent is None:
-                from daecore.memory.native_import import consent_state
-
-                consent = consent_state()
-            resolved = _resolve_evidence(
-                records,
-                ref,
-                evidence_ref_resolver,
-                consent=consent,
-            )
-        except Exception as exc:  # noqa: BLE001 - commit boundary must stay domain-typed
-            raise MemoryActionValidationError(
-                f"prepared evidence could not be rechecked: {ref!r}: {exc}"
-            ) from exc
-        if resolved != ref:
-            raise MemoryActionValidationError(
-                f"prepared evidence became unavailable before commit: {ref!r}"
-            )
 
 
 def _target_records(
@@ -376,9 +180,7 @@ def prepare_memory_action(
     content: str | None = None,
     target_memory_ids: list[str] | None = None,
     correction_reason: str | None = None,
-    evidence_refs: list[str] | None = None,
     correction_id: str | None = None,
-    evidence_ref_resolver: EvidenceRefResolver | None = None,
     producer_id: str | None = None,
     workspace_id: str | None = None,
 ) -> PreparedActionResult:
@@ -501,16 +303,6 @@ def prepare_memory_action(
         return target_refusal
     assert target_ids is not None and targets is not None
 
-    refs, evidence_refusal = _check_evidence(
-        intent,
-        store,
-        evidence_refs,
-        evidence_ref_resolver,
-    )
-    if evidence_refusal is not None:
-        return evidence_refusal
-    assert refs is not None
-
     if intent is MemoryActionIntent.ANNOTATE:
         from daecore.memory.correction import is_annotate_denied
 
@@ -521,24 +313,26 @@ def prepare_memory_action(
                 "action_preflight.authority_denied",
                 f"{target.id!r} is corpus-anchored; annotate the source evidence instead.",
             )
-        if not isinstance(content, str) or not content.strip():
-            return _refuse(
-                intent,
-                "action_preflight.invalid_content",
-                "annotation content must be a non-empty string.",
-            )
-        normalized_content = content.strip()
-        if len(normalized_content) > ANNOTATION_CONTENT_MAX:
-            return _refuse(
-                intent,
-                "action_preflight.invalid_content",
-                f"annotation content exceeds {ANNOTATION_CONTENT_MAX} characters.",
-            )
+        # A withdrawal carries no text; an addition or edit must.
+        normalized_content = None
+        if content is not None:
+            if not isinstance(content, str) or not content.strip():
+                return _refuse(
+                    intent,
+                    "action_preflight.invalid_content",
+                    "annotation content must be a non-empty string.",
+                )
+            normalized_content = content.strip()
+            if len(normalized_content) > ANNOTATION_CONTENT_MAX:
+                return _refuse(
+                    intent,
+                    "action_preflight.invalid_content",
+                    f"annotation content exceeds {ANNOTATION_CONTENT_MAX} characters.",
+                )
         return PreparedMemoryAction(
             action=intent,
             content=normalized_content,
             target_memory_ids=target_ids,
-            evidence_refs=refs,
         )
 
     from daecore.memory.correction import is_source_anchored
@@ -596,15 +390,12 @@ def prepare_memory_action(
         content=normalized_content,
         target_memory_ids=target_ids,
         correction_reason=normalized_reason,
-        evidence_refs=refs,
     )
 
 
 __all__ = [
     "MemoryActionIntent",
     "MemoryActionRefusal",
-    "MemoryActionValidationError",
     "PreparedMemoryAction",
-    "ensure_evidence_refs_available",
     "prepare_memory_action",
 ]

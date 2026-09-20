@@ -158,14 +158,16 @@ def test_attached_notes_keep_their_text_in_every_focus(focus):
     notes = ['Applies only after startup.\nKeep the previous setting during recovery.',
              'Checked the "fast" path; its limit is unchanged.']
     item.update(chunk_id=None, memory_id=mem_ref('annotated'),
-                annotations_summary=[{'content': note} for note in notes])
+                annotations_summary=[{'content': note, 'event_id': f'evt_{index:064d}',
+                                      'at': f'2026-09-0{index + 1}T00:00:00Z'} for index, note in enumerate(notes)])
     packet = packaged(compose([item], focus))
-    assert packet['items'][0]['annotations'] == notes
+    shown = {'total': 2, 'items': [{'content': notes[1]}, {'content': notes[0]}]}
+    assert packet['items'][0]['annotations'] == shown, 'latest change first, whole notes only'
     assert packet['items'][0]['content'] == item['text']
     assert 'correction' not in packet['items'][0]
     assert TypeAdapter(PresentedEvidence).validate_python(
         {key: value for key, value in packet['items'][0].items() if key != 'content'}, strict=True,
-    )['annotations'] == notes
+    )['annotations'] == shown
 
 
 def test_passing_items_do_not_carry_a_false_quality_label():

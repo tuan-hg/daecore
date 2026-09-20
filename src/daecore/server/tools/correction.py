@@ -14,13 +14,12 @@ these handlers on the MCP instance created in daecore.server.__init__.
 from __future__ import annotations
 
 import functools
+from types import SimpleNamespace
 
 from mcp.server.mcpserver import Context
 
-from daecore.evidence_identity import EvidenceIdentityError
 from daecore.memory.access_lock import StoreAccessBusyError
 from daecore.memory.backend_errors import MemoryStoreWriteError, MemoryWriteTimeError
-from daecore.memory.reference import resolve_evidence_reference
 from daecore.server.application import mcp
 
 # mcp is bound before tools is imported
@@ -40,6 +39,10 @@ from daecore.server.packets import (
     correction_packet,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tools._evidence import (
+    corpus_citation_resolver,
+)
+from daecore.time_utils import utc_now
 
 
 def _finish(factory, *, outcome: str, code: str | None = None,
@@ -68,29 +71,49 @@ def _admit_model(factory, model):
         return None, _failed(factory, 'invalid_model', str(exc), refused=True)
 
 
-def _resolve_corpus_evidence_ref(ref: str) -> str | None:
-    """Validate a current corpus reference without constructing an index."""
-    from daecore.retrieval.searcher import RetrievalStateChanged
+def _admit_citations(factory, raw, *, name: str):
+    """Normalize one citation list before any side effect; a bad value refuses."""
+    from daecore.memory.citations import CitationError, normalize_citation_inputs
 
-    for _attempt in range(2):
-        try:
-            searcher = get_context().searcher(allow_build=False)
-            if searcher is None:
-                return None
-            with searcher.read_snapshot(include_memory=False, include_vectors=False):
-                canonical = resolve_evidence_reference(ref, index_conn=searcher.conn)
-                row = searcher.conn.execute(
-                    'SELECT 1 FROM chunks WHERE id = ? AND memory_id IS NULL '
-                    'AND invalid_at IS NULL AND served_to IS NULL LIMIT 1',
-                    (canonical,),
-                ).fetchone()
-                return canonical if row is not None else None
-        except RetrievalStateChanged:
-            continue
-        except EvidenceIdentityError:
-            return None
-        except Exception:  # noqa: BLE001 - unavailable generation fails closed
-            return None
+    try:
+        return normalize_citation_inputs(raw), None
+    except CitationError as exc:
+        return None, _failed(factory, exc.code, f'{name}: {exc}', refused=True)
+
+
+def _check_replacement(factory, store, *, citations, source, reason_citations, reason,
+                     retired=frozenset()):
+    """Check time and requested citations before a replacement is minted.
+
+    The commit resolves them again under its lock; this cheap pass keeps an
+    unusable citation from minting a hidden winner first. ``source`` is the
+    prospective body when there is one, and ``retired`` names the records
+    this correction is about to retire: they still read current here, so the
+    commit's rule is applied to them now rather than after the mint.
+    """
+    from daecore.memory.citations import (
+        CitationError,
+        refuse_retired_targets,
+        resolve_citation_entries,
+        resolve_reason_citation_entries,
+    )
+    try:
+        with store._locked():
+            now = utc_now()
+            store.backend.require_write_time((*retired, source.id), now)
+        resolver = corpus_citation_resolver((*citations, *reason_citations))
+        if citations:
+            refuse_retired_targets(resolve_citation_entries(
+                citations, source_record=source, store=store,
+                corpus_resolver=resolver, now=now,
+            ), frozenset(retired))
+        if reason_citations:
+            resolve_reason_citation_entries(
+                reason_citations, correction_id='0' * 32, reason=reason, store=store,
+                corpus_resolver=resolver, now=now,
+            )
+    except (CitationError, MemoryWriteTimeError) as exc:
+        return _failed(factory, exc.code, str(exc), refused=not exc.retryable, retryable=exc.retryable)
     return None
 
 
@@ -101,7 +124,8 @@ def supersede_memory(
     correction_reason: str,
     model: str | None,
     new_content: str | None = None,
-    evidence_refs: list[str] | None = None,
+    citations: list[dict] | None = None,
+    reason_citations: list[dict] | None = None,
     ctx: Context | None = None,
 ) -> CorrectionPacket:
     """Correct a wrong, stale, or refuted memory by retiring or replacing it.
@@ -138,11 +162,16 @@ def supersede_memory(
             and, ideally, what the truth is. Required.
         new_content: optional corrected memory body. Present → replace; absent →
             pure retire.
-        model: the exact name of the model making this change, or null
-            when unknown. Required; omission is an error.
-        evidence_refs: optional exact memory or corpus evidence ids supporting
-            the correction, recorded on its event. Cite only evidence actually
-            available; do not invent ids or add a search just to fill this field.
+        citations: optional evidence the corrected body rests on, in the
+            same shape as `remember`; requires `new_content`. The replacement
+            starts with exactly these citations, inheriting none.
+        reason_citations: optional evidence for the correction reason itself,
+            same shape; a `source_quote` must occur once in the reason. They
+            are recorded on the correction event, never on the new body.
+            Cite only evidence a read tool returned; do not invent ids.
+        model: the exact name of the model making this change, as the caller
+            knows it, or null when unknown. Required; omission is an error.
+            Declared provenance only, never verified or guessed.
 
     Returns: a confirmation with the correction id (needed to revert), the
     mode (retire/replace), and the replacement id when one was authored.
@@ -153,6 +182,7 @@ def supersede_memory(
         MemoryActionRefusal,
         prepare_memory_action,
     )
+    from daecore.memory.citations import CitationError
     from daecore.memory.correction import (
         AUTHORS_KEY,
         CorrectionError,
@@ -161,7 +191,6 @@ def supersede_memory(
         is_source_anchored,
         supersede_record,
     )
-    from daecore.time_utils import utc_now
 
     packet = functools.partial(correction_packet, 'supersede_memory')
     if not target_memory_id or not isinstance(target_memory_id, str):
@@ -170,10 +199,18 @@ def supersede_memory(
         return _failed(packet, 'invalid_request',
                        "correction_reason must be a non-empty string explaining the correction.")
     packet = functools.partial(packet, target_ids=[target_memory_id])
-
     model, refusal = _admit_model(packet, model)
     if refusal is not None:
         return refusal
+    citations, refusal = _admit_citations(packet, citations, name='citations')
+    if refusal is not None:
+        return refusal
+    reason_citations, refusal = _admit_citations(packet, reason_citations, name='reason_citations')
+    if refusal is not None:
+        return refusal
+    if citations and not (isinstance(new_content, str) and new_content.strip()):
+        return _failed(packet, 'invalid_request',
+                       'citations need new_content; a retire has no replacement body to cite from.')
 
     store = get_context().memory_store()
     prepared = prepare_memory_action(
@@ -182,8 +219,6 @@ def supersede_memory(
         target_memory_ids=[target_memory_id],
         content=new_content,
         correction_reason=correction_reason,
-        evidence_refs=evidence_refs,
-        evidence_ref_resolver=_resolve_corpus_evidence_ref,
     )
     if isinstance(prepared, MemoryActionRefusal):
         return _preflight_refusal(packet, prepared)
@@ -191,7 +226,6 @@ def supersede_memory(
     new_content = prepared.content
     assert prepared.correction_reason is not None
     correction_reason = prepared.correction_reason
-    evidence_refs = list(prepared.evidence_refs)
     packet = functools.partial(packet, target_ids=[target_memory_id])
     target = store.get(target_memory_id)
     if target is None:
@@ -239,18 +273,26 @@ def supersede_memory(
                 "new_content is identical to the target memory. Change it, "
                 "or omit new_content to retire the memory instead."
             ))
+        refusal = _check_replacement(
+            packet, store, citations=citations,
+            source=SimpleNamespace(id=prospective_id, content=accepted_content, incarnation_id='0' * 64),
+            reason_citations=reason_citations, reason=correction_reason,
+            retired=frozenset({target.id}),
+        )
+        if refusal is not None:
+            return refusal
         prospective_winner = store.get(prospective_id)
         if (
             prospective_winner is not None
             and not prospective_winner.is_current
             # ...unless it is THIS correction's own hidden pending winner from an
-            # interrupted attempt (pending_winner_for == target): that record is meant to be
+            # interrupted attempt (fence == target): that record is meant to be
             # re-found and activated by the retry, not refused.
             and prospective_winner.pending_winner_for != target_memory_id
         ):
             # new_content content-addresses onto an already-retired record. remember
             # would reinforce-and-return it WITHOUT activating it (activate() blocks
-            # terminal states) and WITHOUT ownership of this correction,
+            # terminal states) and WITHOUT the pending marker (reinforce ignores it),
             # so the supersede would point the target at a hidden winner — both vanish
             # from recall. Refuse rather than silently hide the corrected content.
             if prospective_winner.pending_winner_for is not None:
@@ -273,11 +315,12 @@ def supersede_memory(
                 ),
             ],
         }
-        # Mint the replacement with a pending-winner owner so a
+        # Mint the replacement fenced by `pending_winner_for` so a
         # crash between this commit and the supersession below leaves it OUT of
         # recall — the original stays the only visible record (the benign
-        # pre-correction state), never both. The supersession commit
-        # (activate_winner) flips it to ACTIVE in the SAME write that hides the
+        # pre-correction state), never both. The fence names the target, so an
+        # uncommitted mint is never mistaken for a deliberate retire. The
+        # supersession commit (activate_winner) clears it in the SAME write that hides the
         # target, so recall never sees the pair. A content-addressed retry re-finds
         # this hidden record (exact-dup) and completes; because no replacement can
         # ever surface before the target is hidden, the failure path below needs no
@@ -320,13 +363,14 @@ def supersede_memory(
             runtime=client,
             session=agent_session,
             model=model,
-            evidence_refs=evidence_refs,
-            evidence_ref_resolver=_resolve_corpus_evidence_ref,
+            citations=citations,
+            reason_citations=reason_citations,
+            corpus_resolver=corpus_citation_resolver((*citations, *reason_citations)),
         )
-    except MemoryWriteTimeError as exc:
-        return _failed(packet, exc.code, str(exc), refused=True)
+    except (CitationError, MemoryWriteTimeError) as exc:
+        return _failed(packet, exc.code, str(exc), refused=not exc.retryable, retryable=exc.retryable)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
-        # The replacement was minted with a pending-winner owner, so a refused or
+        # The replacement was minted behind a pending-winner fence, so a refused or
         # failed supersession leaves it out of recall — benign, never "both
         # visible". A content-addressed retry re-finds it (exact-dup), and the
         # supersession commit activates it; nothing surfaces both records, so there
@@ -355,7 +399,8 @@ def merge_memories(
     new_content: str,
     correction_reason: str,
     model: str | None,
-    evidence_refs: list[str] | None = None,
+    citations: list[dict] | None = None,
+    reason_citations: list[dict] | None = None,
     ctx: Context | None = None,
 ) -> CorrectionPacket:
     """Consolidate several memories into one — supersede ≥2 memories in favour of a
@@ -393,10 +438,15 @@ def merge_memories(
             authors a replacement (there is no retire-only merge).
         correction_reason: short (≤256 char) why — what is being consolidated and
             into what. Required.
-        model: the exact name of the model making this change, or null
-            when unknown. Required; omission is an error.
-        evidence_refs: optional exact supporting memory or corpus evidence ids,
-            recorded on the events. Omit when no such references are available.
+        citations: optional evidence the consolidated body rests on, in the
+            same shape as `remember`. The winner starts with exactly these
+            citations, inheriting none from the merged memories.
+        reason_citations: optional evidence for the correction reason itself,
+            same shape; recorded on the correction events, never on the body.
+            Omit when no such evidence was returned by a read tool.
+        model: the exact name of the model making this change, as the caller
+            knows it, or null when unknown. Required; omission is an error.
+            Declared provenance only, never verified or guessed.
 
     Returns: a confirmation with the correction id (needed to revert), the new
     consolidated memory id, and the merged target ids.
@@ -407,6 +457,7 @@ def merge_memories(
         MemoryActionRefusal,
         prepare_memory_action,
     )
+    from daecore.memory.citations import CitationError
     from daecore.memory.correction import (
         AUTHORS_KEY,
         CorrectionError,
@@ -415,7 +466,6 @@ def merge_memories(
         is_source_anchored,
         merge_records,
     )
-    from daecore.time_utils import utc_now
 
     packet = functools.partial(correction_packet, 'merge_memories')
     if not isinstance(target_memory_ids, list) or not all(
@@ -441,6 +491,12 @@ def merge_memories(
     model, refusal = _admit_model(packet, model)
     if refusal is not None:
         return refusal
+    citations, refusal = _admit_citations(packet, citations, name='citations')
+    if refusal is not None:
+        return refusal
+    reason_citations, refusal = _admit_citations(packet, reason_citations, name='reason_citations')
+    if refusal is not None:
+        return refusal
 
     store = get_context().memory_store()
     prepared = prepare_memory_action(
@@ -449,8 +505,6 @@ def merge_memories(
         target_memory_ids=distinct,
         content=new_content,
         correction_reason=correction_reason,
-        evidence_refs=evidence_refs,
-        evidence_ref_resolver=_resolve_corpus_evidence_ref,
     )
     if isinstance(prepared, MemoryActionRefusal):
         return _preflight_refusal(packet, prepared)
@@ -459,7 +513,6 @@ def merge_memories(
     new_content = prepared.content
     assert prepared.correction_reason is not None
     correction_reason = prepared.correction_reason
-    evidence_refs = list(prepared.evidence_refs)
     packet = functools.partial(packet, target_ids=distinct)
 
     # Pre-mint validation of EVERY target (cheap deterministic guards before any
@@ -519,16 +572,24 @@ def merge_memories(
             "new_content is identical to one of the merge targets. Change it "
             "so the consolidated memory is distinct from every target."
         ))
+    refusal = _check_replacement(
+        packet, store, citations=citations,
+        source=SimpleNamespace(id=prospective_id, content=accepted_content, incarnation_id='0' * 64),
+        reason_citations=reason_citations, reason=correction_reason,
+        retired=frozenset(distinct),
+    )
+    if refusal is not None:
+        return refusal
     prospective_winner = store.get(prospective_id)
     if (
         prospective_winner is not None
         and not prospective_winner.is_current
         # ...unless it is THIS merge's own hidden pending winner from an interrupted
-        # attempt (its owner is one of these targets): the retry re-finds + activates it.
+        # attempt (its fence names one of these targets): the retry re-finds + activates it.
         and prospective_winner.pending_winner_for not in distinct
     ):
         # new_content content-addresses onto an already-retired record; remember would
-        # reinforce-and-return it still terminal without correction ownership, so the merge would
+        # reinforce-and-return it still terminal + marker-less, so the merge would
         # consolidate into a hidden winner — the consolidated content would never
         # surface. Refuse (same hazard as the supersede replace path).
         if prospective_winner.pending_winner_for is not None:
@@ -553,17 +614,13 @@ def merge_memories(
             ),
         ],
     }
-    # Mint the consolidated record with a pending-winner owner so a crash between this mint and
+    # Fence the consolidated record so a crash between this mint and
     # the merge commit leaves it OUT of recall — the targets stay the only visible
     # records (benign pre-correction state), never both. The merge commit
     # (activate_winner) flips it ACTIVE in the SAME write that hides the targets.
     from daecore.memory.remember import RememberDisposition
 
     try:
-        # Refuse an already time-reversing merge before staging its body.
-        # Commit rechecks every participant after any intervening write.
-        with store._locked():
-            store.backend.require_write_time(distinct, utc_now())
         remembered = store.remember(
             new_content,
             producer_id=memory_producer_id(agent_runtime),
@@ -597,11 +654,12 @@ def merge_memories(
             runtime=client,
             session=agent_session,
             model=model,
-            evidence_refs=evidence_refs,
-            evidence_ref_resolver=_resolve_corpus_evidence_ref,
+            citations=citations,
+            reason_citations=reason_citations,
+            corpus_resolver=corpus_citation_resolver((*citations, *reason_citations)),
         )
-    except MemoryWriteTimeError as exc:
-        return _failed(packet, exc.code, str(exc), refused=True)
+    except (CitationError, MemoryWriteTimeError) as exc:
+        return _failed(packet, exc.code, str(exc), refused=not exc.retryable, retryable=exc.retryable)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         # The winner was minted HIDDEN, so a refused/failed merge leaves it out of
         # recall — benign, never "all visible". A content-addressed retry re-finds it
@@ -635,15 +693,19 @@ def revert_correction(
     replacement is retired from recall. A merge revert restores all its targets.
     Use the original correction id rather than writing the old content again.
     A second revert of the same correction is refused. This cannot undo erasure
-    or remove an additive annotation.
+    or remove an additive annotation. A replacement that collapsed onto an
+    existing memory survives the revert; only the citations that correction
+    alone introduced are removed, and a citation history that no longer
+    replays refuses the revert rather than guessing.
 
     Args:
         correction_id: the correction id returned by `supersede_memory` or
             `merge_memories`, not a memory id. Inspect retained correction
             history if the original result is no longer available.
-        model: the exact name of the model making this change, or null
-            when unknown. Required; omission is an error.
         reason: optional note on why the correction is being undone.
+        model: the exact name of the model making this change, as the caller
+            knows it, or null when unknown. Required; omission is an error.
+            Declared provenance only, never verified or guessed.
 
     Returns: a confirmation with the restored target ids and whether a
     replacement was retired.
@@ -657,6 +719,7 @@ def revert_correction(
 
     # Aliased: this MCP tool is itself named `revert_correction`, so import the
     # core under a private name to keep the call unambiguous (not self-recursive).
+    from daecore.memory.citations import CitationError
     from daecore.memory.correction import CorrectionError
     from daecore.memory.correction import revert_correction as _revert_correction
 
@@ -664,7 +727,6 @@ def revert_correction(
     if not correction_id or not isinstance(correction_id, str):
         return _failed(packet, 'invalid_request', "correction_id must be a non-empty string.")
     packet = functools.partial(packet, correction_id=correction_id)
-
     model, refusal = _admit_model(packet, model)
     if refusal is not None:
         return refusal
@@ -692,8 +754,8 @@ def revert_correction(
             model=model,
             reason=reason,
         )
-    except MemoryWriteTimeError as exc:
-        return _failed(packet, exc.code, str(exc), refused=True)
+    except (CitationError, MemoryWriteTimeError) as exc:
+        return _failed(packet, exc.code, str(exc), refused=not exc.retryable, retryable=exc.retryable)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         return _failed(packet, 'correction_failed', str(e),
                        retryable=isinstance(e, StoreAccessBusyError))
@@ -705,6 +767,7 @@ def revert_correction(
 
     return _finish(packet, outcome='reverted', restored=list(restored_ids),
                    retired=[result['winner_id']] if result.get('replacement_retired') else [],
+                   citations_removed=list(result.get('citations_removed') or []),
                    notices=tool_notices(['projection_wakeup_deferred'] if wakeup_deferred else []))
 
 
@@ -712,40 +775,59 @@ def revert_correction(
 @mcp_tool_guard('annotate_memory')
 def annotate_memory(
     target_memory_id: str,
-    content: str,
+    content: str | None,
     model: str | None,
-    evidence_refs: list[str] | None = None,
+    operation: str = 'add',
+    annotation_event_id: str | None = None,
+    annotation_revision: str | None = None,
+    citations: list[dict] | None = None,
     ctx: Context | None = None,
 ) -> AnnotationPacket:
-    """Append context to a coherent memory without rewriting it.
+    """Add, edit, or withdraw a note on a coherent memory without rewriting it.
 
     **Intent it answers:** "the core claim is still coherent, but future users
-    need this additional context without changing the original text." The note
-    may cite related memory or corpus evidence through ``evidence_refs``.
-    Add only new reusable context; a recall or inspection alone does not justify
-    a note. Skip when the existing record already says it.
+    need this additional context without changing the original text." A note
+    is its own attributable statement with its own citations. Add only new
+    reusable context; a recall or inspection alone does not justify a note.
+    Skip when the existing record already says it.
 
     **Additive only.** Content, lifecycle, tier, facet confidence, and ranking
-    are untouched. The attributed note surfaces on future recalls. If the core
-    durable claim itself is wrong or stale, use ``supersede_memory`` instead.
+    are untouched. Active notes surface on future recalls (a bounded preview;
+    inspect shows every note). If the core durable claim itself is
+    wrong or stale, use ``supersede_memory`` instead.
+
+    **Operations:** ``add`` (default) needs `content`; an identical active
+    note is reported `unchanged`. A memory holds at most 16 active notes and
+    the seventeenth is refused rather than evicting one: edit or withdraw
+    first. ``edit`` needs the note's `annotation_event_id` and current
+    `annotation_revision` (from inspect or the note's last result) plus the
+    replacement `content`; omitted `citations` keep the note's citations only
+    if their quoted words still occur once in the new text, `[]` clears them,
+    a list replaces them. ``withdraw`` needs the pointer and revision only and
+    removes the note from the active view; every version stays retained.
 
     **Typed target boundary.** Owned ``mem_`` and imported ``imp_`` memory may
     receive a note. A note on ``imp_`` is local context and never rewrites its
     source-owned content. Corpus ``corp_`` evidence is not annotatable; update
-    its source instead. Related memory or corpus evidence may still be cited
-    through ``evidence_refs``.
+    its source instead. A note may cite memory or corpus evidence.
 
     Args:
-        target_memory_id: exact current owned or imported memory id returned
+        target_memory_id: exact retained owned or imported memory id returned
             by the read tools (e.g. `mem_abc123…` or `imp_abc123…`).
-        content: ≤512-character additive note.
-        model: the exact name of the model making this change, or null
-            when unknown. Required; omission is an error.
-        evidence_refs: optional exact related memory or corpus evidence ids.
-            Omit when none are available; these references are supporting
-            evidence, not additional annotation targets.
+        content: ≤512-character note text; required for add and edit, null
+            for withdraw.
+        model: the exact name of the model making this change, as the caller
+            knows it, or null when unknown. Required; omission is an error.
+            Declared provenance only, never verified or guessed.
+        operation: `add`, `edit`, or `withdraw`.
+        annotation_event_id: the note's exact `evt_` pointer (edit/withdraw).
+        annotation_revision: the note's current revision token (edit/withdraw).
+        citations: optional evidence the note rests on, in the same shape as
+            `remember`; a `source_quote` must occur once in the note text.
 
-    Returns: a confirmation with the exact annotated reference.
+    Returns: a confirmation with the annotated id, the note's pointer, and
+    its new revision; a withdrawal returns no revision, because the note has
+    no current version left to name.
     """
 
     from daecore.memory.action_preflight import (
@@ -753,22 +835,46 @@ def annotate_memory(
         MemoryActionRefusal,
         prepare_memory_action,
     )
+    from daecore.memory.annotations import AnnotationError
+    from daecore.memory.citations import CitationError
     from daecore.memory.correction import (
         CorrectionError,
         annotate_record,
+        edit_annotation,
         is_annotate_denied,
+        withdraw_annotation,
     )
 
     packet = annotation_packet
     if not target_memory_id or not isinstance(target_memory_id, str):
         return _failed(packet, 'invalid_request', "target_memory_id must be a non-empty string.")
     packet = functools.partial(packet, memory_id=target_memory_id)
-    if not content or not isinstance(content, str):
+    if operation not in {'add', 'edit', 'withdraw'}:
+        return _failed(packet, 'invalid_request', "operation must be 'add', 'edit', or 'withdraw'.")
+    if operation != 'withdraw' and (not content or not isinstance(content, str)):
         return _failed(packet, 'invalid_request', "content must be a non-empty annotation.")
+    if operation == 'withdraw' and (content is not None or citations is not None):
+        return _failed(packet, 'invalid_request', "withdraw takes no content or citations.")
+    if operation == 'add' and (annotation_event_id is not None or annotation_revision is not None):
+        return _failed(packet, 'invalid_request',
+                       "add takes no annotation_event_id or annotation_revision; use edit or withdraw.")
+    if operation != 'add' and not (
+        isinstance(annotation_event_id, str) and annotation_event_id.strip()
+        and isinstance(annotation_revision, str) and annotation_revision.strip()
+    ):
+        return _failed(packet, 'invalid_request',
+                       f"{operation} needs the note's annotation_event_id and current annotation_revision.")
 
     model, refusal = _admit_model(packet, model)
     if refusal is not None:
         return refusal
+    # An omitted list on edit carries the note's citations forward; an
+    # explicit list, even an empty one, replaces them.
+    requested_citations = None
+    if citations is not None or operation != 'edit':
+        requested_citations, refusal = _admit_citations(packet, citations, name='citations')
+        if refusal is not None:
+            return refusal
 
     store = get_context().memory_store()
     prepared = prepare_memory_action(
@@ -776,15 +882,11 @@ def annotate_memory(
         store=store,
         target_memory_ids=[target_memory_id],
         content=content,
-        evidence_refs=evidence_refs,
-        evidence_ref_resolver=_resolve_corpus_evidence_ref,
     )
     if isinstance(prepared, MemoryActionRefusal):
         return _preflight_refusal(packet, prepared)
     target_memory_id = prepared.target_memory_ids[0]
-    assert prepared.content is not None
-    content = prepared.content
-    evidence_refs = list(prepared.evidence_refs)
+    note_content = prepared.content
     packet = functools.partial(packet, memory_id=target_memory_id)
     target = store.get(target_memory_id)
     if target is None:
@@ -793,28 +895,39 @@ def annotate_memory(
         return _failed(packet, 'source_anchored', (
             f"`{target_memory_id}` is corpus-anchored "
             f"({target.origin.value}) — its content re-syncs from a source "
-            "document, so an annotation would be lost on reindex. Reference the "
-            "source via evidence_refs instead."
+            "document, so an annotation would be lost on reindex. Cite the "
+            "source from a note on owned memory instead."
         ), refused=True)
 
     agent_runtime, agent_session = extract_agent_attribution(ctx)
     client = declared_client(agent_runtime)
+    attribution = dict(runtime=client, session=agent_session, model=model)
 
     try:
-        annotate_record(
-            store,
-            target_memory_id,
-            content=content,
-            evidence_refs=evidence_refs,
-            runtime=client,
-            session=agent_session,
-            model=model,
-            evidence_ref_resolver=_resolve_corpus_evidence_ref,
-        )
-    except MemoryWriteTimeError as exc:
-        return _failed(packet, exc.code, str(exc), refused=True)
+        if operation == 'add':
+            result = annotate_record(
+                store, target_memory_id, content=note_content, citations=requested_citations or (),
+                corpus_resolver=corpus_citation_resolver(requested_citations or ()), **attribution,
+            )
+        elif operation == 'edit':
+            result = edit_annotation(
+                store, target_memory_id, annotation_event_id=annotation_event_id.strip(),
+                annotation_revision=annotation_revision.strip(), content=note_content,
+                citations=requested_citations, corpus_resolver=corpus_citation_resolver(requested_citations or ()),
+                **attribution,
+            )
+        else:
+            result = withdraw_annotation(
+                store, target_memory_id, annotation_event_id=annotation_event_id.strip(),
+                annotation_revision=annotation_revision.strip(), **attribution,
+            )
+    except (AnnotationError, CitationError, MemoryWriteTimeError) as exc:
+        retryable = bool(getattr(exc, 'retryable', False))
+        return _failed(packet, exc.code, str(exc), refused=not retryable, retryable=retryable)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         return _failed(packet, 'correction_failed', str(e),
                        retryable=isinstance(e, StoreAccessBusyError))
 
-    return _finish(packet, outcome='annotated')
+    return _finish(packet, outcome=result['outcome'],
+                   annotation_event_id=result['annotation_event_id'],
+                   annotation_revision=result['annotation_revision'])

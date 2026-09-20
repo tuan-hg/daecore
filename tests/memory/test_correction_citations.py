@@ -1,0 +1,340 @@
+"""Corrections cite their winners and reasons; revert undoes only what a correction alone added."""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from daecore.memory.citations import (
+    CitationError,
+    CitationInput,
+    CitationRevertConflict,
+    citations_revision_for,
+    reduce_citations,
+)
+from daecore.memory.correction import (
+    CorrectionError,
+    merge_records,
+    revert_correction,
+    supersede_record,
+)
+from daecore.memory.reference_cleanup import scrub_event_fields
+from daecore.memory.schema import MemoryEvent, MemoryEventType
+from daecore.memory.store import MemoryStore
+from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.memory_state import set_exact_record_state
+
+NOW = datetime(2026, 9, 17, tzinfo=UTC)
+KEY = b'C' * 32
+
+
+@pytest.mark.parametrize(('text', 'quote', 'expected'), [
+    ('ha ha ha', 'ha ha', 'ambiguous_quote'),
+    ('aaaa', 'aaa', 'ambiguous_quote'),
+    ('the pool size is ten', 'size is', [9, 16]),
+])
+def test_a_quote_span_counts_overlapping_occurrences(text, quote, expected) -> None:
+    from daecore.memory.citations import quote_span
+
+    if isinstance(expected, list):
+        assert quote_span(text, quote, role='source_quote') == expected
+        return
+    with pytest.raises(CitationError) as refused:
+        quote_span(text, quote, role='source_quote')
+    assert refused.value.code == expected
+
+
+def test_a_retired_revision_refuses_new_citations_instead_of_dropping_them(tmp_path) -> None:
+    """The hidden-winner retry path reinforces an inactive exact match; citations there are an error."""
+    store = MemoryStore(tmp_path, encryption_key=KEY)
+    try:
+        evidence = store.remember('measured under load', now=NOW).record
+        target = store.remember('The earlier pool size.', now=NOW).record
+        hidden = store.remember(
+            'the pool size is ten', _pending_winner_for=target.id,
+            now=NOW + timedelta(seconds=1),
+        ).record
+        assert not store.get(hidden.id).is_current
+        with pytest.raises(CitationError) as refused:
+            store.remember(
+                'the pool size is ten', citations=(CitationInput(evidence.id),),
+                _pending_winner_for=target.id,
+                now=NOW + timedelta(seconds=2),
+            )
+        assert refused.value.code == 'citation_source_retired'
+        assert store.get(hidden.id).citations == []
+    finally:
+        store.close()
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+@pytest.fixture
+def store(tmp_path):
+    value = MemoryStore(tmp_path, encryption_key=KEY)
+    try:
+        yield value
+    finally:
+        value.close()
+
+
+def _remember(store: MemoryStore, content: str, **kwargs):
+    kwargs.setdefault('now', NOW)
+    return store.remember(content, **kwargs).record
+
+
+def _hidden_winner(store: MemoryStore, content: str, target_id: str):
+    return _remember(store, content, _pending_winner_for=target_id)
+
+
+def _citation_events(store: MemoryStore, record_id: str) -> list[MemoryEvent]:
+    return [
+        event for event in store.subject_events_for_record(record_id)
+        if event.record_id == record_id and event.event_type is MemoryEventType.CITATIONS_CHANGED
+    ]
+
+
+def _superseded_events(store: MemoryStore, correction_id: str) -> list[MemoryEvent]:
+    return [
+        event for event in store.list_events()
+        if event.event_type is MemoryEventType.SUPERSEDED
+        and (event.metadata or {}).get('correction_id') == correction_id
+    ]
+
+
+def _targets(record) -> list[str]:
+    return [entry['target_id'] for entry in record.citations]
+
+
+def test_a_replacement_starts_with_exactly_its_supplied_citations(store) -> None:
+    older = _remember(store, 'the pool was sized by guesswork')
+    measured = _remember(store, 'the pool size was measured at ten under load')
+    target = _remember(store, 'the pool size is eight', citations=(CitationInput(older.id),))
+    winner = _hidden_winner(store, 'the pool size is ten', target.id)
+
+    result = supersede_record(
+        store, target.id, reason='measured ten under load', winner=winner, winner_created=True,
+        activate_winner=True, runtime='codex', session='s1', model='claude-test',
+        citations=(CitationInput(measured.id, target_quote='ten under load'),),
+        reason_citations=(CitationInput(measured.id, source_quote='measured'),),
+        now=NOW + timedelta(seconds=1),
+    )
+
+    after = store.get(winner.id)
+    assert after.is_current and _targets(after) == [measured.id], 'no inheritance from the corrected record'
+    assert after.citations[0]['target_span'] == [len('the pool size was measured at '), len('the pool size was measured at ten under load')]
+    events = _citation_events(store, winner.id)
+    assert [e.metadata['operation'] for e in events] == ['correction']
+    assert events[0].metadata['correction_id'] == result['correction_id']
+    assert (events[0].metadata['client'], events[0].metadata['model'], events[0].metadata['session']) == ('codex', 'claude-test', 's1')
+    replayed, revision, consistent = reduce_citations(events, incarnation_id=after.incarnation_id)
+    assert consistent and revision == after.citations_revision and len(replayed) == 1
+
+    (superseded,) = _superseded_events(store, result['correction_id'])
+    assert 'evidence_refs' not in superseded.metadata
+    (reason_entry,) = superseded.metadata['reason_citations']
+    assert reason_entry['target_id'] == measured.id and reason_entry['source_span'] == [0, len('measured')]
+    assert reason_entry['edge_id'].startswith('edge_') and reason_entry['edge_id'] != after.citations[0]['edge_id']
+    assert reason_entry['target_binding'] == {'incarnation_id': measured.incarnation_id, 'content_revision': measured.correction_revision_identity}
+    assert _targets(store.get(target.id)) == [older.id], 'the corrected record keeps its own citations'
+
+
+def test_an_unusable_citation_refuses_the_whole_correction_before_any_effect(store) -> None:
+    target = _remember(store, 'the pool size is eight')
+    winner = _hidden_winner(store, 'the pool size is ten', target.id)
+    events_before = len(store.list_events())
+
+    with pytest.raises(CorrectionError, match='no replacement body'):
+        supersede_record(store, target.id, reason='wrong', citations=(CitationInput(winner.id),), now=NOW)
+    for kwargs in (
+        {'citations': (CitationInput(mem_ref('missing')),)},
+        {'citations': (CitationInput(winner.id),)},
+        {'reason_citations': (CitationInput(target.id, source_quote='absent from the reason'),)},
+    ):
+        with pytest.raises(CitationError):
+            supersede_record(
+                store, target.id, reason='the measured value differs', winner=winner,
+                winner_created=True, activate_winner=True, now=NOW + timedelta(seconds=1), **kwargs,
+            )
+    assert store.get(target.id).is_current and not store.get(winner.id).is_current
+    assert len(store.list_events()) == events_before and store.get(winner.id).citations == []
+
+
+def test_a_reused_winner_is_cited_only_inside_the_correction_and_revert_removes_only_its_additions(store) -> None:
+    a = _remember(store, 'evidence a')
+    b = _remember(store, 'evidence b')
+    c = _remember(store, 'evidence c')
+    existing = _remember(store, 'the pool size is ten', citations=(CitationInput(a.id),))
+    target = _remember(store, 'the pool size is eight')
+
+    correction = supersede_record(
+        store, target.id, reason='ten was measured', winner=existing, winner_created=False,
+        activate_winner=False, citations=(CitationInput(a.id), CitationInput(b.id)), now=NOW + timedelta(seconds=1),
+    )
+    reused = store.get(existing.id)
+    assert reused.is_current and _targets(reused) == [a.id, b.id]
+    event = _citation_events(store, existing.id)[-1]
+    assert [e['target_id'] for e in event.metadata['added']] == [b.id]
+    assert event.metadata['reasserted'] == [existing.citations[0]['edge_id']]
+
+    # An independent later edit is not the correction's work.
+    store.update_citations(
+        existing.id, citations_revision=citations_revision_for(reused), add=(CitationInput(c.id),),
+        now=NOW + timedelta(seconds=2),
+    )
+    b_edge = next(e['edge_id'] for e in reused.citations if e['target_id'] == b.id)
+
+    reverted = revert_correction(store, correction['correction_id'], runtime='codex', model='claude-test', now=NOW + timedelta(seconds=3))
+
+    assert reverted['citations_removed'] == [b_edge] and reverted['replacement_retired'] is False
+    survivor = store.get(existing.id)
+    assert survivor.is_current and _targets(survivor) == [a.id, c.id]
+    assert store.get(target.id).is_current
+    undo = _citation_events(store, existing.id)[-1]
+    assert undo.metadata['operation'] == 'revert' and undo.metadata['removed'] == [b_edge]
+    assert undo.metadata['correction_id'] == correction['correction_id'] and undo.metadata['model'] == 'claude-test'
+    replayed, revision, consistent = reduce_citations(_citation_events(store, existing.id), incarnation_id=survivor.incarnation_id)
+    assert consistent and revision == survivor.citations_revision and sorted(e['target_id'] for e in replayed) == sorted([a.id, c.id])
+
+
+def test_a_later_independent_reassertion_keeps_the_edge_through_revert(store) -> None:
+    b = _remember(store, 'evidence b')
+    existing = _remember(store, 'the pool size is ten')
+    target = _remember(store, 'the pool size is eight')
+    correction = supersede_record(
+        store, target.id, reason='ten was measured', winner=existing, winner_created=False,
+        activate_winner=False, citations=(CitationInput(b.id),), now=NOW + timedelta(seconds=1),
+    )
+    token = citations_revision_for(store.get(existing.id))
+    reasserted = store.update_citations(
+        existing.id, citations_revision=token, add=(CitationInput(b.id),), now=NOW + timedelta(seconds=2),
+    )
+    assert reasserted['outcome'] == 'updated' and reasserted['added'] == [] and len(reasserted['reasserted']) == 1
+
+    reverted = revert_correction(store, correction['correction_id'], now=NOW + timedelta(seconds=3))
+
+    assert reverted['citations_removed'] == [] and _targets(store.get(existing.id)) == [b.id]
+    assert store.get(existing.id).citations_revision == reasserted['revision'], 'nothing was written to the winner'
+
+
+def test_revert_refuses_atomically_when_the_citation_history_does_not_replay(store) -> None:
+    b = _remember(store, 'evidence b')
+    existing = _remember(store, 'the pool size is ten')
+    target = _remember(store, 'the pool size is eight')
+    correction = supersede_record(
+        store, target.id, reason='ten was measured', winner=existing, winner_created=False,
+        activate_winner=False, citations=(CitationInput(b.id),), now=NOW + timedelta(seconds=1),
+    )
+    tampered = store.get(existing.id)
+    tampered.citations_revision = 'f' * 32
+    set_exact_record_state(store, [tampered])
+
+    with pytest.raises(CitationRevertConflict):
+        revert_correction(store, correction['correction_id'], now=NOW + timedelta(seconds=2))
+
+    assert not store.get(target.id).is_current, 'the refusal wrote nothing'
+    assert not any(e.event_type is MemoryEventType.CORRECTION_REVERTED for e in store.list_events())
+
+
+@pytest.mark.parametrize('reassert_existing', [False, True])
+def test_revert_without_introduced_citations_ignores_unrelated_citation_divergence(store, reassert_existing):
+    evidence = _remember(store, 'independent evidence')
+    existing = _remember(store, 'the pool size is ten', citations=(CitationInput(evidence.id),))
+    target = _remember(store, 'the pool size is eight')
+    correction = supersede_record(
+        store, target.id, reason='ten was measured', winner=existing, winner_created=False,
+        activate_winner=False, citations=(CitationInput(evidence.id),) if reassert_existing else (),
+        now=NOW + timedelta(seconds=1),
+    )
+    unrelated = store.get(existing.id)
+    unrelated.citations_revision = 'f' * 32
+    set_exact_record_state(store, [unrelated])
+
+    result = revert_correction(store, correction['correction_id'], now=NOW + timedelta(seconds=2))
+    assert result['citations_removed'] == []
+    assert store.get(target.id).is_current
+    winner = store.get(existing.id)
+    assert winner.is_current and winner.citations == unrelated.citations
+    assert winner.citations_revision == unrelated.citations_revision
+
+
+def test_a_cycled_back_replacement_keeps_its_citations(store) -> None:
+    b = _remember(store, 'evidence b')
+    target = _remember(store, 'the pool size is eight')
+    winner = _hidden_winner(store, 'the pool size is ten', target.id)
+    correction = supersede_record(
+        store, target.id, reason='ten was measured', winner=winner, winner_created=True,
+        activate_winner=True, citations=(CitationInput(b.id),), now=NOW + timedelta(seconds=1),
+    )
+
+    reverted = revert_correction(store, correction['correction_id'], now=NOW + timedelta(seconds=2))
+
+    retired = store.get(winner.id)
+    assert reverted['replacement_retired'] is True and reverted['citations_removed'] == []
+    assert not retired.is_current and _targets(retired) == [b.id]
+    assert [e.metadata['operation'] for e in _citation_events(store, winner.id)] == ['correction']
+
+
+def test_a_merge_cites_its_winner_and_its_reason_and_revert_spares_a_bystander(store) -> None:
+    a = _remember(store, 'evidence a')
+    b = _remember(store, 'evidence b')
+    first = _remember(store, 'fragment one')
+    second = _remember(store, 'fragment two')
+    bystander = _remember(store, 'the consolidated fact', citations=(CitationInput(a.id),))
+
+    merged = merge_records(
+        store, [first.id, second.id], reason='fragments of one fact', winner=bystander,
+        winner_created=False, activate_winner=False, model='claude-test',
+        citations=(CitationInput(b.id),), reason_citations=(CitationInput(a.id, target_quote='evidence a'),),
+        now=NOW + timedelta(seconds=1),
+    )
+
+    assert _targets(store.get(bystander.id)) == [a.id, b.id]
+    events = _superseded_events(store, merged['correction_id'])
+    assert len(events) == 2 and all(
+        [e['target_id'] for e in event.metadata['reason_citations']] == [a.id] for event in events
+    )
+    assert len({event.metadata['reason_citations'][0]['edge_id'] for event in events}) == 1, 'one reason, one edge'
+
+    reverted = revert_correction(store, merged['correction_id'], now=NOW + timedelta(seconds=2))
+
+    assert reverted['replacement_retired'] is False and len(reverted['citations_removed']) == 1
+    assert store.get(bystander.id).is_current and _targets(store.get(bystander.id)) == [a.id]
+    assert store.get(first.id).is_current and store.get(second.id).is_current
+
+
+def test_erasure_drops_whole_reason_citation_entries_but_never_rewrites_quotes(store) -> None:
+    erased = mem_ref('gone')
+    kept = mem_ref('kept')
+    entry = lambda target: {  # noqa: E731 - a compact fixture builder
+        'edge_id': 'edge_' + target[4:], 'target_id': target,
+        'target_binding': {'incarnation_id': 'c' * 64, 'content_revision': 'd' * 64},
+        'source_quote': f'quote naming {erased}', 'source_span': [0, 5], 'target_quote': None, 'target_span': None,
+        'at': '2026-09-17T00:00:00Z',
+    }
+    event = MemoryEvent(
+        record_id=mem_ref('target'), event_type=MemoryEventType.SUPERSEDED, created_at=NOW,
+        reason=f'corrected because of {erased}',
+        metadata={'correction_id': 'c' * 32, 'target_id': mem_ref('target'), 'winner_id': None,
+                  'snapshot': {}, 'reason_citations': [entry(erased), entry(kept)]},
+    )
+
+    assert scrub_event_fields(event, {erased}) is True
+    assert [c['target_id'] for c in event.metadata['reason_citations']] == [kept]
+    assert event.metadata['reason_citations'][0]['source_quote'] == f'quote naming {erased}', 'quotes are exact text'
+    assert erased not in (event.reason or '')
+
+def test_a_correction_cannot_cite_the_record_it_retires(store) -> None:
+    """Targets resolve against committed rows, which still show a target current while
+    its own correction runs; the correction refuses rather than citing a retired record."""
+    target = _remember(store, 'the pool size is eight')
+    winner = _hidden_winner(store, 'the pool size is ten', target.id)
+    events_before = len(store.list_events())
+
+    with pytest.raises(CitationError, match='retired by this correction'):
+        supersede_record(
+            store, target.id, reason='the measured value differs', winner=winner,
+            winner_created=True, activate_winner=True, citations=(CitationInput(target.id),), now=NOW,
+        )
+    assert store.get(target.id).is_current and not store.get(winner.id).is_current
+    assert len(store.list_events()) == events_before and store.get(winner.id).citations == []

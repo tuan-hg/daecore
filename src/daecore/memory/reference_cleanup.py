@@ -4,9 +4,15 @@ A record's BODIES are exact user evidence: the canonical ``content``, every
 preserved alternate phrasing, and the exact text of an additive annotation. A
 ``mem_`` token that appears inside one is text the user wrote, not a durable
 link, so it is neither collected as a reference nor rewritten when its referent
-is erased. Annotation ``evidence_refs`` remain structural and are scrubbed.
-Everything else on the record -- links, supersession, evidence, event
-reasons, and non-body event metadata -- is structural.
+is erased. A note's citations are structural and are scrubbed the same way.
+A citation entry is structural as a whole: when its target is erased the
+entire entry goes, on the record and inside the change event that added it,
+while the exact quotes it carries are never rewritten. Everything else on
+the record -- links, supersession, evidence, event reasons, and
+non-body event metadata -- is structural. The reverse index collects the
+owned references and the mirrored memory citations bind, so erasure and
+native-source disconnect both find exactly the survivors that name a
+memory leaving the store.
 """
 from __future__ import annotations
 
@@ -23,9 +29,11 @@ from daecore.memory.schema import (
 OWNED_REFERENCE_TOKEN = re.compile(
     r'(?<![A-Za-z0-9_])mem_[0-9a-f]{64}(?![0-9a-f])'
 )
+IMPORTED_REFERENCE_TOKEN = re.compile(r'imp_[0-9a-f]{64}')
 DROP_REFERENCE_VALUE = object()
 ERASED_REFERENCE_TEXT = '[erased-memory-reference]'
 RECORD_BODY_FIELDS = ('id', 'incarnation_id', 'content')
+CITATION_QUOTE_FIELDS = ('source_quote', 'target_quote')
 """Top-level payload fields excluded from reference collection and scrubbing."""
 
 
@@ -72,6 +80,8 @@ def _protected_record_metadata(metadata: Any) -> Any:
             if isinstance(entry, dict) and 'content' in entry:
                 item = dict(entry)
                 item['content'] = _ExactBody(item['content'])
+                if 'citations' in item:
+                    item['citations'] = _protected_citation_entries(item['citations'])
                 copied.append(item)
             else:
                 copied.append(entry)
@@ -79,14 +89,44 @@ def _protected_record_metadata(metadata: Any) -> Any:
     return protected
 
 
+def _protected_citation_entries(entries: Any) -> Any:
+    """Protect the exact quotes a citation entry carries."""
+
+    if not isinstance(entries, list):
+        return entries
+    copied: list[Any] = []
+    for entry in entries:
+        if isinstance(entry, dict):
+            item = dict(entry)
+            for key in CITATION_QUOTE_FIELDS:
+                if isinstance(item.get(key), str):
+                    item[key] = _ExactBody(item[key])
+            copied.append(item)
+        else:
+            copied.append(entry)
+    return copied
+
+
 def _protected_event_metadata(event_type: object, metadata: Any) -> Any:
-    """Protect the exact note body on an ANNOTATED event."""
+    """Protect the exact note body on an ANNOTATED event and citation quotes."""
 
     kind = getattr(event_type, 'value', event_type)
-    if str(kind) != 'annotated' or not isinstance(metadata, dict) or 'content' not in metadata:
+    if not isinstance(metadata, dict):
+        return metadata
+    if str(kind) == 'citations_changed':
+        protected = dict(metadata)
+        protected['added'] = _protected_citation_entries(protected.get('added'))
+        return protected
+    if str(kind) == 'superseded' and 'reason_citations' in metadata:
+        protected = dict(metadata)
+        protected['reason_citations'] = _protected_citation_entries(protected['reason_citations'])
+        return protected
+    if str(kind) not in {'annotated', 'annotation_edited'} or 'content' not in metadata:
         return metadata
     protected = dict(metadata)
     protected['content'] = _ExactBody(protected['content'])
+    if 'citations' in protected:
+        protected['citations'] = _protected_citation_entries(protected['citations'])
     return protected
 
 
@@ -166,14 +206,50 @@ def scrub_owned_references(value: Any, erased: set[str]) -> tuple[Any, bool]:
     return value, False
 
 
+def scrub_citation_entries(entries: Any, erased: set[str]) -> tuple[Any, bool]:
+    """Drop every citation whose target is erased; keep the others verbatim."""
+
+    if not isinstance(entries, list):
+        return entries, False
+    kept = [
+        entry for entry in entries
+        if not (isinstance(entry, dict) and entry.get('target_id') in erased)
+    ]
+    return kept, len(kept) != len(entries)
+
+
+def _scrub_note_citations(metadata: Any, erased: set[str]) -> tuple[Any, bool]:
+    """Drop every note citation whose target is erased; notes themselves stay."""
+
+    if not isinstance(metadata, dict):
+        return metadata, False
+    changed = False
+    rewritten = dict(metadata)
+    for key in (ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY):
+        entries = rewritten.get(key)
+        if not isinstance(entries, list):
+            continue
+        copied: list[Any] = []
+        for entry in entries:
+            if isinstance(entry, dict) and isinstance(entry.get('citations'), list):
+                kept, dropped = scrub_citation_entries(entry['citations'], erased)
+                if dropped:
+                    changed = True
+                    entry = {**entry, 'citations': kept}
+            copied.append(entry)
+        rewritten[key] = copied
+    return rewritten, changed
+
+
 def scrub_record_metadata(metadata: Any, erased: set[str]) -> tuple[Any, bool]:
     """Scrub structural metadata while exact record-side bodies stay verbatim."""
 
+    metadata, notes_changed = _scrub_note_citations(metadata, erased)
     rewritten, changed = scrub_owned_references(
         _protected_record_metadata(metadata),
         erased,
     )
-    return _restore_exact_bodies(rewritten), changed
+    return _restore_exact_bodies(rewritten), changed or notes_changed
 
 
 def _scrub_supersession(superseded_by: Any, erased: set[str]) -> tuple[Any, bool]:
@@ -199,7 +275,8 @@ def scrub_record_fields(record: Any, erased: set[str]) -> bool:
 
     changed = False
     if record.pending_winner_for in erased:
-        # Cancellation retains the body as an empty interval, never publishing it.
+        # Cancelling an uncommitted correction must not publish its winner.
+        # Preserve the body as a closed, zero-length revision after unlinking.
         record.pending_winner_for = None
         record.invalid_at = record.created_at
         changed = True
@@ -212,6 +289,10 @@ def scrub_record_fields(record: Any, erased: set[str]) -> bool:
         if field_changed:
             setattr(record, field_name, value)
             changed = True
+    citations, field_changed = scrub_citation_entries(record.citations, erased)
+    if field_changed:
+        record.citations = citations
+        changed = True
     metadata, field_changed = scrub_record_metadata(record.metadata, erased)
     if field_changed:
         record.metadata = metadata
@@ -235,6 +316,12 @@ def scrub_event_fields(event: Any, erased: set[str]) -> bool:
 
     def _scrub_metadata(value: Any) -> Any:
         nonlocal metadata_changed
+        for key in ('added', 'reason_citations', 'citations'):
+            if isinstance(value, dict) and isinstance(value.get(key), list):
+                kept, dropped = scrub_citation_entries(value[key], erased)
+                if dropped:
+                    metadata_changed = True
+                    value = {**value, key: kept}
         rewritten, changed = scrub_owned_references(value, erased)
         metadata_changed = metadata_changed or changed
         return rewritten
@@ -260,6 +347,8 @@ def _structural_payload(payload: dict[str, Any]) -> dict[str, Any]:
         structural['metadata'] = _protected_record_metadata(
             structural['metadata']
         )
+    if 'citations' in structural:
+        structural['citations'] = _protected_citation_entries(structural['citations'])
     return structural
 
 
@@ -269,9 +358,7 @@ def owned_record_references(payload: dict[str, Any]) -> set[str]:
     return owned_references(_structural_payload(payload))
 
 
-def owned_event_references(payload: dict[str, Any]) -> set[str]:
-    """Collect structural event references without treating a note as a link."""
-
+def _structural_event_payload(payload: dict[str, Any]) -> dict[str, Any]:
     structural = dict(payload)
     structural.pop('event_id', None)
     structural.pop('record_id', None)
@@ -280,7 +367,49 @@ def owned_event_references(payload: dict[str, Any]) -> set[str]:
             structural.get('event_type'),
             structural['metadata'],
         )
-    return owned_references(structural)
+    return structural
+
+
+def owned_event_references(payload: dict[str, Any]) -> set[str]:
+    """Collect structural event references without treating a note as a link."""
+
+    return owned_references(_structural_event_payload(payload))
+
+
+def _cited_imported_references(value: Any) -> set[str]:
+    """The mirrored memory citation entries bind, wherever they sit."""
+
+    found: set[str] = set()
+    if isinstance(value, dict):
+        target = value.get('target_id')
+        if isinstance(target, str) and IMPORTED_REFERENCE_TOKEN.fullmatch(target):
+            found.add(target)
+        for child in value.values():
+            found.update(_cited_imported_references(child))
+    elif isinstance(value, list | tuple | set):
+        for child in value:
+            found.update(_cited_imported_references(child))
+    return found
+
+
+def durable_record_references(payload: dict[str, Any]) -> set[str]:
+    """Every memory a record's structure names, for the reverse index.
+
+    Owned references anywhere structural, plus the mirrored memory the
+    record's citations and note citations bind: a disconnect must find
+    the owned memory citing a source exactly as erasure finds the memory
+    referencing an erased one.
+    """
+
+    structural = _structural_payload(payload)
+    return owned_references(structural) | _cited_imported_references(structural)
+
+
+def durable_event_references(payload: dict[str, Any]) -> set[str]:
+    """Every memory an event's structure names, for the reverse index."""
+
+    structural = _structural_event_payload(payload)
+    return owned_references(structural) | _cited_imported_references(structural)
 
 
 def scrub_record_references(
@@ -297,9 +426,15 @@ def scrub_record_references(
     }
     has_metadata = 'metadata' in structural
     metadata = structural.pop('metadata', None)
+    has_citations = 'citations' in structural
+    citations = structural.pop('citations', None)
     rewritten, changed = scrub_owned_references(structural, erased)
     if not isinstance(rewritten, dict):
         return dict(payload), False
+    if has_citations:
+        kept, dropped = scrub_citation_entries(citations, erased)
+        rewritten['citations'] = kept
+        changed = changed or dropped
     superseded_by, pair_changed = _scrub_supersession(payload.get('superseded_by'), erased)
     if pair_changed:
         rewritten['superseded_by'] = superseded_by
@@ -322,9 +457,12 @@ __all__ = [
     'ERASED_REFERENCE_TEXT',
     'OWNED_REFERENCE_TOKEN',
     'RECORD_BODY_FIELDS',
+    'durable_event_references',
+    'durable_record_references',
     'owned_record_references',
     'owned_event_references',
     'owned_references',
+    'scrub_citation_entries',
     'map_event_metadata_references',
     'map_record_metadata_references',
     'scrub_event_fields',

@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import shutil
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +33,7 @@ from daecore.transfer.contracts import (
     sha256_hex,
 )
 from daecore.transfer.convert import (
+    EdgeRekeyMap,
     NativeTarget,
     absorbed_native_event,
     build_converted_record,
@@ -42,6 +43,8 @@ from daecore.transfer.convert import (
     native_event_metadata,
     native_target_id,
     normalize_links,
+    rekey_event_citations,
+    rekey_record_citations,
     sort_key,
 )
 from daecore.transfer.members import (
@@ -282,6 +285,9 @@ class _Conversion:
     mapping: dict[str, str]
     natives: dict[str, NativeTarget]
     withheld: set[str]
+    # Every owned record by incarnation: the source identity a re-bound
+    # citation edge, active or historical, is derived from.
+    citing_incarnations: dict[str, str] = field(default_factory=dict)
 
     def _offered(self) -> Iterator[NativeTarget]:
         return (
@@ -620,6 +626,7 @@ def _stage_body_members(
     mapping: dict[str, str] = {}
     natives: dict[str, NativeTarget] = {}
     withheld: set[str] = set()
+    citing_incarnations: dict[str, str] = {}
     admission_finalized = False
 
     def _finalize_native_admission() -> None:
@@ -657,6 +664,7 @@ def _stage_body_members(
                 native.observe(record=item, kind=str(item.origin_subtype or ''))
             else:
                 target_id = item.id
+                citing_incarnations[item.id] = str(item.incarnation_id)
             staging.append_member(
                 MEMBER_RECORD,
                 target_id=target_id,
@@ -691,6 +699,7 @@ def _stage_body_members(
         mapping=mapping,
         natives=natives,
         withheld=withheld,
+        citing_incarnations=citing_incarnations,
     )
 
 
@@ -734,6 +743,11 @@ def _published_members(
     mapping = conversion.mapping
     natives = conversion.natives
     withheld = conversion.withheld
+    bindings = _converted_citation_bindings(staging, conversion)
+    # Bare edge references in later events name entries added earlier, so
+    # the whole re-key map is known, and proven one-to-one, before anything
+    # is emitted.
+    rekeyed = _publication_event_state(staging, conversion, bindings)
 
     for group in staging.iter_groups(MEMBER_RECORD):
         source_key, payload = group[0]
@@ -762,6 +776,9 @@ def _published_members(
                     contributors=contributors,
                     request_id=request.request_id,
                 )
+        if bindings:
+            published, found = rekey_record_citations(published, mapping=mapping, bindings=bindings)
+            rekeyed.extend(found, subject=str(published['id']))
         published = rewrite_record_references(published, mapping)
         if withheld:
             published, _changed = scrub_record_references(published, withheld)
@@ -797,6 +814,11 @@ def _published_members(
             if record_id in withheld:
                 continue
             payload['record_id'] = record_id
+            if bindings:
+                payload, _found = rekey_event_citations(
+                    payload, mapping=mapping, bindings=bindings,
+                    citing_incarnations=conversion.citing_incarnations, edge_map=rekeyed.forward,
+                )
             payload = rewrite_event_references(payload, mapping)
             if withheld:
                 event = MemoryEvent.from_dict(payload)
@@ -840,3 +862,56 @@ __all__ = [
     'expected_publication_after_withholding',
     'refuse_erasure_after_snapshot',
 ]
+
+
+def _publication_event_state(staging, conversion, bindings):
+    """Resolve the complete citation edge map before emitting any member."""
+    rekeyed = EdgeRekeyMap()
+    if not bindings:
+        return rekeyed
+    for group in staging.iter_groups(MEMBER_EVENT):
+        for _source_key, payload in group:
+            _rewritten, found = rekey_event_citations(
+                payload, mapping=conversion.mapping, bindings=bindings,
+                citing_incarnations=conversion.citing_incarnations, edge_map={},
+            )
+            rekeyed.extend(found, subject=str(payload.get('record_id')))
+    return rekeyed
+
+
+def _converted_citation_bindings(
+    staging: SenderStaging,
+    conversion: _Conversion,
+) -> dict[str, dict[str, str]]:
+    """The binding each offered native identity carries once it is owned.
+
+    A minted record keeps its winner's incarnation and derives its content
+    revision from the owned identity; a native folded onto an owned record
+    is bound exactly as that record already is. Nothing is computed when
+    no native memory is offered.
+    """
+    targets = set(conversion.mapping.values()) - conversion.withheld
+    if not targets:
+        return {}
+    from daecore.memory.schema import correction_revision_identity
+
+    bindings: dict[str, dict[str, str]] = {}
+    for group in staging.iter_groups(MEMBER_RECORD):
+        source_key, _payload = group[0]
+        target_id = conversion.mapping.get(source_key, source_key)
+        if target_id not in targets:
+            continue
+        native = conversion.natives[target_id]
+        if native.owned_canonical:
+            owned = _owned_payload(group, target_id)
+            bindings[target_id] = {
+                'incarnation_id': str(owned['incarnation_id']),
+                'content_revision': str(owned['correction_revision_identity']),
+            }
+        else:
+            winner = _winner(group, native)
+            bindings[target_id] = {
+                'incarnation_id': str(winner['incarnation_id']),
+                'content_revision': correction_revision_identity(target_id, str(winner['content'])),
+            }
+    return bindings

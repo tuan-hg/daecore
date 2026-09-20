@@ -147,7 +147,7 @@ class RealMcpImportTests:
             "else:\n"
             "    raise AssertionError('health accepted an unknown argument')\n"
             "remember = tools['remember']\n"
-            "assert set(remember.parameters['properties']) == {'content', 'model'}, "
+            "assert set(remember.parameters['properties']) == {'content', 'model', 'citations'}, "
             "remember.parameters\n"
             "try:\n"
             "    remember.fn_metadata.arg_model.model_validate("
@@ -158,7 +158,8 @@ class RealMcpImportTests:
             "    raise AssertionError('remember accepted forged provenance')\n"
             "annotate = tools['annotate_memory']\n"
             "assert set(annotate.parameters['properties']) == "
-            "{'target_memory_id', 'content', 'model', 'evidence_refs'}, annotate.parameters\n"
+            "{'target_memory_id', 'content', 'model', 'operation', 'annotation_event_id', "
+            "'annotation_revision', 'citations'}, annotate.parameters\n"
             "try:\n"
             "    annotate.fn_metadata.arg_model.model_validate({"
             "'target_memory_id': 'mem_' + 'a' * 64, 'content': 'note', "
@@ -190,7 +191,7 @@ class RealMcpImportTests:
             "    from daecore.memory import engine\n"
             "    engine._get_write_classifier = lambda: None\n"
             "    tool = srv.mcp._tool_manager._tools['remember']\n"
-            "    assert set(tool.parameters['properties']) == {'content', 'model'}\n"
+            "    assert set(tool.parameters['properties']) == {'content', 'model', 'citations'}\n"
             "    result = asyncio.run(tool.run(\n"
             "        {'content': 'Registered fallback provenance proof', 'model': None}, None\n"
             "    ))\n"
@@ -289,6 +290,7 @@ async def main():
                     "remember",
                     "revert_correction",
                     "supersede_memory",
+                    "update_citations",
                 }}, names
                 resources = await session.list_resources()
                 resource_uris = {{str(resource.uri) for resource in resources.resources}}

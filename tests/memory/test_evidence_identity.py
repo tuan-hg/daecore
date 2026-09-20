@@ -68,7 +68,7 @@ def test_every_kind_round_trips_through_the_grammar() -> None:
         "mem",
         "mem_",
         "memory_" + "a" * CANONICAL_BODY_LENGTH,
-        "edge_" + "a" * CANONICAL_BODY_LENGTH,
+        "link_" + "a" * CANONICAL_BODY_LENGTH,
         "mem_" + "A" * CANONICAL_BODY_LENGTH,
         "mem_" + "z" * CANONICAL_BODY_LENGTH,
         "a" * CANONICAL_BODY_LENGTH,
@@ -178,6 +178,7 @@ def test_imported_identity_stays_imported() -> None:
 
     class _Chunk:
         section_path = "## S"
+        chunk_hash = "sha256:" + "c" * 64
         index = 0
 
     reference = _native_record_id(_Source(), _Item(), _Chunk())

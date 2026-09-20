@@ -475,6 +475,9 @@ class TransferHomes:
                             '_daecore_source_kind': kind,
                             '_daecore_source_consent_key': consent_key,
                             '_daecore_source_uid': source_uid,
+                            '_daecore_chunk_hash': (
+                                'sha256:' + hashlib.sha256(content.encode('utf-8')).hexdigest()
+                            ),
                             '_daecore_imported_at': format_time(at),
                         },
                         created_at=at,
@@ -679,12 +682,22 @@ class TransferHomes:
         record_id: str,
         note: str,
         *,
-        evidence_refs: list[str] | None = None,
+        cites: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Append one operator note to a source record through the real verb."""
+        """Append one operator note to a source record through the real verb.
+
+        ``cites`` are whole-record citation targets; a corpus id resolves
+        through a stand-in that serves any current-looking occurrence, since
+        the source has no index behind it in these tests.
+        """
         from daecore.config import load_config
+        from daecore.memory.citations import CitationInput
         from daecore.memory.correction import annotate_record
         from daecore.memory.store import MemoryStore
+
+        def corpus(ref: str) -> dict[str, Any]:
+            return {'id': ref, 'content': 'served corpus passage', 'source_uid': 'a' * 64,
+                    'passage_content_hash': 'b' * 64}
 
         with self.as_source():
             store = MemoryStore(load_config())
@@ -692,8 +705,8 @@ class TransferHomes:
                 with canonical_mutation():
                     return annotate_record(
                         store, record_id, content=note, runtime='test-runtime',
-                        evidence_refs=evidence_refs,
-                        evidence_ref_resolver=lambda ref: ref,
+                        citations=tuple(CitationInput(ref) for ref in cites or []),
+                        corpus_resolver=corpus,
                     )
             finally:
                 store.close()
@@ -716,7 +729,37 @@ class TransferHomes:
                 store.close()
         return record.id
 
-    def remember_on_source(self, content: str) -> str:
+    def revise_source_note(
+        self,
+        record_id: str,
+        *,
+        event_id: str,
+        revision: str,
+        content: str | None = None,
+    ) -> dict[str, Any]:
+        """Edit one source note through the real verb, or withdraw it when ``content`` is None."""
+        from daecore.config import load_config
+        from daecore.memory.correction import edit_annotation, withdraw_annotation
+        from daecore.memory.store import MemoryStore
+
+        with self.as_source():
+            store = MemoryStore(load_config())
+            try:
+                with canonical_mutation():
+                    if content is None:
+                        return withdraw_annotation(
+                            store, record_id, annotation_event_id=event_id,
+                            annotation_revision=revision, runtime='test-runtime',
+                        )
+                    return edit_annotation(
+                        store, record_id, annotation_event_id=event_id,
+                        annotation_revision=revision, content=content, runtime='test-runtime',
+                    )
+            finally:
+                store.close()
+
+
+    def remember_on_source(self, content: str, *, citations: tuple[Any, ...] = ()) -> str:
         """Write one owned record on the source through the ordinary write path."""
         from daecore.config import load_config
         from daecore.memory.store import MemoryStore
@@ -725,11 +768,13 @@ class TransferHomes:
             store = MemoryStore(load_config())
             try:
                 with canonical_mutation():
-                    return store.remember(content).record.id
+                    return store.remember(content, citations=citations).record.id
             finally:
                 store.close()
 
-    def supersede_on_source(self, record_id: str, replacement: str) -> str:
+    def supersede_on_source(
+        self, record_id: str, replacement: str, *, reason_citations: tuple[Any, ...] = (),
+    ) -> str:
         """Correct one owned record on the source; returns the winner's identity."""
         from daecore.config import load_config
         from daecore.memory.correction import supersede_record
@@ -747,6 +792,7 @@ class TransferHomes:
                         winner_created=True,
                         activate_winner=True,
                         runtime='test-runtime',
+                        reason_citations=reason_citations,
                     )
                     return winner.id
             finally:

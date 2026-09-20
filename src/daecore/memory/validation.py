@@ -10,6 +10,10 @@ from daecore.evidence_identity import (
     derive,
     require_canonical_kind,
 )
+from daecore.memory.citations import (
+    validate_citation_entries,
+    validate_citations_revision,
+)
 from daecore.memory.continuity_provenance import (
     CONTINUITY_PROVENANCE_KEY,
     CONTINUITY_TRANSFER_SUBTYPE,
@@ -77,6 +81,7 @@ def validate_record(record: MemoryRecord) -> None:
             'facet_confidence must equal the primary facet posterior from '
             'the complete classifier stamp'
         )
+    # Writers validate chronology against retained state and its events.
     if record.pending_winner_for is not None and (
         record.invalid_at is not None or record.superseded_by is not None
     ):
@@ -88,7 +93,6 @@ def validate_record(record: MemoryRecord) -> None:
                                operation='pending correction winner')
         if origin is not Origin.AUTHORED or record.pending_winner_for == record.id:
             raise RecordValidationError('a pending winner must be owned and name another memory')
-    # Writers validate chronology against the retained state and its events.
     if re.fullmatch(r'[0-9a-f]{64}', str(record.correction_revision_identity or '')) is None:
         raise RecordValidationError(
             'correction_revision_identity must be a SHA-256 hex digest'
@@ -211,6 +215,13 @@ def validate_record(record: MemoryRecord) -> None:
         validate_annotation_collections(record.metadata)
     except (TypeError, ValueError) as exc:
         raise RecordValidationError(f'invalid annotation metadata: {exc}') from exc
+    try:
+        validate_citation_entries(record.citations, record_id=record.id)
+        validate_citations_revision(record.citations_revision)
+    except (TypeError, ValueError, EvidenceIdentityError) as exc:
+        raise RecordValidationError(f'invalid citations: {exc}') from exc
+    if not record.is_owned and (record.citations or record.citations_revision is not None):
+        raise RecordValidationError('mirrored memory cannot assert citations')
     try:
         validate_alternate_phrasings(record.metadata, content=record.content)
     except (TypeError, ValueError) as exc:

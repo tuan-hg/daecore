@@ -55,8 +55,8 @@ from daecore.memory.backend_errors import (
 from daecore.memory.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 from daecore.memory.lifecycle import OUTCOME_COMMITTED, OUTCOME_DUPLICATE
 from daecore.memory.reference_cleanup import (
-    owned_event_references,
-    owned_record_references,
+    durable_event_references,
+    durable_record_references,
     scrub_event_fields,
     scrub_record_fields,
     scrub_record_references,
@@ -108,7 +108,7 @@ _RECORD_REVISION_KEY = 'record_revision'
 _QUERY_REVISION_KEY = 'query_revision'
 _ACTIVITY_REVISION_KEY = 'activity_event_revision'
 _ERASURE_FLOOR_KEY = ERASURE_GENERATION_FLOOR_META_KEY
-DURABLE_REFERENCE_INDEX_REVISION = 2
+DURABLE_REFERENCE_INDEX_REVISION = 3
 """Semantic revision of the reconstructible durable-reference projection."""
 _REFERENCE_INDEX_STATE_KEY = 'durable_reference_index_revision'
 
@@ -398,7 +398,7 @@ class SqlcipherBackend:
             try:
                 payload = json.loads(row['payload'])
                 references = (
-                    owned_record_references(payload)
+                    durable_record_references(payload)
                     if isinstance(payload, dict)
                     else set()
                 )
@@ -414,7 +414,7 @@ class SqlcipherBackend:
             try:
                 payload = json.loads(row['payload'])
                 references = (
-                    owned_event_references(payload)
+                    durable_event_references(payload)
                     if isinstance(payload, dict)
                     else set()
                 )
@@ -1052,7 +1052,7 @@ class SqlcipherBackend:
 
     @staticmethod
     def _record_references(record: MemoryRecord) -> set[str]:
-        return owned_record_references(record.to_dict())
+        return durable_record_references(record.to_dict())
 
     @staticmethod
     def _event_references(event: MemoryEvent) -> set[str]:
@@ -1060,7 +1060,7 @@ class SqlcipherBackend:
 
     @staticmethod
     def _event_references_from_payload(payload: dict[str, Any]) -> set[str]:
-        return owned_event_references(payload)
+        return durable_event_references(payload)
 
     @staticmethod
     def _replace_reference_index_core(
@@ -1134,7 +1134,7 @@ class SqlcipherBackend:
             conn,
             owner_kind='record',
             owner_id=record.id,
-            references=owned_record_references(payload),
+            references=durable_record_references(payload),
         )
         self._invalidate_classifier_anchor_for_incomplete_records(conn, (record,))
         self._advance_record_revision_core(conn, query_changed=query_changed)
@@ -1240,13 +1240,21 @@ class SqlcipherBackend:
         event: MemoryEvent,
         *,
         stamp_entry: dict[str, Any] | None = None,
+        extra_events: tuple[MemoryEvent, ...] | list[MemoryEvent] = (),
     ) -> None:
-        """Atomically persist a remember result and its projection obligation."""
+        """Atomically persist a remember result and its projection obligation.
+
+        ``extra_events`` are further events the same write minted, such as
+        the citation change that accompanies a creation; they land in the
+        same transaction or not at all.
+        """
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
             self._upsert_record_core(conn, record, force_projection=True)
             self._insert_event_core(conn, event)
+            for extra in extra_events:
+                self._insert_event_core(conn, extra)
             if stamp_entry is not None:
                 self._append_stamp_core(conn, stamp_entry)
             conn.commit()
@@ -1445,7 +1453,13 @@ class SqlcipherBackend:
         consent_key: str,
         record_ids: set[str],
     ) -> int:
-        """Atomically validate and remove one revoked native-source mirror."""
+        """Atomically validate and remove one revoked native-source mirror.
+
+        Owned memory keeps no structural pointer, citation or cited quote to
+        a source the user disconnected: the survivor scrub erasure applies
+        runs here first, over the same reverse index, before the mirror's
+        own rows go.
+        """
 
         conn = self._connection()
         ordered = sorted(record_ids)
@@ -1464,6 +1478,8 @@ class SqlcipherBackend:
             if not ordered:
                 conn.commit()
                 return 0
+            self._rebuild_reference_index_core(conn)
+            self._scrub_survivor_references_core(conn, record_ids)
             placeholders = ','.join('?' for _ in ordered)
             conn.execute(
                 "DELETE FROM durable_reference_index WHERE owner_kind = 'event' "
@@ -1495,6 +1511,11 @@ class SqlcipherBackend:
                 f'DELETE FROM records WHERE id IN ({placeholders})',
                 ordered,
             )
+            conn.execute(
+                'DELETE FROM durable_reference_index '
+                f'WHERE target_id IN ({placeholders})',
+                ordered,
+            )
             self._advance_record_revision_core(conn)
             for record_id in ordered:
                 self._enqueue_projection_core(conn, record_id, 'delete')
@@ -1503,6 +1524,138 @@ class SqlcipherBackend:
         except BaseException:
             conn.rollback()
             raise
+
+    def _scrub_survivor_references_core(self, conn: Any, erased: set[str]) -> None:
+        """Remove every durable reference surviving rows hold to ``erased``.
+
+        The reverse reference index bounds the work to rows and events that
+        actually name a leaving identity; the writer transaction never scans
+        unrelated payloads. Erasure convergence and native-mirror removal
+        apply this one rule, so a memory that leaves the store leaves no
+        structural pointer, citation or cited quote behind in owned memory.
+        """
+        affected_records: set[str] = set()
+        affected_events: set[str] = set()
+        ordered_erased = sorted(erased)
+        for offset in range(0, len(ordered_erased), 400):
+            batch = ordered_erased[offset:offset + 400]
+            if not batch:
+                continue
+            placeholders = ','.join('?' for _ in batch)
+            for row in conn.execute(
+                'SELECT owner_kind, owner_id FROM durable_reference_index '
+                f'WHERE target_id IN ({placeholders})',
+                batch,
+            ).fetchall():
+                if row['owner_kind'] == 'record':
+                    affected_records.add(str(row['owner_id']))
+                else:
+                    affected_events.add(str(row['owner_id']))
+
+        held_ids: set[str] = set()
+        ordered_affected_records = sorted(affected_records)
+        for offset in range(0, len(ordered_affected_records), 400):
+            batch = ordered_affected_records[offset:offset + 400]
+            if not batch:
+                continue
+            placeholders = ','.join('?' for _ in batch)
+            held_ids.update(
+                str(row['record_id'])
+                for row in conn.execute(
+                    'SELECT record_id FROM record_holds '
+                    f'WHERE record_id IN ({placeholders})',
+                    batch,
+                ).fetchall()
+            )
+        from daecore.memory.record_holds import decode_record, payload_sha256
+
+        for survivor_id in sorted(affected_records - erased):
+            row = conn.execute(
+                'SELECT payload, created_at, superseded_by, pending_winner_for, invalid_at FROM records WHERE id = ?',
+                (survivor_id,),
+            ).fetchone()
+            if row is None:
+                continue
+            if survivor_id in held_ids:
+                try:
+                    payload = json.loads(row['payload'])
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                # Erasure must clear both copies of a structural reference,
+                # even when damaged payload fields disagree with the columns.
+                # Keep this narrow: unrelated malformed fields stay held.
+                pending_target = payload.get('pending_winner_for')
+                if not isinstance(pending_target, str) or pending_target not in erased:
+                    pending_target = row['pending_winner_for'] if row['pending_winner_for'] in erased else None
+                pending_erased = pending_target is not None
+                scrub_input = payload
+                if pending_erased:
+                    scrub_input = {**payload, 'created_at': row['created_at'],
+                                   'pending_winner_for': pending_target}
+                rewritten, changed = scrub_record_references(scrub_input, erased)
+                if scrub_input is not payload:
+                    if 'created_at' in payload:
+                        rewritten['created_at'] = payload['created_at']
+                    else:
+                        rewritten.pop('created_at', None)
+                raw = json.dumps(rewritten, sort_keys=True)
+                # Held payloads may contain unrelated malformed state. Only
+                # copy a field into its typed column when this scrub changed it.
+                state = [rewritten.get(key) if rewritten.get(key) != payload.get(key) else row[key]
+                         for key in ('superseded_by', 'pending_winner_for', 'invalid_at')]
+                if row['superseded_by'] in erased:
+                    state[0] = None
+                if pending_erased:
+                    state[1:] = [None, row['created_at']]
+                if not changed and state == [row[key] for key in ('superseded_by', 'pending_winner_for', 'invalid_at')]:
+                    continue
+                conn.execute(
+                    'UPDATE records SET payload = ?, superseded_by = ?, '
+                    'pending_winner_for = ?, invalid_at = ? WHERE id = ?',
+                    (raw, *state, survivor_id),
+                )
+                conn.execute(
+                    'UPDATE record_holds SET payload_sha256 = ? '
+                    'WHERE record_id = ?',
+                    (payload_sha256(raw), survivor_id),
+                )
+                self._replace_reference_index_core(
+                    conn,
+                    owner_kind='record',
+                    owner_id=survivor_id,
+                    references=durable_record_references(rewritten),
+                )
+                continue
+            record, failure = decode_record(survivor_id, row['payload'])
+            if failure is not None or record is None:
+                raise MemoryStoreIntegrityError(
+                    f'reference-indexed survivor {survivor_id!r} cannot '
+                    'be decoded for erasure convergence'
+                )
+            if scrub_record_fields(record, erased):
+                record.updated_at = utc_now()
+                self._upsert_record_core(conn, record, force_projection=True)
+
+        for event_id in sorted(affected_events):
+            row = conn.execute(
+                'SELECT record_id, payload FROM events WHERE event_id = ?',
+                (event_id,),
+            ).fetchone()
+            if row is None or str(row['record_id']) in erased:
+                continue
+            try:
+                event = MemoryEvent.from_dict(json.loads(row['payload']))
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise MemoryStoreIntegrityError(
+                    f'reference-indexed event {event_id!r} cannot be '
+                    'decoded for erasure convergence'
+                ) from exc
+            if scrub_event_fields(event, erased):
+                conn.execute('DELETE FROM events WHERE event_id = ?', (event_id,))
+                self._insert_event_core(conn, event)
+
 
     @_requires_store_effect(Effect.MUTATE)
     def commit_erasure(
@@ -1556,124 +1709,8 @@ class SqlcipherBackend:
                 if current_incarnations.get(record_id) == target_map[record_id]
             }
 
-            affected_records: set[str] = set()
-            affected_events: set[str] = set()
+            self._scrub_survivor_references_core(conn, erased)
             ordered_erased = sorted(erased)
-            for offset in range(0, len(ordered_erased), 400):
-                batch = ordered_erased[offset:offset + 400]
-                if not batch:
-                    continue
-                placeholders = ','.join('?' for _ in batch)
-                for row in conn.execute(
-                    'SELECT owner_kind, owner_id FROM durable_reference_index '
-                    f'WHERE target_id IN ({placeholders})',
-                    batch,
-                ).fetchall():
-                    if row['owner_kind'] == 'record':
-                        affected_records.add(str(row['owner_id']))
-                    else:
-                        affected_events.add(str(row['owner_id']))
-
-            held_ids: set[str] = set()
-            ordered_affected_records = sorted(affected_records)
-            for offset in range(0, len(ordered_affected_records), 400):
-                batch = ordered_affected_records[offset:offset + 400]
-                if not batch:
-                    continue
-                placeholders = ','.join('?' for _ in batch)
-                held_ids.update(
-                    str(row['record_id'])
-                    for row in conn.execute(
-                        'SELECT record_id FROM record_holds '
-                        f'WHERE record_id IN ({placeholders})',
-                        batch,
-                    ).fetchall()
-                )
-            from daecore.memory.record_holds import decode_record, payload_sha256
-
-            for survivor_id in sorted(affected_records - erased):
-                row = conn.execute(
-                    'SELECT payload, created_at, superseded_by, pending_winner_for, invalid_at '
-                    'FROM records WHERE id = ?',
-                    (survivor_id,),
-                ).fetchone()
-                if row is None:
-                    continue
-                if survivor_id in held_ids:
-                    try:
-                        payload = json.loads(row['payload'])
-                    except (TypeError, ValueError):
-                        continue
-                    if not isinstance(payload, dict):
-                        continue
-                    pending_target = payload.get('pending_winner_for')
-                    if not isinstance(pending_target, str) or pending_target not in erased:
-                        pending_target = row['pending_winner_for'] if row['pending_winner_for'] in erased else None
-                    pending_erased = pending_target is not None
-                    scrub_input = payload
-                    if pending_erased:
-                        scrub_input = {**payload, 'created_at': row['created_at'],
-                                       'pending_winner_for': pending_target}
-                    rewritten, changed = scrub_record_references(scrub_input, erased)
-                    if scrub_input is not payload:
-                        if 'created_at' in payload:
-                            rewritten['created_at'] = payload['created_at']
-                        else:
-                            rewritten.pop('created_at', None)
-                    raw = json.dumps(rewritten, sort_keys=True)
-                    fields = ('superseded_by', 'pending_winner_for', 'invalid_at')
-                    state = [rewritten.get(key) if rewritten.get(key) != payload.get(key) else row[key]
-                             for key in fields]
-                    if row['superseded_by'] in erased:
-                        state[0] = None
-                    if pending_erased:
-                        state[1:] = [None, row['created_at']]
-                    if not changed and state == [row[key] for key in fields]:
-                        continue
-                    conn.execute(
-                        'UPDATE records SET payload = ?, superseded_by = ?, '
-                        'pending_winner_for = ?, invalid_at = ? WHERE id = ?',
-                        (raw, *state, survivor_id),
-                    )
-                    conn.execute(
-                        'UPDATE record_holds SET payload_sha256 = ? '
-                        'WHERE record_id = ?',
-                        (payload_sha256(raw), survivor_id),
-                    )
-                    self._replace_reference_index_core(
-                        conn,
-                        owner_kind='record',
-                        owner_id=survivor_id,
-                        references=owned_record_references(rewritten),
-                    )
-                    continue
-                record, failure = decode_record(survivor_id, row['payload'])
-                if failure is not None or record is None:
-                    raise MemoryStoreIntegrityError(
-                        f'reference-indexed survivor {survivor_id!r} cannot '
-                        'be decoded for erasure convergence'
-                    )
-                if scrub_record_fields(record, erased):
-                    record.updated_at = utc_now()
-                    self._upsert_record_core(conn, record, force_projection=True)
-
-            for event_id in sorted(affected_events):
-                row = conn.execute(
-                    'SELECT record_id, payload FROM events WHERE event_id = ?',
-                    (event_id,),
-                ).fetchone()
-                if row is None or str(row['record_id']) in erased:
-                    continue
-                try:
-                    event = MemoryEvent.from_dict(json.loads(row['payload']))
-                except (TypeError, ValueError, json.JSONDecodeError) as exc:
-                    raise MemoryStoreIntegrityError(
-                        f'reference-indexed event {event_id!r} cannot be '
-                        'decoded for erasure convergence'
-                    ) from exc
-                if scrub_event_fields(event, erased):
-                    conn.execute('DELETE FROM events WHERE event_id = ?', (event_id,))
-                    self._insert_event_core(conn, event)
 
             for offset in range(0, len(ordered_erased), 400):
                 batch = ordered_erased[offset:offset + 400]
@@ -2221,6 +2258,31 @@ class SqlcipherBackend:
         """Events whose SUBJECT is ``record_id`` — fully index-served."""
         return self.subject_events_for_records([record_id])[record_id]
 
+    def annotation_history(self, record_id: str, *, limit: int) -> list[MemoryEvent]:
+        """A bounded note-event read, excluding unrelated usage and lifecycle work.
+
+        Each event-type lane takes at most the requested bound before merging
+        by append order. Revision tokens own the order inside each note's
+        edit chain.
+        The caller requests one extra row when detecting exhaustion.
+        """
+        if type(limit) is not int or limit < 1:
+            raise ValueError('annotation history limit must be a positive integer')
+        lanes = ('annotated', 'annotation_edited', 'annotation_withdrawn')
+        rows = []
+        for kind in lanes:
+            rows.extend(self._connection().execute(
+                'SELECT rowid, payload FROM events WHERE record_id=? AND event_type=? ORDER BY rowid LIMIT ?',
+                (record_id, kind, limit),
+            ).fetchall())
+        rows.sort(key=lambda row: row['rowid'])
+        rows = rows[:limit]
+        try:
+            return [MemoryEvent.from_dict(json.loads(row['payload'])) for row in rows]
+        except (TypeError, ValueError, KeyError) as exc:
+            raise MemoryStoreIntegrityError('retained annotation history is unreadable') from exc
+
+
     def _recent_events(self, *, max_bytes: int | None = None) -> list[MemoryEvent]:
         """Return recent events for the engine's intake-pressure check.
 
@@ -2461,7 +2523,7 @@ class SqlcipherBackend:
                         conn,
                         owner_kind='record',
                         owner_id=item.id,
-                        references=owned_record_references(payload),
+                        references=durable_record_references(payload),
                     )
                     self._enqueue_projection_core(
                         conn, item.id, 'upsert' if item.is_current else 'delete',

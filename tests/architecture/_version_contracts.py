@@ -42,6 +42,12 @@ def _group(
 
 NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
+        kind='semantic-identity', compatibility='exact', disposition='current',
+        test_owner='tests/memory/test_citations.py', rows={
+            'src/daecore/memory/citations.py:EDGE_IDENTITY_SCHEMA': 'memory.edge-identity',
+        },
+    ),
+    **_group(
         kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/workspace/test_removal.py', rows={
             'src/daecore/cli/workspace_commands.py:UNREGISTER_SCHEMA_VERSION': 'cli.unregister-result',
@@ -607,6 +613,7 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/memory/sqlcipher_backend.py:_ACTIVITY_REVISION_KEY': 'field name',
     'src/daecore/memory/sqlcipher_backend.py:_QUERY_REVISION_KEY': 'field name',
     'src/daecore/memory/as_of.py:_MAX_HISTORICAL_VERSIONS': 'query work limit',
+    'src/daecore/memory/schema.py:REVISION_TOKEN_WIDTH': 'token width',
     'src/daecore/storage/search_atoms.py:_ADVANCE_SEARCH_REVISION': 'SQL mutation statement',
     'src/daecore/storage/search_atoms.py:_SCHEMA_CONTRACTS': 'schema object registry',
     'src/daecore/observability/semconv.py:LOG_SCHEMAS': 'schema registry',

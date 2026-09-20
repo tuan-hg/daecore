@@ -28,6 +28,16 @@ def test_created_event_allows_no_mode_but_refuses_an_unknown_one() -> None:
         )
 
 
+@pytest.mark.parametrize('event_type,value', [
+    (MemoryEventType.CREATED, 1), (MemoryEventType.CREATED, None),
+    (MemoryEventType.CREATED, 'true'), (MemoryEventType.REAFFIRMED, True),
+])
+def test_unpublished_creation_is_a_typed_birth_fact(event_type, value) -> None:
+    with pytest.raises(ValueError, match='created_pending_correction'):
+        MemoryEvent(record_id=mem_ref('x'), event_type=event_type,
+                    metadata={'created_pending_correction': value})
+
+
 @pytest.mark.parametrize(
     "retired",
     [
@@ -47,14 +57,12 @@ def test_ownerless_event_vocabulary_is_not_a_runtime_compatibility_surface(
         MemoryEvent(record_id=mem_ref("x"), event_type=retired)
 
 
-@pytest.mark.parametrize('event_type,value', [
-    (MemoryEventType.CREATED, 1), (MemoryEventType.CREATED, None),
-    (MemoryEventType.CREATED, 'true'), (MemoryEventType.REAFFIRMED, True),
-])
-def test_unpublished_creation_is_a_typed_birth_fact(event_type, value) -> None:
-    with pytest.raises(ValueError, match='created_pending_correction'):
-        MemoryEvent(record_id=mem_ref('x'), event_type=event_type,
-                    metadata={'created_pending_correction': value})
+@pytest.mark.parametrize('citations', [None, {}, [{'target_id': mem_ref('evidence')}]])
+def test_correction_reason_citations_use_the_durable_citation_validator(citations) -> None:
+    with pytest.raises(ValueError, match='citation'):
+        MemoryEvent(record_id=mem_ref('target'), event_type=MemoryEventType.SUPERSEDED,
+                    metadata={'reason_citations': citations})
+
 
 
 

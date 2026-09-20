@@ -10,18 +10,24 @@ import hashlib
 from contextlib import closing, nullcontext
 from datetime import UTC, datetime
 
+from daecore.memory.annotations import active_annotations, annotations_at, annotations_match
 from daecore.memory.coordinates import governance
-from daecore.memory.correction import annotations_for, correction_summary
+from daecore.memory.correction import correction_summary
 from daecore.memory.schema import MemoryRecord
 from daecore.time_utils import utc_now
 
 # The response cannot carry an unbounded merge fan-in. This bounds returned
 # payloads only; a long chain with one matching version has no depth cutoff.
 _MAX_HISTORICAL_VERSIONS = 256
+_MAX_ANNOTATION_HISTORY_EVENTS = 4_096
 
 
 class HistoricalContextTooLarge(ValueError):
     """Retained versions exceed one recall packet; timeline can page them."""
+
+
+class HistoricalContextUnavailable(ValueError):
+    """Valid retained data does not establish the requested historical state."""
 
 
 def parse_as_of(value: str) -> datetime:
@@ -85,7 +91,6 @@ def _record_labels(
         "classifier_version": record.classifier_version,
         "tau_version": record.tau_version,
         "correction": correction_summary(record),
-        "annotations_summary": annotations_for(record),
         "current": record.is_current,
     }
 
@@ -95,6 +100,7 @@ def _substitute(
     record: MemoryRecord,
     *,
     now: datetime,
+    annotations: list[dict],
 ) -> dict:
     """Overlay a resurrected predecessor onto a head's result slot.
 
@@ -107,6 +113,7 @@ def _substitute(
     out['content'] = record.content
     out['chunk_id'] = None  # the predecessor is reaped — no live index chunk
     out.update(_record_labels(record, now=now))
+    out['annotations_summary'] = annotations
     return out
 
 
@@ -131,6 +138,8 @@ def resolve_selected_as_of(items: tuple[dict, ...], at: datetime, store_factory,
     consent = consent_state() if needs_memory else None
     resolved, outside = [], []
     historical_count = 0
+    annotation_events_read = 0
+    notes_by_record: dict[str, list[dict]] = {}
     store = store_factory() if needs_memory else None
     if needs_memory and store is None:
         from daecore.memory.store import StoreNotProvisionedError
@@ -145,6 +154,7 @@ def resolve_selected_as_of(items: tuple[dict, ...], at: datetime, store_factory,
             slot.pop('rerank_score', None)
             historical = {}
             unreadable = False
+            mirrored = not memory_ids
             for memory_id in sorted(memory_ids):
                 try:
                     head = reader.get_record(memory_id)
@@ -153,6 +163,14 @@ def resolve_selected_as_of(items: tuple[dict, ...], at: datetime, store_factory,
                     continue
                 if head is None or not head.is_current or not imported_record_is_eligible(head, consent):
                     raise MemoryQueryChanged('selected memory eligibility changed before historical resolution')
+                if not head.is_owned:
+                    # A mirror reflects what its source says NOW. Re-sync
+                    # rewrites the body under the same identity and retains no
+                    # predecessor, so there is no earlier body to resolve --
+                    # returning the current one under its original date would
+                    # assert a past this store never kept.
+                    mirrored = True
+                    continue
                 with closing(reader.historical_versions_at(head.id, at)) as versions:
                     for version in versions:
                         if version is None:
@@ -169,7 +187,28 @@ def resolve_selected_as_of(items: tuple[dict, ...], at: datetime, store_factory,
             if historical:
                 versions = []
                 for version in sorted(historical.values(), key=lambda record: (_aware(record.created_at) or _MIN_AWARE, record.id)):
-                    restored = _substitute(slot, version, now=now)
+                    if version.id not in notes_by_record:
+                        events = reader.annotation_history(
+                            version.id, limit=_MAX_ANNOTATION_HISTORY_EVENTS - annotation_events_read + 1,
+                        )
+                        annotation_events_read += len(events)
+                        if annotation_events_read > _MAX_ANNOTATION_HISTORY_EVENTS:
+                            raise HistoricalContextTooLarge('too much annotation history for one recall; inspect the memory history')
+                        current_notes, consistent = annotations_at(events)
+                        if not consistent:
+                            raise MemoryStoreIntegrityError('retained annotation history does not establish the current note set')
+                        if not annotations_match(active_annotations(version), current_notes):
+                            # A valid archive without a dated membership change
+                            # is an unavailable snapshot, not proof of corruption.
+                            if version.metadata.get('annotations_stale'):
+                                raise HistoricalContextUnavailable('archived notes have no reconstructable membership boundary')
+                            raise MemoryStoreIntegrityError('retained annotation history disagrees with the current note set')
+                        notes, consistent = annotations_at(events, at=at)
+                        if not consistent:
+                            raise MemoryStoreIntegrityError('retained annotation history does not establish a snapshot at the requested time')
+                        notes_by_record[version.id] = notes
+                    notes = notes_by_record[version.id]
+                    restored = _substitute(slot, version, now=now, annotations=notes)
                     restored['created_at'] = version.created_at.isoformat() if version.created_at else None
                     restored['revised_at'] = restored['created_at']
                     restored['search_text_id'] = hashlib.sha256(version.content.encode('utf-8')).hexdigest()
@@ -183,12 +222,11 @@ def resolve_selected_as_of(items: tuple[dict, ...], at: datetime, store_factory,
                     slot['historical_versions'] = versions
                 resolved.append(slot)
                 continue
-            if not memory_ids:
-                start, end = item.get('served_from'), item.get('served_to')
-                if start and parse_as_of(start) <= at and (not end or at < parse_as_of(end)):
-                    resolved.append(slot)
-                    continue
-            if not unreadable:
+            if mirrored and not unreadable:
+                outside.append({'reference': item.get('memory_id') or item.get('chunk_id'),
+                                'ranked_text_id': item.get('search_text_id'),
+                                'reason': 'mirror_not_historical'})
+            elif not unreadable:
                 outside.append({'reference': item.get('memory_id') or item.get('chunk_id'),
                                 'ranked_text_id': item.get('search_text_id'), 'reason': 'out_of_period'})
         if needs_memory and consent_state() != consent:

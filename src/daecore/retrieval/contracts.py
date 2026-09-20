@@ -54,7 +54,7 @@ _ITEM_KEYS = frozenset({
     'annotations', 'evidence', 'fused_rank', 'hybrid_rank',
     'pending_projection', 'usefulness_probability', 'selection_confident',
     'search_text_id', 'provenance', 'provenance_count', 'original_length',
-    'truncated', 'created_at', 'revised_at',
+    'truncated', 'created_at', 'revised_at', 'corroboration_count',
 })
 _RANKING_KEYS = frozenset({
     'pipeline', 'fusion', 'embedder', 'reranker', 'reranker_state',

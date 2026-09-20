@@ -19,10 +19,26 @@ from daecore.memory.reference_cleanup import (
     scrub_record_references,
 )
 from daecore.memory.schema import ALTERNATE_PHRASINGS_KEY
+from tests._helpers.annotations import make_annotated_event
 
 QUOTED = 'mem_' + 'a1' * 32
 LINKED = 'mem_' + 'b2' * 32
 ANNOTATION_LINK = 'mem_' + 'e5' * 32
+
+
+def _note() -> dict:
+    from tests._helpers.annotations import make_annotation
+
+    return make_annotation(
+        f'An additive note quoting {QUOTED} verbatim.', event_id='evt_' + 'f6' * 32,
+        at='2026-09-01T00:00:00Z',
+        citations=[{
+            'edge_id': 'edge_' + 'c' * 64, 'target_id': ANNOTATION_LINK,
+            'target_binding': {'incarnation_id': 'a' * 64, 'content_revision': 'b' * 64},
+            'source_quote': f'quoting {QUOTED}', 'source_span': [17, 17 + len(f'quoting {QUOTED}')],
+            'target_quote': None, 'target_span': None, 'at': '2026-09-01T00:00:00Z',
+        }],
+    )
 
 
 def _payload() -> dict:
@@ -33,14 +49,7 @@ def _payload() -> dict:
         'linked_memory_ids': [LINKED],
         'metadata': {
             ALTERNATE_PHRASINGS_KEY: [f'A reworded body quoting {QUOTED} too.'],
-            'annotations': [{
-                'event_id': 'evt_' + 'f6' * 32,
-                'content': f'An additive note quoting {QUOTED} verbatim.',
-                'evidence_refs': [ANNOTATION_LINK],
-                'client': 'test',
-                'model': None,
-                'at': '2026-09-01T00:00:00Z',
-            }],
+            'annotations': [_note()],
             'note': f'structural metadata naming {LINKED}',
         },
     }
@@ -67,7 +76,7 @@ def test_erasure_scrubbing_preserves_every_body_verbatim() -> None:
     )
     # Structural references are still redacted and dropped.
     assert scrubbed['linked_memory_ids'] == []
-    assert scrubbed['metadata']['annotations'][0]['evidence_refs'] == []
+    assert scrubbed['metadata']['annotations'][0]['citations'] == []
     assert ERASED_REFERENCE_TEXT in scrubbed['metadata']['note']
 
 
@@ -75,11 +84,13 @@ def test_erasing_a_successor_preserves_the_retirement_boundary() -> None:
     payload = _payload()
     payload['superseded_by'] = LINKED
     payload['invalid_at'] = '2026-09-01T00:00:00Z'
+    payload['invalid_at'] = '2026-09-01T00:00:00Z'
 
     scrubbed, changed = scrub_record_references(payload, {LINKED})
 
     assert changed is True
     assert scrubbed['superseded_by'] is None
+    assert scrubbed['invalid_at'] == '2026-09-01T00:00:00Z'
 
     assert scrubbed['invalid_at'] == payload['invalid_at']
 
@@ -108,14 +119,7 @@ def test_a_live_record_is_scrubbed_by_the_same_rule_as_its_payload() -> None:
         evidence={'cites': LINKED},
         metadata={
             ALTERNATE_PHRASINGS_KEY: [f'A reworded body quoting {QUOTED} too.'],
-            'annotations': [{
-                'event_id': 'evt_' + 'f6' * 32,
-                'content': f'An additive note quoting {QUOTED} verbatim.',
-                'evidence_refs': [ANNOTATION_LINK],
-                'client': 'test',
-                'model': None,
-                'at': '2026-09-01T00:00:00Z',
-            }],
+            'annotations': [_note()],
             'note': f'structural metadata naming {LINKED}',
         },
     )
@@ -128,7 +132,7 @@ def test_a_live_record_is_scrubbed_by_the_same_rule_as_its_payload() -> None:
     assert record.metadata['annotations'][0]['content'] == (
         f'An additive note quoting {QUOTED} verbatim.'
     )
-    assert record.metadata['annotations'][0]['evidence_refs'] == []
+    assert record.metadata['annotations'][0]['citations'] == []
     assert record.linked_memory_ids == []
     assert record.evidence == {}
     assert ERASED_REFERENCE_TEXT in record.metadata['note']
@@ -157,23 +161,12 @@ def test_an_event_is_scrubbed_in_reason_and_metadata_only() -> None:
     assert scrub_event_fields(dropped, {LINKED}) is True
     assert dropped.reason is None
 
-    annotated = MemoryEvent(
-        record_id='mem_' + 'c3' * 32,
-        event_type=MemoryEventType.ANNOTATED,
-        reason='annotation added',
-        metadata={
-            'content': f'An additive note quoting {QUOTED} verbatim.',
-            'evidence_refs': [ANNOTATION_LINK],
-            'client': 'test',
-            'model': None,
-            'session': None,
-        },
-    )
+    annotated = make_annotated_event('mem_' + 'c3' * 32, _note())
     assert scrub_event_fields(annotated, {QUOTED, ANNOTATION_LINK}) is True
     assert annotated.metadata['content'] == (
         f'An additive note quoting {QUOTED} verbatim.'
     )
-    assert annotated.metadata['evidence_refs'] == []
+    assert annotated.metadata['citations'] == []
 
 
 def test_an_older_reference_projection_converges_to_the_body_policy(
@@ -182,9 +175,7 @@ def test_an_older_reference_projection_converges_to_the_body_policy(
 ) -> None:
     """A quoted ID indexed by an older runtime is removed once, not forever."""
 
-    from datetime import UTC, datetime
 
-    from daecore.memory.schema import MemoryEvent, MemoryEventType, format_time
     from daecore.memory.sqlcipher_backend import (
         DURABLE_REFERENCE_INDEX_REVISION,
         SqlcipherBackend,
@@ -195,30 +186,9 @@ def test_an_older_reference_projection_converges_to_the_body_policy(
     memory_dir.mkdir()
     key = b'r' * 32
     record = make_record('reference projection convergence')
-    at = datetime(2026, 9, 1, tzinfo=UTC)
-    event = MemoryEvent(
-        record_id=record.id,
-        event_type=MemoryEventType.ANNOTATED,
-        created_at=at,
-        reason='annotation added',
-        metadata={
-            'content': f'An additive note quoting {QUOTED} verbatim.',
-            'evidence_refs': [ANNOTATION_LINK],
-            'client': 'test',
-            'model': None,
-            'session': None,
-        },
-    )
-    record.metadata = {
-        'annotations': [{
-            'event_id': event.event_id,
-            'content': event.metadata['content'],
-            'evidence_refs': [ANNOTATION_LINK],
-            'client': 'test',
-            'model': None,
-            'at': format_time(at),
-        }],
-    }
+    note = _note()
+    event = make_annotated_event(record.id, note)
+    record.metadata = {'annotations': [note]}
     backend = SqlcipherBackend(memory_dir, key)
     backend.commit_record_events([record], [event])
     conn = backend._connection()
@@ -322,6 +292,7 @@ def test_reference_projection_upgrade_never_opens_with_a_stale_index(
 def test_malformed_unhashable_supersession_is_left_for_typed_validation() -> None:
     payload = _payload()
     payload['superseded_by'] = ['not', 'a', 'reference']
+    payload['invalid_at'] = '2026-09-01T00:00:00Z'
 
     scrubbed, changed = scrub_record_references(payload, {LINKED})
 

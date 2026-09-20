@@ -26,7 +26,6 @@ def test_inspection_renderer_tolerates_optional_continuity_details() -> None:
         'record': {
             'current': True,
             'revision_identity': 'b' * 64,
-            'kind': 'memory',
             'origin': 'authored',
             'origin_subtype': 'continuity-transfer',
             'governance': 'owned',
@@ -60,6 +59,25 @@ def _args(**updates):
     return SimpleNamespace(**values)
 
 
+def test_inspection_renders_retained_predecessors(tmp_path, canonical_store_authority):
+    from contextlib import closing
+    from datetime import UTC, datetime, timedelta
+
+    from daecore.cli.retrieval_commands.inspection import render_inspection_markdown
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.evidence_inspection import inspect_evidence
+    from daecore.memory.store import MemoryStore
+
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    with closing(MemoryStore(tmp_path, encryption_key=b'r' * 32)) as store:
+        prior = store.remember('Original wording.', now=at).record
+        winner = store.remember('Corrected wording.', now=at + timedelta(seconds=1)).record
+        supersede_record(store, prior.id, winner=winner, reason='Corrected.', now=at + timedelta(seconds=2))
+        rendered = render_inspection_markdown(inspect_evidence(winner.id, store=store))
+    assert 'predecessor' in rendered and 'invalid_at' in rendered
+    assert '2026-01-01T00:00:02' in rendered
+
+
 def _search_response(request):
     return _response(
         request,
@@ -82,7 +100,7 @@ def _search_response(request):
             'hybrid_rank': 0,
             'usefulness_probability': None, 'selection_confident': False,
             'search_text_id': None, 'provenance': [], 'provenance_count': 1,
-            'original_length': 41, 'truncated': False,
+            'original_length': 41, 'truncated': False, 'corroboration_count': None,
             'created_at': None, 'revised_at': None,
             'pending_projection': False,
         }],
@@ -230,22 +248,3 @@ def test_search_prints_the_selected_passage_without_a_second_length_cap(monkeypa
     output = capsys.readouterr().out
     assert full in output
     assert 'confidence unavailable' in output
-
-
-def test_inspection_renders_retained_predecessors(tmp_path, canonical_store_authority):
-    from contextlib import closing
-    from datetime import UTC, datetime, timedelta
-
-    from daecore.cli.retrieval_commands.inspection import render_inspection_markdown
-    from daecore.memory.correction import supersede_record
-    from daecore.memory.evidence_inspection import inspect_evidence
-    from daecore.memory.store import MemoryStore
-
-    at = datetime(2026, 1, 1, tzinfo=UTC)
-    with closing(MemoryStore(tmp_path, encryption_key=b'r' * 32)) as store:
-        prior = store.remember('Original wording.', now=at).record
-        winner = store.remember('Corrected wording.', now=at + timedelta(seconds=1)).record
-        supersede_record(store, prior.id, winner=winner, reason='Corrected.', now=at + timedelta(seconds=2))
-        rendered = render_inspection_markdown(inspect_evidence(winner.id, store=store))
-    assert 'predecessor' in rendered and 'invalid_at' in rendered
-    assert '2026-01-01T00:00:02' in rendered

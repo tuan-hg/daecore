@@ -30,10 +30,62 @@ def test_an_absent_reference_never_schedules_an_index_build(correction_store, mo
     serving, store, target = correction_store
     builds = []
     monkeypatch.setattr(serving, 'rebuild', lambda: builds.append(True))
-    result = json.loads(text_of(correction.annotate_memory(target.id, 'A supporting note.', evidence_refs=[corp_ref('missing')], model=None)))
+    result = json.loads(text_of(correction.annotate_memory(target.id, 'A supporting note.', model='claude-test', citations=[{'target_id': corp_ref('missing')}])))
     serving.close()
     assert not builds, 'validating an exact reference started a full index build'
-    assert result['ok'] is False and result['code'] == 'action_preflight.evidence_unavailable'
+    assert result['ok'] is False and result['code'] == 'citation_lookup_failed'
+    assert result['retryable'] is True
+
+
+def test_an_unprepared_citation_target_is_a_typed_error_before_any_index_read(correction_store, monkeypatch):
+    from daecore.memory.citations import CitationError, CitationInput
+    from daecore.server.tools._evidence import corpus_citation_resolver
+
+    serving, _, _ = correction_store
+    monkeypatch.setattr(serving, 'searcher', lambda **_: pytest.fail('undeclared target opened the index'))
+    resolve = corpus_citation_resolver((CitationInput(corp_ref('declared')),))
+    with pytest.raises(CitationError) as refused:
+        resolve(corp_ref('undeclared'))
+    assert refused.value.code == 'invalid_citation' and not refused.value.retryable
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_citation_list_reads_one_generation_and_reuses_duplicate_targets(correction_store, monkeypatch):
+    from contextlib import contextmanager
+
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    serving, store, target = correction_store
+    path = gens.begin_generation(serving.config().index_path)
+    create_index(path)
+    chunks = [project_chunks([make_chunk(f'Corpus evidence number {i}', source_path=f'docs/{i}.md')])[0]
+              for i in range(3)]
+    with closing(storage.open_db(path)) as conn:
+        for chunk in chunks:
+            storage.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
+        conn.commit()
+        refs = [row['id'] for row in conn.execute('SELECT id FROM chunks')]
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+        gens.commit_generation(serving.config().index_path, path)
+    searcher = serving.searcher(allow_build=False)
+    snapshots = []
+    original = searcher.read_snapshot
+
+    @contextmanager
+    def counted(**kwargs):
+        snapshots.append(True)
+        with original(**kwargs) as value:
+            yield value
+
+    monkeypatch.setattr(searcher, 'read_snapshot', counted)
+    result = json.loads(text_of(correction.annotate_memory(
+        target.id, 'A note with several sources.', model='claude-test',
+        citations=[{'target_id': ref} for ref in [*refs, refs[0]]],
+    )))
+    assert result['ok'] is True
+    assert len(snapshots) == 1
+    assert len(store.get(target.id).metadata['annotations'][0]['citations']) == 3
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
@@ -60,7 +112,9 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
                 return conn.execute('SELECT id FROM chunks WHERE memory_id IS NULL').fetchone()[0]
 
     reference = publish(True)
-    original = correction.resolve_evidence_reference
+    from daecore.memory import reference as reference_module
+
+    original = reference_module.resolve_evidence_reference
     calls = []
 
     def flip_between_reads(*args, **kwargs):
@@ -71,12 +125,15 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
             serving.searcher(allow_build=False)  # A sibling request retires the old reader.
         return value
 
-    monkeypatch.setattr(correction, 'resolve_evidence_reference', flip_between_reads)
-    result = json.loads(text_of(correction.annotate_memory(target.id, 'A supporting note.', evidence_refs=[reference], model=None)))
+    monkeypatch.setattr(reference_module, 'resolve_evidence_reference', flip_between_reads)
+    result = json.loads(text_of(correction.annotate_memory(target.id, 'A supporting note.', model='claude-test', citations=[{'target_id': reference}])))
     assert len(calls) >= 2, 'the retired reader was not retried'
     assert result['ok'] is retained
     if retained:
         events = store.list_events()
-        assert any(reference in (event.metadata or {}).get('evidence_refs', []) for event in events)
+        assert any(
+            reference in [entry.get('target_id') for entry in (event.metadata or {}).get('citations') or []]
+            for event in events
+        )
     else:
-        assert result['code'] == 'action_preflight.evidence_unavailable'
+        assert result['code'] == 'citation_target_unavailable'

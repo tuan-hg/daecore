@@ -1,0 +1,382 @@
+"""Canonical citations: one owner, exact bindings, a replayable revision chain."""
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.evidence_identity import EvidenceKind, parse_canonical
+from daecore.memory import citations
+from daecore.memory.citations import (
+    CitationError,
+    CitationInput,
+    CitationRevisionConflict,
+    NearDuplicateCitationRefusal,
+    apply_citation_delta,
+    citations_revision_for,
+    initial_citations_revision,
+    normalize_citation_inputs,
+    quote_span,
+    reduce_citations,
+)
+from daecore.memory.reference_cleanup import scrub_event_fields, scrub_record_fields
+from daecore.memory.schema import MemoryEventType, memory_id
+from daecore.memory.store import MemoryStore
+from daecore.memory.validation import RecordValidationError, validate_record
+from tests._helpers.evidence_ids import corp_ref, mem_ref
+from tests._helpers.records import make_record
+
+
+def _config(root):
+    return SimpleNamespace(repo_root=root / 'project', memory_root=root / 'home' / 'memory')
+
+
+def _corpus(passages: dict[str, dict]):
+    """A corpus resolver over a fixed set of served passages."""
+    return lambda ref: passages.get(ref)
+
+
+PASSAGE = corp_ref('deploy-notes')
+CORPUS = {PASSAGE: {
+    'id': PASSAGE, 'content': 'The deploy failed because the index was stale. Rebuild first.',
+    'source_uid': 'a' * 64, 'passage_content_hash': 'b' * 64,
+}}
+
+
+def test_public_inputs_are_closed_and_typed() -> None:
+    assert normalize_citation_inputs(None) == ()
+    assert normalize_citation_inputs([{'target_id': mem_ref('x')}]) == (CitationInput(mem_ref('x')),)
+    for bad in ('x', [1], [{'target_id': 'evt_' + 'a' * 64}], [{'target_id': mem_ref('x'), 'extra': 1}],
+                [{'target_id': mem_ref('x'), 'source_quote': ''}], [{'target_id': mem_ref('x'), 'target_quote': 'q' * 513}],
+                [{'target_id': mem_ref('x')}] * 33):
+        with pytest.raises(CitationError):
+            normalize_citation_inputs(bad)
+
+
+def test_quotes_resolve_to_one_exact_byte_span() -> None:
+    assert quote_span('naïve cache, naïve retry', 'cache', role='source_quote') == [7, 12]
+    with pytest.raises(CitationError, match='does not occur'):
+        quote_span('a body', 'missing', role='source_quote')
+    with pytest.raises(CitationError, match='occurs 2 times'):
+        quote_span('naïve cache, naïve retry', 'naïve', role='target_quote')
+    with pytest.raises(CitationError, match='occurs 2 times'):
+        quote_span('aaaa', 'aaa', role='target_quote')
+
+
+def test_remember_with_citations_binds_targets_and_mints_one_replayable_event(tmp_path) -> None:
+    store = MemoryStore(_config(tmp_path))
+    evidence = store.remember('the index rebuild takes eight minutes').record
+    result = store.remember(
+        'deploys must rebuild the index first',
+        citations=(CitationInput(evidence.id, target_quote='eight minutes'), CitationInput(PASSAGE)),
+        corpus_resolver=_corpus(CORPUS), client='codex', model='claude-test',
+    )
+    record = result.record
+    assert len(record.citations) == 2 and record.citations_revision is not None
+    owned, corpus = record.citations
+    assert parse_canonical(owned['edge_id']).kind is EvidenceKind.EDGE
+    assert owned['target_id'] == evidence.id and owned['target_span'] == [len('the index rebuild takes '), len('the index rebuild takes eight minutes')]
+    assert owned['target_binding'] == {'incarnation_id': evidence.incarnation_id, 'content_revision': evidence.correction_revision_identity}
+    assert corpus['target_binding'] == {'source_uid': 'a' * 64, 'passage_content_hash': 'b' * 64}
+    events = [e for e in store.subject_events_for_record(record.id) if e.event_type is MemoryEventType.CITATIONS_CHANGED]
+    assert len(events) == 1 and events[0].metadata['operation'] == 'create'
+    assert events[0].metadata['client'] == 'codex' and events[0].metadata['model'] == 'claude-test'
+    replayed, revision, consistent = reduce_citations(events, incarnation_id=record.incarnation_id)
+    assert consistent and revision == record.citations_revision
+    assert sorted(e['edge_id'] for e in replayed) == sorted(e['edge_id'] for e in record.citations)
+    # The same assertion made again is one edge, not two.
+    again = store.remember(
+        'deploys must rebuild the index first',
+        citations=(CitationInput(evidence.id, target_quote='eight minutes'),), corpus_resolver=_corpus(CORPUS),
+    ).record
+    assert [e['edge_id'] for e in again.citations] == [e['edge_id'] for e in record.citations]
+    assert again.citations_revision != record.citations_revision, 'a reassertion advances the token'
+
+
+def test_multiline_quotes_cannot_collide_with_edge_field_delimiters(tmp_path) -> None:
+    store = MemoryStore(_config(tmp_path))
+    target = store.remember('bar\ntarget_quote=baz').record
+    first = CitationInput(target.id, source_quote='foo\ntarget_quote=bar', target_quote='baz')
+    second = CitationInput(target.id, source_quote='foo', target_quote='bar\ntarget_quote=baz')
+    record = store.remember('foo\ntarget_quote=bar', citations=(first, second)).record
+    assert len(record.citations) == 2
+    assert len({entry['edge_id'] for entry in record.citations}) == 2
+    repeated = store.remember(record.content, citations=(first,)).record
+    assert {entry['edge_id'] for entry in repeated.citations} == {entry['edge_id'] for entry in record.citations}
+
+
+def test_an_unusable_citation_refuses_the_whole_write_before_any_effect(tmp_path) -> None:
+    store = MemoryStore(_config(tmp_path))
+    before = len(store.list_events())
+    for inputs in (
+        (CitationInput(mem_ref('missing')),),
+        (CitationInput(PASSAGE, target_quote='not in the passage'),),
+        (CitationInput(corp_ref('unserved')),),
+    ):
+        with pytest.raises(CitationError):
+            store.remember('a write that must not land', citations=inputs, corpus_resolver=_corpus(CORPUS))
+    assert store.get(memory_id('a write that must not land')) is None
+    assert len(store.list_events()) == before
+    # A memory cannot cite itself.
+    with pytest.raises(CitationError, match='cannot cite itself'):
+        store.remember('self reference', citations=(CitationInput(store.remember('self reference').record.id),))
+
+
+def test_near_duplicate_with_citations_refuses_and_names_the_existing_memory(tmp_path) -> None:
+    store = MemoryStore(_config(tmp_path))
+    existing = store.remember('the pool size is eight connections').record
+    evidence = store.remember('pool sizing was measured under load').record
+    store.configure_near_duplicate_probe(threshold=0.5, probe=lambda _content: (existing.id, 0.99))
+    with pytest.raises(NearDuplicateCitationRefusal) as refused:
+        store.remember('the pool size is 8 connections', citations=(CitationInput(evidence.id),))
+    assert refused.value.existing_id == existing.id
+    assert store.get(existing.id).citations == [] and 'alternate_phrasings' not in store.get(existing.id).metadata
+
+
+def test_update_citations_is_atomic_token_checked_and_replay_safe(tmp_path) -> None:
+    store = MemoryStore(_config(tmp_path))
+    evidence = store.remember('measured evidence').record
+    other = store.remember('other evidence').record
+    record = store.remember('a claim with evidence', citations=(CitationInput(evidence.id),)).record
+    token = citations_revision_for(record)
+    edge = record.citations[0]['edge_id']
+
+    with pytest.raises(CitationError, match='at least one'):
+        store.update_citations(record.id, citations_revision=token)
+    with pytest.raises(CitationRevisionConflict):
+        store.update_citations(record.id, citations_revision='0' * 32, add=(CitationInput(other.id),))
+    with pytest.raises(CitationError, match='not an active citation'):
+        store.update_citations(record.id, citations_revision=token, remove=('edge_' + 'f' * 64,))
+
+    result = store.update_citations(
+        record.id, citations_revision=token, add=(CitationInput(other.id),), remove=(edge,), model='claude-test',
+    )
+    assert result['outcome'] == 'updated' and result['removed'] == [edge] and len(result['added']) == 1
+    current = store.get(record.id)
+    assert [c['target_id'] for c in current.citations] == [other.id]
+    assert current.citations_revision == result['revision'] != token
+    assert current.updated_at == record.updated_at, 'a citation edit is not a content revision'
+
+    # The identical retry with the stale token is proven already applied; a different one conflicts.
+    replay = store.update_citations(record.id, citations_revision=token, add=(CitationInput(other.id),), remove=(edge,))
+    assert replay == {'outcome': 'already_applied', 'revision': result['revision'], 'added': [], 'removed': [], 'reasserted': []}
+    with pytest.raises(CitationRevisionConflict):
+        store.update_citations(record.id, citations_revision=token, add=(CitationInput(evidence.id),))
+    events = [e for e in store.subject_events_for_record(record.id) if e.event_type is MemoryEventType.CITATIONS_CHANGED]
+    assert [e.metadata['operation'] for e in events] == ['create', 'update']
+    replayed, revision, consistent = reduce_citations(events, incarnation_id=current.incarnation_id)
+    assert consistent and revision == current.citations_revision and [c['target_id'] for c in replayed] == [other.id]
+
+    # Only a current owned body edits citations.
+    with pytest.raises(CitationError, match='current owned'):
+        store.update_citations(mem_ref('absent'), citations_revision=token, add=(CitationInput(other.id),))
+
+
+def test_citation_limits_and_conflicts_are_refused_atomically(tmp_path) -> None:
+    store = MemoryStore(_config(tmp_path))
+    targets = [store.remember(f'evidence number {index}').record for index in range(33)]
+    record = store.remember('a heavily cited claim', citations=tuple(CitationInput(t.id) for t in targets[:32])).record
+    assert len(record.citations) == 32
+    token = citations_revision_for(record)
+    with pytest.raises(CitationError, match='exceed 32'):
+        store.update_citations(record.id, citations_revision=token, add=(CitationInput(targets[32].id),))
+    edge = record.citations[0]['edge_id']
+    with pytest.raises(CitationError, match='added and removed'):
+        store.update_citations(record.id, citations_revision=token, add=(CitationInput(targets[0].id),), remove=(edge,))
+    assert store.get(record.id).citations_revision == record.citations_revision
+
+
+@pytest.mark.parametrize('target_quote', [None, 'index was stale'])
+def test_reciting_rechunked_corpus_refreshes_binding_and_replay_proof(tmp_path, target_quote) -> None:
+    store = MemoryStore(_config(tmp_path))
+    record = store.remember(
+        'the deployment needs an index rebuild',
+        citations=(CitationInput(PASSAGE, target_quote=target_quote),), corpus_resolver=_corpus(CORPUS),
+    ).record
+    token = citations_revision_for(record)
+    edge = record.citations[0]['edge_id']
+    new_id = corp_ref('rechunked-deploy-notes')
+    refreshed = {
+        **CORPUS[PASSAGE], 'id': new_id,
+        'content': ('New heading. ' if target_quote else '') + CORPUS[PASSAGE]['content'],
+        'passage_content_hash': 'c' * 64 if target_quote else 'b' * 64,
+    }
+    request = (CitationInput(new_id, target_quote=target_quote),)
+    resolver = _corpus({new_id: refreshed})
+    result = store.update_citations(record.id, citations_revision=token, add=request, corpus_resolver=resolver)
+    assert result['added'] == [] and result['reasserted'] == [edge]
+    current = store.get(record.id)
+    entry = current.citations[0]
+    assert entry['edge_id'] == edge and entry['target_id'] == new_id
+    assert entry['target_binding']['passage_content_hash'] == refreshed['passage_content_hash']
+    assert entry['target_span'] == (
+        quote_span(refreshed['content'], target_quote, role='target_quote') if target_quote else None
+    )
+    replayed, revision, consistent = reduce_citations(
+        store.subject_events_for_record(record.id), incarnation_id=current.incarnation_id,
+    )
+    assert consistent and replayed == current.citations and revision == current.citations_revision
+    assert store.update_citations(
+        record.id, citations_revision=token, add=request, corpus_resolver=resolver,
+    )['outcome'] == 'already_applied'
+
+    newer_id = corp_ref('rechunked-again-deploy-notes')
+    with pytest.raises(CitationRevisionConflict):
+        store.update_citations(
+            record.id, citations_revision=token,
+            add=(CitationInput(newer_id, target_quote=target_quote),),
+            corpus_resolver=_corpus({newer_id: {**refreshed, 'id': newer_id}}),
+        )
+
+
+def test_erasure_drops_whole_citation_entries_but_never_rewrites_quotes() -> None:
+    erased = mem_ref('gone')
+    kept = mem_ref('kept')
+    record = make_record('the citing body')
+    entry = lambda target: {  # noqa: E731 - a compact fixture builder
+        'edge_id': citations.edge_identity(
+            source_id=record.id, source_incarnation_id=record.incarnation_id,
+            target=citations.CitationTarget(id=target, content='x', binding={'incarnation_id': 'c' * 64, 'content_revision': 'd' * 64}),
+            source_quote=None, target_quote=f'quote naming {erased}',
+        ),
+        'target_id': target, 'target_binding': {'incarnation_id': 'c' * 64, 'content_revision': 'd' * 64},
+        'source_quote': None, 'source_span': None, 'target_quote': f'quote naming {erased}', 'target_span': [0, 5],
+        'at': '2026-09-16T00:00:00Z',
+    }
+    record.citations = [entry(erased), entry(kept)]
+    validate_record(record)
+    assert scrub_record_fields(record, {erased}) is True
+    assert [c['target_id'] for c in record.citations] == [kept]
+    assert record.citations[0]['target_quote'] == f'quote naming {erased}', 'quotes are exact text'
+    event = apply_citation_delta(
+        make_record('another citing body'), operation='create', added=[entry(erased), entry(kept)],
+        client=None, model=None, session=None, now=record.created_at,
+    )
+    assert scrub_event_fields(event, {erased}) is True
+    assert [c['target_id'] for c in event.metadata['added']] == [kept]
+
+
+def test_durable_shape_is_closed_and_mirrored_memory_cannot_cite() -> None:
+    record = make_record('a body')
+    record.citations = [{'edge_id': 'edge_' + 'a' * 64, 'target_id': mem_ref('t')}]
+    with pytest.raises(RecordValidationError, match='citations'):
+        validate_record(record)
+    record.citations = []
+    record.citations_revision = 'not-hex'
+    with pytest.raises(RecordValidationError, match='citations_revision'):
+        validate_record(record)
+    record.citations_revision = initial_citations_revision(record.incarnation_id)
+    validate_record(record)
+    mirrored = make_record('a mirror', origin='imported')
+    mirrored.citations_revision = initial_citations_revision(mirrored.incarnation_id)
+    with pytest.raises(RecordValidationError, match='mirrored memory cannot assert citations'):
+        validate_record(mirrored)
+
+
+def test_an_incomplete_mirror_cannot_mint_an_empty_endpoint_binding() -> None:
+    record = make_record('A mirror awaiting its source metadata.', origin='imported')
+    record.metadata.pop('_daecore_chunk_hash', None)
+    with pytest.raises(CitationError) as refused:
+        citations.record_binding(record)
+    assert refused.value.code == 'citation_lookup_failed' and refused.value.retryable
+
+
+def test_a_stale_retry_is_proven_applied_only_while_nothing_moved_since(tmp_path) -> None:
+    """A proof that names a superseded token would tell a retrying caller its
+    change is in force and hand it a token the next write refuses."""
+    store = MemoryStore(_config(tmp_path))
+    evidence = store.remember('measured evidence').record
+    record = store.remember('a claim').record
+    token = citations_revision_for(record)
+    added = store.update_citations(record.id, citations_revision=token, add=(CitationInput(evidence.id),))
+    (edge,) = added['added']
+    removed = store.update_citations(record.id, citations_revision=added['revision'], remove=(edge,))
+    assert store.get(record.id).citations == []
+
+    with pytest.raises(CitationRevisionConflict):
+        store.update_citations(record.id, citations_revision=token, add=(CitationInput(evidence.id),))
+    replay = store.update_citations(record.id, citations_revision=added['revision'], remove=(edge,))
+    assert replay['outcome'] == 'already_applied' and replay['revision'] == removed['revision']
+    assert replay['revision'] == citations_revision_for(store.get(record.id)), 'the proof names the current token'
+
+
+def test_a_citation_event_is_held_to_the_same_closed_shape_as_the_set_it_replays(tmp_path) -> None:
+    """Replay reproduces the served set from these events, so the boundary checks them.
+
+    A record validates the citations it carries. Without the same check on
+    the event, an imported history could replay into a set the store would
+    refuse, which surfaces later as an integrity fault instead of a refusal.
+    """
+    from daecore.memory.schema import MemoryEvent
+
+    store = MemoryStore(_config(tmp_path))
+    evidence = store.remember('the index rebuild takes eight minutes').record
+    record = store.remember('deploys must rebuild the index first',
+                            citations=(CitationInput(evidence.id),)).record
+    (event,) = [e for e in store.subject_events_for_record(record.id)
+                if e.event_type is MemoryEventType.CITATIONS_CHANGED]
+    payload = event.to_dict()
+    assert MemoryEvent.from_dict(payload).metadata == event.metadata, 'a real event round-trips'
+
+    for damage in (
+        lambda meta: meta['added'][0].pop('target_binding'),
+        lambda meta: meta['added'][0].__setitem__('edge_id', mem_ref('not-an-edge')),
+        lambda meta: meta.__setitem__('revision', 'z' * 32),
+        lambda meta: meta.__setitem__('previous_revision', None),
+        lambda meta: meta.__setitem__('operation', 'invented'),
+        lambda meta: meta.__setitem__('removed', 'not-a-list'),
+        lambda meta: meta.pop('reasserted'),
+        lambda meta: meta['added'][0].__setitem__('target_id', record.id),
+    ):
+        broken = json.loads(json.dumps(payload))
+        damage(broken['metadata'])
+        with pytest.raises(ValueError):
+            MemoryEvent.from_dict(broken)
+
+
+def test_a_stale_token_conflicts_before_any_target_is_resolved(tmp_path) -> None:
+    """The token is local; resolving a corpus target reads the index under the writer lock.
+
+    A token that advanced nothing can never prove a lost response applied,
+    so the cheap comparison decides first and a retry loop on a stale token
+    never holds the canonical writer through repeated index reads.
+    """
+    store = MemoryStore(_config(tmp_path))
+    record = store.remember('deploys must rebuild the index first').record
+    looked_up: list[str] = []
+
+    def resolver(ref):
+        looked_up.append(ref)
+        return CORPUS.get(ref)
+
+    with pytest.raises(CitationRevisionConflict):
+        store.update_citations(record.id, add=(CitationInput(PASSAGE),), citations_revision='0' * 32,
+                               corpus_resolver=resolver)
+    assert looked_up == [], 'a stale token refuses before the corpus index is read'
+
+    with pytest.raises(CitationError, match='at least one addition or removal'):
+        store.update_citations(record.id, citations_revision='0' * 32, corpus_resolver=resolver)
+
+    revision = store.update_citations(record.id, add=(CitationInput(PASSAGE),),
+                                      citations_revision=citations_revision_for(record),
+                                      corpus_resolver=resolver)['revision']
+    assert looked_up == [PASSAGE] and revision != citations_revision_for(record)
+
+
+def test_owned_citations_do_not_read_native_source_consent(tmp_path, monkeypatch) -> None:
+    from daecore.memory import native_import
+
+    store = MemoryStore(_config(tmp_path))
+    target = store.remember('Inspection records are retained for three years.').record
+
+    def unavailable_consent():
+        raise AssertionError('owned evidence has no native-source consent dependency')
+
+    monkeypatch.setattr(native_import, 'consent_state', unavailable_consent)
+    record = store.remember(
+        'Preserve the inspection records.', citations=(CitationInput(target.id),),
+    ).record
+
+    assert record.citations[0]['target_id'] == target.id
+    assert store.get(record.id).citations == record.citations

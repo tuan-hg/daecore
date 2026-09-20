@@ -7,6 +7,7 @@ did the store hold at T" with today's arrangement instead of that day's.
 """
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -168,3 +169,106 @@ def test_unrelated_history_does_not_increase_selected_chain_query_work(store) ->
         finally:
             connection.set_progress_handler(None, 0)
     assert steps < 2_000, 'one selected chain must not scan unrelated creation or correction events'
+
+
+def test_historical_notes_follow_creation_edit_and_withdrawal(store) -> None:
+    from daecore.memory.correction import annotate_record, edit_annotation, withdraw_annotation
+    from daecore.retrieval.context_composer import compose_context_bundle
+    from tests._helpers.recall_packet import packaged
+
+    parent = _remember(store, 'The deployment uses a bounded retry policy.', now=T0)
+    created = annotate_record(store, parent.id, content='Initially three attempts.', now=T1)
+    edited = edit_annotation(store, parent.id, annotation_event_id=created['annotation_event_id'],
+                             annotation_revision=created['annotation_revision'], content='Now four attempts.', now=T2)
+    withdraw_annotation(store, parent.id, annotation_event_id=created['annotation_event_id'],
+                        annotation_revision=edited['annotation_revision'], now=T3)
+    for moment, expected in [(T0, []), (T1, ['Initially three attempts.']),
+                             (T2, ['Now four attempts.']), (T3, [])]:
+        items, gaps = resolve_selected_as_of(
+            ({'memory_id': parent.id, 'channel': 'generated_memory', 'text': parent.content},),
+            moment, lambda: store,
+        )
+        assert not gaps
+        assert [note['content'] for note in items[0]['annotations_summary']] == expected
+        packet = packaged(compose_context_bundle('retry', items, selection={'status': 'historical', 'depth': 1}))
+        shown = packet['items'][0]
+        assert shown['content'] == parent.content
+        if expected:
+            assert [note['content'] for note in shown['annotations']['items']] == expected
+        else:
+            assert 'annotations' not in shown, 'a snapshot before any note or after withdrawal surfaces the body alone'
+
+
+def test_historical_note_replay_is_bounded_and_never_guesses_missing_history(store, monkeypatch) -> None:
+    from daecore.memory.as_of import HistoricalContextTooLarge
+    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+    from daecore.memory.correction import annotate_record, edit_annotation, withdraw_annotation
+    from daecore.memory.schema import MemoryEventType
+
+    parent = _remember(store, 'A claim with retained notes.', now=T0)
+    created = annotate_record(store, parent.id, content='First note.', now=T1)
+    edited = edit_annotation(store, parent.id, annotation_event_id=created['annotation_event_id'],
+                             annotation_revision=created['annotation_revision'], content='Edited note.', now=T2)
+    withdraw_annotation(store, parent.id, annotation_event_id=created['annotation_event_id'],
+                        annotation_revision=edited['annotation_revision'], now=T3)
+    monkeypatch.setattr('daecore.memory.as_of._MAX_ANNOTATION_HISTORY_EVENTS', 1)
+    with pytest.raises(HistoricalContextTooLarge, match='annotation history'):
+        _held_at(store, parent.id, T1)
+    monkeypatch.setattr('daecore.memory.as_of._MAX_ANNOTATION_HISTORY_EVENTS', 4_096)
+    connection = store.backend._connection()
+    connection.execute('DELETE FROM events WHERE record_id = ? AND event_type = ?',
+                       (parent.id, MemoryEventType.ANNOTATION_EDITED.value))
+    connection.commit()
+    with pytest.raises(MemoryStoreIntegrityError, match='current note set'):
+        _held_at(store, parent.id, T1)
+
+
+def test_shared_historical_notes_are_read_once_per_snapshot(store, monkeypatch) -> None:
+    from daecore.memory.correction import annotate_record
+
+    parent = _remember(store, 'A claim selected through multiple passages.', now=T0)
+    annotate_record(store, parent.id, content='One retained note.', now=T1)
+    monkeypatch.setattr('daecore.memory.as_of._MAX_ANNOTATION_HISTORY_EVENTS', 1)
+    selected = {'memory_id': parent.id, 'channel': 'generated_memory', 'text': parent.content}
+    items, gaps = resolve_selected_as_of((selected, selected), T1, lambda: store)
+    assert not gaps
+    assert [item['annotations_summary'][0]['content'] for item in items] == ['One retained note.'] * 2
+
+
+def test_an_undated_archive_reports_unavailable_history_instead_of_store_corruption(store):
+    from daecore.memory.as_of import HistoricalContextUnavailable
+    from daecore.memory.correction import annotate_record
+    from tests._helpers.memory_state import set_exact_record_state
+
+    parent = _remember(store, 'A preserved body with an undated note archive.', now=T0)
+    annotate_record(store, parent.id, content='A formerly active note.', now=T1)
+    record = store.get(parent.id)
+    record.metadata['annotations_stale'] = record.metadata.pop('annotations')
+    set_exact_record_state(store, [record])
+    with pytest.raises(HistoricalContextUnavailable, match='membership boundary'):
+        _held_at(store, parent.id, T2)
+
+
+@pytest.mark.parametrize('field,value', [('created_at', None), ('created_at', ''), ('revision', None)])
+def test_malformed_persisted_note_history_refuses_before_replay(store, field, value) -> None:
+    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+    from daecore.memory.correction import annotate_record, withdraw_annotation
+
+    parent = _remember(store, 'A claim whose note was withdrawn.', now=T0)
+    created = annotate_record(store, parent.id, content='A withdrawn note.', now=T1)
+    withdraw_annotation(store, parent.id, annotation_event_id=created['annotation_event_id'],
+                        annotation_revision=created['annotation_revision'], now=T2)
+    connection = store.backend._connection()
+    event_id = (connection.execute("SELECT event_id FROM events WHERE record_id=? AND event_type='annotation_withdrawn'",
+                                   (parent.id,)).fetchone()['event_id']
+                if field == 'created_at' else created['annotation_event_id'])
+    row = connection.execute('SELECT payload FROM events WHERE event_id=?', (event_id,)).fetchone()
+    payload = json.loads(row['payload'])
+    if field == 'revision':
+        payload['metadata'].pop(field)
+    else:
+        payload[field] = value
+    connection.execute('UPDATE events SET payload=? WHERE event_id=?', (json.dumps(payload), event_id))
+    connection.commit()
+    with pytest.raises(MemoryStoreIntegrityError, match='annotation history is unreadable'):
+        _held_at(store, parent.id, T3)

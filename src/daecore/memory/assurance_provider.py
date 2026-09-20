@@ -49,6 +49,7 @@ def inspect_memory_connection(
     )
     from daecore.memory.record_holds import decode_record, payload_sha256
     from daecore.memory.schema import (
+        ANNOTATIONS_CAP,
         ANNOTATIONS_KEY,
         ANNOTATIONS_STALE_KEY,
         MemoryEvent,
@@ -80,9 +81,9 @@ def inspect_memory_connection(
             str(row["content"]) != record.content
             or str(row["incarnation_id"]) != record.incarnation_id
             or row["superseded_by"] != record.superseded_by
+            or row["pending_winner_for"] != record.pending_winner_for
             or str(row["correction_revision_identity"])
             != record.correction_revision_identity
-            or row["pending_winner_for"] != record.pending_winner_for
             or row["invalid_at"]
             != (format_time(record.invalid_at) if record.invalid_at else None)
         ):
@@ -150,7 +151,8 @@ def inspect_memory_connection(
     correction_faults = 0
     corrections: dict[str, list[Any]] = {}
     reverted: set[str] = set()
-    annotation_events: dict[str, tuple[str, str, tuple[str, ...], str | None, str | None, str]] = {}
+    note_events: dict[str, list[Any]] = {}
+    citation_events: dict[str, list[Any]] = {}
     for _rowid, event in parsed_events:
         metadata = event.metadata or {}
         correction_id = metadata.get("correction_id")
@@ -167,15 +169,14 @@ def inspect_memory_connection(
             correction_id, str
         ):
             reverted.add(correction_id)
-        elif event.event_type is MemoryEventType.ANNOTATED:
-            annotation_events[event.event_id] = (
-                event.record_id,
-                str(metadata.get("content") or ""),
-                tuple(metadata.get("evidence_refs") or ()),
-                metadata["client"],
-                metadata["model"],
-                format_time(event.created_at),
-            )
+        elif event.event_type in (
+            MemoryEventType.ANNOTATED,
+            MemoryEventType.ANNOTATION_EDITED,
+            MemoryEventType.ANNOTATION_WITHDRAWN,
+        ):
+            note_events.setdefault(event.record_id, []).append(event)
+        elif event.event_type is MemoryEventType.CITATIONS_CHANGED:
+            citation_events.setdefault(event.record_id, []).append(event)
     for correction_id, events in corrections.items():
         if correction_id in reverted:
             continue
@@ -191,33 +192,61 @@ def inspect_memory_connection(
                 or (winner_id is not None and winner_id not in record_ids)
             ):
                 correction_faults += 1
+    from daecore.memory.annotations import annotations_match, note_versions, reduce_annotations
+    from daecore.memory.citations import citations_match, citations_revision_for, reduce_citations
+
     for record in records.values():
         metadata = record.metadata or {}
         if record.pending_winner_for is not None:
             correction_faults += 1
+        # The materialized citation set must be exactly what its retained
+        # change events replay to; a divergence is an integrity fault.
+        replayed, replayed_revision, consistent = reduce_citations(
+            citation_events.get(record.id, []), incarnation_id=record.incarnation_id,
+        )
+        # The token the record should carry; an absent token is the initial
+        # one, never whatever the replay happens to produce.
+        expected_revision = citations_revision_for(record)
+        if (
+            not consistent
+            or not citations_match(replayed, record.citations)
+            or replayed_revision != expected_revision
+        ):
+            correction_faults += 1
         provenance = metadata.get(SAC_CORRECTION_PROVENANCE_KEY)
         if isinstance(provenance, dict) and provenance.get("correction_id") not in corrections:
             correction_faults += 1
-        seen_annotation_events: set[str] = set()
-        for key in (ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY):
-            annotations = metadata.get(key) or []
-            for annotation in annotations:
-                # decode_record already enforced the closed annotation shape.
-                # This independent check only proves the event link and the
-                # denormalized values agree with the authoritative event.
-                event_id = annotation["event_id"]
-                if event_id in seen_annotation_events or annotation_events.get(
-                    event_id
-                ) != (
-                    record.id,
-                    annotation["content"],
-                    tuple(annotation["evidence_refs"]),
-                    annotation["client"],
-                    annotation["model"],
-                    annotation["at"],
-                ):
-                    correction_faults += 1
-                seen_annotation_events.add(event_id)
+        # decode_record already enforced the closed note shape. Every active
+        # note must be exactly what the record's own note events replay to,
+        # and a replayed note may be absent only because a body change
+        # archived it. The archive is a capped FIFO: once it holds
+        # ANNOTATIONS_CAP notes, older archived notes are gone from the
+        # record while their creation events still replay, so an absence
+        # is a fault only while the archive has room. A note deleted from a
+        # record whose archive is full is the one case this cannot tell.
+        active_notes = metadata.get(ANNOTATIONS_KEY) or []
+        active_ids = {annotation["event_id"] for annotation in active_notes}
+        stale_notes = metadata.get(ANNOTATIONS_STALE_KEY) or []
+        archived = {annotation["event_id"] for annotation in stale_notes}
+        replayed_notes, notes_consistent = reduce_annotations(note_events.get(record.id, []))
+        expected_active = [note for note in replayed_notes if note["event_id"] not in archived]
+        present = [note for note in expected_active if note["event_id"] in active_ids]
+        absent = len(expected_active) - len(present)
+        if (
+            not notes_consistent
+            or not annotations_match(active_notes, present)
+            or (absent and len(stale_notes) < ANNOTATIONS_CAP)
+        ):
+            correction_faults += 1
+        # An archived note is one exact version of its chain: the version its
+        # own events wrote under that revision, or the archive was altered.
+        versions = note_versions(note_events.get(record.id, []))
+        if any(
+            (annotation["event_id"], annotation["revision"]) not in versions
+            or not annotations_match([annotation], [versions[(annotation["event_id"], annotation["revision"])]])
+            for annotation in stale_notes
+        ):
+            correction_faults += 1
 
     dangling_bindings = int(
         connection.execute(

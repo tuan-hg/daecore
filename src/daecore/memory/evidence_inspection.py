@@ -21,6 +21,7 @@ import binascii
 import json
 from typing import Any
 
+from daecore.memory.citations import citations_revision_for
 from daecore.memory.continuity_provenance import (
     CONTINUITY_PROVENANCE_KEY,
     CONTINUITY_TRANSFER_SUBTYPE,
@@ -38,7 +39,7 @@ from daecore.memory.lifecycle import (
     derive_lifecycle,
     stamp_lifecycle,
 )
-from daecore.memory.schema import ANNOTATIONS_KEY, MemoryRecord
+from daecore.memory.schema import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY, MemoryRecord
 from daecore.storage import decode_content_types, decode_posteriors
 from daecore.time_utils import format_time, utc_now
 
@@ -213,11 +214,32 @@ def _record_payload(record: MemoryRecord) -> dict[str, Any]:
         'created_at': _time(record.created_at),
         'updated_at': _time(record.updated_at),
         'invalid_at': _time(record.invalid_at),
-        'corroboration_count': record.corroboration_count,
+        **({'corroboration_count': record.corroboration_count}
+           if record.corroboration_count > 1 else {}),
         'linked_memory_ids': list(record.linked_memory_ids),
         'provenance': dict(record.evidence),
-        'metadata': dict(record.metadata),
+        'citations': [dict(entry) for entry in record.citations],
+        'citations_revision': citations_revision_for(record) if record.is_owned else None,
+        'metadata': {key: value for key, value in record.metadata.items()
+                     if key not in {ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY}},
         'continuity': _continuity_payload(record),
+    }
+
+
+def _annotations_payload(record: MemoryRecord) -> dict[str, Any]:
+    """Every active note in full, plus the notes archived by a body change.
+
+    Each active note carries its edit pointer (``event_id``), its current
+    ``revision``, its citations, and the attribution of its latest version;
+    earlier versions and withdrawals are the record's own events.
+    """
+    from daecore.memory.annotations import active_annotations, stale_annotations
+
+    active = active_annotations(record)
+    return {
+        'active': active,
+        'active_total': len(active),
+        'stale': stale_annotations(record),
     }
 
 
@@ -284,7 +306,6 @@ def _lineage_payload(
         'replacement_of': metadata.get(SAC_REPLACEMENT_MARKER),
         'merge_of': list(metadata.get(SAC_MERGE_MARKER) or []),
         'correction': metadata.get(SAC_CORRECTION_PROVENANCE_KEY),
-        'annotations': list(metadata.get(ANNOTATIONS_KEY) or []),
         'authors': list(metadata.get(AUTHORS_KEY) or []),
     }
 
@@ -369,6 +390,7 @@ def _inspect_store_record(
             events, record.id, limit=events_limit, offset=events_offset,
         ),
     }
+    payload['annotations'] = _annotations_payload(record)
     if owned:
         payload['lifecycle'] = _lifecycle_payload(record, now=now, state=state)
         payload['delivered_queries'] = _delivered_queries_payload(store, record.id)
@@ -397,7 +419,7 @@ def _inspect_store_record(
         payload['lineage'] = None
         payload['lineage_note'] = (
             'mirrored record — the external source owns content history and '
-            'liveness; owned annotations, if any, appear on the record metadata'
+            'liveness; local notes appear in annotations'
         )
     return payload
 

@@ -392,12 +392,13 @@ MIRROR_RECONCILE_STATE_DDL = mirror_reconcile_state_ddl()
 def durable_reference_index_ddl(
     table: str = "durable_reference_index", *, if_not_exists: bool = True
 ) -> str:
-    """Render the reverse index for structured owned-memory references.
+    """Render the reverse index for structured memory references.
 
     Record and event payloads can name another owned memory in metadata,
-    lineage, annotation evidence, or merge state. Permanent erasure uses this
-    index to find only affected survivors instead of decoding the whole store
-    while holding the writer transaction.
+    lineage, or merge state, and can cite owned or mirrored memory.
+    Permanent erasure and native-source disconnect use this index to find
+    only affected survivors instead of decoding the whole store while
+    holding the writer transaction.
     """
 
     table = _table_name(table)
@@ -407,7 +408,7 @@ CREATE TABLE {existence}{table} (
     owner_kind TEXT NOT NULL CHECK (owner_kind IN ('record', 'event')),
     owner_id   TEXT NOT NULL,
     target_id  TEXT NOT NULL CHECK (
-        {sql_reference_check("target_id", EvidenceKind.MEMORY)}
+        {sql_reference_check("target_id", _MEMORY_KINDS)}
     ),
     PRIMARY KEY (owner_kind, owner_id, target_id),
     CHECK (

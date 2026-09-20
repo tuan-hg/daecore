@@ -123,6 +123,7 @@ def test_every_public_tool_has_one_internal_schema_and_no_structured_mirror(harn
     functions = {
         'recall': harness['recall'], 'health': harness['health'], 'remember': harness['remember'],
         'inspect': harness['inspect'], 'supersede_memory': harness['supersede_memory'],
+        'update_citations': harness['update_citations'],
         'merge_memories': harness['merge_memories'], 'revert_correction': harness['revert_correction'],
         'annotate_memory': harness['annotate_memory'],
         'timeline': recall_tools._make_timeline_recall_tool(),
@@ -142,10 +143,10 @@ def test_guard_outcome_reads_the_packet(harness):
     from daecore.observability.rolling import MCP_CALLS
     from daecore.server.tool_runtime import _result_outcome
 
-    refused = harness['supersede_memory'](target_memory_id='', correction_reason='x', model=None)
+    refused = harness['supersede_memory'](model='claude-test', target_memory_id='', correction_reason='x')
     assert _result_outcome(refused) == 'error:invalid_request'
     assert MCP_CALLS.entries()[-1]['outcome'] == 'error:invalid_request'
-    created = harness['remember'](content='guard outcome reads the packet', ctx=None, model=None)
+    created = harness['remember'](model='claude-test', content='guard outcome reads the packet', ctx=None)
     assert _result_outcome(created) == 'completed'
     assert MCP_CALLS.entries()[-1]['outcome'] == 'completed'
     assert _result_outcome(SimpleNamespace(is_error=True, content=[SimpleNamespace(text=json.dumps({'outcome': 'refused', 'code': 'x'}))])) == 'refused:x'
@@ -161,22 +162,22 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
     from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
     from daecore.memory.store import MemoryStoreWriteError
 
-    created = _checked(harness['remember'], harness['remember'](content='the retry limit is three', ctx=None, model=None),
+    created = _checked(harness['remember'], harness['remember'](model='claude-test', content='the retry limit is three', ctx=None),
                        tool='remember')
     assert created['outcome'] == 'created' and created['id'].startswith('mem_')
     record = serving_context().memory_store().get(created['id'])
     assert record.content == 'the retry limit is three' and record.is_current
     assert any(n['code'] == 'workspace_unattributed' for n in created['notices'])
-    assert not {'memory_id', 'committed', 'disposition', 'lifecycle', 'classification'} & created.keys()
+    assert not {'memory_id', 'reference', 'committed', 'disposition', 'lifecycle', 'classification'} & created.keys()
 
-    reaffirmed = _checked(harness['remember'], harness['remember'](content='the retry limit is three', ctx=None, model=None),
+    reaffirmed = _checked(harness['remember'], harness['remember'](model='claude-test', content='the retry limit is three', ctx=None),
                           tool='remember')
     assert reaffirmed['outcome'] == 'reaffirmed' and reaffirmed['id'] == created['id']
 
-    refused = _checked(harness['remember'], harness['remember'](content='x' * (MAX_MEMORY_CONTENT_BYTES + 1), ctx=None, model=None),
+    refused = _checked(harness['remember'], harness['remember'](model='claude-test', content='x' * (MAX_MEMORY_CONTENT_BYTES + 1), ctx=None),
                        tool='remember')
     assert refused['outcome'] == 'refused' and refused['code'] and refused['retryable'] is False
-    assert not {'id', 'reference'} & refused.keys()
+    assert 'id' not in refused
 
     store = serving_context().memory_store()
     for exc, code, retryable in (
@@ -187,10 +188,121 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
         def failing(*_args, _exc=exc, **_kwargs):
             raise _exc
         monkeypatch.setattr(store, 'remember', failing)
-        failed = _checked(harness['remember'], harness['remember'](content='a write that cannot land', ctx=None, model=None),
+        failed = _checked(harness['remember'], harness['remember'](model='claude-test', content='a write that cannot land', ctx=None),
                           tool='remember')
         assert failed['outcome'] == 'error' and failed['code'] == code and failed['retryable'] is retryable
-        assert failed['error'] and not {'id', 'reference'} & failed.keys()
+        assert failed['error'] and 'id' not in failed
+
+
+def test_citation_packets_on_every_branch(harness):
+    store = serving_context().memory_store()
+    evidence = _checked(harness['remember'], harness['remember'](
+        model='claude-test', content='the index rebuild takes eight minutes', ctx=None), tool='remember')
+    other = _checked(harness['remember'], harness['remember'](
+        model='claude-test', content='the rebuild runs nightly', ctx=None), tool='remember')
+    assert 'citations_revision' in evidence, 'every owned write returns its citation token'
+
+    cited = _checked(harness['remember'], harness['remember'](
+        model='claude-test', content='deploys must rebuild the index first',
+        citations=[{'target_id': evidence['id'], 'target_quote': 'eight minutes'}], ctx=None), tool='remember')
+    assert cited['outcome'] == 'created' and cited['citations_revision']
+    record = store.get(cited['id'])
+    assert [c['target_id'] for c in record.citations] == [evidence['id']]
+    assert record.citations_revision == cited['citations_revision']
+    inspected = _checked(harness['inspect'], harness['inspect'](id=cited['id']), tool='inspect')
+    assert inspected['inspection']['record']['citations_revision'] == cited['citations_revision']
+    assert [c['target_id'] for c in inspected['inspection']['record']['citations']] == [evidence['id']]
+
+    # Unusable evidence refuses the whole write before any effect.
+    population = len(store.list_records())
+    for citations, code in (
+        ([{'target_id': mem_ref('phantom')}], 'citation_target_unavailable'),
+        ([{'target_id': evidence['id'], 'target_quote': 'not in the evidence'}], 'quote_not_found'),
+        ([{'target_id': evidence['id'], 'extra': True}], 'invalid_citation'),
+    ):
+        refused = _checked(harness['remember'], harness['remember'](
+            model='claude-test', content='a claim that must not land', citations=citations, ctx=None), tool='remember')
+        assert refused['outcome'] == 'refused' and refused['code'] == code and 'id' not in refused
+    assert len(store.list_records()) == population
+
+    edge = record.citations[0]['edge_id']
+    change = dict(id=cited['id'], citations_revision=cited['citations_revision'], model='claude-test',
+                  add=[{'target_id': other['id']}], remove=[edge], ctx=None)
+    updated = _checked(harness['update_citations'], harness['update_citations'](**change), tool='update_citations')
+    assert updated['outcome'] == 'updated' and updated['id'] == cited['id']
+    assert updated['removed'] == [edge] and len(updated['added']) == 1 and updated['reasserted'] == []
+    assert updated['citations_revision'] != cited['citations_revision']
+    assert [c['target_id'] for c in store.get(cited['id']).citations] == [other['id']]
+
+    replay = _checked(harness['update_citations'], harness['update_citations'](**change), tool='update_citations')
+    assert replay['outcome'] == 'already_applied' and replay['citations_revision'] == updated['citations_revision']
+    assert replay['added'] == [] and replay['removed'] == []
+
+    for kwargs, outcome, code in (
+        (dict(change, add=[{'target_id': evidence['id']}], remove=None), 'refused', 'citations_revision_stale'),
+        (dict(change, citations_revision=updated['citations_revision'], add=None, remove=None), 'refused', 'empty_request'),
+        (dict(change, citations_revision=updated['citations_revision'], add=None, remove=['not-an-edge']), 'refused', 'invalid_citation'),
+        (dict(change, model='   '), 'refused', 'invalid_model'),
+        (dict(change, id=''), 'error', 'invalid_request'),
+        (dict(change, id=mem_ref('phantom'), citations_revision=updated['citations_revision']), 'refused', 'citation_source_unavailable'),
+    ):
+        packet = _checked(harness['update_citations'], harness['update_citations'](**kwargs), tool='update_citations')
+        assert (packet['outcome'], packet['code']) == (outcome, code), packet
+        assert 'citations_revision' not in packet
+    assert store.get(cited['id']).citations_revision == updated['citations_revision']
+
+
+def test_correction_citation_packets(harness):
+    from daecore.memory.schema import MemoryEventType
+
+    store = serving_context().memory_store()
+    evidence = _checked(harness['remember'], harness['remember'](
+        model='claude-test', content='the pool was measured at ten under load', ctx=None), tool='remember')
+    wrong = _checked(harness['remember'], harness['remember'](
+        model='claude-test', content='the pool size is eight', ctx=None), tool='remember')
+
+    refused = _checked(harness['supersede_memory'], harness['supersede_memory'](
+        model='claude-test', target_memory_id=wrong['id'], correction_reason='measured',
+        citations=[{'target_id': evidence['id']}]), tool='supersede_memory')
+    assert refused['outcome'] == 'error' and refused['code'] == 'invalid_request', 'a retire cites nothing'
+    population = len(store.list_records(include_inactive=True))
+    refused = _checked(harness['supersede_memory'], harness['supersede_memory'](
+        model='claude-test', target_memory_id=wrong['id'], correction_reason='measured',
+        new_content='the pool size is ten', reason_citations=[{'target_id': mem_ref('phantom')}]), tool='supersede_memory')
+    assert refused['outcome'] == 'refused' and refused['code'] == 'citation_target_unavailable'
+    assert len(store.list_records(include_inactive=True)) == population, 'no hidden replacement was minted'
+    assert store.get(wrong['id']).is_current
+
+    replaced = _checked(harness['supersede_memory'], harness['supersede_memory'](
+        model='claude-test', target_memory_id=wrong['id'], correction_reason='measured ten under load',
+        new_content='the pool size is ten',
+        citations=[{'target_id': evidence['id'], 'target_quote': 'ten under load'}],
+        reason_citations=[{'target_id': evidence['id'], 'source_quote': 'measured'}]), tool='supersede_memory')
+    assert replaced['outcome'] == 'replaced'
+    winner = store.get(replaced['id'])
+    assert winner.is_current and [c['target_id'] for c in winner.citations] == [evidence['id']]
+    superseded = next(
+        e for e in store.list_events()
+        if e.event_type is MemoryEventType.SUPERSEDED and e.metadata['correction_id'] == replaced['correction_id'])
+    assert [c['target_id'] for c in superseded.metadata['reason_citations']] == [evidence['id']]
+
+    # A replacement that collapses onto an existing memory is cited only inside the
+    # correction; reverting takes back exactly that and leaves the memory current.
+    other = _checked(harness['remember'], harness['remember'](
+        model='claude-test', content='the retry budget is three', ctx=None), tool='remember')
+    stale = _checked(harness['remember'], harness['remember'](
+        model='claude-test', content='the retry budget is two', ctx=None), tool='remember')
+    collapsed = _checked(harness['supersede_memory'], harness['supersede_memory'](
+        model='claude-test', target_memory_id=stale['id'], correction_reason='three now',
+        new_content='the retry budget is three', citations=[{'target_id': evidence['id']}]), tool='supersede_memory')
+    assert collapsed['outcome'] == 'replaced' and collapsed['id'] == other['id']
+    assert [c['target_id'] for c in store.get(other['id']).citations] == [evidence['id']]
+    reverted = _checked(harness['revert_correction'], harness['revert_correction'](
+        model='claude-test', correction_id=collapsed['correction_id']), tool='revert_correction')
+    assert reverted['outcome'] == 'reverted' and 'retired' not in reverted
+    assert len(reverted['citations_removed']) == 1 and reverted['restored'] == [stale['id']]
+    assert store.get(other['id']).is_current and store.get(other['id']).citations == []
+    assert store.get(stale['id']).is_current
 
 
 # --------------------------------------------------------------------------- #
@@ -203,62 +315,62 @@ def test_correction_packets_on_every_branch(harness):
     first = store.remember('Staff portal is on port 3001.').record
     second = store.remember('Staff portal is on port 3002.').record
 
-    invalid = _checked(harness['supersede_memory'], harness['supersede_memory'](target_memory_id='', correction_reason='x', model=None),
+    invalid = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test', target_memory_id='', correction_reason='x'),
                        tool='supersede_memory')
     assert invalid['outcome'] == 'error' and invalid['code'] == 'invalid_request' and invalid['tool'] == 'supersede_memory'
     assert invalid['error'] == 'target_memory_id must be a non-empty string.'
 
-    missing = _checked(harness['supersede_memory'], harness['supersede_memory'](
-        target_memory_id=mem_ref('phantom'), correction_reason='x', model=None), tool='supersede_memory')
+    missing = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
+        target_memory_id=mem_ref('phantom'), correction_reason='x'), tool='supersede_memory')
     assert missing['outcome'] == 'refused' and 'target_missing' in missing['code']
     assert missing['targets'] == [mem_ref('phantom')]
 
-    identical = _checked(harness['supersede_memory'], harness['supersede_memory'](
-        target_memory_id=first.id, correction_reason='same words', new_content=first.content, model=None),
+    identical = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
+        target_memory_id=first.id, correction_reason='same words', new_content=first.content),
         tool='supersede_memory')
     assert identical['ok'] is False and identical['targets'] == [first.id]
 
-    retired = _checked(harness['supersede_memory'], harness['supersede_memory'](
-        target_memory_id=first.id, correction_reason='Staff portal is 3002, not 3001.', model=None), tool='supersede_memory')
+    retired = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
+        target_memory_id=first.id, correction_reason='Staff portal is 3002, not 3001.'), tool='supersede_memory')
     assert retired['outcome'] == 'retired' and not store.get(first.id).is_current
     assert retired['correction_id'].startswith('corr_') and retired['retired'] == [first.id]
     assert not {'id', 'reference', 'mode'} & retired.keys()
 
-    again = _checked(harness['supersede_memory'], harness['supersede_memory'](
-        target_memory_id=first.id, correction_reason='twice', model=None), tool='supersede_memory')
+    again = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
+        target_memory_id=first.id, correction_reason='twice'), tool='supersede_memory')
     assert again['ok'] is False and again['outcome'] in {'refused', 'error'}
 
-    reverted = _checked(harness['revert_correction'], harness['revert_correction'](correction_id=retired['correction_id'], model=None),
+    reverted = _checked(harness['revert_correction'], harness['revert_correction'](model='claude-test', correction_id=retired['correction_id']),
                         tool='revert_correction')
     assert reverted['outcome'] == 'reverted' and reverted['restored'] == [first.id]
     assert 'retired' not in reverted and store.get(first.id).is_current
     assert reverted['correction_id'] == retired['correction_id'] and 'target_ids' not in reverted
 
-    unknown = _checked(harness['revert_correction'], harness['revert_correction'](correction_id='corr_' + 'f' * 32, model=None),
+    unknown = _checked(harness['revert_correction'], harness['revert_correction'](model='claude-test', correction_id='corr_' + 'f' * 32),
                        tool='revert_correction')
     assert unknown['ok'] is False
-    bad = _checked(harness['revert_correction'], harness['revert_correction'](correction_id='', model=None), tool='revert_correction')
+    bad = _checked(harness['revert_correction'], harness['revert_correction'](model='claude-test', correction_id=''), tool='revert_correction')
     assert bad['code'] == 'invalid_request'
 
-    replaced = _checked(harness['supersede_memory'], harness['supersede_memory'](
-        target_memory_id=first.id, correction_reason='port moved', new_content='Staff portal is on port 3003.', model=None),
+    replaced = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
+        target_memory_id=first.id, correction_reason='port moved', new_content='Staff portal is on port 3003.'),
         tool='supersede_memory')
     assert replaced['outcome'] == 'replaced' and replaced['id'].startswith('mem_')
     assert replaced['id'] != first.id and replaced['retired'] == [first.id]
 
-    lonely = _checked(harness['merge_memories'], harness['merge_memories'](
-        target_memory_ids=[second.id], new_content='one', correction_reason='x', model=None), tool='merge_memories')
+    lonely = _checked(harness['merge_memories'], harness['merge_memories'](model='claude-test',
+        target_memory_ids=[second.id], new_content='one', correction_reason='x'), tool='merge_memories')
     assert lonely['code'] == 'invalid_request' and lonely['tool'] == 'merge_memories'
 
     third = store.remember('Staff portal moved to 3004 last week.').record
-    merged = _checked(harness['merge_memories'], harness['merge_memories'](
+    merged = _checked(harness['merge_memories'], harness['merge_memories'](model='claude-test',
         target_memory_ids=[third.id, second.id], new_content='Staff portal is on port 3004.',
-        correction_reason='duplicates', model=None), tool='merge_memories')
+        correction_reason='duplicates'), tool='merge_memories')
     assert merged['outcome'] == 'merged' and merged['retired'] == sorted([second.id, third.id])
     assert merged['id'].startswith('mem_') and merged['correction_id'].startswith('corr_')
 
-    merge_reverted = _checked(harness['revert_correction'], harness['revert_correction'](
-        correction_id=merged['correction_id'], model=None), tool='revert_correction')
+    merge_reverted = _checked(harness['revert_correction'], harness['revert_correction'](model='claude-test',
+        correction_id=merged['correction_id']), tool='revert_correction')
     assert merge_reverted['outcome'] == 'reverted' and set(merge_reverted['restored']) == {second.id, third.id}
     assert merge_reverted['retired'] == [merged['id']]
 
@@ -267,25 +379,86 @@ def test_annotation_packets_on_every_branch(harness):
     from daecore.memory.schema import ANNOTATION_CONTENT_MAX
 
     record = serving_context().memory_store().remember('The staging cluster has no GPU.').record
-    empty = _checked(harness['annotate_memory'], harness['annotate_memory'](target_memory_id=record.id, content='', model=None),
+    empty = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test', target_memory_id=record.id, content=''),
                      tool='annotate_memory')
     assert empty['code'] == 'invalid_request' and empty['id'] == record.id
 
-    long_note = _checked(harness['annotate_memory'], harness['annotate_memory'](
-        target_memory_id=record.id, content='n' * (ANNOTATION_CONTENT_MAX + 1), model=None), tool='annotate_memory')
+    long_note = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test',
+        target_memory_id=record.id, content='n' * (ANNOTATION_CONTENT_MAX + 1)), tool='annotate_memory')
     assert long_note['outcome'] == 'refused' and long_note['id'] == record.id
 
-    missing = _checked(harness['annotate_memory'], harness['annotate_memory'](
-        target_memory_id=mem_ref('phantom'), content='context', model=None), tool='annotate_memory')
+    missing = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test',
+        target_memory_id=mem_ref('phantom'), content='context'), tool='annotate_memory')
     assert missing['ok'] is False and 'annotation_count' not in missing
 
-    noted = _checked(harness['annotate_memory'], harness['annotate_memory'](
-        target_memory_id=record.id, content='Verified against the cluster inventory on 2026-09-09.', model=None),
+    noted = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test',
+        target_memory_id=record.id, content='Verified against the cluster inventory on 2026-09-09.'),
         tool='annotate_memory')
     assert noted['outcome'] == 'annotated' and noted['id'] == record.id
-    assert set(noted) == ENVELOPE | {'id'}
+    assert set(noted) == ENVELOPE | {'id', 'annotation_event_id', 'annotation_revision'}
     notes = serving_context().memory_store().get(record.id).metadata['annotations']
     assert len(notes) == 1 and notes[0]['content'] == 'Verified against the cluster inventory on 2026-09-09.'
+    assert (notes[0]['event_id'], notes[0]['revision']) == (noted['annotation_event_id'], noted['annotation_revision'])
+
+    again = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test',
+        target_memory_id=record.id, content='Verified against the cluster inventory on 2026-09-09.'),
+        tool='annotate_memory')
+    assert again['outcome'] == 'unchanged' and again['annotation_event_id'] == noted['annotation_event_id']
+
+    evidence = serving_context().memory_store().remember('the inventory lists no GPU nodes').record
+    edited = _checked(harness['annotate_memory'], harness['annotate_memory'](
+        model='claude-test', target_memory_id=record.id, operation='edit', content='Verified: the inventory lists no GPU nodes.',
+        annotation_event_id=noted['annotation_event_id'], annotation_revision=noted['annotation_revision'],
+        citations=[{'target_id': evidence.id, 'source_quote': 'inventory lists no GPU nodes'}]), tool='annotate_memory')
+    assert edited['outcome'] == 'edited' and edited['annotation_revision'] != noted['annotation_revision']
+    (note,) = serving_context().memory_store().get(record.id).metadata['annotations']
+    assert note['content'] == 'Verified: the inventory lists no GPU nodes.' and note['citations'][0]['target_id'] == evidence.id
+
+    carried = _checked(harness['annotate_memory'], harness['annotate_memory'](
+        model='claude-test', target_memory_id=record.id, operation='edit',
+        content='Re-verified: the inventory lists no GPU nodes.',
+        annotation_event_id=noted['annotation_event_id'], annotation_revision=edited['annotation_revision']),
+        tool='annotate_memory')
+    assert carried['outcome'] == 'edited', 'omitted citations carry forward while their quote still occurs once'
+    (note,) = serving_context().memory_store().get(record.id).metadata['annotations']
+    assert [(entry['target_id'], entry['source_quote']) for entry in note['citations']] == [
+        (evidence.id, 'inventory lists no GPU nodes'),
+    ]
+    dropped = _checked(harness['annotate_memory'], harness['annotate_memory'](
+        model='claude-test', target_memory_id=record.id, operation='edit', content='Re-verified against the inventory.',
+        annotation_event_id=noted['annotation_event_id'], annotation_revision=carried['annotation_revision']),
+        tool='annotate_memory')
+    assert (dropped['outcome'], dropped['code']) == ('refused', 'citation_quote_stale')
+    cleared = _checked(harness['annotate_memory'], harness['annotate_memory'](
+        model='claude-test', target_memory_id=record.id, operation='edit', content='Re-verified against the inventory.',
+        annotation_event_id=noted['annotation_event_id'], annotation_revision=carried['annotation_revision'],
+        citations=[]), tool='annotate_memory')
+    assert cleared['outcome'] == 'edited', 'an explicit empty list clears the citations'
+    (note,) = serving_context().memory_store().get(record.id).metadata['annotations']
+    assert note['citations'] == []
+
+    for kwargs, outcome, code in (
+        (dict(operation='edit', content='x', annotation_event_id=noted['annotation_event_id'],
+              annotation_revision=noted['annotation_revision']), 'refused', 'annotation_revision_stale'),
+        (dict(operation='edit', content='x', annotation_event_id=mem_ref('not-an-event'),
+              annotation_revision=edited['annotation_revision']), 'refused', 'annotation_unknown'),
+        (dict(operation='edit', content='x'), 'error', 'invalid_request'),
+        (dict(operation='withdraw', content='x', annotation_event_id=noted['annotation_event_id'],
+              annotation_revision=edited['annotation_revision']), 'error', 'invalid_request'),
+        (dict(operation='retitle', content='x'), 'error', 'invalid_request'),
+        (dict(content='cites nothing', citations=[{'target_id': mem_ref('phantom')}]), 'refused', 'citation_target_unavailable'),
+    ):
+        packet = _checked(harness['annotate_memory'], harness['annotate_memory'](
+            model='claude-test', target_memory_id=record.id, **kwargs), tool='annotate_memory')
+        assert (packet['outcome'], packet['code']) == (outcome, code), packet
+
+    withdrawn = _checked(harness['annotate_memory'], harness['annotate_memory'](
+        model='claude-test', target_memory_id=record.id, operation='withdraw', content=None,
+        annotation_event_id=noted['annotation_event_id'], annotation_revision=cleared['annotation_revision']),
+        tool='annotate_memory')
+    assert withdrawn['outcome'] == 'withdrawn' and withdrawn['annotation_event_id'] == noted['annotation_event_id']
+    assert 'annotation_revision' not in withdrawn, 'a withdrawn note has no version to name'
+    assert 'annotations' not in serving_context().memory_store().get(record.id).metadata
 
 
 @pytest.mark.parametrize('operation,phase', [
@@ -301,16 +474,16 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
     first = store.remember('The service listens on port 3001.').record
     second = store.remember('The replacement service listens on port 3002.').record
     kwargs = {
-        'supersede_memory': dict(target_memory_id=first.id, correction_reason='moved',
+        'supersede_memory': dict(model='claude-test', target_memory_id=first.id, correction_reason='moved',
                                  new_content='The service listens on port 3003.'),
-        'merge_memories': dict(target_memory_ids=[first.id, second.id], correction_reason='combined',
+        'merge_memories': dict(model='claude-test', target_memory_ids=[first.id, second.id], correction_reason='combined',
                               new_content='The service listens on port 3003.'),
-        'annotate_memory': dict(target_memory_id=first.id, content='Verified today.'),
+        'annotate_memory': dict(model='claude-test', target_memory_id=first.id, content='Verified today.'),
     }
     if operation == 'revert_correction':
-        retired = _checked(harness['supersede_memory'], harness['supersede_memory'](
-            target_memory_id=first.id, correction_reason='retired', model=None), tool='supersede_memory')
-        kwargs[operation] = dict(correction_id=retired['correction_id'])
+        retired = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
+            target_memory_id=first.id, correction_reason='retired'), tool='supersede_memory')
+        kwargs[operation] = dict(model='claude-test', correction_id=retired['correction_id'])
     before = {record.id: record.is_current for record in store.list_records(include_inactive=True)}
 
     def busy(*_args, **_kwargs):
@@ -323,7 +496,7 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
                  'annotate_memory': 'annotate_record', 'revert_correction': 'revert_correction'}[operation]
         monkeypatch.setattr(correction, entry, busy)
     call = harness[operation]
-    packet = _checked(call, call(**kwargs[operation], model=None), tool=operation)
+    packet = _checked(call, call(**kwargs[operation]), tool=operation)
     assert packet['outcome'] == 'error' and packet['ok'] is False
     assert packet['retryable'] is True and packet['code'] == 'correction_failed'
     assert {record_id: store.get(record_id).is_current for record_id in before} == before
@@ -440,20 +613,20 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
     reason = 'Retry behavior changed after deployment.'
     replacement = 'anchor retry interval is two seconds with three attempts.'
     if operation == 'merge':
-        result = harness['merge_memories'](target_memory_ids=[record.id for record in originals],
-                                        new_content=replacement, correction_reason=reason, model=None)
+        result = harness['merge_memories'](model='claude-test', target_memory_ids=[record.id for record in originals],
+                                        new_content=replacement, correction_reason=reason)
         changed = _checked(harness['merge_memories'], result, tool='merge_memories')
     else:
-        result = harness['supersede_memory'](target_memory_id=originals[0].id, correction_reason=reason,
-                                          **({'new_content': replacement} if operation == 'replace' else {}), model=None)
+        result = harness['supersede_memory'](model='claude-test', target_memory_id=originals[0].id, correction_reason=reason,
+                                          **({'new_content': replacement} if operation == 'replace' else {}))
         changed = _checked(harness['supersede_memory'], result, tool='supersede_memory')
     assert changed['ok']
     winner = store.get(changed['id']) if operation != 'retire' else None
     if winner is not None:
         project(winner)
         note = 'Applies from the next deployment.\nKeep the rollback setting until then.'
-        annotated = _checked(harness['annotate_memory'], harness['annotate_memory'](
-            target_memory_id=winner.id, content=note, model=None), tool='annotate_memory')
+        annotated = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test',
+            target_memory_id=winner.id, content=note), tool='annotate_memory')
         assert annotated['ok']
 
     # The index still says the old copies are active, including on a warm query.
@@ -475,13 +648,13 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
     assert all(record.content not in json.dumps(packet) for record in originals)
     if winner is not None:
         shown = next(item for item in packet['items'] if item['id'] == winner.id)
-        assert shown['annotations'] == [note]
+        assert shown['annotations'] == {'total': 1, 'items': [{'content': note}]}
         assert shown['correction'] == {'replaces': sorted(record.id for record in originals), 'reason': reason}
         assert 'replace earlier memories' in packet['inspection_hint']
     assert logged[-1]['inspection_hint_reasons'] == (['correction_lineage'] if winner else [])
 
-    reverted = _checked(harness['revert_correction'], harness['revert_correction'](
-        correction_id=changed['correction_id'], model=None), tool='revert_correction')
+    reverted = _checked(harness['revert_correction'], harness['revert_correction'](model='claude-test',
+        correction_id=changed['correction_id']), tool='revert_correction')
     assert reverted['ok']
     restored = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
     assert {item['id'] for item in restored['items']} == {record.id for record in [*originals, healthy]}
@@ -960,3 +1133,170 @@ def test_response_clocks_are_isolated_and_serialized_evidence_is_exact():
         assert len(result.content) == 1 and result.structured_content is None
         assert len(packet['items']) == 1 and packet['items'][0]['content'] == passage
         assert 'role' not in packet and list(packet)[:2] == ['tool', 'duration_ms']
+
+
+def test_a_failed_source_lookup_is_retryable_and_never_a_missing_passage(harness, monkeypatch):
+    """The retired preflight kept an unreadable index apart from an absent occurrence and
+    an ambiguous reference apart from both; the shared resolver keeps that distinction."""
+    from contextlib import nullcontext
+
+    from daecore.evidence_identity import AmbiguousEvidenceReference
+
+    context = serving_context()
+
+    def locked(*, allow_build):
+        raise OSError('index is locked')
+
+    monkeypatch.setattr(context, 'searcher', locked)
+    citing = dict(model='claude-test', content='a claim citing a passage', citations=[{'target_id': corp_ref('locked')}], ctx=None)
+    packet = _checked(harness['remember'], harness['remember'](**citing), tool='remember')
+    assert (packet['outcome'], packet['code'], packet['retryable']) == ('error', 'citation_lookup_failed', True)
+
+    class Served:
+        conn = None
+
+        def read_snapshot(self, **_kwargs):
+            return nullcontext()
+
+    first, second = corp_ref('one'), corp_ref('two')
+
+    def ambiguous(_ref, **_kwargs):
+        raise AmbiguousEvidenceReference('the abbreviation names two corpus rows', (first, second))
+
+    monkeypatch.setattr(context, 'searcher', lambda *, allow_build: Served())
+    monkeypatch.setattr('daecore.memory.reference.resolve_evidence_reference', ambiguous)
+    packet = _checked(harness['remember'], harness['remember'](**citing), tool='remember')
+    assert (packet['outcome'], packet['code'], packet['retryable']) == ('refused', 'citation_target_ambiguous', False)
+    assert first in packet['error'] and second in packet['error']
+
+def test_a_sealed_passage_is_not_a_citable_occurrence(harness, monkeypatch):
+    """Sealing hides a passage from every read; a citation must not bind what recall never returns."""
+    from contextlib import nullcontext
+
+    from tests._helpers.search_membership import membership_connection
+
+    context = serving_context()
+    sealed_id = corp_ref('sealed')
+    conn = membership_connection(sealed={7})
+    conn.execute('UPDATE chunks SET id = ? WHERE rowid = 7', (sealed_id,))
+
+    class Served:
+        def read_snapshot(self, **_kwargs):
+            return nullcontext()
+
+    Served.conn = conn
+    monkeypatch.setattr(context, 'searcher', lambda *, allow_build: Served())
+    monkeypatch.setattr('daecore.memory.reference.resolve_evidence_reference', lambda ref, **_kwargs: ref)
+    packet = _checked(harness['remember'], harness['remember'](
+        model='claude-test', content='a claim citing a sealed passage', citations=[{'target_id': sealed_id}], ctx=None,
+    ), tool='remember')
+    assert (packet['outcome'], packet['code']) == ('refused', 'citation_target_unavailable')
+
+
+def test_annotate_reports_a_failed_source_lookup_as_retryable(harness, monkeypatch):
+    """The note tool keeps the lookup-failure distinction its sibling writers report."""
+    context = serving_context()
+    record = serving_context().memory_store().remember('the inventory lists no GPU nodes').record
+
+    def locked(*, allow_build):
+        raise OSError('index is locked')
+
+    monkeypatch.setattr(context, 'searcher', locked)
+    packet = _checked(harness['annotate_memory'], harness['annotate_memory'](
+        model='claude-test', target_memory_id=record.id, content='see the passage',
+        citations=[{'target_id': corp_ref('locked')}],
+    ), tool='annotate_memory')
+    assert (packet['outcome'], packet['code'], packet['retryable']) == ('error', 'citation_lookup_failed', True)
+
+
+def test_an_over_budget_response_preserves_note_disclosure_or_refuses(harness, projected_memory_index, monkeypatch):
+    """An agent must never mistake omitted notes for a memory with no notes."""
+    from contextlib import closing
+
+    from daecore import storage
+    from daecore.memory.index_projection import record_to_chunk
+    from daecore.server import packets
+
+    store = serving_context().memory_store()
+    record = store.remember('the anchor retry budget is three').record
+    noted = _checked(harness['annotate_memory'], harness['annotate_memory'](
+        model='claude-test', target_memory_id=record.id, content='Checked on the cluster.'), tool='annotate_memory')
+    assert noted['outcome'] == 'annotated'
+    with closing(storage.open_db(projected_memory_index.db_path)) as writer:
+        storage.upsert_memory_chunk(writer, chunk=record_to_chunk(store.get(record.id)),
+                                    embedding=[1., 0., 0.], now_epoch=1)
+        writer.commit()
+    full = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
+    (item,) = [entry for entry in full['items'] if entry['id'] == record.id]
+    assert item['annotations']['total'] == 1
+    # The budget is charged before bodies are attached, so measure the packet
+    # as the check sees it: no note blocks, no optional metadata, no content.
+    stripped = json.loads(json.dumps(full))
+    for entry in stripped['items']:
+        entry.pop('annotations', None)
+        entry.pop('content', None)
+        for field in packets.OPTIONAL_METADATA:
+            entry.pop(field, None)
+    stripped['metadata_omitted'] = True
+    monkeypatch.setattr(packets, 'RECALL_PACKET_BUDGET_CHARS', len(json.dumps(stripped, ensure_ascii=False)) + 20)
+
+    trimmed = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
+
+    assert trimmed['ok'] is False and trimmed['code'] == 'composition_failed'
+    assert trimmed['items'] == []
+
+
+@pytest.mark.parametrize('operation', ['supersede_memory', 'merge_memories'])
+def test_a_correction_refuses_citing_its_own_target_before_minting_a_winner(harness, operation):
+    """The pre-check exists so an unusable citation never mints a hidden replacement.
+
+    Targets resolve against committed rows, which still show them current,
+    so the retired set is what the commit applies and the pre-check must
+    apply the same rule to refuse first.
+    """
+    from daecore.memory.schema import memory_id
+
+    store = serving_context().memory_store()
+    first = store.remember('The service listens on port 3001.').record
+    second = store.remember('The standby service listens on port 3011.').record
+    replacement = 'The service listens on port 3003.'
+    kwargs = {
+        'supersede_memory': dict(target_memory_id=first.id),
+        'merge_memories': dict(target_memory_ids=[first.id, second.id]),
+    }[operation]
+    call = harness[operation]
+    packet = _checked(call, call(model='claude-test', correction_reason='moved', new_content=replacement,
+                                citations=[{'target_id': first.id}], **kwargs), tool=operation)
+
+    assert (packet['outcome'], packet['code']) == ('refused', 'citation_target_unavailable')
+    assert store.get(memory_id(replacement)) is None, 'no hidden winner was minted'
+    assert store.get(first.id).is_current, 'the target is untouched'
+
+
+def test_a_citation_target_lost_between_the_precheck_and_the_commit_refuses(harness, monkeypatch):
+    """The pre-check is an early refusal, not the authority; the commit resolves again.
+
+    A target can stop being citable in the window between the two. The
+    locked commit is what protects the record, so a correction whose target
+    dies in that window must refuse and leave everything as it was.
+    """
+    store = serving_context().memory_store()
+    target = store.remember('The service listens on port 3001.').record
+    evidence = store.remember('The deploy notes were reviewed on Tuesday.').record
+    original = store.remember
+
+    def retire_evidence_then_mint(*args, **kwargs):
+        # Stand in for a concurrent correction landing between the two passes.
+        from daecore.memory.correction import supersede_record
+
+        supersede_record(store, evidence.id, reason='the notes were withdrawn')
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store, 'remember', retire_evidence_then_mint)
+    packet = _checked(harness['supersede_memory'], harness['supersede_memory'](
+        model='claude-test', target_memory_id=target.id, correction_reason='the port moved',
+        new_content='The service listens on port 3002.',
+        citations=[{'target_id': evidence.id}]), tool='supersede_memory')
+
+    assert (packet['outcome'], packet['code']) == ('refused', 'citation_target_unavailable'), packet
+    assert store.get(target.id).is_current, 'the correction left its target untouched'

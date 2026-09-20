@@ -517,6 +517,8 @@ class MemoryStore:
         client: str | None = None,
         model: str | None = None,
         session: str | None = None,
+        citations: tuple[Any, ...] = (),
+        corpus_resolver: Any | None = None,
         _pending_winner_for: str | None = None,
     ) -> RememberWriteResult:
         return self._engine.remember(
@@ -537,6 +539,8 @@ class MemoryStore:
             client=client,
             model=model,
             session=session,
+            citations=citations,
+            corpus_resolver=corpus_resolver,
             _pending_winner_for=_pending_winner_for,
         )
 
@@ -613,3 +617,23 @@ class MemoryStore:
         """
         require_operation_authority(Authority.CANONICAL_STORE, Effect.REPLACE)
         return self._engine.apply_facet_restamps(changes, now=now)
+
+    @_canonical_store_mutation
+    def update_citations(
+        self,
+        record_id: str,
+        *,
+        citations_revision: str,
+        add: tuple[Any, ...] = (),
+        remove: tuple[str, ...] = (),
+        corpus_resolver: Any | None = None,
+        client: str | None = None,
+        model: str | None = None,
+        session: str | None = None,
+        now=None,
+    ) -> dict[str, Any]:
+        """Edit one current owned memory's citations; see the engine owner."""
+        return self._engine.update_citations(
+            record_id, citations_revision=citations_revision, add=add, remove=remove,
+            corpus_resolver=corpus_resolver, client=client, model=model, session=session, now=now,
+        )

@@ -16,7 +16,8 @@ from daecore.server.attribution import (
 from daecore.server.lifecycle import get_context as serving_context
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
-MUTATORS = ('remember', 'annotate_memory', 'supersede_memory', 'merge_memories', 'revert_correction')
+MUTATORS = ('remember', 'annotate_memory', 'supersede_memory', 'merge_memories', 'revert_correction',
+            'update_citations')
 READS = ('recall', 'timeline', 'recent_context', 'inspect', 'health')
 
 
@@ -126,7 +127,7 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
     annotated = _events(store, record_id, 'annotated')[-1].metadata
     assert annotated['client'] is None and annotated['model'] is None
     note = store.get(record_id).metadata['annotations'][-1]
-    assert set(note) == {'event_id', 'content', 'evidence_refs', 'client', 'model', 'at'}
+    assert set(note) == {'event_id', 'revision', 'content', 'citations', 'client', 'model', 'at'}
     assert note['client'] is None and note['model'] is None
     assert 'unknown' not in json.dumps(note) and 'host-agent' not in json.dumps(note)
 

@@ -200,7 +200,11 @@ def recall(
         raise RuntimeError('recall execution produced no composed packet')
     as_of_status = None
     if as_of_dt is not None:
-        from daecore.memory.as_of import HistoricalContextTooLarge, resolve_selected_as_of
+        from daecore.memory.as_of import (
+            HistoricalContextTooLarge,
+            HistoricalContextUnavailable,
+            resolve_selected_as_of,
+        )
         from daecore.memory.backend_errors import (
             MemoryQueryChanged,
             MemoryStoreIntegrityError,
@@ -224,9 +228,14 @@ def recall(
                 focus=resolved_focus,
             )
             bundle['historical_gaps'] = outside
+            # Count omitted selection slots, not provenance gaps: a coalesced
+            # slot can retain a healthy version while disclosing another
+            # unreadable contributor in `historical_gaps`.
             as_of_status = {'requested': as_of, 'applied': True, 'substituted': len(selected),
+                            'omitted': len(execution.selected_items) - len(selected),
                             'out_of_period': sum(item['reason'] == 'out_of_period' for item in outside)}
-        except (MemoryQueryChanged, ReadPoolUnavailable, HistoricalContextTooLarge, CompositionBudgetExceeded,
+        except (MemoryQueryChanged, ReadPoolUnavailable, HistoricalContextTooLarge, HistoricalContextUnavailable,
+                CompositionBudgetExceeded,
                 MemoryStoreIntegrityError, MemoryStoreReadError, StoreNotProvisionedError,
                 EncryptedDbUnavailable, OSError, *DB_ERRORS) as exc:
             if isinstance(exc, MemoryQueryChanged):

@@ -24,12 +24,15 @@ from daecore.server.attribution import (
 )
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import (
+    CitationsPacket,
     PendingToolResult,
     RememberPacket,
+    citations_packet,
     remember_packet,
 )
 from daecore.server.scoping import resolve_request_workspace
 from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tools._evidence import corpus_citation_resolver
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,7 @@ def _remember_failed(code: str, text: str, *, retryable: bool = False):
 def remember(
     content: str,
     model: str | None,
+    citations: list[dict] | None = None,
     ctx: Context | None = None,
 ) -> RememberPacket:
     """Save a settled decision or verified finding that future work would reuse.
@@ -85,6 +89,12 @@ def remember(
             caller knows it, or null when it cannot be determined. Required;
             omission is an error. Declared provenance only, never verified
             or guessed.
+        citations: optional evidence the body rests on, as objects with
+            `target_id` (an exact `mem_`, `imp_`, or `corp_` id) and optional
+            `source_quote` / `target_quote`, each an exact passage that occurs
+            once in the body or the cited record. Omitted quotes cite the
+            whole record. Cite only evidence actually returned by a read
+            tool; a citation is a link, never proof. Up to 32 per memory.
 
     Returns: the authoritative created, reaffirmed, or near-duplicate
     outcome, exact memory reference, and any actionable notices. Full provenance
@@ -96,6 +106,7 @@ def remember(
         MemoryActionRefusal,
         prepare_memory_action,
     )
+    from daecore.memory.citations import CitationError, normalize_citation_inputs
     from daecore.memory.remember import RememberWriteResult
     from daecore.memory.store import MemoryStoreWriteError
 
@@ -104,6 +115,10 @@ def remember(
         declared = declared_model(model)
     except InvalidModelDeclaration as exc:
         return _remember_failed('invalid_model', f'REFUSED [invalid_model]: {exc}')
+    try:
+        requested_citations = normalize_citation_inputs(citations)
+    except CitationError as exc:
+        return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {exc}')
     # Write provenance comes from the SAME per-request working directory the
     # transport stamps for recall. The daemon is a singleton serving concurrent
     # sessions from different checkouts; anything resolved outside this request
@@ -135,10 +150,14 @@ def remember(
             client=declared_client(agent_runtime),
             model=declared,
             session=agent_session,
+            citations=requested_citations,
+            corpus_resolver=corpus_citation_resolver(requested_citations),
         )
         if not isinstance(outcome, RememberWriteResult):
             raise TypeError("remember engine did not return a typed result")
-    except MemoryWriteTimeError as exc:
+    except (CitationError, MemoryWriteTimeError) as exc:
+        if exc.retryable:
+            return _remember_failed(exc.code, f'ERROR: {exc}', retryable=True)
         return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {exc}')
     except (MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         return _remember_failed('write_not_persisted', f"ERROR: memory write was not persisted: {e}",
@@ -148,7 +167,7 @@ def remember(
 
     try:
         wakeup_deferred = get_context().notify_projection() is False
-    except Exception:  # noqa: BLE001 -- patched/older host boundary
+    except Exception:  # noqa: BLE001 -- wakeup failure cannot undo a durable commit
         wakeup_deferred = True
     if wakeup_deferred:
         from dataclasses import replace
@@ -180,7 +199,118 @@ def _remember_result(outcome):
                                     stored.classifier_version, stored.tau_version):
         notices.append({'code': 'classification_unavailable', 'message':
                         'Memory saved without current classification. Run daecore memory reclassify to repair it.'})
+    from daecore.memory.citations import citations_revision_for
+
     return PendingToolResult(remember_packet(
         outcome=outcome.disposition.value, duration_ms=0,
-        memory_id=stored.id, notices=notices,
+        memory_id=stored.id, citations_revision=citations_revision_for(stored) if stored.is_owned else None,
+        notices=notices,
+    ))
+
+
+def _citations_failed(code: str, message: str, *, memory_id: str | None = None, refused: bool = True,
+                      retryable: bool = False):
+    return PendingToolResult(citations_packet(
+        outcome='refused' if refused else 'error', ok=False, code=code, error=message,
+        retryable=retryable, duration_ms=0, memory_id=memory_id,
+    ))
+
+
+@mcp.tool(structured_output=False)
+@mcp_tool_guard('update_citations')
+def update_citations(
+    id: str,
+    citations_revision: str,
+    model: str | None,
+    add: list[dict] | None = None,
+    remove: list[str] | None = None,
+    ctx: Context | None = None,
+) -> CitationsPacket:
+    """Add or remove the evidence citations of one current owned memory.
+
+    Use when a memory's body is still right but the evidence behind it
+    changed: a source was found, corrected, or should no longer be cited.
+    It edits links only: the body, creator, classification, lifecycle and
+    notes stay untouched. To change the text use supersede_memory; to add
+    context use annotate_memory.
+
+    Args:
+        id: the exact `mem_` id of the current owned memory.
+        citations_revision: the token inspect (or the last write) returned
+            for this memory's citation set. A stale token refuses with a
+            retry hint; an identical retry of an already applied change
+            returns the earlier result instead of writing again.
+        model: the exact name of the model making this change, or null
+            when unknown. Required; omission is an error.
+        add: citation objects with `target_id` and optional `source_quote`
+            / `target_quote`, each an exact passage occurring once.
+        remove: active `edge_` ids of this memory's citations to retract.
+        At least one of add/remove; at most 32 changes; the same edge
+        cannot be added and removed together.
+
+    Returns: the new citations_revision and the edge ids added, removed
+    and reasserted. Retracting a citation is an auditable change to a
+    link, not a statement about the memory's truth.
+    """
+
+    from daecore.evidence_identity import (
+        EvidenceIdentityError,
+        EvidenceKind,
+        require_canonical_kind,
+    )
+    from daecore.memory.access_lock import StoreAccessBusyError
+    from daecore.memory.citations import (
+        CITATION_DELTA_MAX,
+        CitationError,
+        normalize_citation_inputs,
+    )
+    from daecore.memory.store import MemoryStoreWriteError
+
+    if not isinstance(id, str) or not id.strip():
+        return _citations_failed('invalid_request', 'id must be a non-empty memory id.', refused=False)
+    try:
+        memory_id = require_canonical_kind(id.strip(), EvidenceKind.MEMORY, operation='update_citations').text
+    except EvidenceIdentityError as exc:
+        return _citations_failed('invalid_request', str(exc), refused=False)
+    if not isinstance(citations_revision, str) or not citations_revision.strip():
+        return _citations_failed('invalid_request', 'citations_revision must be the current token.', memory_id=memory_id, refused=False)
+    try:
+        declared = declared_model(model)
+    except InvalidModelDeclaration as exc:
+        return _citations_failed('invalid_model', str(exc), memory_id=memory_id)
+    try:
+        additions = normalize_citation_inputs(add)
+    except CitationError as exc:
+        return _citations_failed(exc.code, str(exc), memory_id=memory_id)
+    removals: list[str] = []
+    for edge in remove or []:
+        try:
+            removals.append(require_canonical_kind(str(edge).strip(), EvidenceKind.EDGE, operation='update_citations').text)
+        except EvidenceIdentityError as exc:
+            return _citations_failed('invalid_citation', str(exc), memory_id=memory_id)
+    if len(additions) + len(removals) > CITATION_DELTA_MAX:
+        return _citations_failed(
+            'citation_limit', f'at most {CITATION_DELTA_MAX} additions and removals per request.',
+            memory_id=memory_id,
+        )
+    agent_runtime, agent_session = extract_agent_attribution(ctx)
+    store = get_context().memory_store()
+    try:
+        result = store.update_citations(
+            memory_id, citations_revision=citations_revision.strip(), add=additions, remove=tuple(removals),
+            corpus_resolver=corpus_citation_resolver(additions),
+            client=declared_client(agent_runtime), model=declared, session=agent_session,
+        )
+    except (CitationError, MemoryWriteTimeError) as exc:
+        return _citations_failed(exc.code, str(exc), memory_id=memory_id,
+                                 refused=not exc.retryable, retryable=exc.retryable)
+    except (MemoryStoreWriteError, StoreAccessBusyError, OSError) as exc:
+        return PendingToolResult(citations_packet(
+            outcome='error', ok=False, code='write_not_persisted', error=str(exc),
+            retryable=isinstance(exc, StoreAccessBusyError), duration_ms=0, memory_id=memory_id,
+        ))
+    return PendingToolResult(citations_packet(
+        outcome=result['outcome'], duration_ms=0, memory_id=memory_id,
+        citations_revision=result['revision'], added=result['added'], removed=result['removed'],
+        reasserted=result['reasserted'],
     ))

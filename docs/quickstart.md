@@ -259,7 +259,7 @@ through their dedicated source writers.
   together with the exact event its deadline runs from, and the typed events
   on that revision. A reference the serving state no longer carries fails
   explicitly rather than substituting similar text.
-- `remember(content, model)` —
+- `remember(content, model, citations?)` —
   write reusable generated memory under the Daecore home. Content is
   free-form; a classifier stamps the facet set
   (trap / decision / constraint / mechanism / procedure; observation
@@ -275,9 +275,10 @@ through their dedicated source writers.
   committed together with FULL durability; index projection may finish just
   afterward. Lock, disk, and fsync failures return explicit unpersisted-write
   errors.
-- `supersede_memory(target_memory_id, correction_reason, model, new_content?, evidence_refs?)` — hard-correct a wrong or stale generated memory: retire it (omit `new_content`) or replace it with corrected content. Reversible at any time via `revert_correction(correction_id, model)`.
-- `merge_memories(target_memory_ids, new_content, correction_reason, model, evidence_refs?)` — consolidate ≥2 duplicate or fragment memories into one corrected record (the N→1 sibling of supersede); one atomic, reversible correction.
-- `annotate_memory(target_memory_id, content, model, evidence_refs?)` — append attributed context when the original memory remains coherent. The note preserves the original body and does not change lifecycle, tier, or ranking.
+- `supersede_memory(target_memory_id, correction_reason, model, new_content?, citations?, reason_citations?)` — hard-correct a wrong or stale generated memory: retire it (omit `new_content`) or replace it with corrected content. `citations` give the corrected body its own evidence (it inherits none from the memory it replaces); `reason_citations` record the evidence for the reason on the correction event. Reversible at any time via `revert_correction(correction_id, model)`, which removes from a surviving replacement only the citations that correction alone introduced.
+- `merge_memories(target_memory_ids, new_content, correction_reason, model, citations?, reason_citations?)` — consolidate ≥2 duplicate or fragment memories into one corrected record (the N→1 sibling of supersede); one atomic, reversible correction with the same citation shapes.
+- `annotate_memory(target_memory_id, content, model, operation?, annotation_event_id?, annotation_revision?, citations?)` — add, edit, or withdraw an attributed note when the original memory remains coherent. A note keeps the original body untouched and never changes lifecycle, tier, or ranking; it carries its own citations (same shape as `remember`) and is identified by its creation event and an opaque revision that edit and withdraw must present. A memory holds at most 16 active notes; the seventeenth is refused rather than evicting one. Recall shows a bounded preview (up to two whole notes per memory) with the exact active count and a `More notes; inspect.` hint whenever notes are omitted; `inspect` shows every active note with its pointer, revision, and citations, and the record's events keep every version and withdrawal.
+- `update_citations(id, citations_revision, model, add?, remove?)` — add or retract the evidence citations of one current owned memory without touching its body, notes, or lifecycle. A citation names an exact `mem_`, `imp_`, or `corp_` id a read tool returned, optionally with a quote that occurs once in the citing body or the cited record; it binds to the cited words, so it stays valid while they are unchanged. The token returned by the last write or by `inspect` must match: a stale token refuses, and an identical retry reports the change as already applied.
 - `health()` and read-only `daecore://...` resources — status and
   inventory checks. `daecore://capabilities` is the content-free map of
   shipped capability families, positive and negative use boundaries, exact

@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from copy import deepcopy
 from datetime import UTC, datetime
 
 import pytest
 
 from daecore.memory.schema import memory_id
-from tests._helpers.evidence_ids import evt_ref
+from tests._helpers.evidence_ids import evt_ref, mem_ref
 
 _ASSURANCE_CONTENT = "memory lifecycle assurance"
 _ASSURANCE_ID = memory_id(_ASSURANCE_CONTENT)
@@ -42,29 +43,12 @@ def _connection_with_record(
     now = datetime(2026, 8, 14, 12, tzinfo=UTC)
     annotation_event = None
     if with_annotation:
-        annotation_event = MemoryEvent(
-            record_id=_ASSURANCE_ID,
-            event_type=MemoryEventType.ANNOTATED,
-            created_at=now,
-            metadata={
-                'content': 'Additional assurance context.',
-                'evidence_refs': [],
-                'client': 'test',
-                'model': None,
-                'session': None,
-            },
+        from tests._helpers.annotations import note_and_event
+
+        note, annotation_event = note_and_event(
+            _ASSURANCE_ID, 'Additional assurance context.', at='2026-08-14T12:00:00Z',
         )
-        metadata = {
-            **(metadata or {}),
-            'annotations': [{
-                'event_id': annotation_event.event_id,
-                'content': 'Additional assurance context.',
-                'evidence_refs': [],
-                'client': 'test',
-                'model': None,
-                'at': '2026-08-14T12:00:00Z',
-            }],
-        }
+        metadata = {**(metadata or {}), 'annotations': [note]}
     record = MemoryRecord(
         id=_ASSURANCE_ID,
         content=_ASSURANCE_CONTENT,
@@ -129,6 +113,27 @@ def test_memory_lifecycle_deep_validator_accepts_coherent_rows() -> None:
     connection.close()
 
 
+@pytest.mark.parametrize('column,payload', [
+    (None, None), (mem_ref('owner'), mem_ref('owner')),
+    (mem_ref('owner'), None), (None, mem_ref('owner')),
+    (mem_ref('owner'), mem_ref('other-owner')),
+])
+def test_assurance_checks_pending_winner_column_against_payload(column, payload) -> None:
+    from daecore.memory.assurance_provider import inspect_memory_connection
+
+    connection = _connection_with_record()
+    raw = json.loads(connection.execute('SELECT payload FROM records').fetchone()[0])
+    raw['pending_winner_for'] = payload
+    connection.execute('UPDATE records SET pending_winner_for=?, payload=?', (column, json.dumps(raw)))
+    before = connection.total_changes
+    try:
+        inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
+        assert inspection.payload_faults == int(column != payload)
+        assert connection.total_changes == before, 'assurance must diagnose without rewriting evidence'
+    finally:
+        connection.close()
+
+
 def test_memory_lifecycle_deep_validator_matches_annotation_by_event_id() -> None:
     from daecore.memory.assurance_provider import inspect_memory_connection
 
@@ -165,6 +170,54 @@ def test_memory_lifecycle_deep_validator_detects_dangling_annotation_event() -> 
     )
 
     assert inspection.payload_faults == 0
+    assert inspection.correction_faults == 1
+    connection.close()
+
+
+def _archived_notes(count: int):
+    from tests._helpers.annotations import note_and_event
+
+    return [
+        note_and_event(
+            _ASSURANCE_ID, f'archived note {index}', event_id=evt_ref(f'archived note {index}'),
+            at=f'2026-08-14T12:{index:02d}:00Z',
+        )
+        for index in range(count)
+    ]
+
+
+def _connection_with_archived_notes(retained: int, total: int):
+    from daecore.memory.sqlcipher_backend import _EVENT_INSERT_SQL, _event_row
+
+    notes = _archived_notes(total)
+    connection = _connection_with_record(
+        metadata={'annotations_stale': [entry for entry, _event in notes[total - retained:]]},
+    )
+    for _entry, event in notes:
+        connection.execute(_EVENT_INSERT_SQL, _event_row(event))
+    return connection
+
+
+def test_memory_lifecycle_deep_validator_tolerates_notes_a_full_archive_dropped() -> None:
+    """The stale archive is a capped FIFO, so a full one explains a replayed note that is nowhere."""
+    from daecore.memory.assurance_provider import inspect_memory_connection
+    from daecore.memory.schema import ANNOTATIONS_CAP
+
+    connection = _connection_with_archived_notes(retained=ANNOTATIONS_CAP, total=ANNOTATIONS_CAP + 1)
+    inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
+
+    assert inspection.correction_faults == 0
+    assert inspection.event_count == ANNOTATIONS_CAP + 2
+    connection.close()
+
+
+def test_memory_lifecycle_deep_validator_faults_a_missing_note_while_the_archive_has_room() -> None:
+    from daecore.memory.assurance_provider import inspect_memory_connection
+    from daecore.memory.schema import ANNOTATIONS_CAP
+
+    connection = _connection_with_archived_notes(retained=ANNOTATIONS_CAP - 1, total=ANNOTATIONS_CAP + 1)
+    inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
+
     assert inspection.correction_faults == 1
     connection.close()
 
@@ -256,6 +309,77 @@ def test_memory_provider_reports_verified_lifecycle_as_pass() -> None:
     assert result.verdict.value == "pass"
     assert result.reason_code == "memory_lifecycle_verified"
     assert result.counts["records"] == 3
+
+def test_memory_lifecycle_deep_validator_faults_a_tampered_archived_note() -> None:
+    """An archived note is one exact version of its chain, not merely a known event id."""
+    from daecore.memory.assurance_provider import inspect_memory_connection
+    from daecore.memory.sqlcipher_backend import _EVENT_INSERT_SQL, _event_row
+
+    ((entry, event),) = _archived_notes(1)
+    connection = _connection_with_record(
+        metadata={'annotations_stale': [{**entry, 'content': 'rewritten after archiving'}]},
+    )
+    connection.execute(_EVENT_INSERT_SQL, _event_row(event))
+    inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
+
+    assert inspection.correction_faults == 1
+    connection.close()
+
+
+@pytest.mark.parametrize('drift', ['missing_token', 'changed_binding'])
+def test_memory_lifecycle_deep_validator_faults_citation_history_drift(drift) -> None:
+    """Replay must match the independent materialization's token and full bindings."""
+    from daecore.memory.assurance_provider import inspect_memory_connection
+    from daecore.memory.citations import (
+        CitationTarget,
+        apply_citation_delta,
+        build_citation_entry,
+        record_binding,
+    )
+    from daecore.memory.coordinates import Origin
+    from daecore.memory.schema import MemoryEvent, MemoryEventType, MemoryRecord, TierMode
+    from daecore.memory.sqlcipher_backend import _EVENT_INSERT_SQL, _event_row, _record_row
+    from daecore.storage.encrypted_schema import CURRENT_DDL, RECORD_COLUMNS, records_ddl
+    from tests._helpers.records import make_record
+
+    connection = sqlite3.connect(':memory:')
+    connection.row_factory = sqlite3.Row
+    connection.execute(records_ddl())
+    for statement in CURRENT_DDL:
+        connection.execute(statement)
+    now = datetime(2026, 8, 14, 12, tzinfo=UTC)
+    record = MemoryRecord(
+        id=_ASSURANCE_ID, content=_ASSURANCE_CONTENT, tier_mode=TierMode.PINNED_LONG,
+        origin=Origin.AUTHORED, origin_subtype='test', content_types=['mechanism'],
+        created_at=now, updated_at=now, metadata={},
+    )
+    cited = make_record('The cited claim.')
+    entry = build_citation_entry(
+        source_record=record,
+        target=CitationTarget(id=cited.id, content=cited.content, binding=record_binding(cited)),
+        source_quote=None, target_quote=None, now=now,
+    )
+    changed = apply_citation_delta(
+        record, operation='create', added=[entry], client=None, model=None, session=None, now=now,
+    )
+    if drift == 'missing_token':
+        record.citations_revision = None
+    else:
+        record.citations = deepcopy(record.citations)
+        record.citations[0]['target_binding']['incarnation_id'] = 'f' * 32
+    connection.execute(
+        'INSERT INTO records (' + ', '.join(RECORD_COLUMNS) + ') VALUES ('
+        + ', '.join('?' for _ in RECORD_COLUMNS) + ')', _record_row(record),
+    )
+    for event in (MemoryEvent(record_id=record.id, event_type=MemoryEventType.CREATED, created_at=now), changed):
+        connection.execute(_EVENT_INSERT_SQL, _event_row(event))
+
+    inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
+
+    assert inspection.correction_faults == 1
+    connection.close()
+
+
 
 
 @pytest.mark.parametrize('field,value', [('client', None), ('client', 'other-client'), ('model', 'other-model')])

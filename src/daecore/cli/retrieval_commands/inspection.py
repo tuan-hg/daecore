@@ -25,17 +25,13 @@ def render_inspection_markdown(payload: dict) -> str:
         if prior.get('id')
     )
     record = payload.get('record') or {}
-    annotations = (
-        lineage.get('annotations')
-        if lineage
-        else (record.get('metadata') or {}).get('annotations')
-    ) or []
+    annotations = (payload.get('annotations') or {}).get('active') or []
     for annotation in annotations:
         peers.extend(
             str(value)
             for value in (
                 annotation.get('event_id'),
-                *(annotation.get('evidence_refs') or []),
+                *(entry.get('target_id') for entry in annotation.get('citations') or []),
             )
             if value
         )
@@ -93,11 +89,11 @@ def render_inspection_markdown(payload: dict) -> str:
                     f"model=`{annotation.get('model') or 'unknown'}` "
                     f"(`{shown(annotation.get('event_id'))}`): {content}"
                 )
-                evidence_refs = annotation.get('evidence_refs') or []
-                if evidence_refs:
+                cited = [entry.get('target_id') for entry in annotation.get('citations') or []]
+                if cited:
                     lines.append(
-                        '  - evidence: '
-                        + ', '.join(f'`{shown(ref)}`' for ref in evidence_refs)
+                        '  - cites: '
+                        + ', '.join(f'`{shown(ref)}`' for ref in cited)
                     )
             lines.append('')
         posteriors = record.get('facet_posteriors')
