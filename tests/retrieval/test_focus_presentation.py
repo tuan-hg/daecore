@@ -86,7 +86,7 @@ def test_candidate_coverage_does_not_promote_unreturned_evidence():
                                     focus='procedure', candidates=[returned, omitted])
     assert [item['chunk_id'] for item in bundle['items']] == [returned['chunk_id']]
     packet = packaged(bundle)
-    assert [row['reference'] for row in packet['items']] == [returned['chunk_id']]
+    assert [row['id'] for row in packet['items']] == [returned['chunk_id']]
     assert packet['focus_coverage'] == result
 
 
@@ -111,8 +111,8 @@ def test_empty_candidate_labels_do_not_claim_an_empty_population():
 
 def test_optional_fields_are_absent_in_the_published_schema_and_value():
     adapter = TypeAdapter(PresentedEvidence)
-    item = {'rank': 1, 'reference': mem_ref('one'), 'kind': 'owned_memory'}
-    assert set(adapter.json_schema()['required']) == {'rank', 'reference', 'kind'}
+    item = {'rank': 1, 'id': mem_ref('one')}
+    assert set(adapter.json_schema()['required']) == {'rank', 'id'}
     assert adapter.validate_python(item) == item
 
 
@@ -130,7 +130,7 @@ def test_twenty_heavy_items_keep_evidence_and_one_reference_each_in_a_bounded_pa
     assert len(json.dumps(metadata, ensure_ascii=False)) <= RECALL_PACKET_BUDGET_CHARS
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
-    assert packaged(bundle)['inspection_hint'].count('inspect_memory(reference)') == 1
+    assert packaged(bundle)['inspection_hint'].count('inspect(id)') == 1
     assert all(encoded.count(item['chunk_id']) == 1 for item in items)
     assert all('evidence_id' not in item and 'search_text_id' not in item for item in packet['items'])
     assert all(not {'facet_posteriors', 'provenance', 'classifier'} & item.keys() for item in packet['items'])
@@ -148,7 +148,7 @@ def test_important_warnings_survive_optional_metadata_reduction():
     assert shown['correction'] == expected and shown['below_relevance_threshold']
     packet = packaged(bundle)
     assert packet['items'][0]['correction'] == expected and packet['items'][0]['below_relevance_threshold']
-    assert packet['inspection_hint'].count('inspect_memory(reference)') == 1
+    assert packet['inspection_hint'].count('inspect(id)') == 1
     assert 'usefulness_probability' not in packet['items'][0]
 
 

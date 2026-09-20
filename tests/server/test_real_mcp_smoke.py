@@ -113,8 +113,8 @@ class RealMcpImportTests:
     def test_recall_tools_receive_request_context(self):
         probe = (
             "import daecore.server as srv\n"
-            "names = ('recall', 'recall_timeline', 'recent_context', "
-            "'inspect_memory')\n"
+            "names = ('recall', 'timeline', 'recent_context', "
+            "'inspect')\n"
             "tools = srv.mcp._tool_manager._tools\n"
             "for name in names:\n"
             "    tool = tools[name]\n"
@@ -281,11 +281,11 @@ async def main():
                 assert set(names) == {{
                     "annotate_memory",
                     "health",
-                    "inspect_memory",
+                    "inspect",
                     "merge_memories",
                     "recall",
                     "recent_context",
-                    "recall_timeline",
+                    "timeline",
                     "remember",
                     "revert_correction",
                     "supersede_memory",
@@ -323,7 +323,7 @@ async def main():
                 assert "mem_" in remembered_text, remembered_text
                 packet = json.loads(remembered.content[0].text)
                 assert packet["tool"] == "remember" and packet["outcome"] == "created", packet
-                assert packet["reference"].startswith("mem_") and packet["ok"] is True, packet
+                assert packet["id"].startswith("mem_") and packet["ok"] is True, packet
                 print("OK", len(names))
     finally:
         if pidfile.exists():

@@ -556,7 +556,7 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
 
     from daecore import storage
     from daecore.evidence_identity import EvidenceKind, require_kind
-    from daecore.memory.evidence_inspection import inspect_memory
+    from daecore.memory.evidence_inspection import inspect_evidence
     from daecore.storage.index_generations import index_exists
 
     started = time.perf_counter()
@@ -585,7 +585,7 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
                     allow_wal=True,
                 )
                 readers.callback(index_connection.close)
-        payload = inspect_memory(
+        payload = inspect_evidence(
             reference,
             store=store,
             index_conn=index_connection,

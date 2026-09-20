@@ -82,11 +82,11 @@ def test_corpus_inspection_never_constructs_the_active_searcher(monkeypatch) -> 
         lambda _path: False,
     )
     monkeypatch.setattr(
-        'daecore.memory.evidence_inspection.inspect_memory',
+        'daecore.memory.evidence_inspection.inspect_evidence',
         lambda value, **_kwargs: {
             'schema_version': INSPECTION_SCHEMA_VERSION,
             'kind': 'evidence_inspection',
-            'reference': value,
+            'id': value,
             'lane': 'source_projection',
             'occurrence': {},
             'context': {},
@@ -98,7 +98,7 @@ def test_corpus_inspection_never_constructs_the_active_searcher(monkeypatch) -> 
     ).response
 
     assert response.ok is True
-    assert response.inspection['reference'] == reference
+    assert response.inspection['id'] == reference
 
 
 @pytest.mark.parametrize('result_type', [None, 'memory'])

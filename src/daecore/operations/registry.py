@@ -102,8 +102,8 @@ CLI_ENTRYPOINT_OPERATION_TYPES: Mapping[str, tuple[str, ...]] = {
 MCP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     name: _op("mcp", name)
     for name in (
-        "annotate_memory", "health", "inspect_memory", "merge_memories",
-        "recall", "recent_context", "recall_timeline",
+        "annotate_memory", "health", "inspect", "merge_memories",
+        "recall", "recent_context", "timeline",
         "remember", "revert_correction",
         "supersede_memory",
     )
@@ -697,13 +697,13 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         if safe:
             claims = _claims((Authority.CONTROL_PLANE, Effect.OBSERVE))
         elif name in {
-            "inspect_memory",
+            "inspect",
             # The relevance and continuity reads observe the store and index;
             # they mutate nothing. Delivery evidence is committed only at the
             # completed response-write boundary, never by the read.
             "recall",
             "recent_context",
-            "recall_timeline",
+            "timeline",
         }:
             claims = _READ_CLAIMS
         else:
@@ -715,7 +715,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             safe=safe,
             idempotency=(
                 Idempotency.READ_ONLY
-                if name in {"health", "inspect_memory"}
+                if name in {"health", "inspect"}
                 # Public MCP calls do not accept a caller-stable invocation
                 # key or persist an atomic result ledger. The relay therefore
                 # never replays an ambiguous tools/call, even when the

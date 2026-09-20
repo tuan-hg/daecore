@@ -674,7 +674,7 @@ def test_recent_context_keeps_canonical_memory_when_the_corpus_index_cannot_open
     response = _make_recent_context_tool()()
     result = json.loads(response.content[0].text)
     assert result['ok'] is True
-    assert {item['reference'] for item in result['items']} == {_memory_ref(i) for i in range(6)}
+    assert {item['id'] for item in result['items']} == {_memory_ref(i) for i in range(6)}
     assert [n['code'] for n in result['notices']] == ['corpus_index_unavailable']
     assert result['outcome'] == 'degraded'
     assert not reranker.calls
@@ -743,7 +743,7 @@ def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypat
 
     assert len(reranker.calls) == 1
     # One flat packet, both channels inside it, no grouping to reorder them.
-    assert _memory_ref(0) in [item['reference'] for item in json.loads(body)['items']]
+    assert _memory_ref(0) in [item['id'] for item in json.loads(body)['items']]
     assert 'corpus passage' in body
     assert logged['channel_status']['corpus']['delivered_rows'] > 0
     assert logged['channel_status']['memory']['delivered_rows'] == 1
@@ -927,7 +927,7 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
     first = json.loads(tool.__wrapped__(ctx=None).serialize(time.perf_counter()).content[0].text)
     assert first['ok'] is True
     assert len(first['items']) == 10
-    assert {item['workspace_id'] for item in first['items'] if item['reference'].startswith('corp_')} == {'ws-test'}
+    assert {item['workspace_id'] for item in first['items'] if item['id'].startswith('corp_')} == {'ws-test'}
     second = json.loads(tool.__wrapped__(ctx=None).serialize(time.perf_counter()).content[0].text)
     assert {k: v for k, v in second.items() if k != 'duration_ms'} == {k: v for k, v in first.items() if k != 'duration_ms'}
     assert reranker.calls == []

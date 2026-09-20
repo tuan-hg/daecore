@@ -162,7 +162,7 @@ def resolve_selected_as_of(items: tuple[dict, ...], at: datetime, store_factory,
                         if imported_record_is_eligible(version, consent) and version.id not in historical:
                             historical_count += 1
                             if historical_count > _MAX_HISTORICAL_VERSIONS:
-                                raise HistoricalContextTooLarge('too many historical versions for one recall; use recall_timeline to page retained revisions')
+                                raise HistoricalContextTooLarge('too many historical versions for one recall; use timeline to page retained revisions')
                             historical[version.id] = version
             if unreadable:
                 outside.append({'reference': item.get('memory_id') or item.get('chunk_id'),

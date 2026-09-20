@@ -8,7 +8,7 @@ from daecore.evidence_identity import EvidenceIdentityError, abbreviate
 
 def render_inspection_markdown(payload: dict) -> str:
     lane = payload.get('lane')
-    peers: list[str] = [str(payload.get('reference') or '')]
+    peers: list[str] = [str(payload.get('id') or '')]
     lineage = payload.get('lineage') or {}
     peers.extend(
         str(value)
@@ -20,9 +20,9 @@ def render_inspection_markdown(payload: dict) -> str:
         if value
     )
     peers.extend(
-        str(prior.get('memory_id'))
+        str(prior.get('id'))
         for prior in (lineage.get('predecessors') or [])
-        if prior.get('memory_id')
+        if prior.get('id')
     )
     record = payload.get('record') or {}
     annotations = (
@@ -48,9 +48,9 @@ def render_inspection_markdown(payload: dict) -> str:
         )
     context = payload.get('context') or {}
     peers.extend(
-        str(sibling.get('chunk_id'))
+        str(sibling.get('id'))
         for sibling in (context.get('siblings') or [])
-        if sibling.get('chunk_id')
+        if sibling.get('id')
     )
 
     def shown(value) -> str:
@@ -61,13 +61,12 @@ def render_inspection_markdown(payload: dict) -> str:
         except EvidenceIdentityError:
             return str(value)
 
-    lines = [f"# Evidence: {shown(payload.get('reference'))}", '', f'- lane: `{lane}`']
+    lines = [f"# Evidence: {shown(payload.get('id'))}", '', f'- lane: `{lane}`']
     if lane in ('owned_memory', 'mirrored_memory'):
         record = payload['record']
         lines += [
             f"- current: `{record['current']}`",
             f"- revision_identity: `{record['revision_identity']}`",
-            f"- kind: `{record.get('kind')}`",
             f"- origin: `{record['origin']}"
             + (f".{record['origin_subtype']}" if record.get('origin_subtype') else '')
             + f"` governance=`{record['governance']}`",
@@ -153,7 +152,7 @@ def render_inspection_markdown(payload: dict) -> str:
                 lines.append(f"- superseded_by: `{shown(lineage['superseded_by'])}`")
             for prior in lineage.get('predecessors') or []:
                 lines.append(
-                    f"- predecessor `{shown(prior['memory_id'])}` "
+                    f"- predecessor `{shown(prior['id'])}` "
                     f"superseded_at `{prior['superseded_at']}`"
                 )
             if lineage.get('merge_of'):
@@ -205,7 +204,7 @@ def render_inspection_markdown(payload: dict) -> str:
             for sibling in siblings:
                 label = sibling.get('section_path') or sibling.get('passage_ordinal')
                 lines.append(
-                    f"- `{shown(sibling.get('chunk_id'))}` ({label}): "
+                    f"- `{shown(sibling.get('id'))}` ({label}): "
                     f"{(sibling.get('excerpt') or '')[:160]}"
                 )
     return '\n'.join(lines) + '\n'

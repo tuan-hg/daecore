@@ -75,7 +75,7 @@ def remember(
 
     Returns: the authoritative created, reaffirmed, or near-duplicate
     outcome, exact memory reference, and any actionable notices. Full provenance
-    and lifecycle details are available through inspect_memory.
+    and lifecycle details are available through inspect.
     """
 
     from daecore.memory.action_preflight import (
@@ -160,5 +160,5 @@ def _remember_result(outcome):
                         'Memory saved without current classification. Run daecore memory reclassify to repair it.'})
     return PendingToolResult(remember_packet(
         outcome=outcome.disposition.value, duration_ms=0,
-        reference=stored.id, notices=notices,
+        memory_id=stored.id, notices=notices,
     ))

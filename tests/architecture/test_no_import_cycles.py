@@ -85,7 +85,7 @@ BASELINE_COMPONENTS = (
     # import time for its `@mcp.tool()` decorator, and the package re-exports
     # the tool functions so `server.<tool>(...)` resolves for call-sites and
     # monkeypatching. `tools.recall` and `tools.inspect` joined when `recall`
-    # and `inspect_memory` became re-exported attributes like their siblings.
+    # and `inspect` became re-exported attributes like their siblings.
     frozenset({
         'daecore.server',
         'daecore.server.lifecycle',

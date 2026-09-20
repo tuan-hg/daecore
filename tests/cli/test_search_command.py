@@ -21,7 +21,7 @@ def test_inspection_renderer_tolerates_optional_continuity_details() -> None:
     from daecore.cli.retrieval_commands.inspection import render_inspection_markdown
 
     rendered = render_inspection_markdown({
-        'reference': 'mem_' + 'a' * 64,
+        'id': 'mem_' + 'a' * 64,
         'lane': 'owned_memory',
         'record': {
             'current': True,
@@ -142,7 +142,7 @@ def test_json_search_emits_exactly_one_versioned_object(monkeypatch, capsys) -> 
     assert cmd_search(_args(json=True)) == 0
 
     payload = json.loads(capsys.readouterr().out)
-    assert payload['schema_version'] == 3
+    assert payload['schema_version'] == 4
     assert payload['mode'] == 'search'
     assert payload['items'][0]['reference'] == 'mem_' + 'a' * 64
 
@@ -210,7 +210,7 @@ def test_json_flag_conflict_emits_one_machine_usage_envelope(
     streams = capsys.readouterr()
     payload = json.loads(streams.out)
     assert streams.err == ''
-    assert payload['schema_version'] == 3
+    assert payload['schema_version'] == 4
     assert payload['ok'] is False
     assert payload['code'] == 'invalid_request'
 
@@ -230,3 +230,22 @@ def test_search_prints_the_selected_passage_without_a_second_length_cap(monkeypa
     output = capsys.readouterr().out
     assert full in output
     assert 'confidence unavailable' in output
+
+
+def test_inspection_renders_retained_predecessors(tmp_path, canonical_store_authority):
+    from contextlib import closing
+    from datetime import UTC, datetime, timedelta
+
+    from daecore.cli.retrieval_commands.inspection import render_inspection_markdown
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.evidence_inspection import inspect_evidence
+    from daecore.memory.store import MemoryStore
+
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    with closing(MemoryStore(tmp_path, encryption_key=b'r' * 32)) as store:
+        prior = store.remember('Original wording.', now=at).record
+        winner = store.remember('Corrected wording.', now=at + timedelta(seconds=1)).record
+        supersede_record(store, prior.id, winner=winner, reason='Corrected.', now=at + timedelta(seconds=2))
+        rendered = render_inspection_markdown(inspect_evidence(winner.id, store=store))
+    assert 'predecessor' in rendered and 'superseded_at' in rendered
+    assert '2026-01-01T00:00:02' in rendered

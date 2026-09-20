@@ -906,7 +906,7 @@ def test_breach_protected_model_free_read_does_not_wait_for_readiness(
     monkeypatch.setattr(tool_runtime, '_dispatch_autonomous_forget_sweep', lambda: None)
 
     assert tool_runtime.run_mcp_tool(
-        'inspect_memory', None, lambda: 'evidence', breach_check=True,
+        'inspect', None, lambda: 'evidence', breach_check=True,
     ) == 'evidence'
 
 

@@ -1,7 +1,7 @@
 """Append-only sealed query log for local retrieval observability.
 
 The MCP server appends one line per recall call (``recall``,
-``recall_timeline``, ``recent_context``). CLI reports and evaluation consume
+``timeline``, ``recent_context``). CLI reports and evaluation consume
 the same schema.
 
 Default path: ``~/.daecore/queries.jsonl`` (auto-created on first write).
@@ -31,7 +31,7 @@ Schema (of each sealed record):
       "id":             "q-<ISO>-<micro>",   // sortable string
       "ts":             "2026-04-30T14:32:18.443Z",
       "result_schema_version": 2,
-      "tool":           "recall" | "recall_timeline" | "recent_context",
+      "tool":           "recall" | "timeline" | "recent_context",
       "query":          "<raw query text>",
       "recall_focus":   "general" | "rationale" | ... ,   // resolved focus
       "focus_explicit": <bool>,                           // caller stated it

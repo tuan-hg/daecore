@@ -51,4 +51,4 @@ def test_the_acknowledgement_omits_lifecycle_timers_and_internal_durability() ->
     packet = json.loads(_body(complete=True))
     assert 'lifecycle' not in packet and 'classification' not in packet
     assert 'durability' not in packet
-    assert packet['reference'] == mem_ref('abc') and packet['outcome'] == 'created'
+    assert packet['id'] == mem_ref('abc') and packet['outcome'] == 'created'

@@ -54,8 +54,7 @@ class PresentedCorrection(TypedDict):
 
 class PresentedEvidence(TypedDict):
     rank: int | str
-    reference: str
-    kind: str
+    id: str
     source_path: NotRequired[str]
     section_path: NotRequired[str]
     recorded_at: NotRequired[str]
@@ -179,7 +178,8 @@ def focus_coverage(items: list[dict], candidates: list[dict] | None, focus: str)
 
 def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEvidence:
     reference = evidence_reference(item)
-    result: PresentedEvidence = {'rank': rank, 'reference': reference, 'kind': evidence_kind(reference)}
+    kind = evidence_kind(reference)
+    result: PresentedEvidence = {'rank': rank, 'id': reference}
     if item.get('historical_versions'):
         result['historical_versions'] = len(item['historical_versions'])
     else:
@@ -219,7 +219,7 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
                 result['metadata_omitted'] = True
             result[field] = value
     if focus in {'decision', 'constraint', 'trap'}:
-        if result['kind'] != 'corpus' and item.get('created_at'):
+        if kind != 'corpus' and item.get('created_at'):
             result['recorded_at'] = str(item['created_at'])[:10]
         if item.get('revised_at'):
             revised = str(item['revised_at'])[:10]

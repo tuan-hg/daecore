@@ -33,7 +33,7 @@ CONTEXT_SCHEMA_VERSION = 6
 CONTEXT_BUDGET_POLICY_ID = 'whole-passage-equal-overflow'
 CONTEXT_BUDGET_CHARS = 63_000
 PENDING_BUDGET_CHARS = 800
-INSPECTION_HINT = 'Use inspect_memory(reference) for full text, metadata, and available history.'
+INSPECTION_HINT = 'Use inspect(id) for full text, metadata, and available history.'
 
 
 class CompositionBudgetExceeded(ValueError):

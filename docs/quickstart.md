@@ -223,7 +223,7 @@ The agent sees:
   neither channel reserves a slot. Each item carries one inspection reference,
   its kind and a short source label, with correction, low-confidence or shortening
   warnings when needed. Full classifier scores, usage history and provenance
-  belong to `inspect_memory(reference)`.
+  belong to `inspect(id)`.
   `focus` adds one reading guide and a map of relevant passage labels. Focused
   reads also distinguish strong labels, broader labels and unavailable classification
   in the returned prefix and the original candidate set. This describes labels,
@@ -235,7 +235,7 @@ The agent sees:
   `workspace_id` is provenance, not membership. If the default workspace
   cannot be resolved, memory remains available and the tool output explains
   why corpus was omitted. Invalid named workspaces fail explicitly.
-- `recall_timeline(query, from_date?, to_date?, direction?, cursor?, workspaces?)`
+- `timeline(query, from_date?, to_date?, direction?, cursor?, workspaces?)`
   matches whole-word keywords, ignoring case and accents, and filters by inclusive metadata dates. It returns
   up to 20 chronological entries per page, with a continuation cursor. Data or
   access changes invalidate the cursor. It makes no model calls.
@@ -253,7 +253,7 @@ rather than choosing one. `remember` has no origin selector: it always writes
 owned content-addressed memory, while imported and corpus evidence enter only
 through their dedicated source writers.
 
-- `inspect_memory(reference)` — resolve one exact reference a recall
+- `inspect(id)` — resolve one exact reference a recall
   returned into its retained evidence: revision lineage, classifier
   posteriors with their producing identities, the derived lifecycle state
   together with the exact event its deadline runs from, and the typed events
@@ -410,7 +410,7 @@ not part of the installed CLI.
 **Recommended agent loop.** Before non-trivial planning, review,
 debugging, or implementation, call `recall` with the question you actually
 have, shaping the packet with `focus` when one reading dominates; reach for
-`recall_timeline` when the need is chronology rather than relevance. One
+`timeline` when the need is chronology rather than relevance. One
 faithful question beats a fan-out of speculative ones. After discovering a
 durable reusable trap, pattern, decision, constraint, observation, or
 handoff state, call `remember`. Treat any unpersisted-write

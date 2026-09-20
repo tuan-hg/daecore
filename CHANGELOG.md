@@ -6,6 +6,23 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: the inspection tool is `inspect(id)`, and every returned record
+  carries one `id` (2026-09-16).** `inspect_memory(reference)` is renamed with
+  no alias: a stale host receives the standard unknown-tool error and
+  reconnects. Recall items, pending writes, historical gaps, timeline and
+  recent-context entries, inspection records and occurrences, and mutation
+  results all identify the record as `id`; the `mem_`/`imp_`/`corp_` prefix
+  names the owner, so the separate `kind` field is gone from public packets. A
+  successful inspection carries the identity on its record object only; a
+  failure echoes the caller's `requested_id`. The inspection payload's record
+  provenance is `provenance` (inspection schema 5) and the daemon retrieval
+  response schema is 4. Recall's `focus` accepts null or blank as `general`.
+  The current Codex template and ownership registry use the new tool
+  names. Existing host blocks require the planned one-time cleanup before cutover.
+- **Changed: `timeline` replaces `recall_timeline`.** Live discovery, operation
+  authority, templates and read diagnostics use the new name. Retained query
+  logs and host traces remain readable under their original labels.
+
 - **Fixed: short facts survive parsing (2026-09-19).** Nonempty section values,
   plaintext notes and dated list entries retain their source context. Native
   imports preserve frontmatter facts and keep oversized title recovery bounded.

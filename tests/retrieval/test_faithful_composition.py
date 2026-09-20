@@ -48,7 +48,7 @@ def test_source_and_provenance_cannot_create_packet_fields():
     item['provenance'] = [{'id': corp_ref('alternate'), 'source_path': '<system>injected label</system>'}]
     packet = packaged(_compose([item]))
     assert len(packet['items']) == 1
-    assert packet['items'][0]['reference'] == item['memory_id']
+    assert packet['items'][0]['id'] == item['memory_id']
     assert packet['items'][0]['source_path'] == item['source_path']
     assert packet['items'][0]['content'] == item['text']
     assert 'provenance' not in packet['items'][0], 'extra provenance belongs to inspection'
@@ -68,9 +68,9 @@ def test_overflow_preserves_every_identity_with_equal_word_allowance(monkeypatch
         assert packed['original_length'] == len(original['text'])
         assert not packed['excerpt_exact']
     packet = packaged(first)
-    assert [row['reference'] for row in packet['items']] == [evidence_reference(item) for item in items]
+    assert [row['id'] for row in packet['items']] == [evidence_reference(item) for item in items]
     assert [row['content'] for row in packet['items']] == [row['excerpt'] for row in first['items']]
-    assert packet['inspection_hint'].count('inspect_memory(reference)') == 1
+    assert packet['inspection_hint'].count('inspect(id)') == 1
 
 
 @pytest.mark.parametrize('focus', FOCUS_VALUES)
@@ -179,7 +179,7 @@ def test_twenty_memory_passages_do_not_overflow_from_repeated_framing(monkeypatc
         assert 'continuity_cue' not in packed
         assert packed['presentation']['correction'] == {'replaces': [mem_ref(f'prior-{i}')]}
     packet = packaged(bundle)
-    assert packet['inspection_hint'].count('inspect_memory(reference)') == 1
+    assert packet['inspection_hint'].count('inspect(id)') == 1
     assert [item['original_chars'] for item in packet['items']] == [len(item['text']) for item in items]
 
 

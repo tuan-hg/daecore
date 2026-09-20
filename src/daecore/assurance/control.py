@@ -35,7 +35,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:reports telemetry",
             "job:assurance-monitor",
             "job:cli-activation-drift-capture",
-            "mcp:inspect_memory",
+            "mcp:inspect",
         ),
         persisted_authority_refs=(
             "authority:meta:checkpoints",

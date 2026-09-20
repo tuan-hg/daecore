@@ -1508,7 +1508,7 @@ class _QuickDrive:
             }),
             ("search", "--inspect", memory.id, "--json"): json.dumps({
                 "ok": True, 'inspection': {
-                    'reference': memory.id, 'record': _record_payload(memory),
+                    'id': memory.id, 'record': _record_payload(memory),
                 },
             }),
             ("doctor", "--deep", "--json"): json.dumps(_deep_doctor_payload()),

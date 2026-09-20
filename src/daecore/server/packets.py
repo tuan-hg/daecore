@@ -165,7 +165,7 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
         'items': items, 'notices': notices,
         'guide': FOCUS_PROFILES[bundle['focus']]['guide'],
         'inspection_hint': (
-            'Some results replace earlier memories. Use inspect_memory(reference) '
+            'Some results replace earlier memories. Use inspect(id) '
             'for full details and any retained correction history.'
             if (bundle.get('focus_map') or {}).get('corrected') else INSPECTION_HINT
         ),
@@ -178,9 +178,9 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
     if bundle.get('focus_coverage'):
         packet['focus_coverage'] = bundle['focus_coverage']
     if bundle.get('pending'):
-        packet['pending'] = [{'reference': item['memory_id'], 'content': ''} for item in bundle['pending']]
+        packet['pending'] = [{'id': item['memory_id'], 'content': ''} for item in bundle['pending']]
     if bundle.get('historical_gaps'):
-        packet['historical_gaps'] = [{'reference': gap['reference'], 'reason': gap['reason']}
+        packet['historical_gaps'] = [{'id': gap['reference'], 'reason': gap['reason']}
                                      for gap in bundle['historical_gaps']]
 
     def size():
@@ -211,7 +211,7 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
     for atom, item in zip(bundle['items'], items, strict=True):
         with_content(atom, item)
     if bundle.get('pending'):
-        packet['pending'] = [{'reference': row['memory_id'], 'content': row['excerpt']}
+        packet['pending'] = [{'id': row['memory_id'], 'content': row['excerpt']}
                              for row in bundle['pending']]
     return packet
 
@@ -343,12 +343,12 @@ class HealthPacket(ToolPacket):
 
 
 class RememberPacket(ToolPacket):
-    reference: NotRequired[str]
+    id: NotRequired[str]
     notices: NotRequired[list[Notice]]
 
 
 class CorrectionPacket(ToolPacket):
-    reference: NotRequired[str]
+    id: NotRequired[str]
     correction_id: NotRequired[str]
     retired: NotRequired[list[str]]
     restored: NotRequired[list[str]]
@@ -357,25 +357,25 @@ class CorrectionPacket(ToolPacket):
 
 
 class AnnotationPacket(ToolPacket):
-    reference: NotRequired[str]
+    id: NotRequired[str]
 
 
-def remember_packet(*, reference: str | None = None, notices=(), **status) -> RememberPacket:
+def remember_packet(*, memory_id: str | None = None, notices=(), **status) -> RememberPacket:
     packet = envelope('remember', **status)
-    if reference is not None:
-        packet['reference'] = reference
+    if memory_id is not None:
+        packet['id'] = memory_id
     if notices:
         packet['notices'] = list(notices)
     return packet
 
 
 def correction_packet(tool: str, *, correction_id: str | None = None, target_ids=(),
-                      reference: str | None = None, restored=(), retired=(), notices=(), **status) -> CorrectionPacket:
+                      memory_id: str | None = None, restored=(), retired=(), notices=(), **status) -> CorrectionPacket:
     packet = envelope(tool, **status)
     if correction_id is not None:
         packet['correction_id'] = correction_id
-    if reference is not None:
-        packet['reference'] = reference
+    if memory_id is not None:
+        packet['id'] = memory_id
     if packet['ok'] and packet['outcome'] in {'retired', 'replaced', 'merged'}:
         packet['retired'] = list(target_ids)
     elif target_ids and not packet['ok']:
@@ -389,10 +389,10 @@ def correction_packet(tool: str, *, correction_id: str | None = None, target_ids
     return packet
 
 
-def annotation_packet(*, reference: str | None = None, **status) -> AnnotationPacket:
+def annotation_packet(*, memory_id: str | None = None, **status) -> AnnotationPacket:
     packet = envelope('annotate_memory', **status)
-    if reference is not None:
-        packet['reference'] = reference
+    if memory_id is not None:
+        packet['id'] = memory_id
     return packet
 
 
@@ -406,7 +406,6 @@ class InspectionPayload(TypedDict, total=False):
 
     schema_version: int
     kind: str
-    reference: str
     lane: str
     record: dict[str, Any]
     occurrence: dict[str, Any]
@@ -420,25 +419,25 @@ class InspectionPayload(TypedDict, total=False):
 
 
 class InspectionPacket(ToolPacket):
-    reference: str
+    requested_id: NotRequired[str]
     action: NotRequired[str]
     inspection: NotRequired[InspectionPayload]
 
 
-def inspection_result(*, reference: str, outcome: str, duration_ms: float, ok: bool = True,
+def inspection_result(*, outcome: str, duration_ms: float, ok: bool = True,
                       code: str | None = None, error: str | None = None, action: str | None = None,
-                      inspection: dict | None = None):
-    packet = {**envelope('inspect_memory', outcome=outcome, ok=ok, code=code, error=error,
-                        duration_ms=duration_ms), 'reference': str(reference)}
+                      inspection: dict | None = None, requested_id: str | None = None):
+    """One inspection package.
+
+    A served record object carries its own ``id``; the envelope does not
+    repeat it. Only a failure echoes what was asked, as ``requested_id``.
+    """
+    packet = envelope('inspect', outcome=outcome, ok=ok, code=code, error=error, duration_ms=duration_ms)
     if action is not None:
         packet['action'] = action
     if ok:
         details = deepcopy(inspection or {})
-        details.pop('reference', None)
-        for field in ('record', 'occurrence'):
-            if field in details:
-                for alias in ('memory_id', 'chunk_id', 'reference'):
-                    details[field].pop(alias, None)
+        details.pop('id', None)
         record = details.get('record')
         if (record and isinstance(record.get('metadata'), dict)
                 and record['metadata'].get('annotations') == (details.get('lineage') or {}).get('annotations')):
@@ -446,6 +445,8 @@ def inspection_result(*, reference: str, outcome: str, duration_ms: float, ok: b
             if not record['metadata']:
                 record.pop('metadata')
         packet['inspection'] = details
+    elif requested_id is not None:
+        packet['requested_id'] = requested_id
     return PendingToolResult(packet)
 
 
@@ -455,8 +456,7 @@ def inspection_result(*, reference: str, outcome: str, duration_ms: float, ok: b
 
 
 class TimelineItem(TypedDict):
-    reference: str
-    kind: str
+    id: str
     content: str
     shortened: NotRequired[bool]
     timeline_at: str
@@ -482,8 +482,7 @@ class TimelinePacket(ToolPacket):
 
 
 class ActivityItem(TypedDict):
-    reference: str
-    kind: str
+    id: str
     activity_at: str
     activity_kind: str
     time_precision: str
@@ -506,8 +505,11 @@ class ActivityPacket(ToolPacket):
 def _chronology_item(row: dict, item_type, text_key: str) -> dict:
     # Internal chronology rows can grow without expanding or breaking the MCP
     # contract. Copy only declared facts; content and shortening are computed.
-    item = {key: row[key] for key in item_type.__annotations__
-            if key not in {'content', 'shortened'} and row.get(key) is not None}
+    identity = row.get('reference')
+    if not isinstance(identity, str) or not identity:
+        raise ValueError('chronology evidence requires its record id')
+    item = {'id': identity, **{key: row[key] for key in item_type.__annotations__
+                               if key not in {'id', 'content', 'shortened'} and row.get(key) is not None}}
     text = row[text_key]
     if not isinstance(text, str):
         raise ValueError('chronology evidence must be text')
@@ -526,7 +528,7 @@ def timeline_packet(page: dict | None, *, duration_ms: float, code: str | None =
     else:
         outcome = 'degraded' if page.get('degradations') else 'served' if items else 'empty'
     return {
-        **envelope('recall_timeline', outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
+        **envelope('timeline', outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
                    duration_ms=duration_ms),
         'items': items, 'count': len(items), 'cursor': page.get('cursor'), 'direction': page.get('direction'),
         'matching': page.get('matching'), 'from_date': page.get('from_date'), 'to_date': page.get('to_date'),

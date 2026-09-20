@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 RETRIEVAL_REQUEST_SCHEMA_VERSION = 2
-RETRIEVAL_RESPONSE_SCHEMA_VERSION = 3
+RETRIEVAL_RESPONSE_SCHEMA_VERSION = 4
 
 RetrievalMode = Literal['search', 'inspect']
 RetrievalType = Literal['memory', 'corpus']
@@ -360,9 +360,9 @@ def _validate_inspection(inspection: dict[str, Any]) -> None:
         )
     if inspection.get('kind') != 'evidence_inspection':
         raise RetrievalContractError("inspection kind must be 'evidence_inspection'")
-    reference = inspection.get('reference')
-    if not isinstance(reference, str) or not reference:
-        raise RetrievalContractError('inspection reference must be a non-empty string')
+    identity = inspection.get('id')
+    if not isinstance(identity, str) or not identity:
+        raise RetrievalContractError('inspection id must be a non-empty string')
     from daecore.evidence_identity import (
         EvidenceIdentityError,
         EvidenceKind,
@@ -370,10 +370,10 @@ def _validate_inspection(inspection: dict[str, Any]) -> None:
     )
 
     try:
-        parsed = parse_canonical(reference)
+        parsed = parse_canonical(identity)
     except EvidenceIdentityError as exc:
         raise RetrievalContractError(
-            f'inspection reference is not canonical: {exc}'
+            f'inspection id is not canonical: {exc}'
         ) from exc
     lane = inspection.get('lane')
     if lane not in ('owned_memory', 'mirrored_memory', 'source_projection'):
@@ -565,7 +565,7 @@ class RetrievalResponse:
                 from daecore.evidence_identity import parse_canonical, parse_lookup
 
                 requested = parse_lookup(request.reference)
-                returned = parse_canonical(self.inspection['reference'])
+                returned = parse_canonical(self.inspection['id'])
                 if (
                     requested.kind is not returned.kind
                     or not returned.body.startswith(requested.body)

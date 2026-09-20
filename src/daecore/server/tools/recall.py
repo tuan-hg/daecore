@@ -1,10 +1,10 @@
-"""The public relevance-recall surface: `recall`, `recall_timeline`,
+"""The public relevance-recall surface: `recall`, `timeline`,
 `recent_context`.
 
 One relevance front door. `recall` ranks eligible source projections and owned
 memory in ONE fused pass over one shared relevance order, composes the result
 through the retrieval-closed Composer, and returns one canonical packet.
-`focus` selects presentation only. `recall_timeline` answers topic chronology
+`focus` selects presentation only. `timeline` answers topic chronology
 and `recent_context` answers recent continuity, because chronology and recency
 are different operations rather than presentation modes.
 
@@ -98,7 +98,7 @@ def _corpus_query_log_row(
 @mcp_tool_guard('recall', breach_check=True, content_readiness=True)
 def recall(
     query: str,
-    focus: str = 'general',
+    focus: str | None = None,
     workspaces: str | list[str] = 'current',
     as_of: str | None = None,
     ctx: Context | None = None,
@@ -112,8 +112,8 @@ def recall(
 
     Results rank eligible source documents and memory together. Nothing is
     remembered by this read; use `remember` for a settled reusable insight.
-    For dated topic history use `recall_timeline`; for what changed recently
-    use `recent_context`; for detail behind a known ID use `inspect_memory`.
+    For dated topic history use `timeline`; for what changed recently
+    use `recent_context`; for detail behind a known ID use `inspect`.
 
     Choose options only when the question needs them. A different focus does
     not find different evidence. An empty result is not proof of global absence
@@ -124,7 +124,7 @@ def recall(
         query: one short natural-language evidence question, such as "Why was
             this retry limit chosen?" Include a known condition when it matters;
             avoid speculative alternatives or a long list of related terms.
-        focus: `general` by default. `decision`, `constraint`, `mechanism`,
+        focus: `general` when omitted, null, or blank. `decision`, `constraint`, `mechanism`,
             `procedure`, or `trap` adds a reading map and relevant facts.
             Strong labels use the classifier's contract thresholds; broad
             coverage uses its recall-leaning stamp. Coverage describes labels,
@@ -158,7 +158,11 @@ def recall(
         query = validate_query(query)
     except ValueError as e:
         return _invalid_request(str(e), started=t0)
-    resolved_focus = str(focus or DEFAULT_FOCUS).strip().lower()
+    if focus is not None and not isinstance(focus, str):
+        return _invalid_request('focus must be a string or null', started=t0)
+    # Omitted, null, empty and whitespace-only focus all mean the default;
+    # any other text must name a known focus exactly.
+    resolved_focus = (focus or '').strip().lower() or DEFAULT_FOCUS
     if resolved_focus not in FOCUS_VALUES:
         return _invalid_request(f"focus must be one of {', '.join(sorted(FOCUS_VALUES))}", started=t0)
     # Compare the RESOLVED focus, not the raw argument. The routing report's
@@ -166,7 +170,7 @@ def recall(
     # text gets it wrong in both directions: `"General"` and `" general "`
     # resolve to the default yet would read as declared intent, while a caller
     # who deliberately typed `"general"` would read as having declared none.
-    focus_explicit = focus is not None and resolved_focus != DEFAULT_FOCUS
+    focus_explicit = resolved_focus != DEFAULT_FOCUS
     agent_runtime, agent_session = extract_agent_attribution(ctx)
     request_cwd = extract_request_cwd(ctx)
 
@@ -422,7 +426,7 @@ def recall(
 
 def _make_timeline_recall_tool():
     """Build chronological keyword pagination independently of relevance recall."""
-    @mcp_tool_guard('recall_timeline', breach_check=True, content_readiness=True)
+    @mcp_tool_guard('timeline', breach_check=True, content_readiness=True)
     def _tool(
         query: str,
         from_date: str | None = None,
@@ -473,7 +477,7 @@ def _make_timeline_recall_tool():
         try:
             from daecore.observability.event_log import append_mcp_event
 
-            append_mcp_event('read_audit', 'info', tool='recall_timeline',
+            append_mcp_event('read_audit', 'info', tool='timeline',
                              records_read=len(page['items']),
                              duration_ms=round((time.perf_counter() - started) * 1000, 1))
         except Exception:  # telemetry cannot break a successful read
@@ -481,7 +485,7 @@ def _make_timeline_recall_tool():
         # Chronological delivery has no relevance probability or memory credit.
         return PendingToolResult(timeline_packet(page, duration_ms=(time.perf_counter() - started) * 1000))
 
-    _tool.__name__ = 'recall_timeline'
+    _tool.__name__ = 'timeline'
     _tool.__doc__ = """Trace when a topic appeared or changed in documents and memory.
 
     Use when dates and sequence answer the question. For the most relevant
@@ -593,8 +597,8 @@ def _make_recent_context_tool():
     is excluded. An unresolved workspace returns global memory with an explicit
     corpus_workspace_unresolved notice.
 
-    Use recall_timeline to explore older dated material by keyword, recall for
-    relevance, or inspect_memory if an entry needs more detail. No model inference
+    Use timeline to explore older dated material by keyword, recall for
+    relevance, or inspect if an entry needs more detail. No model inference
     or memory write; this read earns no lifecycle credit.
     """
     return _tool
@@ -605,7 +609,7 @@ def _register_recall_tools() -> None:
 
     `recall` registers itself through its own decorator above.
     """
-    mcp.tool(name='recall_timeline', structured_output=False)(_make_timeline_recall_tool())
+    mcp.tool(name='timeline', structured_output=False)(_make_timeline_recall_tool())
     mcp.tool(name='recent_context', structured_output=False)(_make_recent_context_tool())
 
 

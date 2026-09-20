@@ -1,6 +1,6 @@
 """One bounded, read-only inspection core serving both evidence lanes.
 
-``inspect_memory(reference)`` resolves an exact recall reference — an owned
+``inspect_evidence(reference)`` resolves an exact recall reference — an owned
 memory id or a current source-projection chunk id — and returns the retained
 evidence behind it. Owned memory exposes exact revision lineage, classifier
 posteriors, the derived lifecycle state with its basis event and deadlines,
@@ -42,7 +42,7 @@ from daecore.memory.schema import ANNOTATIONS_KEY, MemoryRecord
 from daecore.storage import decode_content_types, decode_posteriors
 from daecore.time_utils import format_time, utc_now
 
-INSPECTION_SCHEMA_VERSION = 4
+INSPECTION_SCHEMA_VERSION = 5
 
 _EVENTS_PAGE_MAX = 200
 _EVENTS_PAGE_DEFAULT = 50
@@ -83,7 +83,7 @@ def _decode_cursor(cursor: str | None) -> dict[str, Any]:
     except (ValueError, binascii.Error, UnicodeDecodeError) as exc:
         raise InvalidContinuation(
             'continuation token is not one this surface issued; '
-            'call inspect_memory again without a cursor'
+            'call inspect again without a cursor'
         ) from exc
     if not isinstance(payload, dict):
         raise InvalidContinuation('continuation token payload is malformed')
@@ -93,7 +93,7 @@ def _decode_cursor(cursor: str | None) -> dict[str, Any]:
     if payload.get('v') != _CURSOR_VERSION:
         raise InvalidContinuation(
             'continuation token was issued under a different pagination '
-            'layout; call inspect_memory again without a cursor'
+            'layout; call inspect again without a cursor'
         )
     return payload
 
@@ -110,7 +110,7 @@ def _require_cursor_reference(page: dict[str, Any], reference: str) -> None:
     if issued_for is not None and str(issued_for) != reference:
         raise InvalidContinuation(
             f'continuation token was issued for {str(issued_for)!r}, not '
-            f'{reference!r}; call inspect_memory again without a cursor'
+            f'{reference!r}; call inspect again without a cursor'
         )
 
 
@@ -195,9 +195,8 @@ def _lifecycle_payload(record: MemoryRecord, *, now, state) -> dict[str, Any] | 
 def _record_payload(record: MemoryRecord) -> dict[str, Any]:
     """Exact per-revision record evidence, typed by axis."""
     return {
-        'memory_id': record.id,
+        'id': record.id,
         'revision_identity': record.correction_revision_identity,
-        'kind': 'owned_memory' if record.is_owned else 'source_projection',
         'current': record.is_current,
         'content': record.content,
         'origin': record.origin.value,
@@ -221,7 +220,7 @@ def _record_payload(record: MemoryRecord) -> dict[str, Any]:
         'corroboration_count': record.corroboration_count,
         'tags': list(record.tags),
         'linked_memory_ids': list(record.linked_memory_ids),
-        'evidence_refs': dict(record.evidence),
+        'provenance': dict(record.evidence),
         'metadata': dict(record.metadata),
         'continuity': _continuity_payload(record),
     }
@@ -276,7 +275,7 @@ def _lineage_payload(
     metadata = record.metadata or {}
     predecessors = [
         {
-            'memory_id': prior.id,
+            'id': prior.id,
             'revision_identity': prior.correction_revision_identity,
             'superseded_at': _time(prior.superseded_at),
         }
@@ -368,7 +367,7 @@ def _inspect_store_record(
     payload: dict[str, Any] = {
         'schema_version': INSPECTION_SCHEMA_VERSION,
         'kind': 'evidence_inspection',
-        'reference': record.id,
+        'id': record.id,
         'lane': 'owned_memory' if owned else 'mirrored_memory',
         'record': _record_payload(record),
         'events': _events_payload(
@@ -476,7 +475,7 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
         )
         context['siblings'] = [
             {
-                'chunk_id': str(sibling['id']),
+                'id': str(sibling['id']),
                 'passage_ordinal': _row_get(sibling, 'passage_ordinal'),
                 'excerpt': _excerpt(sibling['content'], _CONTEXT_EXCERPT_CHARS),
             }
@@ -504,7 +503,7 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
         neighbors = sorted(hydrate_text_rows(index_conn, neighbors), key=lambda neighbor: neighbor['rowid'])
         context['siblings'] = [
             {
-                'chunk_id': str(neighbor['id']),
+                'id': str(neighbor['id']),
                 'section_path': _row_get(neighbor, 'section_path'),
                 'excerpt': _excerpt(neighbor['content'], _CONTEXT_EXCERPT_CHARS),
             }
@@ -524,11 +523,10 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
     return {
         'schema_version': INSPECTION_SCHEMA_VERSION,
         'kind': 'evidence_inspection',
-        'reference': str(row['id']),
+        'id': str(row['id']),
         'lane': 'source_projection',
         'occurrence': {
-            'chunk_id': str(row['id']),
-            'kind': 'source_projection',
+            'id': str(row['id']),
             'content': row['content'],
             'source': _row_get(row, 'source'),
             'source_path': _row_get(row, 'source_path'),
@@ -582,7 +580,7 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
     }
 
 
-def inspect_memory(
+def inspect_evidence(
     reference: str,
     *,
     store=None,
@@ -655,7 +653,7 @@ def inspect_memory(
                 # issued a token. Accepting one here would silently ignore it.
                 raise InvalidContinuation(
                     f'reference {reference!r} resolves to a source occurrence, '
-                    'which is not paginated; call inspect_memory again without '
+                    'which is not paginated; call inspect again without '
                     'a cursor'
                 )
             return _inspect_corpus_occurrence(index_conn, row)
@@ -681,5 +679,5 @@ __all__ = [
     'INSPECTION_SCHEMA_VERSION',
     'InvalidContinuation',
     'StaleEvidenceReference',
-    'inspect_memory',
+    'inspect_evidence',
 ]

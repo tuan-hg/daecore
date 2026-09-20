@@ -918,8 +918,8 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         # `source_projection` label here would claim an owned memory is
         # mirrored content the external source governs. The exact reference
         # sits on the evidence fence, the coordinates on the label line.
-        self.assertEqual(json.loads(result)['items'][0]['kind'], 'owned_memory')
-        self.assertEqual(json.loads(result)['items'][0]['reference'], old.id)
+        self.assertNotIn('kind', json.loads(result)['items'][0])
+        self.assertEqual(json.loads(result)['items'][0]['id'], old.id)
         self.assertEqual(json.loads(result)['as_of']['requested'], '2026-02-01')
 
     def test_as_of_surfaces_dormant_record_without_reviving_it(self):
@@ -955,7 +955,7 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         ))
         result = self._recall(
             query='canaryword predword', as_of='2026-02-01')
-        self.assertNotIn(old.id, [item['reference'] for item in json.loads(result)['items']])
+        self.assertNotIn(old.id, [item['id'] for item in json.loads(result)['items']])
         self.assertNotIn('The cache layer uses predword.', result)
 
 

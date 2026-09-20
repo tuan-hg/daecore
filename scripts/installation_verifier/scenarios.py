@@ -1081,8 +1081,8 @@ def exercise_quick(drive: runner.Runner) -> bool:
     payload = _search_payload(memory) or {}
     inspection = payload.get('inspection') or {}
     record = inspection.get('record') or {}
-    memory_found = (payload.get('ok') is True and inspection.get('reference') == reference
-                    and record.get('memory_id') == reference and record.get('content') == content)
+    memory_found = (payload.get('ok') is True and inspection.get('id') == reference
+                    and record.get('id') == reference and record.get('content') == content)
     memory_evidence = {**memory.receipt_evidence(operation='search --inspect'),
                        'response_ok': payload.get('ok'), 'exact_body_returned': memory_found}
     memory_ok = remembered.ok and memory_found

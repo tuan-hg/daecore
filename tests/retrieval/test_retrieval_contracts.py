@@ -277,7 +277,7 @@ def test_inspection_response_accepts_the_typed_nested_contract(tmp_path) -> None
     response = RetrievalResponse.success_inspection(request, {
         'schema_version': INSPECTION_SCHEMA_VERSION,
         'kind': 'evidence_inspection',
-        'reference': 'corp_' + 'e' * 64,
+        'id': 'corp_' + 'e' * 64,
         'lane': 'source_projection',
         'occurrence': {},
         'context': {},
@@ -291,7 +291,7 @@ def test_inspection_response_can_expand_the_requested_abbreviation(tmp_path) -> 
     response = RetrievalResponse.success_inspection(request, {
         'schema_version': INSPECTION_SCHEMA_VERSION,
         'kind': 'evidence_inspection',
-        'reference': 'corp_' + 'e' * 64,
+        'id': 'corp_' + 'e' * 64,
         'lane': 'source_projection',
         'occurrence': {},
         'context': {},
@@ -307,7 +307,7 @@ def test_inspection_response_must_match_the_requested_reference(tmp_path) -> Non
         RetrievalResponse.success_inspection(request, {
             'schema_version': INSPECTION_SCHEMA_VERSION,
             'kind': 'evidence_inspection',
-            'reference': 'corp_' + 'f' * 64,
+            'id': 'corp_' + 'f' * 64,
             'lane': 'source_projection',
             'occurrence': {},
             'context': {},
@@ -321,7 +321,7 @@ def test_inspection_response_lane_must_match_the_reference_kind(tmp_path) -> Non
         RetrievalResponse.success_inspection(request, {
             'schema_version': INSPECTION_SCHEMA_VERSION,
             'kind': 'evidence_inspection',
-            'reference': 'mem_' + 'e' * 64,
+            'id': 'mem_' + 'e' * 64,
             'lane': 'source_projection',
             'occurrence': {},
             'context': {},
@@ -333,7 +333,7 @@ def test_inspection_response_requires_the_exact_nested_schema(tmp_path) -> None:
     inspection = {
         'schema_version': INSPECTION_SCHEMA_VERSION + 1,
         'kind': 'evidence_inspection',
-        'reference': 'corp_' + 'e' * 64,
+        'id': 'corp_' + 'e' * 64,
         'lane': 'source_projection',
         'occurrence': {},
         'context': {},

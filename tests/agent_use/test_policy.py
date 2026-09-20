@@ -83,8 +83,8 @@ def test_policy_does_not_duplicate_the_current_tool_menu() -> None:
     rendered = _policy_text()
     for tool_name in (
         "recent_context",
-        "recall_timeline",
-        "inspect_memory",
+        "timeline",
+        "inspect",
         "annotate_memory",
         "merge_memories",
         "supersede_memory",

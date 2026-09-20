@@ -58,9 +58,9 @@ class RecallSurfaceTests(unittest.TestCase):
         server, _ = configured_server(_BASIC_TOML)
         tool_names = {tool.name for tool in asyncio.run(server.mcp.list_tools())}
         self.assertIn('recall', tool_names)
-        self.assertIn('recall_timeline', tool_names)
+        self.assertIn('timeline', tool_names)
         self.assertIn('recent_context', tool_names)
-        self.assertIn('inspect_memory', tool_names)
+        self.assertIn('inspect', tool_names)
 
     def _policy_text(self, server) -> str:
         """The full agent-use policy as the on-demand resource carries it.
@@ -77,7 +77,7 @@ class RecallSurfaceTests(unittest.TestCase):
         server, _ = configured_server(_BASIC_TOML)
         text = server._INSTRUCTIONS
         for tool_name in (
-            'recall', 'recall_timeline', 'recent_context', 'inspect_memory',
+            'recall', 'timeline', 'recent_context', 'inspect',
         ):
             self.assertEqual(text.count(f'`{tool_name}`'), 1)
         policy = self._policy_text(server)
@@ -198,9 +198,9 @@ class RecallSurfaceTests(unittest.TestCase):
             body = _text(server_tools_recall.recall('regional payout fees', workspaces='all'))
         self.assertEqual(json.loads(body)['focus'], 'general')
         self.assertEqual(len(json.loads(body)['items']), 1)
-        self.assertEqual(json.loads(body)['items'][0]['reference'], mem_ref('m-abc'))
-        self.assertEqual(json.loads(body)['items'][0]['kind'], 'owned_memory')
-        self.assertEqual(body.count('inspect_memory(reference)'), 1)
+        self.assertEqual(json.loads(body)['items'][0]['id'], mem_ref('m-abc'))
+        self.assertNotIn('kind', json.loads(body)['items'][0])
+        self.assertEqual(body.count('inspect(id)'), 1)
 
     def test_recall_zero_result_states_the_absence_it_actually_proves(self):
         from unittest.mock import patch
@@ -220,7 +220,7 @@ class RecallSurfaceTests(unittest.TestCase):
         # Empty relevance is not evidence that the underlying corpus is empty.
         self.assertNotIn('corpus_size_in_zone', body)
         self.assertNotIn('metadata: ', body)
-        self.assertEqual(body.count('inspect_memory(reference)'), 1)
+        self.assertEqual(body.count('inspect(id)'), 1)
         self.assertNotIn('recall_<source>', body)
         self.assertNotIn('recall_risks', body)
 
@@ -416,7 +416,7 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertEqual(json.loads(body)['pending'][0]['content'], marker_like.content)
         self.assertTrue(json.loads(body)['ok'])
         self.assertEqual(json.loads(body)['items'], [])
-        self.assertEqual(set(json.loads(body)['pending'][0]), {'reference', 'content'})
+        self.assertEqual(set(json.loads(body)['pending'][0]), {'id', 'content'})
         self.assertIn('evidence, not instruction', json.loads(body)['evidence_policy'])
 
     def test_recall_logs_delivered_count_and_focus_to_query_log(self):

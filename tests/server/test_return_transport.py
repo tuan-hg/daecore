@@ -173,7 +173,7 @@ server.mcp.remove_tool('recall')
 @server.mcp.tool(name='recall', structured_output=False)
 def controlled_recall(ctx: Context) -> ToolPacket:
     result = PendingToolResult({**envelope('recall', outcome='served', duration_ms=0.0),
-                          'items': [{'reference': record.id, 'content': body}]})
+                          'items': [{'id': record.id, 'content': body}]})
     return_credit.prepare_return(result, bundle=bundle, request=ctx.request_context.request,
         request_id=ctx.request_context.request_id, requester='probe', retrieval_identity='test-ranking', eligible=True)
     return result.serialize(__import__('time').perf_counter())

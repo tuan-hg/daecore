@@ -65,7 +65,7 @@ def test_saturated_worker_pool_refuses_fast_with_the_short_backoff_class(
         def _never_runs(ctx=None):
             pytest.fail('a saturated pool must refuse before executing the tool')
 
-        probe = tool_runtime.mcp_tool_guard('recall_timeline')(_never_runs)
+        probe = tool_runtime.mcp_tool_guard('timeline')(_never_runs)
         with pytest.raises(tool_runtime.MCPError) as exc_info:
             probe()
 
@@ -77,13 +77,13 @@ def test_saturated_worker_pool_refuses_fast_with_the_short_backoff_class(
         err = exc_info.value
         assert err.code == tool_runtime.MCP_TOOL_BUSY_ERROR_CODE
         assert err.message == 'Daecore MCP tool worker pool is saturated'
-        assert err.data['tool'] == 'recall_timeline'
+        assert err.data['tool'] == 'timeline'
         assert err.data['retryable'] is True
         assert err.data['retry_after_class'] == 'short_backoff'
         assert err.data['active_timed_workers'] == 4
         busy_events = [ev for ev in _events(tmp_path) if ev['kind'] == 'mcp_tool_busy']
         assert len(busy_events) == 1
-        assert busy_events[0]['tool'] == 'recall_timeline'
+        assert busy_events[0]['tool'] == 'timeline'
     finally:
         release.set()
         for worker in workers:

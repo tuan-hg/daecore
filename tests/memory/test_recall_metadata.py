@@ -76,13 +76,13 @@ def test_usage_state_is_preserved_for_inspection_without_repeating_it_in_recall(
         )
         packet = packaged(bundle)
         assert 'lifecycle' not in packet['items'][0]
-        from daecore.memory.evidence_inspection import inspect_memory
+        from daecore.memory.evidence_inspection import inspect_evidence
 
-        inspected = inspect_memory(item['memory_id'], store=store, now=now)
+        inspected = inspect_evidence(item['memory_id'], store=store, now=now)
         assert inspected['lifecycle']['effective_tier'] == 'short'
         assert inspected['lifecycle']['credited_deliveries'] == 0
         assert inspected['lifecycle']['last_credited_at'] is None
         assert inspected['record']['created_at'].startswith('2026-09-05')
-        assert packet['items'][0]['reference'] == item['memory_id']
-        assert 'memory_id' not in packet['items'][0]
+        assert packet['items'][0]['id'] == item['memory_id']
+        assert not {'memory_id', 'reference', 'kind'} & packet['items'][0].keys()
         store.close()

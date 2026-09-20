@@ -52,7 +52,7 @@ def test_one_store_belongs_to_the_active_serving_home():
 def test_remember_creates_an_active_auto_record_with_request_provenance(name, subtype):
     packet = write('A durable observation with known authorship.', name)
     assert packet['ok'] and packet['outcome'] == 'created'
-    assert packet['reference'].startswith('mem_')
+    assert packet['id'].startswith('mem_')
     assert 'lifecycle' not in packet and 'classification' not in packet
     records = get_context().memory_store().list_records()
     assert len(records) == 1

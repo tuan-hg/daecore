@@ -111,7 +111,7 @@ def test_large_merge_refuses_instead_of_silently_omitting_historical_versions(ba
     head = make_record('current merged result', created_at=T2)
     priors = [make_record(f'branch {i}', created_at=T0, superseded_by=head.id, superseded_at=T2) for i in range(257)]
     commit_test_records(backend, [head, *priors])
-    with pytest.raises(HistoricalContextTooLarge, match='recall_timeline'):
+    with pytest.raises(HistoricalContextTooLarge, match='timeline'):
         _resolve([_selected(head)], T1, backend)
     # Interrupted iteration closes its cursor/function and returns reader capacity.
     with backend.query_snapshot() as reader:

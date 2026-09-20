@@ -39,7 +39,7 @@ def test_inspection_hint_is_once_without_spurious_correction_labels(metadata):
     bundle = _bundle(items)
     assert all('correction' not in item['presentation'] for item in bundle['items'])
     hint = packaged(bundle)['inspection_hint']
-    assert hint.count('inspect_memory(reference)') == 1
+    assert hint.count('inspect(id)') == 1
     assert 'replace earlier memories' not in hint
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
 
@@ -62,7 +62,7 @@ def test_correction_history_offers_optional_detail_without_claiming_an_error(mer
     packet = packaged(bundle)
     assert packet['items'][0]['correction'] == expected and packet['items'][0]['rank'] == 1
     assert 'corrected' not in packet['items'][0]
-    assert packet['inspection_hint'].count('inspect_memory(reference)') == 1
+    assert packet['inspection_hint'].count('inspect(id)') == 1
     assert 'replace earlier memories' in packet['inspection_hint']
     assert json.dumps(packet).count(reference) == 1
     assert bundle['items'][0]['excerpt'] == 'The corrected retry limit is three.'
@@ -94,7 +94,7 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
             assert shown['correction'] == {'replaces': original['correction']['corrected_memory_ids'],
                                             'reason': original['correction']['reason']}
     assert packet['metadata_omitted']
-    assert packet['inspection_hint'].count('inspect_memory(reference)') == 1
+    assert packet['inspection_hint'].count('inspect(id)') == 1
     for item in packet['items']:
         item['content'] = ''
     assert len(json.dumps(packet, ensure_ascii=False)) <= 5000

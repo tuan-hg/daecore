@@ -7,11 +7,11 @@ from types import SimpleNamespace
 from tests._helpers.evidence_ids import mem_ref
 
 
-def test_inspect_memory_records_the_read_and_requester(monkeypatch) -> None:
+def test_inspect_records_the_read_and_requester(monkeypatch) -> None:
     from daecore.server.search import service
     from daecore.server.tools import inspect as inspect_tools
 
-    reference = mem_ref('inspection audit')
+    identity = mem_ref('inspection audit')
     events = []
     ctx = SimpleNamespace(session=SimpleNamespace(
         client_params=SimpleNamespace(client_info=SimpleNamespace(name='Codex')),
@@ -21,7 +21,7 @@ def test_inspect_memory_records_the_read_and_requester(monkeypatch) -> None:
         service,
         'execute_inspection',
         lambda _request: SimpleNamespace(
-            response=SimpleNamespace(inspection={'reference': reference}),
+            response=SimpleNamespace(inspection={'id': identity, 'record': {'id': identity}}),
         ),
     )
     monkeypatch.setattr(
@@ -29,17 +29,20 @@ def test_inspect_memory_records_the_read_and_requester(monkeypatch) -> None:
         lambda *args, **kwargs: events.append((args, kwargs)),
     )
 
-    result = inspect_tools.inspect_memory.__wrapped__(reference, ctx=ctx).serialize(time.perf_counter())
+    result = inspect_tools.inspect.__wrapped__(identity, ctx=ctx).serialize(time.perf_counter())
 
-    assert json.loads(result.content[0].text)['reference'] == reference
+    packet = json.loads(result.content[0].text)
+    # The served record carries its own id; the envelope does not repeat it.
+    assert packet['ok'] is True and 'requested_id' not in packet and 'id' not in packet
+    assert packet['inspection'] == {'record': {'id': identity}}
     assert len(result.content) == 1 and result.structured_content is None
     assert events[0][0] == ('read_audit', 'info')
-    assert events[0][1]['tool'] == 'inspect_memory'
+    assert events[0][1]['tool'] == 'inspect'
     assert events[0][1]['records_read'] == 1
     assert events[0][1]['requester'] == 'codex'
 
 
-def test_inspect_memory_returns_a_bounded_invalid_reference_result(monkeypatch) -> None:
+def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
     from daecore.server.search import service
     from daecore.server.tools import inspect as inspect_tools
 
@@ -55,10 +58,12 @@ def test_inspect_memory_returns_a_bounded_invalid_reference_result(monkeypatch) 
         lambda *_args, **_kwargs: True,
     )
 
-    result = inspect_tools.inspect_memory.__wrapped__('', ctx=None).serialize(time.perf_counter())
+    result = inspect_tools.inspect.__wrapped__('', ctx=None).serialize(time.perf_counter())
 
     payload = json.loads(result.content[0].text)
-    assert payload['code'] == 'invalid_reference'
-    assert payload['action'] == 'use an exact reference returned by recall'
+    assert payload['code'] == 'invalid_id'
+    assert payload['action'] == 'use an exact id returned by recall'
+    # Only a failure echoes what was asked, so the caller can tell which call failed.
+    assert payload['requested_id'] == ''
     assert result.is_error is True
     assert payload['outcome'] == 'invalid' and payload['error']

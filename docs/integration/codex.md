@@ -98,8 +98,8 @@ approval_mode = "auto"
 ```
 
 The setting applies uniformly to every rendered tool block — there is no
-per-tool override. The `recall`, `recall_timeline`, `recent_context`, and
-`inspect_memory` tools are read-only over the local corpus; `remember` is
+per-tool override. The `recall`, `timeline`, `recent_context`, and
+`inspect` tools are read-only over the local corpus; `remember` is
 local-only with lifecycle gating — all of them are safe candidates for
 `auto`.
 

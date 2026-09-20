@@ -8,7 +8,7 @@ import pytest
 from daecore.memory.coordinates import Origin
 from daecore.memory.evidence_inspection import (
     StaleEvidenceReference,
-    inspect_memory,
+    inspect_evidence,
 )
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import corp_ref, mem_ref
@@ -94,10 +94,10 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
         linked_memory_ids=[linked.id],
     )
     record = store.set_tier_mode(record.id, 'pinned_long')
-    payload = inspect_memory(record.id, store=store)
+    payload = inspect_evidence(record.id, store=store)
 
     assert payload['lane'] == 'owned_memory'
-    assert payload['record']['memory_id'] == record.id
+    assert payload['record']['id'] == record.id
     assert payload['record']['content'] == 'inspectable memory'
     assert payload['record']['facet_posteriors']['decision'] == pytest.approx(0.95)
     assert payload['record']['classifier_version'] == 'test-clf'
@@ -138,7 +138,7 @@ def test_dormant_inspection_reports_no_open_promotion_period(tmp_path):
         'a memory nobody recalled for forty days',
         now=datetime.now(UTC) - timedelta(days=40),
     ).record
-    lifecycle = inspect_memory(record.id, store=store)['lifecycle']
+    lifecycle = inspect_evidence(record.id, store=store)['lifecycle']
     assert lifecycle['attention'] == 'dormant'
     assert lifecycle['effective_tier'] == 'short'
     assert 'opens a new active period' in lifecycle['tier_reason']
@@ -183,15 +183,15 @@ def test_owned_inspection_walks_supersession_chain_both_ways(tmp_path):
     )
     assert result['mode'] == 'replace'
 
-    winner_view = inspect_memory(winner.id, store=store, include_bodies=True)
+    winner_view = inspect_evidence(winner.id, store=store, include_bodies=True)
     assert winner_view['lineage']['chain_head'] == winner.id
     predecessor_ids = [
-        prior['memory_id'] for prior in winner_view['lineage']['predecessors']
+        prior['id'] for prior in winner_view['lineage']['predecessors']
     ]
     assert predecessor_ids == [original.id]
     assert winner_view['expanded_bodies'][original.id] == 'stale durable claim'
 
-    original_view = inspect_memory(original.id, store=store)
+    original_view = inspect_evidence(original.id, store=store)
     assert original_view['record']['current'] is False
     assert original_view['lineage']['superseded_by'] == winner.id
     assert original_view['lineage']['chain_head'] == winner.id
@@ -203,7 +203,7 @@ def test_inspection_is_read_only(tmp_path):
     before = store.get(record.id).to_dict()
     events_before = len(store.list_events())
 
-    inspect_memory(record.id, store=store)
+    inspect_evidence(record.id, store=store)
 
     assert store.get(record.id).to_dict() == before
     assert len(store.list_events()) == events_before
@@ -224,12 +224,12 @@ def test_events_paginate_through_an_opaque_continuation(tmp_path):
     record = _remember_typed(store, 'paginated events', ['decision'])
     _append_audit_events(store, record.id, _EVENTS_PAGE_DEFAULT + 5)
 
-    first = inspect_memory(record.id, store=store)['events']
+    first = inspect_evidence(record.id, store=store)['events']
     assert first['total'] == _EVENTS_PAGE_DEFAULT + 6
     assert first['returned'] == _EVENTS_PAGE_DEFAULT
     assert first['continuation']
 
-    second = inspect_memory(
+    second = inspect_evidence(
         record.id, store=store, cursor=first['continuation'],
     )['events']
     assert second['returned'] == 6
@@ -238,7 +238,7 @@ def test_events_paginate_through_an_opaque_continuation(tmp_path):
     assert first_ids.isdisjoint({row['event_id'] for row in second['rows']})
 
     with pytest.raises(InvalidContinuation):
-        inspect_memory(record.id, store=store, cursor='not-a-token')
+        inspect_evidence(record.id, store=store, cursor='not-a-token')
 
 
 def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path):
@@ -261,15 +261,15 @@ def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path):
     other = _remember_typed(store, 'an unrelated record', ['decision'])
     _append_audit_events(store, paged.id, _EVENTS_PAGE_DEFAULT + 5)
 
-    token = inspect_memory(paged.id, store=store)['events']['continuation']
+    token = inspect_evidence(paged.id, store=store)['events']['continuation']
     assert token
 
     with pytest.raises(InvalidContinuation) as excinfo:
-        inspect_memory(other.id, store=store, cursor=token)
+        inspect_evidence(other.id, store=store, cursor=token)
     assert paged.id in str(excinfo.value)
 
     # The issuing record still accepts it.
-    assert inspect_memory(
+    assert inspect_evidence(
         paged.id, store=store, cursor=token,
     )['events']['returned'] == 6
 
@@ -280,11 +280,11 @@ def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path):
         ).decode('ascii').rstrip('=')
 
     with pytest.raises(InvalidContinuation):
-        inspect_memory(paged.id, store=store, cursor=_encode(
+        inspect_evidence(paged.id, store=store, cursor=_encode(
             {'v': 99, 'reference': paged.id, 'events_offset': 10},
         ))
     with pytest.raises(InvalidContinuation):
-        inspect_memory(paged.id, store=store, cursor=_encode(
+        inspect_evidence(paged.id, store=store, cursor=_encode(
             {'reference': paged.id, 'events_offset': 10},
         ))
 
@@ -312,7 +312,7 @@ def test_mirrored_record_exposes_no_daecore_lineage(tmp_path, monkeypatch):
     )
     set_exact_record_state(store, [record])
 
-    payload = inspect_memory(record.id, store=store)
+    payload = inspect_evidence(record.id, store=store)
 
     assert payload['lane'] == 'mirrored_memory'
     assert payload['lineage'] is None
@@ -339,7 +339,7 @@ def test_corpus_inspection_returns_exact_occurrence_and_context(_index_conn):
         },
     ])
 
-    payload = inspect_memory(target_id, index_conn=conn)
+    payload = inspect_evidence(target_id, index_conn=conn)
 
     assert payload['lane'] == 'source_projection'
     occurrence = payload['occurrence']
@@ -347,7 +347,7 @@ def test_corpus_inspection_returns_exact_occurrence_and_context(_index_conn):
     assert occurrence['identities']['passage_content_hash'] == 'a1' * 32
     assert occurrence['facet_posteriors'] == {'decision': 0.9}
     assert payload['lineage'] is None
-    sibling_ids = [s['chunk_id'] for s in payload['context']['siblings']]
+    sibling_ids = [s['id'] for s in payload['context']['siblings']]
     assert sibling_ids == [sibling_id]
     # A source projection has no Daecore lifecycle, chain, or delivery
     # history: absence is stated explicitly rather than fabricated.
@@ -377,10 +377,10 @@ def test_corpus_inspection_hydrates_parent_and_passage_siblings(_index_conn):
         (parent_id, conn.payloads.stage(b'the retained canonical parent body'), len('the retained canonical parent body')),
     )
 
-    payload = inspect_memory(first_id, index_conn=conn)
+    payload = inspect_evidence(first_id, index_conn=conn)
 
     assert payload['context']['parent_excerpt'].startswith('the retained')
-    assert [s['chunk_id'] for s in payload['context']['siblings']] == [second_id]
+    assert [s['id'] for s in payload['context']['siblings']] == [second_id]
 
 
 @pytest.mark.parametrize('parented', [True, False])
@@ -410,8 +410,8 @@ def test_corpus_context_is_the_neighbourhood_not_the_document_opening(parented, 
         (parent_id, conn.payloads.stage(b'the retained canonical parent body'), len('the retained canonical parent body')),
     )
 
-    payload = inspect_memory(passage_ids[30], index_conn=conn)
-    siblings = [s['chunk_id'] for s in payload['context']['siblings']]
+    payload = inspect_evidence(passage_ids[30], index_conn=conn)
+    siblings = [s['id'] for s in payload['context']['siblings']]
 
     assert siblings, 'the occurrence must carry surrounding context'
     # Centred on passage 30, never the document opening or the target itself.
@@ -435,8 +435,8 @@ def test_source_context_never_mixes_equal_paths_from_other_workspaces(parented, 
                      **({'parent_id': corp_ref('same-parent')} if parented else {})})
     conn = _index_conn(rows)
     try:
-        context = inspect_memory(target, index_conn=conn)['context']
-        assert [row['chunk_id'] for row in context['siblings']] == [sibling]
+        context = inspect_evidence(target, index_conn=conn)['context']
+        assert [row['id'] for row in context['siblings']] == [sibling]
     finally:
         conn.close()
 
@@ -452,7 +452,7 @@ def test_stale_reference_fails_explicitly_without_substitution(tmp_path, _index_
     ])
 
     with pytest.raises(StaleEvidenceReference, match='run recall again'):
-        inspect_memory(corp_ref('chunk-replaced'), store=store, index_conn=conn)
+        inspect_evidence(corp_ref('chunk-replaced'), store=store, index_conn=conn)
 
 
 def test_memory_projection_reference_resolves_to_the_store_record(tmp_path, _index_conn):
@@ -471,7 +471,7 @@ def test_memory_projection_reference_resolves_to_the_store_record(tmp_path, _ind
         },
     ])
 
-    payload = inspect_memory(projected_id, store=store, index_conn=conn)
+    payload = inspect_evidence(projected_id, store=store, index_conn=conn)
 
     assert payload['lane'] == 'owned_memory'
-    assert payload['record']['memory_id'] == record.id
+    assert payload['record']['id'] == record.id

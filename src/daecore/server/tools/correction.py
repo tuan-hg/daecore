@@ -320,7 +320,7 @@ def supersede_memory(
     return _finish(packet,
                    outcome='replaced' if result['mode'] == 'replace' else 'retired',
                    correction_id=result['correction_id'], target_ids=[result['target_id']],
-                   reference=result.get('winner_id'),
+                   memory_id=result.get('winner_id'),
                    notices=tool_notices(['projection_wakeup_deferred'] if wakeup_deferred else []))
 
 
@@ -577,7 +577,7 @@ def merge_memories(
     from daecore.server.notices import tool_notices
 
     return _finish(packet, outcome='merged', correction_id=result['correction_id'],
-                   target_ids=list(result['target_ids']), reference=result['winner_id'],
+                   target_ids=list(result['target_ids']), memory_id=result['winner_id'],
                    notices=tool_notices(['projection_wakeup_deferred'] if wakeup_deferred else []))
 
 
@@ -710,7 +710,7 @@ def annotate_memory(
     packet = annotation_packet
     if not target_memory_id or not isinstance(target_memory_id, str):
         return _failed(packet, 'invalid_request', "target_memory_id must be a non-empty string.")
-    packet = functools.partial(packet, reference=target_memory_id)
+    packet = functools.partial(packet, memory_id=target_memory_id)
     if not content or not isinstance(content, str):
         return _failed(packet, 'invalid_request', "content must be a non-empty annotation.")
 
@@ -729,7 +729,7 @@ def annotate_memory(
     assert prepared.content is not None
     content = prepared.content
     evidence_refs = list(prepared.evidence_refs)
-    packet = functools.partial(packet, reference=target_memory_id)
+    packet = functools.partial(packet, memory_id=target_memory_id)
     target = store.get(target_memory_id)
     if target is None:
         return _failed(packet, 'not_found', f"memory record {target_memory_id!r} not found.")

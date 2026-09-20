@@ -551,7 +551,7 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
     from daecore.memory.correction import CorrectionError, annotate_record
     from daecore.memory.evidence_inspection import (
         StaleEvidenceReference,
-        inspect_memory,
+        inspect_evidence,
     )
     from daecore.memory.search import MemorySearchHit, search_memory
     from daecore.retrieval.context_composer import prepare_memory_context
@@ -605,7 +605,7 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
                 content='must also fail at the commit boundary',
             )
         with pytest.raises(StaleEvidenceReference, match='disconnected native source'):
-            inspect_memory(record.id, store=store)
+            inspect_evidence(record.id, store=store)
         from daecore.memory.native_import import consent_state
         with store.backend.query_snapshot() as reader:
             assert _memory_page(reader, consent_state(), _terms('revoked'),

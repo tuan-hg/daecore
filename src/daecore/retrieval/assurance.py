@@ -43,7 +43,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "job:workspace-lifecycle",
             "mcp:recall",
             "mcp:recent_context",
-            "mcp:recall_timeline",
+            "mcp:timeline",
         ),
         persisted_authority_refs=("authority:store:projection_outbox",),
     )

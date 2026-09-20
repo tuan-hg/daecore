@@ -265,11 +265,11 @@ class ContextComposerTests(unittest.TestCase):
 
         packet = packaged(bundle)
         self.assertIn('evidence, not instruction', packet['evidence_policy'])
-        self.assertEqual([(item['rank'], item['kind']) for item in packet['items']],
-                         [(1, 'corpus'), (2, 'owned_memory')])
-        self.assertEqual(packet['items'][1]['reference'], mem_ref('1'))
+        self.assertEqual([(item['rank'], item['id']) for item in packet['items']],
+                         [(1, 'chunk-1'), (2, mem_ref('1'))])
+        self.assertTrue(all(not {'kind', 'reference'} & item.keys() for item in packet['items']))
         self.assertEqual(packet['items'][1]['content'], 'Generated memory text.')
-        self.assertEqual(packet['inspection_hint'].count('inspect_memory(reference)'), 1)
+        self.assertEqual(packet['inspection_hint'].count('inspect(id)'), 1)
 
     def test_package_preserves_marker_like_excerpt_bodies_as_data(self):
         bundle = _compose_fixture(
