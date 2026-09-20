@@ -46,7 +46,8 @@ def test_annotation_storage_has_one_closed_additive_note_shape(key: str) -> None
         'event_id': evt_ref('annotation'),
         'content': 'Additional context without rewriting the memory.',
         'evidence_refs': [mem_ref('evidence')],
-        'runtime': 'test',
+        'client': 'test',
+        'model': None,
         'at': '2026-08-29T00:00:00Z',
     }]
     validate_record(rec)
@@ -66,7 +67,8 @@ def test_annotation_storage_requires_a_canonical_timestamp(timestamp: str) -> No
         'event_id': evt_ref('annotation'),
         'content': 'Additional context without rewriting the memory.',
         'evidence_refs': [],
-        'runtime': 'test',
+        'client': 'test',
+        'model': None,
         'at': timestamp,
     }]
 
@@ -79,7 +81,8 @@ def test_annotation_storage_rejects_duplicate_event_links_across_collections() -
         'event_id': evt_ref('annotation'),
         'content': 'Additional context without rewriting the memory.',
         'evidence_refs': [],
-        'runtime': 'test',
+        'client': 'test',
+        'model': None,
         'at': '2026-08-29T00:00:00Z',
     }
     rec = _base()
@@ -99,7 +102,8 @@ def test_annotated_event_refuses_the_retired_classified_shape() -> None:
                 'annotation_class': 'confirmed',
                 'content': 'Checked.',
                 'evidence_refs': [],
-                'runtime': 'test',
+                'client': 'test',
+                'model': None,
                 'session': None,
             },
         )

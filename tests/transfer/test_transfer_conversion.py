@@ -122,7 +122,8 @@ def test_a_full_owned_metadata_fifo_accepts_one_more_native_copy() -> None:
             'event_id': evt_ref(f'old annotation {index}'),
             'content': f'older note {index}',
             'evidence_refs': [],
-            'runtime': 'test',
+            'client': 'test',
+            'model': None,
             'at': f'2026-08-{index + 1:02d}T00:00:00Z',
         }
         for index in range(ANNOTATIONS_CAP)
@@ -136,7 +137,8 @@ def test_a_full_owned_metadata_fifo_accepts_one_more_native_copy() -> None:
         'event_id': evt_ref('new annotation'),
         'content': 'newest note from native memory',
         'evidence_refs': [],
-        'runtime': 'test',
+        'client': 'test',
+        'model': None,
         'at': '2026-09-01T00:00:00Z',
     }
     note_contributor = {
@@ -239,7 +241,8 @@ def test_unconverted_imported_links_refuse_but_quoted_note_text_remains_text() -
                 'event_id': event_id,
                 'content': f'The note quotes {imported} as exact prose.',
                 'evidence_refs': evidence_refs,
-                'runtime': 'test',
+                'client': 'test',
+                'model': None,
                 'at': '2026-09-01T00:00:00Z',
             }],
         }
@@ -450,7 +453,7 @@ def test_notes_on_native_memory_survive_conversion_with_their_events(homes) -> N
     assert [item['content'] for item in stale] == [
         'The reworded copy came from an old export.',
     ]
-    assert all(item['runtime'] == 'test-runtime' for item in (*live, *stale))
+    assert all(item['client'] == 'test-runtime' and item['model'] is None for item in (*live, *stale))
 
     # Every note still resolves to its authoritative event, now on the
     # converted record. Deep assurance checks exactly this linkage.

@@ -147,22 +147,22 @@ class RealMcpImportTests:
             "else:\n"
             "    raise AssertionError('health accepted an unknown argument')\n"
             "remember = tools['remember']\n"
-            "assert set(remember.parameters['properties']) == {'content'}, "
+            "assert set(remember.parameters['properties']) == {'content', 'model'}, "
             "remember.parameters\n"
             "try:\n"
             "    remember.fn_metadata.arg_model.model_validate("
-            "{'content': 'valid', 'origin': 'forged'})\n"
+            "{'content': 'valid', 'model': None, 'origin': 'forged'})\n"
             "except ValidationError:\n"
             "    pass\n"
             "else:\n"
             "    raise AssertionError('remember accepted forged provenance')\n"
             "annotate = tools['annotate_memory']\n"
             "assert set(annotate.parameters['properties']) == "
-            "{'target_memory_id', 'content', 'evidence_refs'}, annotate.parameters\n"
+            "{'target_memory_id', 'content', 'model', 'evidence_refs'}, annotate.parameters\n"
             "try:\n"
             "    annotate.fn_metadata.arg_model.model_validate({"
             "'target_memory_id': 'mem_' + 'a' * 64, 'content': 'note', "
-            "'annotation_class': 'confirmed'})\n"
+            "'model': None, 'annotation_class': 'confirmed'})\n"
             "except ValidationError:\n"
             "    pass\n"
             "else:\n"
@@ -177,7 +177,7 @@ class RealMcpImportTests:
         assert result.stdout.strip() == 'OK', result.stdout
 
     def test_registered_remember_stamps_fallback_host_provenance(self):
-        """The real registered call has one content-only trusted interface."""
+        """The registered call keeps declared model separate from trusted host provenance."""
         probe = (
             "import asyncio, json, os, tempfile\n"
             "from pathlib import Path\n"
@@ -190,9 +190,9 @@ class RealMcpImportTests:
             "    from daecore.memory import engine\n"
             "    engine._get_write_classifier = lambda: None\n"
             "    tool = srv.mcp._tool_manager._tools['remember']\n"
-            "    assert set(tool.parameters['properties']) == {'content'}\n"
+            "    assert set(tool.parameters['properties']) == {'content', 'model'}\n"
             "    result = asyncio.run(tool.run(\n"
-            "        {'content': 'Registered fallback provenance proof'}, None\n"
+            "        {'content': 'Registered fallback provenance proof', 'model': None}, None\n"
             "    ))\n"
             "    body = result.content[0].text\n"
             "    assert json.loads(result.content[0].text)['outcome'] == 'created', result\n"
@@ -314,7 +314,7 @@ async def main():
                            for item in json.loads(history.content[0].text)['items'])
                 remembered = await session.call_tool(
                     "remember",
-                    {{"content": "Real registered MCP remember path preserves durable rights."}},
+                    {{"content": "Real registered MCP remember path preserves durable rights.", "model": "claude-test"}},
                 )
                 assert not getattr(remembered, "isError", False), remembered
                 remembered_text = "\\n".join(

@@ -369,6 +369,9 @@ class Engine:
         exact_duplicate: bool,
         alternate_phrasing: str | None = None,
         workspace_id: str | None = None,
+        client: str | None = None,
+        model: str | None = None,
+        session: str | None = None,
     ) -> MemoryRecord:
         """Reinforce an already-stored record instead of inserting a twin.
 
@@ -449,6 +452,7 @@ class Engine:
                 event_type=MemoryEventType.REAFFIRMED,
                 created_at=created_at,
                 reason='duplicate remember reaffirmed existing memory',
+                metadata={'client': client, 'model': model, 'session': session},
             )
             return self._commit_lifecycle_event(
                 target, event, now=created_at,
@@ -462,7 +466,7 @@ class Engine:
                 if alternate_phrasing is not None
                 else 'duplicate remember reinforced existing memory'
             ),
-            metadata={'lifecycle_credit': False},
+            metadata={'lifecycle_credit': False, 'client': client, 'model': model, 'session': session},
         )
         target.updated_at = created_at
         self._b.commit_record_events([target], [event])
@@ -601,6 +605,9 @@ class Engine:
         # remember MCP tool and the CLI verb). None means the caller had no
         # workspace evidence: the record is stored unattributed.
         workspace_id: str | None = None,
+        client: str | None = None,
+        model: str | None = None,
+        session: str | None = None,
         _defer_visibility: bool = False,
         _allow_near_duplicate: bool = True,
         _required_inactive_metadata: dict[str, Any] | None = None,
@@ -717,6 +724,9 @@ class Engine:
                     created_at=created_at,
                     exact_duplicate=True,
                     workspace_id=workspace_id,
+                    client=client,
+                    model=model,
+                    session=session,
                 )
                 return RememberWriteResult(
                     record=reinforced,
@@ -739,6 +749,9 @@ class Engine:
                     exact_duplicate=False,
                     alternate_phrasing=content,
                     workspace_id=workspace_id,
+                    client=client,
+                    model=model,
+                    session=session,
                 )
                 return RememberWriteResult(
                     record=reinforced,
@@ -789,6 +802,9 @@ class Engine:
                 metadata={
                     'content_bytes': len(content.encode('utf-8')),
                     'tier_mode': tier_mode.value,
+                    'client': client,
+                    'model': model,
+                    'session': session,
                     **({'overload': overload} if overload['overloaded'] else {}),
                     **({'bi_temporal_skew_detected': True} if skew_detected else {}),
                 },

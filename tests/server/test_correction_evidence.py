@@ -30,7 +30,7 @@ def test_an_absent_reference_never_schedules_an_index_build(correction_store, mo
     serving, store, target = correction_store
     builds = []
     monkeypatch.setattr(serving, 'rebuild', lambda: builds.append(True))
-    result = json.loads(text_of(correction.annotate_memory(target.id, 'A supporting note.', evidence_refs=[corp_ref('missing')])))
+    result = json.loads(text_of(correction.annotate_memory(target.id, 'A supporting note.', evidence_refs=[corp_ref('missing')], model=None)))
     serving.close()
     assert not builds, 'validating an exact reference started a full index build'
     assert result['ok'] is False and result['code'] == 'action_preflight.evidence_unavailable'
@@ -72,7 +72,7 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
         return value
 
     monkeypatch.setattr(correction, 'resolve_evidence_reference', flip_between_reads)
-    result = json.loads(text_of(correction.annotate_memory(target.id, 'A supporting note.', evidence_refs=[reference])))
+    result = json.loads(text_of(correction.annotate_memory(target.id, 'A supporting note.', evidence_refs=[reference], model=None)))
     assert len(calls) >= 2, 'the retired reader was not retried'
     assert result['ok'] is retained
     if retained:

@@ -4,6 +4,8 @@ import json
 import sqlite3
 from datetime import UTC, datetime
 
+import pytest
+
 from daecore.memory.schema import memory_id
 from tests._helpers.evidence_ids import evt_ref
 
@@ -47,7 +49,8 @@ def _connection_with_record(
             metadata={
                 'content': 'Additional assurance context.',
                 'evidence_refs': [],
-                'runtime': 'test',
+                'client': 'test',
+                'model': None,
                 'session': None,
             },
         )
@@ -57,7 +60,8 @@ def _connection_with_record(
                 'event_id': annotation_event.event_id,
                 'content': 'Additional assurance context.',
                 'evidence_refs': [],
-                'runtime': 'test',
+                'client': 'test',
+                'model': None,
                 'at': '2026-08-14T12:00:00Z',
             }],
         }
@@ -254,3 +258,23 @@ def test_memory_provider_reports_verified_lifecycle_as_pass() -> None:
     assert result.verdict.value == "pass"
     assert result.reason_code == "memory_lifecycle_verified"
     assert result.counts["records"] == 3
+
+
+@pytest.mark.parametrize('field,value', [('client', None), ('client', 'other-client'), ('model', 'other-model')])
+def test_annotation_attribution_must_match_its_authoritative_event(field, value) -> None:
+    from daecore.memory.assurance_provider import inspect_memory_connection
+
+    connection = _connection_with_record(with_annotation=True)
+    try:
+        row = connection.execute('SELECT payload FROM records WHERE id=?', (_ASSURANCE_ID,)).fetchone()
+        payload = json.loads(row['payload'])
+        payload['metadata']['annotations'][0][field] = value
+        connection.execute('UPDATE records SET payload=? WHERE id=?',
+                           (json.dumps(payload, sort_keys=True), _ASSURANCE_ID))
+
+        inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
+
+        assert inspection.payload_faults == 0
+        assert inspection.correction_faults == 1
+    finally:
+        connection.close()

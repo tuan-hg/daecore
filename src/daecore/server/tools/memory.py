@@ -13,7 +13,14 @@ from mcp.server.mcpserver import Context
 from daecore.server.application import mcp
 
 # mcp is bound before tools is imported
-from daecore.server.attribution import extract_agent_attribution, memory_producer_id, request_cwd
+from daecore.server.attribution import (
+    InvalidModelDeclaration,
+    declared_client,
+    declared_model,
+    extract_agent_attribution,
+    memory_producer_id,
+    request_cwd,
+)
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import (
     PendingToolResult,
@@ -38,6 +45,7 @@ def _remember_failed(code: str, text: str, *, retryable: bool = False):
 @mcp_tool_guard('remember')
 def remember(
     content: str,
+    model: str | None,
     ctx: Context | None = None,
 ) -> RememberPacket:
     """Save a settled decision or verified finding that future work would reuse.
@@ -72,6 +80,10 @@ def remember(
     Args:
         content: the memory body — coherent free-form prose in the shape
             above.
+        model: the exact name of the model authoring this write, as the
+            caller knows it, or null when it cannot be determined. Required;
+            omission is an error. Declared provenance only, never verified
+            or guessed.
 
     Returns: the authoritative created, reaffirmed, or near-duplicate
     outcome, exact memory reference, and any actionable notices. Full provenance
@@ -86,7 +98,11 @@ def remember(
     from daecore.memory.remember import RememberWriteResult
     from daecore.memory.store import MemoryStoreWriteError
 
-    agent_runtime, _agent_session = extract_agent_attribution(ctx)
+    agent_runtime, agent_session = extract_agent_attribution(ctx)
+    try:
+        declared = declared_model(model)
+    except InvalidModelDeclaration as exc:
+        return _remember_failed('invalid_model', f'REFUSED [invalid_model]: {exc}')
     # Write provenance comes from the SAME per-request working directory the
     # transport stamps for recall. The daemon is a singleton serving concurrent
     # sessions from different checkouts; anything resolved outside this request
@@ -115,6 +131,9 @@ def remember(
             prepared.content,
             workspace_id=prepared.workspace_id,
             producer_id=prepared.producer_id,
+            client=declared_client(agent_runtime),
+            model=declared,
+            session=agent_session,
         )
         if not isinstance(outcome, RememberWriteResult):
             raise TypeError("remember engine did not return a typed result")

@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: MCP writes require declared model provenance.** `remember`,
+  `annotate_memory`, `supersede_memory`, `merge_memories`, and
+  `revert_correction` require `model`: the caller's exact model name or explicit
+  null when unknown. Omission, blank names, control characters and names over
+  200 characters are refused before a write. Existing encrypted write events,
+  notes and author summaries record client and model separately, preserving
+  the original creator when another model contributes. CLI and internal writes
+  can retain unknown attribution. Memory payload schema 12 requires the planned
+  one-time store conversion before installation; no legacy runtime reader is added.
+
 - **Changed: the inspection tool is `inspect(id)`, and every returned record
   carries one `id` (2026-09-16).** `inspect_memory(reference)` is renamed with
   no alias: a stale host receives the standard unknown-tool error and

@@ -30,7 +30,7 @@ def server():
 
 def write(content, name='claude-code'):
     ctx, _ = request_context(name)
-    return json.loads(text_of(memory.remember(content, ctx=ctx)))
+    return json.loads(text_of(memory.remember(content, ctx=ctx, model=None)))
 
 
 def test_remember_is_registered_and_describes_the_current_contract(server):

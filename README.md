@@ -305,6 +305,8 @@ Add to your project's `.mcp.json`:
 
 Restart your MCP host. The MCP recall surface is fixed and hand-built: `recall` (one relevance pass over source documents and generated memory together, shaped for reading by `focus`), `timeline` (date-ordered evolution), `recent_context` (zero-query recency over corpus + written + imported memory, derived excluded), and `inspect` (one exact returned reference), plus `remember`, `annotate_memory`, `supersede_memory`, `merge_memories`, `revert_correction`, `health`, and read-only `daecore://...` inventory resources. `daecore://capabilities` explains when each shipped family helps, when it does not, which operations are registered through MCP, whether an operator-mediated path exists, and which optional families are unavailable. Adding a `[[workspace."ws-id".sources]]` entry to `~/.daecore/daecore.toml` controls what gets indexed; it does not create a new tool.
 
+Every MCP write requires `model`: the exact authoring model name when known, or explicit `null` when unknown. Daecore records the observed client and declared model on the write event; later contributors do not replace the original creator. This requirement applies only to MCP writes.
+
 The MCP write surface is intentionally narrow. `remember` writes generated memory to the portable user-home store and conflict tools write lifecycle events. Index rebuild remains an operator action through `daecore refresh`; no MCP tool or environment escape hatch grants that authority to an agent.
 
 ## CLI commands

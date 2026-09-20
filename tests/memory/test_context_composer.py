@@ -212,7 +212,8 @@ class ContextComposerTests(unittest.TestCase):
             'event_id': evt_ref('annotation'),
             'content': 'Verified against the current implementation.',
             'evidence_refs': [record.id],
-            'runtime': 'codex',
+            'client': 'codex',
+            'model': None,
             'at': '2026-08-29T00:00:00Z',
         }]
 

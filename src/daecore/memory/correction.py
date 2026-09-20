@@ -142,10 +142,16 @@ def build_author_entry(
     action: str,
     now: datetime,
     correction_id: str | None = None,
+    model: str | None = None,
 ) -> dict[str, Any]:
-    """One authorship-chain entry. `action` is one of authored/superseded/reverted."""
+    """One authorship-chain entry. `action` is one of authored/superseded/reverted.
+
+    ``runtime`` is the client the host declared and ``model`` the authoring
+    model the caller declared; an unknown value is stored as null.
+    """
     entry: dict[str, Any] = {
-        'runtime': runtime or 'unknown',
+        'client': runtime or None,
+        'model': model,
         'session': session,
         'action': action,
         'at': format_time(now),
@@ -296,6 +302,7 @@ def supersede_record(
     activate_winner: bool = False,
     runtime: str | None = None,
     session: str | None = None,
+    model: str | None = None,
     evidence_refs: list[str] | None = None,
     evidence_ref_resolver: Any | None = None,
     now: datetime | None = None,
@@ -397,7 +404,7 @@ def supersede_record(
                 }
             fresh_winner.metadata = wmeta
         append_author(target, build_author_entry(
-            runtime=runtime, session=session, action='superseded',
+            runtime=runtime, session=session, model=model, action='superseded',
             now=now, correction_id=correction_id,
         ))
         event = MemoryEvent(
@@ -413,7 +420,8 @@ def supersede_record(
                 'winner_activated': winner_activated,
                 'snapshot': snapshot,
                 'evidence_refs': list(evidence_refs or []),
-                'runtime': runtime,
+                'client': runtime,
+                'model': model,
                 'session': session,
             },
         )
@@ -446,6 +454,7 @@ def merge_records(
     activate_winner: bool = False,
     runtime: str | None = None,
     session: str | None = None,
+    model: str | None = None,
     evidence_refs: list[str] | None = None,
     evidence_ref_resolver: Any | None = None,
     now: datetime | None = None,
@@ -534,7 +543,7 @@ def merge_records(
             snapshot = capture_snapshot(target)
             apply_supersession_fields(target, winner_for_fields, now=now)
             append_author(target, build_author_entry(
-                runtime=runtime, session=session, action='superseded',
+                runtime=runtime, session=session, model=model, action='superseded',
                 now=now, correction_id=correction_id,
             ))
             events.append(MemoryEvent(
@@ -551,7 +560,8 @@ def merge_records(
                     'replacement_created': bool(winner_created),
                     'snapshot': snapshot,
                     'evidence_refs': list(evidence_refs or []),
-                    'runtime': runtime,
+                    'client': runtime,
+                    'model': model,
                     'session': session,
                 },
             ))
@@ -630,6 +640,7 @@ def revert_correction(
     *,
     runtime: str | None = None,
     session: str | None = None,
+    model: str | None = None,
     reason: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -661,7 +672,7 @@ def revert_correction(
     if any((e.metadata or {}).get('merge') for e in events):
         return _revert_merge(
             store, correction_id, events,
-            runtime=runtime, session=session, reason=reason, now=now,
+            runtime=runtime, session=session, model=model, reason=reason, now=now,
         )
 
     event = events[0]
@@ -711,7 +722,7 @@ def revert_correction(
                 )
         _restore_snapshot(target, meta['snapshot'], now=now)
         append_author(target, build_author_entry(
-            runtime=runtime, session=session, action='reverted',
+            runtime=runtime, session=session, model=model, action='reverted',
             now=now, correction_id=correction_id,
         ))
         changed = [target]
@@ -729,7 +740,7 @@ def revert_correction(
                 # restored original (lossless — the replacement is retired, not deleted).
                 apply_supersession_fields(winner, target, now=now)
                 append_author(winner, build_author_entry(
-                    runtime=runtime, session=session, action='reverted',
+                    runtime=runtime, session=session, model=model, action='reverted',
                     now=now, correction_id=correction_id,
                 ))
                 changed.append(winner)
@@ -742,7 +753,8 @@ def revert_correction(
                 'correction_id': correction_id,
                 'target_id': target.id,
                 'winner_id': winner_id,
-                'runtime': runtime,
+                'client': runtime,
+                'model': model,
                 'session': session,
             },
         )
@@ -770,6 +782,7 @@ def _revert_merge(
     *,
     runtime: str | None,
     session: str | None,
+    model: str | None,
     reason: str | None,
     now: datetime,
 ) -> dict[str, Any]:
@@ -838,7 +851,7 @@ def _revert_merge(
         for target in resolved:
             _restore_snapshot(target, snap_by_target[target.id], now=now)
             append_author(target, build_author_entry(
-                runtime=runtime, session=session, action='reverted',
+                runtime=runtime, session=session, model=model, action='reverted',
                 now=now, correction_id=correction_id,
             ))
             events_out.append(MemoryEvent(
@@ -851,7 +864,8 @@ def _revert_merge(
                     'target_id': target.id,
                     'winner_id': winner_id,
                     'merge': True,
-                    'runtime': runtime,
+                    'client': runtime,
+                    'model': model,
                     'session': session,
                 },
             ))
@@ -873,7 +887,7 @@ def _revert_merge(
             ):
                 apply_supersession_fields(winner, None, now=now)
                 append_author(winner, build_author_entry(
-                    runtime=runtime, session=session, action='reverted',
+                    runtime=runtime, session=session, model=model, action='reverted',
                     now=now, correction_id=correction_id,
                 ))
                 winner_retired = True
@@ -960,6 +974,7 @@ def annotate_record(
     evidence_refs: list[str] | None = None,
     runtime: str | None = None,
     session: str | None = None,
+    model: str | None = None,
     evidence_ref_resolver: Any | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -1002,7 +1017,7 @@ def annotate_record(
                 'content re-syncs from a source document, so an annotation would be '
                 'lost on reindex — reference the source via evidence_refs instead'
             )
-        agent_runtime = (runtime or '').strip() or 'unknown'
+        agent_client = (runtime or '').strip() or None
         agent_session = (session or '').strip() or None
         event = MemoryEvent(
             record_id=target.id,
@@ -1014,7 +1029,8 @@ def annotate_record(
             metadata={
                 'content': content,
                 'evidence_refs': list(evidence_refs or []),
-                'runtime': agent_runtime,
+                'client': agent_client,
+                'model': model,
                 'session': agent_session,
             },
         )
@@ -1022,7 +1038,8 @@ def annotate_record(
             'event_id': event.event_id,
             'content': content,
             'evidence_refs': list(evidence_refs or []),
-            'runtime': agent_runtime,
+            'client': agent_client,
+            'model': model,
             'at': format_time(now),
         })
         # ``updated_at`` identifies a content revision, not every metadata

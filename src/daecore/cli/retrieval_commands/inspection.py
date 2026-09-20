@@ -89,7 +89,8 @@ def render_inspection_markdown(payload: dict) -> str:
             for annotation in annotations:
                 content = ' '.join(str(annotation.get('content') or '').splitlines())[:120]
                 lines.append(
-                    f"- `{annotation.get('at')}` by `{annotation.get('runtime')}` "
+                    f"- `{annotation.get('at')}` by `{annotation.get('client') or 'unknown client'}` "
+                    f"model=`{annotation.get('model') or 'unknown'}` "
                     f"(`{shown(annotation.get('event_id'))}`): {content}"
                 )
                 evidence_refs = annotation.get('evidence_refs') or []

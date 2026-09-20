@@ -24,7 +24,13 @@ from daecore.memory.reference import resolve_evidence_reference
 from daecore.server.application import mcp
 
 # mcp is bound before tools is imported
-from daecore.server.attribution import extract_agent_attribution, memory_producer_id
+from daecore.server.attribution import (
+    InvalidModelDeclaration,
+    declared_client,
+    declared_model,
+    extract_agent_attribution,
+    memory_producer_id,
+)
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import (
     AnnotationPacket,
@@ -52,6 +58,14 @@ def _failed(factory, code: str, message: str, *, refused: bool = False, **fields
 def _preflight_refusal(factory, refusal, **fields):
     return _finish(factory, outcome='refused', code=refusal.code,
                    error=refusal.message, **fields)
+
+
+def _admit_model(factory, model):
+    """Admit the declared model before any side effect; a bad value refuses."""
+    try:
+        return declared_model(model), None
+    except InvalidModelDeclaration as exc:
+        return None, _failed(factory, 'invalid_model', str(exc), refused=True)
 
 
 def _resolve_corpus_evidence_ref(ref: str) -> str | None:
@@ -85,6 +99,7 @@ def _resolve_corpus_evidence_ref(ref: str) -> str | None:
 def supersede_memory(
     target_memory_id: str,
     correction_reason: str,
+    model: str | None,
     new_content: str | None = None,
     evidence_refs: list[str] | None = None,
     ctx: Context | None = None,
@@ -123,6 +138,8 @@ def supersede_memory(
             and, ideally, what the truth is. Required.
         new_content: optional corrected memory body. Present → replace; absent →
             pure retire.
+        model: the exact name of the model making this change, or null
+            when unknown. Required; omission is an error.
         evidence_refs: optional exact memory or corpus evidence ids supporting
             the correction, recorded on its event. Cite only evidence actually
             available; do not invent ids or add a search just to fill this field.
@@ -154,6 +171,10 @@ def supersede_memory(
         return _failed(packet, 'invalid_request',
                        "correction_reason must be a non-empty string explaining the correction.")
     packet = functools.partial(packet, target_ids=[target_memory_id])
+
+    model, refusal = _admit_model(packet, model)
+    if refusal is not None:
+        return refusal
 
     store = get_context().memory_store()
     prepared = prepare_memory_action(
@@ -195,6 +216,7 @@ def supersede_memory(
                        f"`{target_memory_id}` is already retired; nothing to supersede.")
 
     agent_runtime, agent_session = extract_agent_attribution(ctx)
+    client = declared_client(agent_runtime)
     now = utc_now()
 
     winner = None
@@ -242,7 +264,7 @@ def supersede_memory(
             AUTHORS_KEY: [
                 *author_chain(target),
                 build_author_entry(
-                    runtime=agent_runtime, session=agent_session,
+                    runtime=client, session=agent_session, model=model,
                     action='authored', now=now,
                 ),
             ],
@@ -266,6 +288,9 @@ def supersede_memory(
             remembered = store.remember(
                 new_content,
                 producer_id=memory_producer_id(agent_runtime),
+                client=client,
+                model=model,
+                session=agent_session,
                 linked_memory_ids=[target.id],
                 metadata=replacement_meta,
                 now=now,
@@ -295,8 +320,9 @@ def supersede_memory(
             winner=winner,
             winner_created=winner_created,
             activate_winner=winner is not None,
-            runtime=agent_runtime,
+            runtime=client,
             session=agent_session,
+            model=model,
             evidence_refs=evidence_refs,
             evidence_ref_resolver=_resolve_corpus_evidence_ref,
             now=now,
@@ -330,6 +356,7 @@ def merge_memories(
     target_memory_ids: list[str],
     new_content: str,
     correction_reason: str,
+    model: str | None,
     evidence_refs: list[str] | None = None,
     ctx: Context | None = None,
 ) -> CorrectionPacket:
@@ -368,6 +395,8 @@ def merge_memories(
             authors a replacement (there is no retire-only merge).
         correction_reason: short (≤256 char) why — what is being consolidated and
             into what. Required.
+        model: the exact name of the model making this change, or null
+            when unknown. Required; omission is an error.
         evidence_refs: optional exact supporting memory or corpus evidence ids,
             recorded on the events. Omit when no such references are available.
 
@@ -411,6 +440,10 @@ def merge_memories(
     if not correction_reason or not isinstance(correction_reason, str):
         return _failed(packet, 'invalid_request',
                        "correction_reason must be a non-empty string explaining the merge.")
+
+    model, refusal = _admit_model(packet, model)
+    if refusal is not None:
+        return refusal
 
     store = get_context().memory_store()
     prepared = prepare_memory_action(
@@ -468,6 +501,7 @@ def merge_memories(
     winner_workspace_id = next(iter(attributed), None)
 
     agent_runtime, agent_session = extract_agent_attribution(ctx)
+    client = declared_client(agent_runtime)
     now = utc_now()
 
     # Mirror supersede_memory's content-addressed id derivation to detect (a)
@@ -512,7 +546,7 @@ def merge_memories(
             # merged target ids are recorded on the winner's provenance + events.
             *author_chain(targets[0]),
             build_author_entry(
-                runtime=agent_runtime, session=agent_session,
+                runtime=client, session=agent_session, model=model,
                 action='authored', now=now,
             ),
         ],
@@ -531,6 +565,9 @@ def merge_memories(
         remembered = store.remember(
             new_content,
             producer_id=memory_producer_id(agent_runtime),
+            client=client,
+            model=model,
+            session=agent_session,
             linked_memory_ids=list(distinct),
             metadata=replacement_meta,
             now=now,
@@ -558,8 +595,9 @@ def merge_memories(
             winner=winner,
             winner_created=winner_created,
             activate_winner=True,
-            runtime=agent_runtime,
+            runtime=client,
             session=agent_session,
+            model=model,
             evidence_refs=evidence_refs,
             evidence_ref_resolver=_resolve_corpus_evidence_ref,
             now=now,
@@ -585,6 +623,7 @@ def merge_memories(
 @mcp_tool_guard('revert_correction')
 def revert_correction(
     correction_id: str,
+    model: str | None,
     reason: str | None = None,
     ctx: Context | None = None,
 ) -> CorrectionPacket:
@@ -602,6 +641,8 @@ def revert_correction(
         correction_id: the correction id returned by `supersede_memory` or
             `merge_memories`, not a memory id. Inspect retained correction
             history if the original result is no longer available.
+        model: the exact name of the model making this change, or null
+            when unknown. Required; omission is an error.
         reason: optional note on why the correction is being undone.
 
     Returns: a confirmation with the restored target ids and whether a
@@ -624,6 +665,10 @@ def revert_correction(
         return _failed(packet, 'invalid_request', "correction_id must be a non-empty string.")
     packet = functools.partial(packet, correction_id=correction_id)
 
+    model, refusal = _admit_model(packet, model)
+    if refusal is not None:
+        return refusal
+
     store = get_context().memory_store()
     prepared = prepare_memory_action(
         MemoryActionIntent.REVERT,
@@ -636,13 +681,15 @@ def revert_correction(
     correction_id = prepared.correction_id
     packet = functools.partial(packet, correction_id=correction_id)
     agent_runtime, agent_session = extract_agent_attribution(ctx)
+    client = declared_client(agent_runtime)
 
     try:
         result = _revert_correction(
             store,
             correction_id,
-            runtime=agent_runtime,
+            runtime=client,
             session=agent_session,
+            model=model,
             reason=reason,
         )
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
@@ -664,6 +711,7 @@ def revert_correction(
 def annotate_memory(
     target_memory_id: str,
     content: str,
+    model: str | None,
     evidence_refs: list[str] | None = None,
     ctx: Context | None = None,
 ) -> AnnotationPacket:
@@ -689,6 +737,8 @@ def annotate_memory(
         target_memory_id: exact current owned or imported memory id returned
             by the read tools (e.g. `mem_abc123…` or `imp_abc123…`).
         content: ≤512-character additive note.
+        model: the exact name of the model making this change, or null
+            when unknown. Required; omission is an error.
         evidence_refs: optional exact related memory or corpus evidence ids.
             Omit when none are available; these references are supporting
             evidence, not additional annotation targets.
@@ -713,6 +763,10 @@ def annotate_memory(
     packet = functools.partial(packet, memory_id=target_memory_id)
     if not content or not isinstance(content, str):
         return _failed(packet, 'invalid_request', "content must be a non-empty annotation.")
+
+    model, refusal = _admit_model(packet, model)
+    if refusal is not None:
+        return refusal
 
     store = get_context().memory_store()
     prepared = prepare_memory_action(
@@ -742,6 +796,7 @@ def annotate_memory(
         ), refused=True)
 
     agent_runtime, agent_session = extract_agent_attribution(ctx)
+    client = declared_client(agent_runtime)
 
     try:
         annotate_record(
@@ -749,8 +804,9 @@ def annotate_memory(
             target_memory_id,
             content=content,
             evidence_refs=evidence_refs,
-            runtime=agent_runtime,
+            runtime=client,
             session=agent_session,
+            model=model,
             evidence_ref_resolver=_resolve_corpus_evidence_ref,
         )
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:

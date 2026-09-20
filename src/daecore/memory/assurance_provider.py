@@ -150,7 +150,7 @@ def inspect_memory_connection(
     correction_faults = 0
     corrections: dict[str, list[Any]] = {}
     reverted: set[str] = set()
-    annotation_events: dict[str, tuple[str, str, tuple[str, ...], str, str]] = {}
+    annotation_events: dict[str, tuple[str, str, tuple[str, ...], str | None, str | None, str]] = {}
     for _rowid, event in parsed_events:
         metadata = event.metadata or {}
         correction_id = metadata.get("correction_id")
@@ -172,7 +172,8 @@ def inspect_memory_connection(
                 event.record_id,
                 str(metadata.get("content") or ""),
                 tuple(metadata.get("evidence_refs") or ()),
-                str(metadata.get("runtime") or ""),
+                metadata["client"],
+                metadata["model"],
                 format_time(event.created_at),
             )
     for correction_id, events in corrections.items():
@@ -211,7 +212,8 @@ def inspect_memory_connection(
                     record.id,
                     annotation["content"],
                     tuple(annotation["evidence_refs"]),
-                    annotation["runtime"],
+                    annotation["client"],
+                    annotation["model"],
                     annotation["at"],
                 ):
                     correction_faults += 1

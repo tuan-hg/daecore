@@ -65,10 +65,10 @@ ALTERNATE_PHRASINGS_CAP = 32
 ANNOTATION_CONTENT_MAX = 512
 ANNOTATION_EVIDENCE_REFS_MAX = 32
 ANNOTATION_ENTRY_FIELDS = frozenset({
-    'event_id', 'content', 'evidence_refs', 'runtime', 'at',
+    'event_id', 'content', 'evidence_refs', 'client', 'model', 'at',
 })
 ANNOTATION_EVENT_FIELDS = frozenset({
-    'content', 'evidence_refs', 'runtime', 'session',
+    'content', 'evidence_refs', 'client', 'model', 'session',
 })
 
 
@@ -100,9 +100,12 @@ def _validate_annotation_content(raw: object) -> str:
     return raw
 
 
-def _validate_annotation_runtime(raw: object) -> str:
-    if type(raw) is not str or not raw.strip():
-        raise ValueError('annotation runtime must be a non-empty string')
+def _validate_attribution(raw: object, name: str) -> str | None:
+    """An observed client or declared model: exact trimmed text, or null."""
+    if raw is None:
+        return None
+    if type(raw) is not str or not raw.strip() or raw != raw.strip():
+        raise ValueError(f'annotation {name} must be null or trimmed non-empty text')
     return raw
 
 
@@ -112,7 +115,7 @@ def validate_annotation_entry(raw: object) -> dict[str, Any]:
     if not isinstance(raw, dict) or set(raw) != ANNOTATION_ENTRY_FIELDS:
         raise ValueError(
             'annotation entry must contain exactly event_id, content, '
-            'evidence_refs, runtime, and at'
+            'evidence_refs, client, model, and at'
         )
     require_canonical_kind(
         raw['event_id'],
@@ -121,7 +124,8 @@ def validate_annotation_entry(raw: object) -> dict[str, Any]:
     )
     _validate_annotation_content(raw['content'])
     _validate_annotation_refs(raw['evidence_refs'])
-    _validate_annotation_runtime(raw['runtime'])
+    _validate_attribution(raw['client'], 'client')
+    _validate_attribution(raw['model'], 'model')
     if (
         type(raw['at']) is not str
         or not raw['at']
@@ -140,11 +144,12 @@ def validate_annotation_event_metadata(raw: object) -> dict[str, Any]:
     if not isinstance(raw, dict) or set(raw) != ANNOTATION_EVENT_FIELDS:
         raise ValueError(
             'annotated event metadata must contain exactly content, '
-            'evidence_refs, runtime, and session'
+            'evidence_refs, client, model, and session'
         )
     _validate_annotation_content(raw['content'])
     _validate_annotation_refs(raw['evidence_refs'])
-    _validate_annotation_runtime(raw['runtime'])
+    _validate_attribution(raw['client'], 'client')
+    _validate_attribution(raw['model'], 'model')
     if raw['session'] is not None and (
         type(raw['session']) is not str or not raw['session'].strip()
     ):

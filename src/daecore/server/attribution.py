@@ -21,6 +21,7 @@ bucketing.
 """
 from __future__ import annotations
 
+import unicodedata
 import uuid as _uuid_mod
 
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
@@ -129,3 +130,49 @@ def _request_meta(ctx) -> dict | None:
     except (AttributeError, ValueError):
         return None
     return meta if isinstance(meta, dict) else None
+
+
+DECLARED_MODEL_MAX_CHARS = 200
+
+
+class InvalidModelDeclaration(ValueError):
+    """A caller declared an authoring model the write cannot record."""
+
+
+def declared_model(model: object) -> str | None:
+    """Normalize the caller-declared authoring model; ``None`` declares unknown.
+
+    This is provenance the caller asserts, not a verified fact: Daecore never
+    guesses a model from the client, the session, or its own serving models.
+    Spelling is preserved after trimming so distinct declarations stay
+    distinct attribution groups.
+    """
+    if model is None:
+        return None
+    if not isinstance(model, str):
+        raise InvalidModelDeclaration('model must be a string or null')
+    if any(unicodedata.category(char) == 'Cc' for char in model):
+        raise InvalidModelDeclaration('model must not contain control characters')
+    text = model.strip()
+    if not text:
+        raise InvalidModelDeclaration(
+            'model must name the authoring model, or be null when it is unknown'
+        )
+    if len(text) > DECLARED_MODEL_MAX_CHARS:
+        raise InvalidModelDeclaration(
+            f'model must be at most {DECLARED_MODEL_MAX_CHARS} characters'
+        )
+    return text
+
+
+def declared_client(agent_runtime: str | None) -> str | None:
+    """The MCP client name as the host declared it, or ``None`` for none.
+
+    The telemetry sentinel for a missing client never becomes a recorded
+    client, and neither does the generic producer subtype a write falls
+    back to; an unknown client is stored as null.
+    """
+    normalized = str(agent_runtime or '').strip()
+    if not normalized or normalized == _UNKNOWN_RUNTIME:
+        return None
+    return normalized

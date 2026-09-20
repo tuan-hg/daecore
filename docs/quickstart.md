@@ -259,7 +259,7 @@ through their dedicated source writers.
   together with the exact event its deadline runs from, and the typed events
   on that revision. A reference the serving state no longer carries fails
   explicitly rather than substituting similar text.
-- `remember(content)` —
+- `remember(content, model)` —
   write reusable generated memory under the Daecore home. Content is
   free-form; a classifier stamps the facet set
   (trap / decision / constraint / mechanism / procedure; observation
@@ -275,9 +275,9 @@ through their dedicated source writers.
   committed together with FULL durability; index projection may finish just
   afterward. Lock, disk, and fsync failures return explicit unpersisted-write
   errors.
-- `supersede_memory(target_memory_id, correction_reason, new_content?, evidence_refs?)` — hard-correct a wrong or stale generated memory: retire it (omit `new_content`) or replace it with corrected content. Reversible at any time via `revert_correction(correction_id)`.
-- `merge_memories(target_memory_ids, new_content, correction_reason, evidence_refs?)` — consolidate ≥2 duplicate or fragment memories into one corrected record (the N→1 sibling of supersede); one atomic, reversible correction.
-- `annotate_memory(target_memory_id, content, evidence_refs?)` — append attributed context when the original memory remains coherent. The note preserves the original body and does not change lifecycle, tier, or ranking.
+- `supersede_memory(target_memory_id, correction_reason, model, new_content?, evidence_refs?)` — hard-correct a wrong or stale generated memory: retire it (omit `new_content`) or replace it with corrected content. Reversible at any time via `revert_correction(correction_id, model)`.
+- `merge_memories(target_memory_ids, new_content, correction_reason, model, evidence_refs?)` — consolidate ≥2 duplicate or fragment memories into one corrected record (the N→1 sibling of supersede); one atomic, reversible correction.
+- `annotate_memory(target_memory_id, content, model, evidence_refs?)` — append attributed context when the original memory remains coherent. The note preserves the original body and does not change lifecycle, tier, or ranking.
 - `health()` and read-only `daecore://...` resources — status and
   inventory checks. `daecore://capabilities` is the content-free map of
   shipped capability families, positive and negative use boundaries, exact
@@ -285,6 +285,8 @@ through their dedicated source writers.
   availability. It does not duplicate CLI command spellings.
 - Index rebuild is an operator action through `daecore refresh`; it is not an
   MCP tool.
+
+All write tools require `model` explicitly. Use the exact model name you know, or `null` when unknown; do not infer it from the client name. Names are trimmed, preserve their spelling, and must be nonblank, free of control characters, and at most 200 characters. Omission and invalid declarations fail before a write. Read tools and CLI writes have no such requirement.
 
 **Result depth.** Recall selects up to 20 results from one relevance order.
 Without a matching qualified calibration, it returns up to five and says why.

@@ -37,7 +37,8 @@ def _payload() -> dict:
                 'event_id': 'evt_' + 'f6' * 32,
                 'content': f'An additive note quoting {QUOTED} verbatim.',
                 'evidence_refs': [ANNOTATION_LINK],
-                'runtime': 'test',
+                'client': 'test',
+                'model': None,
                 'at': '2026-09-01T00:00:00Z',
             }],
             'note': f'structural metadata naming {LINKED}',
@@ -111,7 +112,8 @@ def test_a_live_record_is_scrubbed_by_the_same_rule_as_its_payload() -> None:
                 'event_id': 'evt_' + 'f6' * 32,
                 'content': f'An additive note quoting {QUOTED} verbatim.',
                 'evidence_refs': [ANNOTATION_LINK],
-                'runtime': 'test',
+                'client': 'test',
+                'model': None,
                 'at': '2026-09-01T00:00:00Z',
             }],
             'note': f'structural metadata naming {LINKED}',
@@ -163,7 +165,8 @@ def test_an_event_is_scrubbed_in_reason_and_metadata_only() -> None:
         metadata={
             'content': f'An additive note quoting {QUOTED} verbatim.',
             'evidence_refs': [ANNOTATION_LINK],
-            'runtime': 'test',
+            'client': 'test',
+            'model': None,
             'session': None,
         },
     )
@@ -202,7 +205,8 @@ def test_an_older_reference_projection_converges_to_the_body_policy(
         metadata={
             'content': f'An additive note quoting {QUOTED} verbatim.',
             'evidence_refs': [ANNOTATION_LINK],
-            'runtime': 'test',
+            'client': 'test',
+            'model': None,
             'session': None,
         },
     )
@@ -211,7 +215,8 @@ def test_an_older_reference_projection_converges_to_the_body_policy(
             'event_id': event.event_id,
             'content': event.metadata['content'],
             'evidence_refs': [ANNOTATION_LINK],
-            'runtime': 'test',
+            'client': 'test',
+            'model': None,
             'at': format_time(at),
         }],
     }
