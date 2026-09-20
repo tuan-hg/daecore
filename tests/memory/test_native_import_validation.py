@@ -14,7 +14,10 @@ from daecore.memory.native_import import (
     NativeMemoryFile,
     NativeMemorySource,
 )
-from daecore.memory.native_import.mapping import _import_chunk
+from daecore.memory.native_import.mapping import (
+    _import_chunk,
+    assign_native_identities,
+)
 from daecore.memory.store import MemoryStore
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -48,6 +51,7 @@ def test_invalid_native_chunk_is_not_reported_as_oversize(tmp_path) -> None:
     ))
 
     try:
+        record_id, source_uid = assign_native_identities(source, item, [chunk], [])[chunk.index]
         accepted = _import_chunk(
             store,
             source,
@@ -58,6 +62,8 @@ def test_invalid_native_chunk_is_not_reported_as_oversize(tmp_path) -> None:
             '2026-09-07T00:00:00Z',
             report,
             None,
+            record_id=record_id,
+            source_uid=source_uid,
         )
 
         assert accepted is False

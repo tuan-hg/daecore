@@ -182,7 +182,7 @@ def test_readable_reconciles_require_two_distinct_epochs(tmp_path, monkeypatch):
     assert states[records[0].id].last_missing_epoch_id == 'test-epoch-2'
 
 
-def test_positive_file_removal_withdraws_and_reactivation_preserves_annotation(
+def test_positive_file_removal_keeps_old_annotations_historical_after_restoration(
     tmp_path,
     monkeypatch,
 ):
@@ -227,11 +227,16 @@ def test_positive_file_removal_withdraws_and_reactivation_preserves_annotation(
 
     records = MemoryStore(cfg).list_records(include_inactive=True)
     assert withdrawn.records_withdrawn == 1
-    assert restored.records_updated == 1
+    assert restored.records_imported == 1
+    assert restored.records_updated == 0
     assert restored.skipped_unchanged == 0
-    assert len(records) == 1
-    assert records[0].is_current
-    assert active_annotations(records[0])[0]['content'] == 'operator verified this note'
+    assert len(records) == 2
+    old, = [item for item in records if item.id == record.id]
+    current, = [item for item in records if item.is_current]
+    assert not old.is_current
+    assert current.id != old.id
+    assert active_annotations(current) == []
+    assert active_annotations(old)[0]['content'] == 'operator verified this note'
 
 
 def test_missing_source_directory_is_transient_and_preserves_annotations(
@@ -915,3 +920,66 @@ def test_sync_never_consents_a_genuinely_new_source(tmp_path, monkeypatch):
     assert not ni.consent_state()
     contents = {r.content for r in MemoryStore(cfg).list_records()}
     assert not any('beta rule' in c for c in contents)
+
+
+def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
+    tmp_path,
+    monkeypatch,
+):
+    """Disconnect revokes the source's text everywhere: a citation to a removed
+    mirror record goes with its quote, on the body, in notes, in correction
+    reasons and inside the immutable history, exactly as erasure does."""
+    from daecore.memory.citations import CitationInput
+    from daecore.memory.correction import annotate_record, supersede_record
+    from daecore.transfer.members import MEMBER_RECORD, MemberValidator
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text(
+        'The staging cluster uses port 3001.',
+        encoding='utf-8',
+    )
+    sources = discover_native_memory_sources(fake_home)
+    _grant_consent(*sources)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, sources, classifier=None)
+
+    store = MemoryStore(cfg)
+    (imported,) = [
+        record for record in store.list_records(include_inactive=True)
+        if record.origin_subtype == SOURCE_CODEX
+    ]
+    quote = imported.content
+    citing = store.remember(
+        'Our deployment notes agree with the mirrored host note.',
+        citations=(CitationInput(imported.id, target_quote=quote),),
+    ).record
+    annotate_record(
+        store, citing.id, content='Checked against the mirror.',
+        citations=(CitationInput(imported.id),),
+    )
+    stale = store.remember('The old interval was five seconds.').record
+    supersede_record(
+        store, stale.id, reason='corrected against the host note',
+        reason_citations=(CitationInput(imported.id, source_quote='corrected'),),
+    )
+    assert store.get(citing.id).citations and store.get(citing.id).metadata['annotations'][0]['citations']
+    store.close()
+
+    record_ids = native_mirror_record_ids(cfg, 'imported:codex')
+    _revoke_consent(next(source for source in sources if source.kind == SOURCE_CODEX))
+    assert remove_native_mirror(cfg, 'imported:codex', record_ids) == 1
+
+    after = MemoryStore(cfg)
+    owned = after.get(citing.id)
+    events = after.list_events()
+    after.close()
+    assert owned.citations == []
+    assert [note['citations'] for note in owned.metadata['annotations']] == [[]]
+    assert imported.id not in repr(owned.to_dict()) and quote not in repr(owned.to_dict())
+    for event in events:
+        assert event.record_id != imported.id
+        assert imported.id not in repr(event.to_dict()), event.to_dict()
+        assert quote not in repr(event.to_dict()), event.to_dict()
+    MemberValidator().observe(MEMBER_RECORD, owned.to_dict())

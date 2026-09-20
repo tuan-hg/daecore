@@ -782,6 +782,32 @@ class SqlcipherBackend:
             consent_key,
         )
 
+    def read_native_file_records(self, consent_key: str, source_path: str) -> list[MemoryRecord]:
+        """Read a source file's current and withdrawn identities through its index.
+
+        Withdrawn identities remain reserved. An unreadable or held member
+        refuses reconciliation instead of being mistaken for a new passage.
+        """
+        rows = self._connection().execute(
+            'SELECT r.id, r.payload, h.record_id AS held FROM record_queries q '
+            'JOIN records r ON r.id = q.id '
+            'LEFT JOIN record_holds h ON h.record_id = r.id '
+            "WHERE q.origin = 'imported' AND q.source_consent_key = ? "
+            'AND q.source_path = ? ORDER BY r.id',
+            (consent_key, source_path),
+        ).fetchall()
+        records = []
+        for row in rows:
+            record = None if row['held'] is not None else self._decode_or_hold(row)
+            if record is None:
+                raise MemoryStoreIntegrityError(
+                    f'native file reconciliation cannot read {row["id"]}; '
+                    'run `daecore doctor --verbose`'
+                )
+            records.append(record)
+        return records
+
+
     def preview_record_population(self) -> RecordPopulationPreview:
         """Decode readable rows without creating holds or mutating the store."""
         from daecore.memory.record_holds import decode_record

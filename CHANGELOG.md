@@ -92,6 +92,12 @@ Notable changes to Daecore are recorded here. The format follows
   it stale. The check now accepts either rendering the installing template
   could have written; an edited block is still reported as customized and
   left alone.
+- **Fixed: notes follow source refreshes (2026-09-20).** Heading-only
+  changes retain applicable notes and refresh surviving quote spans through
+  ordinary note-edit history. Body changes archive the former notes. Confirmed
+  deletion and restoration create a fresh attachment identity, preserving old
+  notes as history. Refreshes preserve concurrent note writes, reserve withdrawn
+  passage identities, and read matching records through a per-file index.
 - **Fixed: historical annotation snapshots (2026-09-19).**
   Historical recall replays annotation edits and withdrawals at the requested
   date, including a memory alone when no notes existed then.

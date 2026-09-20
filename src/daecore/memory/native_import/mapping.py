@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 from copy import deepcopy
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from daecore.evidence_identity import EvidenceKind, derive
 from daecore.memory.coordinate_runtime import (
@@ -107,8 +108,14 @@ def _import_file(
         return set(), False
     complete = True
     unchanged_before = report.skipped_unchanged
+    # Identity is decided for the WHOLE file before a single chunk is written:
+    # matching one chunk at a time cannot tell "this heading was renamed" from
+    # "this passage was deleted and another appeared".
+    identities = assign_native_identities(
+        source, item, chunks, _prior_mirrors_for_file(store, source, source_path),
+    )
     for chunk in chunks:
-        record_id = _native_record_id(source, item, chunk)
+        record_id, source_uid = identities[chunk.index]
         accepted = _import_chunk(
             store,
             source,
@@ -119,6 +126,8 @@ def _import_file(
             written_at,
             report,
             classifier,
+            record_id=record_id,
+            source_uid=source_uid,
         )
         if accepted:
             seen.add(record_id)
@@ -129,6 +138,15 @@ def _import_file(
         # read, parse, and compare for nothing new. Telemetry only.
         report.unchanged_replays += 1
     return seen, complete
+
+
+def _prior_mirrors_for_file(
+    store: MemoryStore,
+    source: NativeMemorySource,
+    source_path: str,
+) -> list[Any]:
+    """Current matches and reserved withdrawn identities for one source file."""
+    return store.backend.read_native_file_records(source.consent_key, source_path)
 
 
 def _parse_native_chunks(
@@ -227,6 +245,9 @@ def _import_chunk(
     written_at: str,
     report: NativeImportReport,
     classifier: FacetClassifier | None,
+    *,
+    record_id: str,
+    source_uid: str,
 ) -> bool:
     # Classify-only: the classifier is the sole source of an
     # imported record's routing facets — and therefore of its lifecycle tier,
@@ -251,23 +272,22 @@ def _import_chunk(
         else:
             report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
         return False
-    record_id = _native_record_id(source, item, chunk)
     t_compare = time.perf_counter()
     existing = store.get(record_id)
     prior = existing
-    # Identity and source bytes are sufficient to prove that this mirrored
-    # record is unchanged. Check them before model inference: a periodic sync
+    # Identity and passage bytes prove whether classification can be reused.
+    # Check them before model inference: a periodic sync
     # of stable native memories must be cheap and must not exercise an
     # accelerator merely to discard the result below.
     bytes_unchanged = bool(
         existing
         and existing.is_current
-        and existing.metadata.get('_daecore_content_hash') == content_hash
         and existing.metadata.get('_daecore_chunk_hash') == chunk.chunk_hash
         and existing.content == stored_content
     )
     if (
         bytes_unchanged
+        and existing.metadata.get('_daecore_content_hash') == content_hash
         and existing.metadata.get('_daecore_source_path') == source_path
         and existing.workspace_id == source.workspace_id
     ):
@@ -276,11 +296,9 @@ def _import_chunk(
         return True
     report.add_stage_ms('compare', (time.perf_counter() - t_compare) * 1000.0)
     if bytes_unchanged:
-        # Same bytes under a different local anchor or workspace attribution:
-        # one already-consented local source moved without changing content.
-        # Re-anchor its own mirror in place — same identity, same incarnation,
-        # and the classification it already carries — without touching the
-        # model. Transferred historical families never enter this import path.
+        # An unchanged passage may need a new file hash, anchor or workspace
+        # attribution. Preserve its incarnation and classification while
+        # updating that provenance; only changed passages need inference.
         routing_types = list(existing.content_types)
         facet_posteriors = dict(existing.facet_posteriors or {})
         classifier_version = existing.classifier_version
@@ -291,7 +309,6 @@ def _import_chunk(
             chunk.content, classifier,
         )
         report.add_stage_ms('classify', (time.perf_counter() - t_classify) * 1000.0)
-    source_uid = _native_source_uid(source, item, chunk)
     metadata = {
         'type': item.memory_type,
         '_daecore_provenance': source.provenance,
@@ -317,32 +334,6 @@ def _import_chunk(
         metadata['_daecore_parser_date'] = chunk.date
     if chunk.parser_type:
         metadata['_daecore_parser_type'] = chunk.parser_type
-    # Preserve operator-authored signal across a re-sync, bound to what each
-    # signal actually describes. The authorship chain binds to the record
-    # identity (who acted on this record), so it always carries forward.
-    # Annotations add context to a specific BODY, so they stay live only while
-    # that body is unchanged. When re-sync rewrites the content they move to
-    # the stale archive instead of silently qualifying text the caller never
-    # annotated, and instead of being dropped, so the note stays auditable.
-    if prior is not None:
-        from daecore.memory.correction import AUTHORS_KEY
-        prior_meta = prior.metadata or {}
-        _authors = deepcopy(prior_meta.get(AUTHORS_KEY))
-        if _authors:
-            metadata[AUTHORS_KEY] = _authors
-        _annotations = deepcopy(prior_meta.get(ANNOTATIONS_KEY) or [])
-        _stale = deepcopy(prior_meta.get(ANNOTATIONS_STALE_KEY) or [])
-        if prior.content == stored_content:
-            # ``prior`` came through the current record validator, so its live
-            # list already obeys the cap. Only the changed-body path combines
-            # two lists and therefore needs to take the newest capped tail.
-            if _annotations:
-                metadata[ANNOTATIONS_KEY] = _annotations
-        elif _annotations:
-            _stale.extend(_annotations)
-        if _stale:
-            metadata[ANNOTATIONS_STALE_KEY] = _stale[-ANNOTATIONS_CAP:]
-
     primary = primary_content_type(routing_types) or ContentType.OBSERVATION.value
     now = datetime.now(tz=UTC)
     # Imported records are mirrored projections: the external source owns
@@ -374,17 +365,26 @@ def _import_chunk(
         declared_types=[item.memory_type],
     )
     t_write = time.perf_counter()
-    _save_native_record(
-        store,
-        record,
-        event_type=MemoryEventType.CREATED,
-        reason=(
-            'native external memory imported'
-            if prior is None
-            else 'native external memory refreshed'
-        ),
-    )
-    report.add_stage_ms('write', (time.perf_counter() - t_write) * 1000.0)
+    from daecore.memory.citations import CitationError
+
+    try:
+        _save_native_record(
+            store,
+            record,
+            event_type=MemoryEventType.CREATED,
+            reason=(
+                'native external memory imported'
+                if prior is None
+                else 'native external memory refreshed'
+            ),
+        )
+    except CitationError as exc:
+        # Rebinding happens before commit. Keep the former body and notes,
+        # identify this source file, and let other imports make progress.
+        report.errors.append(f'{item.path}: {exc.code}: {exc}')
+        return False
+    finally:
+        report.add_stage_ms('write', (time.perf_counter() - t_write) * 1000.0)
     if prior is None:
         report.records_imported += 1
     else:
@@ -396,9 +396,26 @@ def _native_source_uid(
     source: NativeMemorySource,
     item: NativeMemoryFile,
     chunk: NativeMemoryChunk,
+    *,
+    occurrence: int = 0,
 ) -> str:
-    chunk_key = chunk.section_path or f'chunk:{chunk.index}'
-    key = f'{source.consent_key}\n{_source_relative_key(source, item)}\n{chunk_key}'
+    """Mint one mirror's source identity from the words it holds.
+
+    Position used to decide this -- the heading above the chunk, or its ordinal
+    when the file has no headings -- so renaming a heading or inserting a
+    paragraph minted a NEW identity for text that had not changed, and
+    everything aimed at the old one was orphaned. ``occurrence`` separates the
+    rare file that repeats a passage verbatim.
+
+    This mints; it does not re-derive. Once a mirror exists, re-sync decides
+    its identity by matching the file against stored state (see
+    :func:`assign_native_identities`), and the minted key is kept on the record
+    so its identity stays provable.
+    """
+    key = (
+        f'{source.consent_key}\n{_source_relative_key(source, item)}\n'
+        f'{chunk.chunk_hash}\n{occurrence}'
+    )
     return 'native:' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:32]
 
 
@@ -406,9 +423,154 @@ def _native_record_id(
     source: NativeMemorySource,
     item: NativeMemoryFile,
     chunk: NativeMemoryChunk,
+    *,
+    occurrence: int = 0,
 ) -> str:
-    key = _native_source_uid(source, item, chunk)
+    key = _native_source_uid(source, item, chunk, occurrence=occurrence)
     return derive(EvidenceKind.IMPORTED, key)
+
+
+def body_signal(content: str, *, title: str | None = None) -> str:
+    """One passage's words with its own heading removed.
+
+    A section parser emits the heading as part of the body it produces, so
+    renaming a heading changes the chunk's words as well as its position --
+    every positional and content signal at once. What is left underneath is
+    what recognises "same passage, new heading", which is the edit that used to
+    orphan a mirror and everything attached to it.
+    """
+    text = (content or '').replace('\r\n', '\n')
+    # Paragraph chunks prepend the title, optionally followed by the source
+    # description. Ignore the title frame, but retain the description as body
+    # evidence: changing that field is more than renaming a heading.
+    description = ''
+    if title and text.startswith(title + '\n\n'):
+        text = text[len(title) + 2:]
+    elif title and text.startswith(title + ' — '):
+        lead, separator, body = text.partition('\n\n')
+        if separator:
+            description = lead[len(title) + 3:]
+            text = body
+    first, _, rest = text.partition('\n')
+    # Match the parser's actual heading shape; hashtags and seven-hash lines
+    # are ordinary body text and cannot disappear from this comparison.
+    if re.fullmatch(r'#{1,6} .+', first):
+        text = rest
+    return hashlib.sha256((description + '\0' + text.strip()).encode('utf-8')).hexdigest()
+
+
+def assign_native_identities(
+    source: NativeMemorySource,
+    item: NativeMemoryFile,
+    chunks: list[NativeMemoryChunk],
+    prior: list[Any],
+) -> dict[int, tuple[str, str]]:
+    """Decide which stored mirror each parsed chunk IS, before anything writes.
+
+    Four matches, strongest first:
+
+    * same heading -- the passage was edited where it stands;
+    * same words -- the passage moved, heading and all;
+    * same words with its heading removed -- the heading was renamed, which a
+      section parser expresses by changing the body it emits, so every other
+      signal moves at once;
+    * same position in a file whose shape did not change -- a parser that
+      emits one chunk per FILE has no heading and no stable words to match on,
+      and its single chunk is the file.
+
+    Anything left over is genuinely new and mints a fresh identity; anything
+    stored and unclaimed falls to the ordinary withdrawal path.
+
+    Only current mirrors are matched. Withdrawn identities are reserved, so
+    a restored passage cannot reactivate the deleted passage's attachments.
+
+    Ties break on the nearest stored position, so a file that repeats a
+    passage keeps its copies in the order they were already in.
+    """
+    claimed: set[str] = set()
+    assigned: dict[int, tuple[str, str]] = {}
+    reserved = {record.id for record in prior}
+    current = [record for record in prior if record.is_current]
+    positions = {record.id: (record.metadata or {}).get('_daecore_chunk_index') for record in current}
+    positions = {key: value for key, value in positions.items() if type(value) is int and value >= 0}
+
+    def _identity(record: Any) -> tuple[str, str]:
+        claimed.add(record.id)
+        return record.id, str((record.metadata or {}).get(IMPORTED_SOURCE_UID_KEY) or '')
+
+    def _nearest(candidates: list[Any], index: int) -> Any | None:
+        open_ones = [record for record in candidates if record.id not in claimed]
+        if not open_ones:
+            return None
+        return min(
+            open_ones,
+            key=lambda record: (
+                abs(positions[record.id] - index) if record.id in positions else float('inf'),
+                record.id,
+            ),
+        )
+
+    by_section: dict[str, list[Any]] = {}
+    by_words: dict[str, list[Any]] = {}
+    by_body: dict[str, list[Any]] = {}
+    for record in current:
+        metadata = record.metadata or {}
+        section = metadata.get('_daecore_parser_section_path')
+        if isinstance(section, str) and section:
+            by_section.setdefault(section, []).append(record)
+        words = metadata.get('_daecore_chunk_hash')
+        if isinstance(words, str) and words:
+            by_words.setdefault(words, []).append(record)
+        by_body.setdefault(body_signal(
+            record.content, title=metadata.get('_daecore_parser_title'),
+        ), []).append(record)
+
+    for lookup, key_of in (
+        (by_section, lambda chunk: chunk.section_path),
+        (by_words, lambda chunk: chunk.chunk_hash),
+        (by_body, lambda chunk: body_signal(chunk.content, title=chunk.title)),
+    ):
+        for chunk in chunks:
+            if chunk.index in assigned:
+                continue
+            key = key_of(chunk)
+            if not key:
+                continue
+            match = _nearest(lookup.get(key, []), chunk.index)
+            if match is not None:
+                assigned[chunk.index] = _identity(match)
+
+    if len(current) == len(chunks):
+        # The file still has the shape it had. A whole-file parser's chunk
+        # carries no heading and its words change with any edit, so position
+        # is the only thing tying the new version to the old -- and while the
+        # count holds, position is exactly what it used to mean.
+        by_position = {
+            positions[record.id]: record for record in current if record.id in positions
+        }
+        for chunk in chunks:
+            if chunk.index in assigned:
+                continue
+            match = by_position.get(chunk.index)
+            if match is not None and match.id not in claimed:
+                assigned[chunk.index] = _identity(match)
+
+    minted: dict[str, int] = {}
+    for chunk in chunks:
+        if chunk.index in assigned:
+            continue
+        occurrence = minted.get(chunk.chunk_hash, 0)
+        record_id = _native_record_id(source, item, chunk, occurrence=occurrence)
+        while record_id in reserved:
+            occurrence += 1
+            record_id = _native_record_id(source, item, chunk, occurrence=occurrence)
+        minted[chunk.chunk_hash] = occurrence + 1
+        reserved.add(record_id)
+        assigned[chunk.index] = (
+            record_id,
+            _native_source_uid(source, item, chunk, occurrence=occurrence),
+        )
+    return assigned
 
 
 def _source_relative_key(
@@ -435,11 +597,113 @@ def _save_native_record(
     # call ``validate_record`` here to keep enum-membership + temporal-ordering
     # invariants enforced consistently across all write entrypoints.
     from daecore.memory.validation import validate_record
-    validate_record(record)
     with store._locked():
+        # Classification runs outside this lock. Read attachments again here
+        # so an annotation written during inference cannot be overwritten.
+        prior = store.get(record.id)
+        if prior is None and store.backend.record_exists(record.id):
+            from daecore.memory.backend_errors import MemoryStoreIntegrityError
+
+            raise MemoryStoreIntegrityError(
+                f'native refresh cannot replace unreadable record {record.id}'
+            )
+        # Source classification and lock admission may span a newer note write.
+        # Sample the commit clock here and use the same chronological guard as
+        # other changes; never append a note version before the one it replaces.
+        record.updated_at = datetime.now(tz=UTC)
+        if prior is None:
+            record.created_at = record.updated_at
+        else:
+            store.backend.require_write_time([record.id], record.updated_at)
+        note_events = _preserve_native_notes(record, prior) if prior is not None else []
+        validate_record(record)
         store._backend.commit_correction([record], [MemoryEvent(
             record_id=record.id,
             event_type=event_type,
             created_at=record.updated_at,
             reason=reason,
-        )])
+        ), *note_events])
+
+
+def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord) -> list[MemoryEvent]:
+    """Carry current authorship and keep notes tied to the text they describe."""
+    from daecore.memory.correction import AUTHORS_KEY
+
+    metadata = record.metadata
+    authors = deepcopy((prior.metadata or {}).get(AUTHORS_KEY))
+    if authors:
+        metadata[AUTHORS_KEY] = authors
+    stale = deepcopy((prior.metadata or {}).get(ANNOTATIONS_STALE_KEY) or [])
+    active = []
+    events = []
+    unchanged = prior.content == record.content
+    same_body = body_signal(
+        prior.content, title=(prior.metadata or {}).get('_daecore_parser_title'),
+    ) == body_signal(record.content, title=metadata.get('_daecore_parser_title'))
+    for note in deepcopy((prior.metadata or {}).get(ANNOTATIONS_KEY) or []):
+        if unchanged:
+            active.append(note)
+        elif same_body:
+            refreshed, event = _refresh_native_note(note, record)
+            (active if refreshed is not None else stale).append(refreshed if refreshed is not None else note)
+            if event is not None:
+                events.append(event)
+        else:
+            stale.append(note)
+    if active:
+        metadata[ANNOTATIONS_KEY] = active
+    if stale:
+        metadata[ANNOTATIONS_STALE_KEY] = stale[-ANNOTATIONS_CAP:]
+    return events
+
+
+def _refresh_native_note(
+    note: dict[str, Any], record: MemoryRecord,
+) -> tuple[dict[str, Any] | None, MemoryEvent | None]:
+    """Retain a note only while its parent quotes still locate, recording any rebind."""
+    from daecore.memory.annotations import build_note_entry
+    from daecore.memory.citations import (
+        CitationError,
+        quote_span,
+        rebind_note_citation_entries,
+        record_binding,
+    )
+    from daecore.memory.schema import annotation_revision, memory_event_id
+
+    entries = []
+    for citation in note.get('citations') or []:
+        if citation['target_id'] != record.id:
+            entries.append(citation)
+            continue
+        quote = citation['target_quote']
+        if quote is not None:
+            try:
+                span = quote_span(record.content, quote, role='target_quote')
+            except CitationError:
+                return None, None
+        elif citation['target_binding']['passage_content_hash'] != record.metadata['_daecore_chunk_hash']:
+            return None, None
+        else:
+            span = None
+        entries.append({**citation, 'target_span': span, 'target_binding': record_binding(record)})
+    if entries == note['citations']:
+        return note, None
+    event_id = memory_event_id()
+    revision = annotation_revision(event_id)
+    entries = rebind_note_citation_entries(
+        entries, annotation_event_id=note['event_id'], revision=revision, content=note['content'],
+    )
+    # This is an internal binding refresh, not a new claim from the original
+    # author. Their attribution and the prior exact binding remain in history.
+    event = MemoryEvent(
+        record_id=record.id, event_type=MemoryEventType.ANNOTATION_EDITED,
+        event_id=event_id, created_at=record.updated_at,
+        reason='annotation citations rebound after a source heading change',
+        metadata={'annotation_event_id': note['event_id'], 'revision': revision,
+                  'previous_revision': note['revision'], 'content': note['content'],
+                  'citations': entries, 'client': None, 'model': None, 'session': None},
+    )
+    return build_note_entry(
+        event_id=note['event_id'], revision=revision, content=note['content'],
+        citations=entries, at=record.updated_at, client=None, model=None,
+    ), event

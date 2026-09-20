@@ -7,6 +7,7 @@ historic false skips in native-import audit runs.
 """
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -209,7 +210,10 @@ def test_import_persists_provenance_attribution_and_type_mapping(tmp_path, monke
     fake_home = _wire_home(monkeypatch, tmp_path)
     claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
     claude_memory.mkdir(parents=True)
-    (claude_memory / 'feedback_rules.md').write_text('Always use exact decimals.', encoding='utf-8')
+    source_file = claude_memory / 'feedback_rules.md'
+    source_file.write_text('Always use exact decimals.', encoding='utf-8')
+    written = datetime(2020, 1, 2, tzinfo=UTC)
+    os.utime(source_file, (written.timestamp(), written.timestamp()))
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     cfg = _config(tmp_path)
@@ -238,17 +242,13 @@ def test_import_persists_provenance_attribution_and_type_mapping(tmp_path, monke
     assert record.classifier_version == 'test-clf'
     assert record.schema_version == MEMORY_SCHEMA_VERSION
     assert record.is_current
+    assert record.created_at is not None
     assert record.metadata['_daecore_provenance'] == 'imported:claude-code'
     assert record.metadata['_daecore_imported_prefix'] == 'feedback'
     assert record.metadata['_daecore_source_path'].endswith('feedback_rules.md')
-    # The write time recency browsing orders on is the file's own, not the
-    # instant of this import.
-    written = datetime.fromtimestamp(
-        (claude_memory / 'feedback_rules.md').stat().st_mtime, tz=UTC,
-    ).replace(microsecond=0)
-    assert record.metadata[SOURCE_WRITTEN_AT_KEY] == (
-        written.isoformat().replace('+00:00', 'Z')
-    )
+    # Source modification time remains exact provenance, separate from import time.
+    assert record.metadata[SOURCE_WRITTEN_AT_KEY] == written.isoformat().replace('+00:00', 'Z')
+    assert record.created_at > written
 
 
 def test_import_degrades_to_observation_without_classifier(tmp_path, monkeypatch):
@@ -1247,12 +1247,10 @@ def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch
         assert (rebuilt.metadata or {}).get(AUTHORS_KEY)  # lineage carried
 
 
-def test_resync_preserves_annotations_when_the_body_is_unchanged(
+def test_resync_of_a_withdrawn_record_keeps_its_old_annotations_historical(
     tmp_path, monkeypatch,
 ):
-    """A rebuild that does NOT change the body (here: reactivation of an
-    archived record) keeps operator annotations live — the judgment still
-    describes exactly the text it was attached to."""
+    """The same body after withdrawal gets a fresh identity without the old notes."""
     from daecore.memory.annotations import active_annotations
     from daecore.memory.correction import annotate_record
 
@@ -1273,19 +1271,21 @@ def test_resync_preserves_annotations_when_the_body_is_unchanged(
         content='operator verified this note',
     )
 
-    # Close the record so an identical source takes the rebuild path.
+    # The old occurrence is closed; an identical source starts a fresh one.
     archived = store.get(record.id)
     archived.invalid_at = datetime.now(tz=UTC)
     set_exact_record_state(store, [archived])
     refreshed = discover_native_memory_sources(fake_home)[0]
     import_native_memory_sources(cfg, [refreshed])
 
-    rebuilt = MemoryStore(cfg).get(record.id)
-    assert rebuilt.content == 'raw_memories\n\nFirst raw memory.'  # body unchanged
-    assert rebuilt.is_current  # the rebuild happened
-    annotations = active_annotations(rebuilt)
-    assert len(annotations) == 1  # judgment still live on the judged text
-    assert annotations[0]['content'] == 'operator verified this note'
+    records = MemoryStore(cfg).list_records(include_inactive=True)
+    old = next(item for item in records if item.id == record.id)
+    (restored,) = [item for item in records if item.is_current]
+    assert restored.id != old.id
+    assert restored.content == old.content == 'raw_memories\n\nFirst raw memory.'
+    assert not old.is_current
+    assert active_annotations(restored) == []
+    assert [note['content'] for note in active_annotations(old)] == ['operator verified this note']
 
 
 def test_install_style_import_does_not_rewrite_unchanged_scan_receipt(

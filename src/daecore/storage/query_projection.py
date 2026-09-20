@@ -130,6 +130,8 @@ QUERY_INDEX_DDL = (
     'CREATE INDEX IF NOT EXISTS idx_records_consent ON record_queries(origin, source_consent_key, id)',
     'CREATE INDEX IF NOT EXISTS idx_events_activity ON event_activity(activity_at DESC, activity_record_id DESC, rowid DESC)',
     'CREATE INDEX IF NOT EXISTS idx_events_activity_record ON event_activity(activity_record_id, activity_at DESC, rowid DESC)',
+    # Match one imported file without walking its provider's entire population.
+    'CREATE INDEX IF NOT EXISTS idx_records_source_file ON record_queries(source_consent_key, source_path, id)',
 )
 
 QUERY_TABLES = frozenset({
