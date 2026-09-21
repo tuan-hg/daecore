@@ -187,7 +187,7 @@ record = MemoryRecord(
     content_type='mechanism',
 )
 backend = SqlcipherBackend(memory_dir, b'q' * 32)
-if mode == 'commit':
+if mode in {'commit', 'classify'}:
     event = MemoryEvent(
         record_id=record.id,
         event_type=MemoryEventType.CREATED,
@@ -198,7 +198,7 @@ if mode == 'commit':
         INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
         initiator=Initiator.INTERNAL,
     ):
-        backend.commit_remember(record, event)
+        backend.commit_remember(record, event, classify=mode == 'classify')
 elif mode == 'uncommitted':
     conn = backend._connection()
     conn.execute('BEGIN IMMEDIATE')
@@ -337,10 +337,11 @@ def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path, writer
     assert backend.pending_projection() == pending
 
 
-def test_acknowledged_remember_survives_abrupt_process_exit(tmp_path) -> None:
+@pytest.mark.parametrize('mode', ['commit', 'classify'])
+def test_acknowledged_remember_survives_abrupt_process_exit(tmp_path, mode) -> None:
     memory_dir = tmp_path / 'memory'
 
-    child = _run_abrupt_writer(memory_dir, 'commit')
+    child = _run_abrupt_writer(memory_dir, mode)
 
     assert child.returncode == 0, child.stderr
     assert child.stdout.strip() == 'ACK'
@@ -353,6 +354,13 @@ def test_acknowledged_remember_survives_abrupt_process_exit(tmp_path) -> None:
     assert [item.record_id for item in reopened.pending_projection()] == [
         record_id,
     ]
+    (stage,) = reopened.pending_projection()
+    assert stage.op == ('classify' if mode == 'classify' else 'upsert')
+    if mode == 'classify':
+        record = reopened.get_record(record_id)
+        assert (stage.incarnation_id, stage.content_revision) == (
+            record.incarnation_id, record.correction_revision_identity)
+    reopened.close()
 
 
 def test_abrupt_exit_cannot_publish_an_uncommitted_partial_write(tmp_path) -> None:
@@ -372,7 +380,7 @@ def test_commit_remember_rolls_back_everything_on_fault(tmp_path, monkeypatch) -
     backend = _backend(tmp_path)
     record = _record()
 
-    def fail(_conn, _record_id, _op):
+    def fail(_conn, _record_id, _op, **_stage):
         raise RuntimeError('fault after record/event')
 
     monkeypatch.setattr(backend, '_enqueue_projection_core', fail)
@@ -579,7 +587,7 @@ def test_idle_outbox_poll_does_not_admit_or_trace_an_operation(monkeypatch) -> N
     from daecore.memory.projection_outbox import OutboxDrainer
 
     class EmptyBackend:
-        def pending_projection(self, *, limit=None, max_attempts=None):
+        def pending_projection(self, *, limit=None, max_attempts=None, include_held_classification=True):
             assert limit == 1
             assert max_attempts is not None
             return []
@@ -663,7 +671,7 @@ def test_query_withdrawal_replays_after_cleanup_commit_before_ack() -> None:
     result_id = corp_ref('withdrawal-replay')
 
     class EmptyBackend:
-        def pending_projection(self, *, limit=None, max_attempts=None):
+        def pending_projection(self, *, limit=None, max_attempts=None, include_held_classification=True):
             return []
 
     class CrashOnceJournal:
@@ -754,7 +762,7 @@ def test_idle_query_withdrawal_probe_is_rate_limited() -> None:
     from daecore.memory.projection_outbox import OutboxDrainer
 
     class EmptyBackend:
-        def pending_projection(self, *, limit=None, max_attempts=None):
+        def pending_projection(self, *, limit=None, max_attempts=None, include_held_classification=True):
             return []
 
     class EmptyJournal:

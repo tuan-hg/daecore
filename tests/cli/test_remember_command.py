@@ -10,7 +10,11 @@ import pytest
 
 from daecore.cli import exit_codes
 from daecore.cli.memory_commands import remember as command
-from daecore.memory.remember import RememberDisposition, RememberWriteResult
+from daecore.memory.remember import (
+    ClassificationState,
+    RememberDisposition,
+    RememberWriteResult,
+)
 from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
 from tests._helpers.records import make_record
 
@@ -125,6 +129,7 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
     result = RememberWriteResult(
         record,
         disposition,
+        ClassificationState.PENDING,
     )
 
     command._render_success(result, json_mode=False)
@@ -140,6 +145,8 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
     assert payload['disposition'] == disposition.value
     assert payload['workspace_id'] is None
     assert payload['origin_subtype'] == 'cli'
+    assert payload['classification'] == 'pending' and 'completes in the background' in human
+    assert payload['schema_version'] == 2
     assert payload['ok'] is True
 
 
@@ -158,6 +165,7 @@ def test_command_stamps_cli_provenance_and_returns_the_typed_result(
             return RememberWriteResult(
                 record,
                 RememberDisposition.CREATED,
+                ClassificationState.COMPLETE,
             )
 
         def close(self):
@@ -271,7 +279,7 @@ def test_post_commit_close_failure_remains_a_typed_success(monkeypatch, capsys) 
             pass
 
         def remember(self, _content, **_kwargs):
-            return RememberWriteResult(record, RememberDisposition.CREATED)
+            return RememberWriteResult(record, RememberDisposition.CREATED, ClassificationState.COMPLETE)
 
         def close(self):
             raise ValueError('synthetic close failure')

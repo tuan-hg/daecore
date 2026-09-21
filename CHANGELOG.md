@@ -92,6 +92,11 @@ Notable changes to Daecore are recorded here. The format follows
   it stale. The check now accepts either rendering the installing template
   could have written; an edited block is still reported as customized and
   left alone.
+- **Changed: durable memory acknowledgment (2026-09-20).** Remember returns
+  the canonical memory ID after saving the record and resolving duplicates.
+  First classification and search publication then run through the durable
+  outbox. Inspection reports pending, complete, or unavailable classification;
+  retries preserve newer edits and do not delay retirement or erasure.
 - **Fixed: notes follow source refreshes (2026-09-20).** Heading-only
   changes retain applicable notes and refresh surviving quote spans through
   ordinary note-edit history. Body changes archive the former notes. Confirmed

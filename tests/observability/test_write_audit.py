@@ -18,7 +18,7 @@ def _rows(home: Path) -> list[dict]:
     ]
 
 
-def test_write_audit_tools_are_the_five_public_write_tools() -> None:
+def test_write_audit_tools_are_the_six_public_write_tools() -> None:
     """The set is derived from the operation registry; this pins what the
     registry currently says so a mutating entrypoint cannot appear or vanish
     from the audit unnoticed."""
@@ -30,6 +30,7 @@ def test_write_audit_tools_are_the_five_public_write_tools() -> None:
         'merge_memories',
         'annotate_memory',
         'revert_correction',
+        'update_citations',
     })
 
 

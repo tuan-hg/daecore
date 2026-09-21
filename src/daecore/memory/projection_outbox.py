@@ -358,6 +358,7 @@ class OutboxDrainer:
         remove: Callable[[str], None],
         withdrawal_journal: IndexQueryWithdrawalJournal | None = None,
         withdraw_results: Callable[[tuple[str, ...]], None] | None = None,
+        classify: Callable | None = None,
         poll_seconds: float = 0.3,
     ) -> None:
         if (withdrawal_journal is None) != (withdraw_results is None):
@@ -367,6 +368,9 @@ class OutboxDrainer:
         self.backend = backend
         self.project = project
         self.remove = remove
+        # The callback owns the fenced canonical commit on the worker's
+        # independent connection, serialized with foreground writes.
+        self.classify = classify
         self.withdrawal_journal = withdrawal_journal
         self.withdraw_results = withdraw_results
         self.poll_seconds = max(0.01, float(poll_seconds))
@@ -412,11 +416,19 @@ class OutboxDrainer:
         if time.monotonic() < self._schema_retry_at:
             return 0
         completed = 0
+        from daecore.memory.backend_errors import MemoryWriteTimeError
+        from daecore.memory.deferred_classification import ClassificationDeferred
+
         for item in self.backend.pending_projection(
-            limit=limit, max_attempts=max_attempts,
+            limit=limit, max_attempts=max_attempts, include_held_classification=False,
         ):
             try:
-                if item.op == 'delete':
+                if item.op == 'classify':
+                    if self.classify is None:
+                        raise ClassificationDeferred('no classification worker is configured')
+                    # Completion owns its atomic stage-to-publication handoff.
+                    self.classify(item)
+                elif item.op == 'delete':
                     self.remove(item.record_id)
                 else:
                     record = self.backend.get_record(item.record_id)
@@ -424,13 +436,32 @@ class OutboxDrainer:
                         self.remove(item.record_id)
                     else:
                         self.project(record)
-                self.backend.complete_projection(item.seq)
+                if item.op != 'classify':
+                    self.backend.complete_projection(item.seq)
                 completed += 1
             except ProjectionDeferred:
                 break
+            except (ClassificationDeferred, MemoryWriteTimeError) as exc:
+                # A hold or regressed clock says nothing about whether the
+                # body classifies; retain the stage without spending retries.
+                try:
+                    self.backend.record_projection_failure(
+                        item.seq, str(exc), spend_attempt=False,
+                    )
+                except Exception as record_exc:
+                    print(
+                        'daecore: could not record deferred classification for '
+                        f'outbox seq {item.seq}: {record_exc}',
+                        file=sys.stderr,
+                    )
+                continue
             except Exception as exc:  # noqa: BLE001 — retry is the contract
                 from daecore.inference.model.registry import (
                     ModelStagingInProgress,
+                )
+                from daecore.memory.access_lock import StoreAccessBusyError
+                from daecore.memory.backend_errors import (
+                    MemoryStoreLockTimeout,
                 )
                 from daecore.security.key_material import (
                     KeyMaterialUnavailableError,
@@ -441,8 +472,10 @@ class OutboxDrainer:
                 from daecore.storage.index_key import IndexKeyUnavailable
 
                 # Conditions that say nothing about this record: publication
-                # contention, an unavailable index key, and a model bundle
-                # mid-staging are store-wide and transient. The attempt budget
+                # contention, an unavailable index key, a model bundle
+                # mid-staging, and the canonical writer lock another writer,
+                # a backup or an erasure holds (a classification stage
+                # commits under it) are store-wide and transient. The attempt budget
                 # exists to identify a record whose own content cannot
                 # project, so only record-specific failures may spend it —
                 # otherwise a locked keychain (or a multi-minute embedder
@@ -453,7 +486,9 @@ class OutboxDrainer:
                     GenerationLeaseHeldError
                     | IndexKeyUnavailable
                     | KeyMaterialUnavailableError
-                    | ModelStagingInProgress,
+                    | MemoryStoreLockTimeout
+                    | ModelStagingInProgress
+                    | StoreAccessBusyError,
                 ):
                     break
                 if _is_index_schema_drift(exc):
@@ -545,6 +580,7 @@ class OutboxDrainer:
             if self.backend.pending_projection(
                 limit=1,
                 max_attempts=MAX_PROJECTION_ATTEMPTS,
+                include_held_classification=False,
             ):
                 return True
             if (

@@ -71,11 +71,12 @@ def test_content_above_the_real_ceiling_is_refused_without_a_write():
     assert get_context().memory_store().list_records(include_inactive=True) == []
 
 
-def test_success_is_compact_and_names_unavailable_classification():
+def test_success_is_compact_and_names_pending_classification():
     packet = write('A coherent decision ' * 80, 'Codex CLI')
     assert packet['outcome'] == 'created'
     body = json.dumps(packet)
-    assert 'classification_unavailable' in body and 'daecore memory reclassify' in body
+    assert 'classification_pending' in body and 'reclassify' not in body
+    assert get_context().memory_store().backend.has_pending_classification(packet['id'])
     for absent in ('lifecycle', 'classification', 'async', 'WAL', 'recall shows the first', 'length:'):
         assert absent not in packet
     assert 'recall shows the first' not in body and 'length:' not in body
@@ -180,3 +181,34 @@ def test_local_write_clock_refusal_is_explicit_and_leaves_no_partial_records(ope
     assert not result['ok'] and result['outcome'] == 'refused' and result['code'] == 'write_time_before_state'
     assert result['retryable'] is False
     assert ([record.to_dict() for record in store.list_records()], len(store.list_events())) == before
+
+
+@pytest.mark.parametrize('operation', ['supersede', 'merge'])
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_replacement_classification_between_commits_does_not_look_like_clock_skew(monkeypatch, operation):
+    from daecore.server.tools import correction
+    from tests._helpers.classification import FakeClassifier
+
+    store = get_context().memory_store()
+    target = store.remember('The original observation.').record
+    peer = store.remember('Another observation.').record
+    remember = store.remember
+
+    def remember_then_classify(*args, **kwargs):
+        result = remember(*args, **kwargs)
+        stage = next(item for item in store.backend.pending_projection()
+                     if item.record_id == result.record.id and item.op == 'classify')
+        assert store.complete_classification(stage, FakeClassifier().classify(result.record.content)) == 'stamped'
+        return result
+
+    monkeypatch.setattr(store, 'remember', remember_then_classify)
+    kwargs = {'model': 'test-model', 'correction_reason': 'Correct the observations.',
+              'new_content': 'A corrected observation.'}
+    if operation == 'supersede':
+        result = correction.supersede_memory(target_memory_id=target.id, **kwargs)
+    else:
+        result = correction.merge_memories(target_memory_ids=[target.id, peer.id], **kwargs)
+    packet = json.loads(text_of(result))
+    assert packet['ok'], packet
+    assert store.get(packet['id']).is_current
+    assert not store.get(target.id).is_current

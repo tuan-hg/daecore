@@ -182,8 +182,7 @@ def remember(
 
 def _remember_result(outcome):
     """One projection of a committed write into its compact agent response."""
-    from daecore.memory.remember import RememberDisposition
-    from daecore.memory.schema import has_complete_facet_stamp
+    from daecore.memory.remember import ClassificationState, RememberDisposition
     from daecore.server.notices import tool_notices
 
     stored = outcome.record
@@ -195,8 +194,9 @@ def _remember_result(outcome):
     if outcome.workspace_id is None:
         notices.append({'code': 'workspace_unattributed', 'message':
                         'Saved without workspace attribution; the request directory is not registered.'})
-    if not has_complete_facet_stamp(stored.content_types, stored.facet_posteriors,
-                                    stored.classifier_version, stored.tau_version):
+    if outcome.classification is ClassificationState.PENDING:
+        notices.extend(tool_notices(['classification_pending']))
+    elif outcome.classification is ClassificationState.UNAVAILABLE:
         notices.append({'code': 'classification_unavailable', 'message':
                         'Memory saved without current classification. Run daecore memory reclassify to repair it.'})
     from daecore.memory.citations import citations_revision_for

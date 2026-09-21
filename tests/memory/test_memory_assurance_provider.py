@@ -380,6 +380,34 @@ def test_memory_lifecycle_deep_validator_faults_citation_history_drift(drift) ->
     connection.close()
 
 
+def test_a_classify_obligation_naming_no_record_is_a_projection_fault() -> None:
+    """A deferred classification whose record vanished is drift, like a stale upsert.
+
+    A stage bound to a record that is merely retired is a legitimate
+    transient: the completion retires it. A stage naming a record the
+    store no longer holds at all is orphaned work, even if a later drain
+    clears it.
+    """
+    from daecore.memory.assurance_provider import inspect_memory_connection
+
+    connection = _connection_with_record()
+    connection.execute(
+        "INSERT INTO projection_outbox(record_id, op, enqueued_at, incarnation_id, content_revision) "
+        "SELECT id, 'classify', '2026-08-14T12:00:00Z', incarnation_id, correction_revision_identity "
+        "FROM records WHERE id=?",
+        (_ASSURANCE_ID,),
+    )
+    healthy = inspect_memory_connection(
+        connection, record_count=1, projection_outbox_count=1,
+    )
+    assert healthy.projection_faults == 0, 'a stage on a present record is not drift'
+
+    connection.execute('DELETE FROM records WHERE id = ?', (_ASSURANCE_ID,))
+    orphaned = inspect_memory_connection(
+        connection, record_count=0, projection_outbox_count=1,
+    )
+    assert orphaned.projection_faults == 1
+    connection.close()
 
 
 @pytest.mark.parametrize('field,value', [('client', None), ('client', 'other-client'), ('model', 'other-model')])

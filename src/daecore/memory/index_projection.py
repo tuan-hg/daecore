@@ -259,6 +259,11 @@ def converge_projection(
         if not _projection_matches(record, indexed.get(record_id), dimensions=dimensions):
             store.backend.enqueue_projection(record_id)
     for record_id in indexed.keys() - expected.keys():
+        if store.backend.has_pending_classification(record_id) and store.backend.is_record_held(record_id):
+            # A hold excludes the row from the readable population, but is
+            # not erasure. Preserve its classification for repair; the drain
+            # below reports the hold instead of clearing that durable work.
+            continue
         store.backend.enqueue_projection(record_id, 'delete')
 
     def project(record):
@@ -295,10 +300,13 @@ def converge_projection(
             finally:
                 conn.close()
 
+    from daecore.memory.deferred_classification import classify_obligation
+
     withdrawals = IndexQueryWithdrawalJournal(config.index_path)
     drainer = OutboxDrainer(
         store.backend, project=project, remove=remove,
         withdrawal_journal=withdrawals, withdraw_results=store.backend.commit_query_result_link_removal,
+        classify=lambda item: classify_obligation(store, item),
     )
     completed = 0
     while store.backend.pending_projection(limit=1) or withdrawals.pending(limit=1):
@@ -311,8 +319,20 @@ def converge_projection(
                 pass
         if step == 0:
             pending = store.backend.pending_projection(limit=1)
+            if pending and pending[0].op == 'classify' and store.backend.is_record_held(pending[0].record_id):
+                raise RuntimeError(
+                    f'memory projection awaits repair of quarantined memory {pending[0].record_id}; '
+                    'run daecore doctor --verbose before retrying the update'
+                )
             detail = pending[0].last_error if pending else 'query withdrawal remains pending'
             raise RuntimeError(f'memory projection did not converge: {detail or "no progress"}')
+    # Classification can change canonical rows during draining. Read them back
+    # independently rather than treating a projector callback's input as proof
+    # of the final store. This full scan belongs to offline update verification.
+    expected = {
+        record.id: record for record in store.list_records(include_inactive=True)
+        if record.is_current and imported_record_is_eligible(record, consent)
+    }
     observed = read_rows()
     if observed.keys() != expected.keys() or any(
         not _projection_matches(record, observed.get(record_id), dimensions=dimensions)

@@ -8,10 +8,14 @@ from typing import TextIO
 
 from daecore import term
 from daecore.cli import exit_codes, machine
-from daecore.memory.remember import RememberDisposition, RememberWriteResult
+from daecore.memory.remember import (
+    ClassificationState,
+    RememberDisposition,
+    RememberWriteResult,
+)
 from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES, validate_memory_content
 
-REMEMBER_RESULT_SCHEMA_VERSION = 1
+REMEMBER_RESULT_SCHEMA_VERSION = 2
 
 
 def _remember_content(argument: str | None, *, stream: TextIO | None = None) -> str:
@@ -94,6 +98,19 @@ def _render_success(result: RememberWriteResult, *, json_mode: bool) -> None:
         detail=f"workspace: {workspace} | source: {payload['origin_subtype']}",
         stream=sys.stdout,
     )
+    if result.classification is ClassificationState.PENDING:
+        term.step(
+            "info",
+            "classification",
+            detail="completes in the background; inspect shows the result",
+            stream=sys.stdout,
+        )
+    elif result.classification is ClassificationState.UNAVAILABLE:
+        term.step(
+            "warn",
+            "classification",
+            detail="unavailable; run daecore memory reclassify to repair it",
+        )
     for warning in result.warnings:
         term.step("warn", "remembered with degraded policy", detail=warning)
 

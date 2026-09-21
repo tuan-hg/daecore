@@ -11,6 +11,7 @@ import pytest
 from daecore import storage
 from daecore.inference.model.registry import embed_model_fingerprint
 from daecore.memory.index_projection import converge_projection, record_to_chunk
+from daecore.memory.record_holds import PayloadFailure, create_hold
 from daecore.memory.store import MemoryStore
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from tests._helpers.execution_profile import stamp_active_embedding_execution
@@ -59,3 +60,32 @@ def test_projection_convergence_clears_obsolete_memory_metadata_without_reembedd
     with closing(storage.open_db_readonly(config.index_path)) as conn:
         row = conn.execute('SELECT metadata, zone FROM chunks WHERE memory_id=?', (record.id,)).fetchone()
         assert row['metadata'] is None and row['zone'] is None
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('already_indexed', [False, True])
+def test_offline_convergence_names_the_quarantine_that_keeps_classification_pending(tmp_path, already_indexed):
+    config = config_for_index(tmp_path / 'index.db')
+    _index(config)
+    with closing(MemoryStore(config, encryption_key=b'q' * 32)) as store:
+        record = store.remember('An unreadable record awaiting repair.').record
+        if already_indexed:
+            with closing(storage.open_db(config.index_path)) as index:
+                storage.upsert_memory_chunk(index, chunk=record_to_chunk(record),
+                                            embedding=[0.125] * storage.infer_embed_dim(config.embedder_model),
+                                            now_epoch=1)
+                index.commit()
+        raw = json.dumps({**record.to_dict(), 'origin': 'broken-origin'})
+        with store._locked():
+            conn = store.backend._connection()
+            conn.execute('UPDATE records SET payload=? WHERE id=?', (raw, record.id))
+            create_hold(conn, record_id=record.id, raw_payload=raw,
+                        failure=PayloadFailure('payload_schema_invalid', record.schema_version),
+                        current_runtime_identity='convergence-test')
+            conn.commit()
+        with offline_store_operation(INTERNAL_OPERATION_TYPES['runtime-update']) as context:
+            with pytest.raises(RuntimeError, match='quarantined memory.*doctor'):
+                converge_projection(config, store, fence=SimpleNamespace(operation_context=context),
+                                    embed_fn=lambda _texts: pytest.fail('held content must not be embedded'))
+        (stage,) = store.backend.pending_projection()
+        assert (stage.record_id, stage.op, stage.attempts) == (record.id, 'classify', 0)

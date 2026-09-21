@@ -469,6 +469,7 @@ class ServingContext:
                         remove=self._remove_record_from_index,
                         withdrawal_journal=IndexQueryWithdrawalJournal(cfg.index_path),
                         withdraw_results=worker_backend.commit_query_result_link_removal,
+                        classify=lambda item: self._classify_pending_record(item, worker_backend),
                     )
                 except BaseException:
                     worker_backend.close()
@@ -479,6 +480,22 @@ class ServingContext:
                 self._outbox_drainer.start()
             return self._memory_store
 
+
+    def _classify_pending_record(self, item, reader) -> str:
+        """Outbox consumer: run one record's first classification stage.
+
+        Inference uses the warm write classifier on the drainer thread. The
+        drainer owns the connection for reads and completion. The canonical
+        store lock still serializes it with agent writes, and request reads
+        cannot observe an intermediate worker transaction.
+        """
+        from daecore.memory.deferred_classification import classify_obligation
+
+        with self._singleton_lock:
+            store = self._memory_store
+        if store is None:
+            raise RuntimeError('the canonical store is not open')
+        return classify_obligation(store, item, worker_backend=reader)
 
     def notify_projection(self) -> bool:
         """Wake the derived-index worker without changing canonical write truth."""

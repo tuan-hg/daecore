@@ -263,7 +263,10 @@ through their dedicated source writers.
   write reusable generated memory under the Daecore home. Content is
   free-form; a classifier stamps the facet set
   (trap / decision / constraint / mechanism / procedure; observation
-  residual) from the content. Stamps describe what a passage does; they never
+  residual) from the content after the canonical commit, as a durable
+  background stage that precedes search publication; the response says
+  the classification is pending and `inspect` shows when it completed.
+  Stamps describe what a passage does; they never
   set importance or durability. The
   server stamps the record's origin `workspace_id` from the caller's working
   directory (unattributed if it falls outside every registered workspace).
@@ -272,8 +275,10 @@ through their dedicated source writers.
   automatic tier mode — effectively short and active. Its own evidence may
   promote it. A success
   response means the canonical record and its encrypted projection obligation
-  committed together with FULL durability; index projection may finish just
-  afterward. Lock, disk, and fsync failures return explicit unpersisted-write
+  committed together with FULL durability. The final ID is immediately usable
+  for inspection, annotations, and corrections. Classification and index
+  publication finish separately; duplicate resolution stays synchronous.
+  Lock, disk, and fsync failures return explicit unpersisted-write
   errors.
 - `supersede_memory(target_memory_id, correction_reason, model, new_content?, citations?, reason_citations?)` — hard-correct a wrong or stale generated memory: retire it (omit `new_content`) or replace it with corrected content. `citations` give the corrected body its own evidence (it inherits none from the memory it replaces); `reason_citations` record the evidence for the reason on the correction event. Reversible at any time via `revert_correction(correction_id, model)`, which removes from a surviving replacement only the citations that correction alone introduced.
 - `merge_memories(target_memory_ids, new_content, correction_reason, model, citations?, reason_citations?)` — consolidate ≥2 duplicate or fragment memories into one corrected record (the N→1 sibling of supersede); one atomic, reversible correction with the same citation shapes.

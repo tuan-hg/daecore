@@ -1,4 +1,4 @@
-"""Deterministic classifier fixtures shared by memory write and import tests."""
+"""Run queued classification stages synchronously with an injected classifier."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -27,4 +27,19 @@ class FakeClassifier:
         )
 
 
-__all__ = ['FACETS', 'FakeClassifier']
+def complete_pending_classification(store, *, classifier: Any) -> list[str]:
+    """Finish every queued classification stage through the real completion path.
+
+    ``classifier=None`` means no classifier is available: each stage completes
+    without a stamp, exactly as the drainer would. Returns the outcome names.
+    """
+    from daecore.memory.deferred_classification import classify_obligation
+
+    outcomes: list[str] = []
+    for item in store.backend.pending_projection():
+        if item.op == 'classify':
+            outcomes.append(classify_obligation(store, item, classifier=classifier))
+    return outcomes
+
+
+__all__ = ['FACETS', 'FakeClassifier', 'complete_pending_classification']

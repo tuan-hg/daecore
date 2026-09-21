@@ -448,6 +448,8 @@ class MemoryEventType(str, Enum):
     # existing content (classifier re-stamp); declared types are preserved
     # as provenance so the rewrite of routing authority is audited.
     RESTAMPED = 'restamped'
+    # First deferred classifier stamp; body dates and lifecycle stay unchanged.
+    CLASSIFIED = 'classified'
     # Emitted by the SAC revert primitive when a supersession is undone — the
     # target is restored from its pre-supersession
     # snapshot and any authored replacement is cycled back. Carries the
@@ -601,6 +603,16 @@ class ProjectionObligation:
     enqueued_at: str
     attempts: int
     last_error: str | None
+    # A classification stage binds the exact incarnation and content
+    # revision it was queued for; publication stages carry no binding.
+    incarnation_id: str | None = None
+    content_revision: str | None = None
+
+
+def classification_eligible(record: MemoryRecord) -> bool:
+    """A current or pending correction body may be stamped; a retired one may not."""
+    return record.is_current or record.pending_winner_for is not None
+
 
 
 @dataclass

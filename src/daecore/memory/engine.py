@@ -30,7 +30,11 @@ from daecore.memory.lifecycle import (
     materialize_lifecycle,
 )
 from daecore.memory.policy import may_earn_lifecycle_events
-from daecore.memory.remember import RememberDisposition, RememberWriteResult
+from daecore.memory.remember import (
+    ClassificationState,
+    RememberDisposition,
+    RememberWriteResult,
+)
 from daecore.memory.schema import (
     ALTERNATE_PHRASINGS_CAP,
     ALTERNATE_PHRASINGS_KEY,
@@ -38,8 +42,10 @@ from daecore.memory.schema import (
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
+    ProjectionObligation,
     derive_facet_confidence,
     format_time,
+    has_complete_facet_stamp,
     memory_id,
     parse_time,
     utc_now,
@@ -71,26 +77,19 @@ _write_classifier_loaded = False
 _write_classifier_lock = threading.Lock()
 
 
-# Sentinel distinguishing "the caller had no workspace evidence" from "the
-# caller supplied an origin, which may legitimately be None". Both store the
-# record unattributed; keeping them distinct is what lets the WAL drain thread
-# a per-request-resolved workspace through without a later stage re-deriving
-# one and contaminating write provenance across checkouts.
-
-
 def _get_write_classifier():
     """The process-wide write classifier with its inference session already
     built, or None when classification is unavailable or its build failed.
 
     Construction is serialized and happens at most once. The ONNX session is
-    built eagerly here under the lock (via a throwaway classify), so the WAL
-    drainer that calls this on the hot write path always receives a ready
+    built eagerly here under the lock (via a throwaway classify), so the
+    background drainer that calls this always receives a ready
     session and never first-constructs one itself. A late caller racing the
     startup warmup blocks on the lock until the single build finishes rather
     than starting a second concurrent construction.
 
-    Fail-soft: a build failure degrades to deterministic stamping for the life
-    of the process (returns None) — it never blocks a write and never
+    A build failure returns None for the life of the process, leaving memories
+    without a classifier stamp. It never blocks a write and never
     re-attempts a doomed native build on every subsequent write.
     """
     global _write_classifier, _write_classifier_loaded
@@ -100,6 +99,7 @@ def _get_write_classifier():
         if _write_classifier_loaded:
             return _write_classifier
         from daecore.inference import classifier as _cc
+        from daecore.inference.model.registry import ModelStagingInProgress
         from daecore.inference.providers import write_classifier_providers
         # The role's placement chooses the provider. This singleton is built
         # on the warmup thread and run from the drainer / the public
@@ -119,6 +119,12 @@ def _get_write_classifier():
             if clf is not None:
                 clf.classify('warmup')  # force the ONNX session build here,
                                         # under the lock, on the warming thread
+        except ModelStagingInProgress:
+            # Another process is staging the bundle: not a failed build, so
+            # nothing is cached and the next caller tries again once the
+            # staging has finished. The outbox drainer treats this as a
+            # store-wide wait that spends no record's attempt budget.
+            raise
         except Exception:  # noqa: BLE001 — build failure (resolve/detect/load
             # OR the warmup classify) must never block a write. Degrade to None
             # and cache it (loaded=True below) so the doomed build is not
@@ -643,10 +649,11 @@ class Engine:
         # content_types. A precomputed stamp (facet_posteriors passed in — the
         # internal re-stamp / index-projector round-trip) is honored verbatim
         # with its paired `content_types`; every other write is classified from
-        # the content. A bare `content_types=` WITHOUT precomputed posteriors is ignored:
+        # the content after it commits, through its durable classification
+        # stage. A bare `content_types=` WITHOUT precomputed posteriors is ignored:
         # an agent cannot declare a facet, and the classifier owns the routing.
-        # An empty posterior map is treated as absent (→ classify), never a
-        # restamp-pending routed record.
+        # An empty posterior map is treated as absent (→ classify later), never
+        # a restamp-pending routed record.
         if facet_posteriors:
             resolved_content_types = (
                 list(content_types) if content_types else ['observation']
@@ -657,20 +664,12 @@ class Engine:
             # the caller supplied that provenance explicitly.
             if content_types and not declared_types:
                 declared_types = list(content_types)
-            # Free-form write: classify. Fail-soft — an unconfigured or failing
-            # classifier degrades to the observation residual, never blocks
-            # the write.
+            # Free-form write: the record commits with the observation residual
+            # and no stamp, and its first classification is a durable stage
+            # queued with the record. First classification runs after commit;
+            # near-duplicate inference still resolves the final identity here.
             resolved_content_types = ['observation']
-            clf = _get_write_classifier()
-            if clf is not None:
-                try:
-                    stamps = clf.classify(content)
-                    resolved_content_types = list(stamps.content_types)
-                    facet_posteriors = stamps.posteriors
-                    classifier_version = stamps.classifier_version
-                    tau_version = stamps.tau_version
-                except Exception:  # noqa: BLE001 — classify must never block a write
-                    resolved_content_types = ['observation']
+        deferred_classification = not facet_posteriors
         # Every new revision starts under automatic lifecycle policy. A rare
         # long-retention override is a separate, audited exact-record action,
         # never a creation-time shortcut.
@@ -772,6 +771,7 @@ class Engine:
                 return RememberWriteResult(
                     record=reinforced,
                     disposition=RememberDisposition.REAFFIRMED,
+                    classification=self._classification_state(reinforced),
                     warnings=tuple(warnings),
                 )
             # The projected candidate was selected outside the lock. Accept it
@@ -802,6 +802,7 @@ class Engine:
                 return RememberWriteResult(
                     record=reinforced,
                     disposition=RememberDisposition.NEAR_DUPLICATE,
+                    classification=self._classification_state(reinforced),
                     warnings=tuple(warnings),
                 )
             if overload is None:
@@ -891,12 +892,94 @@ class Engine:
                 created_event,
                 stamp_entry=stamp_entry,
                 extra_events=citation_events,
+                classify=deferred_classification,
             )
             return RememberWriteResult(
                 record=record,
                 disposition=RememberDisposition.CREATED,
+                classification=self._classification_state(record),
                 warnings=tuple(warnings),
             )
+
+    def _classification_state(self, record: MemoryRecord) -> ClassificationState:
+        from daecore.memory.deferred_classification import classification_state
+
+        return classification_state(record, pending=self._b.has_pending_classification)
+
+    def complete_classification(
+        self,
+        item: ProjectionObligation,
+        stamps: Any | None,
+        *,
+        now: datetime | None = None,
+        worker_backend: Any | None = None,
+    ) -> str:
+        """Finish one queued classification stage under the writer lock.
+
+        ``stamps`` is the classifier result produced outside the lock, or
+        None when no classifier could run: the stage still completes and
+        publication still follows, leaving the record for ``reclassify``.
+        Fresh canonical state is loaded here; only the classifier-owned
+        fields change, and only when the record is still the incarnation and
+        content the stage was queued for and carries no complete stamp yet.
+        A newer obligation that replaced this stage makes it stale, and a
+        stale stage writes nothing. Returns the outcome name.
+        """
+        from daecore.memory.deferred_classification import ClassificationDeferred
+        from daecore.memory.facet_restamp import restamp_from_stamps
+
+        backend = self._b if worker_backend is None else worker_backend
+        if backend.store_path != self._b.store_path:
+            raise ValueError('classification worker belongs to a different canonical store')
+        with self._store._locked():
+            at = now or utc_now()
+            # A held record is invisible to the reader below; ask first so
+            # the stage waits for the hold to lift instead of retiring as
+            # missing.
+            if backend.is_record_held(item.record_id):
+                raise ClassificationDeferred(f'memory {item.record_id} is held; classification waits')
+            record = backend.get_record(item.record_id)
+            if record is None:
+                return 'missing' if backend.commit_classification(item.seq, None, []) else 'stale'
+            bound = (
+                str(record.incarnation_id) == str(item.incarnation_id)
+                and str(record.correction_revision_identity) == str(item.content_revision)
+            )
+            already = has_complete_facet_stamp(
+                record.content_types, record.facet_posteriors,
+                record.classifier_version, record.tau_version,
+            )
+            events: list[MemoryEvent] = []
+            stamp_entry = None
+            outcome = 'unstamped'
+            if already:
+                outcome = 'preserved'
+            elif stamps is not None and bound:
+                backend.require_write_time((record.id,), at)
+                change = restamp_from_stamps(record, stamps)
+                declared = record.declared_types
+                _apply_facet_restamp(record, change)
+                # The residual a free-form write commits with is not a caller
+                # declaration; only what the caller actually declared survives.
+                record.declared_types = list(declared) if declared else None
+                _validate_record(record)
+                events.append(MemoryEvent(
+                    record_id=record.id,
+                    event_type=MemoryEventType.CLASSIFIED,
+                    created_at=at,
+                    reason='first classification',
+                    metadata={
+                        'classifier_version': record.classifier_version,
+                        'tau_version': record.tau_version,
+                    },
+                ))
+                stamp_entry = self._stamp_ledger_entry(record, at)
+                outcome = 'stamped'
+            if not backend.commit_classification(
+                item.seq, record, events, stamp_entry=stamp_entry,
+            ):
+                return 'stale'
+            return outcome
 
     @staticmethod
     def _stamp_ledger_entry(record: MemoryRecord, created_at) -> dict[str, Any]:

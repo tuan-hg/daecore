@@ -637,3 +637,8 @@ class MemoryStore:
             record_id, citations_revision=citations_revision, add=add, remove=remove,
             corpus_resolver=corpus_resolver, client=client, model=model, session=session, now=now,
         )
+
+    @_canonical_store_mutation
+    def complete_classification(self, item, stamps, *, now=None, worker_backend=None) -> str:
+        """Finish one queued classification stage; see the engine owner."""
+        return self._engine.complete_classification(item, stamps, now=now, worker_backend=worker_backend)

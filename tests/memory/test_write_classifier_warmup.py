@@ -144,6 +144,31 @@ def test_load_default_raising_degrades_to_none_without_rebuild_storm():
     assert len(calls) == 1
 
 
+def test_staging_in_progress_is_a_wait_not_a_cached_failure():
+    """Another process staging the bundle says nothing about this build."""
+    from daecore.inference.model.registry import ModelStagingInProgress
+
+    calls: list = []
+
+    def _load_default(providers=None, role=None):
+        calls.append(providers)
+        if len(calls) == 1:
+            raise ModelStagingInProgress('another stager holds the bundle lock')
+        return None
+
+    with mock.patch(
+        'daecore.inference.classifier.load_default',
+        side_effect=_load_default,
+    ):
+        with pytest.raises(ModelStagingInProgress):
+            _engine._get_write_classifier()
+        assert _engine.write_classifier_resident() is False
+        assert _engine._get_write_classifier() is None
+        assert _engine._get_write_classifier() is None
+    # The staging wait is retried; the later unconfigured answer is cached.
+    assert len(calls) == 2
+
+
 def test_unconfigured_classifier_is_none_and_cached():
     with mock.patch(
         'daecore.inference.classifier.load_default',

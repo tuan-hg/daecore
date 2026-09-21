@@ -517,9 +517,19 @@ automatically selects the required all-workspace cold build; explicit
 geometry did not require it.
 
 `remember` commits the canonical record and a payload-free projection outbox
-entry in one FULL-synchronous SQLCipher transaction. The success response is
-therefore independent of projection timing: an interrupted projector retries
-the durable obligation, and the read-your-writes overlay covers the short lag.
+entry in one FULL-synchronous SQLCipher transaction, after resolving exact and
+qualified near duplicates. The returned ID is immediately usable for inspection
+and correction. Free-form writes queue their first classification before search
+publication; trusted preclassified writes publish directly. The worker uses its
+own database connection, performs inference outside the writer lock, and applies
+only classifier fields to fresh canonical state. Incarnation, content revision,
+and obligation sequence prevent late results from overwriting newer work.
+Environmental waits preserve retries; repeated record failures publish without a
+stamp and leave an explicit reclassification obligation. Inspection derives
+pending, complete, or unavailable readiness from the stamp and queued work.
+The success response is independent of classification and projection timing.
+Interrupted workers resume durable obligations; the bounded pending-record
+overlay covers recent unprojected writes without promising immediate ranking.
 There is no plaintext application backend or write queue. If the master key is
 missing or rejects an existing encrypted artifact, the daemon starts a locked
 health/control plane and refuses all content-bearing tools and resources.

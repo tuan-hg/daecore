@@ -30,9 +30,10 @@ from daecore.storage.query_projection import (
     padded_time_sql,
 )
 
-# Version 14 separates unfinished correction ownership from retirement and
-# binds payload schema 12. Only current formats are accepted; one-time data
-# preparation is external to the runtime.
+# Version 14 is one unreleased format cut: payload schema 12, separate pending
+# correction ownership, consolidated record times, and deferred classification
+# in the projection outbox. Intermediate development layouts are not supported
+# store formats. One-time data preparation is external to the runtime.
 ENCRYPTED_SCHEMA_VERSION = 14
 
 def _table_name(value: str) -> str:
@@ -241,10 +242,20 @@ CREATE TABLE {existence}{table} (
     record_id    TEXT NOT NULL UNIQUE CHECK (
         {sql_reference_check("record_id", _MEMORY_KINDS)}
     ),
-    op           TEXT NOT NULL CHECK(op IN ('upsert', 'delete')),
+    op           TEXT NOT NULL CHECK(op IN ('upsert', 'delete', 'classify')),
+    incarnation_id    TEXT,
+    content_revision  TEXT,
     enqueued_at  TEXT NOT NULL,
     attempts     INTEGER NOT NULL DEFAULT 0,
-    last_error   TEXT
+    last_error   TEXT,
+    CHECK (
+        (op = 'classify'
+         AND incarnation_id IS NOT NULL AND length(incarnation_id) = 64
+         AND incarnation_id NOT GLOB '*[^0-9a-f]*'
+         AND content_revision IS NOT NULL AND length(content_revision) = 64
+         AND content_revision NOT GLOB '*[^0-9a-f]*')
+        OR (op != 'classify' AND incarnation_id IS NULL AND content_revision IS NULL)
+    )
 )
 """
 

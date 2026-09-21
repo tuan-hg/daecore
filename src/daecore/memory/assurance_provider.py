@@ -147,6 +147,11 @@ def inspect_memory_connection(
             row["op"] == "delete" and eligible
         ):
             projection_faults += 1
+        # A deferred classification names the record it must score. Retirement
+        # and a maintenance hold are states its completion already handles, so
+        # only a stage naming a record the store no longer holds is drift.
+        elif row["op"] == "classify" and record_id not in record_ids:
+            projection_faults += 1
 
     correction_faults = 0
     corrections: dict[str, list[Any]] = {}

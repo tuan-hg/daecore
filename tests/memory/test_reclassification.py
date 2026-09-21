@@ -648,11 +648,13 @@ def test_incomplete_write_invalidates_a_current_classifier_anchor(
                 'classifier_version',
                 CLASSIFIER_BUNDLE.classifier_version,
             )
-        monkeypatch.setattr(
-            'daecore.memory.engine._get_write_classifier',
-            lambda: None,
-        )
         store.remember('classifier unavailable during this durable write')
+        assert read_store_meta(store).get('classifier_version') is not None, (
+            'a queued classification stage is pending, not unrepaired'
+        )
+        from tests._helpers.classification import complete_pending_classification
+
+        complete_pending_classification(store, classifier=None)
         assert read_store_meta(store).get('classifier_version') is None
     finally:
         store.close()

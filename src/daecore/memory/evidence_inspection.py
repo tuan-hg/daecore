@@ -243,6 +243,12 @@ def _annotations_payload(record: MemoryRecord) -> dict[str, Any]:
     }
 
 
+def _classification_state(store, record: MemoryRecord) -> str:
+    from daecore.memory.deferred_classification import classification_state
+
+    return classification_state(record, pending=store.backend.has_pending_classification).value
+
+
 def _continuity_payload(record: MemoryRecord) -> dict[str, Any] | None:
     """Explain a memory that came from another device, in plain words.
 
@@ -385,7 +391,12 @@ def _inspect_store_record(
         'kind': 'evidence_inspection',
         'id': record.id,
         'lane': 'owned_memory' if owned else 'mirrored_memory',
-        'record': _record_payload(record),
+        'record': {
+            **_record_payload(record),
+            # Readiness is derived from the stamp and the durable stage: a
+            # pending record is explicitly unknown, never a default label.
+            'classification': _classification_state(store, record),
+        },
         'events': _events_payload(
             events, record.id, limit=events_limit, offset=events_offset,
         ),
