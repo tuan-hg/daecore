@@ -292,3 +292,44 @@ def test_reranker_failure_marks_each_attempted_ranking_channel(monkeypatch) -> N
     assert response.ranking['reranker_state'] == 'degraded'
     assert response.channels['corpus']['reason'] == 'rerank-failed'
     assert response.channels['memory']['reason'] == 'rerank-failed'
+
+
+@pytest.mark.parametrize('qualified,total', [(19, 50), (20, 20), (20, 50), (21, 50)])
+def test_recall_limit_notice_survives_service_wire_and_packet_without_degradation(
+    monkeypatch, qualified, total,
+):
+    from daecore.retrieval.contracts import RetrievalResponse
+    from daecore.retrieval.prefix_selection import Calibration, CalibrationBinding
+    from daecore.server.packets import recall_packet
+    from daecore.server.search import service
+    from daecore.server.search.recall import RecallCorpusResults
+
+    binding = CalibrationBinding('a' * 64, 'b' * 64, 'c' * 64)
+    calibration = Calibration(binding=binding, data_sha256='d' * 64, coefficients=(1., 0.))
+    results = RecallCorpusResults([
+        {'chunk_id': corp_ref(str(i)), 'text': f'Source passage {i}.',
+         'score': 2. if i < qualified else 0., 'rerank_score': 2. if i < qualified else 0.,
+         'fused_rank': i + 1} for i in range(total)
+    ], calibration_binding=binding)
+    monkeypatch.setattr(get_context(), 'config', _config)
+    monkeypatch.setattr(service, 'resolve_workspace_selection',
+                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    monkeypatch.setattr(service, 'search_channels', lambda *_a, **_kw: (results, None, {}))
+    monkeypatch.setattr(service, '_embed_query_or_degrade', lambda query, **_kw: ([(query, [.1])], None))
+    monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration', lambda _binding: calibration)
+    execution = service.execute_search(RetrievalRequest.search('query', result_type='corpus'))
+    response = execution.response
+    assert response.ok and len(response.items) == min(qualified, 20)
+    assert not response.channels['corpus']['degraded']
+    assert RetrievalResponse.from_payload(response.to_payload()).notices == response.notices
+    notices = [notice for notice in response.notices if notice['code'] == 'recall_limit_reached']
+    assert bool(notices) is (qualified >= 20)
+    if notices:
+        assert notices[0]['count'] == max(0, qualified - 20)
+        assert ('were omitted' in notices[0]['message']) is (qualified > 20)
+        assert ('may exist' in notices[0]['message']) is (qualified == 20)
+    for history in (None, {'applied': True}):
+        packet = recall_packet(response=response, bundle=execution.bundle,
+                               as_of_status=history, duration_ms=0)
+        assert packet['outcome'] == 'served' and packet['notices'] == list(response.notices)
+        assert [item['id'] for item in packet['items']] == [corp_ref(str(i)) for i in range(min(qualified, 20))]

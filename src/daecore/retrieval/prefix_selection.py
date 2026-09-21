@@ -183,6 +183,9 @@ class SelectedPrefix:
     status: str
     calibration_id: str | None = None
     estimated_precision: float | None = None
+    # None means the limit did not bind; zero means it bound without a
+    # confirmed qualifying tail in this candidate pool. Never a store count.
+    omitted_qualifying: int | None = None
 
     @property
     def confident(self) -> bool:
@@ -238,4 +241,6 @@ def select_prefix(
                'selection_confident': i < selected} for i, item in enumerate(ranked[:depth])),
         'confident' if confident else 'low_confidence_best_available',
         calibration.identity, math.fsum(probabilities[:depth]) / depth,
+        (sum(calibration.probability(score) >= MIN_RESULT_USEFULNESS
+             for score in scores[MAX_SELECTED:]) if selected == MAX_SELECTED else None),
     )

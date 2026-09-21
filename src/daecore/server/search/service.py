@@ -459,6 +459,8 @@ def execute_search(
     )
     from daecore.server.notices import tool_notice
 
+    if prefix.omitted_qualifying is not None:
+        notices.append(tool_notice('recall_limit_reached', count=prefix.omitted_qualifying))
     if calibration_error:
         notices.append(tool_notice('calibration_rejected', reason=calibration_error))
     if corpus_selection is not None and corpus_selection.state == 'unresolved':

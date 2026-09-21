@@ -23,6 +23,13 @@ def tool_notice(code: str, *, reason=None, count=None, display_name=None) -> dic
         message = unresolved_notice(reason, display_name)
     elif code == 'sealed_corpus_excluded':
         message = f'{count} sealed source chunk(s) were excluded from current-state retrieval.'
+    elif code == 'recall_limit_reached':
+        from daecore.retrieval.prefix_selection import MAX_SELECTED
+
+        tail = (f'{count} additional ranked candidate(s) met the relevance threshold and were omitted. '
+                if count else 'More relevant context may exist outside this result set. ')
+        message = (f'Recall reached its {MAX_SELECTED}-result limit. {tail}'
+                   'If you need more coverage, narrow or rephrase the query.')
     else:
         message = _MESSAGES.get(code, f'The operation reported {code}; check health for details.')
     result = {'code': code, 'message': message}

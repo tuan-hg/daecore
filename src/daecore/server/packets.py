@@ -150,7 +150,9 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
         from daecore.server.notices import tool_notice
 
         notices.append(tool_notice('source_index_building'))
-    degraded = any(notice['code'] not in {'sealed_corpus_excluded', 'corpus_workspace_unresolved'}
+    degraded = any(notice['code'] not in {
+                       'sealed_corpus_excluded', 'corpus_workspace_unresolved', 'recall_limit_reached',
+                   }
                    for notice in notices)
     all_items = []
 

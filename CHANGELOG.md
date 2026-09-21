@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: recall limit notices (2026-09-21).**
+  A healthy recall whose first 20 results meet the relevance threshold now
+  explains that the return limit was reached. It confirms omitted qualifying
+  results only from the existing ranked pool; ranking and result limits stay
+  unchanged. Agents can narrow or rephrase a query when they need more coverage.
+
 - **Changed: transfer history starts locally at receipt (2026-09-20).**
   Every retained owned record receives an arrival event, including inactive
   records; only current records receive lifecycle credit. Source dates and

@@ -299,7 +299,12 @@ through their dedicated source writers.
 All write tools require `model` explicitly. Use the exact model name you know, or `null` when unknown; do not infer it from the client name. Names are trimmed, preserve their spelling, and must be nonblank, free of control characters, and at most 200 characters. Omission and invalid declarations fail before a write. Read tools and CLI writes have no such requirement.
 
 **Result depth.** Recall selects up to 20 results from one relevance order.
-Without a matching qualified calibration, it returns up to five and says why.
+When all 20 meet the 75% relevance threshold, a notice explains that the limit
+was reached. It confirms additional qualifying results only when the ranked
+candidate pool contains them; otherwise it says more context may exist.
+Narrow or rephrase the query if you need further coverage. The notice does not
+mean the result is degraded. Without a matching qualified calibration, recall
+returns up to three and says why.
 Shortened passages are marked; pass their ids to `inspect` for full text.
 
 ### Shared daemon for parallel subagent fanout (optional)

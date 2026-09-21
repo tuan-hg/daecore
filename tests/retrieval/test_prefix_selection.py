@@ -79,6 +79,20 @@ def test_empty_population_has_no_confidence_verdict(healthy):
 def test_healthy_selection_stops_at_twenty():
     result = select_prefix(_rows([.99] * 50), calibration=_calibration(), binding=BINDING, healthy=True)
     assert [item['id'] for item in result.items] == list(range(20))
+    assert result.omitted_qualifying == 30
+
+
+@pytest.mark.parametrize('qualified,total,omitted', [
+    (0, 50, None), (19, 50, None), (20, 20, 0), (20, 50, 0), (21, 50, 1),
+])
+def test_limit_disclosure_counts_only_the_qualified_candidate_tail(qualified, total, omitted):
+    rows = _rows([.8] * qualified + [.7] * (total - qualified))
+    selected = select_prefix(rows, calibration=_calibration(), binding=BINDING, healthy=True)
+    assert selected.omitted_qualifying == omitted
+    assert [row['id'] for row in selected.items] == list(range(max(3, min(20, qualified))))
+    assert 'omitted_qualifying' not in selected.metadata(), 'disclosure is separate from selection credit'
+    degraded = select_prefix(rows, calibration=_calibration(), binding=BINDING, healthy=False)
+    assert degraded.omitted_qualifying is None
 
 
 @pytest.mark.parametrize('change,status', [
