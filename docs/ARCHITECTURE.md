@@ -70,18 +70,64 @@ memory readings can lower that bound, and refused allocations lower the affected
 length bucket. CPU embedding uses available RAM. CPU classification and admission
 retain their qualified one-row ceilings.
 
-The native-session wrapper owns accelerator scheduling for one batch at a time.
+One shared gate schedules accelerator work at each native batch boundary.
+Interactive requests share a two-second allowance across inference locks, device
+queueing and capacity rechecks, inside their overall deadline. Queues preserve
+arrival order within each class; at most four interactive operations precede
+waiting background work. A running batch completes before another begins.
+Waiting for an in-progress model build uses the remaining tool deadline and
+does not spend the GPU availability allowance.
+Reranker warmup owns a separate transition lock, leaving state updates and
+completion of concurrent calls free of native waits. Resident classifier
+batch contention spends the GPU allowance; cold construction does not.
 CUDA returns unused arena regions after each call; those released allocations
 cannot count as reusable memory in the next plan. Timings used to detect paging
 exclude queue wait and belong to the calling thread. CPU native calls remain
 concurrent. Input order is restored after grouping, and a failed window cannot
 publish duplicated partial results.
 
-DirectML sessions live in one child process owned by their caller. The worker
-has no durable authority or listener and exits with its parent. Embedding and
-classification can rebuild after a native failure within their bounded retry
-policy. The same sequential execution and memory settings apply to serving and
-placement proofs. CPU and CUDA sessions stay in the caller process.
+CUDA and DirectML sessions use one shared child-process mechanism. Each process
+owns one worker for its selected GPU provider; CPU sessions stay local. The
+worker has no durable authority or public listener and exits with its parent.
+Immediately before model allocation and each native batch, it checks current
+device/process capacity against the registered memory geometry. Missing or
+incomplete readings permit one conservative row; they do not imply exhaustion.
+Native-only probes avoid a slow subprocess or stale admission reading.
+CUDA also checks native driver memory when it can identify the same adapter;
+on a single NVIDIA adapter, DirectML combines that physical reading with its
+process budget. This catches graphics allocations omitted by CUDA's Windows
+reading without guessing device identity on a multi-GPU host.
+Missing readings preserve learned geometry; a conservative retry
+applies only to the affected request and is not counted as an allocation failure.
+Measured preflight pressure likewise bounds that request's remaining batches;
+only actual allocation failure or observed paging lowers learned ceilings.
+
+The caller stops waiting before its tool deadline, reserving half a second for
+response composition. Started work keeps its admission until completion under
+an independent 30-second hard limit covering IPC send and response. A short
+caller deadline or best-effort probe expiry never kills the shared worker.
+Unstarted expired work is discarded; session creation that outlives its caller
+releases its unclaimed allocation. A watchdog retires a genuinely overdue worker
+and invalidates every session handle from that generation. Role owners retain their bounded recovery policies
+and configured providers; there is no full CPU reranker fallback. Session
+release survives an expired request and precedes replacement allocation.
+Background release keeps its queue position until admission and then has a
+bounded execution time; replacement callers retain their own wait limits.
+Logical close atomically takes the release identity without waiting for native
+work or inheriting a caller deadline. Construction cannot publish after close.
+Native release is queued behind started work. Dispatcher failures answer
+pending callers and permit reconstruction;
+shutdown terminates native ownership before a bounded dispatcher join.
+Capacity refusals, allocation failures, queue exhaustion, native timeouts and
+provider failures have distinct codes. Safe retrieval results include the
+cause; a request without a safe path returns a typed error. Temporary pressure
+uses a short cooldown without latching a model suspect.
+Pressure remains visible in degraded retrieval counts without being added to
+the provider-fault window. A later successful warmup or rerank restores status.
+Request-deadline and availability-check expiry are also distinct from native
+provider faults. Uncontended admission spends no wait allowance. Exhausting the
+optional measurement allowance selects conservative planning instead of claiming
+that the device is full.
 
 Profile transitions separate staging from activation: the candidate runtime
 is built side-by-side, provider-verified with a real execution check, and

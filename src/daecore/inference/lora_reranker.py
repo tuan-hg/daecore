@@ -30,18 +30,18 @@ from daecore.inference.accelerator import (
     CUDA_RUNTIME_REQUIREMENT,
     DML_RUNTIME_REQUIREMENT,
 )
+from daecore.inference.accelerator_worker import (
+    AcceleratorWorkerCrashed,
+    create_resident_session,
+    needs_session_rebuild,
+)
 from daecore.inference.batch_geometry import (
     RealizationGeometry,
     SessionGeometry,
-    is_out_of_memory,
     padded_length,
-    plan_batches,
 )
 from daecore.inference.device_memory import device_memory
-from daecore.inference.directml_worker import (
-    DirectMLWorkerCrashed,
-    create_resident_session,
-)
+from daecore.inference.execution import GPU_PROVIDERS, AcceleratorError, request_lock
 from daecore.inference.model.assets import (
     ArtifactFile,
     ManagedBundle,
@@ -152,7 +152,8 @@ class LoraOnnxReranker:
         self._batch_lock = _threading.Lock()
         self._provider = required_provider or requested_providers[0]
         self._geometry = SessionGeometry(
-            geometry, None if self._provider == 'DmlExecutionProvider' else device_memory(self._provider),
+            geometry, None if self._provider in GPU_PROVIDERS else device_memory(self._provider),
+            unknown_rows=1 if self._provider in GPU_PROVIDERS else None,
         ) if geometry is not None else None
         self._budget_observed_at = float('-inf')
         if geometry is not None:
@@ -214,9 +215,11 @@ class LoraOnnxReranker:
                     self.required_provider is not None and not self.include_cpu_control_provider
                 ),
                 retry_on_crash=self._geometry is None,
-                cuda_memory_limit_bytes=self._geometry.memory_limit_bytes() if self._geometry is not None else None,
+                geometry=self._geometry.geometry if self._geometry is not None else None,
             )
         except Exception as exc:
+            if isinstance(exc, AcceleratorError):
+                raise
             if self.required_provider is None:
                 raise
             raise RerankerProviderUnavailable(
@@ -230,7 +233,7 @@ class LoraOnnxReranker:
 
     def _observe_budget(self) -> None:
         if _time.monotonic() - self._budget_observed_at >= 2.0:
-            reading = (self.session.device_memory(fresh=True) if self._provider == 'DmlExecutionProvider'
+            reading = (self.session.device_memory() if self._provider in GPU_PROVIDERS
                        else device_memory(self._provider))
             self._geometry.observe_budget(reading)
             self._budget_observed_at = _time.monotonic()
@@ -362,21 +365,21 @@ class LoraOnnxReranker:
             encodings = self.tokenizer.encode_batch([(query, passage) for passage in passages])
         lengths = [sum(encoding.attention_mask) for encoding in encodings]
         pending = list(range(len(passages)))
+        if self.length_sort:
+            pending.sort(key=lengths.__getitem__, reverse=True)
         restored: list[float | None] = [None] * len(passages)
         crash_retried = False
         while pending:
             # Serialize one bounded GPU batch, not an entire rerank request.
             # Concurrent requests cannot each spend the same session budget.
-            with self._batch_lock:
+            with request_lock(self._batch_lock, provider=self._provider):
                 plan = self._geometry
                 if plan is not None:
                     self._observe_budget()
                 if self.length_sort:
-                    group = plan_batches(
-                        [lengths[index] for index in pending],
-                        rows_for=lambda tokens, plan=plan: min(batch_size, plan.rows_for(tokens)) if plan is not None else batch_size,
-                    )[0]
-                    indices = [pending[index] for index in group]
+                    tokens = padded_length(lengths[pending[0]])
+                    rows = min(batch_size, plan.rows_for(tokens)) if plan is not None else batch_size
+                    indices = pending[:rows]
                 else:
                     indices = pending[:batch_size]
                 tokens = padded_length(max(lengths[index] for index in indices))
@@ -386,13 +389,17 @@ class LoraOnnxReranker:
                 except Exception as exc:
                     if plan is None:
                         raise
-                    if isinstance(exc, DirectMLWorkerCrashed) and not crash_retried:
+                    if isinstance(exc, AcceleratorWorkerCrashed) and not crash_retried:
                         crash_retried = True
-                    elif not is_out_of_memory(exc) or plan.note_overflow(len(indices), tokens) is None:
+                    elif (retry_rows := plan.retry_rows(exc, len(indices), tokens)) is not None:
+                        if isinstance(exc, AcceleratorError) and exc.preflight_refusal:
+                            batch_size = min(batch_size, retry_rows)
+                    else:
                         raise
-                    if self._provider == 'DmlExecutionProvider':
+                    if needs_session_rebuild(exc, self._provider):
                         self.session.close()
                         self._load_session()
+                    self._budget_observed_at = float('-inf')
                     continue
                 if plan is not None:
                     elapsed = getattr(self.session, 'last_run_seconds', None)
@@ -402,8 +409,7 @@ class LoraOnnxReranker:
                     plan.note_completed_batch(len(indices), tokens)
                 for index, score in zip(indices, scores, strict=True):
                     restored[index] = score
-                done = set(indices)
-                pending = [index for index in pending if index not in done]
+                del pending[:len(indices)]
         # Nothing is published if a later batch failed.
         yield from restored
 

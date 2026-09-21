@@ -19,7 +19,7 @@ Cancellation and interrupts are ``BaseException`` and never reach here.
 """
 from __future__ import annotations
 
-from daecore.inference.batch_geometry import is_out_of_memory
+from daecore.inference.batch_geometry import is_capacity_refusal
 
 CAPACITY = 'capacity'
 RETRYABLE = 'retryable'
@@ -47,7 +47,11 @@ _RETRYABLE_MARKERS = (
 
 def classify_fault(exc: BaseException) -> str:
     """The fault kind of ``exc`` (see the module docstring)."""
-    if is_out_of_memory(exc):
+    from daecore.inference.execution import AcceleratorError
+
+    if isinstance(exc, AcceleratorError):
+        return exc.fault_kind
+    if is_capacity_refusal(exc):
         return CAPACITY
     name = type(exc).__name__
     text = str(exc).casefold()
@@ -55,7 +59,7 @@ def classify_fault(exc: BaseException) -> str:
         return INPUT
     if name in _NON_RETRYABLE_TYPE_NAMES or any(marker in text for marker in _NON_RETRYABLE_MARKERS):
         return NON_RETRYABLE
-    if isinstance(exc, OSError) or name in {'DirectMLWorkerCrashed', 'DirectMLWorkerError', 'EPFail'}:
+    if isinstance(exc, OSError) or name == 'EPFail':
         return RETRYABLE
     if any(marker in text for marker in _RETRYABLE_MARKERS):
         return RETRYABLE

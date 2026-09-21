@@ -38,6 +38,7 @@ MCP_TOOL_MAINTENANCE_ERROR_CODE = -32035
 MCP_TOOL_OPERATION_REFUSED_ERROR_CODE = -32036
 MCP_TOOL_WARMING_ERROR_CODE = -32037
 MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE = -32038
+MCP_TOOL_ACCELERATOR_ERROR_CODE = -32039
 MCP_TOOL_TIMEOUT_HARD_EXIT_CODE = 124
 # Retry hint for a first-run bundle download. Deliberately far above the warm
 # hint: a client polling every few seconds against a multi-minute download
@@ -748,6 +749,7 @@ def run_mcp_tool(
         return fn()
 
     def _run_guarded() -> _T:
+        from daecore.inference.execution import inference_request
         from daecore.operations.contract import Initiator
         from daecore.operations.errors import OperationRefusedError
         from daecore.operations.registry import MCP_ENTRYPOINT_OPERATION_TYPES
@@ -758,7 +760,8 @@ def run_mcp_tool(
             f'daecore.mcp.unknown.{tool_name}',
         )
         try:
-            with serving.request(), operation_scope(operation_type, initiator=Initiator.MCP):
+            with (serving.request(), operation_scope(operation_type, initiator=Initiator.MCP),
+                  inference_request(deadline=deadline_started + timeout_sec if timeout_sec > 0 else None)):
                 if tool_name == 'health':
                     return _run_body()
 
@@ -1141,6 +1144,15 @@ def _busy_error(tool_name: str, client_id: str) -> MCPError:
 
 
 def content_error(tool_name: str, client_id: str, exc: Exception) -> MCPError | None:
+    from daecore.inference.execution import AcceleratorError
+
+    if isinstance(exc, AcceleratorError):
+        return MCPError(
+            code=MCP_TOOL_ACCELERATOR_ERROR_CODE, message=str(exc),
+            data={'tool': tool_name, 'code': exc.code, 'provider': exc.provider,
+                  'operation': exc.operation, 'retryable': exc.fault_kind != 'non_retryable',
+                  'action_hint': exc.recovery},
+        )
     if isinstance(exc, MCPError):
         return exc
     if isinstance(exc, ServingClosed):
@@ -1320,6 +1332,7 @@ def _active_worker_count() -> int:
 
 
 __all__ = [
+    'MCP_TOOL_ACCELERATOR_ERROR_CODE',
     'MCP_TOOL_BUSY_ERROR_CODE',
     'MCP_TOOL_CONFIG_ERROR_CODE',
     'MCP_TOOL_MAINTENANCE_ERROR_CODE',

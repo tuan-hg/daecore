@@ -65,6 +65,24 @@ def _classifier(
     return classifier
 
 
+def test_rebuild_releases_remote_allocation_even_while_old_proxy_is_referenced(monkeypatch, circuits):
+    from types import SimpleNamespace
+
+    builds, releases = [], []
+    classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=builds)
+    retained = SimpleNamespace(close=lambda: releases.append('released'))
+    classifier._session = retained
+    build = classifier._build_session
+
+    def build_after_release():
+        assert releases == ['released'], 'native allocation survived into its replacement'
+        build()
+
+    monkeypatch.setattr(classifier, '_build_session', build_after_release)
+    classifier._rebuild_session()
+    assert builds == [CUDA] and classifier._session is not retained
+
+
 def _faulting(faults: list, *, then=None):
     """A direct_probs double raising the queued faults, then answering."""
     calls = []
@@ -88,6 +106,42 @@ def test_a_retryable_fault_is_retried_once_on_a_rebuilt_session_without_an_incid
     assert len(probs.calls) == 2
     assert classifier._tier_index == 0
     assert circuits.snapshot_all() == {}
+
+
+@pytest.mark.parametrize('phase', ['build', 'run'])
+@pytest.mark.parametrize('code', ['gpu_request_deadline', 'gpu_availability_timeout'])
+def test_request_deadline_pressure_cannot_count_as_a_provider_incident(monkeypatch, circuits, phase, code):
+    from daecore.inference.execution import AcceleratorError
+
+    rebuilt = []
+    classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilt)
+    fault = AcceleratorError(code, provider=CUDA)
+    if phase == 'build':
+        build = classifier._build_session
+
+        def deadline_at_start():
+            if classifier._tier_index == 0:
+                raise fault
+            build()
+
+        monkeypatch.setattr(classifier, '_build_session', deadline_at_start)
+        classifier._session = None
+        run = classifier._build_on_current_tier
+    else:
+        def run():
+            return classifier._run_direct(_faulting([fault]), ['a'])
+    if code == 'gpu_request_deadline':
+        with pytest.raises(AcceleratorError) as caught:
+            run()
+        assert caught.value is fault and rebuilt == []
+    elif phase == 'run':
+        with pytest.raises(cc._SessionReplaced):
+            run()
+    else:
+        run()
+    if code != 'gpu_request_deadline':
+        assert classifier._lead_provider == CPU and rebuilt == [CPU]
+    assert circuits.snapshot_all() == {} and not circuits.path().exists()
 
 
 def test_a_primary_batch_after_a_fallthrough_clears_the_visible_degradation(monkeypatch, circuits):

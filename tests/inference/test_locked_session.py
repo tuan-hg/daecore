@@ -60,7 +60,6 @@ def _hammer(wrapped, n=8):
 def test_dml_session_is_serialized():
     sess = _FakeSession(['DmlExecutionProvider', 'CPUExecutionProvider'])
     wrapped = LockedSession(sess)
-    assert wrapped._run_lock is not None
     _hammer(wrapped)
     assert sess._peak == 1, f"DML run() must serialize, saw peak={sess._peak}"
 
@@ -68,23 +67,43 @@ def test_dml_session_is_serialized():
 def test_cpu_session_runs_concurrently():
     sess = _FakeSession(['CPUExecutionProvider'])
     wrapped = LockedSession(sess)
-    assert wrapped._run_lock is None
     _hammer(wrapped)
     # CPU is concurrency-safe: calls must be allowed to overlap (no lock).
     assert sess._peak > 1, f"CPU run() must not serialize, saw peak={sess._peak}"
 
 
+def test_cpu_call_does_not_wait_on_a_busy_gpu_gate():
+    from daecore.inference.execution import ACCELERATOR_GATE, inference_request
+
+    entered, finish = threading.Event(), threading.Event()
+
+    def gpu():
+        with ACCELERATOR_GATE.hold():
+            entered.set()
+            assert finish.wait(2)
+
+    thread = threading.Thread(target=gpu)
+    thread.start()
+    try:
+        assert entered.wait(1)
+        with inference_request(deadline=time.perf_counter() + 5) as budget:
+            budget.wait_remaining = 0
+            assert LockedSession(_FakeSession(['CPUExecutionProvider'])).run(None, {}) == ['ok']
+            assert budget.wait_remaining == 0
+    finally:
+        finish.set()
+        thread.join(2)
+
+
 def test_cuda_session_returns_unused_working_memory_after_the_run():
     sess = _FakeSession(['CUDAExecutionProvider', 'CPUExecutionProvider'])
     wrapped = LockedSession(sess)
-    assert wrapped._run_lock is not None
     assert wrapped._run_options.get_run_config_entry('memory.enable_memory_arena_shrinkage') == 'gpu:0'
 
 
 def test_unknown_provider_is_serialized_conservatively():
     sess = _FakeSession(['SomeFutureNpuExecutionProvider', 'CPUExecutionProvider'])
     wrapped = LockedSession(sess)
-    assert wrapped._run_lock is not None
     _hammer(wrapped)
     assert sess._peak == 1
 
@@ -119,7 +138,6 @@ def test_two_accelerator_sessions_are_serialized_cross_session(provider):
     meter = {'active': 0, 'peak': 0, 'lock': threading.Lock()}
     a = LockedSession(_SharedMeterSession([provider, 'CPUExecutionProvider'], meter))
     b = LockedSession(_SharedMeterSession([provider, 'CPUExecutionProvider'], meter))
-    assert a._run_lock is b._run_lock is not None  # same shared device lock
 
     barrier = threading.Barrier(8)
 
@@ -143,6 +161,9 @@ def test_native_timing_excludes_waiting_for_the_shared_gate(monkeypatch):
     clock = [0.0]
 
     class Gate:
+        def hold(self):
+            return self
+
         def __enter__(self):
             waiting.set()
             mutex.acquire()
@@ -155,7 +176,7 @@ def test_native_timing_excludes_waiting_for_the_shared_gate(monkeypatch):
             clock[0] += 1
             return ['ok']
 
-    monkeypatch.setattr(module, '_ACCELERATOR_RUN_LOCK', Gate())
+    monkeypatch.setattr(module, 'ACCELERATOR_GATE', Gate())
     monkeypatch.setattr(module.time, 'perf_counter', lambda: clock[0])
     wrapped = LockedSession(Session(['CUDAExecutionProvider']))
     elapsed = []
@@ -173,14 +194,6 @@ def test_native_timing_excludes_waiting_for_the_shared_gate(monkeypatch):
     assert not thread.is_alive()
     assert elapsed == [1.0]
     assert wrapped.last_run_seconds is None  # Timing belongs to the calling thread.
-
-
-def test_cpu_sessions_do_not_share_the_device_lock():
-    # CPU is concurrency-safe and must stay lock-free (no shared lock), so two
-    # CPU sessions can overlap.
-    a = LockedSession(_FakeSession(['CPUExecutionProvider']))
-    b = LockedSession(_FakeSession(['CPUExecutionProvider']))
-    assert a._run_lock is None and b._run_lock is None
 
 
 def test_non_run_attributes_delegate():

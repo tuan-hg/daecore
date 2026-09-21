@@ -289,7 +289,7 @@ class OnnxConstructionBoundaryTests(unittest.TestCase):
             def get_providers():
                 return ['DmlExecutionProvider', 'CPUExecutionProvider']
 
-            def device_memory(self, *, fresh=False):
+            def device_memory(self):
                 return None
 
         def create(path, **kwargs):
@@ -347,9 +347,9 @@ class OnnxConstructionBoundaryTests(unittest.TestCase):
         ])
         self.assertEqual(captured['log_severity_level'], 3)
         # The pinned DirectML realization plans its batches against the
-        # device budget and owns its own retry, so the worker's crash retry
-        # is off; a CUDA arena cap is never requested for DirectML.
-        self.assertIsNone(captured['cuda_memory_limit_bytes'])
+        # worker's device budget and owns its own retry. The same qualified
+        # geometry must reach final worker-side admission.
+        self.assertEqual(captured['geometry'], classifier._geometry.geometry)
         self.assertFalse(captured['retry_on_crash'])
         self.assertIsNotNone(classifier._geometry)
         self.assertEqual(classifier._geometry.geometry.max_rows, 8)

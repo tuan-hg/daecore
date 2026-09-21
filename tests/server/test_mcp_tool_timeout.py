@@ -41,6 +41,38 @@ def test_guard_returns_success_before_deadline(monkeypatch, tmp_path):
     assert _events(tmp_path) == []
 
 
+def _stalled_gpu_worker(connection):
+    from daecore.inference.accelerator_worker import _PROTOCOL_SCHEMA
+
+    connection.send({'schema': _PROTOCOL_SCHEMA, 'kind': 'ready'})
+    connection.recv()
+    time.sleep(60)
+
+
+def test_gpu_worker_timeout_returns_its_cause_without_arming_daemon_exit(monkeypatch, tmp_path):
+    from daecore.inference.accelerator_worker import _WorkerClient
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '3')
+    exits = []
+    monkeypatch.setattr(tool_runtime, '_hard_exit', exits.append)
+    client = _WorkerClient(worker_main=_stalled_gpu_worker, start_timeout_sec=5.)
+    try:
+        client._start_locked(deadline=time.perf_counter() + 5)
+        wrapped = tool_runtime.mcp_tool_guard('recall')(
+            lambda ctx=None: client.request('run_session', {}, timeout_sec=.05, start=False,
+                                             provider='CUDAExecutionProvider'))
+        with pytest.raises(tool_runtime.MCPError) as caught:
+            wrapped()
+        assert caught.value.code == tool_runtime.MCP_TOOL_ACCELERATOR_ERROR_CODE
+        assert caught.value.data['code'] == 'gpu_execution_timeout'
+        assert caught.value.data['provider'] == 'CUDAExecutionProvider'
+        assert not exits and not any(event['kind'] == 'mcp_tool_timed_out' for event in _events(tmp_path))
+        assert tool_runtime.mcp_tool_guard('recall')(lambda ctx=None: 'still available')() == 'still available'
+    finally:
+        client.shutdown()
+
+
 def test_observation_failure_preserves_the_tools_error_packet(monkeypatch, tmp_path):
     from daecore.observability import rolling
     from daecore.server.packets import PendingToolResult, envelope

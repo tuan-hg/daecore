@@ -333,6 +333,39 @@ class TestCircuitBreaker:
         assert circuit.should_attempt(role)
         assert circuit.snapshot_all() == {}
 
+    @pytest.mark.parametrize('code', [
+        'gpu_memory_insufficient', 'gpu_allocation_failed', 'gpu_capacity_unknown', 'gpu_queue_timeout',
+        'gpu_request_deadline', 'gpu_availability_timeout',
+    ])
+    def test_pressure_recovers_without_latching_or_erasing_a_real_fault(self, monkeypatch, code):
+        from daecore.inference.execution import AcceleratorError
+
+        clock = [100.]
+        monkeypatch.setattr('daecore.inference.profile.circuit.time.monotonic', lambda: clock[0])
+        role = ModelRole.RERANKING
+        pressure = AcceleratorError(code, provider='CUDAExecutionProvider')
+        for _ in range(circuit.LATCH_AFTER_CONSECUTIVE_FAILURES + 1):
+            snapshot = circuit.note_failure(role, pressure)
+            assert snapshot.state == 'cooling' and snapshot.temporary
+            assert snapshot.consecutive_failures == 0
+            assert circuit.snapshot_all()[role.value]['temporary'] is True
+            clock[0] += circuit.CAPACITY_RETRY_COOLDOWN_SECONDS
+            assert circuit.should_attempt(role)
+        circuit.note_failure(role, RuntimeError('device lost'))
+        clock[0] += 1
+        snapshot = circuit.note_failure(role, pressure)
+        assert not snapshot.temporary and snapshot.last_failure_reason == 'RuntimeError: device lost'
+        assert snapshot.consecutive_failures == 1
+        clock[0] += circuit.CAPACITY_RETRY_COOLDOWN_SECONDS
+        assert not circuit.should_attempt(role), 'pressure cannot shorten a provider-fault cooldown'
+        clock[0] += circuit.RETRY_COOLDOWN_SECONDS
+        assert circuit.should_attempt(role)
+        snapshot = circuit.note_failure(role, pressure)
+        assert not snapshot.temporary and snapshot.last_failure_reason == 'RuntimeError: device lost'
+        assert snapshot.consecutive_failures == 1, 'expiry of cooldown is not proof of recovery'
+        circuit.note_success(role)
+        assert circuit.should_attempt(role) and circuit.snapshot_all() == {}
+
     def test_latching_persists_a_suspect_marker_when_a_record_exists(
         self, tmp_path, monkeypatch,
     ):

@@ -102,9 +102,9 @@ def record_recall(*, state: str, selection: str, depth: int, duration_ms: float,
 RERANK_BYPASS_OUTCOMES = frozenset({'rerank-query-overflow'})
 
 
-def record_rerank_attempt(outcome: str, duration_ms: float | None = None) -> None:
+def record_rerank_attempt(outcome: str, duration_ms: float | None = None, *, provider_fault: bool = True) -> None:
     RERANK_ATTEMPTS.record(outcome=outcome, duration_ms=None if duration_ms is None else round(duration_ms, 1))
-    if outcome not in {'served', 'cached'} and outcome not in RERANK_BYPASS_OUTCOMES:
+    if provider_fault and outcome not in {'served', 'cached'} and outcome not in RERANK_BYPASS_OUTCOMES:
         FAULTS.record('rerank:' + outcome)
 
 

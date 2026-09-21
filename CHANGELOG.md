@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: bounded GPU recovery (2026-09-21).**
+  GPU batches check current capacity before execution and use one
+  row when capacity is unknown. Interactive calls share a two-second allowance
+  for availability waits, with bounded priority over background work. CUDA and
+  DirectML share an isolated worker, so a stalled native operation can retire
+  the worker without taking down the daemon. Safe retrieval stages retain
+  useful evidence with the specific GPU cause; ordinary capacity pressure
+  cannot permanently suspend a model. No model weights or profiles change.
+
 - **Added: recall limit notices (2026-09-21).**
   A healthy recall whose first 20 results meet the relevance threshold now
   explains that the return limit was reached. It confirms omitted qualifying

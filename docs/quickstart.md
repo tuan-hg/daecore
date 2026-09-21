@@ -307,6 +307,18 @@ mean the result is degraded. Without a matching qualified calibration, recall
 returns up to three and says why.
 Shortened passages are marked; pass their ids to `inspect` for full text.
 
+**GPU contention.** Daecore sizes GPU batches against available memory and
+gives interactive work bounded priority between background batches. A request
+spends at most two seconds waiting or rechecking availability across its GPU
+stages, within the overall tool deadline. When memory cannot be measured, it
+tries one conservative row. A capacity failure names the GPU cause and suggests
+freeing memory or retrying later. Safe remaining retrieval stages can still
+return useful results, marked degraded. A stalled GPU worker is retired and
+reported as an execution timeout; Daecore does not infer that the GPU is full
+from a timeout or silently switch execution profiles.
+An expired request stops waiting without interrupting started GPU work. That
+work finishes under its own safety deadline, preserving other loaded models.
+
 ### Shared daemon for parallel subagent fanout (optional)
 
 The registration setup writes runs in auto mode. It uses one shared daemon

@@ -262,6 +262,7 @@ def test_registered_reranker_sorts_by_exact_length_and_restores_input_order() ->
     instance._batch_lock = __import__("threading").Lock()
     instance.length_sort = True
     instance.required_provider = None
+    instance._provider = 'CPUExecutionProvider'
     instance.input_names = {"input_ids", "attention_mask"}
     instance._pad_id = 0
     instance._pad_type_id = 0

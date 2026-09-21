@@ -25,8 +25,10 @@ def embed_query_or_degrade(
     except ModelStagingInProgress:
         if not staging_as_degradation:
             raise
-    except Exception:  # noqa: BLE001 - lexical retrieval remains available
-        pass
+    except Exception as exc:  # noqa: BLE001 - lexical retrieval remains available
+        from daecore.inference.execution import record_failure
+
+        record_failure(exc, operation='query_embedding')
     return [(query, None)], degradation_code
 
 

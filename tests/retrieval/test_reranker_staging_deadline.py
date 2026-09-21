@@ -20,6 +20,7 @@ def _fresh_breaker():
 def test_recall_initializes_the_reranker_without_waiting(monkeypatch) -> None:
     searcher = SemanticSearcher.__new__(SemanticSearcher)
     searcher._reranker_lock = threading.RLock()
+    searcher._reranker_warm_lock = threading.Lock()
     searcher._reranker_active = 0
     searcher._reranker = None
     searcher._reranker_warmed = False

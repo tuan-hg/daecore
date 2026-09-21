@@ -25,6 +25,22 @@ ROCM = 'ROCMExecutionProvider'
 CPU = 'CPUExecutionProvider'
 
 
+def test_admission_refusal_is_not_a_failed_placement_proof(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from daecore.inference.execution import AcceleratorError
+
+    @contextmanager
+    def busy(_providers):
+        raise AcceleratorError('gpu_queue_timeout', operation='provider proof')
+        yield
+
+    monkeypatch.setattr('daecore.inference._locked_session.device_serialization', busy)
+    with pytest.raises(AcceleratorError) as caught:
+        assurance_provider.placement_failure(tmp_path / 'model.onnx', [CUDA])
+    assert caught.value.code == 'gpu_queue_timeout'
+
+
 @pytest.mark.parametrize('provider,realization,filename', [
     (CUDA, 'cuda-fp16', 'model.onnx'),
     (DML, 'dml-fp32', 'model.directml.onnx'),

@@ -22,6 +22,7 @@ class RegisteredRerankerBoundaryTests(unittest.TestCase):
     def _searcher_with_overflow(self, action: str):
         instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
         instance._reranker_lock = threading.RLock()
+        instance._reranker_warm_lock = threading.Lock()
         instance._reranker_active = 0
 
         class _Bounded:
@@ -45,6 +46,7 @@ class RegisteredRerankerBoundaryTests(unittest.TestCase):
     def test_registered_warmup_inputs_reach_the_searcher_probe(self):
         instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
         instance._reranker_lock = threading.RLock()
+        instance._reranker_warm_lock = threading.Lock()
         instance._reranker_active = 0
         calls = []
 

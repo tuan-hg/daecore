@@ -55,6 +55,7 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
     """An instance serving on CUDA with a planned session; a rebuild on CUDA
     installs a session planned from ``rebuilt_budget_mib``, a fallthrough to
     CPU installs the single-row session of the pinned CPU realization."""
+    live_budget = [budget_mib]
     classifier = object.__new__(FacetClassifier)
     classifier._length_tok = _LengthTokenizer()
     classifier._prompt_prefix = ''
@@ -63,7 +64,7 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
     classifier._providers = None
     classifier._tiers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
     classifier._tier_index = 0
-    classifier._session = object()
+    classifier._session = SimpleNamespace(device_memory=lambda **kw: cc.device_memory(classifier._lead_provider, **kw))
     classifier._tier_lock = threading.RLock()
     classifier._session_generation = 1
     classifier._primary_hold_until = 0.0
@@ -73,10 +74,11 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
     classifier.builds = []
 
     def build():
+        live_budget[0] = rebuilt_budget_mib
         tier = classifier._tiers[classifier._tier_index]
         classifier.builds.append(tier)
         classifier._lead_provider = tier
-        classifier._session = object()
+        classifier._session = SimpleNamespace(device_memory=lambda **kw: cc.device_memory(classifier._lead_provider, **kw))
         classifier._geometry = (
             SessionGeometry(GEOMETRY, None if rebuilt_budget_mib is None else _reading(rebuilt_budget_mib))
             if tier == 'CUDAExecutionProvider'
@@ -86,7 +88,9 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
         classifier._session_generation += 1
 
     monkeypatch.setattr(classifier, '_build_session', build)
-    monkeypatch.setattr(cc, 'device_memory', lambda provider, **_kwargs: None)
+    monkeypatch.setattr(cc, 'device_memory', lambda provider, **_kwargs: (
+        None if live_budget[0] is None else _reading(live_budget[0])
+    ))
     return classifier
 
 
@@ -102,6 +106,57 @@ def _probs_recorder(calls, *, refuse=None, slow=None):
         return [[0.1, 0.2, 0.3, 0.4, 0.5] for _ in batch]
 
     return direct_probs
+
+
+@pytest.mark.parametrize('code,expected', [('gpu_capacity_unknown', [4, 1, 1, 1, 1]),
+                                         ('gpu_memory_insufficient', [4, 2, 2])])
+def test_admission_pressure_does_not_demote_or_change_learned_ceilings(monkeypatch, code, expected):
+    from daecore.inference.execution import AcceleratorError
+
+    classifier = _planned_classifier(monkeypatch, 7000)
+    texts, calls = ['hello'] * 4, []
+
+    def direct(batch):
+        calls.append(len(batch))
+        if len(calls) == 1:
+            raise AcceleratorError(code)
+        return [[.1] * len(FACETS) for _ in batch]
+
+    posteriors = [{} for _ in texts]
+    classifier._classify_planned(texts, direct, posteriors, None)
+    assert calls == expected
+    assert all(row == dict.fromkeys(FACETS, .1) for row in posteriors)
+    assert classifier._geometry.overflow_events == 0
+    assert classifier._tier_index == 0 and classifier.builds == []
+    classifier._classify_planned(texts, direct, posteriors, None)
+    assert calls[-1] == 4
+
+
+def test_resident_classifier_contention_spends_the_shared_gpu_allowance(monkeypatch):
+    import time
+
+    from daecore.inference.execution import AcceleratorError, inference_request
+
+    classifier = _planned_classifier(monkeypatch, 7000)
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        with classifier._tier_lock:
+            entered.set()
+            release.wait(1)
+
+    thread = threading.Thread(target=occupy)
+    thread.start()
+    try:
+        assert entered.wait(1)
+        with inference_request(deadline=time.perf_counter() + 5) as budget:
+            budget.wait_remaining = .01
+            with pytest.raises(AcceleratorError) as caught:
+                classifier._classify_planned(['text'], _probs_recorder([]), [{}], None)
+            assert caught.value.code == 'gpu_queue_timeout' and budget.wait_remaining == 0
+    finally:
+        release.set()
+        thread.join(2)
 
 
 def test_rows_are_grouped_longest_first_by_the_budget_plan(monkeypatch):
@@ -167,6 +222,9 @@ def test_successful_tokenization_and_execution_cannot_cross_another_callers_fall
     class Session:
         def __init__(self, provider):
             self.provider = provider
+
+        def device_memory(self, **kwargs):
+            return cc.device_memory(self.provider, **kwargs)
 
         def run(self, _names, feeds):
             rows = len(feeds['input_ids'])

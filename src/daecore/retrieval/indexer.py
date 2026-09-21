@@ -2384,7 +2384,7 @@ def _embed_delta_texts(texts, *, document_embedder, model_id):
 
             circuit.note_failure(
                 ModelRole.CORPUS_EMBEDDING,
-                f'{type(exc).__name__}: {exc}',
+                exc,
             )
         raise
     else:

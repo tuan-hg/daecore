@@ -1,12 +1,13 @@
 """Shared bounded retry / circuit-breaker policy for accelerated sessions.
 
-Every role that executes a model on an accelerator shares this one policy
-instead of inventing caller-specific backoff constants. A failure retires
-the session and opens a cooldown; repeated consecutive failures latch the
+Retrieval roles share this policy; classification keeps its provider-incident
+owner. A native failure retires the session and opens a cooldown; repeated consecutive failures latch the
 role as suspect — visible in health, Doctor, and responses — until an
 explicit repair succeeds or the process restarts. The breaker never changes
 profiles, rebuilds indexes, or downloads anything: it only bounds retries
 and makes the degradation observable.
+Capacity, queue and request-budget exhaustion cool briefly without counting a
+provider failure. Pressure cannot replace a still-active native-fault diagnosis.
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from daecore.inference.profile.contracts import ModelRole
 
 RETRY_COOLDOWN_SECONDS = 60.0
+CAPACITY_RETRY_COOLDOWN_SECONDS = 2.0
 LATCH_AFTER_CONSECUTIVE_FAILURES = 5
 
 
@@ -41,12 +43,14 @@ class BreakerSnapshot:
     consecutive_failures: int
     last_failure_reason: str | None
     last_failure_monotonic: float | None
+    temporary: bool = False
 
     def payload(self) -> dict:
         return {
             "state": self.state,
             "consecutive_failures": self.consecutive_failures,
             "last_failure_reason": self.last_failure_reason,
+            **({'temporary': True} if self.temporary else {}),
         }
 
 
@@ -57,13 +61,16 @@ class _Breaker:
         self.last_failure_reason: str | None = None
         self.last_failure_at: float | None = None
         self.latched = False
+        self.temporary = False
 
     def state(self, now: float) -> str:
         if self.latched:
             return "latched"
         if (
             self.last_failure_at is not None
-            and (now - self.last_failure_at) < RETRY_COOLDOWN_SECONDS
+            and (now - self.last_failure_at) < (
+                CAPACITY_RETRY_COOLDOWN_SECONDS if self.temporary else RETRY_COOLDOWN_SECONDS
+            )
         ):
             return "cooling"
         return "closed"
@@ -117,20 +124,33 @@ def should_attempt(role: ModelRole) -> bool:
         return _breaker(role).state(time.monotonic()) == "closed"
 
 
-def note_failure(role: ModelRole, reason: str) -> BreakerSnapshot:
+def note_failure(role: ModelRole, reason: str | BaseException, *, context: str | None = None) -> BreakerSnapshot:
     """Record one failed session use or (re)initialization.
 
-    The caller retires its session before calling; the breaker decides only
-    when the next attempt may happen and whether the role is now suspect.
+    The caller owns session retirement. Healthy sessions can survive pressure;
+    the breaker decides when to retry and whether a native fault makes a role suspect.
     """
+    from daecore.inference.execution import accelerator_failure
+
+    fault = accelerator_failure(reason) if isinstance(reason, BaseException) else None
+    temporary = fault is not None and fault.temporary
+    reason = f'{type(reason).__name__}: {reason}' if isinstance(reason, BaseException) else reason
+    if context:
+        reason = f'{context}: {reason}'
     now = time.monotonic()
     with _lock:
         breaker = _breaker(role)
-        breaker.consecutive_failures += 1
+        # A concurrent pressure refusal cannot shorten a real provider-fault
+        # cooldown or replace a latched fault's diagnosis.
+        if temporary and breaker.consecutive_failures:
+            return _snapshot_locked(breaker, now)
+        if not temporary:
+            breaker.consecutive_failures += 1
+        breaker.temporary = temporary
         breaker.last_failure_reason = reason[:500]
         breaker.last_failure_at = now
         newly_latched = (
-            not breaker.latched
+            not temporary and not breaker.latched
             and breaker.consecutive_failures >= LATCH_AFTER_CONSECUTIVE_FAILURES
         )
         if newly_latched:
@@ -150,6 +170,7 @@ def note_success(role: ModelRole) -> None:
         breaker.last_failure_reason = None
         breaker.last_failure_at = None
         breaker.latched = False
+        breaker.temporary = False
     # The durable marker survives a process restart while the in-memory
     # breaker deliberately does not. A proven healthy use must therefore
     # clear the marker even when this process has no failure history yet.
@@ -168,6 +189,7 @@ def _snapshot_locked(breaker: _Breaker, now: float) -> BreakerSnapshot:
         consecutive_failures=breaker.consecutive_failures,
         last_failure_reason=breaker.last_failure_reason,
         last_failure_monotonic=breaker.last_failure_at,
+        temporary=breaker.temporary,
     )
 
 
@@ -183,7 +205,7 @@ def snapshot_all() -> dict[str, dict]:
         return {
             role.value: _snapshot_locked(breaker, now).payload()
             for role, breaker in _breakers.items()
-            if breaker.consecutive_failures or breaker.latched
+            if breaker.consecutive_failures or breaker.latched or breaker.state(now) == 'cooling'
         }
 
 

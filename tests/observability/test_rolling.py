@@ -135,3 +135,16 @@ def test_a_query_overflow_bypass_is_neither_served_nor_degraded(monkeypatch):
     assert rolling.FAULTS.snapshot()['count'] == 0
     rolling.record_rerank_attempt('rerank-failed', None)
     assert rolling.rerank_degraded_count(rolling.RERANK_ATTEMPTS.snapshot()) == 1
+
+
+def test_temporary_gpu_pressure_remains_degraded_without_becoming_a_provider_fault(monkeypatch):
+    from daecore.inference.execution import TEMPORARY_ACCELERATOR_CODES
+
+    monkeypatch.setattr(rolling, 'RERANK_ATTEMPTS', rolling.RollingWindow())
+    monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
+    for code in TEMPORARY_ACCELERATOR_CODES:
+        rolling.record_rerank_attempt(code, 2., provider_fault=False)
+    assert rolling.rerank_degraded_count(rolling.RERANK_ATTEMPTS.snapshot()) == len(TEMPORARY_ACCELERATOR_CODES)
+    assert rolling.FAULTS.snapshot()['count'] == 0
+    rolling.record_rerank_attempt('gpu_execution_timeout', 30.)
+    assert rolling.FAULTS.snapshot()['by_kind'] == {'rerank:gpu_execution_timeout': 1}

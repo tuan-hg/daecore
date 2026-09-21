@@ -51,7 +51,7 @@ def reranker(monkeypatch):
             raise RuntimeError('CUDA out of memory')
         return [np.asarray(feeds['input_ids'][:, 0], dtype=np.float32)]
 
-    model.session = SimpleNamespace(run=run)
+    model.session = SimpleNamespace(run=run, device_memory=lambda **_kw: module.device_memory(model._provider))
     monkeypatch.setattr(module, 'device_memory', lambda *_args: DeviceMemory(
         model._provider, 'fixture', 8 << 30, None, 7 << 30, model.used, ('fixture',),
     ))
@@ -69,6 +69,29 @@ def test_memory_pressure_bounds_the_first_batch(reranker):
     reranker.used = 7 << 30
     assert list(reranker.rerank('query', ['1', '2', '3'])) == [1., 2., 3.]
     assert reranker.calls == [(1, 3), (1, 2), (1, 1)]
+
+
+@pytest.mark.parametrize('code,expected', [('gpu_capacity_unknown', [4, 1, 1, 1, 1]),
+                                         ('gpu_memory_insufficient', [4, 2, 2])])
+def test_admission_pressure_limits_only_this_request(reranker, monkeypatch, code, expected):
+    from daecore.inference.execution import AcceleratorError
+
+    execute = reranker.session.run
+    attempts = []
+
+    def admit(names, feeds):
+        attempts.append(len(feeds['input_ids']))
+        if len(attempts) == 1:
+            raise AcceleratorError(code)
+        return execute(names, feeds)
+
+    monkeypatch.setattr(reranker.session, 'run', admit)
+    assert list(reranker.rerank('query', ['1', '2', '3', '4'])) == [1., 2., 3., 4.]
+    assert attempts == expected
+    assert reranker._geometry.overflow_events == 0
+    assert reranker._geometry.rows_for(32) == 4
+    assert list(reranker.rerank('query', ['1', '2', '3'])) == [1., 2., 3.]
+    assert attempts[-1] == 3
 
 
 def test_a_later_failure_cannot_publish_a_partial_ranking(reranker):
@@ -91,8 +114,8 @@ def test_directml_plans_from_worker_memory_and_bounds_probe_frequency(reranker, 
     clock = [100.0]
     probes = []
 
-    def worker_memory(*, fresh):
-        probes.append(fresh)
+    def worker_memory():
+        probes.append('worker')
         return DeviceMemory('DmlExecutionProvider', 'worker', 8 << 30, None,
                             7 << 30, 7 << 30 if len(probes) == 1 else 0, ('dxgi',))
 
@@ -104,12 +127,12 @@ def test_directml_plans_from_worker_memory_and_bounds_probe_frequency(reranker, 
     monkeypatch.setattr(module._time, 'monotonic', lambda: clock[0])
     assert list(reranker.rerank('query', ['1', '2', '3'])) == [1., 2., 3.]
     assert reranker.calls == [(1, 3), (1, 2), (1, 1)]
-    assert probes == [True]
+    assert probes == ['worker']
     clock[0] += 3
     reranker.calls.clear()
     assert list(reranker.rerank('query', ['1', '2', '3'])) == [1., 2., 3.]
     assert reranker.calls == [(3, 3)]
-    assert probes == [True, True]
+    assert probes == ['worker', 'worker']
 
 
 def test_budget_source_follows_the_required_provider(tmp_path, monkeypatch):
@@ -117,8 +140,8 @@ def test_budget_source_follows_the_required_provider(tmp_path, monkeypatch):
     memory = DeviceMemory('DmlExecutionProvider', 'worker', 8 << 30, None, 7 << 30, 0, ('dxgi',))
     probes, providers = [], []
 
-    def worker_memory(*, fresh):
-        probes.append(fresh)
+    def worker_memory():
+        probes.append('worker')
         return memory
 
     def session(_path, **kwargs):
@@ -134,13 +157,13 @@ def test_budget_source_follows_the_required_provider(tmp_path, monkeypatch):
                                      session_bytes=64 << 20, bytes_per_row_token=1024, reference_ms_per_row=1),
     )
     model._observe_budget()
-    assert probes == [True]
+    assert probes == ['worker']
     assert providers == [['DmlExecutionProvider', 'CPUExecutionProvider']]
 
 
 @pytest.mark.parametrize('fault', ['crash', 'allocation', 'repeated-crash'])
 def test_directml_rebuilds_once_before_retrying_unpublished_pairs(reranker, monkeypatch, fault):
-    from daecore.inference.directml_worker import DirectMLWorkerCrashed
+    from daecore.inference.accelerator_worker import AcceleratorWorkerCrashed
 
     reranker._provider = 'DmlExecutionProvider'
     reranker._providers = ['DmlExecutionProvider', 'CPUExecutionProvider']
@@ -155,7 +178,7 @@ def test_directml_rebuilds_once_before_retrying_unpublished_pairs(reranker, monk
 
     def fail(_names, _feeds):
         if fault != 'allocation':
-            raise DirectMLWorkerCrashed(exit_code=99, operation='run_session')
+            raise AcceleratorWorkerCrashed(exit_code=99, operation='run_session')
         raise RuntimeError('DML E_OUTOFMEMORY')
 
     def replacement(_path, **kwargs):
@@ -169,7 +192,7 @@ def test_directml_rebuilds_once_before_retrying_unpublished_pairs(reranker, monk
     monkeypatch.setattr(module, 'create_resident_session', replacement)
     values = reranker.rerank('query', ['1', '2', '3', '4'])
     if fault == 'repeated-crash':
-        with pytest.raises(DirectMLWorkerCrashed):
+        with pytest.raises(AcceleratorWorkerCrashed):
             next(values)
         assert reranker.calls == []
     else:

@@ -287,6 +287,16 @@ def _degradation_notices(
 
 
 def execute_search(
+    request: RetrievalRequest, *, focus: str | None = None,
+) -> RetrievalExecution:
+    from daecore.inference.execution import inference_request
+    # MCP supplies its dispatch deadline. Direct CLI/HTTP callers receive the
+    # same availability allowance without importing a transport's timeout policy.
+    with inference_request(deadline=None):
+        return _execute_search(request, focus=focus)
+
+
+def _execute_search(
     request: RetrievalRequest,
     *,
     focus: str | None = None,
@@ -331,6 +341,7 @@ def execute_search(
     query_embedding = query_pairs[0][1]
     corpus_index_degradation = None
     memory_index_degradation = None
+    from daecore.inference.execution import AcceleratorError
     from daecore.memory.backend_errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.storage.read_pool import ReadPoolUnavailable
@@ -350,6 +361,13 @@ def execute_search(
         # The request adapter publishes the same retryable refusal as startup
         # admission. Cold resources do not mean a search found no evidence.
         raise
+    except AcceleratorError as exc:
+        return RetrievalExecution(
+            request=request, query=query, operation_now=operation_now,
+            response=RetrievalResponse.failure(request, mode='search', code=exc.code, error=str(exc),
+                                               retryable=exc.fault_kind != 'non_retryable'),
+            elapsed_ms=(time.perf_counter() - started) * 1000,
+        )
     except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolUnavailable) as exc:
         return RetrievalExecution(
             request=request, query=query, operation_now=operation_now,
@@ -461,6 +479,15 @@ def execute_search(
 
     if prefix.omitted_qualifying is not None:
         notices.append(tool_notice('recall_limit_reached', count=prefix.omitted_qualifying))
+    from daecore.inference.execution import request_budget
+
+    budget = request_budget()
+    if budget is not None:
+        for failure in budget.failures:
+            notice = tool_notice(failure.code,
+                                 reason='Available evidence is returned with reduced retrieval quality.')
+            if notice not in notices:
+                notices.append(notice)
     if calibration_error:
         notices.append(tool_notice('calibration_rejected', reason=calibration_error))
     if corpus_selection is not None and corpus_selection.state == 'unresolved':

@@ -15,6 +15,7 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
+from daecore.inference.execution import AcceleratorError
 from daecore.time_utils import utc_now
 
 # The CPU work an accelerated realization may borrow. ONNX Runtime keeps a
@@ -192,9 +193,8 @@ def placement_failure(
     WHOLE probe — session construction included — runs under the shared
     device serialization, which locks for providers that are not
     concurrent-safe (DirectML), so an in-daemon DirectML probe never overlaps
-    a live serving session's ``Run()``; the raw session is used inside the
-    held lock because :class:`LockedSession` would re-acquire the same
-    non-reentrant lock. A probe that cannot run at all — a graph that will
+    a live serving session's ``Run()``. The gate is reentrant within the
+    owning thread. A probe that cannot run at all — a graph that will
     not open, a session that will not build — and a provider that did not
     load are reported as that rather than as misplaced work, so the message
     tells an environment fault from a placement fault.
@@ -208,6 +208,8 @@ def placement_failure(
         chain = list(providers) if providers else ["CPUExecutionProvider"]
         with device_serialization(chain):
             return _execute_probe_graph(ort, np, path, chain)
+    except AcceleratorError:
+        raise  # admission was unavailable; no placement proof ran
     except Exception as exc:  # runtime/provider exceptions are the failed proof
         return f'the probe could not run: {type(exc).__name__}: {exc}'
 

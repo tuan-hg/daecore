@@ -38,7 +38,7 @@ def planned(monkeypatch, request):
                 raise self.fault
             if self.crashes:
                 self.crashes -= 1
-                raise embedding.DirectMLWorkerCrashed(exit_code=97, operation='run_session')
+                raise embedding.AcceleratorWorkerCrashed(exit_code=97, operation='run_session')
             if self.fail_over is not None and len(texts) > self.fail_over:
                 raise RuntimeError('out of memory')
             return iter(int(text) for text in texts)
@@ -105,7 +105,7 @@ def test_worker_crash_rebuilds_once_and_a_repeat_failure_escapes(planned):
     assert list(planned.embed(['1', '2', '3'])) == [1, 2, 3]
     assert planned.model.rebuilds == 1
     planned.model.crashes = 2
-    with pytest.raises(embedding.DirectMLWorkerCrashed):
+    with pytest.raises(embedding.AcceleratorWorkerCrashed):
         list(planned.embed(['4', '5']))
     assert planned.model.rebuilds == 2
 
@@ -118,9 +118,92 @@ def test_foreign_error_is_not_retried(planned):
     assert len(planned.model.calls) == 1
 
 
+@pytest.mark.parametrize('planned', ['DmlExecutionProvider', 'CUDAExecutionProvider'], indirect=True)
+@pytest.mark.parametrize('code,expected', [('gpu_capacity_unknown', [4, 1, 1, 1, 1]),
+                                         ('gpu_memory_insufficient', [4, 2, 2])])
+def test_admission_pressure_limits_the_request_without_retraining_shared_geometry(planned, monkeypatch, code, expected):
+    execute = planned.model.embed
+    attempts = []
+
+    def admit(texts, **kwargs):
+        attempts.append(len(texts))
+        if len(attempts) == 1:
+            raise embedding.AcceleratorError(code)
+        return execute(texts, **kwargs)
+
+    monkeypatch.setattr(planned.model, 'embed', admit)
+    assert list(planned.embed(['1', '2', '3', '4'])) == [1, 2, 3, 4]
+    assert attempts == expected
+    assert planned._geometry.overflow_events == 0
+    assert planned._geometry.rows_for(32) == 4
+    assert planned.model.rebuilds == 0
+    attempts.clear()
+    monkeypatch.setattr(planned.model, 'embed', execute)
+    assert list(planned.embed(['1', '2', '3', '4'])) == [1, 2, 3, 4]
+    assert len(planned.model.calls[-1]) == 4
+
+
+def test_real_allocation_failure_learns_only_the_affected_length_bucket(planned, monkeypatch):
+    execute = planned.model.embed
+    attempts = []
+
+    def admit(texts, **kwargs):
+        attempts.append(list(texts))
+        if texts[0] == '99' and len(texts) > 2:
+            raise RuntimeError('out of memory')
+        return execute(texts, **kwargs)
+
+    monkeypatch.setattr(planned.model, 'embed', admit)
+    assert list(planned.embed(['99'] * 4 + ['1', '2', '3', '4'])) == [99] * 4 + [1, 2, 3, 4]
+    assert [len(batch) for batch in attempts] == [4, 2, 2, 4]
+    assert planned._geometry.snapshot()['learned_ceilings'] == {128: 2}
+
+
 def test_live_pressure_reduces_the_next_window_before_allocating(planned):
     assert list(planned.embed(['1', '2', '3', '4'])) == [1, 2, 3, 4]
     planned.model.memory_used = 7 << 30
     planned._budget_observed_at = 0
     assert list(planned.embed(['5', '6', '7', '8'])) == [5, 6, 7, 8]
     assert [len(batch) for batch in planned.model.calls] == [4, 1, 1, 1, 1]
+
+
+def test_rebuild_publishes_only_fully_configured_tokenizers(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    def tokenizer():
+        result = Tokenizer(models.WordLevel({'[UNK]': 0, 'word': 1}, unk_token='[UNK]'))
+        result.pre_tokenizer = pre_tokenizers.Whitespace()
+        return result
+
+    ready, finish = threading.Event(), threading.Event()
+    replacement = tokenizer()
+
+    class PublishingTokenizer:
+        def enable_truncation(self, **kwargs):
+            ready.set()
+            assert finish.wait(2)
+            replacement.enable_truncation(**kwargs)
+
+        def __getattr__(self, name):
+            return getattr(replacement, name)
+
+    encoder = object.__new__(embedding._RoleEncoder)
+    encoder.input_spec = SimpleNamespace(max_seq_len=8, query_max_seq_len=4, document_prefix='', query_prefix='')
+    encoder._geometry = None
+    encoder.tokenizer = tokenizer()
+    encoder.tokenizer.enable_truncation(max_length=8)
+    monkeypatch.setattr(embedding, 'load_tokenizer', lambda **kw: (PublishingTokenizer(), {}))
+    monkeypatch.setattr(embedding, 'LockedSession', lambda session: session)
+    monkeypatch.setattr('daecore.inference.accelerator_worker.create_resident_session', lambda *a, **kw: object())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        rebuilt = pool.submit(encoder._load_onnx_model, '.', 'model.onnx', 1, ['CUDAExecutionProvider'])
+        try:
+            assert ready.wait(1)
+            assert len(encoder.tokenize(['word ' * 100])[0].ids) == 8
+        finally:
+            finish.set()
+        rebuilt.result(timeout=2)
+    assert len(encoder.tokenize(['word ' * 100], input_role='query')[0].ids) == 4

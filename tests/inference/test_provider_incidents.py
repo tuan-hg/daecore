@@ -194,7 +194,7 @@ class TestFaultClassification:
 
     def test_device_and_worker_faults_are_retryable(self):
         assert classify_fault(RuntimeError('CUDNN failure 4: CUDNN_STATUS_INTERNAL_ERROR')) == RETRYABLE
-        assert classify_fault(type('DirectMLWorkerCrashed', (RuntimeError,), {})('exited')) == RETRYABLE
+        assert classify_fault(type('AcceleratorWorkerCrashed', (RuntimeError,), {})('exited')) == RETRYABLE
         assert classify_fault(BrokenPipeError('pipe')) == RETRYABLE
         assert classify_fault(RuntimeError('DXGI_ERROR_DEVICE_REMOVED')) == RETRYABLE
 

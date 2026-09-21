@@ -8,7 +8,7 @@ from daecore.inference import device_memory
 from daecore.inference.batch_geometry import (
     RealizationGeometry,
     SessionGeometry,
-    is_out_of_memory,
+    is_capacity_refusal,
     padded_length,
     plan_batches,
 )
@@ -133,6 +133,49 @@ def test_an_unreadable_picture_plans_the_qualified_floor():
     assert session.rows_for(128) == GEOMETRY.floor_rows
 
 
+def test_missing_measurement_preserves_learning_but_does_not_admit_multiple_rows():
+    from daecore.inference.execution import AcceleratorError
+
+    session = SessionGeometry(WIDE, _reading(device_used_mib=1000), unknown_rows=1)
+    rows, capacity = session.rows_for(128), session.capacity_bytes
+    assert rows > 1
+    assert not session.observe_budget(None)
+    assert session.capacity_bytes == capacity and session.rows_for(128) == rows
+    with pytest.raises(AcceleratorError) as caught:
+        session.require_capacity(rows, 128, None)
+    assert caught.value.code == 'gpu_capacity_unknown'
+    assert not is_capacity_refusal(caught.value)
+    session.require_capacity(1, 128, None)
+    assert session.overflow_events == 0
+
+
+def test_a_partial_reading_without_available_capacity_is_also_unknown():
+    from daecore.inference.execution import AcceleratorError
+
+    session = SessionGeometry(WIDE, _reading(device_used_mib=1000), unknown_rows=1)
+    partial = _reading(total_mib=8192)
+    capacity, rows = session.capacity_bytes, session.rows_for(128)
+    assert not session.observe_budget(partial)
+    assert session.capacity_bytes == capacity and session.rows_for(128) == rows
+    with pytest.raises(AcceleratorError) as caught:
+        session.require_capacity(2, 128, partial)
+    assert caught.value.code == 'gpu_capacity_unknown'
+    session.require_capacity(1, 128, partial)
+
+
+def test_final_admission_uses_new_capacity_instead_of_a_previously_planned_batch():
+    from daecore.inference.execution import AcceleratorError
+
+    session = SessionGeometry(WIDE, _reading(device_used_mib=1000))
+    rows = session.rows_for(128)
+    with pytest.raises(AcceleratorError) as caught:
+        session.require_capacity(rows, 128, _reading(device_used_mib=8192))
+    assert caught.value.code == 'gpu_memory_insufficient'
+    assert caught.value.temporary
+    # Missing telemetry is not a full GPU.
+    session.require_capacity(1, 128, None)
+
+
 def test_a_generous_device_plans_up_to_the_ceiling_and_a_contended_one_below_the_floor():
     session = SessionGeometry(WIDE, _reading(total_mib=8192, device_used_mib=0, process_budget_mib=7256, process_used_mib=0))
     capacity = 7256 * MIB - WIDE.session_bytes - WIDE.headroom(8192 * MIB)
@@ -249,10 +292,10 @@ def test_plan_batches_groups_longest_first_within_each_padded_length():
 
 
 def test_out_of_memory_is_recognised_across_runtimes():
-    assert is_out_of_memory(RuntimeError('Not enough memory resources are available to complete this operation.'))
-    assert is_out_of_memory(RuntimeError('[ONNXRuntimeError] : 1 : FAIL : CUDA out of memory'))
-    assert is_out_of_memory(RuntimeError('Failed to allocate memory for requested buffer of size 1073741824'))
-    assert not is_out_of_memory(RuntimeError('input_ids has invalid dimensions'))
+    assert is_capacity_refusal(RuntimeError('Not enough memory resources are available to complete this operation.'))
+    assert is_capacity_refusal(RuntimeError('[ONNXRuntimeError] : 1 : FAIL : CUDA out of memory'))
+    assert is_capacity_refusal(RuntimeError('Failed to allocate memory for requested buffer of size 1073741824'))
+    assert not is_capacity_refusal(RuntimeError('input_ids has invalid dimensions'))
 
 
 @pytest.mark.parametrize('bad', [
@@ -268,6 +311,16 @@ def test_geometry_refuses_impossible_envelopes(bad):
 
 
 class TestDeviceMemoryProbe:
+    @pytest.fixture(autouse=True)
+    def _no_ambient_driver(self, monkeypatch):
+        def absent(_name):
+            raise OSError('native driver is isolated by this fixture')
+
+        device_memory.reset_cache_for_tests()
+        monkeypatch.setattr(device_memory.ctypes, 'CDLL', absent)
+        yield
+        device_memory.reset_cache_for_tests()
+
     def test_allocation_during_a_probe_cannot_make_old_usage_earn_new_credit(self, monkeypatch):
         from dataclasses import replace
 
@@ -313,15 +366,14 @@ class TestDeviceMemoryProbe:
         monkeypatch.setattr(device_memory.os, 'name', 'nt')
         monkeypatch.setattr(device_memory, '_dxgi_reading', lambda provider: _reading(
             total_mib=8024, process_budget_mib=7000, process_used_mib=600, sources=('dxgi',)))
-        monkeypatch.setattr(device_memory, '_cudart_reading', lambda provider: None)
-        monkeypatch.setattr(device_memory, '_nvidia_smi_reading', lambda provider: _reading(
-            total_mib=8192, device_used_mib=2100, sources=('nvidia-smi',)))
+        monkeypatch.setattr(device_memory, '_cudart_reading', lambda provider: _reading(
+            total_mib=8192, device_used_mib=2100, sources=('cudart',)))
         reading = device_memory.device_memory('CUDAExecutionProvider', max_age_seconds=0)
         assert reading.total_bytes == 8192 * MIB  # the driver's physical figure wins
         assert reading.device_used_bytes == 2100 * MIB
         assert reading.process_budget_bytes == 7000 * MIB
         assert reading.process_used_bytes == 600 * MIB
-        assert reading.sources == ('dxgi', 'nvidia-smi')
+        assert reading.sources == ('dxgi', 'cudart')
         device_memory.reset_cache_for_tests()
 
     def test_readings_are_memoised_briefly_per_provider(self, monkeypatch):
@@ -347,7 +399,7 @@ class TestDeviceMemoryProbe:
         def broken(provider):
             raise OSError('no adapter')
 
-        for name in ('_dxgi_reading', '_cudart_reading', '_nvidia_smi_reading'):
+        for name in ('_dxgi_reading', '_cudart_reading'):
             monkeypatch.setattr(device_memory, name, broken)
         assert device_memory.device_memory('DmlExecutionProvider', max_age_seconds=0) is None
         device_memory.reset_cache_for_tests()
@@ -393,28 +445,88 @@ class TestDeviceMemoryProbeByProvider:
             raise AssertionError('the CUDA runtime must not be woken for DirectML')
 
         monkeypatch.setattr(device_memory, '_cudart_reading', never)
-        monkeypatch.setattr(device_memory, '_nvidia_smi_reading', never)
+        monkeypatch.setattr(device_memory.ctypes, 'CDLL', never)
         reading = device_memory.device_memory('DmlExecutionProvider', max_age_seconds=0)
         assert reading.sources == ('dxgi',)
         assert reading.device_used_bytes is None and reading.process_budget_bytes == 7000 * MIB
         device_memory.reset_cache_for_tests()
 
-    def test_a_reading_that_cost_a_process_launch_is_kept_longer(self, monkeypatch):
+    def test_native_fallback_uses_the_same_short_planner_cache(self, monkeypatch):
         device_memory.reset_cache_for_tests()
         calls = []
 
         def fake(provider):
             calls.append(provider)
-            return _reading(total_mib=8192, device_used_mib=100, sources=('nvidia-smi',))
+            return _reading(total_mib=8192, device_used_mib=100, sources=('nvml',))
 
         monkeypatch.setattr(device_memory, '_probe', fake)
         clock = {'now': 1000.0}
         monkeypatch.setattr(device_memory.time, 'monotonic', lambda: clock['now'])
         device_memory.device_memory('CUDAExecutionProvider')
-        clock['now'] += 10.0
+        clock['now'] += 1.0
         device_memory.device_memory('CUDAExecutionProvider')
         assert calls == ['CUDAExecutionProvider']
-        clock['now'] += device_memory._SUBPROCESS_CACHE_SECONDS
+        clock['now'] += 2.0
         device_memory.device_memory('CUDAExecutionProvider')
         assert len(calls) == 2
+        device_memory.reset_cache_for_tests()
+
+
+@pytest.mark.parametrize('failure', ['none', 'handle', 'reading', 'invalid', 'multiple'])
+@pytest.mark.parametrize('cuda_readable', [False, True])
+def test_native_driver_reading_bounds_cuda_without_guessing_an_adapter(monkeypatch, failure, cuda_readable):
+    import ctypes
+    from types import SimpleNamespace
+
+    class Memory(ctypes.Structure):
+        _fields_ = [('total', ctypes.c_ulonglong), ('free', ctypes.c_ulonglong), ('used', ctypes.c_ulonglong)]
+
+    class Function:
+        def __init__(self, impl):
+            self.impl = impl
+
+        def __call__(self, *args):
+            return self.impl(*args)
+
+    reads = []
+
+    def count(target):
+        ctypes.cast(target, ctypes.POINTER(ctypes.c_uint))[0] = 2 if failure == 'multiple' else 1
+        return 0
+
+    def handle(index, target):
+        assert index == 0
+        ctypes.cast(target, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.c_void_p(71)
+        return 1 if failure == 'handle' else 0
+
+    def memory(device, target):
+        assert device.value == 71
+        info = ctypes.cast(target, ctypes.POINTER(Memory)).contents
+        reads.append(1)
+        info.total, info.free, info.used = 8192, 1024 * len(reads), 8192 - 1024 * len(reads)
+        if failure == 'invalid':
+            info.free = 9000
+        return 1 if failure == 'reading' else 0
+
+    library = SimpleNamespace(nvmlInit_v2=Function(lambda: 0), nvmlShutdown=Function(lambda: 0),
+                              nvmlDeviceGetCount_v2=Function(count),
+                              nvmlDeviceGetHandleByIndex_v2=Function(handle), nvmlDeviceGetMemoryInfo=Function(memory))
+    monkeypatch.setattr(device_memory.ctypes, 'CDLL', lambda _path: library)
+    cuda = DeviceMemory('CUDAExecutionProvider', 'cuda:0', 8192, 512, None, None, ('cudart',))
+    monkeypatch.setattr(device_memory, '_cudart_reading', lambda _provider: cuda if cuda_readable else None)
+    monkeypatch.setattr(device_memory, '_dxgi_reading', lambda _provider: None)
+    device_memory.reset_cache_for_tests()
+    try:
+        reading = device_memory.device_memory('CUDAExecutionProvider', max_age_seconds=0)
+        if failure == 'none':
+            sources = ('cudart', 'nvml') if cuda_readable else ('nvml',)
+            assert (reading.total_bytes, reading.device_used_bytes, reading.sources) == (8192, 7168, sources)
+            fresh = device_memory.device_memory('CUDAExecutionProvider', max_age_seconds=0)
+            assert fresh.device_used_bytes == 6144, 'final admission cannot reuse the old driver reading'
+        else:
+            if cuda_readable:
+                assert reading.device_used_bytes == 512 and reading.sources == ('cudart',)
+            else:
+                assert reading is None
+    finally:
         device_memory.reset_cache_for_tests()

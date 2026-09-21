@@ -10,6 +10,7 @@ class SearcherLifecycleTests(unittest.TestCase):
     def test_missing_index_reload_clears_prior_drift_report(self):
         instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
         instance._reranker_lock = threading.RLock()
+        instance._reranker_warm_lock = threading.Lock()
         instance._reranker_active = 0
         instance.db_path = str(Path("definitely-missing-index.db"))
         instance.conn = None
@@ -101,6 +102,7 @@ class RerankerWarmupTests(unittest.TestCase):
     def test_warm_reranker_executes_representative_batch(self):
         s = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
         s._reranker_lock = threading.RLock()
+        s._reranker_warm_lock = threading.Lock()
         s._reranker_active = 0
         calls = []
 
@@ -129,6 +131,7 @@ class RerankerWarmupTests(unittest.TestCase):
         reads as serve-fusion-only to the warm-admission gate."""
         s = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
         s._reranker_lock = threading.RLock()
+        s._reranker_warm_lock = threading.Lock()
         s._reranker_active = 0
 
         class _Broken:
@@ -148,6 +151,7 @@ class RerankerWarmupTests(unittest.TestCase):
     def test_warm_reranker_wrong_shape_probe_is_a_failed_probe(self):
         s = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
         s._reranker_lock = threading.RLock()
+        s._reranker_warm_lock = threading.Lock()
         s._reranker_active = 0
 
         class _Truncated:

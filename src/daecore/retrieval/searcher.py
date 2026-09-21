@@ -139,11 +139,16 @@ class RerankDegradation:
     it to a stderr line.
     """
 
-    code: str  # 'rerank-failed' | 'rerank-suspended'
+    code: str  # generic reranker state or a specific accelerator cause
     reason: str
 
     @property
     def message(self) -> str:
+        from daecore.inference.execution import accelerator_message
+
+        cause = accelerator_message(self.code)
+        if cause is not None:
+            return f'{cause} Results keep hybrid fusion order.'
         return (
             f'{self.code}: reranking is degraded ({self.reason}); results '
             'keep hybrid fusion order.'
@@ -345,6 +350,7 @@ class SemanticSearcher:
         self.conn: sqlite3.Connection | None = None
         self._reranker = None
         self._reranker_lock = threading.RLock()
+        self._reranker_warm_lock = threading.Lock()
         self._reranker_active = 0
         # True only after one successful inference, not merely session
         # construction. DirectML can defer substantial graph/provider work to
@@ -389,10 +395,10 @@ class SemanticSearcher:
     @property
     def reranker_status(self) -> str:
         """Observe warm, cold, fallback, or off without waiting for model work."""
-        if self._reranker_warmed:
-            return 'warm'
         if self._reranker_failed_at is not None:
             return 'fallback'
+        if self._reranker_warmed:
+            return 'warm'
         if self._reranker_unserved or not self._rerank_requested():
             return 'off'
         return 'cold'
@@ -582,7 +588,9 @@ class SemanticSearcher:
     # ------------------------------------------------------------------
 
     def prepare_reranker(self):
-        with self._reranker_lock:
+        from daecore.inference.execution import request_lock
+
+        with request_lock(self._reranker_lock, provider='GPU', availability_wait=False):
             # Retired sessions remain resident until their last in-flight call
             # returns. Loading a replacement sooner can double device memory.
             if self._reranker is None and self._reranker_active:
@@ -629,7 +637,7 @@ class SemanticSearcher:
             self._reranker_warmed = False
             self._reranker_failed_at = _time.monotonic()
             self._rerank_degradation = RerankDegradation(
-                code='rerank-suspended',
+                code='gpu_cooling' if snapshot.temporary else 'rerank-suspended',
                 reason=snapshot.last_failure_reason or snapshot.state,
             )
             return
@@ -654,7 +662,10 @@ class SemanticSearcher:
             # measurably degrades but the failure mode is subtle.
             import sys as _sys
             reason = f'{type(e).__name__}: {e}'
-            snapshot = circuit.note_failure(ModelRole.RERANKING, reason)
+            snapshot = circuit.note_failure(ModelRole.RERANKING, e)
+            from daecore.inference.execution import accelerator_failure
+
+            fault = accelerator_failure(e)
             if getattr(e, 'degradation_code', None) == (
                 'reranker-provider-unavailable'
             ):
@@ -674,18 +685,32 @@ class SemanticSearcher:
             self._reranker_warmed = False
             self._reranker_failed_at = _time.monotonic()
             self._rerank_degradation = RerankDegradation(
-                code='rerank-failed', reason=reason,
+                code=fault.code if fault else 'rerank-failed', reason=reason,
             )
 
     @contextmanager
     def _reranker_session(self):
         """Retain one session for a call without locking native inference."""
-        with self._reranker_lock:
-            self.prepare_reranker()
-            session = self._reranker
-            degradation = self._rerank_degradation if session is None else None
-            if session is not None:
-                self._reranker_active += 1
+        from daecore.inference.execution import AcceleratorError, request_lock
+        from daecore.inference.profile import ModelRole, circuit
+
+        session = None
+        try:
+            with request_lock(self._reranker_lock, provider='GPU', availability_wait=False):
+                self.prepare_reranker()
+                session = self._reranker
+                if session is not None and not circuit.should_attempt(ModelRole.RERANKING):
+                    session = None
+                    snapshot = circuit.snapshot(ModelRole.RERANKING)
+                    self._rerank_degradation = RerankDegradation(
+                        code='gpu_cooling' if snapshot.temporary else 'rerank-suspended',
+                        reason=snapshot.last_failure_reason or snapshot.state,
+                    )
+                degradation = self._rerank_degradation if session is None else None
+                if session is not None:
+                    self._reranker_active += 1
+        except AcceleratorError as exc:
+            degradation = RerankDegradation(code=exc.code, reason=str(exc))
         try:
             yield session, degradation
         finally:
@@ -693,25 +718,34 @@ class SemanticSearcher:
                 with self._reranker_lock:
                     self._reranker_active -= 1
 
-    def _reranker_failed(self, session, reason: str) -> RerankDegradation:
+    def _reranker_failed(self, session, reason: str | BaseException, *, context: str | None = None) -> RerankDegradation:
         """Count a failed session once, even when several active calls fail."""
+        from daecore.inference.accelerator_worker import needs_session_rebuild
+        from daecore.inference.execution import accelerator_failure
         from daecore.inference.profile import ModelRole, circuit
 
-        degradation = RerankDegradation(code='rerank-failed', reason=reason)
+        fault = accelerator_failure(reason) if isinstance(reason, BaseException) else None
+        detail = f'{type(reason).__name__}: {reason}' if isinstance(reason, BaseException) else reason
+        if context:
+            detail = f'{context}: {detail}'
+        degradation = RerankDegradation(code=fault.code if fault else 'rerank-failed', reason=detail)
         with self._reranker_lock:
             if self._reranker is session:
-                circuit.note_failure(ModelRole.RERANKING, reason)
-                self._reranker = None
+                circuit.note_failure(ModelRole.RERANKING, reason, context=context)
                 self._reranker_warmed = False
+                if (fault is None or not fault.temporary
+                        or needs_session_rebuild(fault, getattr(session, '_provider', None))):
+                    self._reranker = None
+                    self._reranker_warmed = False
                 self._reranker_failed_at = time.monotonic()
                 self._rerank_degradation = degradation
                 print(
-                    f'daecore: reranker failed ({reason}); returning fusion-order candidates',
+                    f'daecore: reranker failed ({detail}); returning fusion-order candidates',
                     file=sys.stderr,
                 )
         return degradation
 
-    def _reranker_succeeded(self, session) -> None:
+    def _reranker_succeeded(self, session) -> bool:
         from daecore.inference.profile import ModelRole, circuit
 
         with self._reranker_lock:
@@ -719,13 +753,17 @@ class SemanticSearcher:
             if self._reranker is session:
                 circuit.note_success(ModelRole.RERANKING)
                 self._reranker_warmed = True
+                self._reranker_failed_at = None
                 self._rerank_degradation = None
+                return True
+            return False
 
     def warm_reranker(self) -> bool:
-        """Load and warm once; the lock covers only this cold transition."""
-        with self._reranker_lock:
-            self.prepare_reranker()
-            session = self._reranker
+        """Warm once without holding the status lock during native execution."""
+        from daecore.inference.execution import request_lock
+
+        with (request_lock(self._reranker_warm_lock, provider='GPU', availability_wait=False),
+              self._reranker_session() as (session, _degradation)):
             if session is None:
                 return False
             if self._reranker_warmed:
@@ -742,10 +780,9 @@ class SemanticSearcher:
                 if len(scores) != len(passages) or any(not _is_finite_distance(score) for score in scores):
                     raise ValueError('warmup probe returned invalid scores')
             except Exception as exc:  # noqa: BLE001 - model faults preserve fusion retrieval
-                self._reranker_failed(session, f'warmup probe failed: {type(exc).__name__}: {exc}')
+                self._reranker_failed(session, exc, context='warmup probe failed')
                 return False
-            self._reranker_succeeded(session)
-            return True
+            return self._reranker_succeeded(session)
 
     # ------------------------------------------------------------------
     # Retrieval primitives — return ordered lists of chunk rowids
@@ -855,7 +892,7 @@ class SemanticSearcher:
             )
             return None, degradation
         except Exception as exc:  # noqa: BLE001 - model failure keeps fusion order
-            return None, self._reranker_failed(reranker, f'{type(exc).__name__}: {exc}')
+            return None, self._reranker_failed(reranker, exc)
         if len(scores) != len(passages) or any(not _is_finite_distance(score) for score in scores):
             return None, self._reranker_failed(reranker, 'rerank returned an invalid score vector')
         if not score_stats.get('cached_pairs'):
@@ -1212,6 +1249,7 @@ class SemanticSearcher:
         reranker = None
         degradation = None
         if rerank and fusion and self._rerank_requested():
+            from daecore.inference.execution import TEMPORARY_ACCELERATOR_CODES
             from daecore.observability.rolling import record_rerank_attempt
 
             started = time.perf_counter()
@@ -1227,12 +1265,14 @@ class SemanticSearcher:
                         outcome = 'cached' if stages['cached_pairs'] else 'served'
                     else:
                         outcome = str(getattr(degradation, 'code', 'rerank-failed'))
-                    record_rerank_attempt(outcome, stages['rerank_ms'])
+                    record_rerank_attempt(outcome, stages['rerank_ms'],
+                                          provider_fault=outcome not in TEMPORARY_ACCELERATOR_CODES)
                 elif degradation is not None:
                     # A failed load or open circuit still deprived this
                     # request of ranking; it cannot disappear from health.
                     stages.update(rerank_ms=(time.perf_counter() - started) * 1000, reranked=0, cached_pairs=0)
-                    record_rerank_attempt(str(degradation.code), stages['rerank_ms'])
+                    record_rerank_attempt(str(degradation.code), stages['rerank_ms'],
+                                          provider_fault=degradation.code not in TEMPORARY_ACCELERATOR_CODES)
         ranked = sorted(fusion, key=lambda atom_id: -scores[atom_id]) if scores else fusion
         results = SearchResults()
         results.rerank_degradation = degradation

@@ -90,8 +90,12 @@ def padded_length(tokens: int, *, multiple: int = PAD_MULTIPLE) -> int:
     return max(multiple, int(math.ceil(max(1, tokens) / multiple)) * multiple)
 
 
-def is_out_of_memory(exc: BaseException) -> bool:
-    """Whether a runtime exception is the device refusing an allocation."""
+def is_capacity_refusal(exc: BaseException) -> bool:
+    """Whether allocation or admission refused this batch's memory demand."""
+    from daecore.inference.execution import AcceleratorError
+
+    if isinstance(exc, AcceleratorError):
+        return exc.capacity_refused
     text = str(exc).casefold()
     return any(marker in text for marker in _OUT_OF_MEMORY_MARKERS)
 
@@ -113,9 +117,12 @@ class SessionGeometry:
 
     def __init__(
         self, geometry: RealizationGeometry, reading: DeviceMemory | None,
-        *, session_resident: bool = False,
+        *, session_resident: bool = False, unknown_rows: int | None = None,
     ) -> None:
         self.geometry = geometry
+        self._unknown_rows = geometry.floor_rows if unknown_rows is None else unknown_rows
+        if not 1 <= self._unknown_rows <= geometry.max_rows:
+            raise ValueError('unknown-capacity rows must fit the realization')
         self._lock = threading.Lock()
         self._capacity_bytes: int | None = None
         self._sources: tuple[str, ...] = ()
@@ -143,7 +150,11 @@ class SessionGeometry:
         return self._overflow_events
 
     def observe_budget(self, reading: DeviceMemory | None) -> bool:
-        """Re-plan from ``reading`` when the capacity it implies moved; True when it did."""
+        """Re-plan when measured capacity moves; missing evidence cannot erase learning.
+
+        Fresh worker admission still rejects multi-row work when capacity is
+        unknown. Its caller retries one row without changing shared ceilings.
+        """
         if reading is None:
             return False
         geometry = self.geometry
@@ -187,6 +198,37 @@ class SessionGeometry:
             self._planned_rows.clear()
             self._seen_shapes.clear()
 
+    def require_capacity(self, rows: int, padded_tokens: int, reading: DeviceMemory | None) -> None:
+        """Final admission uses a current observation, not the planner's cached row choice.
+
+        Unknown memory permits a conservative attempt. The native worker owns
+        this check immediately before Run, including its retained arena credit.
+        """
+        from daecore.inference.execution import AcceleratorError
+
+        if reading is None:
+            if rows > 1:
+                raise AcceleratorError('gpu_capacity_unknown', operation='batch admission')
+            return
+        with self._lock:
+            geometry = self.geometry
+            credit = (self._high_water_bytes if reading.provider == 'DmlExecutionProvider'
+                      and reading.observed_at_ns >= self._high_water_completed_at_ns else 0)
+            resident = self._session_resident and reading.observed_at_ns >= self._resident_since_ns
+            capacity = reading.capacity_bytes(
+                session_bytes=geometry.session_bytes, headroom_bytes=geometry.headroom(reading.total_bytes),
+                own_bytes=geometry.session_bytes + credit if resident else 0,
+            )
+            required = geometry.batch_bytes(rows, padded_tokens)
+            if capacity is None and rows > 1:
+                raise AcceleratorError('gpu_capacity_unknown', provider=reading.provider,
+                                       operation='batch admission')
+            if capacity is not None and capacity < required:
+                raise AcceleratorError(
+                    'gpu_memory_insufficient', provider=reading.provider, operation='batch admission',
+                    detail=f'Available batch budget: {capacity} bytes; estimated batch requirement: {required} bytes.',
+                )
+
     def note_completed_batch(self, rows: int, padded_tokens: int) -> None:
         """Credit only memory attributable to work this session actually ran."""
         with self._lock:
@@ -222,7 +264,7 @@ class SessionGeometry:
             rows = self._planned_rows.get(tokens)
             if rows is None:
                 if self._capacity_bytes is None:
-                    rows = geometry.floor_rows
+                    rows = self._unknown_rows
                 else:
                     rows = self._capacity_bytes // geometry.batch_bytes(1, tokens)
                     rows = max(1, min(geometry.max_rows, rows))
@@ -248,6 +290,21 @@ class SessionGeometry:
             current = self._ceilings.get(tokens)
             self._ceilings[tokens] = ceiling if current is None else min(current, ceiling)
             return self._ceilings[tokens]
+
+    def retry_rows(self, exc: BaseException, rows: int, padded_tokens: int) -> int | None:
+        """Bound this retry; only an actual allocation refusal changes learned ceilings.
+
+        Missing telemetry and measured external pressure are current admission
+        facts, not evidence that the session's qualified geometry is wrong.
+        """
+        from daecore.inference.execution import AcceleratorError
+
+        if isinstance(exc, AcceleratorError):
+            if exc.code == 'gpu_capacity_unknown':
+                return 1 if rows > 1 else None
+            if exc.code == 'gpu_memory_insufficient':
+                return max(1, rows // 2) if rows > 1 else None
+        return self.note_overflow(rows, padded_tokens) if is_capacity_refusal(exc) else None
 
     def ran_like_overflow(self, rows: int, padded_tokens: int, seconds: float) -> bool:
         """Whether a completed batch ran like paged overflow.
@@ -306,7 +363,7 @@ __all__ = [
     'PAD_MULTIPLE',
     'RealizationGeometry',
     'SessionGeometry',
-    'is_out_of_memory',
+    'is_capacity_refusal',
     'padded_length',
     'plan_batches',
 ]

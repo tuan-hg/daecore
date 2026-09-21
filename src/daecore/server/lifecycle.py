@@ -641,7 +641,10 @@ class ServingContext:
         # the warm-admission gate and the daemon's readiness path included —
         # for the length of a cold download. Double-checked publish, so a
         # thread that waited out a sibling's construction reuses its result.
-        with self._model_build_lock:
+        from daecore.inference.execution import request_lock
+
+        providers = query_path_providers()
+        with request_lock(self._model_build_lock, provider=providers[0], availability_wait=False):
             with self._singleton_lock:
                 if self._model is not None:
                     return self._model
@@ -650,7 +653,7 @@ class ServingContext:
             # while the index was built with a LoRA (or vice-versa) and recall
             # collapses.
             model = make_embedder(
-                providers=query_path_providers(),
+                providers=providers,
                 model_id=cfg.embedder_model,
             )
             with self._singleton_lock:
@@ -689,7 +692,9 @@ class ServingContext:
             if self._delta_embedder is not None and self._delta_embedder_key == key:
                 return self._delta_embedder
         cfg = self.config()
-        with self._model_build_lock:
+        from daecore.inference.execution import request_lock
+
+        with request_lock(self._model_build_lock, provider=corpus.provider_chain[0], availability_wait=False):
             with self._singleton_lock:
                 if (
                     self._delta_embedder is not None
@@ -704,8 +709,8 @@ class ServingContext:
             except Exception as exc:
                 circuit.note_failure(
                     ModelRole.CORPUS_EMBEDDING,
-                    f'resident session construction failed: '
-                    f'{type(exc).__name__}: {exc}',
+                    exc,
+                    context='resident session construction failed',
                 )
                 # ResidencyRefused = "already fed the breaker": the embed path
                 # re-raises it without a second note_failure.

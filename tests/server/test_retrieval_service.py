@@ -333,3 +333,59 @@ def test_recall_limit_notice_survives_service_wire_and_packet_without_degradatio
                                as_of_status=history, duration_ms=0)
         assert packet['outcome'] == 'served' and packet['notices'] == list(response.notices)
         assert [item['id'] for item in packet['items']] == [corp_ref(str(i)) for i in range(min(qualified, 20))]
+
+
+@pytest.mark.parametrize('code', ['gpu_memory_insufficient', 'gpu_allocation_failed', 'gpu_execution_timeout'])
+def test_gpu_embedding_failure_preserves_lexical_evidence_and_its_actual_cause(monkeypatch, code):
+    from daecore.inference.execution import AcceleratorError
+    from daecore.server.packets import recall_packet
+    from daecore.server.search import service
+    from daecore.server.search.recall import RecallCorpusResults
+
+    def failed_embedding(_query):
+        raise AcceleratorError(code, provider='CUDAExecutionProvider', operation='run_session')
+
+    def lexical_search(_query, query_pairs, **kwargs):
+        assert query_pairs == [('query', None)]
+        return RecallCorpusResults([
+            {'chunk_id': corp_ref('lexical'), 'text': 'Useful lexical evidence.', 'fused_rank': None},
+        ]), None, {}
+
+    monkeypatch.setattr(get_context(), 'config', _config)
+    monkeypatch.setattr(get_context(), 'embed', failed_embedding)
+    monkeypatch.setattr(service, 'resolve_workspace_selection',
+                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    monkeypatch.setattr(service, 'search_channels', lexical_search)
+    execution = service.execute_search(RetrievalRequest.search('query', result_type='corpus'))
+    response = execution.response
+    assert response.ok and [row['reference'] for row in response.items] == [corp_ref('lexical')]
+    assert response.channels['corpus']['degraded']
+    assert not any(row['selection_confident'] for row in response.items)
+    notice = next(row for row in response.notices if row['code'] == code)
+    expected_cause = {
+        'gpu_memory_insufficient': 'below the estimated requirement',
+        'gpu_allocation_failed': 'refused the memory allocation',
+        'gpu_execution_timeout': 'execution deadline',
+    }[code]
+    assert expected_cause in notice['message'] and 'retry' in notice['message'].lower()
+    assert 'CUDAExecutionProvider' not in notice['message'] and 'run_session' not in notice['message']
+    assert not any(row['code'] == 'recall_limit_reached' for row in response.notices)
+    packet = recall_packet(response=response, bundle=execution.bundle, as_of_status=None, duration_ms=0)
+    assert packet['outcome'] == 'degraded' and notice in packet['notices']
+
+
+def test_gpu_failure_without_a_safe_search_path_is_a_typed_refusal(monkeypatch):
+    from daecore.inference.execution import AcceleratorError
+    from daecore.server.search import service
+
+    def unavailable(*args, **kwargs):
+        raise AcceleratorError('gpu_queue_timeout', provider='DmlExecutionProvider', operation='search admission')
+
+    monkeypatch.setattr(get_context(), 'config', _config)
+    monkeypatch.setattr(service, 'resolve_workspace_selection',
+                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    monkeypatch.setattr(service, '_embed_query_or_degrade', lambda query, **_kw: ([(query, [.1])], None))
+    monkeypatch.setattr(service, 'search_channels', unavailable)
+    response = service.execute_search(RetrievalRequest.search('query', result_type='corpus')).response
+    assert not response.ok and response.code == 'gpu_queue_timeout' and response.retryable
+    assert 'DmlExecutionProvider' in response.error

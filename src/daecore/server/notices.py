@@ -31,7 +31,10 @@ def tool_notice(code: str, *, reason=None, count=None, display_name=None) -> dic
         message = (f'Recall reached its {MAX_SELECTED}-result limit. {tail}'
                    'If you need more coverage, narrow or rephrase the query.')
     else:
-        message = _MESSAGES.get(code, f'The operation reported {code}; check health for details.')
+        from daecore.inference.execution import accelerator_message
+
+        message = accelerator_message(code) or _MESSAGES.get(
+            code, f'The operation reported {code}; check health for details.')
     result = {'code': code, 'message': message}
     if reason is not None:
         result['reason'] = reason

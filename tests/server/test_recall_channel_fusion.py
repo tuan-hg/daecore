@@ -305,7 +305,9 @@ def fused_recall(monkeypatch, tmp_path, request):
 
         srv, _path = configured_server(toml_text)
         monkeypatch.setattr(storage, 'infer_embed_dim', lambda _model: 3)
-        monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test model'))
+        monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(
+            served=True, detail='test model', provider_chain=('CPUExecutionProvider',),
+        ))
         monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
         monkeypatch.setattr(server_tools_recall, 'extract_request_cwd', lambda *_: str(Path(_path).parent / 'workspace'))
         store = MemoryStore(serving_context().config(), encryption_key=b'm' * 32)

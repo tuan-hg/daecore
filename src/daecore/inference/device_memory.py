@@ -5,7 +5,7 @@ hold right now, not against a number swept once on one machine. Two
 authorities are read and combined:
 
 - the device-wide picture — physical memory and how much every process on
-  the adapter currently holds — from the CUDA runtime or ``nvidia-smi`` on
+  the adapter currently holds — from the CUDA runtime or the native NVML API on
   NVIDIA hardware; this is what leaves room for the other applications a
   user is running;
 - on Windows, the WDDM budget DXGI grants THIS process
@@ -14,16 +14,15 @@ authorities are read and combined:
   overflow to system memory and the graph runs an order of magnitude slower.
 
 A plan takes the smaller of the two limits. Every probe is best-effort: a
-platform that can answer neither yields ``None`` and the caller falls back
-to the realization's qualified floor geometry.
+platform that can answer neither yields ``None``. GPU serving then attempts
+one conservative row; CPU geometry keeps its registered fallback.
 """
 from __future__ import annotations
 
+import atexit
 import ctypes
 import functools
 import os
-import shutil
-import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
@@ -37,10 +36,6 @@ _SOFTWARE_VENDOR_ID = 0x1414  # Microsoft Basic Render Driver
 _DXGI_ADAPTER_FLAG_SOFTWARE = 0x2
 _DXGI_MEMORY_SEGMENT_GROUP_LOCAL = 0
 _CACHE_SECONDS = 2.0
-# A reading that cost a process launch (nvidia-smi) is kept much longer:
-# the write path plans once per remember, and one launch every two seconds
-# under sustained writes is not a budget probe, it is a load.
-_SUBPROCESS_CACHE_SECONDS = 30.0
 
 
 @dataclass(frozen=True)
@@ -98,9 +93,8 @@ def device_memory(provider: str, *, max_age_seconds: float = _CACHE_SECONDS) -> 
     """The live memory reading for ``provider``, or ``None`` when unknown.
 
     CPU uses available system RAM. Readings are memoized for ``max_age_seconds``:
-    a batch planner asks once per call and DXGI costs well under a
-    millisecond; a reading that came from ``nvidia-smi`` — a process launch
-    — is kept for ``_SUBPROCESS_CACHE_SECONDS`` at least.
+    final GPU admission passes zero to obtain a fresh native reading. No probe
+    launches a subprocess or reuses an old reading to admit an allocation.
     """
     if provider not in (CPU_PROVIDER, CUDA_PROVIDER, DML_PROVIDER):
         return None
@@ -109,10 +103,7 @@ def device_memory(provider: str, *, max_age_seconds: float = _CACHE_SECONDS) -> 
         cached = _cache.get(provider)
         if cached is not None and max_age_seconds > 0:
             at, reading = cached
-            age_limit = max_age_seconds
-            if reading is not None and 'nvidia-smi' in reading.sources:
-                age_limit = max(age_limit, _SUBPROCESS_CACHE_SECONDS)
-            if now - at <= age_limit:
+            if now - at <= max_age_seconds:
                 return reading
     reading = _probe(provider)
     with _lock:
@@ -136,40 +127,41 @@ def _probe(provider: str) -> DeviceMemory | None:
             sources=('system-available-memory',), observed_at_ns=started_at_ns,
         )
     process = _guarded(_dxgi_reading, provider) if os.name == 'nt' else None
-    device = None
+    devices = []
     if provider == CUDA_PROVIDER:
-        # The CUDA runtime describes the device CUDA executes on. It is never
-        # asked for a DirectML session: that would initialise a CUDA context
-        # in a daemon that chose not to use CUDA and could describe a
-        # different adapter than the one DirectML runs on. DirectML's
-        # authority is the WDDM budget alone, which already reflects what
-        # every other process on the adapter holds.
-        device = _guarded(_cudart_reading, provider) or _guarded(_nvidia_smi_reading, provider)
-    if process is None and device is None:
+        # CUDA's Windows reading can omit memory held by other graphics APIs.
+        # Bound it by the driver picture as well, when adapter identity is
+        # unambiguous. Never initialize CUDA for a DirectML session.
+        devices = [row for row in (_guarded(_cudart_reading, provider),
+                                   _guarded(_nvml_reading, provider)) if row is not None]
+    if process is None and not devices:
         return None
-    primary = device if device is not None else process
+    primary = devices[0] if devices else process
     assert primary is not None
+    total = min(row.total_bytes for row in devices) if devices else primary.total_bytes
+    free = min((row.total_bytes - row.device_used_bytes for row in devices
+                if row.device_used_bytes is not None), default=None)
+    observations = ([process] if process is not None else []) + devices
     return DeviceMemory(
         provider=provider,
         adapter=primary.adapter,
         # The driver owns the physical picture; DXGI's dedicated figure
         # excludes the driver's reserved region.
-        total_bytes=primary.total_bytes,
-        device_used_bytes=device.device_used_bytes if device is not None else None,
+        total_bytes=total,
+        device_used_bytes=max(0, total - free) if free is not None else primary.device_used_bytes,
         process_budget_bytes=process.process_budget_bytes if process is not None else None,
         process_used_bytes=process.process_used_bytes if process is not None else None,
         sources=tuple(
             source
-            for reading in (process, device)
-            if reading is not None
+            for reading in observations
             for source in reading.sources
         ),
         # The readings are not atomic. An allocation may complete while a
-        # slower native/subprocess probe is still running, so merged usage
+        # second native probe is still running, so merged usage
         # cannot earn the freshness of the last probe to finish.
         observed_at_ns=min(
             started_at_ns,
-            *(reading.observed_at_ns for reading in (process, device) if reading is not None),
+            *(reading.observed_at_ns for reading in observations),
         ),
     )
 
@@ -291,14 +283,19 @@ def _dxgi_reading(provider: str) -> DeviceMemory | None:
                         return None
                 finally:
                     _release(adapter3)
+                # With one NVIDIA adapter, the vendor match binds NVML to
+                # this DirectML device without waking CUDA or guessing an
+                # ordinal across two APIs. Other adapters use their OS budget.
+                physical = (_guarded(_nvml_reading, provider)
+                            if provider == DML_PROVIDER and desc.VendorId == _NVIDIA_VENDOR_ID else None)
                 return DeviceMemory(
                     provider=provider,
                     adapter=str(desc.Description),
-                    total_bytes=int(desc.DedicatedVideoMemory),
-                    device_used_bytes=None,
+                    total_bytes=physical.total_bytes if physical is not None else int(desc.DedicatedVideoMemory),
+                    device_used_bytes=physical.device_used_bytes if physical is not None else None,
                     process_budget_bytes=int(info.Budget),
                     process_used_bytes=int(info.CurrentUsage),
-                    sources=('dxgi',),
+                    sources=('dxgi',) + (physical.sources if physical is not None else ()),
                 )
             finally:
                 _release(adapter)
@@ -306,7 +303,7 @@ def _dxgi_reading(provider: str) -> DeviceMemory | None:
         _release(factory)
 
 
-# --- Device-wide picture: the CUDA runtime, then nvidia-smi ------------------
+# --- Device-wide picture: the CUDA runtime, then the native driver API ------
 
 
 @functools.cache
@@ -351,32 +348,60 @@ def _cudart_reading(provider: str) -> DeviceMemory | None:
     )
 
 
-def _nvidia_smi_reading(provider: str) -> DeviceMemory | None:
-    if shutil.which('nvidia-smi') is None:
+class _NvmlMemory(ctypes.Structure):
+    _fields_ = [('total', ctypes.c_ulonglong), ('free', ctypes.c_ulonglong), ('used', ctypes.c_ulonglong)]
+
+
+@functools.cache
+def _nvml_library():
+    """NVML ships with the driver, independent of the optional CUDA runtime DLL."""
+    try:
+        library = ctypes.CDLL('nvml.dll' if os.name == 'nt' else 'libnvidia-ml.so.1')
+    except OSError:
         return None
-    completed = subprocess.run(
-        ['nvidia-smi', '--query-gpu=name,memory.total,memory.used', '--format=csv,noheader,nounits'],
-        capture_output=True, text=True, timeout=10, check=False,
-    )
-    if completed.returncode != 0 or not completed.stdout.strip():
+    library.nvmlInit_v2.argtypes = []
+    library.nvmlInit_v2.restype = ctypes.c_int
+    library.nvmlShutdown.argtypes = []
+    library.nvmlShutdown.restype = ctypes.c_int
+    library.nvmlDeviceGetHandleByIndex_v2.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p)]
+    library.nvmlDeviceGetHandleByIndex_v2.restype = ctypes.c_int
+    library.nvmlDeviceGetCount_v2.argtypes = [ctypes.POINTER(ctypes.c_uint)]
+    library.nvmlDeviceGetCount_v2.restype = ctypes.c_int
+    library.nvmlDeviceGetMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(_NvmlMemory)]
+    library.nvmlDeviceGetMemoryInfo.restype = ctypes.c_int
+    if library.nvmlInit_v2() != 0:
         return None
-    name, total_mib, used_mib = (
-        part.strip() for part in completed.stdout.strip().splitlines()[0].split(',')
-    )
+    atexit.register(library.nvmlShutdown)
+    return library
+
+
+def _nvml_reading(provider: str) -> DeviceMemory | None:
+    library = _nvml_library()
+    if library is None:
+        return None
+    count = ctypes.c_uint()
+    if library.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0 or count.value != 1:
+        return None  # an NVML ordinal alone cannot identify a multi-GPU serving device
+    handle, info = ctypes.c_void_p(), _NvmlMemory()
+    if library.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(handle)) != 0:
+        return None
+    if library.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(info)) != 0:
+        return None
+    if not 0 <= info.free <= info.total or not 0 <= info.used <= info.total or info.total == 0:
+        return None
     return DeviceMemory(
-        provider=provider,
-        adapter=name,
-        total_bytes=int(total_mib) * 1024 * 1024,
-        device_used_bytes=int(used_mib) * 1024 * 1024,
+        provider=provider, adapter='nvidia:0', total_bytes=int(info.total),
+        device_used_bytes=int(info.total - info.free),
         process_budget_bytes=None,
         process_used_bytes=None,
-        sources=('nvidia-smi',),
+        sources=('nvml',),
     )
 
 
 def reset_cache_for_tests() -> None:
     with _lock:
         _cache.clear()
+    _nvml_library.cache_clear()
 
 
 __all__ = [

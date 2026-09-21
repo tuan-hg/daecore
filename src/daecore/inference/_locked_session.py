@@ -3,7 +3,7 @@
 CUDA sessions return unused arena regions after each batch. Running another
 model during that release can stall every stream; this shared gate keeps the
 three models within the same device budget. CPU calls remain concurrent.
-DirectML retains its worker boundary and uses the same per-batch gate.
+CUDA and DirectML serving sessions share an isolated worker and this batch gate.
 """
 from __future__ import annotations
 
@@ -12,13 +12,13 @@ import time
 from contextlib import nullcontext
 from typing import Any
 
-_ACCELERATOR_RUN_LOCK = threading.Lock()
+from daecore.inference.execution import ACCELERATOR_GATE
 
 
 def device_serialization(providers):
     """Share the serving gate with short native placement proofs."""
     if any(str(provider) != 'CPUExecutionProvider' for provider in providers):
-        return _ACCELERATOR_RUN_LOCK
+        return ACCELERATOR_GATE.hold(operation='provider proof')
     return nullcontext()
 
 
@@ -38,14 +38,12 @@ class LockedSession:
         except Exception:  # an unknown provider remains serialized
             providers = set()
         # One native accelerator batch; CPU callers can overlap.
-        object.__setattr__(
-            self, '_run_lock',
-            _ACCELERATOR_RUN_LOCK if providers != {'CPUExecutionProvider'} else None,
-        )
+        self._remote = getattr(session, 'isolated_accelerator', False) is True
+        self._serialized = providers != {'CPUExecutionProvider'} and not self._remote
 
         self._timing = threading.local()
         self._run_options = None
-        if 'CUDAExecutionProvider' in providers:
+        if 'CUDAExecutionProvider' in providers and not self._remote:
             import onnxruntime as ort
 
             self._run_options = ort.RunOptions()
@@ -54,12 +52,14 @@ class LockedSession:
     @property
     def last_run_seconds(self) -> float | None:
         """Native work only, excluding time queued behind another model."""
+        if self._remote:
+            return self._session.last_run_seconds
         return getattr(self._timing, 'seconds', None)
 
     def run(self, *args, **kwargs):
         if self._run_options is not None and len(args) < 3 and kwargs.get('run_options') is None:
             kwargs['run_options'] = self._run_options
-        with self._run_lock if self._run_lock is not None else nullcontext():
+        with ACCELERATOR_GATE.hold() if self._serialized else nullcontext():
             started = time.perf_counter()
             try:
                 return self._session.run(*args, **kwargs)

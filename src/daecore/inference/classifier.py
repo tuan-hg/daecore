@@ -61,15 +61,21 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore.inference._locked_session import LockedSession
+from daecore.inference.accelerator_worker import create_resident_session
 from daecore.inference.batch_geometry import (
     RealizationGeometry,
     SessionGeometry,
-    is_out_of_memory,
+    is_capacity_refusal,
     padded_length,
     plan_batches,
 )
 from daecore.inference.device_memory import device_memory
-from daecore.inference.directml_worker import create_resident_session
+from daecore.inference.execution import (
+    GPU_PROVIDERS,
+    AcceleratorError,
+    record_failure,
+    request_lock,
+)
 from daecore.inference.model.assets import (
     ArtifactFile,
     ManagedBundle,
@@ -1224,16 +1230,12 @@ class FacetClassifier:
         where the embedder and this classifier must not be resident at once.
         Idempotent — a later classify lazily reloads (`_load`)."""
         with self._tier_lock:
-            self._session = None
             self._model = None
             self._tokenizer = None
             self._tok = None
             self._length_tok = None
-            self._geometry = None
             self._lead_provider = None
-        import gc
-
-        gc.collect()
+            self._drop_session()
 
     def _load_onnx(self) -> None:
         """Bind the tokenizers once, then build on the first usable tier.
@@ -1354,21 +1356,19 @@ class FacetClassifier:
         provider_chain = [lead] if lead == CPU_PROVIDER else [lead, CPU_PROVIDER]
         realization = self._realization_for(lead)
         geometry = None
-        memory_limit = None
         fixed_rows = realization.fixed_rows if realization is not None else None
         if realization is not None and realization.geometry is not None:
             geometry = SessionGeometry(
                 realization.geometry,
-                None if lead == 'DmlExecutionProvider' else device_memory(lead, max_age_seconds=0),
+                None if lead in GPU_PROVIDERS else device_memory(lead, max_age_seconds=0),
+                unknown_rows=1 if lead in GPU_PROVIDERS else None,
             )
-            if lead == 'CUDAExecutionProvider':
-                memory_limit = geometry.memory_limit_bytes()
         session = create_resident_session(
             self.model_dir / 'model.onnx',
             providers=provider_chain,
             log_severity_level=3,
             retry_on_crash=geometry is None,
-            cuda_memory_limit_bytes=memory_limit,
+            geometry=geometry.geometry if geometry is not None else None,
         )
         if self._architecture in {
             ARCHITECTURE_DIRECT_MULTILABEL,
@@ -1386,8 +1386,8 @@ class FacetClassifier:
 
     @staticmethod
     def _session_memory(session, lead: str, *, fresh: bool = False):
-        if lead == 'DmlExecutionProvider':
-            return session.device_memory(fresh=fresh)
+        if lead in GPU_PROVIDERS:
+            return session.device_memory()
         return device_memory(lead, max_age_seconds=0 if fresh else 2.0)
 
     def _load_torch(self) -> None:
@@ -1585,8 +1585,14 @@ class FacetClassifier:
     def _drop_session(self) -> None:
         """Release the current session so its device memory is free before a
         replacement is built. Called under the transition lock."""
-        self._session = None
+        previous, self._session = self._session, None
         self._geometry = None
+        # An exception traceback can still own the old proxy during rebuild.
+        # Explicit close queues native release even while that proxy is alive.
+        close = getattr(previous, 'close', None)
+        if callable(close):
+            close()
+        del close, previous
         import gc
 
         gc.collect()
@@ -1614,11 +1620,15 @@ class FacetClassifier:
                 if kind == INPUT or lead == CPU_PROVIDER:
                     raise
                 reason = f'{type(exc).__name__}: {exc}'[:200]
-                if kind == CAPACITY:
+                if isinstance(exc, AcceleratorError) and exc.code == 'gpu_request_deadline':
+                    record_failure(exc)
+                    raise
+                if kind == CAPACITY or isinstance(exc, AcceleratorError) and exc.temporary:
                     self._hold_primary()
                 else:
                     self._record_fault(circuits, lead, reason)
                 self._drop_session()
+                record_failure(exc)
                 if not self._advance_tier(reason):
                     raise
 
@@ -1739,6 +1749,16 @@ class FacetClassifier:
                     result = direct_probs(batch)
                 except Exception as exc:  # noqa: BLE001 - classified below
                     kind = classify_fault(exc)
+                    if isinstance(exc, AcceleratorError) and exc.code == 'gpu_request_deadline':
+                        record_failure(exc)
+                        raise
+                    if isinstance(exc, AcceleratorError) and exc.preflight_refusal:
+                        raise  # the planner owns a conservative retry, not a tier change
+                    if isinstance(exc, AcceleratorError) and exc.temporary and kind != CAPACITY:
+                        record_failure(exc)
+                        if not self._yield_for_capacity(str(exc)):
+                            raise
+                        raise _SessionReplaced from exc
                     if kind in (CAPACITY, INPUT) or lead == CPU_PROVIDER:
                         raise
                     reason = f'{type(exc).__name__}: {exc}'[:200]
@@ -1786,6 +1806,13 @@ class FacetClassifier:
             )
         return lengths
 
+    def _admission(self):
+        # Cold construction is a dependency wait; a resident session's lock
+        # can be held by a running batch and spends GPU availability instead.
+        # The realized lead owns that policy, never an unfiltered requested chain.
+        return request_lock(self._tier_lock, provider=self._lead_provider or 'GPU',
+                            availability_wait=self._session is not None)
+
     def _classify_planned(
         self,
         texts: list[str],
@@ -1813,6 +1840,7 @@ class FacetClassifier:
         queue: list[list[int]] = []
         planned_generation: int | None = None
         done = 0
+        retry_limit: int | None = None
 
         def plan(geometry: SessionGeometry | None, fixed_rows: int | None) -> list[list[int]]:
             nonlocal lengths
@@ -1826,12 +1854,13 @@ class FacetClassifier:
                 lengths = self._token_lengths(texts)
             indexes = sorted(pending)
             groups = plan_batches(
-                [lengths[index] for index in indexes], rows_for=geometry.rows_for,
+                [lengths[index] for index in indexes],
+                rows_for=lambda tokens: min(geometry.rows_for(tokens), retry_limit or geometry.geometry.max_rows),
             )
             return [[indexes[position] for position in group] for group in groups]
 
         while pending:
-            with self._tier_lock:
+            with self._admission():
                 if self._session is None:
                     self._load()
                 generation = self._session_generation
@@ -1857,16 +1886,26 @@ class FacetClassifier:
                 except _SessionReplaced:
                     continue
                 except Exception as exc:  # noqa: BLE001 - only an allocation refusal is re-planned
-                    if geometry is None or padded is None or not is_out_of_memory(exc):
+                    if geometry is None or padded is None:
                         raise
                     if self._session_generation != generation:
-                        continue
-                    if geometry.note_overflow(len(idxs), padded) is None:
+                        if is_capacity_refusal(exc) or (
+                            isinstance(exc, AcceleratorError) and exc.preflight_refusal
+                        ):
+                            continue
+                        raise
+                    retry_rows = geometry.retry_rows(exc, len(idxs), padded)
+                    if retry_rows is None:
+                        if not is_capacity_refusal(exc):
+                            raise
+                        record_failure(exc)
                         if not self._yield_for_capacity(
                             f'{type(exc).__name__}: {exc}'[:200],
                         ):
                             raise
                         continue
+                    if isinstance(exc, AcceleratorError) and exc.preflight_refusal:
+                        retry_limit = min(retry_limit or geometry.geometry.max_rows, retry_rows)
                     queue = plan(geometry, fixed_rows)
                     continue
                 for offset, row in enumerate(probabilities):
@@ -1894,7 +1933,7 @@ class FacetClassifier:
         forward pass. NLI counts ``facet x batch`` passes; direct multi-label
         counts one pass per text batch.
         """
-        with self._tier_lock:
+        with self._admission():
             already_loaded = self._session is not None or self._model is not None
             self._load()
             if already_loaded and self._architecture in {

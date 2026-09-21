@@ -6,6 +6,7 @@ from unittest import mock
 
 import pytest
 
+from daecore.inference.execution import TEMPORARY_ACCELERATOR_CODES
 from daecore.inference.lora_reranker import RerankerProviderUnavailable
 from daecore.inference.profile import circuit
 from daecore.inference.profile.registry import CPU_PROFILE, CUDA_PROFILE, DML_PROFILE
@@ -22,6 +23,7 @@ def _reset_circuit():
 def _empty_searcher():
     instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
     instance._reranker_lock = threading.RLock()
+    instance._reranker_warm_lock = threading.Lock()
     instance._reranker_active = 0
     instance._reranker = None
     instance._reranker_warmed = False
@@ -70,6 +72,132 @@ def test_cpu_fusion_only_profile_is_designed_posture_not_degradation():
     assert instance.rerank_degradation is None
     assert circuit.snapshot_all() == {}
     factory.assert_not_called()
+
+
+@pytest.mark.parametrize('code', sorted(TEMPORARY_ACCELERATOR_CODES))
+def test_temporary_pressure_keeps_the_session_but_reports_fallback_until_success(code, capsys):
+    from daecore.inference.execution import AcceleratorError
+
+    instance = _empty_searcher()
+    instance._reranker = session = object()
+    instance._reranker_warmed = True
+    error = AcceleratorError(code, provider='CUDAExecutionProvider')
+    instance._reranker_failed(session, error, context='warmup probe failed')
+    assert instance._reranker is session
+    assert instance.reranker_status == 'fallback'
+    assert 'warmup probe failed: AcceleratorError:' in capsys.readouterr().err
+    instance._reranker_succeeded(session)
+    assert instance.reranker_status == 'warm'
+    assert instance.rerank_degradation is None
+
+
+def test_warmup_rechecks_a_retained_session_after_pressure_cools(monkeypatch):
+    from daecore.inference.execution import AcceleratorError
+
+    instance = _empty_searcher()
+    instance._reranker = session = mock.Mock(batch_size=1, warmup_inputs=None)
+    instance._reranker_init_attempted = True
+    instance._reranker_warmed = True
+    session.rerank.return_value = [.9]
+    instance._reranker_failed(session, AcceleratorError('gpu_queue_timeout'))
+    allowed = [False]
+    monkeypatch.setattr(circuit, 'should_attempt', lambda role: allowed[0])
+    assert instance.warm_reranker() is False
+    session.rerank.assert_not_called()
+    allowed[0] = True
+    assert instance.warm_reranker() is True
+    session.rerank.assert_called_once()
+    assert instance.reranker_status == 'warm' and instance.rerank_degradation is None
+
+
+def test_served_session_does_not_reread_profile_placement(monkeypatch):
+    instance = _empty_searcher()
+    instance._reranker = session = mock.Mock(_provider='CUDAExecutionProvider')
+    instance._reranker_init_attempted = True
+
+    def unexpected(*args):
+        raise AssertionError('a warm session reread profile state')
+
+    monkeypatch.setattr('daecore.inference.profile.placement', unexpected)
+    with instance._reranker_session() as (actual, degradation):
+        assert actual is session and degradation is None
+
+
+def test_shared_cooldown_cannot_silently_disable_an_existing_session():
+    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.profile import ModelRole
+
+    instance = _empty_searcher()
+    instance._reranker = mock.Mock()
+    instance._reranker_init_attempted = True
+    instance._rerank_degradation = None
+    circuit.note_failure(ModelRole.RERANKING, AcceleratorError('gpu_queue_timeout'))
+    with instance._reranker_session() as (session, degradation):
+        assert session is None and degradation.code == 'gpu_cooling'
+
+
+def test_warmup_cannot_block_request_completion_or_revive_a_retired_session():
+    instance = _empty_searcher()
+    instance._reranker_init_attempted = True
+    running, finish = threading.Event(), threading.Event()
+
+    def warm(*args, **kwargs):
+        running.set()
+        assert finish.wait(2)
+        return [.9]
+
+    instance._reranker = session = mock.Mock(batch_size=1, warmup_inputs=None, rerank=warm)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        warming = pool.submit(instance.warm_reranker)
+        try:
+            assert running.wait(1)
+            failure = pool.submit(instance._reranker_failed, session, RuntimeError('device lost'))
+            assert failure.result(timeout=.5).code == 'rerank-failed'
+            assert instance._reranker is None and instance._reranker_active == 1
+        finally:
+            finish.set()
+        assert warming.result(timeout=1) is False
+    assert instance._reranker_active == 0 and instance.reranker_status == 'fallback'
+
+
+def test_directml_allocation_failure_retires_a_poisoned_session_without_a_provider_incident():
+    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.profile import ModelRole
+
+    instance = _empty_searcher()
+    instance._reranker = session = mock.Mock(_provider='DmlExecutionProvider')
+    instance._reranker_failed(session, AcceleratorError('gpu_allocation_failed', fault_kind='capacity'))
+    assert instance._reranker is None
+    snapshot = circuit.snapshot(ModelRole.RERANKING)
+    assert snapshot.temporary and snapshot.consecutive_failures == 0
+
+
+def test_pressure_is_visible_in_attempts_without_recording_a_provider_fault(native_text_searcher, monkeypatch):
+    from daecore.inference.execution import AcceleratorError
+    from daecore.observability import rolling
+    from tests.retrieval.test_unique_text_ranking import _put
+
+    instance = native_text_searcher
+    _put(instance, 'pressure.md', 'query passage')
+    instance._reranker = mock.Mock()
+    instance._reranker.rerank.side_effect = AcceleratorError('gpu_queue_timeout')
+    monkeypatch.setattr(rolling, 'RERANK_ATTEMPTS', rolling.RollingWindow())
+    monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
+    result = instance.hybrid_search('query', [1., 0., 0.])
+    assert result.rerank_degradation.code == 'gpu_queue_timeout'
+    assert rolling.rerank_degraded_count(rolling.RERANK_ATTEMPTS.snapshot()) == 1
+    assert rolling.FAULTS.snapshot()['count'] == 0
+
+
+def test_new_searcher_preserves_the_temporary_nature_of_a_shared_cooldown(monkeypatch):
+    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.profile import ModelRole
+
+    circuit.note_failure(ModelRole.RERANKING, AcceleratorError('gpu_queue_timeout'))
+    instance = _empty_searcher()
+    monkeypatch.setattr('daecore.inference.profile.placement', CUDA_PROFILE.placement)
+    instance.prepare_reranker()
+    assert instance.rerank_degradation.code == 'gpu_cooling'
 
 
 def test_mid_rerank_execution_failure_returns_the_existing_fusion_order(native_text_searcher):
@@ -124,7 +252,7 @@ def test_concurrent_warmers_construct_and_probe_one_session(monkeypatch):
         def __exit__(self, *_args):
             real_lock.release()
 
-    instance._reranker_lock = ObservedLock()
+    instance._reranker_warm_lock = ObservedLock()
     session = mock.Mock(batch_size=1, warmup_inputs=None)
     session.rerank.return_value = [0.5]
 
