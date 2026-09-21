@@ -313,6 +313,113 @@ def _drop_one_note(annotated) -> bool:
 
 
 # --------------------------------------------------------------------------- #
+# exact metadata reads
+# --------------------------------------------------------------------------- #
+
+
+class BrowseItem(TypedDict, total=False):
+    id: str
+    recorded_at: str | None
+    current: bool
+    content_types: list[str]
+    excerpt: str
+    shortened: bool
+    workspace_id: str | None
+    source_path: str | None
+    section_path: str | None
+    source_provider: str | None
+    created_by: dict[str, Any]
+    classification: str
+    citations: int
+    lifecycle: str
+    tier: str
+
+
+class BrowsePacket(ToolPacket):
+    items: list[BrowseItem]
+    count: int
+    cursor: str | None
+    order: str | None
+    population: NotRequired[dict[str, Any]]
+    notices: NotRequired[list[Notice]]
+
+
+class StatsPacket(ToolPacket):
+    population: NotRequired[dict[str, Any]]
+    unit: NotRequired[str]
+    snapshot: NotRequired[dict[str, Any]]
+    complete: NotRequired[bool]
+    reason: NotRequired[str]
+    totals: NotRequired[dict[str, int]]
+    attribution: NotRequired[dict[str, Any]]
+    classification: NotRequired[dict[str, Any]]
+    citations: NotRequired[dict[str, Any]]
+    facets: NotRequired[dict[str, Any]]
+    groups: NotRequired[dict[str, Any]]
+    notices: NotRequired[list[Notice]]
+
+
+def _metadata_packet_fits(packet: dict, budget: int) -> bool:
+    # Reserve timing digits for the final serializer; all other fields are exact.
+    return len(json.dumps({**packet, 'duration_ms': 0}, ensure_ascii=False,
+                          separators=(',', ':'), allow_nan=False)) + 32 <= budget
+
+
+def browse_packet(page: dict | None, *, duration_ms: float, code: str | None = None,
+                  error: str | None = None, retryable: bool = False) -> BrowsePacket:
+    page = dict(page or {})
+    items = list(page.get('items') or ())
+    if code is not None:
+        outcome = 'error'
+    else:
+        outcome = 'degraded' if page.get('degradations') else 'served' if items else 'empty'
+    packet: BrowsePacket = {
+        **envelope('browse', outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
+                   duration_ms=duration_ms),
+        'items': items, 'count': len(items), 'cursor': page.get('cursor'), 'order': page.get('order'),
+    }
+    if page.get('population') is not None:
+        packet['population'] = page['population']
+    if page.get('degradations'):
+        packet['notices'] = tool_notices(page['degradations'])
+    if not _metadata_packet_fits(packet, 24_000):
+        return {
+            **envelope('browse', outcome='refused', ok=False, code='response_limit',
+                       error='The metadata page exceeds its response budget; narrow the filters.',
+                       duration_ms=duration_ms),
+            'items': [], 'count': 0, 'cursor': None, 'order': page.get('order'),
+        }
+    return packet
+
+
+def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = None,
+                 error: str | None = None, retryable: bool = False) -> StatsPacket:
+    result = dict(result or {})
+    if code is not None:
+        outcome = 'error'
+    elif result.get('degradations') or not result.get('complete', True):
+        outcome = 'degraded'
+    else:
+        outcome = 'served'
+    packet: StatsPacket = envelope('fetch_stats', outcome=outcome, ok=code is None, code=code, error=error,
+                                   retryable=retryable, duration_ms=duration_ms)
+    for key in ('population', 'unit', 'snapshot', 'complete', 'reason', 'totals', 'attribution',
+                'classification', 'citations', 'facets', 'groups'):
+        if key in result:
+            packet[key] = result[key]
+    if result.get('degradations'):
+        packet['notices'] = tool_notices(result['degradations'])
+    if not _metadata_packet_fits(packet, 16_000):
+        return {
+            **envelope('fetch_stats', outcome='refused', ok=False, code='response_limit',
+                       error='The aggregate exceeds its response budget; narrow the filters or grouping.',
+                       duration_ms=duration_ms),
+            'complete': False,
+        }
+    return packet
+
+
+# --------------------------------------------------------------------------- #
 # health
 # --------------------------------------------------------------------------- #
 
@@ -599,7 +706,6 @@ class TimelineItem(TypedDict):
     source_path: NotRequired[str | None]
     section_path: NotRequired[str | None]
     workspace_id: NotRequired[str | None]
-    valid_at: NotRequired[str | None]
     invalid_at: NotRequired[str | None]
     superseded_by: NotRequired[str | None]
 
@@ -619,7 +725,6 @@ class ActivityItem(TypedDict):
     id: str
     activity_at: str
     activity_kind: str
-    time_precision: str
     content: str
     shortened: NotRequired[bool]
     origin: NotRequired[str | None]
@@ -633,6 +738,7 @@ class ActivityPacket(ToolPacket):
     items: list[ActivityItem]
     count: int
     activity_snapshot_id: str | None
+    cursor: NotRequired[str]
     notices: NotRequired[list[Notice]]
 
 
@@ -682,14 +788,15 @@ def activity_packet(page: dict | None, *, duration_ms: float, code: str | None =
         **envelope('recent_context', outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
                    duration_ms=duration_ms),
         'items': items, 'count': len(items), 'activity_snapshot_id': page.get('activity_snapshot_id'),
+        **({'cursor': page['cursor']} if page.get('cursor') else {}),
         **({'notices': tool_notices(page['degradations'])} if page.get('degradations') else {}),
     }
 
 
 __all__ = [
-    'ActivityPacket', 'AnnotationPacket', 'CitationsPacket', 'CorrectionPacket',
-    'HealthPacket', 'InspectionPacket', 'RecallPacket', 'RememberPacket', 'TimelinePacket',
-    'ToolPacket', 'activity_packet', 'annotation_packet', 'citations_packet',
+    'ActivityPacket', 'AnnotationPacket', 'BrowseItem', 'BrowsePacket', 'CitationsPacket', 'CorrectionPacket',
+    'HealthPacket', 'InspectionPacket', 'RecallPacket', 'RememberPacket', 'StatsPacket', 'TimelinePacket',
+    'ToolPacket', 'activity_packet', 'annotation_packet', 'browse_packet', 'citations_packet',
     'correction_packet', 'envelope', 'inspection_result', 'recall_error_packet', 'recall_packet',
-    'remember_packet', 'timeline_packet', 'PendingToolResult',
+    'remember_packet', 'stats_packet', 'timeline_packet', 'PendingToolResult',
 ]

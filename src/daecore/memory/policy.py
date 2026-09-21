@@ -5,26 +5,34 @@ from daecore.memory.lifecycle import Attention
 from daecore.memory.schema import MemoryRecord
 
 
-def canonical_selection_sql(consent: dict, *, current: bool = False, database: str = 'main'):
-    """Native eligibility over the canonical record alias r, before a query limit."""
+def canonical_selection_sql(consent: dict, *, current: bool = False, database: str = 'main',
+                            alias: str = 'r'):
+    """Native eligibility over one canonical record alias, before a query limit.
+
+    ``alias`` names the record the predicate reads, so a query that compares
+    two records applies the same rule to both instead of restating it.
+    """
     import json
 
     from daecore.sync.consent import eligible_consent_keys
 
     if database not in ('main', 'canonical_memory'):
         raise ValueError('unknown canonical memory database')
+    if not alias.isidentifier():
+        raise ValueError('canonical record alias must be an identifier')
     keys = eligible_consent_keys(consent)
-    predicate = "r.origin='authored'"
+    predicate = f"{alias}.origin='authored'"
     parameters = ()
     if keys:
-        predicate = ("(r.origin='authored' OR (r.origin='imported' AND "
-                     'r.source_consent_key IN (SELECT value FROM json_each(?))))')
+        predicate = (f"({alias}.origin='authored' OR ({alias}.origin='imported' AND "
+                     f'{alias}.source_consent_key IN (SELECT value FROM json_each(?))))')
         parameters = (json.dumps(keys),)
-    predicate += f' AND NOT EXISTS (SELECT 1 FROM {database}.record_holds h WHERE h.record_id=r.id)'
-    # An unfinished replacement is not evidence, including on historical reads.
-    predicate += ' AND r.pending_winner_for IS NULL'
+    predicate += (f' AND NOT EXISTS (SELECT 1 FROM {database}.record_holds h '
+                  f'WHERE h.record_id={alias}.id)')
+    # A correction winner minted but not yet committed is not evidence.
+    predicate += f' AND {alias}.pending_winner_for IS NULL'
     if current:
-        predicate += ' AND r.invalid_at IS NULL AND r.superseded_by IS NULL'
+        predicate += f' AND {alias}.invalid_at IS NULL AND {alias}.superseded_by IS NULL'
     return predicate, parameters
 
 

@@ -562,7 +562,7 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
     )
     from daecore.memory.search import MemorySearchHit, search_memory
     from daecore.retrieval.context_composer import prepare_memory_context
-    from daecore.server.search.timeline import _memory_page, _terms
+    from daecore.server.search.timeline import _memory_page
     from daecore.sync.consent import filter_consent_eligible_records
     from daecore.time_utils import utc_now
 
@@ -615,7 +615,7 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
             inspect_evidence(record.id, store=store)
         from daecore.memory.native_import import consent_state
         with store.backend.query_snapshot() as reader:
-            assert _memory_page(reader, consent_state(), _terms('revoked'),
+            assert _memory_page(reader, consent_state(), 'revoked', ['revoked'], 'all',
                                 None, None, None, 'oldest_first') == ([], False)
     finally:
         store.close()

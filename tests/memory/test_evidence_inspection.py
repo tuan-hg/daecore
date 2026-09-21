@@ -368,6 +368,17 @@ def test_corpus_inspection_returns_exact_occurrence_and_context(_index_conn):
     assert 'the source owns any history' in payload['lineage_note']
 
 
+@pytest.mark.parametrize(('epoch', 'expected'), [(0, '1970-01-01T00:00:00Z'),
+                                               (1735689600, '2025-01-01T00:00:00Z'), (None, None)])
+def test_corpus_inspection_exposes_epoch_metadata_as_iso_instants(_index_conn, epoch, expected):
+    record_id = corp_ref('epoch-metadata')
+    conn = _index_conn([{'id': record_id, 'content': 'A source occurrence.', 'source': 'docs',
+                        'source_path': 'dated.md', 'section_path': 'Dated', 'origin': 'declared',
+                        'created_at': epoch, 'updated_at': epoch}])
+    occurrence = inspect_evidence(record_id, index_conn=conn)['occurrence']
+    assert occurrence['created_at'] == occurrence['updated_at'] == expected
+
+
 def test_corpus_inspection_hydrates_parent_and_passage_siblings(_index_conn):
     first_id = corp_ref('child-1')
     second_id = corp_ref('child-2')

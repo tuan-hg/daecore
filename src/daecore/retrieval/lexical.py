@@ -95,6 +95,56 @@ def matching(connection, queries, *, owner=None):
     return reader.matching(terms, storage.BLOCK_ROWS)
 
 
+def matching_every(connection, query, *, owner=None):
+    """All identities carrying every word of ``query``, as the same compact blocks.
+
+    The posting store answers one word at a time, so membership for a
+    conjunction is the intersection of each word's block bitmaps. One reader
+    and one tokenizer serve the whole query, and a word no passage carries
+    empties the result before the remaining words are read at all.
+    """
+    words = list(dict.fromkeys(
+        term for form in _terms(connection(), [query], chronology=True) for term in form
+    ))
+    if not words:
+        return []
+    reader, _, _ = _reader(connection, owner)
+    blocks: dict[int, np.ndarray] | None = None
+    for word in words:
+        current = {
+            int(block): np.frombuffer(bytes(bits), dtype=np.uint8)
+            for block, bits in reader.matching([word], storage.BLOCK_ROWS)
+        }
+        if blocks is None:
+            blocks = current
+        else:
+            blocks = {block: common for block, bits in blocks.items()
+                      if block in current and (common := bits & current[block]).any()}
+        if not blocks:
+            return []
+    return [(block, bits.tobytes()) for block, bits in sorted(blocks.items()) if bits.any()]
+
+
+def word_reader(conn):
+    """Read any text as the words it contributes to the keyword index, in order.
+
+    Callers compare sequences through this so a confirmation agrees with the
+    index on case, accents and word boundaries instead of re-deciding them.
+    Opening the index tokenizer is the cost, so one reader serves a whole page
+    rather than one passage.
+    """
+    words = storage.tokenizer(conn)
+    return lambda text: [word for word, _, _ in words.tokens(text)]
+
+
+def word_sequence_at(words: list[str], sequence: list[str]) -> bool:
+    """Whether ``words`` contains ``sequence`` as consecutive indexed words."""
+    if not sequence:
+        return False
+    span = len(sequence)
+    return any(words[start:start + span] == sequence for start in range(len(words) - span + 1))
+
+
 def match_parameter(masks):
     """Bind compact match bits to the read-only native SQL membership table."""
     return b''.join(int(block).to_bytes(8, 'little') + bytes(bits) for block, bits in masks)

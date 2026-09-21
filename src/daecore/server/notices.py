@@ -9,6 +9,7 @@ _MESSAGES = {
     'memory_embedder_unavailable': 'The query embedder was unavailable, so eligible channels used lexical relevance only.',
     'memory_store_unavailable': 'Memory could not be searched. An empty result does not establish that no matching memory exists.',
     'memory_record_unreadable': 'An unreadable memory was excluded. Coverage is incomplete; run daecore doctor --deep.',
+    'memory_activity_stale': 'Memory activity changed during the read. Coverage is incomplete; retry for current activity.',
     'memory_channel_degraded': 'The memory channel served with reduced coverage.',
     'source_index_building': 'The source index is being built; source coverage is incomplete.',
     'calibration_rejected': 'Relevance calibration was rejected; returning best-available evidence.',

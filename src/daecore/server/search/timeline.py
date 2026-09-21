@@ -1,91 +1,55 @@
-"""Keyword chronology over dated source and canonical memory snapshots."""
+"""Word chronology over dated source and canonical memory snapshots.
+
+Three match modes read the same two lanes. ``all`` and ``any`` are membership
+questions both lanes answer directly. ``phrase`` is a question about word
+order: the memory text index records positions and answers it exactly, while
+the source posting store records only which words a passage carries, so its
+candidates are confirmed against the passage text through the index's own
+tokenizer. A bounded candidate budget keeps one page's work bounded; a page
+that spends it stops at what it examined and continues from there.
+"""
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
-import json
-import re
-import secrets
 from contextlib import ExitStack
-from datetime import UTC, date, datetime, time
 
 from daecore.retrieval.selection import ChunkSelection
-from daecore.time_utils import sortable_time as _stamp
+from daecore.server.search.pagination import (
+    PageError,
+    date_bound,
+    decode_cursor,
+    digest,
+    encode_cursor,
+)
+from daecore.storage.query_projection import (
+    RECORDS_QUERY_WORDS,
+    records_phrase_query,
+    records_word_query,
+)
+from daecore.time_utils import format_time
 
 PAGE_SIZE = 20
-_CURSOR_KEY = secrets.token_bytes(32)
-_CURSOR_EPOCH = secrets.token_hex(16)
+MATCH_MODES = ('all', 'any', 'phrase')
+# Source passages a phrase confirmation may read for one page. Beyond
+# this the page stops where it looked, and its continuation resumes there.
+PHRASE_CANDIDATES_MAX = PAGE_SIZE * 10
+def _words(text: str, conn) -> list[str]:
+    from daecore.retrieval.lexical import MAX_TERMS, word_reader
+
+    # Preserve single-character chronology words and their order, which a
+    # phrase needs; refuse an oversized request instead of silently omitting
+    # part of the matching population.
+    words = word_reader(conn)(text)
+    if not words:
+        raise PageError('invalid_request', 'query must contain a word')
+    if len(set(words)) > MAX_TERMS:
+        raise PageError('invalid_request', f'query must contain at most {MAX_TERMS} distinct keywords')
+    return words
 
 
-class TimelineError(ValueError):
-    def __init__(self, code: str, message: str):
-        super().__init__(message)
-        self.code = code
-
-
-def _digest(value) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-
-
-def _date_bound(value: str | None, *, upper=False) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or re.fullmatch(r'\d{4}-\d{2}-\d{2}', value) is None:
-        raise TimelineError('invalid_request', 'date bounds must use YYYY-MM-DD')
-    try:
-        parsed = date.fromisoformat(value)
-    except ValueError as exc:
-        raise TimelineError('invalid_request', 'date bounds must be valid calendar dates') from exc
-    return _stamp(datetime.combine(parsed, time.max if upper else time.min, UTC).isoformat())
-
-
-def _terms(text: str) -> frozenset[str]:
-    from daecore.retrieval.lexical import MAX_TERMS
-
-    # Preserve single-character chronology keywords; refuse an oversized
-    # request instead of silently omitting part of the matching population.
-    terms = frozenset(re.findall(r'[^\W_]+', text.lower()))
-    if len(terms) > MAX_TERMS:
-        raise TimelineError('invalid_request', f'query must contain at most {MAX_TERMS} distinct keywords')
-    return terms
-
-
-def _keyword_query(terms) -> str:
-    return ' OR '.join('"' + term + '"' for term in sorted(terms)) or '""'
-
-
-def _decode_cursor(cursor: str | None) -> dict | None:
-    if cursor is None:
-        return None
-    try:
-        if not isinstance(cursor, str) or len(cursor) > 2048:
-            raise ValueError('invalid cursor size')
-        raw = base64.b64decode(cursor + '=' * (-len(cursor) % 4), altchars=b'-_', validate=True)
-        signature, body = raw[:32], raw[32:]
-        if not hmac.compare_digest(signature, hmac.digest(_CURSOR_KEY, body, 'sha256')):
-            raise ValueError('invalid cursor signature')
-        payload = json.loads(body)
-        if not isinstance(payload, dict) or set(payload) != {'epoch', 'request', 'state', 'after'}:
-            raise ValueError('invalid cursor fields')
-        if payload['epoch'] != _CURSOR_EPOCH:
-            raise TimelineError('cursor_stale', 'the serving process changed; restart without a cursor')
-        after = payload['after']
-        if (not isinstance(after, list) or len(after) != 2
-                or not all(isinstance(value, str) for value in after)
-                or _stamp(after[0]) != after[0]):
-            raise ValueError('invalid cursor position')
-        return payload
-    except TimelineError:
-        raise
-    except (ValueError, TypeError, KeyError) as exc:
-        raise TimelineError('invalid_cursor', 'invalid continuation; restart without a cursor') from exc
-
-
-def _encode_cursor(request, state, after) -> str:
-    body = json.dumps({'epoch': _CURSOR_EPOCH, 'request': request, 'state': state,
-                       'after': after}, sort_keys=True, separators=(',', ':')).encode()
-    return base64.urlsafe_b64encode(hmac.digest(_CURSOR_KEY, body, 'sha256') + body).decode().rstrip('=')
+def _memory_query(query: str, words: list[str], mode: str) -> str:
+    if mode == 'phrase':
+        return records_phrase_query(query)
+    return records_word_query(words, every=mode == 'all')
 
 
 def _window_sql(timestamp, identity, lower, upper, after, direction):
@@ -101,18 +65,17 @@ def _window_sql(timestamp, identity, lower, upper, after, direction):
     return ' AND '.join(clauses), params
 
 
-def _corpus_page(searcher, selection, terms, lower, upper, after, direction):
-    from daecore.retrieval.lexical import match_parameter, matching
+def _corpus_candidates(searcher, selection, matched, lower, upper, after, direction, limit):
+    """One batch of dated passages carrying the query's words, newest page first."""
+    from daecore.storage.index_payloads import hydrate_text_rows
 
     conn = searcher.conn
-    local = searcher._query_connections
-    matched = match_parameter(matching(lambda: local.connection, [' '.join(sorted(terms))], owner=local.dense_owner))
     order = 'ASC' if direction == 'oldest_first' else 'DESC'
     timestamp = 'c.timeline_at'
     window, params = _window_sql(timestamp, 'c.id', lower, upper, after, direction)
     allowed = ChunkSelection.corpus() & ChunkSelection.workspaces(selection.workspace_ids)
-    # Complete keyword/date eligibility is evaluated on compact metadata.
-    # Only the selected page reads passage bodies and file provenance.
+    # Complete word/date eligibility is evaluated on compact metadata.
+    # Only the selected candidates read passage bodies and file provenance.
     rows = conn.execute(
         f'WITH page AS MATERIALIZED (SELECT c.id, {timestamp} AS timeline_at '
         'FROM daecore_matches(?) m CROSS JOIN search_occurrences c ON c.atom_id=m.atom_id '
@@ -121,18 +84,61 @@ def _corpus_page(searcher, selection, terms, lower, upper, after, direction):
         'SELECT c.id, c.content_ref, c.source_path, c.section_path, c.workspace_id, page.timeline_at '
         'FROM page JOIN chunks c ON c.id=page.id '
         f'ORDER BY page.timeline_at {order}, page.id {order}',
-        (matched, *allowed.parameters, *params, PAGE_SIZE + 1),
+        (matched, *allowed.parameters, *params, limit),
     ).fetchall()
-    from daecore.storage.index_payloads import hydrate_text_rows
-
-    rows = hydrate_text_rows(conn, rows)
     return [{'reference': row['id'], 'text': row['content'], 'kind': 'source_projection',
              'source_path': row['source_path'], 'section_path': row['section_path'],
              'workspace_id': row['workspace_id'], 'timeline_at': row['timeline_at'],
-             'time_basis': 'corpus_date', 'time_precision': 'day'} for row in rows]
+             'time_basis': 'corpus_date', 'time_precision': 'day'}
+            for row in hydrate_text_rows(conn, rows)]
 
 
-def _memory_page(reader, consent, terms, lower, upper, after, direction):
+def _corpus_page(searcher, selection, query, words, mode, lower, upper, after, direction):
+    """One page of source passages, plus the position a spent budget stopped at.
+
+    Every mode but ``phrase`` is answered by the posting store alone. A
+    phrase asks about word order the store does not record, so its
+    candidates are confirmed against the passage text; when the budget runs
+    out before a full page, the floor it returns keeps the unexamined
+    passages for the next page instead of skipping them.
+    """
+    from daecore.retrieval.lexical import match_parameter, matching, matching_every
+
+    local = searcher._query_connections
+    # Phrase candidates and confirmation must tokenize the same original
+    # text. Regex splitting/lowercasing can separate combining accents.
+    candidate_query = query if mode == 'phrase' else ' '.join(words)
+    blocks = (matching(lambda: local.connection, [' '.join(sorted(set(words)))], owner=local.dense_owner)
+              if mode == 'any'
+              else matching_every(lambda: local.connection, candidate_query, owner=local.dense_owner))
+    if not blocks:
+        return [], None
+    matched = match_parameter(blocks)
+    if mode != 'phrase':
+        return _corpus_candidates(searcher, selection, matched, lower, upper,
+                                  after, direction, PAGE_SIZE + 1), None
+    from daecore.retrieval.lexical import word_reader, word_sequence_at
+
+    read_words = word_reader(searcher.conn)
+    sequence = read_words(query)
+    if not sequence:
+        return [], None
+    items, examined, position = [], 0, after
+    while len(items) <= PAGE_SIZE and examined < PHRASE_CANDIDATES_MAX:
+        batch_limit = min(PAGE_SIZE * 2, PHRASE_CANDIDATES_MAX - examined)
+        batch = _corpus_candidates(searcher, selection, matched, lower, upper,
+                                   position, direction, batch_limit)
+        if not batch:
+            return items, None
+        examined += len(batch)
+        position = (batch[-1]['timeline_at'], batch[-1]['reference'])
+        items.extend(item for item in batch if word_sequence_at(read_words(item['text']), sequence))
+        if len(batch) < batch_limit:
+            return items, None
+    return items, (position if len(items) <= PAGE_SIZE else None)
+
+
+def _memory_page(reader, consent, query, words, mode, lower, upper, after, direction):
     from daecore.memory.backend_errors import MemoryStoreIntegrityError
     from daecore.memory.policy import canonical_selection_sql
     from daecore.sync.consent import imported_record_is_eligible
@@ -155,7 +161,7 @@ def _memory_page(reader, consent, terms, lower, upper, after, direction):
         'CROSS JOIN record_queries r ON r.rowid=records_fts.rowid '
         f'WHERE records_fts MATCH ? AND ({window}) AND ({eligibility}) '
         f'ORDER BY timeline_at {order}, r.id {order} LIMIT ?',
-        (_keyword_query(terms), *params, *eligible_params, PAGE_SIZE + 1),
+        (_memory_query(query, words, mode), *params, *eligible_params, PAGE_SIZE + 1),
     ).fetchall()
     items, unreadable = [], False
     for row in rows:
@@ -170,14 +176,17 @@ def _memory_page(reader, consent, terms, lower, upper, after, direction):
         items.append({'reference': record.id,
                       'text': record.content, 'kind': 'owned_memory' if record.is_owned else 'source_projection',
                       'timeline_at': row['timeline_at'], 'time_precision': 'instant',
+                      # A memory record has one clock: when the store recorded
+                      # it. The interval it opens runs to `invalid_at`, which a
+                      # correction or a retire closes.
                       'time_basis': 'created_at',
-                      'invalid_at': record.invalid_at.isoformat() if record.invalid_at else None,
+                      'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
                       'superseded_by': record.superseded_by})
     return items, unreadable
 
 
 def timeline_page(query, *, searcher, memory_backend, selection, policy_snapshot,
-                  from_date=None, to_date=None, direction='oldest_first', cursor=None):
+                  from_date=None, to_date=None, direction='oldest_first', match='all', cursor=None):
     """Read both database lanes without model calls and merge their dated pages.
 
     Recheck registry/consent plus both revisions before returning. Each database
@@ -189,19 +198,20 @@ def timeline_page(query, *, searcher, memory_backend, selection, policy_snapshot
     from daecore.storage.read_pool import ReadPoolUnavailable
 
     if direction not in ('oldest_first', 'newest_first'):
-        raise TimelineError('invalid_request', 'direction must be oldest_first or newest_first')
+        raise PageError('invalid_request', 'direction must be oldest_first or newest_first')
+    if match not in MATCH_MODES:
+        raise PageError('invalid_request', 'match must be ' + ', '.join(MATCH_MODES))
     if not isinstance(query, str) or not query.strip() or len(query) > 2000:
-        raise TimelineError('invalid_request', 'query must contain 1 to 2000 characters')
-    terms = _terms(query)
-    if not terms:
-        raise TimelineError('invalid_request', 'query must contain a keyword')
-    lower, upper = _date_bound(from_date), _date_bound(to_date, upper=True)
+        raise PageError('invalid_request', 'query must contain 1 to 2000 characters')
+    if not RECORDS_QUERY_WORDS.search(query):
+        raise PageError('invalid_request', 'query must contain a word')
+    lower, upper = date_bound(from_date), date_bound(to_date, upper=True)
     if lower and upper and lower > upper:
-        raise TimelineError('invalid_request', 'from_date must not be after to_date')
-    request = _digest([query, lower, upper, direction, selection.workspace_ids])
-    page = _decode_cursor(cursor)
+        raise PageError('invalid_request', 'from_date must not be after to_date')
+    request = digest([query, lower, upper, direction, match, selection.workspace_ids])
+    page = decode_cursor(cursor, kind="timeline")
     if page and page['request'] != request:
-        raise TimelineError('invalid_cursor', 'the cursor belongs to a different query, date range, direction or workspace')
+        raise PageError('invalid_cursor', 'the cursor belongs to a different query, date range, direction or workspace')
     try:
         policy = policy_snapshot()
         degradations = [] if searcher is not None else ['corpus_index_unavailable']
@@ -215,28 +225,48 @@ def timeline_page(query, *, searcher, memory_backend, selection, policy_snapshot
                 index_state = [searcher.resolved_db_path, storage.get_meta(searcher.conn, 'rebuild_nonce'),
                                index_revision]
             reader = stack.enter_context(memory_backend.query_snapshot()) if present else None
-            state = _digest([index_state, reader.query_revision() if reader else None, policy])
+            conn = searcher.conn if searcher is not None else reader._connection() if reader else None
+            words = _words(query, conn) if conn is not None else []
+            state = digest([index_state, reader.query_revision() if reader else None, policy])
             if page and page['state'] != state:
-                raise TimelineError('cursor_stale', 'timeline data or access changed; restart without a cursor')
+                raise PageError('cursor_stale', 'timeline data or access changed; restart without a cursor')
             after = page['after'] if page else None
-            corpus = (_corpus_page(searcher, selection, terms, lower, upper, after, direction)
-                      if searcher is not None else [])
-            memory, unreadable = (_memory_page(reader, policy['consent'], terms, lower, upper, after, direction)
+            corpus, floor = ((_corpus_page(searcher, selection, query, words, match, lower, upper,
+                                           after, direction))
+                             if searcher is not None else ([], None))
+            memory, unreadable = (_memory_page(reader, policy['consent'], query, words, match,
+                                               lower, upper, after, direction)
                                   if reader else ([], False))
             if unreadable:
                 degradations.append('memory_record_unreadable')
             ordered = sorted(corpus + memory, key=lambda item: (item['timeline_at'], item['reference']),
                              reverse=direction == 'newest_first')
+            if floor is not None:
+                # The source lane stopped where its budget ran out, so nothing
+                # past that point has been looked at yet and cannot be shown.
+                def within(item, bound=floor):
+                    key = (item['timeline_at'], item['reference'])
+                    return key <= bound if direction == 'oldest_first' else key >= bound
+
+                ordered = [item for item in ordered if within(item)]
             if policy_snapshot() != policy or (memory_backend is not None and memory_backend.store_path.exists()) != present:
-                raise TimelineError('cursor_stale', 'timeline data or access changed; restart without a cursor')
+                raise PageError('cursor_stale', 'timeline data or access changed; restart without a cursor')
         positions = ordered[:PAGE_SIZE]
+        # A full page continues from its last position. A page the source
+        # lane cut short continues from where that lane stopped looking, so
+        # the passages it never examined are read rather than skipped.
+        if len(ordered) > PAGE_SIZE:
+            resume = (positions[-1]['timeline_at'], positions[-1]['reference'])
+        elif floor is not None:
+            resume = floor
+        else:
+            resume = None
         items = [item for item in positions if not item.get('_omitted')]
-        continuation = (_encode_cursor(request, state, (positions[-1]['timeline_at'], positions[-1]['reference']))
-                        if len(ordered) > PAGE_SIZE else None)
+        continuation = encode_cursor(request, state, resume, kind="timeline") if resume is not None else None
         return {'items': items, 'cursor': continuation, 'direction': direction,
-                'matching': 'any_keyword', 'from_date': from_date, 'to_date': to_date,
+                'matching': match, 'from_date': from_date, 'to_date': to_date,
                 'degradations': degradations}
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
-        raise TimelineError('cursor_stale', 'timeline data changed during the read; restart without a cursor') from exc
+        raise PageError('cursor_stale', 'timeline data changed during the read; restart without a cursor') from exc
     except ReadPoolUnavailable as exc:
-        raise TimelineError('retrieval_busy', str(exc)) from exc
+        raise PageError('retrieval_busy', str(exc)) from exc

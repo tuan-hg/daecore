@@ -1,0 +1,696 @@
+"""browse and fetch_stats: exact populations, closed filters, stable cursors, exact counts."""
+from __future__ import annotations
+
+import json
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.memory.coordinates import Origin
+from daecore.server.lifecycle import get_context as serving_context
+from daecore.server.search.browse import PAGE_SIZE
+from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.records import make_record
+from tests._server_test_helpers import _BASIC_TOML, configured_server, text_of
+
+
+def _ctx(name: str):
+    return SimpleNamespace(session=SimpleNamespace(
+        client_params=SimpleNamespace(client_info=SimpleNamespace(name=name)),
+        _connection=SimpleNamespace(protocol_version='2025-06-18', state={}),
+    ))
+
+
+def _call(tool, **kwargs) -> dict:
+    return json.loads(text_of(tool(**kwargs)))
+
+
+@pytest.fixture
+def population(tmp_path):
+    """A frozen eligible population enumerated independently of the tools."""
+    from daecore.sync.consent import grant_install_sources
+
+    server, _ = configured_server(_BASIC_TOML)
+    tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
+    store = serving_context().memory_store()
+    # Exact state needs the exclusive store lease, so it is installed before
+    # any tool write hands the projection drainer work to admit.
+    grant_install_sources([SimpleNamespace(
+        kind='codex', consent_key='imported:codex', workspace_id=None,
+        path=Path(tmp_path) / 'native-memory', segment_key='', files=(),
+    )])
+    imported = make_record('Imported host note.', origin=Origin.IMPORTED, origin_subtype='codex')
+    set_exact_record_state(store, [imported])
+    codex, claude = _ctx('Codex'), _ctx('Claude Code')
+    a = _call(tools['remember'], content='the pool size is ten', model='claude-test', ctx=codex)['id']
+    b = _call(tools['remember'], content='the retry budget is three', model='gpt-test', ctx=codex)['id']
+    noted = _call(tools['annotate_memory'], target_memory_id=b, content='Checked on the cluster.',
+                  model='claude-test', ctx=claude)
+    assert noted['ok']
+    c = _call(tools['remember'], content='the old port was 3001', model=None, ctx=None)['id']
+    replaced = _call(tools['supersede_memory'], target_memory_id=c, correction_reason='the port moved',
+                     new_content='the port is 3000', model='claude-test',
+                     citations=[{'target_id': a}], ctx=codex)
+    assert replaced['outcome'] == 'replaced'
+    d = replaced['id']
+    return SimpleNamespace(tools=tools, store=store, a=a, b=b, c=c, d=d, e=imported.id,
+                           codex_client=json.loads(json.dumps(_creator_client(store, a))))
+
+
+def _creator_client(store, record_id: str):
+    from daecore.memory.schema import MemoryEventType
+
+    event = next(e for e in store.subject_events_for_record(record_id) if e.event_type is MemoryEventType.CREATED)
+    return event.metadata['client']
+
+
+MEMORY_ONLY = {'id_prefix': ['mem_', 'imp_']}
+
+
+def _ids(packet) -> set[str]:
+    assert packet['ok'], packet
+    return {item['id'] for item in packet['items']}
+
+
+def test_browse_lists_the_exact_current_population_with_attribution(population):
+    browse = population.tools['browse']
+    packet = _call(browse, workspaces='all')
+    # No corpus index is built here, so a population that includes corpus
+    # occurrences says so; a memory-only population is served in full.
+    assert packet['outcome'] == 'degraded' and packet['cursor'] is None
+    assert [notice['code'] for notice in packet['notices']] == ['corpus_index_unavailable']
+    memory_only = _call(browse, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+    assert memory_only['outcome'] == 'served' and 'notices' not in memory_only
+    assert _ids(memory_only) == _ids(packet)
+    assert _ids(packet) == {population.a, population.b, population.d, population.e}
+    by_id = {item['id']: item for item in packet['items']}
+    assert not any({'type', 'kind', 'reference', 'memory_id'} & item.keys() for item in packet['items'])
+    assert by_id[population.a]['created_by'] == {'client': population.codex_client, 'model': 'claude-test'}
+    assert by_id[population.e]['created_by'] == {'client': None, 'model': None}
+    assert by_id[population.e]['source_provider'] == 'codex'
+    assert by_id[population.d]['citations'] == 1 and by_id[population.d]['classification'] == 'pending'
+    assert all(item['current'] for item in packet['items'])
+    recorded = [item['recorded_at'] for item in packet['items']]
+    assert recorded == sorted(recorded, reverse=True), 'recorded_desc'
+    ascending = _call(browse, workspaces='all', order='recorded_asc')
+    assert [item['id'] for item in ascending['items']] == [item['id'] for item in packet['items']][::-1]
+    assert packet['population'] == {'state': 'current', 'id_prefix': ['mem_', 'imp_', 'corp_'], 'workspaces': ['ws-test'], 'filters': {}}
+
+
+@pytest.mark.parametrize('tool_name', ['browse', 'fetch_stats'])
+def test_memory_only_metadata_reads_do_not_open_the_corpus_index(population, monkeypatch, tool_name):
+    def unavailable_index(*args, **kwargs):
+        raise AssertionError('an unrequested index must not be opened')
+
+    monkeypatch.setattr(serving_context(), 'searcher', unavailable_index)
+    packet = _call(population.tools[tool_name], filters=MEMORY_ONLY, workspaces='all')
+    assert packet['ok'], packet
+    if tool_name == 'fetch_stats':
+        assert packet['complete'] and packet['totals']['corpus'] == 0
+
+
+@pytest.mark.parametrize(('filters', 'expected'), [
+    ({'state': 'retired'}, {'c'}),
+    ({'state': 'all'}, {'a', 'b', 'c', 'd', 'e'}),
+    ({'id_prefix': ['imp_']}, {'e'}),
+    ({'id_prefix': ['corp_']}, set()),
+    ({'created_by': {'client': 'codex'}}, {'a', 'b', 'd'}),
+    ({'created_by': {'model': None}, 'state': 'all'}, {'c'}),
+    ({'contributed_by': {'client': 'claude-code', 'model': 'claude-test'}}, {'b'}),
+    ({'contributed_by': {'client': 'claude-code', 'model': 'gpt-test'}}, set()),
+    ({'contributed_by': {'action': 'annotated'}}, {'b'}),
+    ({'contributed_by': {'action': 'superseded'}, 'state': 'all'}, {'c'}),
+    ({'contributed_by': {'action': 'cited'}}, {'d'}),
+    ({'recorded_from': '2999-01-01'}, set()),
+    ({'recorded_to': '2999-01-01'}, {'a', 'b', 'd', 'e'}),
+    ({'facet': 'observation', 'strict': False}, {'a', 'b', 'd', 'e'}),
+    ({'facet': 'trap', 'strict': False}, set()),
+    ({'facet': 'observation'}, set()),
+    ({'lifecycle': 'active'}, {'a', 'b', 'd'}),
+    ({'lifecycle': 'dormant'}, set()),
+    ({'source_provider': 'codex'}, {'e'}),
+])
+def test_closed_filters_select_exactly(population, filters, expected):
+    packet = _call(population.tools['browse'], filters=filters, workspaces='all')
+    assert _ids(packet) == {getattr(population, name) for name in expected}
+
+
+@pytest.mark.parametrize(('filters', 'code'), [
+    ({'unknown': 1}, 'invalid_filter'),
+    ({'state': 'gone'}, 'invalid_filter'),
+    ({'id_prefix': []}, 'invalid_filter'),
+    ({'contributed_by': {'action': 'edited'}}, 'invalid_filter'),
+    ({'contributed_by': {'action': []}}, 'invalid_filter'),
+    ({'contributed_by': {'action': {}}}, 'invalid_filter'),
+    ({'created_by': {}}, 'invalid_filter'),
+    ({'recorded_from': 'yesterday'}, 'invalid_filter'),
+    ({'facet': 'trap', 'strict': 'yes'}, 'invalid_filter'),
+    ({'scored': 'yes'}, 'invalid_filter'),
+    ({'scored': False, 'facet': 'decision'}, 'invalid_filter'),
+    ({'origin_workspace': 'no-such-workspace'}, 'invalid_filter'),
+])
+def test_invalid_filters_refuse_before_any_read(population, filters, code):
+    packet = _call(population.tools['browse'], filters=filters, workspaces='all')
+    assert packet['ok'] is False and packet['code'] == code and packet['items'] == []
+    assert _call(population.tools['browse'], workspaces='nope')['code'] == 'invalid_request'
+    assert _call(population.tools['browse'], workspaces='all', order='sideways')['code'] == 'invalid_request'
+
+
+def test_pages_continue_the_same_snapshot_and_refuse_after_it_moves(population):
+    browse, remember = population.tools['browse'], population.tools['remember']
+    for index in range(PAGE_SIZE):
+        _call(remember, content=f'filler record number {index}', model='claude-test', ctx=None)
+    first = _call(browse, workspaces='all')
+    assert len(first['items']) == PAGE_SIZE and first['cursor']
+    second = _call(browse, workspaces='all', cursor=first['cursor'])
+    assert second['ok'] and second['cursor'] is None
+    assert not (_ids(first) & _ids(second)) and len(_ids(first) | _ids(second)) == PAGE_SIZE + 4
+    recorded = [item['recorded_at'] for item in first['items'] + second['items']]
+    assert recorded == sorted(recorded, reverse=True)
+    assert _call(browse, workspaces='all', order='recorded_asc', cursor=first['cursor'])['code'] == 'invalid_cursor'
+    assert _call(browse, workspaces='all', cursor='not-a-cursor')['code'] == 'invalid_cursor'
+    _call(remember, content='a write after the first page', model='claude-test', ctx=None)
+    stale = _call(browse, workspaces='all', cursor=first['cursor'])
+    assert stale['code'] == 'cursor_stale' and stale['items'] == []
+    assert stale['retryable'] is True
+
+
+@pytest.mark.parametrize('contains', [None, 'retry budget'])
+def test_browse_reads_bodies_in_the_indexed_page_without_per_record_queries(population, monkeypatch, contains):
+    statements = []
+    original = population.store.backend.query_snapshot
+
+    @contextmanager
+    def tracked(**kwargs):
+        with original(**kwargs) as reader:
+            reader._connection().set_trace_callback(statements.append)
+            try:
+                yield reader
+            finally:
+                reader._connection().set_trace_callback(None)
+
+    monkeypatch.setattr(population.store.backend, 'query_snapshot', tracked)
+    filters = {**MEMORY_ONLY, **({'contains': contains} if contains is not None else {})}
+    packet = _call(population.tools['browse'], filters=filters, workspaces='all')
+    expected = {population.b} if contains is not None else {population.a, population.b, population.d, population.e}
+    assert _ids(packet) == expected
+    assert all(item['excerpt'] for item in packet['items'])
+    assert not any(statement.startswith('SELECT id, payload FROM records WHERE id =') for statement in statements)
+    page_sql = next(statement for statement in statements if ' AS recorded_key' in statement)
+    with population.store.backend.query_snapshot() as reader:
+        plan = [row['detail'] for row in reader._connection().execute('EXPLAIN QUERY PLAN ' + page_sql)]
+    if contains is None:
+        assert any('idx_records_timeline' in step for step in plan)
+        assert not any('TEMP B-TREE' in step for step in plan), plan
+    else:
+        assert any('SEARCH r USING INTEGER PRIMARY KEY' in step for step in plan), plan
+        assert not any(step.startswith('SCAN r ') for step in plan), plan
+
+
+@pytest.mark.parametrize('tool_name', ['browse', 'fetch_stats'])
+def test_corrupt_stored_metadata_is_not_reported_as_an_invalid_request(population, tool_name, caplog):
+    conn = population.store.backend._connection()
+    conn.execute('UPDATE records SET content_types=? WHERE id=?', ('not-json', population.a))
+    conn.commit()
+    packet = _call(population.tools[tool_name], filters=MEMORY_ONLY, workspaces='all')
+    assert not packet['ok'] and packet['code'] == 'metadata_unavailable'
+    assert any(record.exc_info is not None for record in caplog.records)
+
+
+def test_recent_context_does_not_offer_retry_for_a_malformed_cursor(population):
+    packet = _call(population.tools['recent_context'], cursor='not-a-cursor')
+    assert not packet['ok'] and packet['code'] == 'invalid_cursor'
+    assert packet['retryable'] is False
+
+
+def test_browse_cursor_refuses_after_deferred_classification_changes_its_population(population):
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+    from tests._helpers.classification import FakeClassifier, complete_pending_classification
+
+    for index in range(PAGE_SIZE):
+        population.store.remember(f'Unclassified population member {index}.')
+    filters = {'id_prefix': ['mem_'], 'facet': 'observation', 'strict': False}
+    browse = population.tools['browse']
+    first = _call(browse, filters=filters, workspaces='all')
+    assert len(first['items']) == PAGE_SIZE and first['cursor']
+    query_revision = population.store.backend.query_revision()
+    record_revision = population.store.backend.record_revision()
+    with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
+        complete_pending_classification(population.store, classifier=FakeClassifier(facet='decision'))
+    assert population.store.backend.query_revision() == query_revision
+    assert population.store.backend.record_revision() > record_revision
+    stale = _call(browse, filters=filters, workspaces='all', cursor=first['cursor'])
+    assert stale['code'] == 'cursor_stale' and stale['items'] == []
+
+
+def test_stats_and_browse_agree_on_classification_completeness(population):
+    """An incoherent precomputed stamp is incomplete for both exact reads."""
+    odd = population.store.remember(
+        'the cache ttl is ninety seconds', content_types=['decision'], facet_posteriors={'trap': 0.9},
+        classifier_version='clf-test', tau_version='tau-test',
+    ).record
+    sound = population.store.remember(
+        'the queue depth is forty', content_types=['decision'], facet_posteriors={'decision': 0.9},
+        classifier_version='clf-test', tau_version='tau-test',
+    ).record
+    stats = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all')
+    assert stats['classification'] == {
+        'complete': 1, 'incomplete': 4, 'population': 5,
+        'unit': 'owned records of any state carrying a complete stamp from any classifier'}, (
+        'the two coverage blocks count over different populations and each names its own')
+    by_id = {item['id']: item for item in _call(population.tools['browse'], workspaces='all')['items']}
+    assert (by_id[odd.id]['classification'], by_id[sound.id]['classification']) == ('unavailable', 'complete')
+
+
+@pytest.mark.parametrize('extra_filters', [{}, {'recorded_from': '2999-01-01'}])
+def test_stats_report_an_exhausted_time_budget_as_incomplete(population, monkeypatch, extra_filters):
+    monkeypatch.setattr('daecore.server.search.browse.STATS_TIME_BUDGET_SECONDS', 0.0)
+    monkeypatch.setattr('daecore.server.search.browse.STATS_PROGRESS_OPS', 1)
+    packet = _call(population.tools['fetch_stats'], filters={**MEMORY_ONLY, **extra_filters}, workspaces='all')
+    assert packet['ok'] and packet['outcome'] == 'degraded' and packet['complete'] is False
+    assert packet['reason'] == 'the aggregate exceeded its time budget'
+    assert not {'totals', 'attribution', 'classification', 'citations', 'groups'} & set(packet), 'no partial numbers'
+    assert packet['population']['state'] == 'current' and 'memory_revision' in packet['snapshot']
+    monkeypatch.setattr('daecore.server.search.browse.STATS_TIME_BUDGET_SECONDS', 5.0)
+    next_call = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all')
+    assert next_call['ok'] and next_call['complete'] and next_call['totals']['records'] == 4
+
+
+@pytest.mark.parametrize('stop', ['record_cap', 'time_budget', 'contribution_budget'])
+def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, monkeypatch, stop):
+    from daecore.server.search import browse as metadata_reads
+    from daecore.storage.encrypted import DB_ERRORS
+
+    retained = []
+    clock = [0.0]
+    original = population.store.backend.query_snapshot
+
+    class Connection:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+
+        def execute(self, sql, parameters=()):
+            cursor = self.connection.execute(sql, parameters)
+            records = sql.startswith('SELECT rec.id,')
+            contributions = sql.startswith('SELECT record_id, event_type,')
+            if records or contributions:
+                # Retaining the real cursor prevents garbage collection from
+                # hiding a missing close on an early exit.
+                retained.append(cursor)
+            if (records and stop == 'time_budget') or (contributions and stop == 'contribution_budget'):
+                clock[0] = 10.0
+            return cursor
+
+    class Reader:
+        def __init__(self, reader):
+            self.reader = reader
+            self.connection = Connection(reader._connection())
+
+        def __getattr__(self, name):
+            return getattr(self.reader, name)
+
+        def _connection(self):
+            return self.connection
+
+    @contextmanager
+    def snapshot():
+        with original() as reader:
+            yield Reader(reader)
+
+    monkeypatch.setattr(population.store.backend, 'query_snapshot', snapshot)
+    monkeypatch.setattr(metadata_reads.time, 'monotonic', lambda: clock[0])
+    if stop == 'record_cap':
+        monkeypatch.setattr(metadata_reads, 'STATS_RECORD_CAP', 2)
+    packet = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all')
+    assert packet['ok'] and not packet['complete'] and 'totals' not in packet
+    assert len(retained) == (2 if stop == 'contribution_budget' else 1)
+    for cursor in retained:
+        with pytest.raises(DB_ERRORS, match='closed cursor'):
+            cursor.fetchone()
+
+
+def test_stats_refuse_excessive_group_counts_without_partial_numbers(population, monkeypatch):
+    monkeypatch.setattr('daecore.server.search.browse.STATS_GROUPS_MAX', 2)
+    packet = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all',
+                   group_by=['creator_model'])
+    assert not packet['ok'] and packet['code'] == 'group_cardinality'
+    assert 'narrow the filters' in packet['error']
+    assert not {'totals', 'groups'} & packet.keys()
+    narrowed = _call(population.tools['fetch_stats'],
+                     filters={**MEMORY_ONLY, 'created_by': {'model': 'gpt-test'}},
+                     workspaces='all', group_by=['creator_model'])
+    assert narrowed['ok'] and narrowed['groups']['buckets'] == [
+        {'key': {'creator_model': 'gpt-test'}, 'records': 1}]
+
+
+@pytest.mark.parametrize('tool_name,budget', [('browse', 24_000), ('fetch_stats', 16_000)])
+def test_metadata_response_budget_counts_escaped_values_and_never_truncates_counts(tool_name, budget):
+    import time
+
+    from daecore.server.packets import PendingToolResult, browse_packet, stats_packet
+
+    if tool_name == 'fetch_stats':
+        result = stats_packet({'complete': True, 'totals': {'records': 100}, 'groups': {
+            'buckets': [{'key': {'creator_model': ('\\"' * 98) + str(index)}, 'records': 1}
+                        for index in range(100)]}}, duration_ms=0)
+    else:
+        result = browse_packet({'items': [{'id': f'corp_{index:064x}', 'excerpt': 'a' * 240,
+                                           'source_path': '\\segment' * 256}
+                                          for index in range(20)]}, duration_ms=0)
+    body = text_of(PendingToolResult(result).serialize(time.perf_counter()))
+    packet = json.loads(body)
+    assert not packet['ok'] and packet['code'] == 'response_limit'
+    assert len(body) <= budget
+    assert not {'totals', 'groups'} & packet.keys()
+    if tool_name == 'browse':
+        assert packet['items'] == [] and packet['cursor'] is None
+
+
+def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
+    stats = population.tools['fetch_stats']
+    packet = _call(stats, filters=MEMORY_ONLY, workspaces='all')
+    assert packet['ok'] and packet['complete'] is True and packet['unit'] == 'records'
+    assert packet['totals'] == {'records': 4, 'owned': 3, 'imported': 1, 'corpus': 0}
+    assert packet['attribution']['creator_model'] == {'known': 3, 'unknown': 1, 'inapplicable': 0}
+    assert packet['attribution']['creator_client'] == {'known': 3, 'unknown': 1, 'inapplicable': 0}
+    assert packet['citations'] == {'cited': 1, 'population': 3, 'unit': 'owned current records with at least one citation'}
+    assert packet['classification'] == {
+        'complete': 0, 'incomplete': 3, 'population': 3,
+        'unit': 'owned records of any state carrying a complete stamp from any classifier'}
+    assert packet['facets'] == {'loose': {'observation': 4}, 'strict': {}, 'unscored': 4,
+                                'unit': 'records carrying the label under each cut; a record can carry several'}
+    assert isinstance(packet['snapshot']['memory_revision'], int) and 'groups' not in packet
+
+    retired = _call(stats, filters={**MEMORY_ONLY, 'state': 'all'}, workspaces='all')
+    assert retired['totals']['records'] == 5 and retired['attribution']['creator_model']['unknown'] == 2
+
+    by_type = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['record_type'])
+    assert by_type['groups'] == {'dimensions': ['record_type'], 'overlapping': False, 'buckets': [
+        {'key': {'record_type': 'owned'}, 'records': 3}, {'key': {'record_type': 'imported'}, 'records': 1}]}
+
+    contributors = _call(stats, filters=MEMORY_ONLY, workspaces='all',
+                         group_by=['contributor_client', 'contributor_model'])
+    buckets = {(bucket['key']['contributor_client'], bucket['key']['contributor_model']): bucket['records']
+               for bucket in contributors['groups']['buckets']}
+    assert contributors['groups']['overlapping'] is True
+    assert buckets[(population.codex_client, 'claude-test')] == 2, 'a created event and the correction winner'
+    assert buckets[('claude-code', 'claude-test')] == 1 and buckets[(population.codex_client, 'gpt-test')] == 1
+    assert buckets[(None, None)] == 1, 'the imported record with no events remains in an unknown bucket'
+    assert (population.codex_client, 'gpt-test') in buckets and ('claude-code', 'gpt-test') not in buckets
+
+    action = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['contributor_action', 'record_type'])
+    keyed = {(b['key']['contributor_action'], b['key']['record_type']): b['records'] for b in action['groups']['buckets']}
+    assert keyed[('created', 'owned')] == 3 and keyed[('annotated', 'owned')] == 1 and keyed[('cited', 'owned')] == 1
+    assert ('created', 'imported') not in keyed, 'a record installed without events has no contributions'
+    assert keyed[(None, 'imported')] == 1, 'missing events cannot silently drop a record from grouping'
+
+    lifecycle = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['lifecycle'])
+    assert {b['key']['lifecycle']: b['records'] for b in lifecycle['groups']['buckets']} == {'active': 3, 'inapplicable': 1}
+
+    assert _call(stats, workspaces='all', group_by=['facet', 'lifecycle', 'record_type'])['code'] == 'group_cardinality'
+    assert _call(stats, workspaces='all', group_by=['colour'])['code'] == 'invalid_group'
+    assert _call(stats, workspaces='all', group_by=['corroboration_count'])['code'] == 'invalid_group'
+    assert _call(stats, filters={'state': 'nope'}, workspaces='all')['code'] == 'invalid_filter'
+
+
+def test_tier_is_a_filter_a_dimension_and_an_item_label(population):
+    """Tier is derived like lifecycle: pinned long, or an automatic long period still running."""
+    browse, stats = population.tools['browse'], population.tools['fetch_stats']
+    population.store.set_tier_mode(population.a, 'pinned_long')
+    by_id = {item['id']: item for item in _call(browse, filters=MEMORY_ONLY, workspaces='all')['items']}
+    assert (by_id[population.a]['tier'], by_id[population.b]['tier']) == ('long', 'short')
+    assert by_id[population.a]['lifecycle'] == 'active' and 'tier' not in by_id[population.e]
+    assert _ids(_call(browse, filters={'tier': 'long'}, workspaces='all')) == {population.a}
+    assert _ids(_call(browse, filters={'tier': 'short'}, workspaces='all')) == {population.b, population.d}
+    assert _call(browse, filters={'tier': 'long'}, workspaces='all')['outcome'] == 'served', 'no corpus lane is read'
+    grouped = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['tier'])
+    assert {b['key']['tier']: b['records'] for b in grouped['groups']['buckets']} == {'long': 1, 'short': 2, 'inapplicable': 1}
+    assert _call(browse, filters={'tier': 'medium'}, workspaces='all')['code'] == 'invalid_filter'
+
+
+def test_stats_over_a_lane_that_cannot_be_opened_are_incomplete_not_zero(population):
+    """No corpus index exists here: counting everything is incomplete and says why; memory alone is exact."""
+    packet = _call(population.tools['fetch_stats'], workspaces='all')
+    assert packet['ok'] and packet['outcome'] == 'degraded' and packet['complete'] is False
+    assert packet['reason'].startswith('the source index could not be opened')
+    assert [notice['code'] for notice in packet['notices']] == ['corpus_index_unavailable'] and 'totals' not in packet
+    assert 'index_revision' in packet['snapshot'] and 'index_generation' not in packet['snapshot']
+    memory = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all')
+    assert memory['complete'] is True and memory['totals']['records'] == 4 and 'notices' not in memory
+
+
+def test_strict_facets_apply_the_contract_cut_and_stats_report_both_cuts(population):
+    """Stored labels are the recall-leaning cut; strict judges the stored posteriors by
+    the pinned classifier's contract thresholds and cannot judge what it never stamped."""
+    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+
+    browse, stats = population.tools['browse'], population.tools['fetch_stats']
+    thresholds = CLASSIFIER_BUNDLE.contract_tau
+    low = {role: 0.05 for role in thresholds}
+    strong = population.store.remember(
+        'the release gate is the smoke suite', content_types=['decision'],
+        facet_posteriors={**low, 'decision': thresholds['decision'] + 0.01},
+        classifier_version=CLASSIFIER_BUNDLE.classifier_version, tau_version='tau-test',
+    ).record
+    broad = population.store.remember(
+        'the deploy window opens at nine', content_types=['decision'],
+        facet_posteriors={**low, 'decision': thresholds['decision'] - 0.01},
+        classifier_version=CLASSIFIER_BUNDLE.classifier_version, tau_version='tau-test',
+    ).record
+    foreign = population.store.remember(
+        'the rollback path was measured under another model', content_types=['decision'],
+        facet_posteriors={**low, 'decision': 0.99}, classifier_version='clf-other', tau_version='tau-other',
+    ).record
+
+    assert _ids(_call(browse, filters={'facet': 'decision'}, workspaces='all')) == {strong.id}
+    assert _ids(_call(browse, filters={'facet': 'observation'}, workspaces='all')) == {broad.id}
+    loose = _call(browse, filters={'facet': 'decision', 'strict': False}, workspaces='all')
+    assert _ids(loose) == {strong.id, broad.id, foreign.id}
+    assert loose['population']['filters'] == {'facet': 'decision', 'strict': False}
+
+    report = _call(stats, filters=MEMORY_ONLY, workspaces='all')
+    assert report['facets']['loose'] == {'decision': 3, 'observation': 4}
+    assert report['facets']['strict'] == {'decision': 1, 'observation': 1} and report['facets']['unscored'] == 5
+    by_strict = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['strict_facet'])['groups']['buckets']
+    assert {b['key']['strict_facet']: b['records'] for b in by_strict} == {'decision': 1, 'observation': 1, None: 5}
+    by_loose = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['facet'])['groups']['buckets']
+    assert {b['key']['facet']: b['records'] for b in by_loose} == {'decision': 3, 'observation': 4}
+    narrowed = _call(stats, filters={**MEMORY_ONLY, 'facet': 'decision'}, workspaces='all')
+    assert narrowed['totals']['records'] == 1 and narrowed['facets']['strict'] == {'decision': 1}
+
+
+def test_scored_filter_lists_exactly_what_stats_count_as_unscored(population):
+    """``scored`` is the strict cut's own precondition, so the unscored remainder
+    ``fetch_stats`` counts is listable rather than only countable."""
+    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+
+    browse, stats = population.tools['browse'], population.tools['fetch_stats']
+    low = {role: 0.05 for role in CLASSIFIER_BUNDLE.contract_tau}
+    scored = population.store.remember(
+        'the release gate is the smoke suite', content_types=['observation'], facet_posteriors=low,
+        classifier_version=CLASSIFIER_BUNDLE.classifier_version, tau_version='tau-test',
+    ).record
+    foreign = population.store.remember(
+        'the rollback path was measured under another model', content_types=['decision'],
+        facet_posteriors={**low, 'decision': 0.99}, classifier_version='clf-other', tau_version='tau-other',
+    ).record
+    # The current classifier's identity without its threshold table: the SQL
+    # cut must refuse it exactly as the Python authority does.
+    partial = population.store.remember(
+        'the cache warms in under a minute', content_types=['decision'],
+        facet_posteriors={**low, 'decision': 0.99},
+        classifier_version=CLASSIFIER_BUNDLE.classifier_version, tau_version=None,
+    ).record
+
+    assert _ids(_call(browse, filters={'scored': True}, workspaces='all')) == {scored.id}
+    listed = _call(browse, filters={'scored': False}, workspaces='all')
+    assert listed['population']['filters'] == {'scored': False}
+    assert _ids(listed) == {foreign.id, partial.id, population.a, population.b, population.d, population.e}
+    # A complete stamp from another classifier is what fills the bucket in
+    # practice, and the shape-only classification value cannot tell it apart.
+    by_id = {item['id']: item for item in listed['items']}
+    assert by_id[foreign.id]['classification'] == 'complete'
+    report = _call(stats, filters={**MEMORY_ONLY, 'scored': False}, workspaces='all')
+    assert report['totals']['records'] == len(_ids(listed)) == report['facets']['unscored']
+    assert report['facets']['strict'] == {}
+    assert _call(stats, filters={**MEMORY_ONLY, 'scored': True}, workspaces='all')['facets']['unscored'] == 0
+    loose = _call(browse, filters={'scored': False, 'facet': 'decision', 'strict': False}, workspaces='all')
+    assert _ids(loose) == {foreign.id, partial.id}
+    contradiction = _call(browse, filters={'scored': False, 'facet': 'decision'}, workspaces='all')
+    assert contradiction['code'] == 'invalid_filter' and 'strict: false' in contradiction['error']
+
+def test_whole_second_record_times_are_inside_their_day_and_ordered(population):
+    """Stored times omit the fraction at a whole second; the day bound and the order
+    must treat that instant as inside the day and before the next microsecond."""
+    from datetime import UTC, datetime
+
+    browse = population.tools['browse']
+    whole = population.store.remember(
+        'the export runs at midnight', now=datetime(2026, 1, 5, 23, 59, 59, tzinfo=UTC),
+    ).record
+    later = population.store.remember(
+        'the export finishes shortly after', now=datetime(2026, 1, 5, 23, 59, 59, 250, tzinfo=UTC),
+    ).record
+
+    day = _call(browse, filters={'recorded_from': '2026-01-05', 'recorded_to': '2026-01-05'},
+                workspaces='all', order='recorded_asc')
+
+    assert [item['id'] for item in day['items']] == [whole.id, later.id]
+    assert day['items'][0]['recorded_at'] == '2026-01-05T23:59:59Z'
+
+
+def test_a_deadline_on_a_whole_second_is_compared_as_a_time_not_as_text(monkeypatch):
+    """Lifecycle and tier deadlines are stored times, so they need fixed-precision keys.
+
+    A deadline that lands exactly on a second is stored without a fraction.
+    Compared as raw text against a fractional now it sorts after it, so a
+    memory that went dormant a moment ago would still read active.
+    """
+    from datetime import UTC, datetime
+
+    from daecore.memory import schema
+    from daecore.memory.schema import TierMode
+
+    server, _ = configured_server(_BASIC_TOML)
+    tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
+    store = serving_context().memory_store()
+    deadline = datetime(2026, 9, 17, 12, 0, 0, tzinfo=UTC)
+    record = make_record('the cache is warmed on boot', dormant_at=deadline, auto_long_until=deadline,
+                         tier_mode=TierMode.AUTO)
+    set_exact_record_state(store, [record])
+    monkeypatch.setattr(schema, 'utc_now', lambda: deadline.replace(microsecond=500_000))
+
+    (item,) = _call(tools['browse'], filters=MEMORY_ONLY, workspaces='all')['items']
+    assert item['id'] == record.id
+    assert (item['lifecycle'], item['tier']) == ('dormant', 'short'), 'both deadlines have passed'
+    assert _ids(_call(tools['browse'], filters={'lifecycle': 'dormant'}, workspaces='all')) == {record.id}
+    assert _ids(_call(tools['browse'], filters={'lifecycle': 'active'}, workspaces='all')) == set()
+    assert _ids(_call(tools['browse'], filters={'tier': 'short'}, workspaces='all')) == {record.id}
+    buckets = _call(tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all',
+                    group_by=['lifecycle'])['groups']['buckets']
+    assert {bucket['key']['lifecycle']: bucket['records'] for bucket in buckets} == {'dormant': 1}
+
+
+def test_contains_matches_an_exact_word_sequence_over_memory_only(population):
+    """`contains` is a phrase over the memory text index, not a substring scan.
+
+    The index owns the word rule, so case, accents and punctuation between
+    the words follow indexing. Source passages carry no word positions, so
+    that lane is not read and the population says so.
+    """
+    browse, stats = population.tools['browse'], population.tools['fetch_stats']
+    packet = _call(browse, filters={'contains': 'retry budget'}, workspaces='all')
+    assert _ids(packet) == {population.b}
+    assert packet['population']['id_prefix'] == ['mem_', 'imp_'], 'no source lane was read'
+    assert packet['population']['filters']['contains'] == 'retry budget'
+
+    assert _ids(_call(browse, filters={'contains': 'THE  Retry-Budget!'}, workspaces='all')) == {population.b}
+    assert _ids(_call(browse, filters={'contains': 'budget retry'}, workspaces='all')) == set(), 'order matters'
+    assert _ids(_call(browse, filters={'contains': 'pool size'}, workspaces='all')) == {population.a}
+    assert _ids(_call(browse, filters={'contains': 'Imported host'}, workspaces='all')) == {population.e}
+    assert _ids(_call(browse, filters={'contains': 'retry', 'created_by': {'model': 'gpt-test'}},
+                      workspaces='all')) == {population.b}
+
+    counted = _call(stats, filters={'contains': 'retry budget'}, workspaces='all')
+    assert counted['complete'] and counted['totals']['records'] == 1
+    assert counted['population']['id_prefix'] == ['mem_', 'imp_']
+
+    for bad, code in (({'contains': ' '}, 'invalid_filter'), ({'contains': '...'}, 'invalid_filter'),
+                      ({'contains': 'x' * 201}, 'invalid_filter'), ({'contains': 7}, 'invalid_filter'),
+                      ({'id_prefix': ['corp_'], 'contains': 'retry'}, 'invalid_filter')):
+        assert _call(browse, filters=bad, workspaces='all')['code'] == code, bad
+
+
+def test_a_population_reports_the_lanes_it_actually_read(population):
+    """A filter no source passage can carry leaves that lane out of the population."""
+    browse = population.tools['browse']
+    for filters in ({'lifecycle': 'active'}, {'tier': 'short'}, {'state': 'retired'},
+                    {'created_by': {'model': 'gpt-test'}}, {'contains': 'retry budget'}):
+        read = _call(browse, filters=filters, workspaces='all')['population']['id_prefix']
+        assert read == ['mem_', 'imp_'], filters
+    assert _call(browse, workspaces='all')['population']['id_prefix'] == ['mem_', 'imp_', 'corp_']
+
+
+def test_a_continuation_keeps_the_instant_its_lifecycle_filters_were_read_at(monkeypatch):
+    """Lifecycle and tier come from stored deadlines at the read instant.
+
+    Recomputing `now` on every page would move records into and out of the
+    population a caller is already walking, skipping some entirely, so the
+    continuation carries the instant the first page used.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from daecore.memory import schema
+    from daecore.memory.schema import TierMode
+    from daecore.server.search.browse import PAGE_SIZE
+
+    server, _ = configured_server(_BASIC_TOML)
+    tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
+    store = serving_context().memory_store()
+    start = datetime(2026, 9, 17, 12, 0, 0, tzinfo=UTC)
+    # Every record is active at `start`; each goes dormant a second later than
+    # the last, so any drift in `now` between pages changes the population.
+    records = [make_record(f'a bounded observation number {index}',
+                           dormant_at=start + timedelta(seconds=index + 1),
+                           auto_long_until=start + timedelta(seconds=index + 1),
+                           tier_mode=TierMode.AUTO)
+               for index in range(PAGE_SIZE + 5)]
+    set_exact_record_state(store, records)
+    clock = [start]
+    monkeypatch.setattr(schema, 'utc_now', lambda: clock[0])
+
+    first = _call(tools['browse'], filters={'lifecycle': 'active'}, workspaces='all')
+    assert len(first['items']) == PAGE_SIZE and first['cursor']
+    clock[0] = start + timedelta(minutes=5)  # every deadline has now passed
+    second = _call(tools['browse'], filters={'lifecycle': 'active'}, workspaces='all',
+                   cursor=first['cursor'])
+    assert second['ok'], second
+    seen = _ids(first) | _ids(second)
+    assert seen == {record.id for record in records}, 'no record was skipped by the clock moving'
+    assert not (_ids(first) & _ids(second)), 'and none was reported twice'
+
+
+def test_an_unresolved_workspace_is_a_lane_not_read_never_a_count_of_zero(tmp_path):
+    """A directory belonging to no workspace has no corpus lane to count."""
+    server, _ = configured_server(_BASIC_TOML)
+    tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
+    serving_context().memory_store().remember('a durable observation about caching')
+
+    counted = _call(tools['fetch_stats'], ctx=_ctx('Codex'))
+    assert counted['complete'] is False, counted
+    assert 'resolves to no workspace' in counted['reason']
+    assert not {'totals', 'classification', 'citations'} & set(counted), 'no partial numbers'
+    listed = _call(tools['browse'], ctx=_ctx('Codex'))
+    assert listed['population']['id_prefix'] == ['mem_', 'imp_', 'corp_'], (
+        'the lane was asked for; the notice says why it held nothing')
+    assert any(notice['code'] == 'corpus_workspace_unresolved' for notice in listed.get('notices') or [])
+    assert listed['outcome'] == 'degraded'
+
+
+@pytest.mark.parametrize('name', ['browse', 'fetch_stats'])
+def test_unexpected_metadata_failures_keep_a_local_diagnosis(name, monkeypatch, caplog):
+    from daecore.server.search import browse as metadata_read
+
+    server, _ = configured_server(_BASIC_TOML)
+    tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError('unexpected reader failure')
+
+    monkeypatch.setattr(metadata_read, 'browse_page' if name == 'browse' else 'fetch_stats', fail)
+    packet = _call(tools[name], filters=MEMORY_ONLY, workspaces='all')
+
+    assert packet['code'] == 'metadata_unavailable' and not packet['ok']
+    assert 'unexpected reader failure' not in json.dumps(packet)
+    errors = [record for record in caplog.records
+              if record.name == 'daecore.server.tools.browse' and record.exc_info]
+    assert len(errors) == 1
+    assert errors[0].getMessage() == f'{name} metadata read failed'
+    assert errors[0].exc_info[0] is RuntimeError

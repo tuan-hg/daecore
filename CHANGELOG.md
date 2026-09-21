@@ -6,6 +6,20 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: exact metadata browsing and paged chronology.** `browse` lists
+  matching records with bounded excerpts; `fetch_stats` counts the same eligible
+  population. Filters cover authorship, source, dates, facets, classification,
+  lifecycle, tier, workspace attribution and exact memory phrases. Contribution
+  predicates keep client, model, action and date on the same event. Statistics
+  preserve correlated source values and distinguish unknown from inapplicable;
+  exhausted work budgets never produce partial counts.
+  `timeline` supports all-word, any-word and phrase matching through the indexed
+  tokenizer. Phrase pages reuse posting intersections and continue after bounded
+  confirmation work. `recent_context` pages older changes while showing each
+  source or imported file once. Signed cursors bind the read snapshot and access
+  policy; lifecycle filters retain their original read instant across pages.
+  These tools make no model calls and grant no lifecycle credit.
+
 - **Changed: memory time has one creation date and one retirement boundary.**
   Canonical records retain `created_at`, `updated_at` and `invalid_at`; the
   redundant `valid_at`, `observed_at` and `superseded_at` fields are removed.

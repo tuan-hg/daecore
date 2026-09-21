@@ -281,6 +281,8 @@ async def main():
                     assert tool.output_schema is None, tool.name
                 assert set(names) == {{
                     "annotate_memory",
+                    "browse",
+                    "fetch_stats",
                     "health",
                     "inspect",
                     "merge_memories",

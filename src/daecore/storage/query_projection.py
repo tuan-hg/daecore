@@ -7,7 +7,8 @@ the canonical write. Serving accepts only the current store layout.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 
 RECORD_QUERY_COLUMNS = (
     'timeline_at', 'content_sha256', 'source_consent_key', 'source_path',
@@ -67,6 +68,25 @@ def event_query_values(values: Mapping) -> tuple:
 RECORDS_FTS_DDL = """CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
     content, content='records', content_rowid='rowid', tokenize='unicode61'
 )"""
+# A quick presence check, never a tokenizer. Indexed word boundaries, case
+# and accents are decided by the table's own tokenizer at read time.
+RECORDS_QUERY_WORDS = re.compile(r'[^\W_]+')
+
+
+def records_phrase_query(text: str) -> str:
+    """The query matching one exact word sequence in a record body.
+
+    A quoted string is a phrase in this index, and an embedded quote is
+    escaped by doubling it. Everything between the words is a separator, so
+    the phrase matches the sequence rather than the original characters.
+    """
+    return '"' + text.replace('"', '""') + '"'
+
+
+def records_word_query(words: Sequence[str], *, every: bool) -> str:
+    """The query matching records carrying every word, or any one of them."""
+    joiner = ' AND ' if every else ' OR '
+    return joiner.join('"' + word.replace('"', '""') + '"' for word in sorted(set(words)))
 
 
 RECORD_QUERIES_DDL = """CREATE TABLE IF NOT EXISTS record_queries (

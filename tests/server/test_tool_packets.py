@@ -83,8 +83,15 @@ def _text(result) -> str:
 @pytest.fixture
 def harness():
     """The functions actually registered with the pinned SDK, over a real store."""
+    from contextlib import closing
+
+    from daecore.memory.store import MemoryStore
+
     server, _ = configured_server(_BASIC_TOML)
-    serving_context().memory_store().list_events()
+    # Provision without starting a projector that races the index fixture's
+    # generation lease. Actual write tools start their own worker.
+    with closing(MemoryStore(serving_context().config())) as store:
+        store.list_events()
     return {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
 
 
@@ -124,6 +131,7 @@ def test_every_public_tool_has_one_internal_schema_and_no_structured_mirror(harn
         'recall': harness['recall'], 'health': harness['health'], 'remember': harness['remember'],
         'inspect': harness['inspect'], 'supersede_memory': harness['supersede_memory'],
         'update_citations': harness['update_citations'],
+        'browse': harness['browse'], 'fetch_stats': harness['fetch_stats'],
         'merge_memories': harness['merge_memories'], 'revert_correction': harness['revert_correction'],
         'annotate_memory': harness['annotate_memory'],
         'timeline': recall_tools._make_timeline_recall_tool(),
@@ -803,14 +811,14 @@ def test_chronology_internal_fields_cannot_expand_or_break_the_public_contract()
 
     row = {'reference': mem_ref('future'), 'kind': 'owned_memory', 'text': 'evidence', 'excerpt': 'evidence',
            'timeline_at': '2026-09-01', 'activity_at': '2026-09-01', 'activity_kind': 'created',
-           'time_basis': 'recorded_at', 'time_precision': 'day', 'truncated': False,
+           'time_basis': 'created_at', 'time_precision': 'day', 'truncated': False,
            'future_internal_diagnostic': {'private': object()}, 'memory_id': mem_ref('duplicate'),
            'content': 'producer alias must not replace evidence', 'shortened': True}
     for builder, packet_type in ((timeline_packet, TimelinePacket), (activity_packet, ActivityPacket)):
         packet = builder({'items': [row]}, duration_ms=0)
         assert TypeAdapter(packet_type).validate_python(packet, strict=True) == packet
         assert packet['items'][0]['content'] == 'evidence'
-        assert not {'future_internal_diagnostic', 'memory_id', 'shortened'} & packet['items'][0].keys()
+        assert not {'future_internal_diagnostic', 'memory_id', 'shortened', 'reference', 'kind'} & packet['items'][0].keys()
 
 
 def test_validator_cache_does_not_retain_short_lived_tool_closures():
@@ -935,7 +943,7 @@ def test_timeline_packets_on_every_branch(harness, monkeypatch):
     served = tool('retry limit', ctx=None)
     packet = _checked(tool, served, tool='timeline')
     assert packet['outcome'] == 'served' and packet['count'] == 1
-    assert packet['items'][0]['id'] == page['items'][0]['reference']
+    assert packet['items'][0]['id'] == page['items'][0]['reference'] and 'kind' not in packet['items'][0]
     assert 'text' not in packet['items'][0] and 'excerpt' not in packet['items'][0]
     assert _text(served).count('retry limit') == 1 and packet['items'][0]['content'] == 'retry limit'
 
@@ -943,8 +951,8 @@ def test_timeline_packets_on_every_branch(harness, monkeypatch):
     assert _checked(tool, tool('retry limit', ctx=None), tool='timeline')['outcome'] == 'empty'
 
     for exc, code, retryable in (
-        (timeline.TimelineError('cursor_stale', 'restart without a cursor'), 'cursor_stale', True),
-        (timeline.TimelineError('invalid_cursor', 'bad token'), 'invalid_cursor', False),
+        (timeline.PageError('cursor_stale', 'restart without a cursor'), 'cursor_stale', True),
+        (timeline.PageError('invalid_cursor', 'bad token'), 'invalid_cursor', False),
         (ValueError('from_date must be YYYY-MM-DD'), 'invalid_request', False),
         (RuntimeError('storage exploded'), 'timeline_unavailable', False),
     ):
@@ -963,7 +971,7 @@ def test_recent_context_packets_on_every_branch(harness, monkeypatch):
     tool = recall_tools._make_recent_context_tool()
     item = {'reference': mem_ref('recent'), 'memory_id': mem_ref('recent'), 'kind': 'owned_memory',
             'origin': 'authored', 'origin_subtype': None, 'workspace_id': None, 'source_path': None,
-            'activity_at': '2026-09-09T00:00:00.000000Z', 'activity_kind': 'created', 'time_precision': 'instant',
+            'activity_at': '2026-09-09T00:00:00.000000Z', 'activity_kind': 'created',
             'excerpt': 'a recent decision', 'truncated': False}
     outcomes = {'page': {'items': [item], 'activity_snapshot_id': 'a' * 64, 'degradations': []}}
 

@@ -948,7 +948,8 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
     monkeypatch.setattr('daecore.server.return_credit.prepare_return',
                         lambda *args, **kwargs: pytest.fail('activity must not issue relevance credit'))
     tool = _make_recent_context_tool()
-    assert set(inspect.signature(tool).parameters) == {'ctx'}
+    assert set(inspect.signature(tool).parameters) == {'cursor', 'ctx'}, (
+        'the activity feed takes a continuation and nothing that could widen its scope')
     before = serving_context().memory_store().backend.record_revision()
     first = json.loads(tool.__wrapped__(ctx=None).serialize(time.perf_counter()).content[0].text)
     assert first['ok'] is True

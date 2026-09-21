@@ -216,12 +216,12 @@ surface is fixed and hand-built — workspace `[[sources]]` blocks in
 `~/.daecore/daecore.toml` control what gets indexed, not what tools exist.
 The agent sees:
 
-- `recall(query, focus='general', workspaces='current', as_of=None)` — the one
+- `recall(query, focus=None, workspaces='current', as_of=None)` — the one
   relevance operation. Source documents and generated memory are ranked
   together in a single pass and returned as one flat packet ordered by
   relevance alone. Daecore selects one prefix shared across both channels;
-  neither channel reserves a slot. Each item carries one inspection reference,
-  its kind and a short source label, with correction, low-confidence or shortening
+  neither channel reserves a slot. Each item carries one `id` (its prefix names
+  the owner) and a short source label, with correction, low-confidence or shortening
   warnings when needed. Full classifier scores, usage history and provenance
   belong to `inspect(id)`.
   `focus` adds one reading guide and a map of relevant passage labels. Focused
@@ -229,35 +229,37 @@ The agent sees:
   in the returned prefix and the original candidate set. This describes labels,
   not whether the question was answered; it never searches again or changes
   scores, order or evidence words. Choose `decision`, `constraint`, `mechanism`,
-  `procedure`, `trap`, or the default `general`.
+  `procedure`, `trap`, or the default `general`; omitted, null or blank means `general`.
   Corpus selection is workspace-aware; the generated-memory channel is
   installation-global under every corpus workspace selection, and a record's
   `workspace_id` is provenance, not membership. If the default workspace
   cannot be resolved, memory remains available and the tool output explains
   why corpus was omitted. Invalid named workspaces fail explicitly.
-- `timeline(query, from_date?, to_date?, direction?, cursor?, workspaces?)`
-  matches whole-word keywords, ignoring case and accents, and filters by inclusive metadata dates. It returns
-  up to 20 chronological entries per page, with a continuation cursor. Data or
+- `timeline(query, from_date?, to_date?, direction?, match?, cursor?, workspaces?)`
+  matches words exactly, ignoring case and accents, and filters by inclusive metadata dates. It returns
+  up to 20 chronological entries per page, with a continuation cursor. `match`
+  is `all` (default), `any`, or `phrase` for the words in that order. Data or
   access changes invalidate the cursor. It makes no model calls.
-- `recent_context()` shows up to 10 current source and memory changes, newest
-  first. Sources use the time Daecore observed their change; memory uses its
-  canonical event time. A file appears once even if it contains many passages.
+- `recent_context(cursor?)` shows up to 10 current source and memory changes,
+  newest first, and continues to older ones. Sources use the time Daecore
+  observed their change; memory uses its
+  canonical event time. A file appears once across every page, however many passages it contains.
   Unchanged rebuilds and recall credit do not make old content appear new.
-  Entries include bounded excerpts and exact inspection references.
+  Entries include bounded excerpts and exact ids.
 
-Returned evidence references are typed by owner (`mem_`, `imp_`, `corp_`,
+Returned ids are typed by owner (`mem_`, `imp_`, `corp_`,
 and the event/correction/edge namespaces). Human CLI output abbreviates the
-body to a copyable 128-bit form; MCP and JSON keep the full reference. Every
+body to a copyable 128-bit form; MCP and JSON keep the full id. Every
 accepting surface resolves a printed abbreviation and refuses an ambiguity
 rather than choosing one. `remember` has no origin selector: it always writes
 owned content-addressed memory, while imported and corpus evidence enter only
 through their dedicated source writers.
 
-- `inspect(id)` — resolve one exact reference a recall
+- `inspect(id)` — resolve one exact id a read tool
   returned into its retained evidence: revision lineage, classifier
   posteriors with their producing identities, the derived lifecycle state
   together with the exact event its deadline runs from, and the typed events
-  on that revision. A reference the serving state no longer carries fails
+  on that revision. An id the serving state no longer carries fails
   explicitly rather than substituting similar text.
 - `remember(content, model, citations?)` —
   write reusable generated memory under the Daecore home. Content is
@@ -283,6 +285,8 @@ through their dedicated source writers.
 - `supersede_memory(target_memory_id, correction_reason, model, new_content?, citations?, reason_citations?)` — hard-correct a wrong or stale generated memory: retire it (omit `new_content`) or replace it with corrected content. `citations` give the corrected body its own evidence (it inherits none from the memory it replaces); `reason_citations` record the evidence for the reason on the correction event. Reversible at any time via `revert_correction(correction_id, model)`, which removes from a surviving replacement only the citations that correction alone introduced.
 - `merge_memories(target_memory_ids, new_content, correction_reason, model, citations?, reason_citations?)` — consolidate ≥2 duplicate or fragment memories into one corrected record (the N→1 sibling of supersede); one atomic, reversible correction with the same citation shapes.
 - `annotate_memory(target_memory_id, content, model, operation?, annotation_event_id?, annotation_revision?, citations?)` — add, edit, or withdraw an attributed note when the original memory remains coherent. A note keeps the original body untouched and never changes lifecycle, tier, or ranking; it carries its own citations (same shape as `remember`) and is identified by its creation event and an opaque revision that edit and withdraw must present. A memory holds at most 16 active notes; the seventeenth is refused rather than evicting one. Recall shows a bounded preview (up to two whole notes per memory) with the exact active count and a `More notes; inspect.` hint whenever notes are omitted; `inspect` shows every active note with its pointer, revision, and citations, and the record's events keep every version and withdrawal.
+- `browse(filters?, workspaces?, order?, cursor?)` — list exact matching records by recorded time with no relevance pass: closed filters over id kind, state, creator and contributor attribution (client, model, action, dates; every field of one predicate matches the same retained event), source provider, recorded-time range, facet (strict contract cut by default, stored labels with `strict: false`), lifecycle, tier, origin workspace, `contains` (exact word sequence in canonical memory), and `scored` (whether the current classifier scored the record); twenty compact items per page with bounded excerpts and a cursor bound to the population snapshot.
+- `fetch_stats(filters?, workspaces?, group_by?)` — exact counts over the same population: totals by record type, creator attribution coverage, classification and citation coverage with their denominators, the snapshot read, and up to two closed grouping dimensions (contributor dimensions keep same-event correlation and may overlap). An aggregate that cannot finish is reported incomplete, never estimated.
 - `update_citations(id, citations_revision, model, add?, remove?)` — add or retract the evidence citations of one current owned memory without touching its body, notes, or lifecycle. A citation names an exact `mem_`, `imp_`, or `corp_` id a read tool returned, optionally with a quote that occurs once in the citing body or the cited record; it binds to the cited words, so it stays valid while they are unchanged. The token returned by the last write or by `inspect` must match: a stale token refuses, and an identical retry reports the change as already applied.
 - `health()` and read-only `daecore://...` resources — status and
   inventory checks. `daecore://capabilities` is the content-free map of
@@ -296,7 +300,7 @@ All write tools require `model` explicitly. Use the exact model name you know, o
 
 **Result depth.** Recall selects up to 20 results from one relevance order.
 Without a matching qualified calibration, it returns up to five and says why.
-Shortened passages are marked; use their inspection references for full text.
+Shortened passages are marked; pass their ids to `inspect` for full text.
 
 ### Shared daemon for parallel subagent fanout (optional)
 

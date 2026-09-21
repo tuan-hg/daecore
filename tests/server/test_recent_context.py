@@ -8,8 +8,8 @@ from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.retrieval import candidate_cache
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.search import recent_context as activity
+from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.records import commit_test_records, make_record
-from tests.retrieval.test_unique_text_ranking import _put
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 BASE = datetime(2026, 9, 1, tzinfo=UTC)
@@ -21,11 +21,11 @@ def recent(native_text_searcher, tmp_path, monkeypatch):
     backend = SqlcipherBackend(tmp_path / 'activity-memory', b'a' * 32)
     policy = {'consent': {}, 'workspaces': ['a']}
 
-    def snapshot(selection=None):
+    def snapshot(selection=None, cursor=None):
         return activity.recent_context_snapshot(
             searcher=native_text_searcher, memory_backend=backend,
             selection=selection or CorpusWorkspaceSelection.pinned('a'),
-            policy_snapshot=lambda: dict(policy),
+            policy_snapshot=lambda: dict(policy), cursor=cursor,
         )
 
     yield native_text_searcher, backend, policy, snapshot
@@ -33,10 +33,25 @@ def recent(native_text_searcher, tmp_path, monkeypatch):
 
 
 def _source(searcher, path, text, at, *, workspace='a'):
-    rowid = _put(searcher, path, text, workspace=workspace)
-    searcher.conn.execute('UPDATE chunks SET observed_at=? WHERE rowid=?', (at.isoformat(timespec='microseconds').replace('+00:00', 'Z'), rowid))
+    from daecore import storage
+
+    chunk = project_chunks([make_chunk(text, source_path=path, workspace_id=workspace)])[0]
+    chunk['observed_at'] = at.isoformat().replace('+00:00', 'Z')
+    rowid = storage.insert_chunk(searcher.conn, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)
     searcher.conn.commit()
     return rowid
+
+
+def test_whole_second_source_times_are_normalized_before_indexed_pagination(recent):
+    searcher, _, _, snapshot = recent
+    for index in range(11):
+        _source(searcher, f'whole-{index}.md', f'Whole second source {index}', BASE)
+    _source(searcher, 'fraction.md', 'A later fractional source', BASE + timedelta(microseconds=1))
+    first = snapshot()
+    second = snapshot(cursor=first['cursor'])
+    assert first['items'][0]['source_path'] == 'fraction.md'
+    assert len(first['items']) == 10 and len(second['items']) == 2
+    assert len({item['reference'] for item in first['items'] + second['items']}) == 12
 
 
 def _record(text, at, **kwargs):
@@ -142,6 +157,37 @@ def test_held_or_unreadable_memory_cannot_hide_healthy_source_activity(recent):
     assert result['degradations'] == ['memory_record_unreadable']
 
 
+def test_unreadable_activity_is_bounded_and_advances_to_older_records(recent, monkeypatch):
+    _, backend, _, snapshot = recent
+    damaged = [_record(f'damaged activity {i}', BASE + timedelta(minutes=i)) for i in range(25)]
+    healthy = _record('older healthy activity', BASE - timedelta(days=1))
+    commit_test_records(backend, [healthy, *damaged])
+    writer = backend._connection()
+    writer.executemany("UPDATE records SET payload='{}' WHERE id=?", [(record.id,) for record in damaged])
+    writer.commit()
+    reads = []
+    original = SqlcipherBackend.get_record
+
+    def observed(owner, identity):
+        reads.append(identity)
+        return original(owner, identity)
+
+    monkeypatch.setattr(SqlcipherBackend, 'get_record', observed)
+    cursor, found, pages = None, [], 0
+    while True:
+        reads.clear()
+        page = snapshot(cursor=cursor)
+        assert len(reads) <= activity.ACTIVITY_LIMIT + 1
+        assert page['degradations'] == ['memory_record_unreadable']
+        found.extend(item['reference'] for item in page['items'])
+        pages += 1
+        cursor = page['cursor']
+        if cursor is None:
+            break
+        assert pages < 4, 'damaged positions must advance the continuation'
+    assert pages == 3 and found == [healthy.id]
+
+
 def test_disabled_imports_do_not_starve_the_bounded_read(recent):
     _, backend, policy, snapshot = recent
     imported = [_record(f'import {i}', BASE + timedelta(minutes=i), origin='imported', origin_subtype='codex')
@@ -200,7 +246,7 @@ def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent,
         conn = reader._connection()
         conn.set_trace_callback(statements.append)
         try:
-            memory, unreadable = activity._memory_activity(reader, policy['consent'])
+            memory, unreadable, stale = activity._memory_activity(reader, policy['consent'], None)
         finally:
             conn.set_trace_callback(None)
         assert len(memory) == len(reads) == 1
@@ -209,11 +255,16 @@ def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent,
         plan = [row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + memory_query)]
         assert any('idx_events_activity' in step for step in plan), plan
         assert not any('TEMP B-TREE' in step for step in plan), plan
+        # The imported-file rule compares one record against its siblings, so
+        # it must reach them through an index rather than scanning the
+        # population once per candidate row.
+        assert not any('SCAN record_queries' in step for step in plan), plan
+        assert any('idx_records_source_file' in step for step in plan), plan
 
         statements.clear()
         searcher.conn.set_trace_callback(statements.append)
         try:
-            assert len(activity._corpus_activity(searcher.conn, ('a',))) == 10
+            assert len(activity._corpus_activity(searcher.conn, ('a',), None)) == 11
         finally:
             searcher.conn.set_trace_callback(None)
         plan = [row[3] for row in searcher.conn.execute('EXPLAIN QUERY PLAN ' + statements[0])]
@@ -229,8 +280,8 @@ def test_concurrent_activity_changes_are_refused_but_maintenance_is_ignored(rece
     commit_test_records(backend, [record])
     original = activity._memory_activity
 
-    def mutate(reader, consent):
-        result = original(reader, consent)
+    def mutate(reader, consent, after):
+        result = original(reader, consent, after)
         if change == 'policy':
             policy['workspaces'] = ['disabled']
         else:
@@ -327,3 +378,90 @@ def test_closing_searcher_retires_cached_activity(recent):
     assert candidate_cache.ACTIVITY_BODIES.snapshot()['entries'] == 1
     searcher.close()
     assert candidate_cache.ACTIVITY_BODIES.snapshot()['entries'] == 0
+
+
+def test_a_continuation_reaches_older_changes_and_keeps_one_entry_per_file(recent):
+    """Ten changes is a page, not the whole history a caller may need.
+
+    The de-duplication that makes a document or an imported file one entry
+    has to hold across pages too, otherwise a second page re-reports what
+    the first already showed under a different record.
+    """
+    searcher, backend, policy, snapshot = recent
+    for index in range(12):
+        _source(searcher, f'doc-{index}.md', f'source body {index}', BASE + timedelta(minutes=index))
+    commit_test_records(backend, [
+        _record(f'imported section {index}', BASE + timedelta(minutes=30 + index), origin='imported',
+                origin_subtype='codex', metadata={'_daecore_source_path': 'notes/MEMORY.md'})
+        for index in range(4)
+    ])
+    commit_test_records(backend, [_record(f'an owned memory {index}', BASE + timedelta(minutes=50 + index))
+                                 for index in range(3)])
+    policy['consent'] = {'imported:codex': {'enabled': True}}
+
+    seen, page, guard = [], snapshot(), 0
+    while True:
+        assert len(page['items']) <= activity.ACTIVITY_LIMIT
+        seen.extend(page['items'])
+        if not page.get('cursor'):
+            break
+        guard += 1
+        assert guard < 10, 'paging must terminate'
+        page = snapshot(cursor=page['cursor'])
+
+    references = [item['reference'] for item in seen]
+    assert len(references) == len(set(references)), 'no entry is reported twice'
+    assert sum(1 for item in seen if item['kind'] == 'source_projection'
+               and item.get('source_path') == 'notes/MEMORY.md') == 1, 'one imported file, one entry'
+    assert len([item for item in seen if item['activity_kind'] == 'source_changed']) == 12
+    assert [item['activity_at'] for item in seen] == sorted(
+        (item['activity_at'] for item in seen), reverse=True), 'one newest-first history'
+    assert guard >= 1, 'the population needed more than one page'
+
+
+def test_a_continuation_retires_when_the_activity_behind_it_changes(recent):
+    searcher, backend, policy, snapshot = recent
+    for index in range(12):
+        _source(searcher, f'doc-{index}.md', f'source body {index}', BASE + timedelta(minutes=index))
+    first = snapshot()
+    assert first['cursor']
+
+    commit_test_records(backend, [_record('a memory written between pages', BASE + timedelta(hours=2))])
+    with pytest.raises(activity.PageError) as stale:
+        snapshot(cursor=first['cursor'])
+    assert stale.value.code == 'cursor_stale'
+    with pytest.raises(activity.PageError) as invalid:
+        snapshot(cursor='not-a-cursor')
+    assert invalid.value.code == 'invalid_cursor'
+    with pytest.raises(activity.PageError) as wrong_scope:
+        snapshot(selection=CorpusWorkspaceSelection.pinned('b'), cursor=first['cursor'])
+    assert wrong_scope.value.code == 'invalid_cursor'
+
+
+def test_a_representative_dropped_after_hydration_never_leaves_the_feed_silent(recent):
+    """A record the projection still admits but the canonical row has retired.
+
+    The representative of a page position is chosen in SQL, before any payload
+    is read, so a row dropped at hydration takes its position with it. The
+    omission is correct; a response that does not say so is not.
+    """
+    import json
+
+    searcher, backend, _, snapshot = recent
+    _source(searcher, 'healthy.md', 'healthy source', BASE)
+    retired = _record('canonical row moved ahead of its projection', BASE)
+    commit_test_records(backend, [retired])
+    writer = backend._connection()
+    payload = json.loads(writer.execute(
+        'SELECT payload FROM records WHERE id=?', (retired.id,),
+    ).fetchone()[0])
+    payload['invalid_at'] = (BASE + timedelta(hours=1)).isoformat().replace('+00:00', 'Z')
+    # Updating the payload alone leaves `record_queries` stale on purpose:
+    # `records_query_state_update` fires only for the state columns, so the
+    # eligibility predicate still admits a row hydration then rejects.
+    writer.execute('UPDATE records SET payload=? WHERE id=?', (json.dumps(payload), retired.id))
+    writer.commit()
+
+    result = snapshot()
+    assert [item['source_path'] for item in result['items']] == ['healthy.md']
+    assert result['degradations'] == ['memory_activity_stale']

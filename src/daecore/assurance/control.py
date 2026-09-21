@@ -35,6 +35,8 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:reports telemetry",
             "job:assurance-monitor",
             "job:cli-activation-drift-capture",
+            "mcp:browse",
+            "mcp:fetch_stats",
             "mcp:inspect",
         ),
         persisted_authority_refs=(
@@ -74,10 +76,16 @@ def assurance_declarations() -> FeatureDeclarations:
             AgentCapabilityDeclaration(
                 family_id="evidence.inspection",
                 capability_id=_CAPABILITY_ID,
-                title="Exact evidence inspection",
-                purpose="Inspect one known evidence identity and diagnose assurance findings.",
-                use_when="a recall identity needs lineage, provenance, delivery, classifier, or lifecycle detail.",
-                avoid_when="the information need is open-ended relevance search rather than exact identity inspection.",
+                title="Evidence navigation",
+                purpose=(
+                    "Read one known record id exactly, follow its links, answer exact "
+                    "metadata questions, and diagnose assurance findings."
+                ),
+                use_when=(
+                    "a returned id needs its exact record, history, provenance or links, "
+                    "or a question needs exact metadata rather than relevance."
+                ),
+                avoid_when="the need is open-ended relevance search; recall owns that.",
             ),
         ),
     )

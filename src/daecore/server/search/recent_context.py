@@ -11,6 +11,7 @@ from daecore.memory.policy import canonical_selection_sql, memory_context_filter
 from daecore.retrieval import candidate_cache
 from daecore.retrieval.searcher import RetrievalStateChanged
 from daecore.retrieval.selection import ChunkSelection
+from daecore.server.search.pagination import PageError, decode_cursor, digest, encode_cursor
 from daecore.storage.query_projection import padded_time_sql
 
 ACTIVITY_LIMIT = 10
@@ -23,17 +24,24 @@ class ActivityChanged(RuntimeError):
     """Activity or its access policy changed before the response was ready."""
 
 
-def _corpus_activity(conn, workspace_ids):
+def _corpus_activity(conn, workspace_ids, after):
     rows = []
     # Each workspace uses its chronological index. A source contributes its
-    # first eligible passage, found through its source/ordinal index.
-    # Fetching ten per workspace is sufficient for the global first ten.
+    # first eligible passage, found through its source/ordinal index, so one
+    # document holds one position across every page. Fetching one more than a
+    # page per workspace is sufficient for the global page and its
+    # continuation.
+    resume, resume_params = '', []
+    if after is not None:
+        resume = 'AND (c.observed_at,c.id)<(?,?) '
+        resume_params = list(after)
     for workspace in workspace_ids:
         allowed = ChunkSelection.corpus() & ChunkSelection.workspaces((workspace,))
         rows.extend(conn.execute(
             'WITH page AS MATERIALIZED ('
             'SELECT c.id, c.observed_at AS activity_at FROM search_occurrences c '
             f'WHERE ({allowed.sql}) AND c.observed_at IS NOT NULL '
+            f'{resume}'
             'AND NOT EXISTS (SELECT 1 FROM chunk_search_atoms prior '
             'WHERE prior.source_uid_bytes=c.source_uid_bytes '
             'AND (prior.passage_ordinal,prior.chunk_id)<(c.passage_ordinal,c.id) '
@@ -42,36 +50,41 @@ def _corpus_activity(conn, workspace_ids):
             'ORDER BY c.observed_at DESC, c.id DESC LIMIT ?) '
             'SELECT c.id, c.source_uid, c.source_path, c.workspace_id, c.content_ref, page.activity_at '
             'FROM page JOIN chunks c ON c.id=page.id',
-            (*allowed.parameters, ACTIVITY_LIMIT),
+            (*allowed.parameters, *resume_params, ACTIVITY_LIMIT + 1),
         ).fetchall())
     rows.sort(key=lambda row: (row['activity_at'], row['id']), reverse=True)
     from daecore.storage.index_payloads import hydrate_text_rows
 
-    rows = hydrate_text_rows(conn, rows[:ACTIVITY_LIMIT])
+    rows = hydrate_text_rows(conn, rows[:ACTIVITY_LIMIT + 1])
     return [{'reference': row['id'], 'source_uid': row['source_uid'],
              'source_path': row['source_path'], 'workspace_id': row['workspace_id'],
              'activity_at': row['activity_at'], 'activity_kind': 'source_changed',
-             'time_precision': 'instant', 'kind': 'source_projection',
+             'kind': 'source_projection',
              'excerpt': row['content'][:EXCERPT_CHARS],
              'truncated': len(row['content']) > EXCERPT_CHARS,
-             } for row in rows[:ACTIVITY_LIMIT]]
+             } for row in rows]
 
 
-def _memory_activity(reader, consent):
+def _memory_activity(reader, consent, after):
     conn = reader._connection()
     eligibility, parameters = canonical_selection_sql(consent, current=True)
+    sibling, sibling_parameters = canonical_selection_sql(consent, current=True, alias='r2')
     # A revoked import population must not scan its event history just to
     # discover that nothing can be shown. This probe uses compact metadata.
     if conn.execute(f'SELECT 1 FROM record_queries r WHERE {eligibility} LIMIT 1', parameters).fetchone() is None:
-        return [], False
+        return [], False, False
     cursor = None
-    items, unreadable = [], False
-    imported_files = set()
+    items, unreadable, stale = [], False, False
     try:
         # Read the chronological index once. Newer valid events for the same
         # head are checked through its separate index, without payload reads
         # or a population-wide window sort. Reverted corrections do not count.
         def valid_event(alias):
+            # The correction's own instant is what proves the event still
+            # stands. `invalid_at` carries it verbatim from the formatter,
+            # while `activity_at` is projected through `sortable_time`, so the
+            # comparison pads before it compares — the two forms differ exactly
+            # when the instant lands on a whole second.
             return (
                 f"({alias}.activity_kind NOT IN ('corrected','merged') OR EXISTS ("
                 "SELECT 1 FROM record_queries prior "
@@ -80,6 +93,14 @@ def _memory_activity(reader, consent):
                 f"AND {padded_time_sql('prior.invalid_at')}={alias}.activity_at))"
             )
 
+        # One imported file holds one position: the record whose activity is
+        # newest represents it, and any sibling with a newer one takes the
+        # place instead. Deciding that here rather than while collecting a
+        # page is what lets the file stay single across a continuation.
+        resume, resume_parameters = '', ()
+        if after is not None:
+            resume = 'AND (e.activity_at,e.activity_record_id)<(?,?) '
+            resume_parameters = tuple(after)
         cursor = conn.execute(
             "SELECT r.id, r.source_path, r.source_consent_key, r.origin, e.activity_at, "
             "CASE WHEN e.activity_kind='created' "
@@ -87,60 +108,72 @@ def _memory_activity(reader, consent):
             "FROM event_activity e INDEXED BY idx_events_activity "
             "CROSS JOIN record_queries r ON r.id=e.activity_record_id "
             f"WHERE ({eligibility}) AND {valid_event('e')} "
+            f"{resume}"
             "AND NOT EXISTS (SELECT 1 FROM event_activity newer "
             "WHERE newer.activity_record_id=e.activity_record_id "
             "AND (newer.activity_at,newer.rowid)>(e.activity_at,e.rowid) "
             f"AND {valid_event('newer')}) "
-            "ORDER BY e.activity_at DESC, e.activity_record_id DESC, e.rowid DESC",
-            parameters,
+            "AND (r.origin<>'imported' OR r.source_path IS NULL OR NOT EXISTS ("
+            "SELECT 1 FROM record_queries r2 "
+            "JOIN event_activity peer ON peer.activity_record_id=r2.id "
+            "WHERE r2.source_consent_key IS r.source_consent_key "
+            "AND r2.source_path=r.source_path AND r2.id<>r.id "
+            "AND (peer.activity_at,peer.activity_record_id)>(e.activity_at,e.activity_record_id) "
+            f"AND ({sibling}) AND {valid_event('peer')})) "
+            "ORDER BY e.activity_at DESC, e.activity_record_id DESC, e.rowid DESC LIMIT ?",
+            (*parameters, *resume_parameters, *sibling_parameters, ACTIVITY_LIMIT + 1),
         )
-        while len(items) < ACTIVITY_LIMIT:
-            rows = cursor.fetchmany(64)
-            if not rows:
-                break
-            for row in rows:
-                source_key = ((row['source_consent_key'], row['source_path'])
-                              if row['origin'] == 'imported' and row['source_path'] else None)
-                if source_key is not None and source_key in imported_files:
-                    continue
-                try:
-                    record = reader.get_record(row['id'])
-                except MemoryStoreIntegrityError:
-                    unreadable = True
-                    continue
-                if record is None or memory_context_filter_reason(record, consent=consent):
-                    continue
-                source_path = None
-                if not record.is_owned:
-                    metadata = record.metadata or {}
-                    source_path = metadata.get('_daecore_source_path')
-                    if source_path:
-                        imported_files.add((metadata.get('_daecore_source_consent_key'), source_path))
-                items.append({'reference': record.id,
-                              'kind': 'owned_memory' if record.is_owned else 'source_projection',
-                              'origin': record.origin.value, 'origin_subtype': record.origin_subtype,
-                              'workspace_id': record.workspace_id,
-                              'source_path': source_path,
-                              'activity_at': row['activity_at'], 'activity_kind': row['activity_kind'],
-                              'time_precision': 'instant', 'excerpt': record.content[:EXCERPT_CHARS],
-                              'truncated': len(record.content) > EXCERPT_CHARS})
-                if len(items) == ACTIVITY_LIMIT:
-                    break
-        return items, unreadable
+        for row in cursor:
+            # The imported-file representative is chosen before hydration.
+            # An unreadable position must advance the page without scanning
+            # more bodies to fill it or exposing the omitted record's detail.
+            omitted = {'reference': row['id'], 'activity_at': row['activity_at'], '_omitted': True}
+            try:
+                record = reader.get_record(row['id'])
+            except MemoryStoreIntegrityError:
+                unreadable = True
+                items.append(omitted)
+                continue
+            if record is None or memory_context_filter_reason(record, consent=consent):
+                stale = True
+                items.append(omitted)
+                continue
+            source_path = None
+            if not record.is_owned:
+                source_path = (record.metadata or {}).get('_daecore_source_path')
+            items.append({'reference': record.id,
+                          'kind': 'owned_memory' if record.is_owned else 'source_projection',
+                          'origin': record.origin.value, 'origin_subtype': record.origin_subtype,
+                          'workspace_id': record.workspace_id,
+                          'source_path': source_path,
+                          'activity_at': row['activity_at'], 'activity_kind': row['activity_kind'],
+                          'excerpt': record.content[:EXCERPT_CHARS],
+                          'truncated': len(record.content) > EXCERPT_CHARS})
+        return items, unreadable, stale
     finally:
         if cursor is not None:
             cursor.close()
 
 
-def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snapshot):
+def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snapshot, cursor=None):
     """Return a bounded current view and refuse a mixed read after mutation.
 
     Source observation stamps survive unchanged rebuilds. Memory ordering uses
     canonical content events; delivery, classification and tier maintenance do
     not create activity. No response cache or lifecycle write occurs here.
+
+    ``cursor`` continues the same feed from where a page ended. It binds the
+    read it came from, so any change to the sources, the memory activity or
+    the access policy asks for a fresh start rather than stitching two
+    different states into one history.
     """
     from daecore import storage
 
+    request = digest(list(selection.workspace_ids))
+    page = decode_cursor(cursor, kind="recent_context")
+    if page and page['request'] != request:
+        raise PageError('invalid_cursor', 'the continuation belongs to a different workspace; restart without it')
+    after = tuple(page['after']) if page else None
     policy = policy_snapshot()
     present = memory_backend is not None and memory_backend.store_path.exists()
     degradations = []
@@ -168,23 +201,35 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
             # never cached: a record that became unreadable must surface.
             if index_state is not None:
                 owner = searcher._query_connections.dense_owner
-                key = (owner, tuple(sorted(selection.workspace_ids)), index_revision, 0)
+                # The position belongs to the cached page's identity; the
+                # generation stays the version this entry retires with.
+                key = (owner, tuple(sorted(selection.workspace_ids)), after, index_revision, 0)
 
                 def load():
-                    return json.dumps(_corpus_activity(searcher.conn, selection.workspace_ids),
+                    return json.dumps(_corpus_activity(searcher.conn, selection.workspace_ids, after),
                                       separators=(',', ':')).encode('ascii')
 
                 corpus = json.loads(candidate_cache.ACTIVITY_BODIES.get(key, load, lambda value: sys.getsizeof(value) + 256))
             if reader is not None:
-                memory, unreadable = _memory_activity(reader, policy['consent'])
+                memory, unreadable, stale = _memory_activity(reader, policy['consent'], after)
                 if unreadable:
                     degradations.append('memory_record_unreadable')
+                if stale:
+                    degradations.append('memory_activity_stale')
+            state = digest([index_state, memory_state, policy])
+            if page and page['state'] != state:
+                raise PageError('cursor_stale', 'recent activity changed; restart without the continuation')
             if policy_snapshot() != policy or (memory_backend is not None and memory_backend.store_path.exists()) != present:
                 raise ActivityChanged('activity access changed; retry the request')
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise ActivityChanged('activity changed; retry the request') from exc
-    items = sorted([dict(item) for item in corpus] + memory,
-                   key=lambda item: (item['activity_at'], item['reference']), reverse=True)[:ACTIVITY_LIMIT]
+    ordered = sorted([dict(item) for item in corpus] + memory,
+                     key=lambda item: (item['activity_at'], item['reference']), reverse=True)
+    positions = ordered[:ACTIVITY_LIMIT]
+    continuation = (encode_cursor(request, state, (positions[-1]['activity_at'], positions[-1]['reference']), kind="recent_context")
+                    if len(ordered) > ACTIVITY_LIMIT else None)
+    items = [item for item in positions if not item.get('_omitted')]
     identity = json.dumps([index_state, memory_state, policy, items, degradations], sort_keys=True, separators=(',', ':'))
-    return {'items': items, 'activity_snapshot_id': hashlib.sha256(identity.encode()).hexdigest(),
+    return {'items': items, 'cursor': continuation,
+            'activity_snapshot_id': hashlib.sha256(identity.encode()).hexdigest(),
             'degradations': degradations}

@@ -1,0 +1,88 @@
+"""Shared date bounds and process-bound cursors for exact paged reads."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import re
+import secrets
+from datetime import UTC, date, datetime, time
+
+from daecore.time_utils import sortable_time
+
+_KEY = secrets.token_bytes(32)
+
+
+class PageError(ValueError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def date_bound(value: str | None, *, upper=False) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or re.fullmatch(r'\d{4}-\d{2}-\d{2}', value) is None:
+        raise PageError('invalid_request', 'date bounds must use YYYY-MM-DD')
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as exc:
+        raise PageError('invalid_request', 'date bounds must be valid calendar dates') from exc
+    return sortable_time(datetime.combine(parsed, time.max if upper else time.min, UTC).isoformat())
+
+
+def encode_cursor(request, state, after, *, kind: str, now: str | None = None) -> str:
+    payload = {'kind': kind, 'request': request, 'state': state, 'after': after,
+               'process': hashlib.sha256(_KEY).hexdigest()[:16]}
+    if now is not None:
+        payload['now'] = now
+    body = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()
+    return base64.urlsafe_b64encode(hmac.digest(_KEY, body, 'sha256') + body).decode().rstrip('=')
+
+
+def decode_cursor(cursor: str | None, *, kind: str, frozen_time: bool = False) -> dict | None:
+    """Validate one tool's cursor, including its position and optional read instant.
+
+    A frozen-time population may include records without recorded dates; those
+    cursors use the caller's string sentinel instead of a dated position.
+    """
+    if cursor is None:
+        return None
+    try:
+        if not isinstance(cursor, str) or len(cursor) > 2048:
+            raise ValueError('invalid cursor size')
+        raw = base64.b64decode(cursor + '=' * (-len(cursor) % 4), altchars=b'-_', validate=True)
+        signature, body = raw[:32], raw[32:]
+        payload = json.loads(body)
+        fields = {'kind', 'request', 'state', 'after', 'process'} | ({'now'} if frozen_time else set())
+        if not isinstance(payload, dict) or set(payload) != fields or payload['kind'] != kind:
+            raise ValueError('invalid cursor fields')
+        process = payload['process']
+        if not isinstance(process, str) or re.fullmatch(r'[0-9a-f]{16}', process) is None:
+            raise ValueError('invalid cursor process identity')
+        # A retired signing key cannot verify its old tokens. The key's public
+        # fingerprint distinguishes restart from a malformed current token;
+        # unverified data can only select a refusal, never a query position.
+        if process != hashlib.sha256(_KEY).hexdigest()[:16]:
+            raise PageError('cursor_stale', 'the serving process changed; restart without a cursor')
+        if not hmac.compare_digest(signature, hmac.digest(_KEY, body, 'sha256')):
+            raise ValueError('invalid cursor signature')
+        after = payload['after']
+        if not isinstance(after, list) or len(after) != 2 or not all(isinstance(value, str) for value in after):
+            raise ValueError('invalid cursor position')
+        if frozen_time:
+            now = payload['now']
+            if not isinstance(now, str) or now != sortable_time(now):
+                raise ValueError('invalid cursor read instant')
+        elif sortable_time(after[0]) != after[0]:
+            raise ValueError('invalid cursor time')
+        return payload
+    except PageError:
+        raise
+    except (ValueError, TypeError, KeyError) as exc:
+        raise PageError('invalid_cursor', 'invalid continuation; restart without a cursor') from exc

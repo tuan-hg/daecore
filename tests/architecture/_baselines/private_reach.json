@@ -756,8 +756,7 @@
   "_ranking_identity"
  ],
  "daecore.server.search.timeline": [
-  "_memory_page",
-  "_terms"
+  "_memory_page"
  ],
  "daecore.server.tool_runtime": [
   "_active_worker_count",

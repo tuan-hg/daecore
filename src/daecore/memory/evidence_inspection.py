@@ -1,8 +1,8 @@
 """One bounded, read-only inspection core serving both evidence lanes.
 
-``inspect_evidence(reference)`` resolves an exact recall reference — an owned
-memory id or a current source-projection chunk id — and returns the retained
-evidence behind it. Owned memory exposes exact revision lineage, classifier
+``inspect_evidence(id)`` resolves one exact returned id — an owned memory,
+an imported memory, or a current source-projection occurrence — and returns
+the retained evidence behind it. Owned memory exposes exact revision lineage, classifier
 posteriors, the derived lifecycle state with its basis event and deadlines,
 the typed lifecycle events it earned, and its retained delivered-query
 occurrences. Source projections expose only the exact current occurrence plus
@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 from daecore.memory.citations import citations_revision_for
@@ -456,6 +457,23 @@ def _row_get(row, key):
         return None
 
 
+def _row_epoch_time(row, key) -> str | None:
+    """An index row's epoch-second column as the ISO instant every tool emits.
+
+    `chunks.created_at`/`updated_at` are INTEGER epoch seconds while the
+    canonical record columns are formatted strings. Both reach the caller
+    under the same key, so the integer is converted here rather than making
+    one inspection payload carry two shapes for one field name.
+    """
+    value = _row_get(row, key)
+    if value is None:
+        return None
+    try:
+        return format_time(datetime.fromtimestamp(int(value), tz=UTC))
+    except (OSError, OverflowError, TypeError, ValueError):
+        return None
+
+
 def _corpus_context(index_conn, row) -> dict[str, Any]:
     """Current surrounding source context for one exact occurrence."""
     from daecore.storage.index_payloads import hydrate_text_rows, read_texts
@@ -567,8 +585,8 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
             'corpus_state': _row_get(row, 'corpus_state'),
             'zone': _row_get(row, 'zone'),
             'corpus_date': _row_get(row, 'corpus_date'),
-            'created_at': _row_get(row, 'created_at'),
-            'updated_at': _row_get(row, 'updated_at'),
+            'created_at': _row_epoch_time(row, 'created_at'),
+            'updated_at': _row_epoch_time(row, 'updated_at'),
             'observed_at': _row_get(row, 'observed_at'),
             'source_authored_at': _row_get(row, 'source_authored_at'),
             'served_from': _row_get(row, 'served_from'),

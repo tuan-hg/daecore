@@ -434,13 +434,14 @@ def recall(
 
 
 def _make_timeline_recall_tool():
-    """Build chronological keyword pagination independently of relevance recall."""
+    """Build dated word pagination independently of relevance recall."""
     @mcp_tool_guard('timeline', breach_check=True, content_readiness=True)
     def _tool(
         query: str,
         from_date: str | None = None,
         to_date: str | None = None,
         direction: str = 'oldest_first',
+        match: str = 'all',
         cursor: str | None = None,
         workspaces: str | list[str] = 'current',
         ctx: Context | None = None,
@@ -449,7 +450,7 @@ def _make_timeline_recall_tool():
 
         from daecore.memory.native_import import consent_state
         from daecore.server.scoping import _load_registry_or_none
-        from daecore.server.search.timeline import TimelineError, timeline_page
+        from daecore.server.search.timeline import PageError, timeline_page
 
         started = time.perf_counter()
 
@@ -464,18 +465,18 @@ def _make_timeline_recall_tool():
             def policy_snapshot():
                 registry = _load_registry_or_none()
                 if registry is None:
-                    raise TimelineError('timeline_unavailable', 'the workspace registry could not be read')
+                    raise PageError('timeline_unavailable', 'the workspace registry could not be read')
                 if resolve_workspace_selection(workspaces, cwd=cwd) != selection:
-                    raise TimelineError('cursor_stale', 'workspace access changed; restart without a cursor')
+                    raise PageError('cursor_stale', 'workspace access changed; restart without a cursor')
                 return {'registry': dataclasses.asdict(registry), 'consent': consent_state()}
 
             store = get_context().memory_store(prepare=False)
             page = timeline_page(
                 query, searcher=get_context().searcher(allow_build=False), memory_backend=store.backend if store else None,
                 selection=selection, policy_snapshot=policy_snapshot, from_date=from_date,
-                to_date=to_date, direction=direction, cursor=cursor,
+                to_date=to_date, direction=direction, match=match, cursor=cursor,
             )
-        except TimelineError as exc:
+        except PageError as exc:
             return failed(exc.code, str(exc))
         except ValueError as exc:
             return failed('invalid_request', str(exc))
@@ -499,24 +500,29 @@ def _make_timeline_recall_tool():
 
     Use when dates and sequence answer the question. For the most relevant
     explanation use recall; for recent changes without a topic use recent_context.
-    Matching uses any whole-word query keyword, ignoring case and accents,
-    not model similarity. Metadata dates determine the order. Each result
+    Words are matched exactly, ignoring case and accents, not by model
+    similarity. Metadata dates determine the order. Each result
     declares its time_basis and time_precision; a date mentioned in prose need
     not be the timeline_at date used for ordering. Retained revisions include
     validity bounds.
 
     Args:
-        query: a few distinctive topic words, such as "retry limit". Any word
-            can match, so a long natural-language question can add noise.
-            At most 32 distinct keywords are accepted.
+        query: a few distinctive topic words, such as "retry limit".
+            At most 32 distinct words are accepted.
         from_date: optional inclusive YYYY-MM-DD lower date bound.
         to_date: optional inclusive YYYY-MM-DD upper date bound. Omit either
             bound when the question does not require it.
         direction: oldest_first by default for the sequence of events;
             newest_first when the latest matching entries matter first.
+        match: `all` by default, every query word somewhere in the entry;
+            `phrase` for those words in that order, which is the sharpest
+            and the right choice for a name or a quoted term; `any` for one
+            word or more, which widens a search that found too little and
+            adds noise when a common word is in the query.
         cursor: returned continuation for the next page of up to 20 entries.
             Omit initially; keep all other arguments unchanged when continuing.
-            A short or empty page may still have a cursor. Continue only if
+            A short or empty page may still have a cursor, so continue rather
+            than reading one as the end. Continue only if
             the question needs more; after cursor_stale restart without it.
         workspaces: current by default, all, or a nonempty list of exact enabled
             public workspace names. Broaden source scope only for a task-related
@@ -530,11 +536,12 @@ def _make_timeline_recall_tool():
 def _make_recent_context_tool():
     """Build a queryless view of current source and memory activity."""
     @mcp_tool_guard('recent_context', breach_check=True)
-    def _tool(ctx: Context | None = None) -> ActivityPacket:
+    def _tool(cursor: str | None = None, ctx: Context | None = None) -> ActivityPacket:
         import dataclasses
 
         from daecore.memory.native_import import consent_state
         from daecore.server.scoping import CorpusWorkspaceSelection, _load_registry_or_none
+        from daecore.server.search.pagination import PageError
         from daecore.server.search.recent_context import ActivityChanged, recent_context_snapshot
         from daecore.storage import EmbedderMismatchError, SchemaMismatchError
         from daecore.storage.encrypted import DB_ERRORS, EncryptedDbUnavailable
@@ -571,8 +578,10 @@ def _make_recent_context_tool():
             page = recent_context_snapshot(
                 searcher=searcher,
                 memory_backend=store.backend if store else None,
-                selection=selection, policy_snapshot=policy_snapshot,
+                selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
             )
+        except PageError as exc:
+            return failed(exc.code, str(exc))
         except ActivityChanged as exc:
             return failed('activity_changed', str(exc))
         except ReadPoolUnavailable as exc:
@@ -592,19 +601,29 @@ def _make_recent_context_tool():
     _tool.__name__ = 'recent_context'
     _tool.__doc__ = """See what changed recently when that is a real gap in the task.
 
-    Takes no arguments. Returns up to 10 recent changes to current source
-    documents and owned or imported memory, newest first. Use for a question
-    such as "What changed since the last discussion?", while checking the
-    returned dates: this is a bounded recent view, not a complete since-date
-    history. Do not call routinely at session start or after every message.
+    Returns up to 10 recent changes to current source documents and owned or
+    imported memory, newest first. Use for a question such as "What changed
+    since the last discussion?". Do not call routinely at session start or
+    after every message.
 
     Sources come only from the request workspace; memory is installation-global.
-    Each source change appears once even when it changes many passages.
+    Each source document and each imported file appears once, on every page,
+    however many passages or records it changed.
     Unchanged rebuilds and recall activity do not move older content here.
-    Entries show actual change time, activity kind, a bounded excerpt, and an
-    exact inspection reference. Deleted, retired, held, or disabled material
+    Entries show the actual change instant, activity kind, a bounded excerpt,
+    and an exact inspection reference. Deleted, retired, held, or disabled material
     is excluded. An unresolved workspace returns global memory with an explicit
     corpus_workspace_unresolved notice.
+
+    Args:
+        cursor: the continuation an earlier page returned, for the next 10
+            older changes. Omit it first; continue only when the first page
+            did not reach far enough back, since the dates it returned show
+            how much ground it covered. A change to the sources, the memory
+            activity or workspace access retires the continuation, and the
+            answer says to start again without it.
+            Unreadable positions advance the page with a notice. A short or
+            empty page can still have a cursor; continue it to reach older changes.
 
     Use timeline to explore older dated material by keyword, recall for
     relevance, or inspect if an entry needs more detail. No model inference

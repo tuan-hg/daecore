@@ -609,10 +609,14 @@ class ProjectionObligation:
     content_revision: str | None = None
 
 
+def revision_is_current(*, invalid_at, superseded_by, pending_winner_for) -> bool:
+    """Current revision state, shared by records and compact metadata reads."""
+    return invalid_at is None and superseded_by is None and pending_winner_for is None
+
+
 def classification_eligible(record: MemoryRecord) -> bool:
     """A current or pending correction body may be stamped; a retired one may not."""
     return record.is_current or record.pending_winner_for is not None
-
 
 
 @dataclass
@@ -745,10 +749,11 @@ class MemoryRecord:
 
     @property
     def is_current(self) -> bool:
-        return (
-            self.invalid_at is None and self.superseded_by is None
-            and self.pending_winner_for is None
-        )
+        # A winner minted but not yet committed has no closed interval — its
+        # fence is `pending_winner_for`. It is not a current revision, and
+        # nothing may serve it until the correction that mints it commits.
+        return revision_is_current(invalid_at=self.invalid_at, superseded_by=self.superseded_by,
+                                   pending_winner_for=self.pending_winner_for)
 
     @property
     def is_owned(self) -> bool:

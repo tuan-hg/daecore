@@ -1,5 +1,4 @@
 """Small, factual evidence labels for the recall package."""
-import math
 from typing import NotRequired, TypedDict
 
 
@@ -129,15 +128,32 @@ def _qualified_posteriors(item: dict) -> dict | None:
     from daecore.inference.classifier import CLASSIFIER_BUNDLE
 
     values = item.get('facet_posteriors')
+    tau_version = item.get('tau_version')
     if (item.get('classifier_version') != CLASSIFIER_BUNDLE.classifier_version
-            or not item.get('tau_version')
+            or not isinstance(tau_version, str) or not tau_version
             or not isinstance(values, dict)
             or any(not isinstance(values.get(role), int | float)
                    or isinstance(values[role], bool)
-                   or not math.isfinite(values[role]) or not 0 <= values[role] <= 1
+                   or not 0 <= values[role] <= 1
                    for role in CLASSIFIER_BUNDLE.contract_tau)):
         return None
     return values
+
+
+def strong_facets(item: dict) -> list[str] | None:
+    """The facet labels the contract cut gives one classified item.
+
+    None when the item carries no qualified posteriors from the pinned
+    classifier, so a reader cannot say what the strict cut would label
+    it; ``['observation']`` when it is qualified and clears no facet.
+    """
+    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+
+    values = _qualified_posteriors(item)
+    if values is None:
+        return None
+    return sorted(role for role, threshold in CLASSIFIER_BUNDLE.contract_tau.items()
+                  if values[role] >= threshold) or ['observation']
 
 
 def strict_roles(item: dict) -> list[str]:
