@@ -139,6 +139,11 @@ def map_record_metadata_references(
     return _restore_exact_bodies(transform(_protected_record_metadata(metadata)))
 
 
+def map_citation_references(entries: Any, transform: Callable[[Any], Any]) -> Any:
+    """Transform structural citation fields while preserving exact quotes."""
+    return _restore_exact_bodies(transform(_protected_citation_entries(entries)))
+
+
 def map_event_metadata_references(
     event_type: object,
     metadata: Any,
@@ -453,6 +458,7 @@ def scrub_record_references(
 
 
 __all__ = [
+    'map_citation_references',
     'DROP_REFERENCE_VALUE',
     'ERASED_REFERENCE_TEXT',
     'OWNED_REFERENCE_TOKEN',

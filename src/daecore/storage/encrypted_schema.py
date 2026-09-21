@@ -159,6 +159,8 @@ RECORDS_DDL = records_ddl()
 
 
 def events_ddl(table: str = "events", *, if_not_exists: bool = True) -> str:
+    # rowid is durable append order. Payload/reason scrubs amend the existing
+    # row, never append it again across a receipt or history boundary.
     """Render the checked current events table for a validated identifier."""
 
     from daecore.memory.schema import MemoryEventType

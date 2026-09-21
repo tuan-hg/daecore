@@ -448,7 +448,9 @@ class MemoryEventType(str, Enum):
     # existing content (classifier re-stamp); declared types are preserved
     # as provenance so the rewrite of routing authority is audited.
     RESTAMPED = 'restamped'
-    # First deferred classifier stamp; body dates and lifecycle stay unchanged.
+    # Emitted when a free-form owned write receives its first classifier
+    # stamp after the canonical commit. Classifier-owned fields only; the
+    # body's updated time, authorship, citations, and lifecycle are untouched.
     CLASSIFIED = 'classified'
     # Emitted by the SAC revert primitive when a supersession is undone — the
     # target is restored from its pre-supersession
@@ -473,12 +475,19 @@ class MemoryEventType(str, Enum):
     # removed entries, reasserted edges, the revision chain, and who asked.
     # The materialized set on the record is a projection of these events.
     CITATIONS_CHANGED = 'citations_changed'
+    # Minted by the receiver when a continuity transfer publishes this
+    # revision here. Creation belongs to the machine that wrote the
+    # memory; arrival belongs to this one, and it is the anchor a
+    # migrated revision's dormancy runs from — otherwise memory moved
+    # today would land dormant on a date it never spent here.
+    ARRIVED = 'arrived'
 
 
 ACTIVITY_EVENT_TYPES = (
     MemoryEventType.CREATED, MemoryEventType.ANNOTATED,
     MemoryEventType.ANNOTATION_EDITED, MemoryEventType.ANNOTATION_WITHDRAWN,
     MemoryEventType.CORRECTION_REVERTED, MemoryEventType.SUPERSEDED,
+    MemoryEventType.ARRIVED,
 )
 
 
@@ -942,7 +951,21 @@ class MemoryEvent:
             from daecore.memory.citations import validate_citation_entries
 
             validate_citation_entries(self.metadata['reason_citations'], record_id=None)
-
+        elif self.event_type is MemoryEventType.ARRIVED:
+            if set(self.metadata) != {'lifecycle_credit', 'current', 'tier_mode', 'active_annotation_ids'}:
+                raise ValueError('arrived event must contain its received state and lifecycle credit')
+            if any(type(self.metadata[key]) is not bool for key in ('lifecycle_credit', 'current')):
+                raise ValueError('arrived current and lifecycle_credit must be booleans')
+            if self.metadata['lifecycle_credit'] and not self.metadata['current']:
+                raise ValueError('an inactive arrival cannot receive lifecycle credit')
+            TierMode(self.metadata['tier_mode'])
+            pointers = self.metadata['active_annotation_ids']
+            if not isinstance(pointers, list) or len(pointers) > ANNOTATIONS_CAP:
+                raise ValueError('arrived active_annotation_ids exceeds the note bound')
+            for pointer in pointers:
+                require_canonical_kind(pointer, EvidenceKind.EVENT, operation='arrival note membership')
+            if len(set(pointers)) != len(pointers):
+                raise ValueError('arrived active_annotation_ids must be unique')
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -969,3 +992,15 @@ class MemoryEvent:
             event_id=str(data['event_id']),
             schema_version=schema_version,
         )
+
+
+def latest_arrival_index(events: list[MemoryEvent], *, at: datetime | None = None) -> int | None:
+    """Last received snapshot in durable append order, optionally known by ``at``.
+
+    Transfer and reference scrubs preserve this order; amendments retain the
+    event's rowid. Source timestamps can be ahead of receipt,
+    so choosing the maximum timestamp would select the wrong installation.
+    """
+    return next((index for index in range(len(events) - 1, -1, -1)
+                 if events[index].event_type is MemoryEventType.ARRIVED
+                 and (at is None or events[index].created_at <= at)), None)

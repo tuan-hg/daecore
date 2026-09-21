@@ -6,6 +6,19 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: transfer history starts locally at receipt (2026-09-20).**
+  Every retained owned record receives an arrival event, including inactive
+  records; only current records receive lifecycle credit. Source dates and
+  author attribution survive, while local sessions, usage and classification
+  events stay behind. Local edits and historical snapshots use receipt and
+  durable event order, preserving note versions across subsequent transfers.
+  Reference cleanup amends events without moving them past receipt. Native
+  citation targets, bindings and histories convert together while quoted text
+  remains exact. The clock check reuses validated dates and ignores memory
+  refused by destination erasure. Snapshot retries bind the same serialized
+  request instant. These source changes require the planned external store
+  conversion before installation.
+
 - **Changed: discovered documents receive content-based admission.**
   Documentation folders no longer bypass the content gates. Uniform text and
   JSON records receive further review, while uncertain inputs remain admitted

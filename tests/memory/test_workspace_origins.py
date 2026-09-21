@@ -24,6 +24,11 @@ from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import prepare_memory_context
 from tests._helpers.evidence_ids import corr_ref
+from tests._helpers.memory_state import (
+    append_historical_events,
+    set_exact_record_state,
+)
+from tests._helpers.records import lifecycle_events_for
 
 _CREATED = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC)
 _HEAD_CONTENT = 'kappa converged head'
@@ -79,9 +84,10 @@ def _store(tmp_path, records):
     )
     store = MemoryStore(config)
     _OPEN_STORES.append(store)
-    from tests._helpers.records import commit_test_records
-
-    commit_test_records(store.backend, records)
+    set_exact_record_state(store, records)
+    # History is read from the event log, so a seeded chain carries the
+    # creation and supersession events that exact state implies.
+    append_historical_events(store, lifecycle_events_for(records))
     return store
 
 
@@ -202,3 +208,24 @@ def _ambient_operation_authority(canonical_store_authority):
     yield
     while _OPEN_STORES:
         _OPEN_STORES.pop().close()
+
+
+def test_independent_corroboration_surfaces_in_recall_only_above_one():
+    """The count says how many origins independently reached the same insight.
+
+    A content-addressed id means a second workspace writing the same text
+    lands on this record rather than minting a new one, so the count is the
+    durable evidence of agreement. At one it says nothing, so it is absent.
+    """
+    from daecore.retrieval.presentation import present_evidence
+
+    def presented(count):
+        return present_evidence(
+            {'memory_id': _HEAD_ID, 'kind': 'owned_memory', 'excerpt_exact': True,
+             'corroboration_count': count},
+            rank=1, focus='general',
+        )
+
+    assert 'corroboration_count' not in presented(1)
+    assert 'corroboration_count' not in presented(None)
+    assert presented(3)['corroboration_count'] == 3

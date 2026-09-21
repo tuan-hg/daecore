@@ -148,6 +148,7 @@ class TransferHomes:
         owned: int = len(OWNED_CONTENTS),
         bulk_records: int = 0,
         bulk_bytes: int = 0,
+        clock_step: timedelta = timedelta(minutes=1),
         native_files: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Populate the source with owned memory, history, and imported memory."""
@@ -174,12 +175,17 @@ class TransferHomes:
                 make_record(
                     content,
                     tier_mode=TierMode.PINNED_LONG,
-                    created_at=base + timedelta(minutes=index),
-                    updated_at=base + timedelta(minutes=index),
+                    created_at=base + clock_step * index,
+                    updated_at=base + clock_step * index,
                 )
                 for index, content in enumerate(contents)
             ]
-            events = [make_created_event(record.id, at=record.created_at) for record in records]
+            events = [
+                make_created_event(
+                    record.id, at=record.created_at, tier_mode=record.tier_mode,
+                )
+                for record in records
+            ]
             if len(records) >= 2:
                 events.append(
                     MemoryEvent(
@@ -193,8 +199,9 @@ class TransferHomes:
             config = load_config()
             store = MemoryStore(config)
             try:
-                with canonical_mutation():
-                    store.backend.commit_record_events(records, events)
+                if records:
+                    with canonical_mutation():
+                        store.backend.commit_record_events(records, events)
             finally:
                 store.close()
             imported_ids: list[str] = []
@@ -205,7 +212,6 @@ class TransferHomes:
             'owned_ids': sorted(record.id for record in records),
             'imported_ids': sorted(imported_ids),
             'record_ids': sorted([record.id for record in records] + imported_ids),
-            'events': len(events) + len(imported_ids),
             'records': records,
             'native_contents': sorted(
                 source_records[record_id].content for record_id in imported_ids
@@ -497,7 +503,6 @@ class TransferHomes:
         seeded['native_contents'] = sorted(seeded['native_contents'] + list(contents))
         seeded['imported_ids'] = sorted(seeded['imported_ids'] + created)
         seeded['record_ids'] = sorted(seeded['record_ids'] + created)
-        seeded['events'] += len(created)
         return created
 
     def append_source_refresh_events(self, record_id: str, *, count: int) -> int:
@@ -525,6 +530,134 @@ class TransferHomes:
             finally:
                 store.close()
         return count
+
+    def credit_source_deliveries(self, record_id: str, *, days: int = 3) -> int:
+        """Serve one owned record on ``days`` distinct days, the way recall does.
+
+        Credited top-five deliveries on three distinct days are exactly what
+        earns automatic long retention, so this is the only honest way to set
+        up a record whose long tier was EARNED rather than pinned. The seed
+        pins every record, so this un-pins first -- through the tier-mode event
+        the product writes, not by assigning the field.
+        """
+        from daecore.config import load_config
+        from daecore.memory.lifecycle import (
+            RETURN_RANK_METADATA_KEY,
+            materialize_lifecycle,
+        )
+        from daecore.memory.schema import MemoryEvent, MemoryEventType
+        from daecore.memory.store import MemoryStore
+
+        with self.as_source():
+            store = MemoryStore(load_config())
+            try:
+                record = store.get(record_id)
+                assert record is not None
+                # After creation, not alongside it: same-instant events order
+                # by identity, and a tier change is a later decision anyway.
+                events = [MemoryEvent(
+                    record_id=record_id,
+                    event_type=MemoryEventType.TIER_MODE_CHANGED,
+                    created_at=record.created_at + timedelta(seconds=1),
+                    reason='let the policy own this one',
+                    metadata={'tier_mode': 'auto'},
+                )]
+                events.extend(
+                    MemoryEvent(
+                        record_id=record_id,
+                        event_type=MemoryEventType.RETURNED,
+                        created_at=record.created_at + timedelta(days=index + 1),
+                        reason='recall response written',
+                        metadata={
+                            'response_id': f'resp-{index}',
+                            'incarnation_id': record.incarnation_id,
+                            'occurrence_id': f'occ-{index}',
+                            RETURN_RANK_METADATA_KEY: 1,
+                        },
+                    )
+                    for index in range(days)
+                )
+                history = [
+                    *store.subject_events_for_record(record_id), *events,
+                ]
+                materialize_lifecycle(
+                    record, events=history, now=events[-1].created_at,
+                )
+                with canonical_mutation():
+                    store.backend.commit_record_events([record], events)
+            finally:
+                store.close()
+        return days
+
+    def stamp_source_event_attribution(
+        self,
+        record_id: str,
+        *,
+        client: str,
+        model: str,
+        session: str,
+    ) -> None:
+        """Write one state-establishing event with the attribution a real write
+        carries: who asked, which model answered, and on which session."""
+        from daecore.config import load_config
+        from daecore.memory.lifecycle import materialize_lifecycle
+        from daecore.memory.schema import MemoryEvent, MemoryEventType
+        from daecore.memory.store import MemoryStore
+
+        with self.as_source():
+            store = MemoryStore(load_config())
+            try:
+                record = store.get(record_id)
+                assert record is not None
+                event = MemoryEvent(
+                    record_id=record_id,
+                    event_type=MemoryEventType.TIER_MODE_CHANGED,
+                    created_at=record.updated_at,
+                    reason='let the policy own this one',
+                    metadata={
+                        'tier_mode': 'auto',
+                        'client': client,
+                        'model': model,
+                        'session': session,
+                    },
+                )
+                materialize_lifecycle(
+                    record,
+                    events=[*store.subject_events_for_record(record_id), event],
+                    now=event.created_at,
+                )
+                with canonical_mutation():
+                    store.backend.commit_record_events([record], [event])
+            finally:
+                store.close()
+
+    def skew_source_clock_forward(self, *, ahead: timedelta) -> list[str]:
+        """Move every owned record and event on the source into our future.
+
+        A destination cannot tell a genuinely future memory from a sender whose
+        clock is wrong; what it can tell is how far ahead the whole bundle sits.
+        """
+        from daecore.config import load_config
+        from daecore.memory.store import MemoryStore
+        from daecore.time_utils import utc_now
+        from tests._helpers.memory_state import set_exact_record_state
+
+        moved: list[str] = []
+        with self.as_source():
+            store = MemoryStore(load_config())
+            try:
+                base = utc_now() + ahead
+                records = [
+                    record for record in store.list_records() if record.is_owned
+                ]
+                for index, record in enumerate(records):
+                    record.created_at = base + timedelta(minutes=index)
+                    record.updated_at = record.created_at
+                    moved.append(record.id)
+                set_exact_record_state(store, records)
+            finally:
+                store.close()
+        return moved
 
     def append_source_lifecycle_event(self, record_id: str, *, event_type: str) -> None:
         """Write an owned-lifecycle event onto a mirror, which cannot earn one."""
@@ -617,7 +750,6 @@ class TransferHomes:
                 store.close()
         seeded['owned_ids'] = sorted(seeded['owned_ids'] + [record.id])
         seeded['record_ids'] = sorted(seeded['record_ids'] + [record.id])
-        seeded['events'] += 1
         return record.id
 
     def set_source_evidence(self, record_id: str, evidence: dict[str, Any]) -> None:
@@ -711,24 +843,6 @@ class TransferHomes:
             finally:
                 store.close()
 
-    def mutate_source(self, content: str = 'A record written after the snapshot was bound.') -> str:
-        from daecore.config import load_config
-        from daecore.memory.schema import TierMode
-        from daecore.memory.store import MemoryStore
-        from tests._helpers.records import make_created_event, make_record
-
-        with self.as_source():
-            record = make_record(content, tier_mode=TierMode.PINNED_LONG)
-            store = MemoryStore(load_config())
-            try:
-                with canonical_mutation():
-                    store.backend.commit_record_events(
-                        [record], [make_created_event(record.id, at=record.created_at)],
-                    )
-            finally:
-                store.close()
-        return record.id
-
     def revise_source_note(
         self,
         record_id: str,
@@ -758,6 +872,23 @@ class TransferHomes:
             finally:
                 store.close()
 
+    def mutate_source(self, content: str = 'A record written after the snapshot was bound.') -> str:
+        from daecore.config import load_config
+        from daecore.memory.schema import TierMode
+        from daecore.memory.store import MemoryStore
+        from tests._helpers.records import make_created_event, make_record
+
+        with self.as_source():
+            record = make_record(content, tier_mode=TierMode.PINNED_LONG)
+            store = MemoryStore(load_config())
+            try:
+                with canonical_mutation():
+                    store.backend.commit_record_events(
+                        [record], [make_created_event(record.id, at=record.created_at)],
+                    )
+            finally:
+                store.close()
+        return record.id
 
     def remember_on_source(self, content: str, *, citations: tuple[Any, ...] = ()) -> str:
         """Write one owned record on the source through the ordinary write path."""
@@ -1114,6 +1245,7 @@ class TransferHomes:
         listen_port: int | None = None,
         on_ready=None,
         on_approval=None,
+        on_wait=None,
         start_sender: bool = True,
     ):
         """Run one receiver with a sender racing it. Returns (outcome, sender outcome)."""
@@ -1144,6 +1276,8 @@ class TransferHomes:
                 return getattr(self.listener, name)
 
             def accept(listener_self):
+                if on_wait is not None:
+                    on_wait()
                 process = sender.get('process')
                 # Exit 2 is a deliberate protocol refusal. Those scenarios
                 # leave the receiver open until their shortened request expires.

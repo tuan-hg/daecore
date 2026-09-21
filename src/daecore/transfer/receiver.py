@@ -728,7 +728,7 @@ def _require_unexpired(request: ReceiveRequest) -> None:
 
 
 # Refusals whose reasons are built only from protocol facts (codes, counts,
-# digests, schema numbers, member positions) and may travel verbatim. Every
+# digests, schema numbers, member positions, clock instants) and may travel verbatim. Every
 # other reason stays on the destination's terminal: it can name a host path,
 # an exception message, or a native source reference (`destination_not_empty`
 # names the live native families that make the destination non-empty).
@@ -736,7 +736,7 @@ _WIRE_REASON_CODES = frozenset({
     'approval_declined', 'chunk_digest_mismatch', 'count_mismatch', 'frame_invalid',
     'limit_exceeded', 'manifest_already_bound', 'manifest_invalid', 'payload_invalid',
     'payload_schema_mismatch', 'protocol_version_unsupported', 'request_expired',
-    'request_mismatch',
+    'request_mismatch', 'source_clock_skew',
 })
 
 

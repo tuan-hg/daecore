@@ -463,8 +463,9 @@ class MemoryStore:
         """Reverse supersession edge — records superseded BY ``record_id``.
 
         Reads the durable backend (chain edges are committed at supersede);
-        used by bi-temporal ``as_of`` recall to walk a chain backward from a
-        head. Returns terminal/superseded rows; never the record itself.
+        used by ``as_of`` recall to walk a chain backward from a head. Retained
+        events and receipt boundaries determine historical availability.
+        Returns terminal/superseded rows; never the record itself.
         """
         return self._backend.predecessors_of(record_id)
 

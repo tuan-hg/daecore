@@ -136,8 +136,7 @@ QUERY_TRIGGERS = (
             OR OLD.superseded_by IS NOT NEW.superseded_by
             OR OLD.pending_winner_for IS NOT NEW.pending_winner_for
         BEGIN UPDATE record_queries SET origin=NEW.origin, invalid_at=NEW.invalid_at,
-            superseded_by=NEW.superseded_by,
-            pending_winner_for=NEW.pending_winner_for
+            superseded_by=NEW.superseded_by, pending_winner_for=NEW.pending_winner_for
             WHERE rowid=NEW.rowid; END""",
     """CREATE TRIGGER IF NOT EXISTS events_activity_delete AFTER DELETE ON events
         BEGIN DELETE FROM event_activity WHERE rowid=OLD.rowid; END""",
@@ -176,4 +175,6 @@ def write_record_query(conn, rowid: int, record_id: str, values: Mapping) -> Non
 def write_event_activity(conn, rowid: int, values: Mapping) -> None:
     activity = event_query_values(values)
     if activity[0] is not None:
-        conn.execute('INSERT INTO event_activity VALUES (?,?,?,?,?)', (rowid, *activity))
+        # A reference scrub amends the same canonical event in place. Its
+        # derived activity subject may change without becoming a new event.
+        conn.execute('INSERT OR REPLACE INTO event_activity VALUES (?,?,?,?,?)', (rowid, *activity))

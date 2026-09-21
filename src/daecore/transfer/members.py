@@ -17,9 +17,11 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Iterator
+from datetime import datetime
 from typing import Any
 
 from daecore.memory.reference_cleanup import (
+    map_citation_references,
     map_event_metadata_references,
     map_record_metadata_references,
 )
@@ -159,6 +161,8 @@ def rewrite_record_references(
     content = structural.pop('content', None)
     has_metadata = 'metadata' in structural
     metadata = structural.pop('metadata', None)
+    has_citations = 'citations' in structural
+    citations = structural.pop('citations', None)
     rewritten = rewrite_references(structural, mapping)
     if has_content:
         rewritten['content'] = content
@@ -166,6 +170,10 @@ def rewrite_record_references(
         rewritten['metadata'] = map_record_metadata_references(
             metadata,
             lambda value: rewrite_references(value, mapping),
+        )
+    if has_citations:
+        rewritten['citations'] = map_citation_references(
+            citations, lambda value: rewrite_references(value, mapping),
         )
     return rewritten
 
@@ -212,6 +220,7 @@ def _record_imported_residue(payload: dict[str, Any]) -> set[str]:
     structural = dict(payload)
     structural.pop('content', None)
     metadata = structural.pop('metadata', None)
+    citations = structural.pop('citations', None)
     found = _imported_references(structural)
 
     def _collect(value: Any) -> Any:
@@ -219,6 +228,7 @@ def _record_imported_residue(payload: dict[str, Any]) -> set[str]:
         return value
 
     map_record_metadata_references(metadata, _collect)
+    map_citation_references(citations, _collect)
     return found
 
 
@@ -319,13 +329,15 @@ class MemberValidator:
     """Streaming validation of one member sequence with closure checks.
 
     Feed members in order through :meth:`observe`; call :meth:`finish` once.
-    The validator keeps only identities and references in memory.
+    The validator keeps bounded identities, references and the latest retained
+    date per record for publication's clock check.
     """
 
     def __init__(self, *, request_id: str | None = None) -> None:
         self.request_id = request_id
         self.record_ids: set[str] = set()
         self.incarnations: dict[str, str] = {}
+        self.record_latest_at: dict[str, datetime] = {}
         self.incarnation_ids: set[str] = set()
         self.record_count = 0
         self.converted_count = 0
@@ -358,8 +370,18 @@ class MemberValidator:
             raise TransferRefusal('payload_invalid', 'members are not in the canonical order')
         self._stage = stage
         if kind == MEMBER_RECORD:
-            return self._observe_record(data)
-        return self._observe_event(data)
+            record = self._observe_record(data)
+            self.record_latest_at[record.id] = max(
+                record.created_at, record.updated_at,
+                record.invalid_at or record.created_at,
+            )
+            self._add_facts()
+            return record
+        event = self._observe_event(data)
+        self.record_latest_at[event.record_id] = max(
+            self.record_latest_at[event.record_id], event.created_at,
+        )
+        return event
 
     def _observe_record(self, data: dict[str, Any]) -> Any:
         from daecore.evidence_identity import EvidenceIdentityError

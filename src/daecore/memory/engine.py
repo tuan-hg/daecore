@@ -1027,7 +1027,7 @@ class Engine:
             self._materialize_lifecycle(record, pending_events=[], now=at)
             if record.tier_mode is mode:
                 if record.to_dict() != before_materialization:
-                    record.updated_at = at
+                    # Refreshing a derived projection is not a new action.
                     self._b.commit_lifecycle_state(record)
                 return record
             event = MemoryEvent(
@@ -1171,7 +1171,7 @@ class Engine:
                     },
                 )
                 materialize_lifecycle(record, events=[*history, event], now=at)
-                record.updated_at = at
+                record.updated_at = event.created_at
                 events.append(event)
                 updated.append(record)
                 credited_ids.append(record.id)

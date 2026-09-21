@@ -36,13 +36,17 @@ from daecore.transfer.convert import (
     EdgeRekeyMap,
     NativeTarget,
     absorbed_native_event,
+    arrival_is_due,
     build_converted_record,
     classify_native_event,
     converted_creation_event,
+    lifecycle_input_event_types,
     merge_native_into_owned,
     native_event_metadata,
     native_target_id,
     normalize_links,
+    owned_event_metadata,
+    owned_event_transfers,
     rekey_event_citations,
     rekey_record_citations,
     sort_key,
@@ -172,6 +176,33 @@ class SenderStaging:
         if group:
             yield group
 
+    def iter_events(
+        self, event_types: frozenset[str], *, target_id: str | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Decode only requested event types, using the target index when scoped."""
+        if not event_types:
+            return
+        conditions = ['kind = ?']
+        parameters: list[Any] = [MEMBER_EVENT]
+        if target_id is not None:
+            conditions.append('target_id = ?')
+            parameters.append(target_id)
+        conditions.append(
+            "json_extract(CAST(line AS TEXT), '$.event.event_type') IN ("
+            + ','.join('?' for _ in event_types) + ')'
+        )
+        parameters.extend(sorted(event_types))
+        index = 'members_by_group' if target_id is not None else 'members_by_order'
+        cursor = self._conn.execute(
+            f'SELECT line FROM members INDEXED BY {index} WHERE ' + ' AND '.join(conditions)
+            + ' ORDER BY sort_key, target_id, seq', parameters,
+        )
+        try:
+            for row in cursor:
+                yield decode_member(bytes(row[0]))[1]
+        finally:
+            cursor.close()
+
     def store_chunk(self, index: int, payload: bytes) -> ChunkEntry:
         digest = sha256_hex(payload)
         self._conn.execute(
@@ -267,6 +298,13 @@ def expected_publication_after_withholding(
             counts['records'] += 1
             if data.get('origin_subtype') == CONTINUITY_TRANSFER_SUBTYPE:
                 counts['converted_records'] += 1
+            # The destination adds exactly one arrival anchor per record that
+            # lands owned, including inactive history. Counting them here keeps the source's
+            # proof exact rather than approximate: it still names every event
+            # the destination may hold, it just stopped assuming that set is
+            # only the one it sent.
+            if arrival_is_due(data.get('origin')):
+                counts['events'] += 1
         elif kind == MEMBER_EVENT:
             if str(data.get('record_id') or '') not in withheld:
                 counts['events'] += 1
@@ -643,7 +681,7 @@ def _stage_body_members(
         )
         admission_finalized = True
 
-    for kind, item in store.backend.iter_transfer_snapshot():
+    for sequence, (kind, item) in enumerate(store.backend.iter_transfer_snapshot()):
         if kind == 'meta':
             continue
         if kind != 'record':
@@ -664,6 +702,8 @@ def _stage_body_members(
                 native.observe(record=item, kind=str(item.origin_subtype or ''))
             else:
                 target_id = item.id
+                # Every owned record's citation history follows the record's
+                # re-binding, whether or not it still cites anything.
                 citing_incarnations[item.id] = str(item.incarnation_id)
             staging.append_member(
                 MEMBER_RECORD,
@@ -686,12 +726,22 @@ def _stage_body_members(
                 # annotation shape survives, because a note is user evidence.
                 data['metadata'] = native_event_metadata(item)
             else:
+                # An owned record's history crosses; its usage does not. What
+                # this installation served, reaffirmed or scored is a fact
+                # about this machine, and the destination anchors lifecycle on
+                # arrival instead of replaying deliveries it never made.
+                if not owned_event_transfers(item):
+                    continue
+                data['metadata'] = owned_event_metadata(item)
                 target_id = item.record_id
             staging.append_member(
                 MEMBER_EVENT,
                 target_id=target_id,
                 source_key=item.event_id,
-                key=sort_key(item.created_at, item.event_id),
+                # Preserve causal receipt boundaries even when source clocks
+                # differ. Sorting events by wall time would move a carried
+                # future-dated edit after the destination's later local edit.
+                key=f'{sequence:020d}',
                 line=encode_member(MEMBER_EVENT, data),
             )
     _finalize_native_admission()
@@ -785,6 +835,10 @@ def _published_members(
         published['linked_memory_ids'] = normalize_links(
             published.get('linked_memory_ids'), owner_id=str(published['id']),
         )
+        published = _restamp_lifecycle(
+            published, staging, request=request,
+            native=natives.get(str(published['id'])),
+        )
         yield (MEMBER_RECORD, published)
 
     # Minted events come first, then the staged stream; both orders are
@@ -865,18 +919,58 @@ __all__ = [
 
 
 def _publication_event_state(staging, conversion, bindings):
-    """Resolve the complete citation edge map before emitting any member."""
+    """Resolve citation rekeys before emission, only when native bindings change."""
     rekeyed = EdgeRekeyMap()
     if not bindings:
         return rekeyed
-    for group in staging.iter_groups(MEMBER_EVENT):
-        for _source_key, payload in group:
-            _rewritten, found = rekey_event_citations(
-                payload, mapping=conversion.mapping, bindings=bindings,
-                citing_incarnations=conversion.citing_incarnations, edge_map={},
-            )
-            rekeyed.extend(found, subject=str(payload.get('record_id')))
+    for payload in staging.iter_events(frozenset({
+        'citations_changed', 'annotated', 'annotation_edited', 'superseded',
+    })):
+        _rewritten, found = rekey_event_citations(
+            payload, mapping=conversion.mapping, bindings=bindings,
+            citing_incarnations=conversion.citing_incarnations, edge_map={},
+        )
+        rekeyed.extend(found, subject=str(payload.get('record_id')))
     return rekeyed
+
+
+def _restamp_lifecycle(payload, staging, *, request, native):
+    """Re-derive one owned record's lifecycle from the events that CROSS.
+
+    A stored lifecycle projection is only as true as the events behind it, and
+    the deliveries that earned this one stay on the machine that made them.
+    Sending the old projection would both overstate the memory's standing on a
+    device that never served it and leave ``dormancy_basis_event_id`` naming an
+    event the destination never receives.
+
+    Only the derived projections are replaced. The caller has already re-keyed
+    this payload's citations and rewritten its references, and a
+    ``from_dict``/``to_dict`` round trip normalizes a payload rather than
+    preserving it, so the rest is copied through untouched.
+    """
+    from daecore.memory.lifecycle import LIFECYCLE_RECORD_FIELDS, materialize_lifecycle
+    from daecore.memory.schema import MemoryEvent, MemoryRecord
+
+    record = MemoryRecord.from_dict(payload)
+    if not record.is_owned:
+        return payload
+    # The existing (kind, target_id) index bounds this read to one record's
+    # lifecycle events. Notes and citation bodies are not decoded or retained.
+    events = []
+    if native is not None and not native.owned_canonical:
+        events.append(MemoryEvent.from_dict(
+            converted_creation_event(native, request_id=request.request_id),
+        ))
+    events.extend(
+        MemoryEvent.from_dict({**event, 'record_id': record.id})
+        for event in staging.iter_events(lifecycle_input_event_types(), target_id=record.id)
+    )
+    # Export the current explicit decisions, including an accepted source
+    # clock ahead of request time. Receipt later resets the local timer.
+    horizon = max([request.created_at, *(event.created_at for event in events)])
+    materialize_lifecycle(record, events=events, now=horizon)
+    stamped = record.to_dict()
+    return {**payload, **{key: stamped[key] for key in LIFECYCLE_RECORD_FIELDS}}
 
 
 def _converted_citation_bindings(

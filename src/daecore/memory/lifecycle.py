@@ -20,7 +20,8 @@ Exact rules (``owned-lifecycle``):
 - short becomes dormant 30 days after the latest qualifying event; long after
   180 days. ``dormant_at`` is the exact instant dormancy takes (or took)
   effect; attention is ``active`` while ``now < dormant_at``.
-- current qualifying events: revision creation; a completed response returning
+- current qualifying events: revision creation; arrival on this installation
+  through a continuity transfer; a completed response returning
   the exact revision at final rank 1-5, at least 24 hours after its last credit;
   or exact-duplicate reaffirmation through
   ``remember``. Each resets the dormancy anchor, including on a dormant
@@ -147,10 +148,9 @@ def is_qualifying_event(event: MemoryEvent) -> bool:
     from daecore.memory.schema import MemoryEventType
 
     kind = event.event_type
-    if kind in {
-        MemoryEventType.CREATED,
-        MemoryEventType.REAFFIRMED,
-    }:
+    if kind in {MemoryEventType.CREATED, MemoryEventType.ARRIVED}:
+        return event.metadata.get('lifecycle_credit') is not False
+    if kind is MemoryEventType.REAFFIRMED:
         return True
     if kind is MemoryEventType.RETURNED:
         return _is_credited_return(event)
@@ -209,33 +209,42 @@ def derive_lifecycle(
     """Derive one revision's lifecycle state from its typed event history.
 
     ``events`` are this revision's own events (subject ``record_id`` equals
-    the revision id); order is normalized here. Creation is itself the first
+    the revision id), in durable append order so receipt boundaries survive
+    changes of clock. Within the local period, timestamps govern ordering.
+    Creation is itself the first
     qualifying anchor even when no ``CREATED`` event row survives, so a
     migrated revision with sparse history still derives a defined state.
     The initial tier mode comes from the ``CREATED`` event's
     ``metadata['tier_mode']`` when present, otherwise ``auto`` — exactly the
     migration default.
     """
-    from daecore.memory.schema import MemoryEventType
+    from daecore.memory.schema import MemoryEventType, latest_arrival_index
 
+    receipt_index = latest_arrival_index(events, at=now)
+    receipt = events[receipt_index] if receipt_index is not None else None
+    local_events = events[receipt_index:] if receipt_index is not None else events
+    local_floor = receipt.created_at if receipt is not None else created_at
+    # Receipt captures the received tier decision. Earlier source events must
+    # not reapply when their ahead-of-clock timestamps eventually pass here.
     # The state AT ``now`` derives only from events that have happened by
     # ``now``; a later event is a different instant's state.
     ordered = sorted(
         (
             event
-            for event in events
+            for event in local_events
             if event.created_at is not None and event.created_at <= now
         ),
         key=lambda event: (event.created_at, event.event_type.value),
     )
 
-    mode = TierMode.AUTO
-    for event in ordered:
-        if event.event_type is MemoryEventType.CREATED:
-            raw = event.metadata.get('tier_mode')
-            if raw is not None:
-                mode = TierMode(str(raw))
-            break
+    mode = TierMode(receipt.metadata['tier_mode']) if receipt is not None else TierMode.AUTO
+    if receipt is None:
+        for event in ordered:
+            if event.event_type is MemoryEventType.CREATED:
+                raw = event.metadata.get('tier_mode')
+                if raw is not None:
+                    mode = TierMode(str(raw))
+                break
 
     anchor_at = created_at
     anchor_id: str | None = None
@@ -258,8 +267,10 @@ def derive_lifecycle(
 
     for event in ordered:
         at = event.created_at
-        if at < created_at:
-            at = created_at
+        # Receipt is already the local floor; earlier foreign events were
+        # excluded before ordering this installation's changes.
+        if at < local_floor:
+            at = local_floor
         # A renewal window that lapsed before this event demotes first, so a
         # later delivery starts fresh promotion evidence instead of renewing.
         _expire_auto_long(at)
@@ -347,6 +358,13 @@ def derive_lifecycle(
     )
 
 
+LIFECYCLE_RECORD_FIELDS = (
+    'tier_mode', 'dormant_at', 'auto_long_until', 'dormancy_basis_event_id',
+    'dormancy_basis_event_type', 'dormancy_basis_event_at', 'lifecycle_policy_id',
+)
+"""Record fields owned by lifecycle materialization."""
+
+
 def stamp_lifecycle(record, state: LifecycleState) -> None:
     """Stamp one derived state onto an owned record in place.
 
@@ -357,13 +375,8 @@ def stamp_lifecycle(record, state: LifecycleState) -> None:
     """
     if not record.is_owned:
         return
-    record.tier_mode = state.tier_mode
-    record.dormant_at = state.dormant_at
-    record.auto_long_until = state.auto_long_until
-    record.dormancy_basis_event_id = state.dormancy_basis_event_id
-    record.dormancy_basis_event_type = state.dormancy_basis_event_type
-    record.dormancy_basis_event_at = state.dormancy_basis_event_at
-    record.lifecycle_policy_id = state.policy_id
+    for field in LIFECYCLE_RECORD_FIELDS:
+        setattr(record, field, getattr(state, 'policy_id' if field == 'lifecycle_policy_id' else field))
 
 
 def materialize_lifecycle(record, *, events: list, now: datetime) -> None:
@@ -389,6 +402,7 @@ __all__ = [
     'RETURN_RANK_METADATA_KEY',
     'LIFECYCLE_CREDIT_RANK_MAX',
     'LIFECYCLE_POLICY_ID',
+    'LIFECYCLE_RECORD_FIELDS',
     'LONG_DORMANCY',
     'LifecycleState',
     'MemoryTier',

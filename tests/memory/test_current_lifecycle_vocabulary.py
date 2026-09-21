@@ -123,6 +123,7 @@ def test_same_tier_mode_repairs_stale_materialization_without_a_new_event(
 
     assert repaired.tier_mode is TierMode.AUTO
     assert repaired.dormant_at == authoritative_deadline
+    assert repaired.updated_at == record.updated_at
     assert store.list_events() == before_events
     assert store.backend.pending_projection() == []
 

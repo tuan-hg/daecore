@@ -178,6 +178,7 @@ def inspect_memory_connection(
             MemoryEventType.ANNOTATED,
             MemoryEventType.ANNOTATION_EDITED,
             MemoryEventType.ANNOTATION_WITHDRAWN,
+            MemoryEventType.ARRIVED,
         ):
             note_events.setdefault(event.record_id, []).append(event)
         elif event.event_type is MemoryEventType.CITATIONS_CHANGED:
@@ -197,7 +198,7 @@ def inspect_memory_connection(
                 or (winner_id is not None and winner_id not in record_ids)
             ):
                 correction_faults += 1
-    from daecore.memory.annotations import annotations_match, note_versions, reduce_annotations
+    from daecore.memory.annotations import annotations_at, annotations_match, note_versions
     from daecore.memory.citations import citations_match, citations_revision_for, reduce_citations
 
     for record in records.values():
@@ -233,7 +234,7 @@ def inspect_memory_connection(
         active_ids = {annotation["event_id"] for annotation in active_notes}
         stale_notes = metadata.get(ANNOTATIONS_STALE_KEY) or []
         archived = {annotation["event_id"] for annotation in stale_notes}
-        replayed_notes, notes_consistent = reduce_annotations(note_events.get(record.id, []))
+        replayed_notes, notes_consistent = annotations_at(note_events.get(record.id, []))
         expected_active = [note for note in replayed_notes if note["event_id"] not in archived]
         present = [note for note in expected_active if note["event_id"] in active_ids]
         absent = len(expected_active) - len(present)

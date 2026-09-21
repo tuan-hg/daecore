@@ -81,7 +81,9 @@ def validate_record(record: MemoryRecord) -> None:
             'facet_confidence must equal the primary facet posterior from '
             'the complete classifier stamp'
         )
-    # Writers validate chronology against retained state and its events.
+    # Creation may carry a different installation's clock. Local chronology
+    # is fenced against retained events and receipt by require_write_time;
+    # the two payload dates alone cannot validate a transferred retirement.
     if record.pending_winner_for is not None and (
         record.invalid_at is not None or record.superseded_by is not None
     ):

@@ -9,6 +9,7 @@ shown byte-identical afterwards.
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 
 import pytest
 
@@ -26,6 +27,67 @@ def homes(tmp_path) -> TransferHomes:
     return TransferHomes(tmp_path)
 
 
+def test_staged_lifecycle_reads_decode_only_one_indexed_records_relevant_events(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from daecore.memory.schema import MemoryEvent, MemoryEventType
+    from daecore.storage import encrypted
+    from daecore.transfer import snapshot
+    from daecore.transfer.members import MEMBER_EVENT, encode_member
+    from tests._helpers.evidence_ids import mem_ref
+
+    connections = []
+    open_db = encrypted.open_encrypted_db
+
+    def capture_connection(*args, **kwargs):
+        connection = open_db(*args, **kwargs)
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(encrypted, 'open_encrypted_db', capture_connection)
+    first, second = mem_ref('first'), mem_ref('second')
+    events = [
+        MemoryEvent(record_id=second, event_type=MemoryEventType.CREATED),
+        MemoryEvent(record_id=first, event_type=MemoryEventType.SOURCE_WITHDRAWN, reason='context ' * 512),
+        MemoryEvent(record_id=first, event_type=MemoryEventType.CREATED),
+        MemoryEvent(record_id=first, event_type=MemoryEventType.TIER_MODE_CHANGED, metadata={'tier_mode': 'auto'}),
+    ]
+    with closing(snapshot.SenderStaging(tmp_path / 'staging.enc', b's' * 32)) as staging:
+        for index, event in enumerate(events):
+            staging.append_member(MEMBER_EVENT, target_id=event.record_id,
+                                  source_key=event.event_id, key=f'{index:020d}',
+                                  line=encode_member(MEMBER_EVENT, event.to_dict()))
+        staging.commit()
+        decoded = []
+        decode = snapshot.decode_member
+
+        def observed_decode(line):
+            result = decode(line)
+            decoded.append(result[1]['event_id'])
+            return result
+
+        monkeypatch.setattr(snapshot, 'decode_member', observed_decode)
+        statements = []
+        connections[0].set_trace_callback(statements.append)
+        rows = list(staging.iter_events(frozenset({'created', 'tier_mode_changed'}), target_id=first))
+        assert [row['event_id'] for row in rows] == decoded == [event.event_id for event in events[2:]]
+        query = next(sql for sql in statements if sql.startswith('SELECT line FROM members'))
+        plan = connections[0].execute('EXPLAIN QUERY PLAN ' + query).fetchall()
+        assert any('members_by_group (kind=? AND target_id=?)' in row[3] for row in plan)
+
+
+def test_fractional_creation_times_keep_publication_order_verifiable(homes) -> None:
+    seeded = homes.seed_source(imported=False, clock_step=timedelta(microseconds=1))
+    homes.prepare_destination()
+    outcome, sent = homes.receive()
+    assert outcome.ok is True, outcome.to_dict()
+    assert sent['ok'] is True, sent
+    destination = homes.read_store(homes.destination, DESTINATION_USER)['records']
+    assert {record.id: record.created_at for record in seeded['records']} == {
+        record_id: record.created_at for record_id, record in destination.items()
+    }
+
+
 def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes) -> None:
     import copy
 
@@ -38,6 +100,10 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
     from daecore.transfer.request import receipt_path
 
     seeded = homes.seed_source()
+    homes.credit_source_deliveries(seeded['owned_ids'][0], days=3)
+    homes.stamp_source_event_attribution(
+        seeded['owned_ids'][1], client='codex-cli', model='test-model', session='source-session',
+    )
     homes.prepare_destination()
     homes.seed_destination_disconnected_consent()
     source_before = homes.store_sha256(homes.source)
@@ -55,17 +121,22 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
     assert outcome.ok is True, outcome.to_dict()
     assert registry_path.read_bytes() == registry_before
     assert authority_path.read_bytes() == authority_before
+    # What crosses is the source's history minus what only this machine did
+    # with it; what lands adds one arrival per record now living here.
+    # One creation per identity and the two explicit tier decisions. The
+    # reaffirmation and three delivery events belong to the source only.
+    offered_events = len(seeded['record_ids']) + 2
     assert outcome.counts == {
         'records': len(seeded['record_ids']),
         'converted_records': 1,
-        'events': seeded['events'],
+        'events': offered_events + len(seeded['record_ids']),
     }
     assert outcome.offered_counts == {
         'records': len(seeded['record_ids']),
         'preserved_records': len(seeded['owned_ids']),
         'converted_native_records': 1,
         'combined_native_duplicates': 0,
-        'events': seeded['events'],
+        'events': offered_events,
     }
     assert outcome.verified is True
     assert outcome.request_consumed is True
@@ -78,7 +149,7 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
 
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert sorted(destination['records']) == homes.destination_record_ids(seeded)
-    assert destination['events'] == seeded['events']
+    assert destination['events'] == offered_events + len(seeded['record_ids'])
 
     native_body = seeded['native_contents'][0]
     converted = destination['records'][homes.converted_id(native_body)]
@@ -100,12 +171,13 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
     assert provenance['kinds'] == ['codex']
     assert provenance['combined'] == 1
     assert provenance['first_seen_at'] and provenance['last_seen_at']
-    # Transfer is not a lifecycle boost: the converted memory is anchored on
-    # one owned creation event at the instant the old device first saw it.
+    # Transfer is not a lifecycle boost, but it is not a lifecycle penalty
+    # either: the converted memory keeps the creation instant the old device
+    # first saw it at, while its dormancy runs from the day it arrived here.
     assert converted.tier_mode.value == 'auto'
     assert converted.lifecycle_policy_id == 'owned-lifecycle'
-    assert converted.dormancy_basis_event_type == 'created'
-    assert converted.dormancy_basis_event_at == converted.created_at
+    assert converted.dormancy_basis_event_type == 'arrived'
+    assert converted.dormancy_basis_event_at > converted.created_at
 
     # Transfer never writes the destination's native-source consent.
     assert ledger_path.read_bytes() == ledger_before

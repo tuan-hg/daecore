@@ -179,7 +179,9 @@ class ReceiveRequest:
     def created_at(self) -> datetime:
         """Stable operation instant implied by the fixed request lifetime."""
 
-        return self.expires_at - REQUEST_LIFETIME
+        # The public request stores whole seconds. An in-memory request and
+        # the same request read on another process must bind identical state.
+        return self.expires_at.replace(microsecond=0) - REQUEST_LIFETIME
 
     def fingerprint_material(self) -> dict[str, Any]:
         return {

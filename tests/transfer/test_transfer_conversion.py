@@ -101,8 +101,6 @@ def test_an_unrepresentable_converted_record_returns_a_typed_refusal() -> None:
     assert refused.value.code == 'continuity_merge_unrepresentable'
 
 
-
-
 def test_manifest_conversion_split_is_proved_by_request_bound_events() -> None:
     """Coordinated understatement cannot preserve the old arithmetic loophole."""
     from daecore.memory.schema import memory_id
@@ -209,7 +207,6 @@ def test_owned_evidence_may_use_a_plain_source_path_field_name() -> None:
 
     assert observed.evidence == {'source_path': 'operator-notes/decision.md'}
 
-
 # ---------------------------------------------------------------------------
 # Identity collapse
 # ---------------------------------------------------------------------------
@@ -256,8 +253,8 @@ def test_normalized_equivalent_native_wordings_collapse_onto_one_owned_memory(ho
         event for event in homes.read_store(homes.destination, DESTINATION_USER)['event_list']
         if event.record_id == target
     ]
-    assert [event.event_type.value for event in events] == ['created']
-    assert combined.dormancy_basis_event_id == events[0].event_id
+    assert [event.event_type.value for event in events] == ['created', 'arrived']
+    assert combined.dormancy_basis_event_id == events[1].event_id
 
 
 def test_a_native_duplicate_of_an_owned_memory_keeps_the_owned_record(homes) -> None:
@@ -286,14 +283,16 @@ def test_a_native_duplicate_of_an_owned_memory_keeps_the_owned_record(homes) -> 
 
     records = _destination_records(homes)
     kept = records[target]
-    # The owned record stays canonical: identity, body, producer, and its
-    # materialized lifecycle are exactly what the source held.
+    # Identity, body, producer, and an explicit tier pin survive. Arrival
+    # starts the destination's attention clock without rewriting creation.
     assert kept.content == owned_body
     assert kept.origin_subtype != CONTINUITY_TRANSFER_SUBTYPE
     assert kept.origin_subtype == source_before.origin_subtype
     assert kept.tier_mode == source_before.tier_mode
-    assert kept.dormant_at == source_before.dormant_at
-    assert kept.dormancy_basis_event_id == source_before.dormancy_basis_event_id
+    assert kept.created_at == source_before.created_at
+    assert kept.incarnation_id == source_before.incarnation_id
+    assert kept.dormancy_basis_event_type == 'arrived'
+    assert kept.dormancy_basis_event_id != source_before.dormancy_basis_event_id
     assert kept.metadata[CONTINUITY_PROVENANCE_KEY]['combined'] == 1
 
     events = [
@@ -339,11 +338,10 @@ def test_a_native_refresh_history_never_becomes_lifecycle_credit(homes) -> None:
         event for event in homes.read_store(homes.destination, DESTINATION_USER)['event_list']
         if event.record_id == target
     ]
-    assert [event.event_type.value for event in events] == ['created']
-    # Dormancy is anchored on first sight, not on the last refresh.
-    assert converted.dormancy_basis_event_at == converted.created_at
-    assert converted.dormant_at == converted.created_at + SHORT_DORMANCY
-
+    assert [event.event_type.value for event in events] == ['created', 'arrived']
+    # Native refreshes grant no credit; the destination's arrival anchors attention.
+    assert converted.dormancy_basis_event_at == events[-1].created_at
+    assert converted.dormant_at == events[-1].created_at + SHORT_DORMANCY
 
 # ---------------------------------------------------------------------------
 # Notes, authorship, and the reference graph
@@ -351,11 +349,15 @@ def test_a_native_refresh_history_never_becomes_lifecycle_credit(homes) -> None:
 
 
 def test_notes_on_native_memory_survive_conversion_with_their_events(homes) -> None:
+    from contextlib import closing
+
+    from daecore.memory.as_of import resolve_selected_as_of
     from daecore.memory.schema import (
         ANNOTATIONS_KEY,
         ANNOTATIONS_STALE_KEY,
         memory_id,
     )
+    from daecore.memory.store import MemoryStore
 
     seeded = homes.seed_source()
     first, second = homes.add_native_records(
@@ -363,7 +365,6 @@ def test_notes_on_native_memory_survive_conversion_with_their_events(homes) -> N
     )
     homes.annotate_source_record(first, 'Checked against the ledger spec.')
     homes.annotate_source_record(second, 'The reworded copy came from an old export.')
-    seeded['events'] += 2
     homes.prepare_destination()
 
     outcome, sent = homes.receive()
@@ -392,6 +393,18 @@ def test_notes_on_native_memory_survive_conversion_with_their_events(homes) -> N
         assert event.event_type.value == 'annotated'
         assert event.metadata['content'] == item['content']
 
+    # Receipt supplies the exact active membership. An archived source note
+    # needs no invented past withdrawal date and cannot poison the snapshot.
+    arrival = next(event for event in destination['event_list']
+                   if event.record_id == target and event.event_type.value == 'arrived')
+    with homes.receiving() as config, closing(MemoryStore(config)) as store:
+        items, gaps = resolve_selected_as_of(
+            ({'memory_id': target, 'channel': 'generated_memory', 'text': combined.content},),
+            arrival.created_at, lambda: store,
+        )
+        assert not gaps and len(items) == 1
+        assert [note['content'] for note in items[0]['annotations_summary']] == [live[0]['content']]
+
 
 def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> None:
     """Structural links move to the new identity; quoted text stays text."""
@@ -403,7 +416,6 @@ def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> 
     linker_id = homes.link_owned_record_to(quoting, native_id, seeded=seeded)
     note = f'This annotation quotes {native_id} as text.'
     homes.annotate_source_record(linker_id, note, cites=[native_id])
-    seeded['events'] += 1
     homes.prepare_destination()
 
     outcome, sent = homes.receive()
@@ -432,7 +444,6 @@ def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> 
         source_quote=None, target_quote=None,
     )
 
-
 # ---------------------------------------------------------------------------
 # The destination's own sources stay independent
 # ---------------------------------------------------------------------------
@@ -452,7 +463,6 @@ def test_the_destination_keeps_its_own_native_sources_and_consent(homes, capsys)
     )
     seeded['imported_ids'] = sorted(seeded['imported_ids'] + claude['imported_ids'])
     seeded['record_ids'] = sorted(seeded['record_ids'] + claude['imported_ids'])
-    seeded['events'] += len(claude['imported_ids'])
     homes.prepare_destination()
 
     outcome, sent = homes.receive()
@@ -519,7 +529,6 @@ def test_disconnecting_a_local_source_cannot_remove_converted_memory(homes) -> N
     assert set(converted).issubset(remaining)
     assert not [record_id for record_id in remaining if record_id.startswith('imp_')]
 
-
 # ---------------------------------------------------------------------------
 # Determinism, corpus, and structural integrity
 # ---------------------------------------------------------------------------
@@ -528,7 +537,11 @@ def test_disconnecting_a_local_source_cannot_remove_converted_memory(homes) -> N
 def test_the_same_source_state_always_produces_the_same_manifest(homes) -> None:
     """Conversion is a pure function of the snapshot, so a retry resumes."""
     from daecore.transfer.contracts import Endpoint
-    from daecore.transfer.request import new_receive_request
+    from daecore.transfer.request import (
+        new_receive_request,
+        parse_receive_request,
+        receive_file_bytes,
+    )
     from tests.transfer._harness import free_port
 
     seeded = homes.seed_source()
@@ -538,7 +551,9 @@ def test_the_same_source_state_always_produces_the_same_manifest(homes) -> None:
     request, _key = new_receive_request(endpoint=Endpoint('127.0.0.1', free_port()))
 
     first_manifest, first_bodies = homes.capture_snapshot(request)
-    second_manifest, second_bodies = homes.capture_snapshot(request)
+    reread = parse_receive_request(receive_file_bytes(request))
+    assert reread.created_at == request.created_at
+    second_manifest, second_bodies = homes.capture_snapshot(reread)
 
     assert first_manifest.digest() == second_manifest.digest()
     assert first_manifest.as_dict() == second_manifest.as_dict()
@@ -566,7 +581,6 @@ def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None
         'The absorbed design document says the same thing.',
         cites=[corpus_ref],
     )
-    seeded['events'] += 1
     homes.prepare_destination()
 
     outcome, sent = homes.receive()
@@ -602,29 +616,50 @@ def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None
     assert inspection.hold_faults == 0
 
 
-def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, tmp_path) -> None:
+@pytest.mark.parametrize('retired', [False, True])
+def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, tmp_path, retired) -> None:
     """Converted memory is owned here, so the next device receives it as owned.
 
     Nothing re-converts it and nothing re-counts it: on the second hop it is
     preserved memory whose provenance still records where the wording began.
     """
+    from contextlib import closing
+    from datetime import timedelta
+
+    from daecore.config import load_config
+    from daecore.memory.backend_errors import MemoryStoreIntegrityError
     from daecore.memory.continuity_provenance import (
         CONTINUITY_PROVENANCE_KEY,
         CONTINUITY_TRANSFER_SUBTYPE,
     )
-    from daecore.memory.schema import memory_id
+    from daecore.memory.schema import MemoryEvent, MemoryEventType, memory_id
+    from daecore.memory.store import MemoryStore
     from tests.transfer._harness import DESTINATION_USER as SECOND_USER
-    from tests.transfer._harness import TransferHomes
+    from tests.transfer._harness import TransferHomes, canonical_mutation
 
     seeded = homes.seed_source()
-    homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
+    (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
+    local_types = ('hold_created', 'hold_revalidation_failed', 'hold_released', 'restamped', 'classified')
+    with homes.as_source(), closing(MemoryStore(load_config())) as store, canonical_mutation():
+        native = store.get(native_id)
+        store.backend.commit_record_events([native], [
+            MemoryEvent(record_id=native.id, event_type=MemoryEventType(kind), created_at=native.updated_at)
+            for kind in local_types
+        ])
+    if retired:
+        homes.withdraw_source_native_record(native_id)
     homes.prepare_destination()
     first, sent = homes.receive()
     assert first.ok is True, first.to_dict()
     assert sent['ok'] is True
 
     target = memory_id(DECIMAL_NOTE)
-    converted = _destination_records(homes)[target]
+    first_store = homes.read_store(homes.destination, SECOND_USER)
+    converted = first_store['records'][target]
+    assert not set(local_types) & {event.event_type.value for event in first_store['event_list']}
+    first_arrival = next(event for event in first_store['event_list']
+                         if event.record_id == target and event.event_type.value == 'arrived')
+    assert first_arrival.metadata['lifecycle_credit'] is (not retired)
     assert converted.origin_subtype == CONTINUITY_TRANSFER_SUBTYPE
 
     # The first destination becomes the second transfer's source, under the
@@ -650,6 +685,36 @@ def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, 
     assert moved.metadata[CONTINUITY_PROVENANCE_KEY] == (
         converted.metadata[CONTINUITY_PROVENANCE_KEY]
     )
+    arrivals = [event for event in onward.read_store(onward.destination, SECOND_USER)['event_list']
+                if event.record_id == target and event.event_type.value == 'arrived']
+    assert not set(local_types) & {
+        event.event_type.value for event in onward.read_store(onward.destination, SECOND_USER)['event_list']
+    }
+    assert len(arrivals) == 2
+    carried = next(event for event in arrivals if event.event_id == first_arrival.event_id)
+    assert carried.created_at == first_arrival.created_at
+    assert carried.metadata['lifecycle_credit'] is False
+    assert moved.dormancy_basis_event_id != first_arrival.event_id
+    assert moved.is_current is (not retired)
+    new_arrival = next(event for event in arrivals if event.event_id != first_arrival.event_id)
+    assert new_arrival.metadata['lifecycle_credit'] is (not retired)
+    if retired:
+        withdrawn = [event for event in onward.read_store(onward.destination, SECOND_USER)['event_list']
+                     if event.record_id == target and event.event_type.value == 'source_withdrawn']
+        assert len(withdrawn) == 1, 'withdrawal remains state history on later moves'
+
+    # Source first-seen provenance cannot date the current body. Its first
+    # recorded owned arrival stays the history boundary across later moves.
+    with onward.receiving() as config:
+        with closing(MemoryStore(config)) as store:
+            assert list(store.backend.historical_versions_at(target, first_arrival.created_at - timedelta(microseconds=1))) == []
+            expected = [] if retired else [target]
+            assert [record.id for record in store.backend.historical_versions_at(target, first_arrival.created_at)] == expected
+            connection = store.backend._connection()
+            connection.execute("DELETE FROM events WHERE record_id = ? AND event_type = 'arrived'", (target,))
+            connection.commit()
+            with pytest.raises(MemoryStoreIntegrityError, match='no recorded arrival'):
+                list(store.backend.historical_versions_at(target, first_arrival.created_at))
 
 
 def test_a_second_move_cannot_reintroduce_forgotten_converted_memory(homes, tmp_path) -> None:
@@ -742,7 +807,6 @@ def test_a_withheld_native_does_not_validate_events_that_cannot_travel(homes) ->
     assert sent['ok'] is True, sent
     assert sent['withheld_native_records'] == 1
     assert target not in _destination_records(homes)
-
 
 # ---------------------------------------------------------------------------
 # Forgotten memory is never re-owned by a move
@@ -837,7 +901,6 @@ def test_deliberately_remembering_forgotten_text_lets_its_mirror_fold_in_again(h
     assert moved.origin_subtype != CONTINUITY_TRANSFER_SUBTYPE
     assert moved.metadata[CONTINUITY_PROVENANCE_KEY]['combined'] == 1
 
-
 # ---------------------------------------------------------------------------
 # Absorption on later moves
 # ---------------------------------------------------------------------------
@@ -881,7 +944,7 @@ def test_a_later_move_absorbs_onto_memory_that_already_absorbed(homes, tmp_path)
     later = datetime(2026, 8, 1, 9, 0, tzinfo=UTC)
     repeated = onward.add_native_records(
         [body],
-        seeded={'native_contents': [], 'imported_ids': [], 'record_ids': [], 'events': 0},
+        seeded={'native_contents': [], 'imported_ids': [], 'record_ids': []},
         base=later,
     )
     assert repeated[0] in first_natives, 'the collision this test exists for did not occur'
@@ -899,11 +962,12 @@ def test_a_later_move_absorbs_onto_memory_that_already_absorbed(homes, tmp_path)
     assert provenance['combined'] == 3
     assert provenance['first_seen_at'] == first_provenance['first_seen_at']
     assert provenance['last_seen_at'] >= first_provenance['last_seen_at']
-    # Ordinary reinforcement the source already carried is untouched; the two
-    # absorptions are the ones that explicitly earn nothing.
+    # Identity-collapse provenance survives each move; ordinary reinforcement
+    # usage stays on its original installation.
     absorbed = [
         event for event in final['event_list']
-        if event.record_id == target and event.metadata.get('lifecycle_credit') is False
+        if event.record_id == target and event.event_type.value == 'reinforced'
+        and event.metadata.get('lifecycle_credit') is False
     ]
     assert len(absorbed) == 2
     assert len({event.event_id for event in absorbed}) == 2
@@ -936,11 +1000,11 @@ def test_a_superseded_owned_memory_absorbs_its_native_duplicate_without_revival(
     assert moved.metadata[CONTINUITY_PROVENANCE_KEY]['combined'] == 1
     absorbed = [
         event for event in destination['event_list']
-        if event.record_id == target and event.metadata.get('lifecycle_credit') is False
+        if event.record_id == target and event.event_type.value == 'reinforced'
+        and event.metadata.get('lifecycle_credit') is False
     ]
     assert len(absorbed) == 1
     assert absorbed[0].event_type.value == 'reinforced'
-
 
 # ---------------------------------------------------------------------------
 # Refusals name something the operator can open
@@ -985,6 +1049,7 @@ def test_every_event_type_has_an_explicit_conversion_ruling() -> None:
     owned_only = {
         MemoryEventType.RETURNED.value,
         MemoryEventType.REAFFIRMED.value,
+        MemoryEventType.ARRIVED.value,
         MemoryEventType.REINFORCED.value,
         MemoryEventType.TIER_MODE_CHANGED.value,
         MemoryEventType.SUPERSEDED.value,
@@ -994,10 +1059,18 @@ def test_every_event_type_has_an_explicit_conversion_ruling() -> None:
         MemoryEventType.CITATIONS_CHANGED.value,
     }
     kept = transferable_native_event_types()
+    local = {
+        MemoryEventType.HOLD_CREATED.value, MemoryEventType.HOLD_RELEASED.value,
+        MemoryEventType.HOLD_REVALIDATION_FAILED.value,
+        MemoryEventType.RESTAMPED.value, MemoryEventType.CLASSIFIED.value,
+    }
+    assert not kept & local
     assert {member.value for member in MemoryEventType} == (
-        kept | owned_only | {MemoryEventType.CREATED.value}
+        kept | owned_only | local | {MemoryEventType.CREATED.value}
     )
     assert classify_native_event(MemoryEventType.CREATED.value, 'imp_x') == 'drop'
+    for event_type in sorted(local):
+        assert classify_native_event(event_type, 'imp_x') == 'drop'
     for event_type in sorted(kept):
         assert classify_native_event(event_type, 'imp_x') == 'keep'
     for event_type in sorted(owned_only):
@@ -1272,7 +1345,6 @@ def test_note_edits_and_withdrawals_cross_with_their_chain(homes) -> None:
     homes.revise_source_note(
         first, event_id=gone['annotation_event_id'], revision=gone['annotation_revision'],
     )
-    seeded['events'] += 4
     homes.prepare_destination()
 
     outcome, sent = homes.receive()
@@ -1308,9 +1380,10 @@ def test_citations_of_native_memory_are_rebound_to_the_converted_record(homes) -
     seeded = homes.seed_source()
     (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
     quote = 'never a binary float'
+    citing_body = f'Money handling follows the decimal rule in {native_id}.'
     citing_id = homes.remember_on_source(
-        'Money handling follows the decimal rule.',
-        citations=(CitationInput(native_id, target_quote=quote),),
+        citing_body,
+        citations=(CitationInput(native_id, source_quote=native_id, target_quote=quote),),
     )
     stale_id = homes.remember_on_source('Money handling may use floats.')
     winner_id = homes.supersede_on_source(
@@ -1329,6 +1402,8 @@ def test_citations_of_native_memory_are_rebound_to_the_converted_record(homes) -
     converted = records[target]
     citing = records[citing_id]
     (entry,) = citing.citations
+    assert citing.content == citing_body
+    assert entry['source_quote'] == native_id
     binding = {
         'incarnation_id': converted.incarnation_id,
         'content_revision': converted.correction_revision_identity,
@@ -1340,7 +1415,7 @@ def test_citations_of_native_memory_are_rebound_to_the_converted_record(homes) -
     assert entry['edge_id'] == edge_identity(
         source_id=citing.id, source_incarnation_id=citing.incarnation_id,
         target=CitationTarget(id=target, content=converted.content, binding=binding),
-        source_quote=None, target_quote=quote,
+        source_quote=native_id, target_quote=quote,
     )
     history = [
         event for event in destination['event_list']
@@ -1449,7 +1524,6 @@ def test_a_merged_pair_that_survives_only_in_history_still_refuses(homes) -> Non
         homes.capture_snapshot(request)
     assert refused.value.code == 'source_state_inconsistent'
     assert citing_id in str(refused.value) and 'supersede' in str(refused.value)
-
 
 def test_a_retracted_citation_history_follows_the_record_into_its_owned_identity(homes) -> None:
     """A record that cited a native memory and retracted it ships history bound to the

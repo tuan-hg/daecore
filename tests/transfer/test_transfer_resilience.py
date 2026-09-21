@@ -25,6 +25,7 @@ def test_out_of_order_tampered_and_truncated_chunks_are_refused_then_a_resume_co
     homes.prepare_destination()
     log: list[str] = []
     approvals: list[str] = []
+    failures: list[BaseException] = []
 
     def _rogue(request):
         manifest, bodies = homes.capture_snapshot(request)
@@ -63,13 +64,27 @@ def test_out_of_order_tampered_and_truncated_chunks_are_refused_then_a_resume_co
         homes._resume_sender = homes.start_sender(homes.receive_file)
 
     def _launch(request, _path, _resumed):
-        thread = threading.Thread(target=_rogue, args=(request,), daemon=True)
+        def run():
+            try:
+                _rogue(request)
+            except BaseException as exc:
+                failures.append(exc)
+
+        thread = threading.Thread(target=run, daemon=True)
         thread.start()
         homes._rogue_thread = thread
+
+    def _check_sender():
+        if failures:
+            raise failures[0]
+        process = getattr(homes, '_resume_sender', None)
+        if process is not None and process.poll() is not None:
+            raise AssertionError(f'resuming sender exited before publication: {homes.finish_sender(process)}')
 
     outcome, _unused = homes.receive(
         on_ready=_launch,
         on_approval=lambda presentation: approvals.append(presentation.manifest_digest),
+        on_wait=_check_sender,
         start_sender=False,
     )
     homes._rogue_thread.join(timeout=60)
@@ -525,6 +540,7 @@ def test_a_failed_rollback_leaves_journaled_recovery_that_the_next_run_repairs(h
 )
 def test_a_destination_that_dies_mid_publication_recovers_and_finishes_on_the_next_run(homes, crash_at) -> None:
     seeded = homes.seed_source()
+    homes.withdraw_source_native_record(seeded['imported_ids'][0])
     homes.prepare_destination()
 
     receiver = homes.start_receiver_process(crash_at=crash_at)
@@ -552,8 +568,13 @@ def test_a_destination_that_dies_mid_publication_recovers_and_finishes_on_the_ne
     assert homes.maintenance_status().active is False
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert sorted(destination['records']) == homes.destination_record_ids(seeded)
-    assert destination['events'] == seeded['events']
     current = {rid for rid, record in destination['records'].items() if record.is_current}
+    arrivals = [event for event in destination['event_list'] if event.event_type.value == 'arrived']
+    assert len(current) == len(destination['records']) - 1
+    assert {event.record_id for event in arrivals} == set(destination['records'])
+    assert len(arrivals) == len(destination['records'])
+    # One creation per transferred identity, the source withdrawal, and all arrivals.
+    assert destination['events'] == len(seeded['record_ids']) + 1 + len(arrivals)
     assert homes.index_memory_ids(homes.destination, DESTINATION_USER) == current
     assert homes.pending_requests() == []
     assert not homes.receive_file.exists()

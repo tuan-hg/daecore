@@ -19,6 +19,7 @@ from daecore.memory.schema import (
     MemoryEventType,
     annotation_revision,
     format_time,
+    latest_arrival_index,
 )
 from daecore.time_utils import parse_time
 
@@ -180,8 +181,26 @@ def note_versions(events: list[Any]) -> dict[tuple[str, str], dict[str, Any]]:
 
 
 def annotations_at(events: list[Any], *, at: datetime | None = None) -> tuple[list[dict[str, Any]], bool]:
-    """Replay the note versions known at the requested historical instant."""
-    return reduce_annotations([event for event in events if at is None or event.created_at <= at])
+    """Replay from the last received note membership, then apply local edits.
+
+    A received note is already known at receipt even if its author's clock
+    dates it later. Archived source notes stay historical. The receipt keeps
+    only membership; content and exact versions still come from note events.
+    Input events must retain durable append order across transfers.
+    """
+    index = latest_arrival_index(events, at=at)
+    if index is None:
+        return reduce_annotations([event for event in events if at is None or event.created_at <= at])
+    receipt = events[index]
+    active = set(receipt.metadata['active_annotation_ids'])
+    prior = [event for event in events[:index]
+             if (event.event_id if event.event_type is MemoryEventType.ANNOTATED
+                 else (event.metadata or {}).get('annotation_event_id')) in active]
+    baseline, consistent = reduce_annotations(prior)
+    if not consistent or {note['event_id'] for note in baseline} != active:
+        return [], False
+    subsequent = [event for event in events[index + 1:] if at is None or event.created_at <= at]
+    return reduce_annotations([*prior, *subsequent])
 
 
 def annotations_match(materialized: list[dict[str, Any]], replayed: list[dict[str, Any]]) -> bool:

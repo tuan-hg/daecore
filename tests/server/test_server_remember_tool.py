@@ -30,7 +30,7 @@ def server():
 
 def write(content, name='claude-code'):
     ctx, _ = request_context(name)
-    return json.loads(text_of(memory.remember(content, ctx=ctx, model=None)))
+    return json.loads(text_of(memory.remember(content, model='claude-test', ctx=ctx)))
 
 
 def test_remember_is_registered_and_describes_the_current_contract(server):
@@ -152,9 +152,10 @@ def test_explicit_recall_finds_current_memory_without_granting_credit(monkeypatc
     )
 
 
-@pytest.mark.parametrize('operation', ['remember', 'annotate', 'supersede', 'merge', 'revert'])
+@pytest.mark.parametrize('operation', ['remember', 'annotate', 'citations', 'supersede', 'merge', 'revert'])
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_local_write_clock_refusal_is_explicit_and_leaves_no_partial_records(operation):
+    from daecore.memory.citations import citations_revision_for
     from daecore.memory.correction import supersede_record
     from daecore.server.tools import correction
 
@@ -167,6 +168,9 @@ def test_local_write_clock_refusal_is_explicit_and_leaves_no_partial_records(ope
         tool, kwargs = memory.remember, {**kwargs, 'content': target.content}
     elif operation == 'annotate':
         tool, kwargs = correction.annotate_memory, {**kwargs, 'target_memory_id': target.id, 'content': 'A note.'}
+    elif operation == 'citations':
+        tool, kwargs = memory.update_citations, {**kwargs, 'id': target.id,
+            'citations_revision': citations_revision_for(target), 'add': [{'target_id': peer.id}]}
     elif operation == 'supersede':
         tool, kwargs = correction.supersede_memory, {**kwargs, 'target_memory_id': target.id,
             'correction_reason': 'Replace.', 'new_content': 'The corrected claim.'}

@@ -285,7 +285,7 @@ def test_unowned_auxiliary_table_is_outside_the_current_store_contract() -> None
             "triggers.*hostile",
         ),
         ("CREATE VIEW leaked_records AS SELECT * FROM records", "views.*leaked_records"),
-        ("CREATE INDEX extra_origin ON records(origin)", "indexes.*extra_origin"),
+        ("CREATE INDEX extra_tier ON records(tier_mode)", "indexes.*extra_tier"),
     ],
 )
 def test_store_refuses_unowned_schema_objects(
@@ -354,4 +354,26 @@ def test_pending_winner_constraint_rejects_a_closed_or_superseded_revision(tmp_p
         value = format_time(record.created_at) if column == 'invalid_at' else mem_ref('winner')
         with pytest.raises(DB_ERRORS, match='CHECK constraint failed'):
             conn.execute(f'UPDATE records SET {column} = ? WHERE id = ?', (value, record.id))
+        conn.rollback()
+
+
+def test_payload_dates_do_not_impose_one_clock_across_installations(tmp_path) -> None:
+    from contextlib import closing
+    from datetime import UTC, datetime
+
+    from daecore.memory.store import MemoryStore
+
+    with closing(MemoryStore(tmp_path, encryption_key=b't' * 32)) as store:
+        record = store.remember('A same-second correction.', now=datetime(2026, 1, 1, tzinfo=UTC)).record
+        conn = store.backend._connection()
+        conn.execute('UPDATE records SET invalid_at = ? WHERE id = ?', ('2026-01-01T00:00:00.000001Z', record.id))
+        conn.commit()
+        # The event-aware local write boundary owns chronology. A SQL CHECK
+        # on these two dates would reject a valid retirement after receipt
+        # from an ahead-of-clock source; transfer tests cover that real path.
+        conn.execute('UPDATE records SET created_at = ?, invalid_at = ? WHERE id = ?',
+                     ('2026-01-01T00:00:00.000001Z', '2026-01-01T00:00:00Z', record.id))
+        assert tuple(conn.execute('SELECT created_at, invalid_at FROM records WHERE id=?',
+                                  (record.id,)).fetchone()) == (
+            '2026-01-01T00:00:00.000001Z', '2026-01-01T00:00:00Z')
         conn.rollback()

@@ -320,10 +320,10 @@ def _lineage_payload(
 def _events_payload(
     events, memory_id: str, *, limit: int, offset: int,
 ) -> dict[str, Any]:
-    """Typed lifecycle events whose subject is this revision, paginated."""
+    """Typed events in durable append order, including received history."""
     limit = max(1, min(int(limit), _EVENTS_PAGE_MAX))
     offset = max(0, int(offset))
-    rows = sorted(events, key=lambda event: (event.created_at, event.event_type.value))
+    rows = events
     page = rows[offset:offset + limit]
     next_offset = offset + len(page)
     return {

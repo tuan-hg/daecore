@@ -69,7 +69,7 @@ def test_below_threshold_fill_is_recorded_without_lifecycle_credit(store):
 
 def test_written_top_five_return_moves_lifecycle_once_and_records_atomic_history(store):
     record = store.remember("one response is one event", now=NOW - timedelta(days=1)).record
-    args = dict(response_id="resp_one", occurrence=_occurrence(), links=_links(record), now=NOW)
+    args = dict(response_id="resp_one", occurrence=_occurrence(), links=_links(record), now=NOW + timedelta(seconds=5))
     first = store.record_return(**args)
     before = store.backend.read_identity_snapshot()
     second = store.record_return(**args)
@@ -77,6 +77,7 @@ def test_written_top_five_return_moves_lifecycle_once_and_records_atomic_history
     assert second["outcome"] == "duplicate" and second["credited"] == []
     assert store.backend.read_identity_snapshot() == before
     after = store.get(record.id)
+    assert after.updated_at == NOW, 'the action time is its event time, not delayed bookkeeping'
     assert after.dormancy_basis_event_type == "returned"
     assert after.dormancy_basis_event_at == NOW
     assert store.delivered_query_count_for(record.id) == 1

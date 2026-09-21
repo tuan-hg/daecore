@@ -13,7 +13,7 @@ dormant, and finally forget.
 Because owned identity is content-derived, several native records -- and
 sometimes an owned record the source already had -- collapse onto one target.
 This module owns the deterministic rules for that collapse: which body is
-canonical, how provenance and the established bounded note/wording FIFOs
+canonical, how provenance, active-note limits and historical/wording summaries
 combine, and which events remain true afterwards.
 Every rule here is a pure function of the source snapshot and receive-request
 identity. Retrying one request therefore reproduces its manifest while a later
@@ -115,7 +115,7 @@ def _merge_refusal(subject_id: str, reason: str) -> TransferRefusal:
 
 
 # ---------------------------------------------------------------------------
-# Which native events may cross, and what they mean afterwards
+# Which memory events may cross, and what they mean afterwards
 # ---------------------------------------------------------------------------
 
 
@@ -134,17 +134,131 @@ def transferable_native_event_types() -> frozenset[str]:
         MemoryEventType.ANNOTATION_EDITED.value,
         MemoryEventType.ANNOTATION_WITHDRAWN.value,
         MemoryEventType.SOURCE_WITHDRAWN.value,
+    })
+
+
+def _native_local_event_types() -> frozenset[str]:
+    """Legitimate source custody and classification events that stay local."""
+    from daecore.memory.schema import MemoryEventType
+
+    return frozenset({
         MemoryEventType.HOLD_CREATED.value,
         MemoryEventType.HOLD_RELEASED.value,
         MemoryEventType.HOLD_REVALIDATION_FAILED.value,
         MemoryEventType.RESTAMPED.value,
+        MemoryEventType.CLASSIFIED.value,
     })
+
+
+def _owned_state_event_types() -> frozenset[str]:
+    """Event types an owned record carries across a continuity transfer.
+
+    The split is between what the events say ABOUT THE MEMORY and what they
+    say about the machine that held it. Creation, correction, annotation,
+    citation and an explicit tier pin establish the record's state, so a
+    destination needs them to answer what the store held and when. Delivery,
+    reaffirmation, near-duplicate suppression and classifier stamps are facts
+    about that installation having served or scored the body; replaying them
+    here would claim usage this machine never gave. Integrity holds are local
+    custody state, and a held row refuses the whole read anyway.
+    """
+    from daecore.memory.schema import MemoryEventType
+
+    return frozenset({
+        MemoryEventType.CREATED.value,
+        MemoryEventType.SUPERSEDED.value,
+        MemoryEventType.CORRECTION_REVERTED.value,
+        MemoryEventType.ANNOTATED.value,
+        MemoryEventType.ANNOTATION_EDITED.value,
+        MemoryEventType.ANNOTATION_WITHDRAWN.value,
+        MemoryEventType.CITATIONS_CHANGED.value,
+        MemoryEventType.TIER_MODE_CHANGED.value,
+        MemoryEventType.SOURCE_WITHDRAWN.value,
+        MemoryEventType.ARRIVED.value,
+    })
+
+
+def owned_event_transfers(event: Any) -> bool:
+    """Carry state, including native absorption provenance, without usage credit."""
+    from daecore.memory.schema import MemoryEventType
+
+    if event.event_type.value in _owned_state_event_types():
+        return True
+    # This existing REINFORCED producer records an identity collapse, not a
+    # duplicate write or a delivery. Dropping it loses provenance on the next
+    # transfer even though the record still retains the accumulated count.
+    metadata = event.metadata or {}
+    native_count = metadata.get(CONTINUITY_NATIVE_RECORDS_KEY)
+    return (
+        event.event_type is MemoryEventType.REINFORCED
+        and metadata.get('lifecycle_credit') is False
+        and type(native_count) is int and native_count > 0
+    )
+
+
+# Event-metadata attribution that names a runtime rather than an author. The
+# session handle identifies a conversation on a machine that does not exist
+# here; the client and model are durable provenance about who wrote the memory
+# and travel with it.
+HOST_EVENT_ATTRIBUTION = frozenset({'session'})
+
+
+def owned_event_metadata(event: Any) -> dict[str, Any]:
+    """One owned event's metadata with the host-local handles emptied.
+
+    Emptied rather than removed: an annotation delta and a citation delta are
+    validated against an EXACT key set, so dropping a declared field makes the
+    event unreplayable. A null attribution is already the declared way to say
+    "not known here" — the same way ``client`` and ``model`` say it — and it
+    keeps one shape for an event whichever machine is reading it.
+    """
+    from daecore.memory.schema import MemoryEventType
+
+    carried = dict(event.metadata or {})
+    for key in HOST_EVENT_ATTRIBUTION & carried.keys():
+        carried[key] = None
+    if event.event_type in {MemoryEventType.CREATED, MemoryEventType.ARRIVED}:
+        # These instants describe prior installations. Preserve them for
+        # history, but only this destination's new arrival anchors dormancy.
+        carried['lifecycle_credit'] = False
+    return carried
+
+
+def lifecycle_input_event_types() -> frozenset[str]:
+    """The travelling events ``derive_lifecycle`` actually acts on.
+
+    Creation and receipt carry the initial tier mode; an explicit pin is state,
+    not usage. Every other event the derivation reads -- a credited delivery, a
+    reaffirmation -- is a fact about the sending installation and stays there,
+    which is exactly why earned auto-long does not survive the move.
+    """
+    from daecore.memory.schema import MemoryEventType
+
+    return frozenset({
+        MemoryEventType.CREATED.value,
+        MemoryEventType.ARRIVED.value,
+        MemoryEventType.TIER_MODE_CHANGED.value,
+    })
+
+
+def arrival_is_due(origin: str | None) -> bool:
+    """Whether the destination records receipt of this owned record.
+
+    Arrival is a fact for every owned record, including retained inactive
+    records. The destination separately grants lifecycle credit only to a
+    current record. Sender receipt verification uses this same membership rule.
+    """
+    from daecore.memory.coordinates import Governance, governance
+
+    return origin is not None and governance(origin) is Governance.OWNED
 
 
 def classify_native_event(event_type: str, record_id: str) -> str:
     """Return ``'drop'``, ``'keep'``, or raise for an event that cannot convert."""
     from daecore.memory.schema import MemoryEventType
 
+    if event_type in _native_local_event_types():
+        return 'drop'
     if event_type == MemoryEventType.CREATED.value:
         # Import and refresh both write CREATED. Under owned ownership each one
         # would be a qualifying anchor, so a record that merely re-synced often
@@ -422,12 +536,10 @@ def build_converted_record(
 ) -> dict[str, Any]:
     """One native group becomes one owned record with materialized lifecycle.
 
-    Nothing about the move is a boost: the record is created at the instant the
-    old device first saw it, under the ordinary automatic tier, so a memory
-    that was already old stays dormant instead of looking freshly written. Its
-    lifecycle derives from the one owned creation event this conversion mints;
-    every other event a mirror may carry is non-qualifying by policy, so it
-    cannot move the anchor.
+    Source creation and update dates are preserved. This conversion's creation
+    event carries no lifecycle credit; the destination's arrival anchors its
+    local lifecycle only when the record is current. Native state events remain
+    history and cannot become evidence of local usage.
 
     Metadata is built from an explicit allowed set. Everything the native
     import wrote -- paths, parser state, content hashes, consent keys, source
@@ -483,6 +595,10 @@ def build_converted_record(
         tau_version=winner.get('tau_version'),
         declared_types=None,
         workspace_id=None,
+        # Converted mirrors have no corroboration to carry: the count is a
+        # reaffirmation signal owned memory earns, and an import never earns
+        # it. A genuinely owned record keeps its own count through the
+        # verbatim payload path instead.
         corroboration_count=1,
         correction_revision_identity=None,
     )
@@ -598,7 +714,7 @@ def converted_creation_event(
         event_type=MemoryEventType.CREATED,
         created_at=target.first_seen,
         reason='native memory from a previous device became owned memory',
-        metadata={CONTINUITY_NATIVE_RECORDS_KEY: int(target.count)},
+        metadata={CONTINUITY_NATIVE_RECORDS_KEY: int(target.count), 'lifecycle_credit': False},
         event_id=converted_creation_event_id(
             request_id,
             target.target_id,
@@ -642,13 +758,17 @@ def absorbed_native_event(
 
 
 __all__ = [
+    'EdgeRekeyMap',
     'ABSORBED_NATIVE_DOMAIN',
     'CONVERTED_CREATION_DOMAIN',
     'CONTINUITY_NATIVE_RECORDS_KEY',
+    'HOST_EVENT_ATTRIBUTION',
     'MAX_COMBINED_MEMBER_BYTES',
     'MERGE_REFUSAL_CODE',
     'NativeTarget',
     'absorbed_native_event',
+    'arrival_is_due',
+    'lifecycle_input_event_types',
     'absorbed_native_event_id',
     'build_converted_record',
     'classify_native_event',
@@ -657,9 +777,14 @@ __all__ = [
     'merge_native_into_owned',
     'native_event_metadata',
     'native_target_id',
+    'owned_event_metadata',
     'normalize_links',
+    'rekey_citation_entries',
+    'rekey_event_citations',
+    'rekey_record_citations',
     'sort_key',
     'transferable_native_event_types',
+    'owned_event_transfers',
 ]
 
 

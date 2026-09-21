@@ -4,10 +4,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from daecore.memory.citations import CitationInput, citations_revision_for
 from daecore.memory.correction import (
     annotate_record,
     revert_correction,
     supersede_record,
+    withdraw_annotation,
 )
 from daecore.memory.store import MemoryStore
 
@@ -33,6 +35,28 @@ def test_independent_backdated_write_is_allowed_but_annotating_future_state_is_n
     assert (store.get(latest.id).to_dict(), len(store.list_events())) == before
 
 
+def test_a_withdrawn_note_still_fences_a_later_local_change(store):
+    parent = store.remember('A parent with a withdrawn note.', now=EARLY).record
+    note = annotate_record(store, parent.id, content='A note.', now=LATE)
+    withdrew_at = LATE + timedelta(microseconds=1)
+    withdraw_annotation(store, parent.id, annotation_event_id=note['annotation_event_id'],
+                        annotation_revision=note['annotation_revision'], now=withdrew_at)
+    before = store.get(parent.id).to_dict(), len(store.list_events())
+    with pytest.raises(ValueError, match='clock'):
+        annotate_record(store, parent.id, content='A new note from a regressed clock.', now=LATE)
+    assert (store.get(parent.id).to_dict(), len(store.list_events())) == before
+
+
+def test_removing_the_last_citation_does_not_erase_its_time_fence(store):
+    target = store.remember('Evidence.', now=EARLY).record
+    parent = store.remember('A supported claim.', now=EARLY, citations=(CitationInput(target.id),)).record
+    store.update_citations(parent.id, citations_revision=citations_revision_for(parent),
+                           remove=(parent.citations[0]['edge_id'],), now=LATE)
+    current = store.get(parent.id)
+    with pytest.raises(ValueError, match='clock'):
+        store.update_citations(parent.id, citations_revision=citations_revision_for(current),
+                               add=(CitationInput(target.id),), now=EARLY)
+    assert store.get(parent.id).to_dict() == current.to_dict()
 
 
 def test_revert_cannot_rewrite_a_period_from_before_its_correction(store):
@@ -65,9 +89,23 @@ def test_a_missing_stored_column_date_is_an_integrity_error_not_clock_skew(store
         annotate_record(store, parent.id, content='Cannot infer its chronology.', now=LATE)
 
 
-@pytest.mark.parametrize('operation', ['remember', 'annotate', 'tier'])
+def test_an_empty_latest_event_date_is_not_replaced_with_the_current_clock(store):
+    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+
+    parent = store.remember('A record with a damaged event date.', now=EARLY).record
+    conn = store.backend._connection()
+    conn.execute('UPDATE events SET created_at=? WHERE record_id=?', ('', parent.id))
+    conn.commit()
+    before = conn.total_changes
+    with pytest.raises(MemoryStoreIntegrityError, match='invalid stored timestamp'):
+        annotate_record(store, parent.id, content='Cannot guess when its history happened.', now=LATE)
+    assert conn.total_changes == before
+
+
+@pytest.mark.parametrize('operation', ['remember', 'annotate', 'citations', 'tier'])
 def test_live_clock_is_sampled_after_waiting_for_the_writer_lock(store, monkeypatch, operation):
     parent = store.remember('A record changed while a later caller waited.', now=LATE).record
+    target = store.remember('Citation evidence.', now=EARLY).record
     clock = [EARLY]
     monkeypatch.setattr('daecore.memory.engine.utc_now', lambda: clock[0])
     monkeypatch.setattr('daecore.memory.correction.utc_now', lambda: clock[0])
@@ -84,6 +122,9 @@ def test_live_clock_is_sampled_after_waiting_for_the_writer_lock(store, monkeypa
         store.remember(parent.content)
     elif operation == 'annotate':
         annotate_record(store, parent.id, content='The queued note.')
+    elif operation == 'citations':
+        store.update_citations(parent.id, citations_revision=citations_revision_for(parent),
+                               add=(CitationInput(target.id),))
     else:
         store.set_tier_mode(parent.id, 'pinned_long')
     assert max(event.created_at for event in store.subject_events_for_record(parent.id)) == clock[0]

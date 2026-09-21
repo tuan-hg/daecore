@@ -233,13 +233,13 @@ def test_a_converted_memory_goes_dormant_through_the_ordinary_calculation(
     from daecore.memory.lifecycle import SHORT_DORMANCY, Attention
 
     record = homes.read_store(homes.destination, DESTINATION_USER)['records'][transferred['a']]
-    # Its dormancy deadline is the ordinary short deadline measured from the
-    # instant the old device first saw it. A memory that was already old
-    # therefore arrives dormant instead of looking freshly written.
-    assert record.dormant_at == record.created_at + SHORT_DORMANCY
-    assert record.attention_state(record.created_at) is Attention.ACTIVE
+    # Creation remains historical; attention starts at this transfer's arrival.
+    assert record.dormancy_basis_event_type == 'arrived'
+    arrived_at = record.dormancy_basis_event_at
+    assert record.dormant_at == arrived_at + SHORT_DORMANCY
+    assert record.attention_state(arrived_at) is Attention.ACTIVE
     assert record.attention_state(
-        record.created_at + SHORT_DORMANCY + timedelta(seconds=1)
+        arrived_at + SHORT_DORMANCY + timedelta(seconds=1)
     ) is Attention.DORMANT
 
 

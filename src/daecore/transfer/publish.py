@@ -17,10 +17,13 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from daecore.time_utils import utc_now
 from daecore.transfer.contracts import (
     PUBLICATION_JOURNAL_KIND,
     PUBLICATION_RECEIPT_SCHEMA_VERSION,
@@ -238,26 +241,12 @@ def validate_staged_payload(
     return validator
 
 
-@dataclass
-class _Admission:
-    refused: set[str]
-    unavailable: set[str]
-
-
 def _plan_admission(
-    state: ReceiveRequestState,
     validator: MemberValidator,
     erasure: Any,
-) -> _Admission:
+) -> set[str]:
     """Decide, from identities alone, which members the destination admits."""
-    from daecore.evidence_identity import EvidenceKind
-    from daecore.memory.reference_cleanup import (
-        owned_event_references,
-        owned_record_references,
-    )
-
     refused: set[str] = set()
-    unavailable: set[str] = set()
     if erasure.marker_count:
         for record_id, incarnation in validator.incarnations.items():
             # Exact-incarnation markers govern every incoming record. The
@@ -270,17 +259,10 @@ def _plan_admission(
                 and erasure.is_identity_refused(record_id)
             ):
                 refused.add(record_id)
-        available_owned = {
-            record_id for record_id in validator.record_ids
-            if record_id.startswith(EvidenceKind.MEMORY.prefix) and record_id not in refused
-        }
-        unavailable = set(refused)
-        for kind, data in _staged_members(state):
-            if kind == MEMBER_RECORD:
-                unavailable.update(owned_record_references(data) - available_owned)
-            elif kind == MEMBER_EVENT:
-                unavailable.update(owned_event_references(data) - available_owned)
-    return _Admission(refused=refused, unavailable=unavailable)
+    # Validation already proved every owned reference belongs to this snapshot.
+    # Only refused identities can become unavailable; no second payload scan or
+    # competing reference set is needed before scrubbing surviving members.
+    return refused
 
 
 @dataclass
@@ -306,23 +288,107 @@ class _Published:
         )
 
 
+# Tolerate up to a day of source-clock drift without rewriting retained dates.
+# Larger differences require review or waiting before publication.
+CLOCK_SKEW_TOLERANCE = timedelta(hours=24)
+
+
+@dataclass
+class _Arrival:
+    """What the receiver stamps on memory as it lands here."""
+
+    at: datetime
+    request_id: str
+
+
+def _plan_arrival(validator: MemberValidator, refused: set[str], *, now: datetime, request_id: str) -> _Arrival:
+    """Check retained dates collected during validation for admitted memory.
+
+    Admitted memory whose newest instant sits more than :data:`CLOCK_SKEW_TOLERANCE`
+    beyond receive time is refused rather than corrected. The destination
+    cannot rewrite what it received and still prove it published exactly that:
+    the source verifies the publication against the payload it sent, and a
+    rewritten timestamp reorders the population the fresh-process read-back
+    walks. Correcting a machine's clock cannot repair timestamps already
+    stored, so the refusal must not promise that a clock change alone fixes it.
+    """
+    from daecore.time_utils import format_time
+
+    horizon = max((at for record_id, at in validator.record_latest_at.items()
+                   if record_id not in refused), default=now)
+    if horizon > now + CLOCK_SKEW_TOLERANCE:
+        raise TransferRefusal(
+            'source_clock_skew',
+            f'the source dates this memory {format_time(horizon)}, which is '
+            f'ahead of this machine ({format_time(now)}) by more than '
+            f'{CLOCK_SKEW_TOLERANCE}. Check both machines\' clocks. Saved '
+            'timestamps are unchanged by a clock correction; they require '
+            'review or waiting until they fall within the tolerance before '
+            'retrying. Nothing was published',
+        )
+    return _Arrival(at=now, request_id=request_id)
+
+
+def _arrival_event(record: Any, arrival: _Arrival) -> Any:
+    from daecore.memory.schema import ANNOTATIONS_KEY, MemoryEvent, MemoryEventType
+
+    return MemoryEvent(
+        record_id=record.id,
+        event_type=MemoryEventType.ARRIVED,
+        created_at=arrival.at,
+        event_id='evt_' + hashlib.sha256(
+            f'daecore.transfer.arrival.v1\0{arrival.request_id}\0{record.id}\0{record.incarnation_id}'.encode()
+        ).hexdigest(),
+        reason='published by a continuity transfer',
+        metadata={
+            'lifecycle_credit': record.is_current, 'current': record.is_current,
+            'tier_mode': record.tier_mode.value,
+            'active_annotation_ids': sorted(note['event_id'] for note in
+                                            (record.metadata or {}).get(ANNOTATIONS_KEY) or []),
+        },
+    )
+
+
+def _anchor_here(record: Any, arrival: _Arrival) -> None:
+    """Record receipt and re-anchor a current revision's local lifecycle.
+
+    The record keeps the creation instant it was written at -- that is what it
+    means, and what history reads -- while dormancy runs from arrival. Long
+    retention it had EARNED is left behind with the deliveries that proved it;
+    an explicit pin is a decision about the memory and survives in the
+    tier-mode events that travelled with it.
+    """
+    from daecore.memory.lifecycle import materialize_lifecycle
+    from daecore.transfer.convert import arrival_is_due
+
+    if not arrival_is_due(record.origin):
+        return
+    event = _arrival_event(record, arrival)
+    materialize_lifecycle(
+        record,
+        events=[event],
+        now=arrival.at,
+    )
+
+
 def _admitted_members(
     state: ReceiveRequestState,
-    admission: _Admission,
+    refused: set[str],
     published: _Published,
+    arrival: _Arrival,
 ) -> Iterator[tuple[str, Any]]:
     from daecore.memory.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
     from daecore.memory.reference_cleanup import scrub_event_fields, scrub_record_fields
     from daecore.memory.schema import MemoryEvent, MemoryRecord
 
-    unavailable = admission.unavailable
     for kind, data in _staged_members(state):
         if kind == MEMBER_RECORD:
             record = MemoryRecord.from_dict(data)
-            if record.id in admission.refused:
+            if record.id in refused:
                 continue
-            if unavailable:
-                scrub_record_fields(record, unavailable)
+            if refused:
+                scrub_record_fields(record, refused)
+            _anchor_here(record, arrival)
             published.record_ids.append(record.id)
             if record.is_current:
                 published.current_ids.append(record.id)
@@ -332,12 +398,31 @@ def _admitted_members(
             yield ('record', record)
         elif kind == MEMBER_EVENT:
             event = MemoryEvent.from_dict(data)
-            if event.record_id in admission.refused:
+            if event.record_id in refused:
                 continue
-            if unavailable:
-                scrub_event_fields(event, unavailable)
+            if refused:
+                scrub_event_fields(event, refused)
             published.observe('event', event.to_dict())
             yield ('event', event)
+    # Receipt follows the carried history. Re-read only the record prefix,
+    # keeping a single record resident instead of buffering every arrival.
+    # Request/incarnation identity reproduces the event already used to stamp
+    # the record's lifecycle, including after an interrupted publication.
+    from daecore.transfer.convert import arrival_is_due
+
+    with closing(_staged_members(state)) as members:
+        for kind, data in members:
+            if kind != MEMBER_RECORD:
+                break
+            if data['id'] in refused:
+                continue
+            record = MemoryRecord.from_dict(data)
+            if refused:
+                scrub_record_fields(record, refused)
+            if arrival_is_due(record.origin):
+                event = _arrival_event(record, arrival)
+                published.observe('event', event.to_dict())
+                yield ('event', event)
 
 
 # ---------------------------------------------------------------------------
@@ -521,6 +606,11 @@ def _publish_fenced(
             validate_started = time.perf_counter()
             validator = validate_staged_payload(state, manifest)
             timings['validate'] = _elapsed(validate_started)
+            erasure = _destination_erasure(config, home=home, master_key=master_key)
+            refused = _plan_admission(validator, erasure)
+            arrival = _plan_arrival(
+                validator, refused, now=utc_now(), request_id=state.request().request_id,
+            )
             snapshot_publication_targets(
                 config, home, rollback_dir,
                 journal_id=journal_id,
@@ -533,10 +623,11 @@ def _publish_fenced(
                 fence.operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
 
                 publish_started = time.perf_counter()
-                published, admission = _publish_store(
-                    config, home=home, state=state, validator=validator, master_key=master_key,
+                published = _publish_store(
+                    config, state=state, master_key=master_key,
+                    erasure=erasure, refused=refused, arrival=arrival,
                 )
-                withheld = len(admission.refused)
+                withheld = len(refused)
                 timings['publish'] = _elapsed(publish_started)
                 report(
                     'published',
@@ -583,7 +674,7 @@ def _publish_fenced(
                     timings_ms=timings,
                     wire_withheld_bitmap=encode_withheld_bitmap(
                         validator.incarnations,
-                        admission.refused,
+                        refused,
                     ),
                 )
                 document = receipt_document(receipt)
@@ -630,15 +721,37 @@ def _publish_fenced(
     return receipt
 
 
+def _destination_erasure(config: Any, *, home: Path, master_key: bytes) -> Any:
+    """Read destination erasure authority under the fence, before cutover."""
+    from daecore.memory.erasure_ledger import ErasureAuthorityError, erasure_admission
+    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+
+    try:
+        store = MemoryStore(config, create=False, recovery_ro=True)
+    except StoreNotProvisionedError:
+        floor = 0
+    else:
+        with closing(store):
+            floor = store.backend.erasure_generation_floor()
+    try:
+        return erasure_admission(home, generation_floor=floor, master_key=master_key)
+    except ErasureAuthorityError as exc:
+        raise TransferRefusal(
+            'destination_not_ready',
+            f'the permanent erasure authority cannot be read: {exc}',
+            repair=REPAIR_DOCTOR,
+        ) from exc
+
+
 def _publish_store(
     config: Any,
     *,
-    home: Path,
     state: ReceiveRequestState,
-    validator: MemberValidator,
     master_key: bytes,
-) -> tuple[_Published, _Admission]:
-    from daecore.memory.erasure_ledger import ErasureAuthorityError, erasure_admission
+    erasure: Any,
+    refused: set[str],
+    arrival: _Arrival,
+) -> _Published:
     from daecore.memory.location import resolve_memory_store_location
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
     from daecore.security.key_material import derive_memory_key
@@ -646,22 +759,9 @@ def _publish_store(
     location = resolve_memory_store_location(config)
     backend = SqlcipherBackend(location.store_dir, derive_memory_key(master_key), repo_root=location.repo_root)
     try:
-        try:
-            erasure = erasure_admission(
-                home,
-                generation_floor=backend.erasure_generation_floor(),
-                master_key=master_key,
-            )
-        except ErasureAuthorityError as exc:
-            raise TransferRefusal(
-                'destination_not_ready',
-                f'the permanent erasure authority cannot be read: {exc}',
-                repair=REPAIR_DOCTOR,
-            ) from exc
-        admission = _plan_admission(state, validator, erasure)
         published = _Published(record_ids=[], current_ids=[], counts={})
         counts = backend.publish_transfer(
-            _admitted_members(state, admission, published),
+            _admitted_members(state, refused, published, arrival),
             erasure_generation=erasure.generation,
         )
         if counts['records'] != len(published.record_ids):
@@ -671,7 +771,7 @@ def _publish_store(
             'converted_records': published.converted,
             'events': counts['events'],
         }
-        return published, admission
+        return published
     finally:
         backend.close()
 

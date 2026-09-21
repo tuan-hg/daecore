@@ -83,7 +83,11 @@ from daecore.storage.encrypted_schema import (
     init_encrypted_schema,
     validate_encrypted_schema,
 )
-from daecore.storage.query_projection import write_event_activity, write_record_query
+from daecore.storage.query_projection import (
+    padded_time_sql,
+    write_event_activity,
+    write_record_query,
+)
 
 _RECORD_INSERT_SQL = (
     "INSERT INTO records ("
@@ -816,7 +820,6 @@ class SqlcipherBackend:
             records.append(record)
         return records
 
-
     def preview_record_population(self) -> RecordPopulationPreview:
         """Decode readable rows without creating holds or mutating the store."""
         from daecore.memory.record_holds import decode_record
@@ -930,11 +933,11 @@ class SqlcipherBackend:
         """Refuse a local change earlier than its records or retained events.
 
         Call under the canonical writer lock, before mutating storage. The
-        event-time index includes annotation and lifecycle changes even when
-        the body dates stay unchanged. Independent creations skip this guard.
+        event-time index includes withdrawals whose active note/citation set
+        is now empty. Receipt starts a new local clock boundary; carried
+        source dates remain provenance and cannot block an immediate edit.
         """
         from daecore.memory.backend_errors import MemoryWriteTimeError
-        from daecore.storage.query_projection import padded_time_sql
 
         at = parse_time(at)
         conn = self._connection()
@@ -950,11 +953,21 @@ class SqlcipherBackend:
                 if any(not isinstance(value, str) or not value for value in times):
                     raise ValueError('missing stored date')
                 stored_times = [parse_time(value) for value in times]
-                latest_event = conn.execute(
-                    f'SELECT {event_time} AS at FROM events WHERE record_id=? '
-                    f'ORDER BY {event_time} DESC LIMIT 1', (record_id,),
+                receipt = conn.execute(
+                    "SELECT rowid FROM events WHERE record_id=? AND event_type='arrived' ORDER BY rowid DESC LIMIT 1",
+                    (record_id,),
                 ).fetchone()
+                local_clause = ' AND rowid >= ?' if receipt is not None else ''
+                parameters = (record_id, receipt[0]) if receipt is not None else (record_id,)
+                latest_event = conn.execute(
+                    f'SELECT {event_time} AS at FROM events WHERE record_id=?{local_clause} '
+                    f'ORDER BY {event_time} DESC LIMIT 1', parameters,
+                ).fetchone()
+                if receipt is not None:
+                    stored_times = []
                 if latest_event is not None:
+                    if not isinstance(latest_event['at'], str) or not latest_event['at']:
+                        raise ValueError('missing event date')
                     stored_times.append(parse_time(latest_event['at']))
                 latest = max(stored_times)
             except (ValueError, TypeError, OverflowError) as exc:
@@ -1124,6 +1137,10 @@ class SqlcipherBackend:
     def _insert_event_core(conn: Any, event: MemoryEvent) -> None:
         payload = event.to_dict()
         rowid = conn.execute(_EVENT_INSERT_SQL, _event_row(event, payload=payload)).fetchone()[0]
+        SqlcipherBackend._write_event_projections_core(conn, event, rowid, payload)
+
+    @staticmethod
+    def _write_event_projections_core(conn: Any, event: MemoryEvent, rowid: int, payload: dict) -> None:
         write_event_activity(conn, rowid, payload)
         if event.event_type in ACTIVITY_EVENT_TYPES:
             advanced = conn.execute(
@@ -1700,12 +1717,13 @@ class SqlcipherBackend:
                     'be decoded for erasure convergence'
                 )
             if scrub_record_fields(record, erased):
-                record.updated_at = utc_now()
+                # Erasure redacts retained evidence; it does not author a new
+                # memory action or advance its recorded-action timestamp.
                 self._upsert_record_core(conn, record, force_projection=True)
 
         for event_id in sorted(affected_events):
             row = conn.execute(
-                'SELECT record_id, payload FROM events WHERE event_id = ?',
+                'SELECT rowid, record_id, payload FROM events WHERE event_id = ?',
                 (event_id,),
             ).fetchone()
             if row is None or str(row['record_id']) in erased:
@@ -1718,9 +1736,10 @@ class SqlcipherBackend:
                     'decoded for erasure convergence'
                 ) from exc
             if scrub_event_fields(event, erased):
-                conn.execute('DELETE FROM events WHERE event_id = ?', (event_id,))
-                self._insert_event_core(conn, event)
-
+                payload = event.to_dict()
+                conn.execute('UPDATE events SET reason=?, payload=? WHERE event_id=?',
+                             (event.reason, json.dumps(payload, sort_keys=True), event_id))
+                self._write_event_projections_core(conn, event, int(row['rowid']), payload)
 
     @_requires_store_effect(Effect.MUTATE)
     def commit_erasure(
@@ -2115,6 +2134,7 @@ class SqlcipherBackend:
         ]
         return occurrence
 
+
     # ------------------------------------------------------------------
     # Durable projection outbox + encrypted classifier stamp ledger
     # ------------------------------------------------------------------
@@ -2449,13 +2469,13 @@ class SqlcipherBackend:
         """A bounded note-event read, excluding unrelated usage and lifecycle work.
 
         Each event-type lane takes at most the requested bound before merging
-        by append order. Revision tokens own the order inside each note's
-        edit chain.
+        by append order. Receipt snapshots separate foreign from local clocks;
+        revision tokens still own the order inside each note's edit chain.
         The caller requests one extra row when detecting exhaustion.
         """
         if type(limit) is not int or limit < 1:
             raise ValueError('annotation history limit must be a positive integer')
-        lanes = ('annotated', 'annotation_edited', 'annotation_withdrawn')
+        lanes = ('annotated', 'annotation_edited', 'annotation_withdrawn', 'arrived')
         rows = []
         for kind in lanes:
             rows.extend(self._connection().execute(
@@ -2468,7 +2488,6 @@ class SqlcipherBackend:
             return [MemoryEvent.from_dict(json.loads(row['payload'])) for row in rows]
         except (TypeError, ValueError, KeyError) as exc:
             raise MemoryStoreIntegrityError('retained annotation history is unreadable') from exc
-
 
     def _recent_events(self, *, max_bytes: int | None = None) -> list[MemoryEvent]:
         """Return recent events for the engine's intake-pressure check.
@@ -2635,7 +2654,8 @@ class SqlcipherBackend:
                 'event_count': counts['events'],
             })
             for row in conn.execute(
-                'SELECT id, payload FROM records ORDER BY created_at, id'
+                'SELECT id, payload FROM records ORDER BY '
+                f'{padded_time_sql("created_at")}, id'
             ):
                 payload = _decode_transfer_member('record', row['id'], row['payload'], dict)
                 if payload.get('id') != row['id']:
@@ -2852,6 +2872,10 @@ def _record_row(
     )
 
 
+# --------------------------------------------------------------------------
+# Historical validity — reconstructed from the append-only correction log
+# --------------------------------------------------------------------------
+
 _HISTORY_BOUNDARY_SQL = """
 WITH RECURSIVE lineage(id) AS (
     SELECT ?
@@ -2866,19 +2890,21 @@ WITH RECURSIVE lineage(id) AS (
        AND json_extract(e.payload, '$.metadata.winner_id') IS NOT NULL
 ), boundaries(seq) AS (
     SELECT e.rowid FROM lineage l CROSS JOIN events e ON e.record_id = l.id
-     WHERE e.event_type IN ('created', 'superseded', 'correction_reverted')
+     WHERE e.event_type IN ('created', 'arrived', 'superseded', 'correction_reverted')
     UNION
     SELECT e.rowid FROM lineage l CROSS JOIN events e
       ON json_extract(e.payload, '$.metadata.winner_id') = l.id
      WHERE e.event_type IN ('superseded', 'correction_reverted')
 )
-SELECT e.record_id AS record_id, e.event_type AS event_type,
+SELECT e.rowid AS sequence, e.record_id AS record_id, e.event_type AS event_type,
        e.created_at AS created_at,
        json_extract(e.payload, '$.metadata.winner_id') AS winner_id,
        json_extract(e.payload, '$.metadata.correction_id') AS correction_id,
        json_extract(e.payload, '$.metadata.replacement_created') AS replacement_created,
        json_extract(e.payload, '$.metadata.winner_activated') AS winner_activated,
-       json_type(e.payload, '$.metadata.created_pending_correction') AS pending_creation_type
+       json_type(e.payload, '$.metadata.created_pending_correction') AS pending_creation_type,
+       json_extract(e.payload, '$.metadata.continuity_native_records') AS converted_native_count,
+       json_extract(e.payload, '$.metadata.current') AS received_current
   FROM boundaries b CROSS JOIN events e ON e.rowid = b.seq
 """
 """The correction graph around one head, then every boundary event on it.
@@ -2918,9 +2944,32 @@ def _versions_known_at(rows, at: datetime) -> set[str]:
         ):
             authored[str(row['correction_id'])] = str(row['winner_id'])
     minted = set(authored.values())
+    converted = {str(row['record_id']) for row in rows
+                 if row['event_type'] == 'created' and row['converted_native_count'] is not None}
+    arrivals = {}
+    converted_arrivals = set()
+    for row in rows:
+        record_id = str(row['record_id'])
+        if row['event_type'] == 'arrived':
+            converted_arrivals.add(record_id)
+            if parse_time(row['created_at']) > at:
+                continue
+            prior = arrivals.get(record_id)
+            if prior is None or row['sequence'] > prior['sequence']:
+                arrivals[record_id] = row
+    if converted - converted_arrivals:
+        raise MemoryStoreIntegrityError('converted memory has no recorded arrival to establish its historical body')
     marks: dict[str, list[tuple[datetime, bool]]] = {}
+    for receipt in arrivals.values():
+        if type(receipt['received_current']) is not int or receipt['received_current'] not in (0, 1):
+            raise MemoryStoreIntegrityError('arrival does not establish the received revision state')
 
     def mark(record_id: str, row, *, opening: bool) -> None:
+        receipt = arrivals.get(record_id)
+        if receipt is not None and row['sequence'] <= receipt['sequence']:
+            return
+        if record_id in converted and receipt is None:
+            return
         moment = parse_time(row['created_at'])
         if moment <= at:
             marks.setdefault(record_id, []).append((moment, opening))
@@ -2944,17 +2993,26 @@ def _versions_known_at(rows, at: datetime) -> set[str]:
             if winner_id and authored.get(correction_id) == winner_id:
                 mark(winner_id, row, opening=False)
 
+    for record_id, receipt in arrivals.items():
+        moment = parse_time(receipt['created_at'])
+        # Receipt is the starting snapshot, not a competing state change.
+        # A later appended action at the same instant supersedes that snapshot.
+        # Conflicting local actions still require an unambiguous time interval.
+        if not any(at >= moment for at, _opening in marks.get(record_id, ())):
+            marks.setdefault(record_id, []).append((moment, bool(receipt['received_current'])))
+
     known = set()
     for record_id, boundaries in marks.items():
         latest = max(moment for moment, _opening in boundaries)
         states = {opening for moment, opening in boundaries if moment == latest}
         if len(states) != 1:
-            # Opposing changes at an equal timestamp do not establish a
-            # unique time interval.
+            # Receipt establishes the local period. Opposing local changes
+            # at an equal timestamp do not establish a unique time interval.
             raise MemoryStoreIntegrityError('historical boundary order is ambiguous at the recorded timestamp')
         if True in states:
             known.add(record_id)
     return known
+
 
 
 def _event_row(
