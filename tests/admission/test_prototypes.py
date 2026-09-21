@@ -45,11 +45,11 @@ ADMIT_HI, EXCL_LO, JUNK_SUPPORT_MIN = RELEASE_BANDS.admit_hi, RELEASE_BANDS.excl
 
 def test_load_prototypes_returns_expected_counts():
     protos = load_prototypes()
-    assert len(protos) == 72
+    assert len(protos) == 144
     n_knowledge = sum(1 for p in protos if p.label == 'knowledge')
     n_junk = sum(1 for p in protos if p.label == 'junk')
-    assert n_knowledge == 36
-    assert n_junk == 36
+    assert n_knowledge == 72
+    assert n_junk == 72
     # Every exemplar has real content and a recognised label/source.
     for p in protos:
         assert p.content.strip()
@@ -79,10 +79,14 @@ def test_load_prototypes_covers_required_archetypes():
     for prototype in protos:
         counts = by_class[prototype.label]
         counts[prototype.archetype] = counts.get(prototype.archetype, 0) + 1
-    assert set(by_class['knowledge']) == knowledge_archetypes
-    assert set(by_class['junk']) == junk_archetypes
-    assert set(by_class['knowledge'].values()) == {4}
-    assert set(by_class['junk'].values()) == {4}
+    assert knowledge_archetypes <= set(by_class['knowledge'])
+    assert junk_archetypes <= set(by_class['junk'])
+    assert all(by_class['knowledge'][name] == 4 for name in knowledge_archetypes)
+    assert all(by_class['junk'][name] == 4 for name in junk_archetypes)
+    # Additional references cover ordinary domains and distinct output shapes.
+    assert {'agriculture', 'museum', 'school', 'structured-policy'} <= set(by_class['knowledge'])
+    assert {'ansi', 'waiting', 'empty-objects', 'raw-tensor'} <= set(by_class['junk'])
+    assert len(by_class['knowledge']) == len(by_class['junk']) == 45
 
 
 def test_load_prototypes_is_cached_and_reentrant():

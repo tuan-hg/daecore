@@ -86,7 +86,8 @@ class SpecConsistencyTests(unittest.TestCase):
             "|admission-max-tokens=512"
             "|admission-compaction="
             "full-sample-head-half-middle-quarter-late-quarter-roundtrip-v2"
-            "|admission-batch-size=1|admission-runtime=runtime-a",
+            "|admission-batch-size=1|admission-runtime=runtime-a"
+            "|admission-intra-op-threads=7",
         )
 
     def test_admission_fingerprint_reads_the_owned_token_budget(self):

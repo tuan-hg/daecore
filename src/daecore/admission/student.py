@@ -19,12 +19,14 @@ from importlib import resources
 from typing import Literal
 
 StudentBand = Literal["admit", "abstain"]
+# Historical wording is bound into the packaged student's eligible-reason
+# vocabulary. It names ordinary prose routing; directory shortcuts are retired.
 STAGE2_ELIGIBLE_PROSE_REASON = "prose, no knowledge-root signal"
 
 _SCHEMA = "daecore.admission-student.v4"
 _RESOURCE = "data/admission_student.json"
 _PROVENANCE_RESOURCE = "data/admission_student.provenance.json"
-_PROVENANCE_SCHEMA = "daecore.admission-student-provenance.v4"
+_PROVENANCE_SCHEMA = "daecore.admission-student-provenance.v5"
 _REQUIRED_STAGE2_GATES = frozenset({
     "artifact_contains_no_text_vocabulary",
     "bypassed_stage3_exclusions_zero",
@@ -34,7 +36,11 @@ _REQUIRED_STAGE2_GATES = frozenset({
     "runtime_decision_parity",
     "runtime_logit_parity",
     "runtime_veto_parity",
-    "shortcut_coverage_min",
+    "semantic_call_increase_max",
+    "useful_retention_nonregression",
+    "noise_exclusion_nonregression",
+    "noise_shortcuts_nonregression",
+    "quality_improvement",
 })
 _TOKEN_RE = re.compile(r"(?u)\b\w\w+\b")
 _KEY_VALUE_RE = re.compile(r"^\s*[\w.-]+\s*[:=]\s*\S+")
@@ -392,9 +398,24 @@ def _verify_student_provenance(
     metrics = stage2.get("metrics")
     if not isinstance(gates, Mapping) or not isinstance(metrics, Mapping):
         return False
-    # The packaged student was qualified beside the incumbent embedder's
-    # Stage-3 bands; its provenance records that support minimum, so the
-    # receipt check binds to that training constant, not to serving thresholds.
+    count_fields = (
+        "checking_rows", "new_useful_losses", "lost_noise_exclusions",
+        "new_noise_shortcuts", "additional_noise_exclusions",
+        "bypassed_stage3_exclusions", "false_public_exclusions",
+    )
+    if any(type(metrics.get(name)) is not int for name in count_fields):
+        return False
+    if any(type(stage3.get(name)) is not int for name in (
+        "knowledge_rows", "false_knowledge_exclusions", "junk_rows", "junk_exclusions",
+    )):
+        return False
+    from daecore.admission.prototypes import admission_bands
+    from daecore.model_ids import EMBEDDER_MODEL_ID
+
+    bands = admission_bands(EMBEDDER_MODEL_ID)
+    prototype_sha256 = hashlib.sha256(
+        resources.files("daecore").joinpath("data/admission_prototypes.jsonl").read_bytes()
+    ).hexdigest()
 
     try:
         coverage = float(metrics["shortcut_coverage"])
@@ -403,10 +424,17 @@ def _verify_student_provenance(
         decision_parity = float(metrics["runtime_decision_parity"])
         logit_error = float(metrics["runtime_max_abs_logit_error"])
         veto_parity = float(metrics["runtime_veto_parity"])
-        holdout_rows = int(metrics["holdout_rows"])
+        checking_rows = int(metrics["checking_rows"])
+        call_increase = float(metrics["semantic_call_increase_fraction"])
+        new_useful_losses = int(metrics["new_useful_losses"])
+        lost_noise_exclusions = int(metrics["lost_noise_exclusions"])
+        new_noise_shortcuts = int(metrics["new_noise_shortcuts"])
+        additional_noise_exclusions = int(metrics["additional_noise_exclusions"])
         bypassed = int(metrics["bypassed_stage3_exclusions"])
         false_exclusions = int(metrics["false_public_exclusions"])
         support_min = float(stage3["junk_support_min"])
+        admit_hi = float(stage3["admit_hi"])
+        excl_lo = float(stage3["excl_lo"])
         known_rows = int(stage3["knowledge_rows"])
         stage3_false_exclusions = int(stage3["false_knowledge_exclusions"])
         junk_rows = int(stage3["junk_rows"])
@@ -435,26 +463,40 @@ def _verify_student_provenance(
                 logit_error,
                 veto_parity,
                 support_min,
+                admit_hi,
+                excl_lo,
+                call_increase,
             )
         )
-        and holdout_rows > 0
-        and coverage >= 0.80
+        and checking_rows > 0
+        and 0.0 <= coverage <= 1.0
+        # Coverage depends on the input mixture. Qualification instead bounds
+        # the paired cost of the measured quality improvement on each group.
+        and -1.0 <= call_increase <= 0.02
+        and new_useful_losses == 0
+        and lost_noise_exclusions == 0
+        and new_noise_shortcuts == 0
+        and additional_noise_exclusions > 0
         and speed >= 2_000.0
-        and p95_ms <= 1.0
+        and 0.0 <= p95_ms <= 1.0
         and decision_parity == 1.0
-        and logit_error <= 1e-12
+        and 0.0 <= logit_error <= 1e-12
         and veto_parity == 1.0
         and bypassed == 0
         and false_exclusions == 0
         and stage3.get("adopted") is True
-        and math.isclose(support_min, 0.70)
+        and stage3.get("model_id") == EMBEDDER_MODEL_ID
+        and stage3.get("prototype_sha256") == prototype_sha256
+        and support_min == bands.junk_support_min
+        and admit_hi == bands.admit_hi
+        and excl_lo == bands.excl_lo
         and known_rows > 0
         and stage3_false_exclusions == 0
         and junk_rows > 0
         and 0 < junk_exclusions <= junk_rows
         and set(reports) == {
             "stage2_qualification",
-            "stage2_runtime_correction",
+            "stage2_runtime_qualification",
             "stage3_support_qualification",
         }
         and all(_is_sha256(value) for value in reports.values())

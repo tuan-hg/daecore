@@ -1,17 +1,15 @@
 """Corpus admission cascade: knowledge-vs-junk gate for convention discovery.
 
 This layer is separate from parser-shape detection. It decides whether a
-walker-discovered file is *knowledge worth indexing* (operator prose in a
-canonical knowledge root) or *junk* (a telemetry dump, fixture, or build
-artifact that slipped the walker).
+walker-discovered file contains useful facts, decisions, procedures or context,
+or disposable machine output that slipped the walker.
 
 Three stages, cheapest first:
 
   Stage-1 (pure-Python, no model): path / extension rules + a structural sniff
     (line-length uniformity plus JSONL shape detection). Verdict per file:
-      ADMIT   -- confidently prose in a knowledge root
       REJECT  -- excluded path/ext, or a structural data dump
-      UNSURE  -- neither confidently prose nor confidently junk
+      UNSURE  -- eligible content requires a content decision
 
   Stage-2 (selective structural gate, eligible UNSURE files only): a small,
     dependency-free readout over document-shape features admits and flags only
@@ -23,7 +21,7 @@ Three stages, cheapest first:
     is embedded independently against a fixed authored knowledge-vs-junk
     exemplar set (shipped in the wheel), producing a signed
     margin banded three ways: confident-knowledge -> admit, a low margin with
-    direct junk-class support -> exclude (the only sanctioned drop), every
+    direct junk-class support -> semantic exclusion, every
     other result -> admit + FLAG (fail-open).
     This is deterministic across repos (the same file resolves the same way
     everywhere), unlike the retired one-class workspace-self-centroid.
@@ -87,7 +85,7 @@ from daecore.admission.student import (
     load_student_model,
 )
 from daecore.config.schema import SOURCE_CONFIG_SCHEMA_VERSION
-from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
+from daecore.cpu_capacity import available_cpu_count
 from daecore.filesystem_walk import resolved_logical_path
 from daecore.json_records import iter_json_record_fields
 
@@ -109,8 +107,8 @@ SNIFF_SAMPLE_BYTES: int = 64_000
 LINE_UNIFORMITY_REJECT_RATIO: float = 0.90
 
 # Fraction of non-empty lines that must each parse as a standalone JSON object
-# for Stage 1 to recognize JSONL record shape. For an eligible JSONL source this
-# routes to semantic review; valid record syntax is not evidence of junk.
+# for Stage 1 to recognize JSONL record shape in any eligible text format.
+# This routes to semantic review; valid record syntax is not evidence of junk.
 JSONL_DENSITY_SHAPE_RATIO: float = 0.80
 
 # Below this many non-empty lines the sniff abstains (too little signal to call
@@ -186,31 +184,12 @@ def _is_machine_log_line(line: str) -> bool:
     return any(marker in dependency_tail for marker in _DEPENDENCY_LOG_MARKERS)
 
 
-# Path segments that are knowledge roots: a file under one of these is prose
-# in a canonical knowledge location and admitted at Stage-1 without an embed.
-# These are conventional documentation homes; the walker already discovered the
-# file, so its extension is indexable -- this only distinguishes "confident
-# knowledge root" (ADMIT) from "plausible but unverified" (UNSURE).
-KNOWLEDGE_ROOT_SEGMENTS: frozenset[str] = frozenset({
-    'docs',
-    'doc',
-    'adr',
-    'decisions',
-    'rules',
-    'design',
-    'notes',
-    'wiki',
-    'rfcs',
-    'specs',
-})
-
-
 @dataclass(frozen=True)
 class FileVerdict:
     """One file's admission decision, carrying its reason for the report.
 
-    `stage` names the mechanism that decided: `stage1` (pure-Python path/dump/
-    knowledge-root), `stage2` (the fast selective student), `stage3` (the
+    `stage` names the mechanism that decided: `stage1` (path and file-pattern
+    checks), `stage2` (the fast selective student), `stage3` (the
     two-class prototype scorer), or `fail-open` (admitted because Stage 3 could
     not run: no embedder available, or the embedder raised). The retired
     `cold-start` value is gone -- the in-wheel prototype set is always
@@ -624,7 +603,7 @@ def _snapshot_worker_count(candidate_count: int) -> int:
 
     if candidate_count < _SNAPSHOT_PARALLEL_MIN_FILES:
         return 1
-    return max(1, min(candidate_count, os.cpu_count() or 1, _SNAPSHOT_MAX_WORKERS))
+    return max(1, min(candidate_count, available_cpu_count(), _SNAPSHOT_MAX_WORKERS))
 
 
 def _capture_snapshot_job(job):
@@ -745,24 +724,21 @@ def _snapshot_admission_inputs(
 
 # Shared reason prefixes keep sniff construction and Stage-1 routing aligned.
 _JSONL_SHAPE_REASON_PREFIX: str = 'json-per-line shape'
-_DUMP_REASON_JSON_DENSITY_PREFIX: str = 'json-per-line density'
 _DUMP_REASON_UNIFORMITY_PREFIX: str = 'line-length uniformity'
 
 
 def _is_data_dump(
     sample: str,
     *,
-    eligible_jsonl: bool = False,
     evaluation_log: bool = False,
 ) -> tuple[bool, str]:
     """Heuristic: does `sample` read as a machine-emitted data dump?
 
-    JSON-object density identifies record shape. For an eligible JSONL source,
-    that shape routes to Stage 2 and deliberately bypasses the line-uniformity
-    rejection: valid, similarly-sized Q&A records are not junk evidence. The
-    same bytes under another suffix remain a structural dump signal.
+    JSON-object density identifies record shape in any eligible text format.
+    That shape routes to semantic review and bypasses line uniformity: valid,
+    similarly-sized Q&A records are not junk evidence, including in plain text.
 
-    The independent dump signal is:
+    A weaker shape signal, routed to semantic review by Stage 1, is:
       - line-length uniformity: most non-empty, NON-TABLE lines share a
         near-identical length (CSV, fixed-width, or repetitive log lines).
         Markdown-table rows (a stripped line starting with `|`) are EXEMPT
@@ -773,7 +749,7 @@ def _is_data_dump(
         rows therefore abstains on this signal (too few non-table lines to
         judge) rather than false-rejecting the table.
 
-    Returns (is_dump, reason). An eligible JSONL shape also returns False, with
+    Returns (is_dump, reason). A JSONL shape also returns False, with
     a distinct reason consumed by Stage 1. Abstains below SNIFF_MIN_LINES.
     """
     lines = [ln for ln in sample.splitlines() if ln.strip()]
@@ -808,14 +784,8 @@ def _is_data_dump(
             pass
     json_ratio = json_obj_lines / len(lines)
     if json_ratio >= JSONL_DENSITY_SHAPE_RATIO:
-        prefix = (
-            _JSONL_SHAPE_REASON_PREFIX
-            if eligible_jsonl
-            else _DUMP_REASON_JSON_DENSITY_PREFIX
-        )
-        is_dump = not eligible_jsonl
-        return is_dump, (
-            f'{prefix} {json_ratio:.0%} >= '
+        return False, (
+            f'{_JSONL_SHAPE_REASON_PREFIX} {json_ratio:.0%} >= '
             f'{JSONL_DENSITY_SHAPE_RATIO:.0%}'
         )
 
@@ -838,12 +808,6 @@ def _is_data_dump(
     return False, 'prose-shaped'
 
 
-def _under_knowledge_root(rel_path: str) -> bool:
-    """True if any path segment (except the basename) is a knowledge root."""
-    parts = Path(rel_path).parts
-    return any(seg.lower() in KNOWLEDGE_ROOT_SEGMENTS for seg in parts[:-1])
-
-
 def stage1_classify(
     candidate: Candidate,
     ignore_rules: list[tuple[bool, str]] = (),
@@ -853,9 +817,8 @@ def stage1_classify(
     The walker already applied directory/extension exclusions, including test
     fixtures and protected evaluation inputs, so every candidate reaching here
     is an eligible file outside the excluded paths. Stage 1 adds, in order:
-    the operator's composed ignore policy (checked first so an operator can
-    ignore a path even under a knowledge root), the data-dump sniff, and the
-    knowledge-root admit shortcut.
+    the operator's composed ignore policy and the data-dump sniff. A folder
+    name is not sufficient evidence to bypass the content gates.
     """
     rel = candidate.rel_path
 
@@ -876,10 +839,8 @@ def stage1_classify(
         # prototype gate (or the fail-open path) decide rather than silently drop.
         return FileVerdict(rel, 'unsure', 'stage1', 'sample unreadable')
 
-    eligible_jsonl = Path(rel).suffix.lower() in _JSONL_SUFFIXES
     is_dump, dump_reason = _is_data_dump(
         sample,
-        eligible_jsonl=eligible_jsonl,
         evaluation_log=Path(rel).suffix.lower() == '.log',
     )
     if dump_reason.startswith(_JSONL_SHAPE_REASON_PREFIX):
@@ -890,25 +851,17 @@ def stage1_classify(
             f'structured JSONL requires semantic review: {dump_reason}',
         )
     if is_dump:
-        # Similar line lengths are not sufficient evidence to reject Markdown:
-        # aligned policy clauses and prose can have the same shape as a dump.
-        # Knowledge-root files receive the same protection for every eligible
-        # suffix. Other uniform plain-text files remain confident rejects.
-        if dump_reason.startswith(_DUMP_REASON_UNIFORMITY_PREFIX) and (
-            Path(rel).suffix.lower() in MARKDOWN_DOCUMENT_SUFFIXES
-            or _under_knowledge_root(rel)
-        ):
+        # Similar line lengths alone cannot distinguish repeated facts from
+        # machine output. Apply the same protection to every eligible format
+        # and location; the semantic gate can still reject supported noise.
+        if dump_reason.startswith(_DUMP_REASON_UNIFORMITY_PREFIX):
             return FileVerdict(
                 rel, 'unsure', 'stage1',
                 f'uniformity signal requires semantic review: {dump_reason}',
             )
         return FileVerdict(rel, 'reject', 'stage1', f'data dump: {dump_reason}')
 
-    if _under_knowledge_root(rel):
-        return FileVerdict(rel, 'admit', 'stage1', 'prose under a knowledge root')
-
-    # Prose-shaped but outside a recognised knowledge root (e.g. a root-level
-    # NOTES.md, or a stray .txt). Plausible knowledge -- defer to Stage-2.
+    # The ordinary-prose route is the same in every eligible location.
     return FileVerdict(rel, 'unsure', 'stage1', STAGE2_ELIGIBLE_PROSE_REASON)
 
 
@@ -1353,7 +1306,7 @@ def classify_workspace(
     by_path: dict[str, Candidate] = {c.rel_path: c for c in candidates}
     stage1 = [stage1_classify(c, ignore_rules) for c in candidates]
 
-    admitted: list[FileVerdict] = [v for v in stage1 if v.verdict == 'admit']
+    admitted: list[FileVerdict] = []
     rejected: list[FileVerdict] = [v for v in stage1 if v.verdict == 'reject']
     unsure1 = [v for v in stage1 if v.verdict == 'unsure']
 

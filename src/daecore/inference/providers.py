@@ -161,15 +161,16 @@ def admission_intra_op_threads() -> int:
     Unlike daemon-resident query sessions, admission embeds a bulk file set and
     releases its dedicated model afterward. Use up to one and a half workers per
     physical core, bounded by the logical-core count and eighteen. That includes
-    useful SMT capacity without entering the measured twenty-thread
-    oversubscription cliff. The global ORT override remains authoritative.
+    useful SMT capacity with a bounded host-derived allocation. The current
+    model's local thread sweep retained this cap; affinity bounds it on
+    restricted hosts. The global ORT override remains authoritative.
     """
-    import os
-
     override = _configured_intra_op_threads()
     if override is not None:
         return override
-    logical = max(1, os.cpu_count() or 1)
+    from daecore.cpu_capacity import available_cpu_count
+
+    logical = available_cpu_count()
     physical = None
     try:
         import psutil

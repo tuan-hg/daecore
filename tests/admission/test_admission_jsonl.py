@@ -72,18 +72,28 @@ def test_valid_knowledge_jsonl_density_routes_to_stage2(tmp_path, monkeypatch):
     assert verdict.verdict == "admit"
 
 
-def test_json_object_density_remains_a_dump_signal_for_plain_text(tmp_path):
+@pytest.mark.parametrize("suffix", ["txt", "md", "rst", "adoc", "org"])
+@pytest.mark.parametrize("label", ["knowledge", "junk"])
+def test_json_record_meaning_is_reviewed_in_every_eligible_text_format(tmp_path, monkeypatch, suffix, label):
+    _inject_stub_prototypes(monkeypatch)
     body = "\n".join(
-        json.dumps({"ts": i, "event": "generated"})
+        json.dumps({"record": i, "statement": (
+            "KNOWLEDGE_RECORD Keep inspection records for three years."
+            if label == "knowledge" else "JUNK_RECORD telemetry tick"
+        )})
         for i in range(40)
     )
-    _write(tmp_path, "records.txt", body)
-
-    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
-
-    verdict = {item.rel_path: item for item in report.rejected}["records.txt"]
-    assert verdict.stage == "stage1"
-    assert "json-per-line density" in verdict.reason
+    path = f"records.{suffix}"
+    _write(tmp_path, path, body)
+    embedder = _MarkerEmbedder(
+        {"KNOWMARK": _KNOW, "JUNKMARK": _JUNK,
+         "KNOWLEDGE_RECORD": _KNOW, "JUNK_RECORD": _JUNK}, default=_JUNK,
+    )
+    report = classify_workspace(tmp_path, embed_fn=embedder,
+        student_model=_AbstainingStudent(), bands=RELEASE_BANDS)
+    verdict = {item.rel_path: item for item in (*report.admitted, *report.rejected)}[path]
+    assert verdict.stage == "stage3"
+    assert verdict.verdict == ("admit" if label == "knowledge" else "reject")
 
 
 def test_ignore_policy_precedes_dense_jsonl_stage2_routing(tmp_path):

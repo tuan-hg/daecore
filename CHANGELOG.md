@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: discovered documents receive content-based admission.**
+  Documentation folders no longer bypass the content gates. Uniform text and
+  JSON records receive further review, while uncertain inputs remain admitted
+  and flagged. The packaged structural classifier and 144 reference examples
+  carry qualification tied to their exact assets and serving thresholds.
+  File readers and inference respect the process CPU allocation; admission
+  caches include the effective inference thread count. Evaluation tools keep
+  protected inputs out by default and distinguish complete-input quality
+  replays from repeated throughput workloads. Installation remains separate.
+
 - **Added: exact metadata browsing and paged chronology.** `browse` lists
   matching records with bounded excerpts; `fetch_stats` counts the same eligible
   population. Filters cover authorship, source, dates, facets, classification,

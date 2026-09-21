@@ -301,6 +301,7 @@ def admission_embedder_fingerprint(
         ADMISSION_TEACHER_BATCH_SIZE,
         ADMISSION_TEACHER_GEOMETRY,
     )
+    from daecore.inference.providers import admission_intra_op_threads
 
     return (
         f"{embed_model_fingerprint(model_id)}"
@@ -309,6 +310,7 @@ def admission_embedder_fingerprint(
         f"|admission-compaction={ADMISSION_TEACHER_GEOMETRY}"
         f"|admission-batch-size={ADMISSION_TEACHER_BATCH_SIZE}"
         f"|admission-runtime={_admission_runtime_identity()}"
+        f"|admission-intra-op-threads={admission_intra_op_threads()}"
     )
 
 

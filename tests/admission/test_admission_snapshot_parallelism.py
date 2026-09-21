@@ -3,10 +3,15 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+
+import pytest
 
 from daecore.admission import cascade
 from daecore.admission.discovery import Candidate
+from daecore.admission.prototypes import RELEASE_BANDS
+from tests.admission._support import _AbstainingStudent
 
 
 def test_snapshot_capture_parallelizes_without_reordering(tmp_path, monkeypatch):
@@ -29,7 +34,7 @@ def test_snapshot_capture_parallelizes_without_reordering(tmp_path, monkeypatch)
         )
 
     monkeypatch.setattr(cascade, "_snapshot_candidate", _capture)
-    monkeypatch.setattr(cascade.os, "cpu_count", lambda: 12)
+    monkeypatch.setattr(cascade, "available_cpu_count", lambda: 12)
 
     snapshots, inventory, _rules, store = cascade._snapshot_admission_inputs(
         tmp_path,
@@ -43,6 +48,35 @@ def test_snapshot_capture_parallelizes_without_reordering(tmp_path, monkeypatch)
     assert len(thread_ids) > 1
     assert inventory.complete is True
     assert store is None
+
+
+@pytest.mark.parametrize(
+    ("file_count", "available_cpus", "expected_workers"),
+    [(3, 2, None), (40, 2, 2), (40, 64, 8)],
+)
+def test_snapshot_workers_respect_the_process_cpu_allocation(
+    tmp_path, monkeypatch, file_count, available_cpus, expected_workers,
+):
+    names = {f"policy-{index}.md" for index in range(file_count)}
+    for name in names:
+        (tmp_path / name).write_text(
+            f"# {name}\n\nKeep inspection records for three years.\n", encoding="utf-8",
+        )
+    configured_workers = []
+
+    def capture_pool(*args, **kwargs):
+        configured_workers.append(kwargs["max_workers"])
+        return ThreadPoolExecutor(*args, **kwargs)
+
+    monkeypatch.setattr(cascade, "available_cpu_count", lambda: available_cpus)
+    monkeypatch.setattr(cascade, "ThreadPoolExecutor", capture_pool)
+    report = cascade.classify_workspace(
+        tmp_path, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
+    )
+
+    assert configured_workers == ([] if expected_workers is None else [expected_workers])
+    assert report.discovery_inventory.complete is True
+    assert {verdict.rel_path for verdict in report.admitted} == names
 
 
 def test_snapshot_submission_is_bounded_for_large_candidate_sets(tmp_path):

@@ -14,13 +14,13 @@ def test_admission_auto_uses_bounded_smt_capacity() -> None:
     with (
         mock.patch("daecore.envconf.get", return_value=0),
         mock.patch("psutil.cpu_count", return_value=12),
-        mock.patch("os.cpu_count", return_value=20),
+        mock.patch("daecore.cpu_capacity.available_cpu_count", return_value=20),
     ):
         assert admission_intra_op_threads() == 18
     with (
         mock.patch("daecore.envconf.get", return_value=0),
         mock.patch("psutil.cpu_count", return_value=24),
-        mock.patch("os.cpu_count", return_value=32),
+        mock.patch("daecore.cpu_capacity.available_cpu_count", return_value=32),
     ):
         assert admission_intra_op_threads() == 18
 
@@ -29,9 +29,18 @@ def test_admission_auto_derives_a_bounded_target_without_physical_topology() -> 
     with (
         mock.patch("daecore.envconf.get", return_value=0),
         mock.patch("psutil.cpu_count", return_value=None),
-        mock.patch("os.cpu_count", return_value=20),
+        mock.patch("daecore.cpu_capacity.available_cpu_count", return_value=20),
     ):
         assert admission_intra_op_threads() == 15
+
+
+def test_admission_auto_respects_a_restricted_cpu_allocation() -> None:
+    with (
+        mock.patch("daecore.envconf.get", return_value=0),
+        mock.patch("psutil.cpu_count", return_value=12),
+        mock.patch("daecore.cpu_capacity.available_cpu_count", return_value=2),
+    ):
+        assert admission_intra_op_threads() == 2
 
 
 def test_global_override_wins_for_admission() -> None:

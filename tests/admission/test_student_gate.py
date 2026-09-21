@@ -148,8 +148,13 @@ def test_student_gate_rejects_malformed_artifacts(payload):
 
 
 def _provenance(artifact_bytes: bytes, model: StudentModel):
+    from importlib import resources
+
+    from daecore.admission.prototypes import RELEASE_BANDS
+    from daecore.model_ids import EMBEDDER_MODEL_ID
+
     material = {
-        "schema": "daecore.admission-student-provenance.v4",
+        "schema": "daecore.admission-student-provenance.v5",
         "artifact": {
             "payload_sha256": model.fingerprint,
             "packaged_bytes_sha256": hashlib.sha256(artifact_bytes).hexdigest(),
@@ -160,7 +165,7 @@ def _provenance(artifact_bytes: bytes, model: StudentModel):
             "qualified": True,
             "reports": {
                 "stage2_qualification": "c" * 64,
-                "stage2_runtime_correction": "d" * 64,
+                "stage2_runtime_qualification": "d" * 64,
                 "stage3_support_qualification": "e" * 64,
             },
             "stage2": {
@@ -175,14 +180,24 @@ def _provenance(artifact_bytes: bytes, model: StudentModel):
                     "runtime_decision_parity": 1.0,
                     "runtime_max_abs_logit_error": 0.0,
                     "runtime_veto_parity": 1.0,
-                    "holdout_rows": 1,
+                    "checking_rows": 1,
+                    "semantic_call_increase_fraction": 0.02,
+                    "new_useful_losses": 0,
+                    "lost_noise_exclusions": 0,
+                    "new_noise_shortcuts": 0,
+                    "additional_noise_exclusions": 1,
                     "bypassed_stage3_exclusions": 0,
                     "false_public_exclusions": 0,
                 },
             },
             "stage3_support_guard": {
                 "adopted": True,
-                "junk_support_min": 0.70,
+                "model_id": EMBEDDER_MODEL_ID,
+                "prototype_sha256": hashlib.sha256(resources.files("daecore").joinpath(
+                    "data/admission_prototypes.jsonl").read_bytes()).hexdigest(),
+                "junk_support_min": RELEASE_BANDS.junk_support_min,
+                "admit_hi": RELEASE_BANDS.admit_hi,
+                "excl_lo": RELEASE_BANDS.excl_lo,
                 "knowledge_rows": 1,
                 "false_knowledge_exclusions": 0,
                 "junk_rows": 1,
@@ -212,14 +227,21 @@ def test_student_provenance_binds_artifact_and_stage_specific_ruling():
     assert not student._verify_student_provenance(artifact_bytes, model, provenance)
 
 
-def test_student_provenance_binds_the_live_stage3_support_rule():
+@pytest.mark.parametrize(("field", "value"), [
+    ("junk_support_min", 0.70),
+    ("admit_hi", 0.0),
+    ("excl_lo", -0.1),
+    ("model_id", "different-model"),
+    ("prototype_sha256", "f" * 64),
+])
+def test_student_provenance_binds_the_live_teacher(field, value):
     payload = _payload()
     model = StudentModel.from_payload(payload)
     artifact_bytes = (
         json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n"
     ).encode()
     provenance = _provenance(artifact_bytes, model)
-    provenance["qualification"]["stage3_support_guard"]["junk_support_min"] = 0.69
+    provenance["qualification"]["stage3_support_guard"][field] = value
     material = dict(provenance)
     material.pop("payload_sha256")
     provenance["payload_sha256"] = student._canonical_sha256(material)
@@ -227,10 +249,33 @@ def test_student_provenance_binds_the_live_stage3_support_rule():
     assert not student._verify_student_provenance(artifact_bytes, model, provenance)
 
 
+@pytest.mark.parametrize(("field", "value"), [
+    ("semantic_call_increase_fraction", 0.02001),
+    ("semantic_call_increase_fraction", "NaN"),
+    ("new_useful_losses", 1),
+    ("new_useful_losses", 0.5),
+    ("new_useful_losses", False),
+    ("lost_noise_exclusions", 1),
+    ("new_noise_shortcuts", 1),
+    ("additional_noise_exclusions", 0),
+    ("checking_rows", 0),
+])
+def test_student_provenance_enforces_paired_quality_and_cost(field, value):
+    payload = _payload()
+    model = StudentModel.from_payload(payload)
+    artifact_bytes = json.dumps(payload).encode()
+    provenance = _provenance(artifact_bytes, model)
+    provenance["qualification"]["stage2"]["metrics"][field] = value
+    material = dict(provenance)
+    material.pop("payload_sha256")
+    provenance["payload_sha256"] = student._canonical_sha256(material)
+    assert not student._verify_student_provenance(artifact_bytes, model, provenance)
+
+
 def test_packaged_student_loads_with_verified_provenance():
     model = student.load_student_model()
 
     assert model.fingerprint == (
-        "3f2020b0827db503c4eecb8a628519826cdc0b5168fd6c8570be0edcb0d48fc0"
+        "bfef44f7cca2090cfc12f3b96e0c3aca2a159e323e4129723adbd8b309339040"
     )
     assert len(model.feature_names) == 24

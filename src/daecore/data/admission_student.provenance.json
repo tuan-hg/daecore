@@ -1,1 +1,64 @@
-{"artifact":{"calibration_identity_sha256":"67d8652e09fc550f5cf4e0e32beef4379eb924d8160a13e39ee0c9517ba748d7","packaged_bytes_sha256":"27a6857fe1305ed6f09e94e8767016388d2d0a2f66aad883e090df44e6e4dc6b","payload_sha256":"3f2020b0827db503c4eecb8a628519826cdc0b5168fd6c8570be0edcb0d48fc0","train_identity_sha256":"ec2dacc1a95d6ea2113ab73e2ecb64f1530e0a1817639f9978c353df563d6217"},"payload_sha256":"34a29434ec788ef99c3bacf52e8185877e3a476360f5d697710a503a7e9d9e36","qualification":{"qualified":true,"reports":{"stage2_qualification":"c7f35eb8dcb8f0937f1816f4cbfd3c3913e581423d84d68327a8251d3073114c","stage2_runtime_correction":"b378b0b43957ffe4f50f94582b136d6c69ff1b750ac7844db99d0213b02468ff","stage3_support_qualification":"1a4cc175111243018b245b611f0e5364074402b33bd3ca37b0e162053e76eb5a"},"stage2":{"gates":{"artifact_contains_no_text_vocabulary":true,"bypassed_stage3_exclusions_zero":true,"false_public_exclusions_zero":true,"file_latency_p95_ms_max":true,"files_per_second_min":true,"runtime_decision_parity":true,"runtime_logit_parity":true,"runtime_veto_parity":true,"shortcut_coverage_min":true},"metrics":{"bypassed_stage3_exclusions":0,"false_public_exclusions":0,"file_latency_p95_ms":0.6375,"files_per_second":2356.4259247145615,"holdout_rows":821,"runtime_decision_parity":1.0,"runtime_max_abs_logit_error":0.0,"runtime_veto_parity":1.0,"shortcut_coverage":0.8672350791717418},"qualified":true},"stage3_support_guard":{"adopted":true,"false_knowledge_exclusions":0,"junk_exclusions":186,"junk_rows":564,"junk_support_min":0.7,"knowledge_rows":3064}},"schema":"daecore.admission-student-provenance.v4"}
+{
+  "artifact": {
+    "calibration_identity_sha256": "8148ccca2692b4a8bc091cf766ca2724f1e44c897637192b9b5c1f8639d89403",
+    "packaged_bytes_sha256": "bfef44f7cca2090cfc12f3b96e0c3aca2a159e323e4129723adbd8b309339040",
+    "payload_sha256": "bfef44f7cca2090cfc12f3b96e0c3aca2a159e323e4129723adbd8b309339040",
+    "train_identity_sha256": "4c6a4a94689c9c5cc104631dcf3a380199fcf551ce3fe7f94115d882159a79c2"
+  },
+  "payload_sha256": "933fb37a6832de31c06904346fdff67a7c34b01f369900e19e784ce77550ef9f",
+  "qualification": {
+    "qualified": true,
+    "reports": {
+      "stage2_qualification": "de32a6a7ee2260fc03ce707727a897fe93389567be191dbc1f915fa3e3a2e258",
+      "stage2_runtime_qualification": "0e4f7d0ca976e9d14657461803f72fbf0f2043fda8942ab8269a63bf28469099",
+      "stage3_support_qualification": "b27f3479ce7f616f1d041fb7cc39319606a93ae1bab285200078288c5bc92d0e"
+    },
+    "stage2": {
+      "gates": {
+        "artifact_contains_no_text_vocabulary": true,
+        "bypassed_stage3_exclusions_zero": true,
+        "false_public_exclusions_zero": true,
+        "file_latency_p95_ms_max": true,
+        "files_per_second_min": true,
+        "noise_exclusion_nonregression": true,
+        "noise_shortcuts_nonregression": true,
+        "quality_improvement": true,
+        "runtime_decision_parity": true,
+        "runtime_logit_parity": true,
+        "runtime_veto_parity": true,
+        "semantic_call_increase_max": true,
+        "useful_retention_nonregression": true
+      },
+      "metrics": {
+        "additional_noise_exclusions": 12,
+        "bypassed_stage3_exclusions": 0,
+        "checking_rows": 744,
+        "false_public_exclusions": 0,
+        "file_latency_p95_ms": 0.568999967072159,
+        "files_per_second": 3377.5381020290815,
+        "lost_noise_exclusions": 0,
+        "new_noise_shortcuts": 0,
+        "new_useful_losses": 0,
+        "runtime_decision_parity": 1.0,
+        "runtime_max_abs_logit_error": 7.105427357601002e-15,
+        "runtime_veto_parity": 1.0,
+        "semantic_call_increase_fraction": 0.0018144704014515763,
+        "shortcut_coverage": 0.8024193548387096
+      },
+      "qualified": true
+    },
+    "stage3_support_guard": {
+      "admit_hi": -0.15,
+      "adopted": true,
+      "excl_lo": -0.2,
+      "false_knowledge_exclusions": 0,
+      "junk_exclusions": 392,
+      "junk_rows": 392,
+      "junk_support_min": 0.56,
+      "knowledge_rows": 5913,
+      "model_id": "daecore/embeddinggemma-300m-memory-ft-v1",
+      "prototype_sha256": "62ad6ff5286d738e8033536d1d91a35841f3741422d113226f50863ad26c36fe"
+    }
+  },
+  "schema": "daecore.admission-student-provenance.v5"
+}

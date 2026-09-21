@@ -3,7 +3,7 @@
 Covers the knowledge-vs-junk gate that replaced the legacy `init --auto`
 parser-shape inference probe:
 
-  - Stage-1 (pure-Python, no model): data-dump sniff, knowledge-root ADMIT,
+  - Stage-1 (pure-Python, no model): data-dump sniff, location-independent routing,
     and the path-reject of knowledge-shaped test/evaluation fixtures.
   - Stage-2 selective student and Stage-3 in-wheel prototype scorer: admit /
     exclude / uncertain -> admit+flag via a STUB embedder and prototypes (no ONNX,
@@ -57,22 +57,37 @@ from tests.admission._support import (
 # Stage-1: data-dump sniff
 # ---------------------------------------------------------------------------
 
-def test_stage1_rejects_uniform_line_length_dump(tmp_path):
-    # A CSV-like dump: every row near-identical length, no JSON. Placed
-    # OUTSIDE a knowledge root deliberately (a uniformity hit demotes to
-    # unsure UNDER a knowledge root -- this test pins the genuine-reject
-    # case the demotion must NOT touch; see
-    # test_stage1_uniformity_hit_under_knowledge_root_demotes_to_unsure for
-    # the knowledge-root side).
-    body = "\n".join(f"row{i:04d},value,2026-06-20,active" for i in range(40))
-    _write(tmp_path, "table.txt", body)
+@pytest.mark.parametrize("suffix", ["txt", "rst", "adoc", "org"])
+def test_uniform_prose_outside_known_roots_is_kept_for_review(tmp_path, suffix):
+    # Repeated facts can have perfectly uniform lines. Line shape alone must
+    # not erase the document before the semantic gate gets to inspect it.
+    body = "\n".join(
+        "Keep inspection records for three years. Final approval belongs to the shift lead."
+        for _ in range(40)
+    )
+    name = f"notes.{suffix}"
+    _write(tmp_path, name, body)
     report = classify_workspace(
         tmp_path, embed_fn=None, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
     )
-    assert "table.txt" in {v.rel_path for v in report.rejected}
+    assert name not in {v.rel_path for v in report.rejected}
+    assert name in {v.rel_path for v in report.unsure}
 
 
-def test_stage1_admits_prose_under_knowledge_root(tmp_path):
+def test_uniform_numeric_noise_can_still_be_rejected_by_semantic_gate(tmp_path, monkeypatch):
+    _inject_stub_prototypes(monkeypatch)
+    _write(tmp_path, "table.txt", "\n".join(
+        f"row{i:04d},value,2026-06-20,active" for i in range(40)
+    ))
+    embed = _MarkerEmbedder({"KNOWMARK": _KNOW}, default=_JUNK)
+    report = classify_workspace(tmp_path, embed_fn=embed,
+        student_model=_AbstainingStudent(), bands=RELEASE_BANDS)
+    verdict = next(row for row in report.rejected if row.rel_path == "table.txt")
+    assert verdict.stage == "stage3"
+    assert any("row0000" in text for batch in embed.calls for text in batch)
+
+
+def test_useful_prose_under_documentation_root_survives_unavailable_models(tmp_path):
     body = (
         "# Retry policy\n\n"
         "When a downstream call fails we retry with exponential backoff. The\n"
@@ -90,7 +105,22 @@ def test_stage1_admits_prose_under_knowledge_root(tmp_path):
     admitted = {v.rel_path for v in report.admitted}
     assert "docs/retry.md" in admitted
     v = next(v for v in report.admitted if v.rel_path == "docs/retry.md")
-    assert v.stage == "stage1"
+    assert v.stage == "fail-open"
+    assert "docs/retry.md" in {item.rel_path for item in report.unsure}
+
+
+@pytest.mark.parametrize("directory", ["docs", "notes", "records"])
+def test_folder_name_cannot_bypass_a_noise_content_decision(tmp_path, monkeypatch, directory):
+    _inject_stub_prototypes(monkeypatch)
+    path = f"{directory}/output.md"
+    _write(tmp_path, path, "JUNK_DOCUMENT temporary waiting output, ready for disposal.\n")
+    embedder = _MarkerEmbedder(
+        {"KNOWMARK": _KNOW, "JUNKMARK": _JUNK, "JUNK_DOCUMENT": _JUNK}, default=_KNOW,
+    )
+    report = classify_workspace(tmp_path, embed_fn=embedder,
+        student_model=_AbstainingStudent(), bands=RELEASE_BANDS)
+    verdict = next(item for item in report.rejected if item.rel_path == path)
+    assert verdict.stage == "stage3"
 
 
 def test_knowledge_shaped_fixture_under_eval_rejected_by_path(tmp_path):
@@ -171,7 +201,7 @@ def test_is_data_dump_exempts_markdown_table_rows_from_uniformity():
     assert not is_dump, f"aligned table rows must not trip the uniformity sniff: {reason}"
 
 
-def test_stage1_admits_aligned_markdown_table_under_knowledge_root(tmp_path):
+def test_stage1_reviews_aligned_markdown_table_under_documentation_folder(tmp_path):
     # An aligned markdown TABLE (pipe-delimited, column-padded so every row
     # is nearly the same length) reads as "uniform line length" to a naive
     # sniff, but it is prose structure (a compat matrix), not a machine dump.
@@ -195,7 +225,7 @@ def test_stage1_markdown_uniformity_signal_routes_to_semantic_review(
     # Similar line lengths alone are not enough to reject Markdown. This holds
     # both under a recognized knowledge root and for a root-level document:
     # either may contain aligned prose, policy clauses, or generated tables.
-    # Plain-text uniform dumps retain their separate confident-reject coverage.
+    # Other eligible formats have the same protection, tested with real prose.
     from daecore.admission import cascade as admission_mod
 
     monkeypatch.setattr(
@@ -272,7 +302,7 @@ def test_ignore_matching_is_case_sensitive_across_os():
 
 def test_ignore_policy_rejects_matching_file_under_knowledge_root(tmp_path):
     # An operator can ignore a path even under docs/ (the ignore check runs
-    # BEFORE the knowledge-root ADMIT shortcut). The ignored file routes through
+    # before any content model). The ignored file routes through
     # a Stage-1 reject -> it lands in the synthetic source's exclude_globs.
     from daecore.admission.ignore_policy import compile_pattern_layers
 
@@ -343,7 +373,7 @@ def test_repo_daecoreignore_is_inert(tmp_path):
 # Stage-3: two-class in-wheel prototype scorer (stub embedder + stub prototypes)
 # ---------------------------------------------------------------------------
 #
-# The real ProtoScorer loads the 72 in-wheel prototypes and embeds them via the
+# The real ProtoScorer loads the packaged prototypes and embeds them via the
 # production gte model -- which native-crashes a multi-test run. So these tests
 # monkeypatch `load_prototypes` with a tiny orthonormal stub set (knowledge ->
 # KNOWMARK, junk -> JUNKMARK) and drive Stage 3 with a marker->vector stub
@@ -1100,16 +1130,14 @@ def test_declared_stanza_sources_win_over_admission(tmp_path, controlled_embedde
 def test_autodetect_loads_embedder_once_for_stage3(tmp_path):
     """The lazy-load seam loads the Stage-3 embedder once per workspace.
 
-    `make_embedder` is not memoized -- it builds a fresh model every call (the
-    >1000s `factory_call` on cold disk). The Stage-3 prototype scorer invokes
+    `make_embedder` builds a fresh model every call. The Stage-3 prototype scorer invokes
     `embed_fn` twice in one pass (embed the prototype set, then the unsure
     samples). The `_embed_fn` closure must memoize the model so both calls reuse
     one instance; otherwise the lazy-load-only-on-UNSURE seam loads the model
     twice, doubling exactly the cost the seam exists to bound.
 
-    Needs a workspace with an UNSURE file that reaches Stage 3 (the happy-path
-    seam test is all-knowledge-root and never runs the teacher, so it would
-    not exercise this at all).
+    The fixture forces the semantic route so a fast acceptance cannot hide a
+    duplicate model construction.
     """
     from daecore.admission import cascade as admission_cascade
     from daecore.retrieval import indexer
@@ -1117,7 +1145,7 @@ def test_autodetect_loads_embedder_once_for_stage3(tmp_path):
     repo = tmp_path / "repo-c"
     docs = repo / "docs"
     docs.mkdir(parents=True)
-    # Knowledge-root docs -> Stage-1 ADMIT (no embed).
+    # Documentation and root-level prose both require content checks.
     for i in range(3):
         (docs / f"k{i}.md").write_text(
             f"# Knowledge {i}\n\nReal documentation body number {i} with several\n"
