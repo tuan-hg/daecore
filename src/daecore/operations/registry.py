@@ -720,12 +720,9 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             idempotency=(
                 Idempotency.READ_ONLY
                 if name in {"health", "inspect", "browse", "fetch_stats"}
-                # Public MCP calls do not accept a caller-stable invocation
-                # key or persist an atomic result ledger. The relay therefore
-                # never replays an ambiguous tools/call, even when the
-                # underlying mutation has content-derived identity. The
-                # recall can record a written response, so an automatic replay
-                # would create a second query occurrence.
+                # Keyed memory mutations permit explicit caller retries. The
+                # relay never manufactures one after ambiguous tools/call
+                # delivery. Recall also records completed response occurrences.
                 else Idempotency.NON_REPLAYABLE
             ),
         )

@@ -545,6 +545,26 @@ def _enforce_erasure_authority(
         store.close()
 
 
+def _retry_boundary(config, master_key, *, predecessor: int | None = None) -> int:
+    """Read the predecessor watermark or fence keys in a verified replacement."""
+    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+    from daecore.security.key_material import derive_memory_key
+
+    if master_key is None:
+        return 0
+    try:
+        store = MemoryStore(config, encryption_key=derive_memory_key(master_key),
+                            create=bool(predecessor), recovery_ro=predecessor is None)
+    except StoreNotProvisionedError:
+        return 0
+    try:
+        if predecessor is None:
+            return store.backend.mutation_retry_watermark()
+        return store.backend.invalidate_mutation_retries(previous_checked_ms=predecessor)
+    finally:
+        store.close()
+
+
 def _derived_index_artifacts_exist(config: Any) -> bool:
     value = getattr(config, "index_path", None)
     if value is None:
@@ -673,6 +693,7 @@ def _restore_checkpoint_owned(
             stage = stage_work.payload
             with backup_core._store_access_for(config, operation="store restore"):
                 try:
+                    retry_watermark = _retry_boundary(config, master_key)
                     backup_core._snapshot_restore_targets(
                         config,
                         rollback_dir,
@@ -698,6 +719,7 @@ def _restore_checkpoint_owned(
                         config, home, master_key,
                     )
                     record_count -= erasure_refused_count
+                    _retry_boundary(config, master_key, predecessor=retry_watermark)
                     index_chunk_count = _rebuild_derived_index(
                         config,
                         required=(

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory.coordinates import Origin
+from daecore.memory.invocations import new_mutation_key
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.search.browse import PAGE_SIZE
 from tests._helpers.memory_state import set_exact_record_state
@@ -44,13 +45,13 @@ def population(tmp_path):
     imported = make_record('Imported host note.', origin=Origin.IMPORTED, origin_subtype='codex')
     set_exact_record_state(store, [imported])
     codex, claude = _ctx('Codex'), _ctx('Claude Code')
-    a = _call(tools['remember'], content='the pool size is ten', model='claude-test', ctx=codex)['id']
-    b = _call(tools['remember'], content='the retry budget is three', model='gpt-test', ctx=codex)['id']
-    noted = _call(tools['annotate_memory'], target_memory_id=b, content='Checked on the cluster.',
+    a = _call(tools['remember'], idempotency_key=new_mutation_key(), content='the pool size is ten', model='claude-test', ctx=codex)['id']
+    b = _call(tools['remember'], idempotency_key=new_mutation_key(), content='the retry budget is three', model='gpt-test', ctx=codex)['id']
+    noted = _call(tools['annotate_memory'], idempotency_key=new_mutation_key(), target_memory_id=b, content='Checked on the cluster.',
                   model='claude-test', ctx=claude)
     assert noted['ok']
-    c = _call(tools['remember'], content='the old port was 3001', model=None, ctx=None)['id']
-    replaced = _call(tools['supersede_memory'], target_memory_id=c, correction_reason='the port moved',
+    c = _call(tools['remember'], idempotency_key=new_mutation_key(), content='the old port was 3001', model=None, ctx=None)['id']
+    replaced = _call(tools['supersede_memory'], idempotency_key=new_mutation_key(), target_memory_id=c, correction_reason='the port moved',
                      new_content='the port is 3000', model='claude-test',
                      citations=[{'target_id': a}], ctx=codex)
     assert replaced['outcome'] == 'replaced'
@@ -161,7 +162,7 @@ def test_invalid_filters_refuse_before_any_read(population, filters, code):
 def test_pages_continue_the_same_snapshot_and_refuse_after_it_moves(population):
     browse, remember = population.tools['browse'], population.tools['remember']
     for index in range(PAGE_SIZE):
-        _call(remember, content=f'filler record number {index}', model='claude-test', ctx=None)
+        _call(remember, idempotency_key=new_mutation_key(), content=f'filler record number {index}', model='claude-test', ctx=None)
     first = _call(browse, workspaces='all')
     assert len(first['items']) == PAGE_SIZE and first['cursor']
     second = _call(browse, workspaces='all', cursor=first['cursor'])
@@ -171,7 +172,7 @@ def test_pages_continue_the_same_snapshot_and_refuse_after_it_moves(population):
     assert recorded == sorted(recorded, reverse=True)
     assert _call(browse, workspaces='all', order='recorded_asc', cursor=first['cursor'])['code'] == 'invalid_cursor'
     assert _call(browse, workspaces='all', cursor='not-a-cursor')['code'] == 'invalid_cursor'
-    _call(remember, content='a write after the first page', model='claude-test', ctx=None)
+    _call(remember, idempotency_key=new_mutation_key(), content='a write after the first page', model='claude-test', ctx=None)
     stale = _call(browse, workspaces='all', cursor=first['cursor'])
     assert stale['code'] == 'cursor_stale' and stale['items'] == []
     assert stale['retryable'] is True

@@ -7,6 +7,14 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _audit_boundary(monkeypatch):
+    # These unit fixtures exercise the content-free audit around arbitrary
+    # handlers. Real keyed writes are covered by the registered-tool suite.
+    monkeypatch.setattr('daecore.server.mutations.run_memory_mutation',
+                        lambda function, args, kwargs, **_context: function(*args, **kwargs))
+
+
 def _rows(home: Path) -> list[dict]:
     path = home / 'mcp_events.jsonl'
     if not path.exists():

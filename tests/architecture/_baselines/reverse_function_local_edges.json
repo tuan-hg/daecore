@@ -92,6 +92,7 @@
   "memory/engine.py",
   "memory/evidence_inspection.py",
   "memory/index_projection.py",
+  "memory/invocations.py",
   "memory/native_import/__init__.py",
   "memory/native_import/consent.py",
   "memory/policy.py",

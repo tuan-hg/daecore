@@ -13,7 +13,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, NotRequired, TypedDict, get_type_hints
+from typing import Any, Literal, NotRequired, TypedDict, get_type_hints
 
 from daecore.retrieval.presentation import (
     NOTE_PREVIEWS_CHARS_MAX,
@@ -555,32 +555,40 @@ class HealthPacket(ToolPacket):
     notices: NotRequired[list[Notice]]
 
 
-class RememberPacket(ToolPacket):
-    id: NotRequired[str]
-    citations_revision: NotRequired[str]
+class MutationRetry(TypedDict):
+    replayed: bool
+    expires_at: str
+    result_availability: Literal['unchanged', 'changed', 'unavailable']
+
+
+class MutationPacket(ToolPacket):
+    retry: NotRequired[MutationRetry]
     notices: NotRequired[list[Notice]]
 
 
-class CitationsPacket(ToolPacket):
+class RememberPacket(MutationPacket):
+    id: NotRequired[str]
+    citations_revision: NotRequired[str]
+
+
+class CitationsPacket(MutationPacket):
     id: NotRequired[str]
     citations_revision: NotRequired[str]
     added: NotRequired[list[str]]
     removed: NotRequired[list[str]]
     reasserted: NotRequired[list[str]]
-    notices: NotRequired[list[Notice]]
 
 
-class CorrectionPacket(ToolPacket):
+class CorrectionPacket(MutationPacket):
     id: NotRequired[str]
     correction_id: NotRequired[str]
     retired: NotRequired[list[str]]
     restored: NotRequired[list[str]]
     citations_removed: NotRequired[list[str]]
     targets: NotRequired[list[str]]
-    notices: NotRequired[list[Notice]]
 
 
-class AnnotationPacket(ToolPacket):
+class AnnotationPacket(MutationPacket):
     id: NotRequired[str]
     annotation_event_id: NotRequired[str]
     annotation_revision: NotRequired[str]

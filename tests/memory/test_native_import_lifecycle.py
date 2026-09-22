@@ -931,6 +931,7 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
     reasons and inside the immutable history, exactly as erasure does."""
     from daecore.memory.citations import CitationInput
     from daecore.memory.correction import annotate_record, supersede_record
+    from daecore.memory.invocations import MutationInvocation, new_mutation_key
     from daecore.transfer.members import MEMBER_RECORD, MemberValidator
 
     fake_home = _wire_home(monkeypatch, tmp_path)
@@ -951,10 +952,14 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
         if record.origin_subtype == SOURCE_CODEX
     ]
     quote = imported.content
-    citing = store.remember(
-        'Our deployment notes agree with the mirrored host note.',
-        citations=(CitationInput(imported.id, target_quote=quote),),
-    ).record
+    request_key = new_mutation_key()
+    request = {'content': 'Our deployment notes agree with the mirrored host note.'}
+    with MutationInvocation(store, request_key, 'remember', request) as invocation:
+        citing = store.remember(
+            request['content'], citations=(CitationInput(imported.id, target_quote=quote),),
+        ).record
+        invocation.complete({'tool': 'remember', 'outcome': 'created', 'ok': True,
+                             'duration_ms': 0.0, 'id': citing.id}, [citing.id])
     annotate_record(
         store, citing.id, content='Checked against the mirror.',
         citations=(CitationInput(imported.id),),
@@ -974,6 +979,11 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
     after = MemoryStore(cfg)
     owned = after.get(citing.id)
     events = after.list_events()
+    with MutationInvocation(after, request_key, 'remember', request) as replay:
+        assert replay.replay['outcome'] == 'created' and replay.availability == 'unavailable'
+        assert 'id' not in replay.replay
+    assert after.backend._connection().execute('SELECT result_json FROM mutation_invocations').fetchone()[0] is None
+    assert after.backend._connection().execute('SELECT count(*) FROM mutation_invocation_references').fetchone()[0] == 0
     after.close()
     assert owned.citations == []
     assert [note['citations'] for note in owned.metadata['annotations']] == [[]]

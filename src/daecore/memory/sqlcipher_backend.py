@@ -53,6 +53,11 @@ from daecore.memory.backend_errors import (
     MemoryStoreWriteError,
 )
 from daecore.memory.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
+from daecore.memory.invocations import (
+    current_invocation,
+    invalidate_invocations,
+    mutation_transaction,
+)
 from daecore.memory.lifecycle import OUTCOME_COMMITTED, OUTCOME_DUPLICATE
 from daecore.memory.reference_cleanup import (
     durable_event_references,
@@ -83,6 +88,7 @@ from daecore.storage.encrypted_schema import (
     init_encrypted_schema,
     validate_encrypted_schema,
 )
+from daecore.storage.invocation_schema import redact_invocation_results
 from daecore.storage.query_projection import (
     padded_time_sql,
     write_event_activity,
@@ -199,6 +205,9 @@ class SqlcipherBackend:
         guards concurrent first-open under threading; SQLite WAL handles
         cross-thread access after the connection is built.
         """
+        invocation = current_invocation(self)
+        if invocation is not None:
+            return invocation.connection
         if self._conn is not None:
             return self._conn
         with self._conn_lock:
@@ -574,6 +583,24 @@ class SqlcipherBackend:
         """
         self._connection()
         return type(self)(self.memory_dir, self._key, mode=self._mode)
+
+    def mutation_retry_watermark(self) -> int:
+        return int(self._connection().execute(
+            'SELECT checked_ms FROM mutation_invocation_clock WHERE singleton=1',
+        ).fetchone()[0])
+
+    @_requires_store_effect(Effect.MUTATE)
+    def invalidate_mutation_retries(self, *, previous_checked_ms: int) -> int:
+        """Restore owner calls this behind its write-admission fence."""
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            boundary = invalidate_invocations(conn, previous_checked_ms=previous_checked_ms)
+            conn.commit()
+            return boundary
+        except BaseException:
+            conn.rollback()
+            raise
 
     @contextmanager
     def query_snapshot(self, *, include_activity: bool = False):
@@ -1324,9 +1351,7 @@ class SqlcipherBackend:
         incarnation and content; publication then derives from that stage
         instead of being queued here.
         """
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
+        with mutation_transaction(self, [record], [event, *extra_events]) as conn:
             if classify:
                 self._enqueue_projection_core(
                     conn, record.id, 'classify',
@@ -1339,10 +1364,6 @@ class SqlcipherBackend:
                 self._insert_event_core(conn, extra)
             if stamp_entry is not None:
                 self._append_stamp_core(conn, stamp_entry)
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
 
     @_requires_store_effect(Effect.MUTATE)
     def commit_record_events(
@@ -1386,16 +1407,10 @@ class SqlcipherBackend:
                 'record event commit lacks lifecycle event(s) for: '
                 + ', '.join(uneventful)
             )
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
+        with mutation_transaction(self, records, events) as conn:
             for record in records:
                 self._upsert_record_core(conn, record, force_projection=True)
             self._insert_events_core(conn, events)
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
 
     @_requires_store_effect(Effect.MUTATE)
     def commit_lifecycle_state(
@@ -1440,16 +1455,10 @@ class SqlcipherBackend:
         projection, even when the caller disables an explicit restamp.
         """
 
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
+        with mutation_transaction(self, records, events) as conn:
             for record in records:
                 self._upsert_record_core(conn, record, force_projection=enqueue_projection)
             self._insert_events_core(conn, events)
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
 
     def read_mirror_presence_states(self) -> dict[str, Any]:
         """Read durable native-mirror absence evidence."""
@@ -1616,6 +1625,7 @@ class SqlcipherBackend:
         apply this one rule, so a memory that leaves the store leaves no
         structural pointer, citation or cited quote behind in owned memory.
         """
+        redact_invocation_results(conn, erased)
         affected_records: set[str] = set()
         affected_events: set[str] = set()
         ordered_erased = sorted(erased)
@@ -2745,6 +2755,7 @@ class SqlcipherBackend:
                 else:
                     raise ValueError(f'unknown transfer member kind {kind!r}')
             self._advance_record_revision_core(conn)
+            invalidate_invocations(conn)
             conn.execute(
                 'INSERT INTO daecore_meta(key, value) VALUES (?, ?) '
                 'ON CONFLICT(key) DO UPDATE SET value = excluded.value '

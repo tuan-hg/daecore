@@ -303,10 +303,17 @@ def mcp_tool_guard(
             audited = tool_name in write_audit_tools()
             outcome = 'completed'
             try:
+                def execute():
+                    if audited:
+                        from daecore.server.mutations import run_memory_mutation
+
+                        return run_memory_mutation(fn, args, kwargs, tool_name=tool_name, ctx=ctx)
+                    return fn(*args, **kwargs)
+
                 result = run_mcp_tool(
                     tool_name,
                     ctx,
-                    lambda: fn(*args, **kwargs),
+                    execute,
                     breach_check=breach_check,
                     content_readiness=content_readiness,
                 )

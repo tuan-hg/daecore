@@ -16,6 +16,10 @@ def test_request_clock_includes_prewait_scheduling_and_bookkeeping(monkeypatch, 
     monkeypatch.setattr(tool_runtime, '_CONTENT_READINESS_TOOLS', {'recall'})
     monkeypatch.setattr(tool_runtime, '_resolve_timeout_seconds', lambda: 30)
     monkeypatch.setattr(tool_runtime, 'run_mcp_tool', lambda _name, _ctx, fn, **kw: fn())
+    # This measures the request clock around a controlled handler; registered
+    # mutation tests exercise the durable coordinator itself.
+    monkeypatch.setattr('daecore.server.mutations.run_memory_mutation',
+                        lambda function, args, kwargs, **_context: function(*args, **kwargs))
     monkeypatch.setattr(tool_runtime, '_emit_write_audit', lambda *args: clock.__setitem__(0, clock[0] + 2))
     monkeypatch.setattr('daecore.observability.rolling.record_mcp_call', lambda *args: None)
 

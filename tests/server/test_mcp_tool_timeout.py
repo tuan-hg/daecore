@@ -253,6 +253,11 @@ def test_guard_converts_embedder_mismatch_to_actionable_mcp_error(monkeypatch, t
 def test_guard_converts_store_fs_refusal_when_timeout_is_disabled(monkeypatch, tmp_path):
     from daecore.storage.fs_safety import StoreFsUnsafeError
 
+    # Controlled handlers isolate the outer filesystem/protocol guard from
+    # the separately tested durable memory coordinator.
+    monkeypatch.setattr('daecore.server.mutations.run_memory_mutation',
+                        lambda function, args, kwargs, **_context: function(*args, **kwargs))
+
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
 
@@ -280,6 +285,8 @@ def test_guard_rechecks_active_filesystems_on_every_tool_operation(
 ):
     from daecore.storage.fs_safety import StoreFsUnsafeError
 
+    monkeypatch.setattr('daecore.server.mutations.run_memory_mutation',
+                        lambda function, args, kwargs, **_context: function(*args, **kwargs))
     system_home = tmp_path / 'system'
     config = SimpleNamespace()
     probes = []

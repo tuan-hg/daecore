@@ -123,6 +123,7 @@ def supersede_memory(
     target_memory_id: str,
     correction_reason: str,
     model: str | None,
+    idempotency_key: str,
     new_content: str | None = None,
     citations: list[dict] | None = None,
     reason_citations: list[dict] | None = None,
@@ -172,6 +173,11 @@ def supersede_memory(
         model: the exact name of the model making this change, as the caller
             knows it, or null when unknown. Required; omission is an error.
             Declared provenance only, never verified or guessed.
+
+        idempotency_key: a new caller-generated UUIDv7 for this action;
+            retry the same key and arguments for up to three days from
+            creation. After expiry or store replacement, inspect current
+            state before choosing a new action.
 
     Returns: a confirmation with the correction id (needed to revert), the
     mode (retire/replace), and the replacement id when one was authored.
@@ -315,16 +321,11 @@ def supersede_memory(
                 ),
             ],
         }
-        # Mint the replacement fenced by `pending_winner_for` so a
-        # crash between this commit and the supersession below leaves it OUT of
-        # recall — the original stays the only visible record (the benign
-        # pre-correction state), never both. The fence names the target, so an
-        # uncommitted mint is never mistaken for a deliberate retire. The
-        # supersession commit (activate_winner) clears it in the SAME write that hides the
-        # target, so recall never sees the pair. A content-addressed retry re-finds
-        # this hidden record (exact-dup) and completes; because no replacement can
-        # ever surface before the target is hidden, the failure path below needs no
-        # orphan compensation.
+        # The pending marker identifies this correction's staged ownership,
+        # distinct from a deliberate retirement. The invocation coordinator
+        # keeps this mint, activation, target retirement and result in one
+        # private transaction. A failure rolls them back together; neither
+        # readers nor classification workers can observe a partial replacement.
         from daecore.memory.remember import RememberDisposition
 
         try:
@@ -379,17 +380,10 @@ def supersede_memory(
         return _failed(packet, 'correction_failed', str(e),
                        retryable=isinstance(e, StoreAccessBusyError))
 
-    # SQLCipher commits the canonical correction and its reference-only
-    # projection obligations atomically. Projection is derived and retryable.
-    wakeup_deferred = (get_context().notify_projection() is False)
-
-    from daecore.server.notices import tool_notices
-
     return _finish(packet,
                    outcome='replaced' if result['mode'] == 'replace' else 'retired',
                    correction_id=result['correction_id'], target_ids=[result['target_id']],
-                   memory_id=result.get('winner_id'),
-                   notices=tool_notices(['projection_wakeup_deferred'] if wakeup_deferred else []))
+                   memory_id=result.get('winner_id'))
 
 
 @mcp.tool(structured_output=False)
@@ -399,6 +393,7 @@ def merge_memories(
     new_content: str,
     correction_reason: str,
     model: str | None,
+    idempotency_key: str,
     citations: list[dict] | None = None,
     reason_citations: list[dict] | None = None,
     ctx: Context | None = None,
@@ -447,6 +442,11 @@ def merge_memories(
         model: the exact name of the model making this change, as the caller
             knows it, or null when unknown. Required; omission is an error.
             Declared provenance only, never verified or guessed.
+
+        idempotency_key: a new caller-generated UUIDv7 for this action;
+            retry the same key and arguments for up to three days from
+            creation. After expiry or store replacement, inspect current
+            state before choosing a new action.
 
     Returns: a confirmation with the correction id (needed to revert), the new
     consolidated memory id, and the merged target ids.
@@ -614,10 +614,8 @@ def merge_memories(
             ),
         ],
     }
-    # Fence the consolidated record so a crash between this mint and
-    # the merge commit leaves it OUT of recall — the targets stay the only visible
-    # records (benign pre-correction state), never both. The merge commit
-    # (activate_winner) flips it ACTIVE in the SAME write that hides the targets.
+    # The marker binds staged ownership to a target. The invocation transaction
+    # commits this mint, activation, all retirements and the result together.
     from daecore.memory.remember import RememberDisposition
 
     try:
@@ -668,13 +666,8 @@ def merge_memories(
         return _failed(packet, 'correction_failed', str(e),
                        retryable=isinstance(e, StoreAccessBusyError))
 
-    wakeup_deferred = (get_context().notify_projection() is False)
-
-    from daecore.server.notices import tool_notices
-
     return _finish(packet, outcome='merged', correction_id=result['correction_id'],
-                   target_ids=list(result['target_ids']), memory_id=result['winner_id'],
-                   notices=tool_notices(['projection_wakeup_deferred'] if wakeup_deferred else []))
+                   target_ids=list(result['target_ids']), memory_id=result['winner_id'])
 
 
 @mcp.tool(structured_output=False)
@@ -682,6 +675,7 @@ def merge_memories(
 def revert_correction(
     correction_id: str,
     model: str | None,
+    idempotency_key: str,
     reason: str | None = None,
     ctx: Context | None = None,
 ) -> CorrectionPacket:
@@ -692,7 +686,8 @@ def revert_correction(
     at correction time; if the correction authored a replacement, that
     replacement is retired from recall. A merge revert restores all its targets.
     Use the original correction id rather than writing the old content again.
-    A second revert of the same correction is refused. This cannot undo erasure
+    A new action to revert an already-reverted correction is refused; retrying
+    the original key returns its committed outcome. This cannot undo erasure
     or remove an additive annotation. A replacement that collapsed onto an
     existing memory survives the revert; only the citations that correction
     alone introduced are removed, and a citation history that no longer
@@ -706,6 +701,11 @@ def revert_correction(
         model: the exact name of the model making this change, as the caller
             knows it, or null when unknown. Required; omission is an error.
             Declared provenance only, never verified or guessed.
+
+        idempotency_key: a new caller-generated UUIDv7 for this action;
+            retry the same key and arguments for up to three days from
+            creation. After expiry or store replacement, inspect current
+            state before choosing a new action.
 
     Returns: a confirmation with the restored target ids and whether a
     replacement was retired.
@@ -761,14 +761,9 @@ def revert_correction(
                        retryable=isinstance(e, StoreAccessBusyError))
 
     restored_ids = result.get('target_ids') or [result['target_id']]
-    wakeup_deferred = (get_context().notify_projection() is False)
-
-    from daecore.server.notices import tool_notices
-
     return _finish(packet, outcome='reverted', restored=list(restored_ids),
                    retired=[result['winner_id']] if result.get('replacement_retired') else [],
-                   citations_removed=list(result.get('citations_removed') or []),
-                   notices=tool_notices(['projection_wakeup_deferred'] if wakeup_deferred else []))
+                   citations_removed=list(result.get('citations_removed') or []))
 
 
 @mcp.tool(structured_output=False)
@@ -777,6 +772,7 @@ def annotate_memory(
     target_memory_id: str,
     content: str | None,
     model: str | None,
+    idempotency_key: str,
     operation: str = 'add',
     annotation_event_id: str | None = None,
     annotation_revision: str | None = None,
@@ -820,6 +816,10 @@ def annotate_memory(
             knows it, or null when unknown. Required; omission is an error.
             Declared provenance only, never verified or guessed.
         operation: `add`, `edit`, or `withdraw`.
+        idempotency_key: a new caller-generated UUIDv7 for this action;
+            retry the same key and arguments for up to three days from
+            creation. After expiry or store replacement, inspect current
+            state before choosing a new action.
         annotation_event_id: the note's exact `evt_` pointer (edit/withdraw).
         annotation_revision: the note's current revision token (edit/withdraw).
         citations: optional evidence the note rests on, in the same shape as

@@ -50,6 +50,25 @@ def test_fresh_schema_is_exact_and_idempotent() -> None:
     validate_encrypted_schema(conn)
 
 
+@pytest.mark.parametrize('change', [
+    {'key_digest': None}, {'key_digest': ''}, {'created_ms': 1.5},
+    {'created_ms': 1 << 48}, {'outcome': ''}, {'result_json': '{}'},
+    {'result_json': '{"ok":true,"tool":"remember"}'},
+    {'result_json': '{"ok":true,"tool":"annotate_memory","outcome":"created"}'},
+])
+def test_mutation_result_rows_refuse_incomplete_identity_or_outcome(change):
+    conn = _connection()
+    init_encrypted_schema(conn)
+    row = dict(key_digest='a' * 64, intent_digest='b' * 64, operation='remember',
+               created_ms=1_800_000_000_000, outcome='created',
+               result_json='{"ok":true,"tool":"remember","outcome":"created"}')
+    row.update(change)
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute('INSERT INTO mutation_invocations (' + ','.join(row) + ') VALUES ('
+                     + ','.join('?' for _ in row) + ')', tuple(row.values()))
+    assert conn.execute('SELECT count(*) FROM mutation_invocations').fetchone()[0] == 0
+
+
 def test_records_table_matches_the_single_current_coordinate_schema() -> None:
     conn = _connection()
     init_encrypted_schema(conn)

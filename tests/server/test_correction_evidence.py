@@ -7,6 +7,7 @@ from contextlib import closing
 import pytest
 
 from daecore import storage
+from daecore.memory.invocations import new_mutation_key
 from daecore.server.lifecycle import get_context
 from daecore.server.tools import correction
 from daecore.storage import index_generations as gens
@@ -30,7 +31,7 @@ def test_an_absent_reference_never_schedules_an_index_build(correction_store, mo
     serving, store, target = correction_store
     builds = []
     monkeypatch.setattr(serving, 'rebuild', lambda: builds.append(True))
-    result = json.loads(text_of(correction.annotate_memory(target.id, 'A supporting note.', model='claude-test', citations=[{'target_id': corp_ref('missing')}])))
+    result = json.loads(text_of(correction.annotate_memory(target.id, 'A supporting note.', idempotency_key=new_mutation_key(), model='claude-test', citations=[{'target_id': corp_ref('missing')}])))
     serving.close()
     assert not builds, 'validating an exact reference started a full index build'
     assert result['ok'] is False and result['code'] == 'citation_lookup_failed'
@@ -80,7 +81,7 @@ def test_a_citation_list_reads_one_generation_and_reuses_duplicate_targets(corre
 
     monkeypatch.setattr(searcher, 'read_snapshot', counted)
     result = json.loads(text_of(correction.annotate_memory(
-        target.id, 'A note with several sources.', model='claude-test',
+        target.id, 'A note with several sources.', idempotency_key=new_mutation_key(), model='claude-test',
         citations=[{'target_id': ref} for ref in [*refs, refs[0]]],
     )))
     assert result['ok'] is True
@@ -126,7 +127,7 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
         return value
 
     monkeypatch.setattr(reference_module, 'resolve_evidence_reference', flip_between_reads)
-    result = json.loads(text_of(correction.annotate_memory(target.id, 'A supporting note.', model='claude-test', citations=[{'target_id': reference}])))
+    result = json.loads(text_of(correction.annotate_memory(target.id, 'A supporting note.', idempotency_key=new_mutation_key(), model='claude-test', citations=[{'target_id': reference}])))
     assert len(calls) >= 2, 'the retired reader was not retried'
     assert result['ok'] is retained
     if retained:

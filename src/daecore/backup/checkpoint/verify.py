@@ -474,7 +474,10 @@ def _canonical_project_row_count(conn: Any) -> int:
     total = 0
     for table in tables:
         quoted = '"' + table.replace('"', '""') + '"'
-        total += int(conn.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0])
+        # The provisioned zero clock is schema scaffolding. Once a request has
+        # advanced it, the watermark is irreplaceable even after result pruning.
+        predicate = ' WHERE checked_ms > 0 OR not_before_ms > 0' if table == 'mutation_invocation_clock' else ''
+        total += int(conn.execute(f"SELECT COUNT(*) FROM {quoted}{predicate}").fetchone()[0])
     return total
 
 

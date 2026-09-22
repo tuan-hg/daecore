@@ -20,9 +20,9 @@ from daecore.server.attribution import (
     declared_model,
     extract_agent_attribution,
     memory_producer_id,
-    request_cwd,
 )
 from daecore.server.lifecycle import get_context
+from daecore.server.mutations import mutation_workspace
 from daecore.server.packets import (
     CitationsPacket,
     PendingToolResult,
@@ -30,7 +30,6 @@ from daecore.server.packets import (
     citations_packet,
     remember_packet,
 )
-from daecore.server.scoping import resolve_request_workspace
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._evidence import corpus_citation_resolver
 
@@ -50,6 +49,7 @@ def _remember_failed(code: str, text: str, *, retryable: bool = False):
 def remember(
     content: str,
     model: str | None,
+    idempotency_key: str,
     citations: list[dict] | None = None,
     ctx: Context | None = None,
 ) -> RememberPacket:
@@ -89,6 +89,10 @@ def remember(
             caller knows it, or null when it cannot be determined. Required;
             omission is an error. Declared provenance only, never verified
             or guessed.
+        idempotency_key: a new caller-generated UUIDv7 for this intended
+            action. Retry the same key and arguments after a lost response;
+            it expires three days after creation. After expiry or store
+            replacement, inspect current state before choosing a new action.
         citations: optional evidence the body rests on, as objects with
             `target_id` (an exact `mem_`, `imp_`, or `corp_` id) and optional
             `source_quote` / `target_quote`, each an exact passage that occurs
@@ -125,9 +129,7 @@ def remember(
     # -- at drain time, or from a shared pointer -- attributes the write to
     # whichever session happened to run last. A request whose directory names
     # no registered workspace stores the memory unattributed, visibly.
-    _request_cwd = request_cwd(ctx)
-    _scope = resolve_request_workspace(cwd=_request_cwd)
-    resolved_workspace_id = _scope.workspace_id if _scope.resolved else None
+    resolved_workspace_id = mutation_workspace(ctx)
 
     store = get_context().memory_store()
     prepared = prepare_memory_action(
@@ -164,18 +166,6 @@ def remember(
                                 retryable=isinstance(e, StoreAccessBusyError))
     except (TypeError, ValueError) as e:
         return _remember_failed('invalid_request', f"ERROR: {e}")
-
-    try:
-        wakeup_deferred = get_context().notify_projection() is False
-    except Exception:  # noqa: BLE001 -- wakeup failure cannot undo a durable commit
-        wakeup_deferred = True
-    if wakeup_deferred:
-        from dataclasses import replace
-
-        outcome = replace(
-            outcome,
-            warnings=(*outcome.warnings, 'projection_wakeup_deferred'),
-        )
 
     return _remember_result(outcome)
 
@@ -222,6 +212,7 @@ def update_citations(
     id: str,
     citations_revision: str,
     model: str | None,
+    idempotency_key: str,
     add: list[dict] | None = None,
     remove: list[str] | None = None,
     ctx: Context | None = None,
@@ -238,10 +229,14 @@ def update_citations(
         id: the exact `mem_` id of the current owned memory.
         citations_revision: the token inspect (or the last write) returned
             for this memory's citation set. A stale token refuses with a
-            retry hint; an identical retry of an already applied change
-            returns the earlier result instead of writing again.
+            retry hint unless the requested change is already applied.
+            Retrying the original idempotency_key returns its committed outcome.
         model: the exact name of the model making this change, or null
             when unknown. Required; omission is an error.
+        idempotency_key: a new caller-generated UUIDv7 for this action;
+            retry the same key and arguments for up to three days from
+            creation. After expiry or store replacement, inspect current
+            state before choosing a new action.
         add: citation objects with `target_id` and optional `source_quote`
             / `target_quote`, each an exact passage occurring once.
         remove: active `edge_` ids of this memory's citations to retract.

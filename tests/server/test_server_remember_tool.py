@@ -11,6 +11,7 @@ import pytest
 from daecore import paths, storage
 from daecore.memory.access_lock import StoreAccessBusyError
 from daecore.memory.coordinates import Attention
+from daecore.memory.invocations import new_mutation_key
 from daecore.memory.lifecycle import TierMode
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.server.lifecycle import get_context
@@ -30,7 +31,7 @@ def server():
 
 def write(content, name='claude-code'):
     ctx, _ = request_context(name)
-    return json.loads(text_of(memory.remember(content, model='claude-test', ctx=ctx)))
+    return json.loads(text_of(memory.remember(content, idempotency_key=new_mutation_key(), model='claude-test', ctx=ctx)))
 
 
 def test_remember_is_registered_and_describes_the_current_contract(server):
@@ -163,7 +164,7 @@ def test_local_write_clock_refusal_is_explicit_and_leaves_no_partial_records(ope
     future = utc_now() + timedelta(hours=1)
     target = store.remember('A claim written under a future clock.', now=future).record
     peer = store.remember('An independent retained claim.', now=future).record
-    kwargs = {'model': 'test-model'}
+    kwargs = {'idempotency_key': new_mutation_key(), 'model': 'test-model'}
     if operation == 'remember':
         tool, kwargs = memory.remember, {**kwargs, 'content': target.content}
     elif operation == 'annotate':
@@ -189,7 +190,7 @@ def test_local_write_clock_refusal_is_explicit_and_leaves_no_partial_records(ope
 
 @pytest.mark.parametrize('operation', ['supersede', 'merge'])
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_replacement_classification_between_commits_does_not_look_like_clock_skew(monkeypatch, operation):
+def test_replacement_classification_cannot_start_before_the_final_commit(monkeypatch, operation):
     from daecore.server.tools import correction
     from tests._helpers.classification import FakeClassifier
 
@@ -198,15 +199,18 @@ def test_replacement_classification_between_commits_does_not_look_like_clock_ske
     peer = store.remember('Another observation.').record
     remember = store.remember
 
-    def remember_then_classify(*args, **kwargs):
+    def remember_then_check_worker(*args, **kwargs):
         result = remember(*args, **kwargs)
-        stage = next(item for item in store.backend.pending_projection()
-                     if item.record_id == result.record.id and item.op == 'classify')
-        assert store.complete_classification(stage, FakeClassifier().classify(result.record.content)) == 'stamped'
+        # The former gap between mint and correction is now one uncommitted
+        # transaction. The actual worker has its own connection and cannot
+        # observe or classify that replacement until the outcome commits.
+        with closing(store.backend.projection_worker_backend()) as worker:
+            assert worker.get_record(result.record.id) is None
+            assert result.record.id not in {item.record_id for item in worker.pending_projection()}
         return result
 
-    monkeypatch.setattr(store, 'remember', remember_then_classify)
-    kwargs = {'model': 'test-model', 'correction_reason': 'Correct the observations.',
+    monkeypatch.setattr(store, 'remember', remember_then_check_worker)
+    kwargs = {'idempotency_key': new_mutation_key(), 'model': 'test-model', 'correction_reason': 'Correct the observations.',
               'new_content': 'A corrected observation.'}
     if operation == 'supersede':
         result = correction.supersede_memory(target_memory_id=target.id, **kwargs)
@@ -216,3 +220,7 @@ def test_replacement_classification_between_commits_does_not_look_like_clock_ske
     assert packet['ok'], packet
     assert store.get(packet['id']).is_current
     assert not store.get(target.id).is_current
+    stage = next(item for item in store.backend.pending_projection()
+                 if item.record_id == packet['id'] and item.op == 'classify')
+    record = store.get(packet['id'])
+    assert store.complete_classification(stage, FakeClassifier().classify(record.content)) == 'stamped'

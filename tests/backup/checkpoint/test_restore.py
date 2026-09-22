@@ -129,6 +129,53 @@ def test_empty_checkpoint_restore_needs_no_registry_or_derived_index(tmp_path) -
     assert result.index_chunk_count == 0
 
 
+@pytest.mark.parametrize('empty_checkpoint', [False, True])
+def test_restore_fences_requests_newer_than_the_checkpoint_even_with_a_backward_clock(
+    tmp_path, monkeypatch, empty_checkpoint,
+):
+    from contextlib import closing
+
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint import restore as restore_module
+    from daecore.memory.invocations import MutationInvocation, MutationRetryError, new_mutation_key
+    from daecore.memory.store import MemoryStore
+    from daecore.security.key_material import derive_memory_key
+
+    source, destination, checkpoint = (tmp_path / name for name in ('source', 'destination', 'checkpoint'))
+    config = _config(destination)
+    with _canonical_mutation():
+        if not empty_checkpoint:
+            _seed_project(source, 'checkpoint', 'The retained checkpoint claim.')
+        CanonicalCheckpointEngine(source, MASTER_KEY).create_explicit(checkpoint)
+        _share_home_identity(source, destination)
+        _seed_governed_state(destination)
+        monkeypatch.setattr('time.time_ns', lambda: (1_800_000_000_100) * 1_000_000)
+        old_key = new_mutation_key()
+        arguments = {'content': 'The request that committed after the checkpoint.'}
+        with closing(MemoryStore(config, encryption_key=derive_memory_key(MASTER_KEY))) as store:
+            with MutationInvocation(store, old_key, 'remember', arguments) as invocation:
+                record = store.remember(arguments['content']).record
+                invocation.complete({'tool': 'remember', 'outcome': 'created', 'ok': True,
+                                     'duration_ms': 0.0, 'id': record.id}, [record.id])
+
+    monkeypatch.setattr('time.time_ns', lambda: (1_800_000_000_050) * 1_000_000)
+    # Derived-index rebuilding has its own existing restore proofs; this test
+    # keeps the actual plan, replacement, retry fence and reopen verification.
+    monkeypatch.setattr(restore_module, '_rebuild_derived_index', lambda *_args, **_kw: 0)
+    _restore(CanonicalCheckpointEngine(destination, MASTER_KEY), config, checkpoint)
+
+    with _canonical_mutation(), closing(MemoryStore(config, encryption_key=derive_memory_key(MASTER_KEY), create=False)) as store:
+        assert store.get(record.id) is None
+        assert store.backend.mutation_retry_watermark() == 1_800_000_000_100
+        monkeypatch.setattr('time.time_ns', lambda: (1_800_000_000_101) * 1_000_000)
+        with pytest.raises(MutationRetryError) as refused:
+            with MutationInvocation(store, old_key, 'remember', arguments):
+                pytest.fail('a restored older ledger cannot readmit the old request')
+        assert refused.value.code == 'idempotency_key_invalidated'
+        with MutationInvocation(store, new_mutation_key(), 'remember', arguments) as fresh:
+            assert fresh.replay is None
+
+
 def test_an_empty_checkpoint_declares_that_it_would_leave_nothing(tmp_path) -> None:
     """The one case where "replace" and "erase" are the same act, said plainly.
 

@@ -6,6 +6,17 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: durable retries for memory writes (2026-09-22).** All six
+  memory-writing MCP tools require a caller-generated UUIDv7 `idempotency_key`,
+  valid for three days from creation. A retry returns the original committed
+  outcome without repeating events or lifecycle effects. Staged corrections and
+  their outcome commit together. Replay preserves original attribution,
+  discloses changed availability and withholds erased or inaccessible
+  identifiers. Clock reversal, result pruning and store replacement cannot make
+  an old key a new request. The relay continues to avoid automatic replay after
+  ambiguous delivery. Retry records extend canonical store schema 14, which
+  requires the planned external conversion before installation.
+
 - **Changed: source evidence has an explicit repair path (2026-09-22).**
   Recall and exact inspection describe corpus excerpts as indexed snapshots.
   Inspection returns the complete stored path and, when available, its

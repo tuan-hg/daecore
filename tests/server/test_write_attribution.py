@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
+from daecore.memory.invocations import new_mutation_key
 from daecore.memory.schema import memory_id
 from daecore.server.attribution import (
     InvalidModelDeclaration,
@@ -94,7 +95,7 @@ def test_an_invalid_model_declaration_refuses_before_any_write(tools, bad) -> No
         'revert_correction': dict(correction_id='corr_' + 'f' * 64),
     }
     for name, kwargs in calls.items():
-        packet = _packet(tools[name].fn(model=bad, ctx=None, **kwargs))
+        packet = _packet(tools[name].fn(idempotency_key=new_mutation_key(), model=bad, ctx=None, **kwargs))
         assert packet['ok'] is False and packet['outcome'] == 'refused', (name, packet)
         assert packet['code'] == 'invalid_model' and packet['error'], (name, packet)
     assert len(store.list_events()) == events_before
@@ -107,21 +108,21 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
     store = serving_context().memory_store()
     ctx = _codex_ctx()
 
-    created = _packet(tools['remember'].fn(content='the pool size is eight', model='claude-test', ctx=ctx))
+    created = _packet(tools['remember'].fn(idempotency_key=new_mutation_key(), content='the pool size is eight', model='claude-test', ctx=ctx))
     record_id = created['id']
     creation = _events(store, record_id, 'created')[-1].metadata
     assert creation['client'] == 'codex' and creation['model'] == 'claude-test'
     assert isinstance(creation['session'], str) and creation['session']
 
     # An exact duplicate reaffirms; the contributor is recorded, the creator kept.
-    _packet(tools['remember'].fn(content='the pool size is eight', model='gpt-test', ctx=ctx))
+    _packet(tools['remember'].fn(idempotency_key=new_mutation_key(), content='the pool size is eight', model='gpt-test', ctx=ctx))
     reaffirmed = _events(store, record_id, 'reaffirmed')[-1].metadata
     assert reaffirmed == {'client': 'codex', 'model': 'gpt-test', 'session': creation['session']}
     assert _events(store, record_id, 'created')[-1].metadata['model'] == 'claude-test'
 
     # A caller without a client and with an unknown model stores null, not a placeholder.
     noted = _packet(tools['annotate_memory'].fn(
-        target_memory_id=record_id, content='Checked on the cluster.', model=None, ctx=None,
+        idempotency_key=new_mutation_key(), target_memory_id=record_id, content='Checked on the cluster.', model=None, ctx=None,
     ))
     assert noted['ok'] and noted['id'] == record_id
     annotated = _events(store, record_id, 'annotated')[-1].metadata
@@ -132,7 +133,7 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
     assert 'unknown' not in json.dumps(note) and 'host-agent' not in json.dumps(note)
 
     replaced = _packet(tools['supersede_memory'].fn(
-        target_memory_id=record_id, correction_reason='the pool grew',
+        idempotency_key=new_mutation_key(), target_memory_id=record_id, correction_reason='the pool grew',
         new_content='the pool size is ten', model='claude-test', ctx=ctx,
     ))
     assert replaced['ok']
@@ -147,7 +148,7 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
     assert superseded_entry['action'] == 'superseded' and superseded_entry['client'] == 'codex'
 
     reverted = _packet(tools['revert_correction'].fn(
-        correction_id=replaced['correction_id'], model='claude-test', ctx=None,
+        idempotency_key=new_mutation_key(), correction_id=replaced['correction_id'], model='claude-test', ctx=None,
     ))
     assert reverted['ok']
     undo = _events(store, record_id, 'correction_reverted')[-1].metadata
@@ -165,11 +166,11 @@ def test_non_mcp_writes_keep_unknown_attribution_null(tools) -> None:
 def test_near_duplicate_records_the_contributor_on_the_retained_memory(tools) -> None:
     store = serving_context().memory_store()
     ctx = _codex_ctx()
-    created = _packet(tools['remember'].fn(content='The connection pool has eight slots.', model='creator', ctx=ctx))
+    created = _packet(tools['remember'].fn(idempotency_key=new_mutation_key(), content='The connection pool has eight slots.', model='creator', ctx=ctx))
     record_id = created['id']
     store.configure_near_duplicate_probe(threshold=0.94, probe=lambda _content: (record_id, 0.99))
 
-    repeated = _packet(tools['remember'].fn(content='Eight slots are available in the pool.', model='contributor', ctx=ctx))
+    repeated = _packet(tools['remember'].fn(idempotency_key=new_mutation_key(), content='Eight slots are available in the pool.', model='contributor', ctx=ctx))
 
     assert repeated['outcome'] == 'near_duplicate' and repeated['id'] == record_id
     event = _events(store, record_id, 'reinforced')[-1]
@@ -182,11 +183,11 @@ def test_near_duplicate_records_the_contributor_on_the_retained_memory(tools) ->
 def test_merge_and_revert_keep_their_own_attribution_on_every_target(tools) -> None:
     store = serving_context().memory_store()
     ctx = _codex_ctx()
-    ids = [_packet(tools['remember'].fn(content=body, model='creator', ctx=ctx))['id']
+    ids = [_packet(tools['remember'].fn(idempotency_key=new_mutation_key(), content=body, model='creator', ctx=ctx))['id']
            for body in ('Pool size is eight.', 'Pool maximum is eight.')]
 
     merged = _packet(tools['merge_memories'].fn(
-        target_memory_ids=ids, new_content='The pool allows eight connections.',
+        idempotency_key=new_mutation_key(), target_memory_ids=ids, new_content='The pool allows eight connections.',
         correction_reason='Combine duplicate facts.', model='merger', ctx=ctx,
     ))
 
@@ -198,7 +199,7 @@ def test_merge_and_revert_keep_their_own_attribution_on_every_target(tools) -> N
         assert _events(store, record_id, 'created')[-1].metadata['model'] == 'creator'
 
     reverted = _packet(tools['revert_correction'].fn(
-        correction_id=merged['correction_id'], model='reviewer', ctx=None,
+        idempotency_key=new_mutation_key(), correction_id=merged['correction_id'], model='reviewer', ctx=None,
     ))
 
     assert reverted['ok'], reverted

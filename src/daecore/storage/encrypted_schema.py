@@ -19,6 +19,7 @@ from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.sqlite_identity import sql_contract_tokens
+from daecore.storage.invocation_schema import INVOCATION_INDEX_DDL, INVOCATION_TABLES
 from daecore.storage.query_projection import (
     EVENT_ACTIVITY_DDL,
     QUERY_DDL,
@@ -459,11 +460,13 @@ CURRENT_DDL = (
     MIRROR_RECONCILE_STATE_DDL,
     DURABLE_REFERENCE_INDEX_DDL,
     RUNTIME_STATE_DDL,
+    *INVOCATION_TABLES.values(),
     *QUERY_DDL,
 )
 
 INDEX_DDL = (
     *QUERY_INDEX_DDL,
+    *INVOCATION_INDEX_DDL,
     "CREATE INDEX IF NOT EXISTS idx_records_origin ON records(origin, origin_subtype)",
     "CREATE INDEX IF NOT EXISTS idx_records_superseded_by ON records(superseded_by)",
     "CREATE INDEX IF NOT EXISTS idx_events_record_id ON events(record_id, event_type)",
@@ -499,6 +502,7 @@ EXPECTED_ENCRYPTED_TABLES = frozenset(
         "mirror_reconcile_state",
         "durable_reference_index",
         "runtime_state",
+        *INVOCATION_TABLES,
         *QUERY_TABLES,
     }
 )
@@ -646,6 +650,7 @@ def validate_encrypted_schema(conn: Any) -> None:
     # the defense behind it, so a store stamped current cannot smuggle one
     # unconstrained identity table past a records-only comparison.
     checked_contracts = (
+        *((name, ddl.replace('IF NOT EXISTS ', '', 1)) for name, ddl in INVOCATION_TABLES.items()),
         ("records", records_ddl(if_not_exists=False)),
         ("events", events_ddl(if_not_exists=False)),
         ("records_fts", RECORDS_FTS_DDL.replace('IF NOT EXISTS ', '', 1)),
@@ -685,6 +690,8 @@ def validate_encrypted_schema(conn: Any) -> None:
                 "contract"
             )
     expected_indexes = EXPECTED_ENCRYPTED_INDEXES
+    if conn.execute('SELECT count(*) FROM mutation_invocation_clock').fetchone()[0] != 1:
+        raise EncryptedSchemaMismatchError('encrypted store is missing its mutation retry admission clock')
     missing_indexes = sorted(expected_indexes - indexes)
     if missing_indexes:
         raise EncryptedSchemaMismatchError(
@@ -734,6 +741,7 @@ def init_encrypted_schema(conn: Any) -> None:
         cur.execute(statement)
     for statement in INDEX_DDL:
         cur.execute(statement)
+    cur.execute('INSERT INTO mutation_invocation_clock(singleton, checked_ms, not_before_ms) VALUES (1,0,0)')
     cur.execute(
         "INSERT INTO daecore_meta(key, value) VALUES (?, ?)",
         ("encrypted_schema_version", str(ENCRYPTED_SCHEMA_VERSION)),
