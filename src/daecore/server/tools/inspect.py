@@ -44,10 +44,14 @@ def inspect(
     the newest retained delivered-query occurrences with final visible rank,
     exact total count, and explicit truncation disclosure.
 
-    **Source projections** return only the exact current chunk, its source
-    path and section, source/projection/content identities, content hash, and
-    current surrounding source context. Daecore keeps no source revision
-    chain, so none is returned or implied.
+    **Source projections** return the indexed chunk, its complete stored source
+    path and section, available workspace location, source/projection/content
+    identities, content hash, and surrounding indexed context. This reads the
+    same source snapshot as recall, not the actual current file. Its dates and
+    hashes establish neither current source equality nor truth. When currency
+    or a conflict matters, use the host's source-access tools. Correct `corp_`
+    claims at the source within existing authority; if blocked, report the
+    unresolved conflict. Daecore keeps no source revision chain.
 
     **Stale ids fail explicitly.** An id the current serving state no longer
     carries returns a stale result asking for a fresh recall; similar content

@@ -251,10 +251,15 @@ def present_evidence(item: dict, rank: int | str, focus: str) -> PresentedEviden
             continue
         value = item.get(field)
         if value:
-            value = ' '.join(str(value).split())
+            # A path is a locator: collapsing whitespace or adding an ellipsis
+            # can name a different file. Exact inspection retains the complete
+            # path when the compact recall label cannot fit.
+            value = str(value) if field == 'source_path' else ' '.join(str(value).split())
             if len(value) > limit:
-                value = value[:limit - 1] + '…'
                 result['metadata_omitted'] = True
+                if field == 'source_path':
+                    continue
+                value = value[:limit - 1] + '…'
             result[field] = value
     corroborated = item.get('corroboration_count')
     if isinstance(corroborated, int) and corroborated > 1:

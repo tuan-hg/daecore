@@ -59,6 +59,10 @@ def test_policy_owns_only_durable_cross_capability_rules() -> None:
         "additive note suffices",
         "never use a note to keep a wrong or stale core claim active",
         "Imported memory may receive a note",
+        "Source retrieval and exact evidence reads use indexed snapshots",
+        "use the host's source-access tools",
+        "preserving sealed history",
+        "report the unresolved conflict and blocker",
         "no "
         "MCP tool schedules, executes, or undoes it",
         "suggest the exact "

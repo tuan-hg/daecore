@@ -579,6 +579,27 @@ def _execute_search(
     )
 
 
+def _inspection_workspace_root(config, workspace_id: str | None) -> str | None:
+    """Resolve a stored relative source path's base without probing source files.
+
+    Never borrow the daemon's working directory for a different workspace.
+    The root is registered location metadata, not a freshness or access claim.
+    """
+    if not getattr(config, 'is_global', False):
+        if (getattr(config, 'workspace_id', None) or None) != (workspace_id or None):
+            return None
+        root = getattr(config, 'repo_root', None)
+        return str(root) if root is not None else None
+    if not workspace_id:
+        return None
+    from daecore.workspace.registry import load_registry
+
+    workspace = load_registry().get(workspace_id)
+    if workspace is None or workspace.disabled or workspace.availability != 'available':
+        return None
+    return workspace.root_path
+
+
 def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
     """Resolve one exact typed reference without models, logs, or mutation."""
     if request.mode != 'inspect':
@@ -622,6 +643,11 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
             include_bodies=request.include_bodies,
             cursor=request.cursor,
         )
+        if parsed.kind is EvidenceKind.CORPUS:
+            occurrence = payload['occurrence']
+            occurrence['workspace_root'] = _inspection_workspace_root(
+                config, occurrence.get('workspace_id'),
+            )
     response = RetrievalResponse.success_inspection(request, payload)
     return RetrievalExecution(
         request=request,

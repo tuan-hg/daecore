@@ -106,7 +106,17 @@ AGENT_USE_POLICY = AgentUsePolicy(
             "a correct memory when an additive note suffices, and never use a note "
             "to keep a wrong or stale core claim active. Imported memory may receive "
             "a note, but its source-owned content cannot be replaced; corpus evidence "
-            "changes at its source. Do not apply owned-memory lifecycle actions to "
+            "changes at its source. Source retrieval and exact evidence reads use "
+            "indexed snapshots, not the current files. When currency or conflicting evidence "
+            "matters, use the host's source-access tools to check the actual source. "
+            "If the source already changed, rely on its current content; sync indexes "
+            "it automatically. If the source claim is wrong, repair its authoritative "
+            "location within existing task authorization, preserving sealed history, "
+            "and verify the edit itself; recall may briefly show the older snapshot. "
+            "If access or "
+            "ownership blocks repair, report the unresolved conflict and blocker; "
+            "do not rely on the disputed claim or claim it was fixed. Do not apply "
+            "owned-memory lifecycle actions to "
             "corpus or imported evidence. Each memory tool description owns the exact "
             "action boundary.",
         ),

@@ -261,6 +261,12 @@ through their dedicated source writers.
   together with the exact event its deadline runs from, and the typed events
   on that revision. An id the serving state no longer carries fails
   explicitly rather than substituting similar text.
+  Corpus inspection reads the same indexed snapshot as recall. When currency
+  or conflicting evidence matters, use the returned source path and workspace
+  location with the host's source-access tools to check the actual source.
+  Repair source claims only within existing authority; if blocked, report the
+  unresolved conflict and avoid relying on the disputed claim. Verify a source
+  edit by reading the file; sync indexes the change automatically.
 - `remember(content, model, citations?)` —
   write reusable generated memory under the Daecore home. Content is
   free-form; a classifier stamps the facet set

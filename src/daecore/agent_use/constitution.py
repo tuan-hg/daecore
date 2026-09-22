@@ -34,9 +34,9 @@ PROCEDURE_SENTENCES: tuple[str, ...] = (
     "confident; reuse evidence already available.",
     "When a durable decision or reusable finding is settled, store it in "
     "Daecore with its reason, one entry per insight, while working.",
-    "When a recalled memory needs updating, correct it in Daecore: replace or "
-    "retire wrong claims, merge true duplicates, or annotate a still-correct "
-    "claim; never add a contradicting record.",
+    "Correct recalled evidence when needed: replace or retire wrong owned "
+    "memory, merge true duplicates, annotate a still-correct memory, or repair "
+    "its source within existing authority; never add a contradicting record.",
 )
 PROCEDURE_EXCLUSIONS = (
     "Session start performs no retrieval; a self-contained trivial task or "
@@ -63,11 +63,12 @@ whole longitudinal system.
   past decisions. Host-native notes can orient the task; they do not prove
   that relevant Daecore evidence was consulted or is absent.
 - When a durable decision or reusable finding is settled, store it in
-  Daecore with its reason, one entry per insight, while working. When a
-  recalled memory needs updating, correct it in Daecore: replace or retire
-  wrong claims, merge true duplicates, or annotate a still-correct claim;
-  never add a contradicting record. Do this without waiting for the user to
-  name Daecore; when an operation is unavailable or needs the user's choice,
+  Daecore with its reason, one entry per insight, while working. Correct
+  recalled evidence when needed: replace or retire wrong owned memory, merge
+  true duplicates, annotate a still-correct memory, or repair its source
+  within existing authority; never add a contradicting record. Do this
+  without waiting for the user to name Daecore; when an operation is
+  unavailable or needs the user's choice,
   say briefly what would help. Nothing is stored when no durable reusable
   information changed.
 - Session start performs no retrieval; a self-contained trivial task or

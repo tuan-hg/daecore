@@ -199,7 +199,8 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
 
         self.assertEqual(json.loads(result)['outcome'], 'refused')
         self.assertIn('corpus evidence', result)
-        self.assertIn('editing its source', result)
+        self.assertIn('read the actual source', result)
+        self.assertIn('existing authorization', result)
         self.assertEqual(
             self._fresh_store().list_records(include_inactive=True),
             before,

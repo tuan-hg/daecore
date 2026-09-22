@@ -563,6 +563,9 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
         'expanded_bodies': {related: bodies[1]},
         'context': {'parent_excerpt': bodies[2], 'siblings': [{'id': sibling, 'excerpt': bodies[3]}]},
     }
+    if field == 'occurrence':
+        payload['source_note'] = 'An indexed snapshot; use host tools to check the actual source.'
+        payload[field].update(source_path='docs/two  spaces.md', workspace_root='C:/work/one')
     before = deepcopy(payload)
     result = inspection_result(outcome='served', duration_ms=0., inspection=payload).serialize(time.perf_counter())
     packet = _checked(harness['inspect'], result, tool='inspect')
@@ -573,6 +576,10 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
     assert details['expanded_bodies'][related] == bodies[1]
     assert details['context']['siblings'][0]['id'] == sibling
     assert details[field]['content'] == bodies[0]
+    if field == 'occurrence':
+        assert details['source_note'] == payload['source_note']
+        assert details[field]['source_path'] == 'docs/two  spaces.md'
+        assert details[field]['workspace_root'] == 'C:/work/one'
     assert details['context']['parent_excerpt'] == bodies[2]
     for body in bodies:
         assert _text(result).count(json.dumps(body, ensure_ascii=False)[1:-1]) == 1

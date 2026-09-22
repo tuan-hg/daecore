@@ -623,6 +623,15 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
             'source projection — the source owns any history; Daecore keeps '
             'only the current projection'
         ),
+        'source_note': (
+            'This is the indexed snapshot, not a read of the current source. '
+            'Use the stored source path and its workspace location with the host\'s '
+            'source-access tools when currency or conflicting evidence matters. '
+            'If a relative path has no workspace location, resolve its base explicitly; '
+            'do not assume the current directory. '
+            'Correct the source only within existing authority; if access or ownership '
+            'blocks repair, report the unresolved conflict. An unchanged source can still be wrong.'
+        ),
     }
 
 

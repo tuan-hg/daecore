@@ -56,7 +56,9 @@ def test_constitution_states_the_required_relationship() -> None:
     assert "before asking the user to reconstruct past decisions" in flat
     assert "durable decision or reusable finding is settled" in flat
     assert "store it in Daecore with its reason, one entry per insight" in flat
-    assert "correct it in Daecore" in flat
+    assert "Correct recalled evidence when needed" in flat
+    assert "replace or retire wrong owned memory" in flat
+    assert "repair its source within existing authority" in flat
     assert "one entry per insight, while working" in flat
     assert "never add a contradicting record" in flat
     assert "without waiting for the user to name Daecore" in flat

@@ -120,6 +120,15 @@ def recall(
     and is not a reason by itself to search other projects. Dormant memory
     remains searchable; age and return-credit labels do not establish truth.
 
+    Source excerpts are indexed snapshots, not live source reads. When currency
+    or conflicting evidence matters, read the actual source with the host's file,
+    browser or connector tools. Use `inspect(id)` only if more location or indexed
+    context is needed; inspecting the same snapshot does not verify freshness.
+    A `corp_` claim is corrected at its source, within existing task authority.
+    If the source already changed, rely on its current content; sync indexes it
+    automatically. If repair is blocked, report the conflict and blocker instead
+    of relying on the disputed claim or claiming a correction succeeded.
+
     Args:
         query: one short natural-language evidence question, such as "Why was
             this retry limit chosen?" Include a known condition when it matters;

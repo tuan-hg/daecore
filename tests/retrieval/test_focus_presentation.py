@@ -179,6 +179,34 @@ def test_passing_items_do_not_carry_a_false_quality_label():
     assert all('below_relevance_threshold' not in item and 'best_available' not in item
                for item in packet['items'])
 
+
+@pytest.mark.parametrize('path', ['docs/two  spaces/\u0111\u01b0\u1eddng.md', 'x' * 160, 'x' * 161])
+def test_source_path_is_an_exact_locator_or_omitted(path):
+    source = atom(1)
+    source['source_path'] = path
+    packet = packaged(compose([source], 'general'))
+    item = packet['items'][0]
+    assert item['content'] == source['text']
+    if len(path) <= 160:
+        assert item['source_path'] == path
+    else:
+        assert 'source_path' not in item
+        assert item['metadata_omitted']
+        assert 'inspect(id)' in packet['inspection_hint']
+    assert 'indexed snapshots' in packet['evidence_policy']
+    assert 'existing authority' in packet['evidence_policy']
+
+
+def test_owned_only_recall_does_not_invent_a_source_repair_need():
+    owned = atom(1)
+    owned.update(chunk_id=None, memory_id=mem_ref('owned-only'), kind='owned_memory',
+                 channel='memory', source_path=None)
+    packet = packaged(compose([owned], 'general'))
+    assert 'verified truth' in packet['evidence_policy']
+    assert 'Source excerpts' not in packet['evidence_policy']
+    assert packet['items'][0]['content'] == owned['text']
+
+
 @pytest.mark.parametrize('focus', FOCUS_VALUES)
 def test_metadata_budget_counts_the_serialized_package_for_every_focus(focus):
     items = [atom(i, *FOCUS_VALUES[1:]) for i in range(20)]

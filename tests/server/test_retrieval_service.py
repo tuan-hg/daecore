@@ -101,6 +101,45 @@ def test_corpus_inspection_never_constructs_the_active_searcher(monkeypatch) -> 
     assert response.inspection['id'] == reference
 
 
+@pytest.mark.parametrize(('global_config', 'row_workspace', 'registered', 'expected'), [
+    (False, 'local', None, '/work/local'),
+    (False, 'other', None, None),
+    (True, 'other', 'available', '/work/other'),
+    (True, 'other', 'disabled', None),
+    (True, 'other', None, None),
+])
+def test_corpus_inspection_routes_relative_paths_to_their_own_workspace(
+    monkeypatch, global_config, row_workspace, registered, expected,
+):
+    from daecore.server.search import service
+    from daecore.workspace.registry import Registry, WorkspaceEntry
+
+    reference = corp_ref('workspace-source-route')
+    monkeypatch.setattr(get_context(), 'config', lambda: SimpleNamespace(
+        index_path='missing-index', is_global=global_config,
+        repo_root='/work/local', workspace_id='local',
+    ))
+    registry = Registry(workspaces=(WorkspaceEntry(
+        workspace_id='other', display_name='Other', root_path='/work/other',
+        disabled=registered == 'disabled', availability='available',
+    ),) if registered else ())
+    monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: registry)
+    monkeypatch.setattr('daecore.storage.index_generations.index_exists', lambda _path: False)
+    # The persisted occurrence is the input to location enrichment. Keep the
+    # registry resolver and response validation real; no source file is read.
+    monkeypatch.setattr('daecore.memory.evidence_inspection.inspect_evidence', lambda value, **_kw: {
+        'schema_version': INSPECTION_SCHEMA_VERSION, 'kind': 'evidence_inspection',
+        'id': value, 'lane': 'source_projection', 'context': {},
+        'occurrence': {'id': value, 'source_path': 'docs/same.md', 'workspace_id': row_workspace},
+    })
+
+    response = service.execute_inspection(RetrievalRequest.inspect(reference)).response
+
+    assert response.ok
+    assert response.inspection['occurrence']['source_path'] == 'docs/same.md'
+    assert response.inspection['occurrence']['workspace_root'] == expected
+
+
 @pytest.mark.parametrize('result_type', [None, 'memory'])
 def test_index_failure_keeps_pending_write_without_a_store_scan(
     tmp_path, monkeypatch, canonical_store_authority, result_type,

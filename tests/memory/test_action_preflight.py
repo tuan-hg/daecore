@@ -26,6 +26,7 @@ from daecore.memory.correction import (
 from daecore.memory.remember import RememberDisposition, RememberWriteResult
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now as _utc_now
+from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._helpers.memory_state import set_exact_record_state
 
 
@@ -65,6 +66,28 @@ def test_unknown_action_fails_closed_with_typed_refusal(tmp_path: Path) -> None:
 
     assert result.code == "action_preflight.unknown_action"
     assert result.as_text().startswith("REFUSED [action_preflight.unknown_action]")
+
+
+@pytest.mark.parametrize('intent', [MemoryActionIntent.ANNOTATE, MemoryActionIntent.SUPERSEDE,
+                                   MemoryActionIntent.MERGE])
+def test_corpus_mutation_refusal_gives_the_source_repair_route_before_store_access(intent):
+    class UnreadStore:
+        def get(self, _id):
+            raise AssertionError('a corpus namespace refusal must precede store access')
+
+    targets = [corp_ref('outdated-source')]
+    if intent is MemoryActionIntent.MERGE:
+        targets.append(mem_ref('other'))
+    result = _refusal(prepare_memory_action(
+        intent, store=UnreadStore(), target_memory_ids=targets,
+        content='A proposed correction.', correction_reason='The source claim is outdated.',
+    ))
+
+    assert result.code == 'action_preflight.invalid_target'
+    assert 'full source location' in result.message
+    assert 'read the actual source' in result.message
+    assert 'existing authorization' in result.message
+    assert 'report the conflict and blocker' in result.message
 
 
 def test_remember_reports_created_exact_and_near_reinforcement(tmp_path: Path) -> None:

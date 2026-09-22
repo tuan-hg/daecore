@@ -379,6 +379,25 @@ def test_corpus_inspection_exposes_epoch_metadata_as_iso_instants(_index_conn, e
     assert occurrence['created_at'] == occurrence['updated_at'] == expected
 
 
+def test_corpus_inspection_discloses_snapshot_after_the_source_changes(tmp_path, _index_conn):
+    path = tmp_path / 'source  document.md'
+    indexed = 'The retry limit is three.'
+    path.write_text(indexed, encoding='utf-8')
+    record_id = corp_ref('source-handoff')
+    conn = _index_conn([{'id': record_id, 'content': indexed, 'source': 'docs',
+                        'source_path': str(path), 'section_path': 'Limits', 'origin': 'declared'}])
+    path.write_text('The retry limit is five.', encoding='utf-8')
+
+    payload = inspect_evidence(record_id, index_conn=conn)
+
+    assert payload['occurrence']['content'] == indexed
+    assert payload['occurrence']['source_path'] == str(path)
+    assert path.read_text(encoding='utf-8') == 'The retry limit is five.'
+    assert 'indexed snapshot, not a read of the current source' in payload['source_note']
+    assert 'existing authority' in payload['source_note']
+    assert 'unresolved conflict' in payload['source_note']
+
+
 def test_corpus_inspection_hydrates_parent_and_passage_siblings(_index_conn):
     first_id = corp_ref('child-1')
     second_id = corp_ref('child-2')

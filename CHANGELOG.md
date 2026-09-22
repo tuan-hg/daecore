@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: source evidence has an explicit repair path (2026-09-22).**
+  Recall and exact inspection describe corpus excerpts as indexed snapshots.
+  Inspection returns the complete stored path and, when available, its
+  workspace location. Agents use their host's source-access tools to check
+  current claims and repair the source within existing authority; sync indexes
+  the repair automatically. Corpus mutation refusals explain that route;
+  blocked repairs remain unresolved. Compact source paths are exact or omitted,
+  so shortened metadata cannot accidentally name a different file.
+
 - **Added: bounded GPU recovery (2026-09-21).**
   GPU batches check current capacity before execution and use one
   row when capacity is unknown. Interactive calls share a two-second allowance

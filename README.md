@@ -350,6 +350,16 @@ agents use `merge_memories` for an explicit reversible consolidation.
 
 Recommended agent loop: before non-trivial planning, review, debugging, or implementation, call `recall` with the question you actually have, using `focus` when one reading of the evidence dominates (`decision`, `constraint`, `mechanism`, `procedure`, `trap`); reach for `timeline` when the need is chronology rather than relevance. One faithful question beats a fan-out of speculative ones. After discovering a durable reusable trap, pattern, decision, constraint, observation, or handoff state, call `remember`, citing the exact ids a read tool returned when the finding rests on them; being surfaced is read-only and does not by itself make a memory longer-lived. When a memory's body is still right but its evidence changed, call `update_citations` with the token the last write or `inspect` returned. If generated memory conflicts with canonical corpus evidence, investigate evidence, recency, and provenance. If the memory is wrong or stale, call `supersede_memory` to retire or replace it (reversible at any time via `revert_correction`); to fold several duplicate or fragment memories into one corrected record, call `merge_memories` (one atomic, reversible N→1 consolidation). If the original memory remains coherent but needs additional context, call `annotate_memory` with the note and any supporting citations. Notes can be edited or withdrawn using their current revision from `inspect`; retained versions remain history. The annotation preserves the original body and does not classify or reactivate it.
 
+Corpus excerpts (`corp_`) are indexed snapshots. `inspect` provides the complete
+stored source path and available workspace location; it reads the same snapshot.
+When currency or a conflict matters, use the host's file, browser or connector
+tools to check the actual source. Repair a wrong source claim within existing
+authority and verify the edit itself; sync indexes the change automatically, so
+recall may briefly show the older snapshot. If the source already changed, rely
+on its current content. If access or ownership blocks repair, report the
+unresolved conflict and avoid relying on the disputed claim. Memory mutations
+cannot correct corpus content.
+
 The checked-in context-composition baseline lives in `eval/fixtures/memory_context/golden.jsonl`, `eval/fixtures/memory_context/bundles.baseline.json`, and `eval/fixtures/memory_context/baseline.json`. Treat it as a small regression fixture for the composer, not as a broad model-quality benchmark. Run and extend it through the repository's evaluation tooling, not through the installed CLI.
 
 ## Universal parser

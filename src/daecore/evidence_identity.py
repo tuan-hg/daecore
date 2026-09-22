@@ -214,7 +214,12 @@ def _redirect(kind: EvidenceKind) -> str:
     if kind is EvidenceKind.IMPORTED:
         return "Imported memory changes through its source agent."
     if kind is EvidenceKind.CORPUS:
-        return "Corpus evidence changes by editing its source file."
+        return (
+            "Corpus evidence changes at its source, not through memory mutations. "
+            "Use exact inspection for the full source location if needed, then "
+            "read the actual source with the host's tools. Repair it only within "
+            "existing authorization; otherwise report the conflict and blocker."
+        )
     if kind is EvidenceKind.EVENT:
         return "A lifecycle event records what happened; it is not a target."
     if kind is EvidenceKind.CORRECTION:
