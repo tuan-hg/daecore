@@ -53,6 +53,17 @@ def orphan_references(store):
     ).fetchone()[0]
 
 
+def admitted(function, *args):
+    """Run as a separately admitted writer, the way a concurrent request does."""
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    with domain_authority_scope(internal_operation_type=INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
+                                authority=Authority.CANONICAL_STORE, effect=Effect.MUTATE):
+        return function(*args)
+
+
 def test_lost_response_reopens_original_outcome_without_reaffirmation(store):
     original, replayed, _ = remember(store)
     assert not replayed and original['outcome'] == 'created'
@@ -110,22 +121,52 @@ def test_preparation_does_not_hold_the_writer_and_staged_rows_are_private(store)
 
 
 def test_identical_concurrent_requests_have_one_executor(store):
-    from daecore.operations.contract import Authority, Effect
-    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-    from daecore.operations.runtime import domain_authority_scope
-
-    def attempt():
-        with domain_authority_scope(internal_operation_type=INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
-                                    authority=Authority.CANONICAL_STORE, effect=Effect.MUTATE):
-            return remember(store)
-
     with MutationInvocation(store, 'remember', {'content': BODY}, agent='claude-code'):
         with ThreadPoolExecutor(max_workers=1) as pool:
-            attempted = pool.submit(attempt)
+            attempted = pool.submit(admitted, remember, store)
             with pytest.raises(MutationRetryError) as refused:
                 attempted.result(timeout=5)
     assert refused.value.code == 'mutation_in_progress' and refused.value.retryable
     assert census(store) == (0, 0, 0)
+
+
+def remember_elsewhere(store):
+    """An unrelated request, whose reservation prunes expired bindings."""
+    for index in range(8):
+        try:
+            return remember(store, f'Unrelated constraint {index}: keep audit logs for a year.')
+        except MutationRetryError as exc:  # it hashed to the running request's lock
+            if exc.code != 'mutation_in_progress':
+                raise
+    raise AssertionError('every unrelated request shared the running request lock')
+
+
+@pytest.mark.parametrize('pruned', [False, True])
+def test_a_retry_still_running_when_the_hour_ends_commits_nothing(store, monkeypatch, pruned):
+    with pytest.raises(KeyboardInterrupt):
+        with MutationInvocation(store, 'remember', {'content': BODY}, agent='claude-code'):
+            raise KeyboardInterrupt  # the first attempt leaves a binding without an outcome
+    at(monkeypatch, NOW_MS + RETRY_WINDOW_MS - 1)
+    with pytest.raises(MutationRetryError) as closed:
+        with MutationInvocation(store, 'remember', {'content': BODY}, agent='claude-code') as retry:
+            assert retry.replay is None
+            at(monkeypatch, NOW_MS + RETRY_WINDOW_MS)
+            if pruned:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pool.submit(admitted, remember_elsewhere, store).result(timeout=20)
+                assert census(store, RETRY_LEDGER) == (1, 1)  # the retry's binding is gone
+            record = store.remember(BODY).record
+            retry.complete({'tool': 'remember', 'ok': True, 'outcome': 'created',
+                            'duration_ms': 0.0, 'id': record.id}, [record.id])
+    assert closed.value.code == 'retry_window_closed' and closed.value.retryable
+    unrelated = (1, 1, 1) if pruned else (0, 0, 0)
+    assert census(store) == unrelated and orphan_references(store) == 0
+
+    packet, replayed, _ = remember(store)  # the identical call is now a new action
+
+    assert not replayed and packet['outcome'] == 'created'
+    assert census(store) == tuple(count + 1 for count in unrelated)
+    assert census(store, RETRY_LEDGER) == ((2, 2) if pruned else (1, 1)) and orphan_references(store) == 0
 
 
 def test_the_window_bounds_recognition_and_pruning_removes_references(store, monkeypatch):

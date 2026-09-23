@@ -173,7 +173,6 @@ def supersede_memory(
             knows it, or null when unknown. Required; omission is an error.
             Declared provenance only, never verified or guessed.
 
-
     Returns: a confirmation with the correction id (needed to revert), the
     mode (retire/replace), and the replacement id when one was authored.
     """
@@ -437,7 +436,6 @@ def merge_memories(
             knows it, or null when unknown. Required; omission is an error.
             Declared provenance only, never verified or guessed.
 
-
     Returns: a confirmation with the correction id (needed to revert), the new
     consolidated memory id, and the merged target ids.
     """
@@ -675,12 +673,12 @@ def revert_correction(
     at correction time; if the correction authored a replacement, that
     replacement is retired from recall. A merge revert restores all its targets.
     Use the original correction id rather than writing the old content again.
-    A new action to revert an already-reverted correction is refused; retrying
-    the original key returns its committed outcome. This cannot undo erasure
-    or remove an additive annotation. A replacement that collapsed onto an
-    existing memory survives the revert; only the citations that correction
-    alone introduced are removed, and a citation history that no longer
-    replays refuses the revert rather than guessing.
+    An identical retry within an hour returns its committed outcome; any other
+    attempt to revert an already-reverted correction is refused. This cannot
+    undo erasure or remove an additive annotation. A replacement that collapsed
+    onto an existing memory survives the revert; only the citations that
+    correction alone introduced are removed, and a citation history that no
+    longer replays refuses the revert rather than guessing.
 
     Args:
         correction_id: the correction id returned by `supersede_memory` or
@@ -690,7 +688,6 @@ def revert_correction(
         model: the exact name of the model making this change, as the caller
             knows it, or null when unknown. Required; omission is an error.
             Declared provenance only, never verified or guessed.
-
 
     Returns: a confirmation with the restored target ids and whether a
     replacement was retired.

@@ -10,7 +10,9 @@ Notable changes to Daecore are recorded here. The format follows
   identical call to one of the six memory-writing MCP tools (same arguments,
   agent and workspace) within an hour returns the original committed outcome,
   marked as a replay, without repeating events or lifecycle effects. Agents
-  pass no retry key. Staged corrections and their outcome commit together.
+  pass no retry key. A call still running when the hour ends writes nothing
+  and is refused as retryable. Staged corrections and their outcome commit
+  together.
   Replay preserves original attribution, discloses changed availability and
   withholds erased or inaccessible identifiers. The relay continues to avoid
   automatic replay after ambiguous delivery. Retry records extend canonical

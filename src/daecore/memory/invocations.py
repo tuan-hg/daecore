@@ -2,7 +2,8 @@
 
 An identical call (same tool, arguments, agent and workspace) within one hour
 of the first attempt is a retry: it returns that attempt's committed outcome
-instead of writing again. After the hour an identical call is a new action.
+instead of writing again. After the hour an identical call is a new action, and
+an attempt still running when the hour ends commits nothing.
 
 A short reservation binds the request. Preparation and inference run without
 the canonical writer lock. The first domain write opens one private transaction
@@ -230,6 +231,23 @@ class MutationInvocation:
                     available = False
             else:
                 rows.append((self.request_digest, record.id, record.incarnation_id, self._revision(record)))
+        # The hour can end while the request runs, and another request may
+        # already have pruned the binding. Saving then would leave an outcome no
+        # retry can replay, or reference rows without their binding.
+        if self.connection.execute(
+            'UPDATE mutation_invocations SET outcome=?,result_json=? '
+            'WHERE request_digest=? AND outcome IS NULL AND created_ms>?',
+            (packet['outcome'], _canonical(packet) if available else None, self.request_digest,
+             _now_ms() - RETRY_WINDOW_MS),
+        ).rowcount != 1:
+            self.connection.rollback()
+            self.failed = True
+            raise MutationRetryError(
+                'retry_window_closed',
+                'The hour in which an identical call counts as a retry ended while this call ran, '
+                'so nothing was written. Retry the identical call; it now runs as a new action.',
+                retryable=True,
+            )
         if available:
             self.connection.executemany(
                 'INSERT INTO mutation_invocation_references(request_digest,record_id,incarnation_id,revision) '
@@ -239,9 +257,5 @@ class MutationInvocation:
             # A successful no-op can release the domain lock before its outcome
             # is saved. Erasure/withdrawal in that gap still wins disclosure.
             self.availability = 'unavailable'
-        self.connection.execute(
-            'UPDATE mutation_invocations SET outcome=?,result_json=? WHERE request_digest=? AND outcome IS NULL',
-            (packet['outcome'], _canonical(packet) if available else None, self.request_digest),
-        )
         self.connection.commit()
         self.finished = True
