@@ -11,7 +11,6 @@ import pytest
 from daecore import paths, storage
 from daecore.memory.access_lock import StoreAccessBusyError
 from daecore.memory.coordinates import Attention
-from daecore.memory.invocations import new_mutation_key
 from daecore.memory.lifecycle import TierMode
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.server.lifecycle import get_context
@@ -31,7 +30,7 @@ def server():
 
 def write(content, name='claude-code'):
     ctx, _ = request_context(name)
-    return json.loads(text_of(memory.remember(content, idempotency_key=new_mutation_key(), model='claude-test', ctx=ctx)))
+    return json.loads(text_of(memory.remember(content, model='claude-test', ctx=ctx)))
 
 
 def test_remember_is_registered_and_describes_the_current_contract(server):
@@ -164,7 +163,7 @@ def test_local_write_clock_refusal_is_explicit_and_leaves_no_partial_records(ope
     future = utc_now() + timedelta(hours=1)
     target = store.remember('A claim written under a future clock.', now=future).record
     peer = store.remember('An independent retained claim.', now=future).record
-    kwargs = {'idempotency_key': new_mutation_key(), 'model': 'test-model'}
+    kwargs = {'model': 'test-model'}
     if operation == 'remember':
         tool, kwargs = memory.remember, {**kwargs, 'content': target.content}
     elif operation == 'annotate':
@@ -210,7 +209,7 @@ def test_replacement_classification_cannot_start_before_the_final_commit(monkeyp
         return result
 
     monkeypatch.setattr(store, 'remember', remember_then_check_worker)
-    kwargs = {'idempotency_key': new_mutation_key(), 'model': 'test-model', 'correction_reason': 'Correct the observations.',
+    kwargs = {'model': 'test-model', 'correction_reason': 'Correct the observations.',
               'new_content': 'A corrected observation.'}
     if operation == 'supersede':
         result = correction.supersede_memory(target_memory_id=target.id, **kwargs)

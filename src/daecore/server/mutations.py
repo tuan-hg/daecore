@@ -1,22 +1,15 @@
-"""The MCP boundary for explicit, caller-keyed memory retries."""
+"""The MCP boundary that recognizes repeated memory mutations."""
 from __future__ import annotations
 
 import inspect
-from datetime import UTC, datetime
 
 from daecore.memory.access_lock import StoreAccessBusyError
 from daecore.memory.backend_errors import MemoryStoreWriteError
-from daecore.memory.invocations import (
-    MutationInvocation,
-    MutationKey,
-    MutationRetryError,
-    current_invocation,
-)
-from daecore.server.attribution import request_cwd
+from daecore.memory.invocations import MutationInvocation, MutationRetryError, current_invocation
+from daecore.server.attribution import extract_agent_attribution, memory_producer_id, request_cwd
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import PendingToolResult, envelope
 from daecore.server.scoping import resolve_request_workspace
-from daecore.time_utils import format_time
 
 # Only compact committed facts enter the durable replay ledger. Diagnostics and
 # body text do not. A new result field requires an explicit disclosure decision.
@@ -44,19 +37,17 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
     bound.apply_defaults()
     arguments = dict(bound.arguments)
     arguments.pop('ctx', None)
-    raw_key = arguments.pop('idempotency_key')
+    agent = memory_producer_id(extract_agent_attribution(ctx)[0])
     try:
-        MutationKey.parse(raw_key)  # malformed keys cannot provision a store
         store = get_context().memory_store()
-        with MutationInvocation(store, raw_key, tool_name, arguments) as invocation:
+        with MutationInvocation(store, tool_name, arguments, agent=agent,
+                                workspace_id=_resolve_workspace(ctx)) as invocation:
             replayed = invocation.replay is not None
             if replayed:
                 replay = envelope(tool_name, outcome=invocation.replay['outcome'], duration_ms=0.0)
                 replay.update({key: value for key, value in invocation.replay.items() if key not in replay})
                 result = PendingToolResult(replay)
             else:
-                if tool_name == 'remember':
-                    invocation.workspace_id = _resolve_workspace(ctx)
                 result = function(*args, **kwargs)
                 if not isinstance(result, PendingToolResult):
                     raise TypeError('memory mutation did not return its typed packet')
@@ -65,11 +56,7 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
                     # domain writes roll back. There is no committed outcome.
                     result.validate(function)
                     return result
-            result.packet['retry'] = {
-                'replayed': replayed,
-                'expires_at': format_time(datetime.fromtimestamp(invocation.key.expires_ms / 1000, UTC)),
-                'result_availability': invocation.availability,
-            }
+            result.packet['retry'] = {'replayed': replayed, 'result_availability': invocation.availability}
             result.validate(function)
             if replayed:
                 return result
@@ -105,6 +92,6 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
     except (MemoryStoreWriteError, StoreAccessBusyError, OSError):
         return PendingToolResult(envelope(
             tool_name, outcome='error', ok=False, code='mutation_outcome_unconfirmed', retryable=True,
-            error='The write outcome could not be confirmed. Retry with the same idempotency_key and arguments; '
+            error='The write outcome could not be confirmed. Retry the identical call; '
                   'this error does not establish that the mutation failed.', duration_ms=0.0,
         ))

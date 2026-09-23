@@ -123,7 +123,6 @@ def supersede_memory(
     target_memory_id: str,
     correction_reason: str,
     model: str | None,
-    idempotency_key: str,
     new_content: str | None = None,
     citations: list[dict] | None = None,
     reason_citations: list[dict] | None = None,
@@ -174,10 +173,6 @@ def supersede_memory(
             knows it, or null when unknown. Required; omission is an error.
             Declared provenance only, never verified or guessed.
 
-        idempotency_key: a new caller-generated UUIDv7 for this action;
-            retry the same key and arguments for up to three days from
-            creation. After expiry or store replacement, inspect current
-            state before choosing a new action.
 
     Returns: a confirmation with the correction id (needed to revert), the
     mode (retire/replace), and the replacement id when one was authored.
@@ -393,7 +388,6 @@ def merge_memories(
     new_content: str,
     correction_reason: str,
     model: str | None,
-    idempotency_key: str,
     citations: list[dict] | None = None,
     reason_citations: list[dict] | None = None,
     ctx: Context | None = None,
@@ -443,10 +437,6 @@ def merge_memories(
             knows it, or null when unknown. Required; omission is an error.
             Declared provenance only, never verified or guessed.
 
-        idempotency_key: a new caller-generated UUIDv7 for this action;
-            retry the same key and arguments for up to three days from
-            creation. After expiry or store replacement, inspect current
-            state before choosing a new action.
 
     Returns: a confirmation with the correction id (needed to revert), the new
     consolidated memory id, and the merged target ids.
@@ -675,7 +665,6 @@ def merge_memories(
 def revert_correction(
     correction_id: str,
     model: str | None,
-    idempotency_key: str,
     reason: str | None = None,
     ctx: Context | None = None,
 ) -> CorrectionPacket:
@@ -702,10 +691,6 @@ def revert_correction(
             knows it, or null when unknown. Required; omission is an error.
             Declared provenance only, never verified or guessed.
 
-        idempotency_key: a new caller-generated UUIDv7 for this action;
-            retry the same key and arguments for up to three days from
-            creation. After expiry or store replacement, inspect current
-            state before choosing a new action.
 
     Returns: a confirmation with the restored target ids and whether a
     replacement was retired.
@@ -772,7 +757,6 @@ def annotate_memory(
     target_memory_id: str,
     content: str | None,
     model: str | None,
-    idempotency_key: str,
     operation: str = 'add',
     annotation_event_id: str | None = None,
     annotation_revision: str | None = None,
@@ -816,10 +800,6 @@ def annotate_memory(
             knows it, or null when unknown. Required; omission is an error.
             Declared provenance only, never verified or guessed.
         operation: `add`, `edit`, or `withdraw`.
-        idempotency_key: a new caller-generated UUIDv7 for this action;
-            retry the same key and arguments for up to three days from
-            creation. After expiry or store replacement, inspect current
-            state before choosing a new action.
         annotation_event_id: the note's exact `evt_` pointer (edit/withdraw).
         annotation_revision: the note's current revision token (edit/withdraw).
         citations: optional evidence the note rests on, in the same shape as

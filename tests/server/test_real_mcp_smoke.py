@@ -135,7 +135,6 @@ class RealMcpImportTests:
         probe = (
             "import daecore.server as srv\n"
             "from pydantic import ValidationError\n"
-            "from daecore.memory.invocations import new_mutation_key\n"
             "tools = srv.mcp._tool_manager._tools\n"
             "for name, tool in tools.items():\n"
             "    assert tool.parameters.get('additionalProperties') is False, "
@@ -148,11 +147,11 @@ class RealMcpImportTests:
             "else:\n"
             "    raise AssertionError('health accepted an unknown argument')\n"
             "remember = tools['remember']\n"
-            "assert set(remember.parameters['properties']) == {'content', 'model', 'citations', 'idempotency_key'}, "
+            "assert set(remember.parameters['properties']) == {'content', 'model', 'citations'}, "
             "remember.parameters\n"
             "try:\n"
             "    remember.fn_metadata.arg_model.model_validate("
-            "{'content': 'valid', 'model': None, 'idempotency_key': new_mutation_key(), 'origin': 'forged'})\n"
+            "{'content': 'valid', 'model': None, 'origin': 'forged'})\n"
             "except ValidationError:\n"
             "    pass\n"
             "else:\n"
@@ -160,11 +159,11 @@ class RealMcpImportTests:
             "annotate = tools['annotate_memory']\n"
             "assert set(annotate.parameters['properties']) == "
             "{'target_memory_id', 'content', 'model', 'operation', 'annotation_event_id', "
-            "'annotation_revision', 'citations', 'idempotency_key'}, annotate.parameters\n"
+            "'annotation_revision', 'citations'}, annotate.parameters\n"
             "try:\n"
             "    annotate.fn_metadata.arg_model.model_validate({"
             "'target_memory_id': 'mem_' + 'a' * 64, 'content': 'note', "
-            "'model': None, 'idempotency_key': new_mutation_key(), 'annotation_class': 'confirmed'})\n"
+            "'model': None, 'annotation_class': 'confirmed'})\n"
             "except ValidationError:\n"
             "    pass\n"
             "else:\n"
@@ -190,12 +189,11 @@ class RealMcpImportTests:
             "    os.environ['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'\n"
             "    import daecore.server as srv\n"
             "    from daecore.memory import engine\n"
-            "    from daecore.memory.invocations import new_mutation_key\n"
             "    engine._get_write_classifier = lambda: None\n"
             "    tool = srv.mcp._tool_manager._tools['remember']\n"
-            "    assert set(tool.parameters['properties']) == {'content', 'model', 'citations', 'idempotency_key'}\n"
+            "    assert set(tool.parameters['properties']) == {'content', 'model', 'citations'}\n"
             "    result = asyncio.run(tool.run(\n"
-            "        {'content': 'Registered fallback provenance proof', 'model': None, 'idempotency_key': new_mutation_key()}, None\n"
+            "        {'content': 'Registered fallback provenance proof', 'model': None}, None\n"
             "    ))\n"
             "    body = result.content[0].text\n"
             "    assert json.loads(result.content[0].text)['outcome'] == 'created', result\n"
@@ -318,11 +316,10 @@ async def main():
                 assert len(history.content) == 1 and history.structured_content is None
                 assert all(isinstance(item['content'], str) and item['content']
                            for item in json.loads(history.content[0].text)['items'])
-                from daecore.memory.invocations import new_mutation_key
 
                 remembered = await session.call_tool(
                     "remember",
-                    {{"content": "Real registered MCP remember path preserves durable rights.", "model": "claude-test", "idempotency_key": new_mutation_key()}},
+                    {{"content": "Real registered MCP remember path preserves durable rights.", "model": "claude-test"}},
                 )
                 assert not getattr(remembered, "isError", False), remembered
                 remembered_text = "\\n".join(

@@ -690,8 +690,6 @@ def validate_encrypted_schema(conn: Any) -> None:
                 "contract"
             )
     expected_indexes = EXPECTED_ENCRYPTED_INDEXES
-    if conn.execute('SELECT count(*) FROM mutation_invocation_clock').fetchone()[0] != 1:
-        raise EncryptedSchemaMismatchError('encrypted store is missing its mutation retry admission clock')
     missing_indexes = sorted(expected_indexes - indexes)
     if missing_indexes:
         raise EncryptedSchemaMismatchError(
@@ -741,7 +739,6 @@ def init_encrypted_schema(conn: Any) -> None:
         cur.execute(statement)
     for statement in INDEX_DDL:
         cur.execute(statement)
-    cur.execute('INSERT INTO mutation_invocation_clock(singleton, checked_ms, not_before_ms) VALUES (1,0,0)')
     cur.execute(
         "INSERT INTO daecore_meta(key, value) VALUES (?, ?)",
         ("encrypted_schema_version", str(ENCRYPTED_SCHEMA_VERSION)),

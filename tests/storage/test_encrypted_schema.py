@@ -51,15 +51,15 @@ def test_fresh_schema_is_exact_and_idempotent() -> None:
 
 
 @pytest.mark.parametrize('change', [
-    {'key_digest': None}, {'key_digest': ''}, {'created_ms': 1.5},
-    {'created_ms': 1 << 48}, {'outcome': ''}, {'result_json': '{}'},
+    {'request_digest': None}, {'request_digest': ''}, {'created_ms': 1.5},
+    {'created_ms': -1}, {'outcome': ''}, {'result_json': '{}'},
     {'result_json': '{"ok":true,"tool":"remember"}'},
     {'result_json': '{"ok":true,"tool":"annotate_memory","outcome":"created"}'},
 ])
 def test_mutation_result_rows_refuse_incomplete_identity_or_outcome(change):
     conn = _connection()
     init_encrypted_schema(conn)
-    row = dict(key_digest='a' * 64, intent_digest='b' * 64, operation='remember',
+    row = dict(request_digest='a' * 64, operation='remember',
                created_ms=1_800_000_000_000, outcome='created',
                result_json='{"ok":true,"tool":"remember","outcome":"created"}')
     row.update(change)

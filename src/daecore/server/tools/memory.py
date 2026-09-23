@@ -49,7 +49,6 @@ def _remember_failed(code: str, text: str, *, retryable: bool = False):
 def remember(
     content: str,
     model: str | None,
-    idempotency_key: str,
     citations: list[dict] | None = None,
     ctx: Context | None = None,
 ) -> RememberPacket:
@@ -89,10 +88,6 @@ def remember(
             caller knows it, or null when it cannot be determined. Required;
             omission is an error. Declared provenance only, never verified
             or guessed.
-        idempotency_key: a new caller-generated UUIDv7 for this intended
-            action. Retry the same key and arguments after a lost response;
-            it expires three days after creation. After expiry or store
-            replacement, inspect current state before choosing a new action.
         citations: optional evidence the body rests on, as objects with
             `target_id` (an exact `mem_`, `imp_`, or `corp_` id) and optional
             `source_quote` / `target_quote`, each an exact passage that occurs
@@ -212,7 +207,6 @@ def update_citations(
     id: str,
     citations_revision: str,
     model: str | None,
-    idempotency_key: str,
     add: list[dict] | None = None,
     remove: list[str] | None = None,
     ctx: Context | None = None,
@@ -230,13 +224,9 @@ def update_citations(
         citations_revision: the token inspect (or the last write) returned
             for this memory's citation set. A stale token refuses with a
             retry hint unless the requested change is already applied.
-            Retrying the original idempotency_key returns its committed outcome.
+            An identical retry within an hour returns its committed outcome.
         model: the exact name of the model making this change, or null
             when unknown. Required; omission is an error.
-        idempotency_key: a new caller-generated UUIDv7 for this action;
-            retry the same key and arguments for up to three days from
-            creation. After expiry or store replacement, inspect current
-            state before choosing a new action.
         add: citation objects with `target_id` and optional `source_quote`
             / `target_quote`, each an exact passage occurring once.
         remove: active `edge_` ids of this memory's citations to retract.

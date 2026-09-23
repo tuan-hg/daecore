@@ -195,27 +195,6 @@ def test_provisioned_empty_stores_remain_non_applicable_but_are_restorable(
     ).empty is True
 
 
-def test_a_used_retry_clock_remains_checkpoint_state_without_records_or_results(tmp_path) -> None:
-    from daecore.backup.checkpoint import CanonicalCheckpointEngine, verify_checkpoint
-    from daecore.memory.sqlcipher_backend import SqlcipherBackend
-    from daecore.security.key_material import derive_project_key
-
-    home = tmp_path / 'home'
-    project = SqlcipherBackend(home / 'projects' / 'default', derive_project_key(MASTER_KEY, 'default'))
-    try:
-        project.read_identity_snapshot()
-        engine = CanonicalCheckpointEngine(home, MASTER_KEY)
-        assert not engine.refresh_applicability()
-        project.invalidate_mutation_retries(previous_checked_ms=1)
-        assert project._connection().execute('SELECT count(*) FROM mutation_invocations').fetchone()[0] == 0
-        assert engine.refresh_applicability()
-        result = engine.create_explicit(tmp_path / 'retry-clock-only')
-        assert not result.empty and result.record_count == 0
-        assert not verify_checkpoint(result.path, home=home, master_key=MASTER_KEY).empty
-    finally:
-        project.close()
-
-
 def test_first_governed_state_without_memory_sets_latch_and_managed_checkpoint(
     tmp_path,
 ) -> None:

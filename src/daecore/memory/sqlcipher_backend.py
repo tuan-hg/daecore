@@ -55,7 +55,6 @@ from daecore.memory.backend_errors import (
 from daecore.memory.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 from daecore.memory.invocations import (
     current_invocation,
-    invalidate_invocations,
     mutation_transaction,
 )
 from daecore.memory.lifecycle import OUTCOME_COMMITTED, OUTCOME_DUPLICATE
@@ -583,24 +582,6 @@ class SqlcipherBackend:
         """
         self._connection()
         return type(self)(self.memory_dir, self._key, mode=self._mode)
-
-    def mutation_retry_watermark(self) -> int:
-        return int(self._connection().execute(
-            'SELECT checked_ms FROM mutation_invocation_clock WHERE singleton=1',
-        ).fetchone()[0])
-
-    @_requires_store_effect(Effect.MUTATE)
-    def invalidate_mutation_retries(self, *, previous_checked_ms: int) -> int:
-        """Restore owner calls this behind its write-admission fence."""
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            boundary = invalidate_invocations(conn, previous_checked_ms=previous_checked_ms)
-            conn.commit()
-            return boundary
-        except BaseException:
-            conn.rollback()
-            raise
 
     @contextmanager
     def query_snapshot(self, *, include_activity: bool = False):
@@ -2755,7 +2736,6 @@ class SqlcipherBackend:
                 else:
                     raise ValueError(f'unknown transfer member kind {kind!r}')
             self._advance_record_revision_core(conn)
-            invalidate_invocations(conn)
             conn.execute(
                 'INSERT INTO daecore_meta(key, value) VALUES (?, ?) '
                 'ON CONFLICT(key) DO UPDATE SET value = excluded.value '

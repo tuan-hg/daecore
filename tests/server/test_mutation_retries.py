@@ -11,7 +11,7 @@ from daecore.memory.store import MemoryStore
 from daecore.server.lifecycle import get_context
 from daecore.storage.invocation_schema import MUTATION_TOOLS
 from tests._server_test_helpers import _BASIC_TOML, close_server, configured_server
-from tests.memory.test_mutation_invocations import BODY, NOW_MS, key
+from tests.memory.test_mutation_invocations import BODY, NOW_MS
 
 
 @pytest.fixture
@@ -56,10 +56,10 @@ def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harn
     }
     if operation == 'revert_correction':
         retired = call(manager, 'supersede_memory', target_memory_id=first.id,
-                       correction_reason='Retirement will be reversed.', model=None, idempotency_key=key(91))
+                       correction_reason='Retirement will be reversed.', model=None)
         assert retired['ok'], retired
         parameters[operation] = {'correction_id': retired['correction_id']}
-    arguments = dict(parameters[operation], model=None, idempotency_key=key())
+    arguments = dict(parameters[operation], model=None)
     original = call(manager, operation, **arguments)
     assert original['ok'] and not original['retry']['replayed'], original
     before = counts(store)
@@ -67,58 +67,63 @@ def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harn
     replay = call(manager, operation, **arguments)
 
     assert replay['ok'] and replay['retry']['replayed'], replay
-    assert original['retry']['expires_at'] == replay['retry']['expires_at'] == '2027-01-18T08:00:00Z'
     ignored = {'duration_ms', 'notices', 'retry'}
     assert {k: v for k, v in replay.items() if k not in ignored} == {
         k: v for k, v in original.items() if k not in ignored}
     assert counts(store) == before
 
 
-def test_tool_schema_requires_caller_key_on_exactly_the_mutation_tools(harness):
+def test_no_tool_asks_for_a_retry_key(harness):
     from daecore.server.tool_runtime import write_audit_tools
 
     manager, _ = harness
     assert write_audit_tools() == MUTATION_TOOLS
-    for tool in manager.list_tools():
-        assert ('idempotency_key' in tool.parameters.get('required', [])) is (tool.name in MUTATION_TOOLS)
+    assert not [tool.name for tool in manager.list_tools() if 'idempotency_key' in tool.parameters['properties']]
 
 
 @pytest.mark.parametrize('content', ['\ud800', float('nan')])
 def test_invalid_json_values_refuse_without_reserving_a_request(harness, content):
     manager, store = harness
     before = counts(store)
-    result = call(manager, 'remember', content=content, model=None, idempotency_key=key())
+    result = call(manager, 'remember', content=content, model=None)
     assert not result['ok'] and result['code'] == 'invalid_request'
     assert counts(store) == before
     assert store.backend._connection().execute('SELECT count(*) FROM mutation_invocations').fetchone()[0] == 0
 
 
-def test_retry_preserves_the_original_author_across_client_and_session_changes(harness, monkeypatch):
+def test_retry_matches_the_same_agent_across_sessions_and_nothing_else(harness, monkeypatch):
     from types import SimpleNamespace
 
     from daecore.server import mutations
     from tests._helpers.mcp_context import request_context
 
     manager, store = harness
-    original_host, _ = request_context('codex')
-    another_host, _ = request_context('claude-code')
-    monkeypatch.setattr(mutations, 'resolve_request_workspace',
-                        lambda **_kwargs: SimpleNamespace(resolved=True, workspace_id='first-origin'))
-    original = call(manager, 'remember', content=BODY, model='declared-model', idempotency_key=key(), ctx=original_host)
+    first_session, _ = request_context('codex')
+    reconnected, _ = request_context('codex')
+    other_agent, _ = request_context('claude-code')
+
+    def workspace(name):
+        monkeypatch.setattr(mutations, 'resolve_request_workspace',
+                            lambda **_kwargs: SimpleNamespace(resolved=True, workspace_id=name))
+
+    workspace('first-origin')
+    original = call(manager, 'remember', content=BODY, model='declared-model', ctx=first_session)
     record_before = store.get(original['id']).to_dict()
     events_before = [event.to_dict() for event in store.subject_events_for_record(original['id'])]
     assert record_before['workspace_id'] == 'first-origin'
-    def changed_context(**_kwargs):
-        raise AssertionError('a replay must not re-resolve mutable workspace attribution')
-    monkeypatch.setattr(mutations, 'resolve_request_workspace', changed_context)
 
-    replay = call(manager, 'remember', content=BODY, model='declared-model', idempotency_key=key(), ctx=another_host)
+    replay = call(manager, 'remember', content=BODY, model='declared-model', ctx=reconnected)
 
     assert replay['retry']['replayed'] and replay['id'] == original['id']
     assert store.get(original['id']).to_dict() == record_before
     assert [event.to_dict() for event in store.subject_events_for_record(original['id'])] == events_before
-    changed = call(manager, 'remember', content=BODY, model='a-different-declaration', idempotency_key=key(), ctx=another_host)
-    assert changed['code'] == 'idempotency_key_conflict' and not changed['ok']
+    for changed in ({'ctx': other_agent}, {'model': 'a-different-declaration'}):
+        arguments = {'content': BODY, 'model': 'declared-model', 'ctx': first_session, **changed}
+        result = call(manager, 'remember', **arguments)
+        assert not result['retry']['replayed'] and result['outcome'] == 'reaffirmed', result
+    workspace('second-origin')
+    moved = call(manager, 'remember', content=BODY, model='declared-model', ctx=first_session)
+    assert not moved['retry']['replayed'] and moved['outcome'] == 'reaffirmed'
 
 
 def test_lost_serialization_after_commit_does_not_repeat_memory_write(harness, monkeypatch):
@@ -131,9 +136,9 @@ def test_lost_serialization_after_commit_does_not_repeat_memory_write(harness, m
 
         lost.setattr(PendingToolResult, 'serialize', unavailable)
         with pytest.raises(OSError, match='response was lost'):
-            call(manager, 'remember', content=BODY, model=None, idempotency_key=key())
+            call(manager, 'remember', content=BODY, model=None)
     before = counts(store)
-    replay = call(manager, 'remember', content=BODY, model=None, idempotency_key=key())
+    replay = call(manager, 'remember', content=BODY, model=None)
     assert replay['retry']['replayed'] and replay['outcome'] == 'created'
     assert counts(store) == before
 
@@ -152,7 +157,7 @@ def test_invalid_packet_rolls_back_domain_writes_before_commit(harness, monkeypa
     monkeypatch.setattr(memory, '_remember_result', invalid)
     before = counts(store)
     with pytest.raises(ValueError, match='outside its declared contract'):
-        call(manager, 'remember', content=BODY, model=None, idempotency_key=key())
+        call(manager, 'remember', content=BODY, model=None)
     assert counts(store) == before
 
 
@@ -165,16 +170,16 @@ def test_notification_failure_is_after_commit_and_does_not_change_the_outcome(ha
         raise OSError('notification unavailable')
 
     monkeypatch.setattr(get_context(), 'notify_projection', unavailable)
-    result = call(manager, 'remember', content=BODY, model=None, idempotency_key=key())
+    result = call(manager, 'remember', content=BODY, model=None)
     assert result['ok'] and result['outcome'] == 'created'
     assert observed == [counts(store)] and observed[0][0] == observed[0][1] == 1
     assert any(notice['code'] == 'projection_wakeup_deferred' for notice in result['notices'])
-    replay = call(manager, 'remember', content=BODY, model=None, idempotency_key=key())
+    replay = call(manager, 'remember', content=BODY, model=None)
     assert replay['ok'] and replay['retry']['replayed']
     assert len(observed) == 1, 'a replay must not repeat background notifications'
 
 
-def test_uncertain_commit_error_guides_same_key_retry_without_claiming_failure(harness, monkeypatch):
+def test_uncertain_commit_error_guides_an_identical_retry_without_claiming_failure(harness, monkeypatch):
     from daecore.memory.invocations import MutationInvocation
 
     manager, store = harness
@@ -186,18 +191,18 @@ def test_uncertain_commit_error_guides_same_key_retry_without_claiming_failure(h
 
     with monkeypatch.context() as uncertainty:
         uncertainty.setattr(MutationInvocation, 'complete', committed_then_lost)
-        uncertain = call(manager, 'remember', content=BODY, model=None, idempotency_key=key())
+        uncertain = call(manager, 'remember', content=BODY, model=None)
     assert not uncertain['ok'] and uncertain['code'] == 'mutation_outcome_unconfirmed'
-    assert uncertain['retryable'] and 'same idempotency_key' in uncertain['error']
+    assert uncertain['retryable'] and 'Retry the identical call' in uncertain['error']
     before = counts(store)
-    replay = call(manager, 'remember', content=BODY, model=None, idempotency_key=key())
+    replay = call(manager, 'remember', content=BODY, model=None)
     assert replay['ok'] and replay['retry']['replayed'] and replay['outcome'] == 'created'
     assert counts(store) == before
 
 
 def test_erasure_cleans_saved_identifiers_and_recreation_cannot_revive_them(harness, canonical_store_authority):
     manager, store = harness
-    original = call(manager, 'remember', content=BODY, model=None, idempotency_key=key())
+    original = call(manager, 'remember', content=BODY, model=None)
     record = store.get(original['id'])
     with store._locked():
         store.backend.commit_erasure({record.id: record.incarnation_id})
@@ -208,7 +213,7 @@ def test_erasure_cleans_saved_identifiers_and_recreation_cannot_revive_them(harn
     assert recreated.incarnation_id != record.incarnation_id
     before = counts(store)
 
-    replay = call(manager, 'remember', content=BODY, model=None, idempotency_key=key())
+    replay = call(manager, 'remember', content=BODY, model=None)
 
     assert replay['outcome'] == 'created' and replay['retry']['replayed']
     assert replay['retry']['result_availability'] == 'unavailable'

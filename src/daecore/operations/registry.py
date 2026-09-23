@@ -720,9 +720,9 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             idempotency=(
                 Idempotency.READ_ONLY
                 if name in {"health", "inspect", "browse", "fetch_stats"}
-                # Keyed memory mutations permit explicit caller retries. The
-                # relay never manufactures one after ambiguous tools/call
-                # delivery. Recall also records completed response occurrences.
+                # Memory mutations recognize an identical retry themselves; the
+                # relay never replays an ambiguous tools/call delivery. Recall
+                # also records completed response occurrences.
                 else Idempotency.NON_REPLAYABLE
             ),
         )

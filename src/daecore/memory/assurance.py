@@ -55,7 +55,6 @@ def assurance_declarations() -> FeatureDeclarations:
             "authority:store:memory_source_bindings",
             "authority:store:mutation_invocations",
             "authority:store:mutation_invocation_references",
-            "authority:store:mutation_invocation_clock",
             "authority:store:query_occurrences",
             "authority:store:query_result_links",
             "authority:store:mirror_reconcile_state",

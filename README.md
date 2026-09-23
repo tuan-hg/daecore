@@ -307,14 +307,13 @@ Restart your MCP host. The MCP recall surface is fixed and hand-built: `recall` 
 
 Every MCP write requires `model`: the exact authoring model name when known, or explicit `null` when unknown. Daecore records the observed client and declared model on the write event; later contributors do not replace the original creator. This requirement applies only to MCP writes.
 
-All six memory-writing tools also require a caller-generated UUIDv7
-`idempotency_key`. Generate one for each intended action and keep it with the
-arguments. After a timeout or lost response, retry that same request: its
-committed outcome returns without another write. The key expires three days
-after creation; expiry or store replacement requires checking current state
-before choosing a new action. Responses identify replays and disclose when the
-named state changed or became unavailable. Erased or inaccessible identifiers
-are withheld. The relay does not automatically retry ambiguous writes.
+Memory writes are safe to retry. After a timeout or lost response, repeat the
+identical call: within an hour, the same tool with the same arguments from the
+same agent and workspace returns its committed outcome, marked as a replay,
+without another write. After the hour an identical call is a new action.
+Responses disclose when the named state changed or became unavailable. Erased
+or inaccessible identifiers are withheld. The relay does not automatically
+retry ambiguous writes.
 
 The MCP write surface is intentionally narrow. `remember` writes generated memory to the portable user-home store and conflict tools write lifecycle events. Index rebuild remains an operator action through `daecore refresh`; no MCP tool or environment escape hatch grants that authority to an agent.
 

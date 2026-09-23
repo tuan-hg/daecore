@@ -557,7 +557,6 @@ class HealthPacket(ToolPacket):
 
 class MutationRetry(TypedDict):
     replayed: bool
-    expires_at: str
     result_availability: Literal['unchanged', 'changed', 'unavailable']
 
 

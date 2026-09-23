@@ -757,7 +757,6 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/cli/parser/dispatch.py:constructor:schema_version=1': 1,
     }),
     **_literal_group(disposition='query-surfaces', rows={
-        'src/daecore/memory/invocations.py:reader:version=7': 1,
         'src/daecore/cli/memory_commands/verbs.py:constructor:schema_version=1': 9,
         'src/daecore/server/return_credit.py:writer:schema_version=1': 1,
         'src/daecore/retrieval/prefix_selection.py:reader:schema=1': 1,
