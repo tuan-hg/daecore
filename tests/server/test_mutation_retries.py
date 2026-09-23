@@ -67,6 +67,7 @@ def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harn
     replay = call(manager, operation, **arguments)
 
     assert replay['ok'] and replay['retry']['replayed'], replay
+    assert original['retry']['expires_at'] == replay['retry']['expires_at'] == '2027-01-18T08:00:00Z'
     ignored = {'duration_ms', 'notices', 'retry'}
     assert {k: v for k, v in replay.items() if k not in ignored} == {
         k: v for k, v in original.items() if k not in ignored}

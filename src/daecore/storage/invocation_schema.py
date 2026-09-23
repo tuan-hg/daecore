@@ -29,9 +29,11 @@ CREATE TABLE IF NOT EXISTS mutation_invocations (
 )
 """
 
+# The encrypted store does not enable SQLite foreign keys. Code that deletes
+# an invocation deletes its reference rows first.
 INVOCATION_REFERENCES_DDL = f"""
 CREATE TABLE IF NOT EXISTS mutation_invocation_references (
-    key_digest TEXT NOT NULL REFERENCES mutation_invocations(key_digest) ON DELETE CASCADE,
+    key_digest TEXT NOT NULL REFERENCES mutation_invocations(key_digest),
     record_id TEXT NOT NULL CHECK ({sql_reference_check('record_id', (EvidenceKind.MEMORY, EvidenceKind.IMPORTED))}),
     incarnation_id TEXT NOT NULL CHECK ({_hex_digest('incarnation_id')}),
     revision TEXT NOT NULL CHECK ({_hex_digest('revision')}),

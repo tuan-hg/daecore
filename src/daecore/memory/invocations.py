@@ -82,6 +82,7 @@ def invalidate_invocations(connection, *, previous_checked_ms: int = 0) -> int:
     if row is None:
         raise RuntimeError('mutation retry admission clock is missing')
     boundary = max(_now_ms(), int(row[0]), previous_checked_ms)
+    connection.execute('DELETE FROM mutation_invocation_references')
     connection.execute('DELETE FROM mutation_invocations')
     connection.execute('UPDATE mutation_invocation_clock SET checked_ms=?,not_before_ms=? WHERE singleton=1',
                        (boundary, boundary))
@@ -242,11 +243,12 @@ class MutationInvocation:
                     self.replay = self._disclose(row)
             except MutationRetryError as exc:
                 refusal = exc
-            connection.execute(
-                'DELETE FROM mutation_invocations WHERE key_digest IN ('
-                'SELECT key_digest FROM mutation_invocations WHERE created_ms<=? ORDER BY created_ms LIMIT ?)',
-                (now - RETRY_WINDOW_MS, _PRUNE_BATCH),
-            )
+            # A total order makes both statements prune the same bounded batch.
+            expired = ('SELECT key_digest FROM mutation_invocations WHERE created_ms<=? '
+                       'ORDER BY created_ms, key_digest LIMIT ?')
+            bounds = (now - RETRY_WINDOW_MS, _PRUNE_BATCH)
+            connection.execute(f'DELETE FROM mutation_invocation_references WHERE key_digest IN ({expired})', bounds)
+            connection.execute(f'DELETE FROM mutation_invocations WHERE key_digest IN ({expired})', bounds)
             connection.commit()
         except BaseException:
             connection.rollback()

@@ -39,9 +39,12 @@ def remember(store, request_key, content=BODY):
         return packet, False, invocation.availability
 
 
-def census(store):
+def census(store, tables=('records', 'events', 'projection_outbox')):
     return tuple(store.backend._connection().execute(f'SELECT count(*) FROM {table}').fetchone()[0]
-                 for table in ('records', 'events', 'projection_outbox'))
+                 for table in tables)
+
+
+RETRY_LEDGER = ('mutation_invocations', 'mutation_invocation_references')
 
 
 def test_lost_response_reopens_original_outcome_without_reaffirmation(store):
@@ -119,7 +122,7 @@ def test_expired_pruned_key_and_clock_reversal_cannot_reexecute(store, monkeypat
     with pytest.raises(MutationRetryError) as expired:
         remember(store, key())
     assert expired.value.code == 'idempotency_key_expired'
-    assert store.backend._connection().execute('SELECT count(*) FROM mutation_invocations').fetchone()[0] == 0
+    assert census(store, RETRY_LEDGER) == (0, 0)
     monkeypatch.setattr('time.time_ns', lambda: (NOW_MS + 1) * 1_000_000)
     with pytest.raises(MutationRetryError) as regressed:
         remember(store, key())
@@ -168,7 +171,7 @@ def test_replacement_invalidates_old_keys_even_when_the_result_ledger_was_rolled
         # predecessor can be newer than the restored database or current clock.
         boundary = store.backend.invalidate_mutation_retries(previous_checked_ms=predecessor + 100)
     assert boundary == NOW_MS + 100
-    assert store.backend._connection().execute('SELECT count(*) FROM mutation_invocations').fetchone()[0] == 0
+    assert census(store, RETRY_LEDGER) == (0, 0)
     monkeypatch.setattr('time.time_ns', lambda: (boundary + 1) * 1_000_000)
     with pytest.raises(MutationRetryError) as old:
         remember(store, key())

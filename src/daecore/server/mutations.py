@@ -16,6 +16,7 @@ from daecore.server.attribution import request_cwd
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import PendingToolResult, envelope
 from daecore.server.scoping import resolve_request_workspace
+from daecore.time_utils import format_time
 
 # Only compact committed facts enter the durable replay ledger. Diagnostics and
 # body text do not. A new result field requires an explicit disclosure decision.
@@ -66,7 +67,7 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
                     return result
             result.packet['retry'] = {
                 'replayed': replayed,
-                'expires_at': datetime.fromtimestamp(invocation.key.expires_ms / 1000, UTC).isoformat(),
+                'expires_at': format_time(datetime.fromtimestamp(invocation.key.expires_ms / 1000, UTC)),
                 'result_availability': invocation.availability,
             }
             result.validate(function)
