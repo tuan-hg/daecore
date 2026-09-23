@@ -9,7 +9,7 @@ from pydantic import TypeAdapter
 from daecore.memory.citations import citations_revision_for
 from daecore.memory.store import MemoryStore
 from daecore.server.lifecycle import get_context
-from daecore.storage.invocation_schema import MUTATION_TOOLS
+from daecore.storage.invocation_schema import MUTATION_TOOLS, RETRY_WINDOW_MS
 from tests._server_test_helpers import _BASIC_TOML, close_server, configured_server
 from tests.memory.test_mutation_invocations import BODY, NOW_MS
 
@@ -198,6 +198,25 @@ def test_uncertain_commit_error_guides_an_identical_retry_without_claiming_failu
     replay = call(manager, 'remember', content=BODY, model=None)
     assert replay['ok'] and replay['retry']['replayed'] and replay['outcome'] == 'created'
     assert counts(store) == before
+
+
+def test_a_call_still_running_when_its_hour_ends_is_refused_as_retryable(harness, monkeypatch):
+    manager, store = harness
+    remember = store.remember
+
+    def remember_as_the_hour_ends(*args, **kwargs):
+        monkeypatch.setattr('time.time_ns', lambda: (NOW_MS + RETRY_WINDOW_MS) * 1_000_000)
+        return remember(*args, **kwargs)
+
+    before = counts(store)
+    with monkeypatch.context() as slow:
+        slow.setattr(store, 'remember', remember_as_the_hour_ends)
+        refused = call(manager, 'remember', content=BODY, model=None)
+    assert not refused['ok'] and refused['outcome'] == 'refused'
+    assert refused['code'] == 'retry_window_closed' and refused['retryable']
+    assert counts(store) == before
+    rerun = call(manager, 'remember', content=BODY, model=None)  # the identical call is a new action
+    assert rerun['ok'] and not rerun['retry']['replayed'] and rerun['outcome'] == 'created'
 
 
 def test_erasure_cleans_saved_identifiers_and_recreation_cannot_revive_them(harness, canonical_store_authority):
