@@ -81,11 +81,12 @@ claims stay honest; and when the tools are not connected, live continuity is
 simply unavailable. Three procedural sentences say when the tools are used:
 check relevant prior evidence as new questions arise, even when confident;
 save a settled durable decision or reusable finding with its reason, one entry
-per insight, while working; and keep recalled memory consistent with verified
-evidence. Replace or retire wrong claims, merge true duplicates, and annotate
-claims that remain correct but need context. Nothing is stored when no durable
-reusable information changed. Session start performs no retrieval. Trivial
-tasks and already-answered follow-ups need no call.
+per insight, while working; and correct recalled evidence when needed. Replace
+or retire wrong owned memory, merge true duplicates, annotate memory that
+remains correct but needs context, or repair an outdated source document within
+existing authority. Nothing is stored when no durable reusable information
+changed. Session start performs no retrieval. Trivial tasks and
+already-answered follow-ups need no call.
 
 Host-native memory can remain enabled and help orient the task. It does not
 establish that Daecore's evidence was checked or is absent. The agent chooses

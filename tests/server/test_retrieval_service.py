@@ -107,6 +107,7 @@ def test_corpus_inspection_never_constructs_the_active_searcher(monkeypatch) -> 
     (True, 'other', 'available', '/work/other'),
     (True, 'other', 'disabled', None),
     (True, 'other', None, None),
+    (True, 'other', 'malformed', None),
 ])
 def test_corpus_inspection_routes_relative_paths_to_their_own_workspace(
     monkeypatch, global_config, row_workspace, registered, expected,
@@ -119,11 +120,16 @@ def test_corpus_inspection_routes_relative_paths_to_their_own_workspace(
         index_path='missing-index', is_global=global_config,
         repo_root='/work/local', workspace_id='local',
     ))
-    registry = Registry(workspaces=(WorkspaceEntry(
-        workspace_id='other', display_name='Other', root_path='/work/other',
-        disabled=registered == 'disabled', availability='available',
-    ),) if registered else ())
-    monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: registry)
+
+    def load_registry():
+        if registered == 'malformed':
+            raise ValueError('daecore registry is unreadable')
+        return Registry(workspaces=(WorkspaceEntry(
+            workspace_id='other', display_name='Other', root_path='/work/other',
+            disabled=registered == 'disabled', availability='available',
+        ),) if registered else ())
+
+    monkeypatch.setattr('daecore.workspace.registry.load_registry_cached', load_registry)
     monkeypatch.setattr('daecore.storage.index_generations.index_exists', lambda _path: False)
     # The persisted occurrence is the input to location enrichment. Keep the
     # registry resolver and response validation real; no source file is read.

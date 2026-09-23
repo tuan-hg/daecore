@@ -11,7 +11,7 @@ from typing import Any
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.retrieval.presentation import evidence_kind, evidence_reference
 from daecore.server.lifecycle import ServingWarming, get_context
-from daecore.server.scoping import resolve_workspace_selection
+from daecore.server.scoping import _load_registry_or_none, resolve_workspace_selection
 from daecore.server.search.clamps import validate_query
 from daecore.server.search.degradation import (
     CORPUS_EMBEDDER_UNAVAILABLE as _CORPUS_EMBEDDER_DEGRADATION,
@@ -592,9 +592,10 @@ def _inspection_workspace_root(config, workspace_id: str | None) -> str | None:
         return str(root) if root is not None else None
     if not workspace_id:
         return None
-    from daecore.workspace.registry import load_registry
-
-    workspace = load_registry().get(workspace_id)
+    # An unreadable registry leaves the location unknown; the evidence itself
+    # does not depend on it and must still be inspectable.
+    registry = _load_registry_or_none()
+    workspace = registry.get(workspace_id) if registry is not None else None
     if workspace is None or workspace.disabled or workspace.availability != 'available':
         return None
     return workspace.root_path
