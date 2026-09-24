@@ -14,21 +14,35 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES, PLAINTEXT_DOCUMENT_SUFFIXES
+from daecore.document_formats import (
+    MARKDOWN_DOCUMENT_SUFFIXES,
+    PLAINTEXT_DOCUMENT_SUFFIXES,
+)
 from daecore.documents.publication import document_is_sealed
 from daecore.parsers import (
     ChunkDict,
     ExtractionOutcome,
     ParseDisposition,
     builtin,
+    held_source_text,
     register,
     register_outcome,
     resolve_source_path,
+    source_text_overrides,
+)
+
+# Text documents are read whole by their extractors, so the one read that hashes
+# them is kept and becomes the document text an index stores. Record files
+# (JSON, JSON Lines, CSV, logs) are hashed in bounded blocks and parsed from disk.
+TEXT_DOCUMENT_SUFFIXES: frozenset[str] = frozenset(
+    MARKDOWN_DOCUMENT_SUFFIXES | PLAINTEXT_DOCUMENT_SUFFIXES
 )
 
 logger = logging.getLogger(__name__)
@@ -88,6 +102,9 @@ class ParseOutcome:
     records_emitted: int = 0
     skipped_records: int = 0
     malformed_records: int = 0
+    # The decoded text every extractor read, for a text document; None for a
+    # record file. Content-bearing, so it never enters ``to_dict``.
+    input_text: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Content-free operational projection for indexing results/logs."""
@@ -119,24 +136,64 @@ class _InputInspection:
     head: str
     sha256: str
     byte_count: int
+    data: bytes | None = None
 
 
-def _inspect_input(filepath: Path) -> _InputInspection:
-    """Hash an input with bounded memory while retaining only its detector head."""
+def _inspect_input(filepath: Path, *, retain: bool, copy_to=None) -> _InputInspection:
+    """Hash an input, retaining its detector head and, for a text document, its bytes.
+
+    A record file is hashed with bounded memory. A text document's extractor
+    reads the whole file anyway, so its bytes are kept for that one read.
+    """
     digest = hashlib.sha256()
     head = bytearray()
+    kept = bytearray() if retain else None
     byte_count = 0
     with resolve_source_path(filepath).open('rb') as handle:
+        before = os.fstat(handle.fileno()) if copy_to is not None else None
         while block := handle.read(64 * 1024):
             digest.update(block)
             byte_count += len(block)
+            if copy_to is not None:
+                copy_to.write(block)
+            if kept is not None:
+                kept.extend(block)
             if len(head) < _HEAD_BYTES:
                 head.extend(block[:_HEAD_BYTES - len(head)])
+        if before is not None:
+            after = os.fstat(handle.fileno())
+            if byte_count != before.st_size or (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+                raise OSError('source changed while parser input was captured')
     return _InputInspection(
         head=bytes(head).decode('utf-8', errors='replace'),
         sha256=digest.hexdigest(),
         byte_count=byte_count,
+        data=bytes(kept) if kept is not None else None,
     )
+
+
+@contextmanager
+def _input_snapshot(filepath: Path):
+    """One hashed input for detection and extraction, with bounded copy memory.
+
+    Text bytes are already retained for their whole-file extractors. Record
+    files use a leased disk copy unless the caller supplied a frozen build
+    input. The work collector can remove a released copy after process death
+    or failed immediate cleanup.
+    """
+    retain = Path(filepath).suffix.lower() in TEXT_DOCUMENT_SUFFIXES
+    logical = Path(filepath).resolve()
+    if retain or resolve_source_path(filepath) != logical:
+        yield _inspect_input(filepath, retain=retain)
+        return
+    from daecore.paths import home
+    from daecore.work import WorkArea
+
+    with WorkArea(home()).allocate('parser-input', reason='parser input copy is no longer in use') as work:
+        with work.payload.open('xb') as target:
+            inspection = _inspect_input(filepath, retain=False, copy_to=target)
+        with source_text_overrides({logical: work.payload}):
+            yield inspection
 
 # Signal patterns. Bullet patterns are indent-tolerant (`^\s*-`) so nested /
 # indented incident bullets are not missed. `_INCIDENT_HEADER` mirrors the
@@ -345,7 +402,8 @@ def parse_auto_outcome(
     file has a stable identity without requiring whole-file materialization.
     """
     try:
-        inspection = _inspect_input(filepath)
+        with _input_snapshot(filepath) as inspection:
+            return _parse_inspected(filepath, source_name, options, repo_root, inspection)
     except OSError:
         verdict = ShapeVerdict(
             'unknown',
@@ -358,6 +416,15 @@ def parse_auto_outcome(
             [], verdict, 'unreadable', 'input_unreadable', None, None,
         )
 
+
+def _parse_inspected(
+    filepath: Path,
+    source_name: str,
+    options: dict[str, Any],
+    repo_root: Path,
+    inspection: _InputInspection,
+) -> ParseOutcome:
+    """Extract while the caller holds the bytes that supplied this fingerprint."""
     verdict = detect_shape(filepath, inspection.head)
     shape = verdict.shape
     if inspection.byte_count == 0:
@@ -370,9 +437,16 @@ def parse_auto_outcome(
             inspection.byte_count,
         )
 
-    extraction = _extract_for_verdict(
-        filepath, source_name, options, repo_root, verdict,
-    )
+    if inspection.data is not None:
+        with held_source_text(filepath, inspection.data) as input_text:
+            extraction = _extract_for_verdict(
+                filepath, source_name, options, repo_root, verdict,
+            )
+    else:
+        extraction = _extract_for_verdict(
+            filepath, source_name, options, repo_root, verdict,
+        )
+        input_text = None
     chunks = extraction.chunks
 
     # Fail-loud: an admitted file chunked under a non-confident verdict is
@@ -427,6 +501,7 @@ def parse_auto_outcome(
         records_emitted=extraction.records_emitted,
         skipped_records=extraction.skipped_records,
         malformed_records=extraction.malformed_records,
+        input_text=input_text,
     )
 
 

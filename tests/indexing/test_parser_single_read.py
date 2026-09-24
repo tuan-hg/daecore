@@ -1,0 +1,319 @@
+"""Hashing and extraction share one input, with owned-copy failure recovery."""
+from __future__ import annotations
+
+import hashlib
+from contextlib import nullcontext
+from pathlib import Path
+
+import pytest
+
+from daecore.parsers import auto, builtin, source_text_overrides
+
+
+@pytest.mark.parametrize('frozen', [False, True])
+@pytest.mark.parametrize(('filename', 'original', 'extractor'), [
+    ('guide.md', '# Guide\n\n## First\n\nOriginal words in the file.\n', 'parse_sections'),
+    ('lessons.md', '## 2026-01-01\n\n- TRAP: Original words in the file.\n', 'parse_dated_entries'),
+    ('incidents.md', '## 2026-01-01 — Incident\n\n- **Fix:** Original words in the file.\n', 'parse_dated_incidents'),
+    ('2026-01-01-guide.md', '# Guide\n\n## First\n\nOriginal words in the file.\n', 'parse_titled_sections'),
+    ('guide.txt', 'Original words in the file.\n', 'parse_plaintext_blocks'),
+])
+def test_a_text_document_is_parsed_from_the_bytes_that_were_hashed(
+    tmp_path, monkeypatch, frozen, filename, original, extractor,
+) -> None:
+    path = tmp_path / filename
+    path.write_bytes(original.encode('utf-8'))
+    extract = getattr(builtin, extractor)
+    snapshot = tmp_path / 'borrowed.snapshot'
+    snapshot.write_bytes(original.encode('utf-8'))
+    if frozen:
+        path.write_bytes(original.replace('Original', 'Replacement').encode('utf-8'))
+    reads = []
+    edits = []
+    original_open = Path.open
+
+    def counted(source, *args, **kwargs):
+        if args and args[0] == 'rb':
+            reads.append(source)
+        return original_open(source, *args, **kwargs)
+
+    def _edit_then_extract(*args, **kwargs):
+        # The file changes after it was hashed and before it is chunked.
+        path.write_bytes(original.replace('Original', 'Replacement').encode('utf-8'))
+        edits.append(path)
+        return extract(*args, **kwargs)
+
+    monkeypatch.setattr(builtin, extractor, _edit_then_extract)
+    monkeypatch.setattr(Path, 'open', counted)
+    with source_text_overrides({path.resolve(): snapshot}) if frozen else nullcontext():
+        outcome = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
+
+    assert outcome.input_content_hash == hashlib.sha256(original.encode('utf-8')).hexdigest()
+    assert outcome.input_text == original
+    assert any('Original words' in chunk['content'] for chunk in outcome.chunks)
+    assert not any('Replacement' in chunk['content'] for chunk in outcome.chunks)
+    assert reads == [snapshot if frozen else path]
+    assert edits == [path]
+    assert 'input_text' not in outcome.to_dict()
+    assert 'Original words' not in str(outcome.to_dict())
+
+
+def test_crlf_and_a_byte_order_mark_decode_as_a_text_read_would(tmp_path) -> None:
+    path = tmp_path / 'notes.txt'
+    path.write_bytes('\ufeffline one\r\nline two\rline three\n'.encode() + b'bad byte: \xff')
+    outcome = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
+
+    assert outcome.input_text == path.read_text(encoding='utf-8', errors='replace')
+    assert outcome.input_text == '\ufeffline one\nline two\nline three\nbad byte: \ufffd'
+
+
+@pytest.mark.parametrize('frozen', [False, True])
+@pytest.mark.parametrize(('filename', 'body', 'extractor'), [
+    ('rows.jsonl', '{"title":"entry","body":"Original evidence in this record."}\n', 'parse_jsonl_records_outcome'),
+    ('rows.ndjson', '{"body":"Original evidence in this record."}\n', 'parse_jsonl_records_outcome'),
+    ('rows.csv', 'title,body\nentry,Original evidence in this record.\n', 'parse_csv_records_outcome'),
+    ('doc.json', '{"title":"entry","body":"Original evidence in this record."}\n', 'parse_json_document_outcome'),
+    ('run.log', 'INFO Original evidence in this record.\n', 'parse_plaintext_blocks'),
+])
+def test_record_fingerprint_and_parsed_text_cannot_come_from_different_file_versions(
+    tmp_path, monkeypatch, frozen, filename, body, extractor,
+) -> None:
+    path = tmp_path / filename
+    original = body.encode('utf-8')
+    replacement = body.replace('Original', 'Replacement').encode('utf-8')
+    path.write_bytes(original)
+    snapshot = tmp_path / 'borrowed.snapshot'
+    snapshot.write_bytes(original)
+    if frozen:
+        path.write_bytes(replacement)
+    extract = getattr(builtin, extractor)
+
+    def changed_before_parse(*args, **kwargs):
+        path.write_bytes(replacement)
+        return extract(*args, **kwargs)
+
+    monkeypatch.setattr(builtin, extractor, changed_before_parse)
+    with source_text_overrides({path.resolve(): snapshot}) if frozen else nullcontext():
+        outcome = auto.parse_auto_outcome(path, 'data', {}, tmp_path)
+    assert outcome.input_content_hash == hashlib.sha256(original).hexdigest()
+    assert outcome.input_bytes == len(original) and outcome.input_text is None
+    assert outcome.chunks
+    assert any('Original evidence' in chunk['content'] for chunk in outcome.chunks)
+    assert not any('Replacement' in chunk['content'] for chunk in outcome.chunks)
+    assert snapshot.read_bytes() == original
+
+
+def test_record_copy_reads_the_source_once_in_bounded_blocks_and_reuses_frozen_inputs(tmp_path, monkeypatch):
+    from daecore.paths import home
+
+    path = tmp_path / 'rows.jsonl'
+    data = b'{"body":"Original evidence in this record."}\n' * 2000
+    path.write_bytes(data)
+    opened, blocks = [], []
+    original_open = Path.open
+
+    class Counted:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self.handle.__exit__(*exc)
+
+        def fileno(self):
+            return self.handle.fileno()
+
+        def read(self, size=-1):
+            assert 0 < size <= 64 * 1024
+            data = self.handle.read(size)
+            blocks.append(len(data))
+            return data
+
+    def counted(source, *args, **kwargs):
+        opened.append((source, args[0] if args else kwargs.get('mode', 'r')))
+        handle = original_open(source, *args, **kwargs)
+        return Counted(handle) if source == path else handle
+
+    with monkeypatch.context() as observing:
+        observing.setattr(Path, 'open', counted)
+        outcome = auto.parse_auto_outcome(path, 'data', {}, tmp_path)
+    assert outcome.records_emitted == 2000 and outcome.input_bytes == len(data)
+    assert [mode for source, mode in opened if source == path] == ['rb']
+    assert sum(blocks) == len(data) and max(blocks) == 64 * 1024
+    assert not list((home() / 'work').glob('parser-input-*'))
+
+    frozen = tmp_path / 'borrowed.snapshot'
+    frozen.write_bytes(data)
+    path.write_bytes(b'{"body":"Different live bytes."}\n')
+    opened.clear()
+    with monkeypatch.context() as observing, source_text_overrides({path.resolve(): frozen}):
+        observing.setattr(Path, 'open', counted)
+        outcome = auto.parse_auto_outcome(path, 'data', {}, tmp_path)
+    assert outcome.input_content_hash == hashlib.sha256(data).hexdigest()
+    assert outcome.records_emitted == 2000 and frozen.read_bytes() == data
+    assert not [source for source, _mode in opened if source == path or source.parent.name.startswith('parser-input-')]
+
+
+@pytest.mark.parametrize(('filename', 'data', 'extractor'), [
+    ('rows.jsonl', b'{"body":"Evidence remains in the source."}\n', 'parse_jsonl_records_outcome'),
+    ('guide.txt', b'Evidence remains in the source.\n', 'parse_plaintext_blocks'),
+])
+def test_a_failed_extractor_releases_its_input_and_restores_reads(
+    tmp_path, monkeypatch, filename, data, extractor,
+):
+    from daecore.parsers import read_source_text, resolve_source_path
+    from daecore.paths import home
+
+    path = tmp_path / filename
+    path.write_bytes(data)
+
+    def failed(*_args):
+        if filename == 'rows.jsonl':
+            assert resolve_source_path(path) != path.resolve()
+        path.write_bytes(data.replace(b'Evidence', b'Replacement'))
+        raise RuntimeError('extractor failed after capture')
+
+    with monkeypatch.context() as fault:
+        fault.setattr(builtin, extractor, failed)
+        with pytest.raises(RuntimeError, match='extractor failed'):
+            auto.parse_auto_outcome(path, 'data', {}, tmp_path)
+    assert resolve_source_path(path) == path.resolve()
+    assert not list((home() / 'work').glob('parser-input-*'))
+    assert read_source_text(path) == data.replace(b'Evidence', b'Replacement').decode()
+    retry = auto.parse_auto_outcome(path, 'data', {}, tmp_path)
+    assert retry.disposition == 'parsed'
+    assert any('Replacement' in chunk['content'] for chunk in retry.chunks)
+    if filename == 'rows.jsonl':
+        assert retry.records_emitted == 1
+
+
+def test_a_partial_copy_failure_rejects_the_input_and_releases_the_copy(tmp_path, monkeypatch):
+    import errno
+
+    from daecore.parsers import resolve_source_path
+    from daecore.paths import home
+
+    path = tmp_path / 'rows.jsonl'
+    data = b'{"body":"Evidence remains in the source."}\n' * 2000
+    path.write_bytes(data)
+    original_open = Path.open
+
+    class FailedWrite:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self.handle.__exit__(*exc)
+
+        def write(self, block):
+            self.handle.write(block[:128])
+            raise OSError(errno.ENOSPC, 'no space for the rest of the copy')
+
+    def open_with_full_disk(source, *args, **kwargs):
+        handle = original_open(source, *args, **kwargs)
+        return FailedWrite(handle) if source.name == 'payload' and source.parent.name.startswith('parser-input-') else handle
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, 'open', open_with_full_disk)
+        outcome = auto.parse_auto_outcome(path, 'data', {}, tmp_path)
+    assert outcome.disposition == 'unreadable'
+    assert outcome.chunks == [] and outcome.input_content_hash is None
+    assert path.read_bytes() == data and resolve_source_path(path) == path.resolve()
+    assert not list((home() / 'work').glob('parser-input-*'))
+    assert auto.parse_auto_outcome(path, 'data', {}, tmp_path).records_emitted == 2000
+
+
+def test_cleanup_failure_preserves_the_parse_and_the_collector_can_retry(tmp_path, monkeypatch):
+    from daecore.paths import home
+    from daecore.work import WorkArea
+
+    path = tmp_path / 'rows.jsonl'
+    data = b'{"body":"Evidence remains in the source."}\n'
+    path.write_bytes(data)
+    original_unlink = Path.unlink
+    blocked = []
+    extract = builtin.parse_jsonl_records_outcome
+
+    def collect_during_parse(*args, **kwargs):
+        [group] = (home() / 'work').glob('parser-input-*')
+        results = WorkArea(home()).collect()
+        assert any(result.path == group and result.status == 'deferred' for result in results)
+        assert (group / 'payload').read_bytes() == data
+        return extract(*args, **kwargs)
+
+    def busy_copy(source, *args, **kwargs):
+        if source.name == 'payload' and source.parent.name.startswith('parser-input-'):
+            blocked.append(source)
+            raise PermissionError('a reader still has the copy open')
+        return original_unlink(source, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, 'unlink', busy_copy)
+        fault.setattr(builtin, 'parse_jsonl_records_outcome', collect_during_parse)
+        outcome = auto.parse_auto_outcome(path, 'data', {}, tmp_path)
+    assert blocked
+    assert outcome.records_emitted == 1
+    assert outcome.input_content_hash == hashlib.sha256(data).hexdigest()
+    [group] = (home() / 'work').glob('parser-input-*')
+    assert (group / 'payload').read_bytes() == data
+    results = WorkArea(home()).collect()
+    assert any(result.path == group and result.status == 'removed' for result in results)
+    assert not group.exists() and path.read_bytes() == data
+
+
+@pytest.mark.parametrize('edit', ['append', 'overwrite'])
+def test_editing_a_record_during_capture_rejects_the_copy_and_allows_a_retry(tmp_path, monkeypatch, edit):
+    import os
+
+    from daecore.parsers import resolve_source_path
+    from daecore.paths import home
+
+    path = tmp_path / 'rows.jsonl'
+    data = b'{"body":"Original evidence in this record."}\n' * 2000
+    path.write_bytes(data)
+    original_open = Path.open
+
+    class EditingRead:
+        def __init__(self, handle):
+            self.handle = handle
+            self.changed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self.handle.__exit__(*exc)
+
+        def fileno(self):
+            return self.handle.fileno()
+
+        def read(self, size):
+            block = self.handle.read(size)
+            if not self.changed:
+                self.changed = True
+                stamp = path.stat()
+                with original_open(path, 'ab' if edit == 'append' else 'r+b') as writer:
+                    writer.write(b'{"body":"Replaced evidence in this record."}\n')
+                os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000_000))
+            return block
+
+    def editing_open(source, *args, **kwargs):
+        handle = original_open(source, *args, **kwargs)
+        return EditingRead(handle) if source == path and args == ('rb',) else handle
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, 'open', editing_open)
+        outcome = auto.parse_auto_outcome(path, 'data', {}, tmp_path)
+    assert outcome.disposition == 'unreadable'
+    assert outcome.chunks == [] and outcome.input_content_hash is None and outcome.input_bytes is None
+    assert resolve_source_path(path) == path.resolve()
+    assert not list((home() / 'work').glob('parser-input-*'))
+    retry = auto.parse_auto_outcome(path, 'data', {}, tmp_path)
+    assert retry.disposition == 'parsed'
+    assert retry.records_emitted == 2000 + (edit == 'append')
+    assert retry.input_content_hash == hashlib.sha256(path.read_bytes()).hexdigest()

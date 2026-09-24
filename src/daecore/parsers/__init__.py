@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import fnmatch
 import glob as globlib
+import io
 import os
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
@@ -45,6 +46,10 @@ _REGISTRY: dict[str, Parser] = {}
 _OUTCOME_REGISTRY: dict[str, OutcomeParser] = {}
 _SOURCE_PATH_OVERRIDES: ContextVar[Mapping[Path, Path] | None] = ContextVar(
     'daecore_source_text_overrides',
+    default=None,
+)
+_HELD_SOURCE_TEXT: ContextVar[tuple[Path, str] | None] = ContextVar(
+    'daecore_held_source_text',
     default=None,
 )
 
@@ -81,8 +86,28 @@ def resolve_source_path(filepath: Path) -> Path:
     return resolved
 
 
+@contextmanager
+def held_source_text(filepath: Path, data: bytes):
+    """Decode captured bytes once and share the text with whole-file extractors.
+
+    The bytes that were hashed as the parser's input are then exactly the bytes
+    each extractor decodes, and the text an index stores for the document is
+    the text its passages came from.
+    """
+    with io.TextIOWrapper(io.BytesIO(data), encoding='utf-8', errors='replace') as handle:
+        text = handle.read()
+    token = _HELD_SOURCE_TEXT.set((resolve_source_path(filepath), text))
+    try:
+        yield text
+    finally:
+        _HELD_SOURCE_TEXT.reset(token)
+
+
 def read_source_text(filepath: Path) -> str:
     """Read parser input, preferring an admission-frozen content snapshot."""
+    held = _HELD_SOURCE_TEXT.get()
+    if held is not None and held[0] == resolve_source_path(filepath):
+        return held[1]
     resolved = resolve_source_path(filepath)
     return resolved.read_text(encoding='utf-8', errors='replace')
 
