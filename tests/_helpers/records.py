@@ -6,7 +6,7 @@ import hashlib
 from datetime import datetime
 from typing import Any
 
-from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
+from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY, SOURCE_ID_KEY
 from daecore.memory.lifecycle import TierMode
 from daecore.memory.schema import (
     MemoryEvent,
@@ -16,6 +16,15 @@ from daecore.memory.schema import (
 )
 from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import imp_ref
+
+
+def source_id_fixture(consent_key: str = 'imported:codex') -> str:
+    """A synthetic local identity shared by a record and its consent fixture.
+
+    Production identities are random and persisted by discovery; tests of
+    that handoff must use the real producer instead of this constructor.
+    """
+    return 'src_' + hashlib.sha256(('test-source:' + consent_key).encode()).hexdigest()[:32]
 
 
 def make_record(
@@ -46,6 +55,7 @@ def make_record(
             'imported:codex',
         )
         metadata.setdefault('_daecore_source_kind', 'codex')
+        metadata.setdefault(SOURCE_ID_KEY, source_id_fixture(metadata['_daecore_source_consent_key']))
         # Every real mirror carries the hash of the passage it reflects; a
         # citation to a mirror binds it, so a fixture without one is a state
         # the importer cannot produce.
@@ -182,4 +192,5 @@ __all__ = [
     "make_record",
     "make_superseded_event",
     "remember_long",
+    "source_id_fixture",
 ]

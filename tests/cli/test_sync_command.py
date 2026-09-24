@@ -51,6 +51,8 @@ def _entry(workspace_id='ws-one', source_ref='demo@aaaaaaaa', display_name='demo
 
 @contextmanager
 def _catchup_home(tmp_path, monkeypatch, *, entries=None, native=()):
+    from daecore.sync.identity import consent_identity_fields
+
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     workspace = _entry() if entries is None else None
     enabled = tuple(entries) if entries is not None else ((workspace,) if workspace else ())
@@ -58,6 +60,13 @@ def _catchup_home(tmp_path, monkeypatch, *, entries=None, native=()):
         workspaces=enabled,
         enabled_workspaces=lambda: enabled,
     )
+    consent = {
+        source.consent_key: {
+            'enabled': True,
+            **consent_identity_fields(kind=source.kind, consent_key=source.consent_key),
+        }
+        for source in native
+    }
     with (
         patch('daecore.workspace.registry.load_registry', return_value=registry),
         patch(
@@ -73,7 +82,7 @@ def _catchup_home(tmp_path, monkeypatch, *, entries=None, native=()):
             'daecore.memory.native_import.select_consented_native_memory_sources',
             return_value=list(native),
         ),
-        patch('daecore.memory.native_import.consent_state', return_value={}),
+        patch('daecore.memory.native_import.consent_state', return_value=consent),
         patch('daecore.cli.sync_catchup.persist_native_discovery'),
     ):
         yield registry
@@ -223,7 +232,6 @@ def test_sync_auto_enables_only_after_every_lane_succeeds(
         ),
         patch('daecore.daemon.sync_policy.replace_sync_policy') as write_policy,
         patch('daecore.cli.restart_commands.cmd_restart') as restart,
-        patch('daecore.sync.identity.mint_native_source_ref', return_value='codex'),
     ):
         rc = cmd_sync(_args('auto'))
 

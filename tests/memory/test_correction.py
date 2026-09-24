@@ -246,6 +246,7 @@ def test_imported_memory_can_be_annotated_but_not_superseded(store) -> None:
     from pathlib import Path
     from types import SimpleNamespace
 
+    from daecore.memory.native_import import consent_state
     from daecore.sync.consent import grant_install_sources
 
     grant_install_sources([SimpleNamespace(
@@ -262,6 +263,7 @@ def test_imported_memory_can_be_annotated_but_not_superseded(store) -> None:
         origin_subtype="codex",
         created_at=NOW,
         updated_at=NOW,
+        metadata={'_daecore_source_id': consent_state()['imported:codex']['source_id']},
     )
     set_exact_record_state(store, [imported])
 

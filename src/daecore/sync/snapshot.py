@@ -18,10 +18,7 @@ from daecore.sync.discovery import (
     NativeDiscoveryError,
     read_native_discovery,
 )
-from daecore.sync.identity import (
-    SourceIdentityError,
-    consent_identity_fields,
-)
+from daecore.sync.identity import SourceIdentityError
 from daecore.workspace.identity import (
     reject_workspace_suffix_collisions,
     short_suffix,
@@ -278,15 +275,7 @@ def _collect_records(
     discovery_rows = read_native_discovery()
     discovery_by_key = {row.consent_key: row for row in discovery_rows}
     for key, entry in consent.items():
-        identity = consent_identity_fields(
-            kind=str(entry.get('kind') or ''),
-            consent_key=key,
-            workspace_display=names.get(str(entry.get('workspace_id') or '')),
-            workspace_id=entry.get('workspace_id') if isinstance(entry.get('workspace_id'), str) else None,
-            existing=entry,
-        )
-        entry = {**entry, **identity}
-        refs.append((identity['source_ref'], key))
+        refs.append((entry['source_ref'], key))
         discovered = discovery_by_key.get(key)
         record = _native_consent_record(
             entry,
@@ -296,7 +285,9 @@ def _collect_records(
             daemon_alive=daemon_alive,
             watcher=watcher,
         )
-        if discovered is not None and discovered.source_ref != identity['source_ref']:
+        if discovered is not None and (
+            discovered.source_id != entry['source_id'] or discovered.source_ref != entry['source_ref']
+        ):
             record = replace(
                 record,
                 lifecycle=LIFECYCLE_INVALID,
@@ -304,16 +295,16 @@ def _collect_records(
                     **record.watcher,
                     'identity_error': (
                         'consent and discovery name the same source with '
-                        'different source_ref values'
+                        'different source identities or references'
                     ),
                 },
-                repair='daecore sync',
+                repair='daecore doctor --deep',
             )
         records.append(record)
     known_source_ids = {record.source_id for record in records}
     for discovered in discovery_rows:
         source_ref = discovered.source_ref
-        if discovered.source_id in known_source_ids:
+        if discovered.consent_key in consent or discovered.source_id in known_source_ids:
             continue
         refs.append((source_ref, discovered.consent_key))
         records.append(

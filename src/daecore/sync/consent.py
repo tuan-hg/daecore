@@ -106,7 +106,10 @@ def imported_record_is_eligible(record: Any, state: dict[str, dict[str, Any]] | 
     from daecore.memory.native_import import consent_state
 
     entry = (state if state is not None else consent_state()).get(consent_key)
-    return _consent_entry_is_eligible(entry)
+    return (
+        _consent_entry_is_eligible(entry)
+        and metadata.get('_daecore_source_id') == entry['source_id']
+    )
 
 
 def filter_consent_eligible_records(records: list[Any]) -> list[Any]:
@@ -371,6 +374,9 @@ def grant_install_sources(sources: list[Any], *, names: dict[str, str] | None = 
     with _consent_write_guard():
         entries = consent_state()
         plans: list[ConnectPlan] = []
+        from daecore.sync.discovery import read_native_discovery
+
+        discovered = {row.consent_key: row for row in read_native_discovery()}
         for consent_key, source_group in grouped.items():
             if consent_key in entries:
                 raise SourceConsentError(
@@ -387,6 +393,8 @@ def grant_install_sources(sources: list[Any], *, names: dict[str, str] | None = 
                 consent_key=consent_key,
                 workspace_display=labels.get(source.workspace_id or ''),
                 workspace_id=source.workspace_id,
+                existing=({'source_id': discovered[consent_key].source_id,
+                           'source_ref': discovered[consent_key].source_ref} if consent_key in discovered else None),
             )
             plans.append(ConnectPlan(
                 source_ref=identity['source_ref'],
@@ -441,22 +449,17 @@ def _resolve_native(
     }
     for row in discovery_rows:
         persisted = consent.get(row.consent_key)
-        if persisted is not None and persisted.get('source_ref') != row.source_ref:
+        if persisted is not None and (
+            persisted['source_id'] != row.source_id or persisted['source_ref'] != row.source_ref
+        ):
             raise SourceConsentError(
-                f'source {row.consent_key!r} has conflicting persisted references; '
-                'run `daecore sync` before changing its consent'
+                f'source {row.consent_key!r} has conflicting persisted identities; '
+                'run `daecore doctor --deep` before changing its consent'
             )
     consent_matches: list[dict[str, Any]] = []
     for key, entry in consent.items():
-        identity = consent_identity_fields(
-            kind=str(entry.get('kind') or ''),
-            consent_key=key,
-            workspace_display=names.get(str(entry.get('workspace_id') or '')),
-            workspace_id=entry.get('workspace_id') if isinstance(entry.get('workspace_id'), str) else None,
-            existing=entry,
-        )
-        if identity['source_ref'] == source_ref:
-            consent_matches.append({**entry, **identity, 'consent_key': key})
+        if entry['source_ref'] == source_ref:
+            consent_matches.append({**entry, 'consent_key': key})
     matched_ids = {
         str(entry['source_id']) for entry in consent_matches
     }

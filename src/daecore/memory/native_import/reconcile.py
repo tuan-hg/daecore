@@ -43,6 +43,7 @@ def _reconcile_native_records(
     report: NativeImportReport,
     *,
     reconciliation: NativeReconciliation,
+    source_id: str,
 ) -> int:
     """Apply fail-open per-record mirror evidence in one store transaction."""
 
@@ -72,6 +73,8 @@ def _reconcile_native_records(
             if not _record_belongs_to_native_source(record, source):
                 continue
             metadata = record.metadata or {}
+            if metadata.get('_daecore_source_id') != source_id:
+                raise ValueError('stored native records belong to a different source identity')
             source_path = metadata.get('_daecore_source_path')
             route = _route_for_record(source_path, sources)
             if route is None:

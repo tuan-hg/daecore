@@ -10,7 +10,7 @@ from daecore.memory.coordinates import Origin
 from daecore.memory.record_holds import payload_sha256
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import format_time
-from tests._helpers.records import make_created_event, make_record
+from tests._helpers.records import make_created_event, make_record, source_id_fixture
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -213,7 +213,7 @@ def test_bulk_record_removals_share_the_same_occurrence_rule(tmp_path, mutation,
     from daecore.memory import native_import
 
     monkeypatch.setattr(native_import, 'consent_state', lambda: {
-        'imported:codex': {'enabled': True, 'lifecycle': 'current'},
+        'imported:codex': {'enabled': True, 'lifecycle': 'current', 'source_id': source_id_fixture()},
     })
     store = MemoryStore(tmp_path)
     survivor = _remember(store, f'{mutation} survivor record')

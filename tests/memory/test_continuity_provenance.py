@@ -18,7 +18,7 @@ from daecore.memory.continuity_provenance import (
 from daecore.memory.coordinate_runtime import correction_rights
 from daecore.memory.coordinates import Origin
 from daecore.memory.validation import RecordValidationError, validate_record
-from tests._helpers.records import make_record
+from tests._helpers.records import make_record, source_id_fixture
 
 GOOD = {
     'schema_version': 1,
@@ -98,6 +98,7 @@ def test_mirrored_memory_may_not_carry_transfer_provenance() -> None:
         origin_subtype='codex',
         metadata={
             IMPORTED_SOURCE_UID_KEY: source_uid,
+            '_daecore_source_id': source_id_fixture(),
             CONTINUITY_PROVENANCE_KEY: GOOD,
         },
     )

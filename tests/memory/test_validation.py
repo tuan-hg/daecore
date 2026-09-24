@@ -18,7 +18,7 @@ from daecore.memory.schema import (
 from daecore.memory.validation import RecordValidationError, validate_record
 from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import evt_ref, imp_ref, mem_ref
-from tests._helpers.records import make_record
+from tests._helpers.records import make_record, source_id_fixture
 
 
 def _base() -> MemoryRecord:
@@ -28,7 +28,7 @@ def _base() -> MemoryRecord:
 
 
 def test_valid_record_passes() -> None:
-    assert MEMORY_RECORD_VALIDATOR_REVISION == 5
+    assert MEMORY_RECORD_VALIDATOR_REVISION == 6
     validate_record(_base())  # no raise
 
 
@@ -275,6 +275,12 @@ def test_imported_identity_requires_and_matches_its_source_identity() -> None:
     with pytest.raises(RecordValidationError, match='surrounding whitespace'):
         validate_record(rec)
 
+    for value in (None, '', 'imported:codex', 'src_' + 'g' * 32):
+        rec = make_record('source-owned text', origin=Origin.IMPORTED, origin_subtype='codex')
+        rec.metadata['_daecore_source_id'] = value
+        with pytest.raises(RecordValidationError, match='locally minted source identity'):
+            validate_record(rec)
+
     rec = _base()
     rec.superseded_by = imp_ref('source-owned-winner')
     with pytest.raises(RecordValidationError, match='accepts mem_'):
@@ -332,7 +338,7 @@ def test_mirrored_memory_never_carries_alternate_phrasings() -> None:
         origin=Origin.IMPORTED,
         origin_subtype='codex',
         content_types=['observation'],
-        metadata={IMPORTED_SOURCE_UID_KEY: uid},
+        metadata={IMPORTED_SOURCE_UID_KEY: uid, '_daecore_source_id': source_id_fixture()},
         created_at=at,
         updated_at=at,
     )

@@ -763,6 +763,12 @@ def _require_live_family(record: Any, ledger: dict[str, dict[str, Any]]) -> None
             'does not know',
             repair=REPAIR_SYNC_STATUS,
         )
+    if record.metadata.get('_daecore_source_id') != family['source_id']:
+        raise TransferRefusal(
+            'source_state_inconsistent',
+            f'native record {record.id} does not belong to this installation\'s source identity',
+            repair=REPAIR_SYNC_STATUS,
+        )
     lifecycle = str(family.get('lifecycle'))
     if lifecycle not in _TRANSFERABLE_FAMILY_LIFECYCLES:
         raise TransferRefusal(

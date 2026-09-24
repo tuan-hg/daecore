@@ -58,7 +58,7 @@ def _imported_record(content: str) -> MemoryRecord:
         content=content,
         origin=Origin.IMPORTED,
         origin_subtype='claude',
-        metadata={IMPORTED_SOURCE_UID_KEY: source_uid},
+        metadata={IMPORTED_SOURCE_UID_KEY: source_uid, '_daecore_source_id': 'src_' + '1' * 32},
         content_types=['mechanism'],
         created_at=now,
         updated_at=now,

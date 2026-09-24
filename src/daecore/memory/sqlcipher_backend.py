@@ -341,6 +341,9 @@ class SqlcipherBackend:
                         raw_hash=raw_hash,
                         current_runtime_identity=current_runtime,
                     )
+                    payload = record.to_dict()
+                    rowid = conn.execute('SELECT rowid FROM records WHERE id=?', (record.id,)).fetchone()[0]
+                    write_record_query(conn, rowid, record.id, payload)
                     queued_classification = conn.execute(
                         "SELECT 1 FROM projection_outbox WHERE record_id=? AND op='classify'",
                         (record_id,),

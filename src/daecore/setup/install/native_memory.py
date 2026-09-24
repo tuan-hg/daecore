@@ -240,7 +240,6 @@ def _apply_native_memory_plan(
         return PlanApplyOutcome(False, plan.error)
 
     from daecore.memory.native_import import (
-        consent_state,
         import_native_memory_sources,
     )
     from daecore.sync.consent import grant_install_sources
@@ -261,7 +260,6 @@ def _apply_native_memory_plan(
                 entry.workspace_id: entry.display_name
                 for entry in (registry.workspaces if registry is not None else ())
             },
-            existing_consent=consent_state(),
         )
         if not selected:
             return PlanApplyOutcome(

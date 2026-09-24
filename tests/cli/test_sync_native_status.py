@@ -186,7 +186,10 @@ def test_status_does_not_scan_or_advertise_removed_consent_commands(
         ),
         patch(
             'daecore.memory.native_import.consent_state',
-            return_value={'imported:codex': {'enabled': False, 'kind': 'codex'}},
+            return_value={'imported:codex': {
+                'enabled': False, 'kind': 'codex', 'lifecycle': 'disconnected',
+                'source_id': 'src_' + '1' * 32, 'source_ref': 'codex', 'consent_key': 'imported:codex',
+            }},
         ),
         patch('daecore.sync.discovery.read_native_discovery', return_value=()),
         patch('daecore.daemon.status.build_snapshot', return_value={'alive': False}),

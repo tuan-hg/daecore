@@ -267,7 +267,11 @@ def test_imported_return_uses_consent_without_requiring_a_corpus_index(
         native_import,
         "consent_state",
         lambda: {
-            "imported:codex": {"enabled": enabled, "lifecycle": "current"},
+            "imported:codex": {
+                "enabled": enabled,
+                "lifecycle": "current" if enabled else "disconnected",
+                "source_id": record.metadata['_daecore_source_id'],
+            },
         },
     )
     links = _links(record)

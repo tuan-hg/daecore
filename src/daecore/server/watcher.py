@@ -2354,7 +2354,6 @@ class WatcherService:
                                 registry.workspaces if registry is not None else ()
                             )
                         },
-                        existing_consent=consent,
                     )
                 full_discovery_completed = True
                 sources = select_consented_native_memory_sources(

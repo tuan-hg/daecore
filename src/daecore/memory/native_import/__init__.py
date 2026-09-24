@@ -65,7 +65,7 @@ CONSENT_FILENAME = 'external_imports.json'
 # Native-source consent describes the sources this installation can read on
 # this machine. Nothing else writes it: continuity transfer converts another
 # device's native memory into owned memory and leaves this ledger untouched.
-CONSENT_SCHEMA_VERSION = 2
+CONSENT_SCHEMA_VERSION = 3
 # Source-FILE intake ceiling. A separate policy from the per-record content
 # ceiling, bounded by it: admitting a file larger than one record could hold
 # would guarantee refused chunks. Section parsing can still amplify an admitted
@@ -333,12 +333,17 @@ def import_native_memory_sources(
             files_seen=sum(len(source.files) for source in sources),
         )
         from daecore.sync.consent import _source_transition_guard
-        from daecore.sync.identity import native_source_id
 
         for consent_key, source_group in grouped_sources.items():
-            with _source_transition_guard(native_source_id(consent_key)):
+            selected = consent_state().get(consent_key)
+            if not selected or selected.get('enabled') is not True:
+                report.errors.append(f'{consent_key}: native source is not connected')
+                continue
+            source_id = selected['source_id']
+            with _source_transition_guard(source_id):
                 current_consent = consent_state().get(consent_key)
-                if not current_consent or current_consent.get('enabled') is not True:
+                if (not current_consent or current_consent.get('enabled') is not True
+                        or current_consent['source_id'] != source_id):
                     report.errors.append(
                         f'{consent_key}: native source is not connected'
                     )
@@ -380,7 +385,7 @@ def import_native_memory_sources(
                         with unit:
                             try:
                                 imported, file_complete = _import_file(
-                                    store, source, item, report, classifier,
+                                    store, source, item, report, classifier, source_id=source_id,
                                 )
                                 seen_record_ids.update(imported)
                                 if not file_complete:
@@ -406,6 +411,7 @@ def import_native_memory_sources(
                         blocked_source_paths,
                         report,
                         reconciliation=reconciliation,
+                        source_id=source_id,
                     )
                     prior_receipt = current_consent
                     complete = (

@@ -127,7 +127,6 @@ def _catch_up_native() -> list[LaneResult]:
             discovered,
             complete_scan=True,
             workspace_display=names,
-            existing_consent=consent,
         )
         selected = select_consented_native_memory_sources(
             discovered,
@@ -175,8 +174,7 @@ def _catch_up_native() -> list[LaneResult]:
     for source in selected:
         grouped.setdefault(source.consent_key, []).append(source)
     for consent_key, source_group in grouped.items():
-        source = source_group[0]
-        identity = _source_ref_for(source, consent=consent, names=names)
+        identity = consent[consent_key]['source_ref']
         try:
             report = import_native_memory_sources(config, source_group)
         except Exception as exc:  # noqa: BLE001 - remaining native lanes still run
@@ -212,23 +210,6 @@ def _catch_up_native() -> list[LaneResult]:
             ),
         ))
     return lanes
-
-
-def _source_ref_for(
-    source: Any,
-    *,
-    consent: dict[str, dict[str, Any]],
-    names: dict[str, str],
-) -> str:
-    from daecore.sync.identity import consent_identity_fields
-
-    return consent_identity_fields(
-        kind=source.kind,
-        consent_key=source.consent_key,
-        workspace_display=names.get(source.workspace_id or ''),
-        workspace_id=source.workspace_id,
-        existing=consent.get(source.consent_key, {}),
-    )['source_ref']
 
 
 __all__ = ['catch_up_all']

@@ -557,7 +557,11 @@ scan. Startup refreshes only consented roots; bare `daecore sync` and the daily
 automatic pass run the complete catalog discovery. Discovery publishes new
 sources as unconsented evidence and never grants permission. Claude physical
 project directories are grouped by their deepest registered Daecore workspace,
-so one workspace is one logical Claude consent unit. `daecore sync` is the
+so one workspace is one logical Claude consent unit. Each native source keeps
+one locally minted identity across discovery, consent and synchronization.
+Imported records are visible only when both their consent key and saved local
+identity match; conflicting persisted identities refuse instead of rebinding.
+`daecore sync` is the
 complete catch-up/control surface; `refresh` remains the explicit generation
 rebuild and repair surface. A plain refresh detects staged hard geometry and
 automatically selects the required all-workspace cold build; explicit

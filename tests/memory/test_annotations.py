@@ -129,6 +129,7 @@ def test_existing_larger_note_sets_remain_editable_until_reduced_below_four(stor
     from types import SimpleNamespace
 
     from daecore.memory.coordinates import Origin
+    from daecore.memory.native_import import consent_state
     from tests._helpers.annotations import make_annotated_event
     from tests._helpers.native_import import _grant_consent, _wire_home
     from tests._helpers.records import make_created_event
@@ -139,6 +140,8 @@ def test_existing_larger_note_sets_remain_editable_until_reduced_below_four(stor
                                        path=home / 'notes', segment_key='', files=()))
     target = make_record('A memory written under the former note limit.',
                          origin=Origin.IMPORTED if imported else Origin.AUTHORED, created_at=NOW, updated_at=NOW)
+    if imported:
+        target.metadata['_daecore_source_id'] = consent_state()['imported:codex']['source_id']
     notes = [make_annotation(f'Existing note {number}.', at='2026-09-17T00:00:00Z') for number in range(16)]
     target.metadata = {**(target.metadata or {}), 'annotations': notes}
     # Seed the complete pre-change state and its history. Product mutations

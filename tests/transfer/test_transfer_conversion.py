@@ -13,13 +13,11 @@ independent.
 from __future__ import annotations
 
 import json
-import pathlib
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 
-import daecore
 from tests._helpers.annotations import make_annotation
 from tests.transfer._harness import (
     CLAUDE_CONTENT,
@@ -1152,26 +1150,19 @@ def test_absorbing_natives_keeps_the_owned_records_authorship_chain(homes) -> No
     ]
 
 
-def test_every_host_field_the_importer_writes_is_named_by_the_guard() -> None:
-    """The refusal guard is only as complete as its list of host fields.
-
-    The native importer is the sole producer of this metadata, so its own
-    source is the authority on what the guard must name. A new importer field
-    that never reaches the list would travel to the next device unnoticed.
-    """
-    import re
-
-    from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
+def test_every_host_field_the_importer_writes_is_named_by_the_guard(homes) -> None:
+    """Guard the metadata real imports produce, including keys held in constants."""
     from daecore.transfer.members import HOST_FIELDS
 
-    mapping = (
-        pathlib.Path(daecore.__file__).parent
-        / 'memory' / 'native_import' / 'mapping.py'
-    ).read_text(encoding='utf-8')
-    written = set(re.findall(r"'(_daecore_[a-z_]+)'", mapping))
-
-    assert written, 'the importer metadata keys could not be read'
-    assert written <= HOST_FIELDS | {IMPORTED_SOURCE_UID_KEY}
+    homes.seed_source()
+    homes.add_claude_family()
+    records = homes.read_store(homes.source, homes.source_user)['records'].values()
+    written = {
+        key for record in records if record.origin.value == 'imported'
+        for key in record.metadata if key.startswith('_daecore_')
+    }
+    assert {'_daecore_source_id', '_daecore_source_consent_key'} <= written
+    assert written <= HOST_FIELDS
 
 
 @pytest.mark.parametrize('surface', ['active', 'archived', 'annotated', 'annotation_edited'])

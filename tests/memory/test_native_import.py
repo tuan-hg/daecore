@@ -572,7 +572,6 @@ def test_workspace_claude_directories_share_consent_and_reconcile_together(
         sources,
         complete_scan=True,
         workspace_display={'ws-daecore': 'daecore'},
-        existing_consent=consent_state(),
     )
     assert len(rows) == 1
     assert rows[0].source_ref.startswith('claude:daecore@')

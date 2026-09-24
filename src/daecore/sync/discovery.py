@@ -20,7 +20,7 @@ from daecore.paths import home
 from daecore.sync.identity import consent_identity_fields
 from daecore.time_utils import parse_time, utc_now
 
-DISCOVERY_SCHEMA_VERSION = 1
+DISCOVERY_SCHEMA_VERSION = 2
 DISCOVERY_FILENAME = 'native-discovery.json'
 FULL_DISCOVERY_INTERVAL_SECONDS = 24 * 60 * 60
 _DISCOVERY_WRITE_LOCK = threading.RLock()
@@ -122,10 +122,13 @@ def persist_native_discovery(
     *,
     complete_scan: bool,
     workspace_display: dict[str, str] | None = None,
-    existing_consent: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[DiscoveredNativeSource, ...]:
     """Publish one serialized discovery update under configuration authority."""
-    from daecore.memory.native_import.consent import _state_write_guard
+    from daecore.memory.native_import.consent import (
+        _consent_write_guard,
+        _state_write_guard,
+        consent_state,
+    )
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -138,7 +141,7 @@ def persist_native_discovery(
             source_rows,
             complete_scan=False,
             workspace_display=workspace_display,
-            existing_consent=existing_consent,
+            existing_consent=consent_state(),
             existing_rows=existing_rows,
         )
         if preview == existing_rows:
@@ -152,12 +155,15 @@ def persist_native_discovery(
     ):
         require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with _state_write_guard(path, _DISCOVERY_WRITE_LOCK):
+        # Consent is the identity authority once granted. Serialize the
+        # discovery/consent handoff so concurrent first writers cannot mint
+        # different identities for one source. Neither lock covers the scan.
+        with _consent_write_guard(), _state_write_guard(path, _DISCOVERY_WRITE_LOCK):
             return _persist_native_discovery_locked(
                 source_rows,
                 complete_scan=complete_scan,
                 workspace_display=workspace_display,
-                existing_consent=existing_consent,
+                existing_consent=consent_state(),
             )
 
 
@@ -241,6 +247,10 @@ def _project_discovery_rows(
             )
         prior = existing_by_key.get(consent_key)
         previous = consent.get(consent_key, {})
+        if previous and prior is not None and (
+            previous['source_id'] != prior.source_id or previous['source_ref'] != prior.source_ref
+        ):
+            raise NativeDiscoveryError(f'native source {consent_key!r} has conflicting persisted identities')
         if not previous and prior is not None:
             previous = {
                 'source_id': prior.source_id,
@@ -394,10 +404,10 @@ def _row_from_payload(row: object) -> DiscoveredNativeSource:
     kind = str(row['kind'])
     consent_key = str(row['consent_key'])
     provider = validate_provider_identity(kind, consent_key)
-    from daecore.sync.identity import native_source_id
+    from daecore.memory.coordinate_runtime import is_native_source_id
 
-    if row['source_id'] != native_source_id(consent_key):
-        raise TypeError('source_id does not match the native consent identity')
+    if not is_native_source_id(row['source_id']):
+        raise TypeError('source_id is not a valid locally minted identity')
     if parse_time(row['discovered_at']) is None:
         raise TypeError('discovered_at must be a timezone-qualified timestamp')
     if not provider.valid_source_ref(

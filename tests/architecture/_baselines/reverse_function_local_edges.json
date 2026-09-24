@@ -94,7 +94,6 @@
   "memory/index_projection.py",
   "memory/invocations.py",
   "memory/native_import/__init__.py",
-  "memory/native_import/consent.py",
   "memory/policy.py",
   "memory/search.py"
  ],

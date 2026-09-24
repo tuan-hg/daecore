@@ -9,7 +9,7 @@ from daecore.retrieval import candidate_cache
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.search import recent_context as activity
 from tests._helpers.chunks import make_chunk, project_chunks
-from tests._helpers.records import commit_test_records, make_record
+from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 BASE = datetime(2026, 9, 1, tzinfo=UTC)
@@ -188,16 +188,21 @@ def test_unreadable_activity_is_bounded_and_advances_to_older_records(recent, mo
     assert pages == 3 and found == [healthy.id]
 
 
-def test_disabled_imports_do_not_starve_the_bounded_read(recent):
+@pytest.mark.parametrize('disconnected', [True, False], ids=['disabled-source', 'different-source-identity'])
+def test_ineligible_imports_do_not_starve_the_bounded_read(recent, disconnected):
+    from daecore.sync.consent import imported_record_is_eligible
+
     _, backend, policy, snapshot = recent
     imported = [_record(f'import {i}', BASE + timedelta(minutes=i), origin='imported', origin_subtype='codex')
                 for i in range(80)]
     owned = _record('older owned still eligible', BASE - timedelta(days=1))
     commit_test_records(backend, [owned, *imported])
-    policy['consent'] = {'imported:codex': {'enabled': False}}
+    policy['consent'] = {'imported:codex': {'enabled': not disconnected, 'source_id': 'src_' + '0' * 32}}
+    assert not imported_record_is_eligible(imported[0], policy['consent'])
     result = snapshot()
     assert [item['reference'] for item in result['items']] == [owned.id]
-    policy['consent'] = {'imported:codex': {'enabled': True}}
+    policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
+    assert imported_record_is_eligible(imported[0], policy['consent'])
     enabled = snapshot()
     assert len(enabled['items']) == 10
     assert enabled['activity_snapshot_id'] != result['activity_snapshot_id']
@@ -210,7 +215,7 @@ def test_imported_file_is_one_activity_and_disabled_or_retired_records_disappear
                         metadata={'_daecore_source_path': 'notes/MEMORY.md'}) for i in range(70)]
     owned = _record('current until retired', BASE)
     commit_test_records(backend, [owned, *imported])
-    policy['consent'] = {'imported:codex': {'enabled': True}}
+    policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
     result = snapshot()
     assert len(result['items']) == 3
     assert len([item for item in result['items'] if item.get('source_path') == 'notes/MEMORY.md']) == 1
@@ -232,7 +237,7 @@ def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent,
     imports = [_record(f'imported section {i}', BASE, origin='imported', origin_subtype='codex',
                        metadata={'_daecore_source_path': 'notes/MEMORY.md'}) for i in range(70)]
     commit_test_records(backend, imports)
-    policy['consent'] = {'imported:codex': {'enabled': True}}
+    policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
     reads = []
     read = SqlcipherBackend.get_record
 
@@ -397,7 +402,7 @@ def test_a_continuation_reaches_older_changes_and_keeps_one_entry_per_file(recen
     ])
     commit_test_records(backend, [_record(f'an owned memory {index}', BASE + timedelta(minutes=50 + index))
                                  for index in range(3)])
-    policy['consent'] = {'imported:codex': {'enabled': True}}
+    policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
 
     seen, page, guard = [], snapshot(), 0
     while True:

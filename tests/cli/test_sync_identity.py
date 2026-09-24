@@ -7,12 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.sync.identity import (
-    SOURCE_ID_PREFIX,
-    consent_identity_fields,
-    mint_native_source_ref,
-    native_source_id,
-)
+from daecore.memory.coordinate_runtime import SOURCE_ID_PREFIX, is_native_source_id
+from daecore.sync.identity import consent_identity_fields, mint_native_source_ref
 from daecore.workspace.identity import (
     mint_workspace_source_ref,
     reject_workspace_source_ref_collisions,
@@ -28,26 +24,35 @@ def test_workspace_source_ref_is_name_at_suffix():
     )
 
 
-def test_native_source_id_is_stable_and_prefixed():
-    first = native_source_id('imported:codex')
-    second = native_source_id('imported:codex')
-    other = native_source_id('imported:claude-code:other')
-    assert first == second
-    assert first.startswith(SOURCE_ID_PREFIX)
-    assert first != other
+@pytest.mark.parametrize('value', ['', 'src_keep', 'src_' + 'g' * 32, 'src_' + '0' * 31])
+def test_invalid_persisted_source_identity_is_refused(value):
+    with pytest.raises(ValueError, match='persisted native source identity'):
+        consent_identity_fields(kind='codex', consent_key='imported:codex', existing={'source_id': value})
+
+
+def test_a_new_local_source_identity_cannot_match_another_installation():
+    first = consent_identity_fields(kind='codex', consent_key='imported:codex')
+    another = consent_identity_fields(kind='codex', consent_key='imported:codex')
+    assert first['source_id'] != another['source_id']
+    assert first['source_id'].startswith(SOURCE_ID_PREFIX)
+    assert is_native_source_id(first['source_id'])
+    assert first['source_ref'] == another['source_ref'] == 'codex'
+    assert consent_identity_fields(kind='codex', consent_key='imported:codex', existing=first) == first
 
 
 def test_native_source_refs_are_copyable():
-    assert mint_native_source_ref(kind='codex', consent_key='imported:codex') == 'codex'
+    assert mint_native_source_ref(kind='codex', consent_key='imported:codex', source_id='src_' + '1' * 32) == 'codex'
     assert mint_native_source_ref(
         kind='claude-code',
         consent_key='imported:claude-code:ws-zveyj3fxan6cedtwkp4ppksmay',
+        source_id='src_' + '1' * 32,
         workspace_display='daecore',
         workspace_id='ws-zveyj3fxan6cedtwkp4ppksmay',
     ) == f'claude:daecore@{short_suffix("ws-zveyj3fxan6cedtwkp4ppksmay")}'
     unregistered = mint_native_source_ref(
         kind='claude-code',
         consent_key='imported:claude-code:C--work-unregistered',
+        source_id='src_' + '1' * 32,
     )
     assert unregistered.startswith('claude:unregistered@')
     assert 'C--work' not in unregistered
@@ -60,6 +65,7 @@ def test_posix_workspace_name_with_backslash_remains_a_callable_source_ref():
     source_ref = mint_native_source_ref(
         kind='claude-code',
         consent_key=f'imported:claude-code:{workspace_id}',
+        source_id='src_' + '1' * 32,
         workspace_display=r'service\v2',
         workspace_id=workspace_id,
     )
@@ -73,6 +79,7 @@ def test_workspace_bound_claude_directories_share_one_ref():
         mint_native_source_ref(
             kind='claude-code',
             consent_key=f'imported:claude-code:{unit}',
+            source_id='src_' + '1' * 32,
             workspace_display='daecore',
             workspace_id='ws-zveyj3fxan6cedtwkp4ppksmay',
         )
@@ -137,9 +144,9 @@ def test_consent_identity_preserves_already_minted_fields():
     minted = consent_identity_fields(
         kind='codex',
         consent_key='imported:codex',
-        existing={'source_id': 'src_keep', 'source_ref': 'kept-ref'},
+        existing={'source_id': 'src_' + '1' * 32, 'source_ref': 'kept-ref'},
     )
-    assert minted == {'source_id': 'src_keep', 'source_ref': 'kept-ref'}
+    assert minted == {'source_id': 'src_' + '1' * 32, 'source_ref': 'kept-ref'}
 
 
 def test_source_ref_collision_is_an_integrity_error():
@@ -268,3 +275,20 @@ def test_discovery_refuses_identity_fields_it_could_not_have_minted(
 
     with pytest.raises(NativeDiscoveryError, match=message):
         read_native_discovery()
+
+
+@pytest.mark.parametrize('version', [1, 3])
+def test_discovery_refuses_noncurrent_identity_semantics_without_rewriting(tmp_path, monkeypatch, version):
+    from daecore.sync.discovery import NativeDiscoveryError, discovery_path, read_native_discovery
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    path = discovery_path()
+    path.parent.mkdir(parents=True)
+    payload = json.dumps({
+        'schema_version': version, 'updated_at': '2026-09-23T00:00:00Z',
+        'last_complete_scan_at': None, 'sources': [],
+    })
+    path.write_text(payload, encoding='utf-8')
+    with pytest.raises(NativeDiscoveryError, match='unsupported schema version'):
+        read_native_discovery()
+    assert path.read_text(encoding='utf-8') == payload

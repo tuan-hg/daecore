@@ -57,6 +57,7 @@ HOST_FIELDS = frozenset({
     '_daecore_parser_type',
     '_daecore_provenance',
     '_daecore_source_consent_key',
+    '_daecore_source_id',
     '_daecore_source_kind',
     '_daecore_source_path',
     '_daecore_source_uid',

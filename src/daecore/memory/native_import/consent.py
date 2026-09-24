@@ -124,12 +124,15 @@ def _validate_consent_entries(
         raise NativeConsentError(
             'native-memory consent contains duplicate source references'
         )
+    identities = [entry['source_id'] for entry in out.values()]
+    if len(identities) != len(set(identities)):
+        raise NativeConsentError('native-memory consent contains duplicate source identities')
     return out
 
 
 def _validate_consent_entry(entry: object, *, subject: str) -> str:
     import daecore.memory.native_import as _pkg
-    from daecore.sync.identity import native_source_id
+    from daecore.memory.coordinate_runtime import is_native_source_id
 
     if not isinstance(entry, dict):
         raise NativeConsentError(f'native-memory consent {subject} must be an object')
@@ -155,8 +158,8 @@ def _validate_consent_entry(entry: object, *, subject: str) -> str:
     lifecycle = entry.get('lifecycle')
     try:
         provider = _pkg.validate_provider_identity(kind, key)
-        if source_id != native_source_id(key):
-            raise ValueError('source identity does not derive from its consent key')
+        if not is_native_source_id(source_id):
+            raise ValueError('source identity is not a valid locally minted identity')
     except ValueError as exc:
         raise NativeConsentError(
             f'native-memory consent {subject} is invalid: {exc}'

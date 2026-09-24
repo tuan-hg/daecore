@@ -11,7 +11,7 @@ import re
 from collections.abc import Mapping, Sequence
 
 RECORD_QUERY_COLUMNS = (
-    'timeline_at', 'content_sha256', 'source_consent_key', 'source_path',
+    'timeline_at', 'content_sha256', 'source_consent_key', 'source_id', 'source_path',
     'origin', 'invalid_at', 'superseded_by', 'pending_winner_for',
 )
 
@@ -38,11 +38,13 @@ def record_query_values(values: Mapping) -> tuple:
     metadata = values.get('metadata')
     metadata = metadata if isinstance(metadata, Mapping) else {}
     consent = metadata.get('_daecore_source_consent_key')
+    source_id = metadata.get('_daecore_source_id')
     path = metadata.get('_daecore_source_path')
     return (
         sortable_time(values.get('created_at')),
         hashlib.sha256(values['content'].encode('utf-8')).hexdigest(),
         consent if isinstance(consent, str) else None,
+        source_id if isinstance(source_id, str) else None,
         path if isinstance(path, str) else None,
         values['origin'], values.get('invalid_at'), values.get('superseded_by'),
         values.get('pending_winner_for'),
@@ -97,6 +99,7 @@ RECORD_QUERIES_DDL = """CREATE TABLE IF NOT EXISTS record_queries (
         length(content_sha256)=64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'
     ),
     source_consent_key TEXT,
+    source_id TEXT,
     source_path TEXT,
     origin TEXT NOT NULL CHECK (origin IN ('authored', 'imported')),
     invalid_at TEXT,

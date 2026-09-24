@@ -134,6 +134,11 @@ def validate_record(record: MemoryRecord) -> None:
             'record identity must derive from its canonical content or imported '
             'source identity'
         )
+    if origin is Origin.IMPORTED:
+        from daecore.memory.coordinate_runtime import SOURCE_ID_KEY, is_native_source_id
+
+        if not is_native_source_id(record.metadata.get(SOURCE_ID_KEY)):
+            raise RecordValidationError('imported memory requires its locally minted source identity')
     expected_revision = correction_revision_identity(record.id, record.content)
     if record.correction_revision_identity != expected_revision:
         raise RecordValidationError(

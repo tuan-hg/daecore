@@ -222,7 +222,6 @@ class TransferHomes:
         """Connect and mirror one Codex memory directory through the real path."""
         from daecore.config import load_config
         from daecore.memory.native_import import (
-            consent_state,
             import_native_memory_sources,
         )
         from daecore.sync.consent import apply_connect, plan_connect
@@ -233,7 +232,7 @@ class TransferHomes:
         for name, body in (native_files or {'memory_summary.md': NATIVE_CONTENT}).items():
             (memories / name).write_text(body + '\n', encoding='utf-8')
         source = _codex_source(memories)
-        persist_native_discovery([source], complete_scan=True, existing_consent=consent_state())
+        persist_native_discovery([source], complete_scan=True)
         plan = plan_connect('codex')
 
         def _import(sources):
@@ -248,10 +247,9 @@ class TransferHomes:
     def add_claude_family(self) -> dict[str, Any]:
         """Connect one workspace-scoped Claude family on the source through the real path."""
         from daecore.config import load_config
-        from daecore.memory.native_import import consent_state, import_native_memory_sources
+        from daecore.memory.native_import import import_native_memory_sources
         from daecore.sync.consent import apply_connect, plan_connect
         from daecore.sync.discovery import persist_native_discovery
-        from daecore.sync.identity import mint_native_source_ref
         from daecore.workspace.registry import WorkspaceEntry, register_workspace
         from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
 
@@ -273,18 +271,12 @@ class TransferHomes:
             )
             sync_authority_with_registry({'ws-source': docs_source_stanza('ws-source')})
             source = _claude_source(memory, workspace_id='ws-source')
-            persist_native_discovery(
+            rows = persist_native_discovery(
                 [source],
                 complete_scan=True,
                 workspace_display={'ws-source': 'demo'},
-                existing_consent=consent_state(),
             )
-            ref = mint_native_source_ref(
-                kind='claude-code',
-                consent_key=CLAUDE_CONSENT_KEY,
-                workspace_display='demo',
-                workspace_id='ws-source',
-            )
+            ref = next(row.source_ref for row in rows if row.consent_key == CLAUDE_CONSENT_KEY)
             plan = plan_connect(ref)
 
             def _import(sources):
@@ -304,7 +296,7 @@ class TransferHomes:
     def connect_local_claude_on_destination(self) -> Any:
         """Consent an independent destination-native Claude source."""
         from daecore.config import load_config
-        from daecore.memory.native_import import consent_state, import_native_memory_sources
+        from daecore.memory.native_import import import_native_memory_sources
         from daecore.sync.consent import apply_connect, plan_connect
         from daecore.sync.discovery import persist_native_discovery
 
@@ -316,7 +308,7 @@ class TransferHomes:
         )
         destination_key = 'imported:claude-code:C--destination-workspace'
         with self.as_destination():
-            persist_native_discovery(
+            rows = persist_native_discovery(
                 [_claude_source(
                     memory,
                     workspace_id='ws-destination',
@@ -324,16 +316,8 @@ class TransferHomes:
                 )],
                 complete_scan=True,
                 workspace_display={'ws-destination': 'destination'},
-                existing_consent=consent_state(),
             )
-            from daecore.sync.identity import mint_native_source_ref
-
-            ref = mint_native_source_ref(
-                kind='claude-code',
-                consent_key=destination_key,
-                workspace_display='destination',
-                workspace_id='ws-destination',
-            )
+            ref = next(row.source_ref for row in rows if row.consent_key == destination_key)
             plan = plan_connect(ref)
 
             def _import(sources):
@@ -352,7 +336,7 @@ class TransferHomes:
     def connect_local_codex_on_destination(self) -> Any:
         """Consent an independent destination-native Codex source."""
         from daecore.config import load_config
-        from daecore.memory.native_import import consent_state, import_native_memory_sources
+        from daecore.memory.native_import import import_native_memory_sources
         from daecore.sync.consent import apply_connect, plan_connect
         from daecore.sync.discovery import persist_native_discovery
 
@@ -364,7 +348,7 @@ class TransferHomes:
         )
         source = _codex_source(memories)
         with self.as_destination():
-            persist_native_discovery([source], complete_scan=True, existing_consent=consent_state())
+            persist_native_discovery([source], complete_scan=True)
             plan = plan_connect('codex')
 
             def _import(sources):
@@ -375,7 +359,6 @@ class TransferHomes:
 
     def seed_destination_disconnected_consent(self) -> None:
         """Write one real current-schema revoked source without creating a mirror."""
-        from daecore.memory.native_import import consent_state
         from daecore.memory.native_import.consent import _save_consent_entries
         from daecore.sync.consent import _next_consent_entry, plan_connect
         from daecore.sync.discovery import persist_native_discovery
@@ -391,7 +374,6 @@ class TransferHomes:
             persist_native_discovery(
                 [source],
                 complete_scan=True,
-                existing_consent=consent_state(),
             )
             plan = plan_connect('codex')
             entry = _next_consent_entry(
@@ -447,6 +429,7 @@ class TransferHomes:
         from daecore.config import load_config
         from daecore.evidence_identity import EvidenceKind, derive
         from daecore.memory.coordinates import Origin
+        from daecore.memory.native_import import consent_state
         from daecore.memory.schema import MemoryEvent, MemoryEventType, MemoryRecord
         from daecore.memory.store import MemoryStore
         from daecore.time_utils import format_time
@@ -480,6 +463,7 @@ class TransferHomes:
                             '_daecore_parser_source_path': path,
                             '_daecore_source_kind': kind,
                             '_daecore_source_consent_key': consent_key,
+                            '_daecore_source_id': consent_state()[consent_key]['source_id'],
                             '_daecore_source_uid': source_uid,
                             '_daecore_chunk_hash': (
                                 'sha256:' + hashlib.sha256(content.encode('utf-8')).hexdigest()

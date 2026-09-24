@@ -245,7 +245,6 @@ def test_connect_refuses_when_consent_changes_after_the_displayed_plan(
     persist_native_discovery(
         [source],
         complete_scan=True,
-        existing_consent={},
     )
     plan = plan_connect('codex')
     grant_install_sources([source])
@@ -266,7 +265,6 @@ def test_connect_refuses_when_the_displayed_file_set_changes(
     persist_native_discovery(
         [source],
         complete_scan=True,
-        existing_consent={},
     )
     plan = plan_connect('codex')
 
@@ -279,9 +277,62 @@ def test_connect_refuses_when_the_displayed_file_set_changes(
         pytest.raises(SourceConsentError, match='changed after the plan'),
     ):
         apply_connect(plan)
-
     write_consent.assert_not_called()
 
+
+@pytest.mark.parametrize('first_writer', ['discovery', 'consent'])
+def test_first_discovery_and_consent_share_one_identity_under_concurrent_publication(
+    tmp_path, monkeypatch, first_writer,
+):
+    from daecore.sync import consent, discovery, identity
+
+    _wire_home(tmp_path, monkeypatch)
+    source = _source(tmp_path)
+    minted = threading.Event()
+    release = threading.Event()
+    second_started = threading.Event()
+    real_identity = identity.consent_identity_fields
+    calls = []
+
+    def pause_first_identity(**kwargs):
+        value = real_identity(**kwargs)
+        calls.append(value)
+        if len(calls) == 1:
+            minted.set()
+            assert release.wait(timeout=5)
+        return value
+
+    monkeypatch.setattr(discovery, 'consent_identity_fields', pause_first_identity)
+    monkeypatch.setattr(consent, 'consent_identity_fields', pause_first_identity)
+    writers = {
+        'discovery': lambda: discovery.persist_native_discovery([source], complete_scan=True),
+        'consent': lambda: grant_install_sources([source]),
+    }
+    second_writer = 'consent' if first_writer == 'discovery' else 'discovery'
+
+    def publish_second():
+        second_started.set()
+        return writers[second_writer]()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(copy_context().run, writers[first_writer])
+        try:
+            assert minted.wait(timeout=5)
+            second = pool.submit(copy_context().run, publish_second)
+            assert second_started.wait(timeout=5)
+            with pytest.raises(FutureTimeoutError):
+                second.result(timeout=0.2)
+        finally:
+            release.set()
+        first.result(timeout=5)
+        second.result(timeout=5)
+
+    saved = consent_state()[source.consent_key]
+    (observed,) = discovery.read_native_discovery()
+    assert observed.source_id == saved['source_id'] == calls[0]['source_id']
+    assert observed.source_ref == saved['source_ref'] == 'codex'
+    (again,) = discovery.persist_native_discovery([source], complete_scan=True)
+    assert again.source_id == saved['source_id']
 
 def test_connect_completes_a_real_import_under_the_nested_source_lock(
     tmp_path,
@@ -302,7 +353,6 @@ def test_connect_completes_a_real_import_under_the_nested_source_lock(
     persist_native_discovery(
         [source],
         complete_scan=True,
-        existing_consent={},
     )
     plan = plan_connect('codex')
     config = _config(tmp_path)
@@ -337,7 +387,6 @@ def test_disconnect_waits_for_an_inflight_source_transition_then_revalidates(
 ):
     from daecore.memory.native_import import record_import_complete
     from daecore.sync.consent import _source_transition_guard
-    from daecore.sync.identity import native_source_id
 
     _wire_home(tmp_path, monkeypatch)
     source = _source(tmp_path)
@@ -351,7 +400,7 @@ def test_disconnect_waits_for_an_inflight_source_transition_then_revalidates(
     disconnect_started = threading.Event()
 
     def advance_source():
-        with _source_transition_guard(native_source_id(source.consent_key)):
+        with _source_transition_guard(plan.source_id):
             transition_entered.set()
             assert release_transition.wait(timeout=5)
             assert record_import_complete([source], imported_count=1) is True
@@ -417,7 +466,6 @@ def test_connect_turns_discovery_integrity_failure_into_a_domain_refusal(
     persist_native_discovery(
         [source],
         complete_scan=True,
-        existing_consent={},
     )
     plan = plan_connect('codex')
     with patch(
@@ -435,8 +483,12 @@ def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
     monkeypatch,
 ):
     from daecore.daemon.sync_policy import SyncPolicy
-    from daecore.sync.discovery import persist_native_discovery
-    from daecore.sync.snapshot import LIFECYCLE_INVALID, _collect_records
+    from daecore.sync.discovery import (
+        NativeDiscoveryError,
+        discovery_path,
+        persist_native_discovery,
+    )
+    from daecore.sync.snapshot import LIFECYCLE_INVALID, LIFECYCLE_PENDING, _collect_records
     from daecore.workspace.identity import mint_workspace_source_ref
 
     _wire_home(tmp_path, monkeypatch)
@@ -458,7 +510,6 @@ def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
         [source],
         complete_scan=True,
         workspace_display={workspace_id: 'new-name'},
-        existing_consent={},
     )
     workspace = SimpleNamespace(
         workspace_id=workspace_id,
@@ -478,10 +529,25 @@ def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
         watcher={},
     )
     native = next(record for record in records if record.kind == 'native')
+    assert native.lifecycle == LIFECYCLE_PENDING
+    assert native.source_ref == old_ref
+    assert native.source_id == consent_state()[source.consent_key]['source_id']
+    assert plan_connect(old_ref).source_id == native.source_id
+
+    # A real disagreement is refused instead of adopting the other identity.
+    payload = json.loads(discovery_path().read_text(encoding='utf-8'))
+    payload['sources'][0]['source_id'] = 'src_' + '0' * 32
+    discovery_path().write_text(json.dumps(payload), encoding='utf-8')
+    records = _collect_records(
+        policy=SyncPolicy(automatic=False, source='operator'), daemon_alive=False, watcher={},
+    )
+    native = next(record for record in records if record.kind == 'native')
     assert native.lifecycle == LIFECYCLE_INVALID
-    assert native.repair == 'daecore sync'
-    with pytest.raises(SourceConsentError, match='conflicting persisted references'):
+    assert native.repair == 'daecore doctor --deep'
+    with pytest.raises(SourceConsentError, match='conflicting persisted identities'):
         plan_connect(old_ref)
+    with pytest.raises(NativeDiscoveryError, match='conflicting persisted identities'):
+        persist_native_discovery([source], complete_scan=True)
 
 
 def test_incomplete_source_scan_is_not_reported_as_already_current(
@@ -499,7 +565,6 @@ def test_incomplete_source_scan_is_not_reported_as_already_current(
     persist_native_discovery(
         [incomplete],
         complete_scan=True,
-        existing_consent=consent_state(),
     )
 
     assert plan_connect('codex').already_current is False
@@ -622,11 +687,11 @@ def test_current_consent_schema_rejects_case_aliases_for_one_source_path(
 def test_an_unsupported_consent_schema_is_refused_and_the_file_is_left_alone(
     tmp_path, monkeypatch,
 ):
-    """Schema 2 is the sole contract; anything else refuses without rewriting."""
+    """Older identity semantics and unknown future layouts refuse without rewriting."""
     home = _wire_home(tmp_path, monkeypatch)
     ledger = home / 'external_imports.json'
     ledger.parent.mkdir(parents=True, exist_ok=True)
-    for stamp in (1, 3):
+    for stamp in (1, 2, 4):
         payload = json.dumps({'schema_version': stamp, 'sources': []})
         ledger.write_text(payload, encoding='utf-8')
 

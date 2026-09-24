@@ -64,6 +64,7 @@ def test_invalid_native_chunk_is_not_reported_as_oversize(tmp_path) -> None:
             None,
             record_id=record_id,
             source_uid=source_uid,
+            source_id='src_' + '1' * 32,
         )
 
         assert accepted is False

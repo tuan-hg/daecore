@@ -30,6 +30,7 @@ def _call(tool, **kwargs) -> dict:
 @pytest.fixture
 def population(tmp_path):
     """A frozen eligible population enumerated independently of the tools."""
+    from daecore.memory.native_import import consent_state
     from daecore.sync.consent import grant_install_sources
 
     server, _ = configured_server(_BASIC_TOML)
@@ -41,7 +42,8 @@ def population(tmp_path):
         kind='codex', consent_key='imported:codex', workspace_id=None,
         path=Path(tmp_path) / 'native-memory', segment_key='', files=(),
     )])
-    imported = make_record('Imported host note.', origin=Origin.IMPORTED, origin_subtype='codex')
+    imported = make_record('Imported host note.', origin=Origin.IMPORTED, origin_subtype='codex',
+                           metadata={'_daecore_source_id': consent_state()['imported:codex']['source_id']})
     set_exact_record_state(store, [imported])
     codex, claude = _ctx('Codex'), _ctx('Claude Code')
     a = _call(tools['remember'], content='the pool size is ten', model='claude-test', ctx=codex)['id']

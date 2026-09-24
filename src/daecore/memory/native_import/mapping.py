@@ -12,6 +12,7 @@ from daecore.evidence_identity import EvidenceKind, derive
 from daecore.memory.coordinate_runtime import (
     IMPORTED_AT_KEY,
     IMPORTED_SOURCE_UID_KEY,
+    SOURCE_ID_KEY,
     SOURCE_WRITTEN_AT_KEY,
 )
 from daecore.memory.coordinates import (
@@ -71,6 +72,8 @@ def _import_file(
     item: NativeMemoryFile,
     report: NativeImportReport,
     classifier: FacetClassifier | None,
+    *,
+    source_id: str,
 ) -> tuple[set[str], bool]:
     import daecore.memory.native_import as _pkg
     t_read = time.perf_counter()
@@ -111,9 +114,10 @@ def _import_file(
     # Identity is decided for the WHOLE file before a single chunk is written:
     # matching one chunk at a time cannot tell "this heading was renamed" from
     # "this passage was deleted and another appeared".
-    identities = assign_native_identities(
-        source, item, chunks, _prior_mirrors_for_file(store, source, source_path),
-    )
+    prior_mirrors = _prior_mirrors_for_file(store, source, source_path)
+    if any(record.metadata.get(SOURCE_ID_KEY) != source_id for record in prior_mirrors):
+        raise ValueError('stored native records belong to a different source identity')
+    identities = assign_native_identities(source, item, chunks, prior_mirrors)
     for chunk in chunks:
         record_id, source_uid = identities[chunk.index]
         accepted = _import_chunk(
@@ -128,6 +132,7 @@ def _import_file(
             classifier,
             record_id=record_id,
             source_uid=source_uid,
+            source_id=source_id,
         )
         if accepted:
             seen.add(record_id)
@@ -248,6 +253,7 @@ def _import_chunk(
     *,
     record_id: str,
     source_uid: str,
+    source_id: str,
 ) -> bool:
     # Classify-only: the classifier is the sole source of an
     # imported record's routing facets — and therefore of its lifecycle tier,
@@ -320,6 +326,7 @@ def _import_chunk(
         '_daecore_chunk_hash': chunk.chunk_hash,
         '_daecore_source_kind': source.kind,
         '_daecore_source_consent_key': source.consent_key,
+        SOURCE_ID_KEY: source_id,
         IMPORTED_SOURCE_UID_KEY: source_uid,
         '_daecore_parser': 'auto',
         '_daecore_parser_source_path': chunk.parser_source_path,

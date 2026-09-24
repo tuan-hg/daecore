@@ -11,7 +11,7 @@ from daecore.retrieval.context_composer import compose_context_bundle
 from daecore.storage.search_atoms import exact_text_sha256
 from tests._helpers.evidence_ids import corp_ref
 from tests._helpers.recall_packet import packaged
-from tests._helpers.records import commit_test_records, make_record
+from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
@@ -186,7 +186,7 @@ def test_a_mirror_is_a_disclosed_gap_not_its_current_body_stamped_as_past(backen
     from daecore.memory import native_import
 
     monkeypatch.setattr(native_import, 'consent_state',
-                        lambda: {'imported:codex': {'enabled': True}})
+                        lambda: {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}})
     mirror = make_record('mirrored guidance as it reads today', created_at=T0,
                          origin='imported', origin_subtype='codex',
                          metadata={'_daecore_source_consent_key': 'imported:codex'})
@@ -202,7 +202,7 @@ def test_a_mirror_is_a_disclosed_gap_not_its_current_body_stamped_as_past(backen
 
 def test_a_coalesced_unreadable_memory_and_mirror_has_one_gap(backend, monkeypatch):
     monkeypatch.setattr('daecore.memory.native_import.consent_state',
-                        lambda: {'imported:codex': {'enabled': True}})
+                        lambda: {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}})
     owned = make_record('unreadable owned passage', created_at=T0)
     mirror = make_record('mirrored passage', created_at=T0, origin='imported',
                          origin_subtype='codex',
