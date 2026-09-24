@@ -28,6 +28,7 @@ from pathlib import Path
 
 from daecore.config.schema import (
     RETIRED_GLOBAL_CONFIG_MESSAGES,
+    ArchiveConfig,
     ConfigError,
     SourceConfig,
 )
@@ -37,7 +38,7 @@ GLOBAL_CONFIG_FILENAME = 'daecore.toml'
 RECOVERY_FILENAME = 'daecore.toml.last-valid'
 
 WORKSPACE_ID_RE = re.compile(r'^ws-[a-z0-9]+$')
-STANZA_ALLOWED_TABLES = frozenset({'sources', 'ignore', 'discovery'})
+STANZA_ALLOWED_TABLES = frozenset({'sources', 'ignore', 'discovery', 'archive'})
 
 # The authority schema is deliberately closed and strictly typed. A
 # misspelled setting or quoted number must never be accepted by the observer
@@ -104,6 +105,7 @@ class WorkspaceStanza:
     # True iff the operator explicitly wrote `cascade =` in the stanza —
     # mirrors DiscoveryConfig.cascade_explicit (observability only).
     cascade_explicit: bool = False
+    archive: ArchiveConfig = field(default_factory=ArchiveConfig)
 
 
 @dataclass(frozen=True)
@@ -217,7 +219,7 @@ def _parse_stanza(
         raise _fail(
             source,
             f'{where} carries unsupported key(s) {", ".join(unknown)}; '
-            'workspace stanzas hold only sources, ignore, and discovery — '
+            'workspace stanzas hold only sources, ignore, discovery, and archive — '
             'installation-wide settings belong at top level',
         )
 
@@ -266,12 +268,21 @@ def _parse_stanza(
         except ConfigError as exc:
             raise AuthorityConfigError(f'{_where(source)}: {where}.{exc}') from exc
 
+    archive_table = table.get('archive', {})
+    _validate_closed_table(archive_table, {'sealed_globs': list, 'live_globs': list},
+                           where=f'{where}.archive', source=source)
+    try:
+        archive = ArchiveConfig(**{name: tuple(values) for name, values in archive_table.items()})
+    except ValueError as exc:
+        raise _fail(source, f'{where}.{exc}') from exc
+
     return WorkspaceStanza(
         workspace_id=workspace_id,
         sources=sources,
         ignore_patterns=ignore_patterns,
         cascade=cascade,
         cascade_explicit=cascade_explicit,
+        archive=archive,
     )
 
 
@@ -444,6 +455,7 @@ class WorkspacePolicy:
     cascade: bool
     cascade_explicit: bool
     policy_hash: str
+    archive: ArchiveConfig = field(default_factory=ArchiveConfig)
 
 
 def _source_policy_payload(source: SourceConfig) -> dict:
@@ -511,6 +523,7 @@ def resolve_workspace_policy(
         'global_ignore': list(global_patterns),
         'workspace_ignore': list(stanza.ignore_patterns),
         'cascade': stanza.cascade,
+        'archive': asdict(stanza.archive),
         'sources': [_source_policy_payload(s) for s in stanza.sources],
     }
     canonical = json.dumps(
@@ -526,6 +539,7 @@ def resolve_workspace_policy(
         cascade=stanza.cascade,
         cascade_explicit=stanza.cascade_explicit,
         policy_hash=digest,
+        archive=stanza.archive,
     )
 
 

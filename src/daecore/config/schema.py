@@ -346,6 +346,27 @@ def _reranker_passage_geometry_identity(reranker_model: str) -> str | None:
 
 
 @dataclass(frozen=True)
+class ArchiveConfig:
+    """Workspace-relative archive patterns; explicit live exceptions win."""
+
+    sealed_globs: tuple[str, ...] = ()
+    live_globs: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for name in ('sealed_globs', 'live_globs'):
+            patterns = getattr(self, name)
+            if not isinstance(patterns, tuple) or len(patterns) > 128:
+                raise ValueError(f'archive.{name} must contain at most 128 patterns')
+            for pattern in patterns:
+                if not isinstance(pattern, str) or not pattern or pattern != pattern.strip() or len(pattern) > 1024:
+                    raise ValueError(f'archive.{name} entries must be trimmed nonempty patterns of at most 1024 characters')
+                normalized = pattern.replace('\\', '/')
+                if (normalized.startswith(('/', '!')) or ':' in normalized or '..' in normalized.split('/')
+                        or any(ord(character) < 32 for character in pattern)):
+                    raise ValueError(f'archive.{name} must use workspace-relative patterns without negation or parent traversal')
+
+
+@dataclass(frozen=True)
 class Config:
     repo_root: Path
     config_path: Path | None
@@ -353,6 +374,7 @@ class Config:
     embedder_model: str
     reranker_model: str
     sources: tuple[SourceConfig, ...]
+    archive: ArchiveConfig = field(default_factory=ArchiveConfig, kw_only=True)
     # `[discovery]` table -- two-lane hybrid admission kill switch. Defaulted
     # so existing callers that construct `Config(...)` without it (tests,
     # hand-built sub-configs) keep working unchanged.
@@ -497,6 +519,7 @@ class Config:
             # doctor notice, with no actual change to `cascade`'s value).
             'discovery_cascade': self.discovery.cascade,
             'ignore_patterns': list(self.ignore_patterns),
+            'archive': {'sealed_globs': list(self.archive.sealed_globs), 'live_globs': list(self.archive.live_globs)},
             'repo_root': str(self.repo_root.resolve()) if self.repo_root else '',
             'sources': [
                 {

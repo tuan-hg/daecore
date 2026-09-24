@@ -2813,7 +2813,7 @@ def delta_update_for_file(
                 observed_at=projection_time,
                 served_from=projection_time,
                 previous_revisions=read_previous_source_revisions(conn),
-            ).project_source(canonical_chunks, source)
+            ).project_source(canonical_chunks, source, archive=config.archive)
             if geometry is None:
                 raise AssertionError("projected source has no passage geometry")
             projection = geometry.project(canonical_chunks)
@@ -5485,6 +5485,7 @@ def _build_workspace_rows_into(
             ),
             raw,
             pcfg.sources,
+            archive=pcfg.archive,
         )
         cache = _read_existing_embeddings(
             conn, embedder_model=effective_embedder, embed_dim=effective_dim,

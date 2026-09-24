@@ -9,10 +9,10 @@ identity rules.
 from __future__ import annotations
 
 import fnmatch
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from daecore.config.schema import ArchiveConfig
 from daecore.storage.schema import (
     CorpusRevisionIdentity,
     corpus_revision_identity,
@@ -23,6 +23,8 @@ from daecore.storage.schema import (
     stable_qrel_target_id,
     stable_source_uid,
 )
+
+_DEFAULT_ARCHIVE = ArchiveConfig()
 
 
 class CorpusProjectionError(ValueError):
@@ -38,41 +40,35 @@ class PreviousSourceRevision:
     served_from: str
 
 
-# Publication-lifecycle vocabulary ONLY. Epistemic verdicts (refuted,
-# debunked) are deliberately absent: corpus_state tracks whether a document
-# is current publication, not whether its claims are true — the epistemic
-# axes were dissolved with the coordinate restructure.
-_SEALED_BANNER_RE = re.compile(
-    r"(?im)^(?:status\s*:\s*)?"
-    r"(?:archived|sealed|superseded|retired|withdrawn|deprecated)"
-    r"\s*$"
-)
-_PROMOTED_SEALED_RE = re.compile(
-    r"(?im)^.*\bpromoted\b.*\bsealed\s+as\s+history\b.*$"
-)
-
-
 def detect_corpus_state(
     source_path: str,
-    content: str,
     *,
+    document_sealed: bool = False,
     source_sealed: bool = False,
     sealed_globs: tuple[str, ...] = (),
+    archive: ArchiveConfig = _DEFAULT_ARCHIVE,
 ) -> tuple[str, str | None]:
-    """Apply the current deterministic corpus-sealing rules."""
+    """Apply operator policy before automatic document-sealing rules.
+
+    A keep-live exception wins over every sealing rule but never admits an
+    excluded file. Glob paths are workspace-relative and case-sensitive;
+    automatic archive folder names ignore case. An absent parser declaration
+    supplies no reason to hide a document.
+    """
 
     normalized = normalize_path(source_path)
+    if any(fnmatch.fnmatchcase(normalized, pattern.replace('\\', '/')) for pattern in archive.live_globs):
+        return "live", None
     if source_sealed:
         return "sealed", "source"
-    if any(part.lower() == "archive" for part in normalized.split("/")):
-        return "sealed", "path_segment"
     if any(
         fnmatch.fnmatchcase(normalized, pattern.replace("\\", "/"))
-        for pattern in sealed_globs
+        for pattern in (*archive.sealed_globs, *sealed_globs)
     ):
         return "sealed", "source_glob"
-    head = "\n".join(str(content).splitlines()[:80])
-    if _SEALED_BANNER_RE.search(head) or _PROMOTED_SEALED_RE.search(head):
+    if any(part.lower() in ('archive', 'archived') for part in normalized.split("/")[:-1]):
+        return "sealed", "path_segment"
+    if document_sealed:
         return "sealed", "banner"
     return "live", None
 
@@ -126,7 +122,7 @@ class CorpusProjector:
         self._served_from = served_from
         self._previous = dict(previous_revisions or {})
 
-    def project_source(self, chunks: list[dict], source) -> list[dict]:
+    def project_source(self, chunks: list[dict], source, *, archive: ArchiveConfig = _DEFAULT_ARCHIVE) -> list[dict]:
         """Stamp one complete source revision in parser emission order."""
 
         if not chunks:
@@ -172,12 +168,15 @@ class CorpusProjector:
         observed_at = previous.observed_at if unchanged_revision else self._observed_at
         served_from = previous.served_from if unchanged_revision else self._served_from
 
-        source_text = "\n".join(str(chunk.get("content") or "") for chunk in chunks)
         corpus_state, state_reason = detect_corpus_state(
             source_path,
-            source_text,
+            document_sealed=all(
+                (chunk.get('metadata') or {}).get('parser_trace', {}).get('document_sealed') is True
+                for chunk in chunks
+            ),
             source_sealed=bool(source.sealed),
             sealed_globs=tuple(source.sealed_globs),
+            archive=archive,
         )
         section_ordinals: dict[str, int] = {}
         for chunk in chunks:
@@ -229,6 +228,8 @@ def project_sources(
     projector: CorpusProjector,
     chunks: Iterable[dict],
     sources: Iterable[object],
+    *,
+    archive: ArchiveConfig = _DEFAULT_ARCHIVE,
 ) -> list[dict]:
     """Project a mixed chunk list by its resolved source and path."""
 
@@ -250,7 +251,7 @@ def project_sources(
             raise CorpusProjectionError(
                 f"chunk source {source_name!r} has no resolved source config"
             ) from exc
-        projected.extend(projector.project_source(source_chunks, source))
+        projected.extend(projector.project_source(source_chunks, source, archive=archive))
     return projected
 
 

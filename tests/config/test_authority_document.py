@@ -8,6 +8,7 @@ through the shared ``[[sources]]`` rules, and registry cross-validation.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -239,6 +240,36 @@ def test_unknown_source_key_is_rejected() -> None:
     )
     with pytest.raises(AuthorityConfigError, match="recusrive"):
         parse_authority_document(payload, source=None)
+
+
+@pytest.mark.parametrize('body', [
+    'live_globs = "docs/current.md"', 'live_globs = [false]',
+    'live_globs = [""]', 'live_globs = [" docs/current.md"]',
+    'live_globs = ["../outside.md"]', 'live_globs = ["/docs/current.md"]',
+    'live_globs = ["C:/docs/current.md"]', 'live_globs = ["!docs/current.md"]',
+    'sealed_globs = ["docs/old.md\\nextra"]', 'live_glob = ["docs/current.md"]',
+])
+def test_archive_policy_rejects_invalid_or_ambiguous_patterns(body):
+    payload = ('schema_version = 2\n[workspace."ws-alpha".archive]\n' + body).encode()
+    with pytest.raises(AuthorityConfigError, match='archive'):
+        parse_authority_document(payload, source=None)
+
+
+@pytest.mark.parametrize(('patterns', 'valid'), [
+    pytest.param(['docs/*.md'] * 128, True, id='maximum-pattern-count'),
+    pytest.param(['docs/*.md'] * 129, False, id='too-many-patterns'),
+    pytest.param(['x' * 1024], True, id='maximum-pattern-length'),
+    pytest.param(['x' * 1025], False, id='pattern-too-long'),
+])
+def test_archive_pattern_limits_accept_the_boundary_and_refuse_excess(patterns, valid):
+    payload = ('schema_version = 2\n[workspace."ws-alpha".archive]\nlive_globs = '
+               + json.dumps(patterns)).encode()
+    if valid:
+        parsed = parse_authority_document(payload, source=None)
+        assert parsed.stanzas['ws-alpha'].archive.live_globs == tuple(patterns)
+    else:
+        with pytest.raises(AuthorityConfigError, match='archive.live_globs'):
+            parse_authority_document(payload, source=None)
 
 
 @pytest.mark.parametrize(

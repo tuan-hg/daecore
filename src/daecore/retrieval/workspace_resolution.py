@@ -974,6 +974,7 @@ def _resolve_workspace_config(
         return None
     resolved = dataclasses.replace(
         cfg,
+        archive=policy.archive,
         workspace_id=entry.workspace_id,
         repo_root=root,
         embedder_model=embedder_model,

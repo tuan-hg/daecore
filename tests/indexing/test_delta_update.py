@@ -28,6 +28,7 @@ import pytest
 
 from daecore import storage
 from daecore.config import Config, LiveReindexConfig, SourceConfig
+from daecore.config.schema import ArchiveConfig
 from daecore.retrieval import indexer
 from daecore.workspace.registry import (
     WorkspaceEntry,
@@ -436,6 +437,14 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):
             self.assertEqual(after["corpus_date"], "2026-05-31")
             self.assertEqual(after["corpus_state"], "sealed")
 
+            # A source-only header edit can also restore the same passage.
+            f.write_text(self._doc("2026-05-31"), encoding="utf-8")
+            result = indexer.delta_update_for_file(cfg, f)
+            restored = self._h2_row(cfg.index_path)
+            self.assertEqual(restored['id'], h2_id)
+            self.assertEqual(restored['corpus_state'], 'live')
+            self.assertTrue(result['facets_restamped'])
+
     def test_corpus_state_flip_signals_facets_restamped(self) -> None:
         # A facet-FILTER column flip (corpus_state live->sealed) on an
         # otherwise-unchanged chunk must set `facets_restamped` so the watcher
@@ -464,6 +473,17 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):
             self.assertEqual(result["deleted"], 0)
             self.assertGreaterEqual(result["unchanged"], 1)
             self.assertTrue(result["facets_restamped"])
+
+            # Workspace exceptions also apply to declared sources, even when
+            # their explicit sealing rule remains in place and bytes do not change.
+            restored_cfg = dataclasses.replace(
+                sealed_cfg, archive=ArchiveConfig(live_globs=('docs/note.md',)),
+            )
+            restored = indexer.delta_update_for_file(restored_cfg, f)
+            self.assertEqual(restored['inserted'], 0)
+            self.assertEqual(restored['deleted'], 0)
+            self.assertTrue(restored['facets_restamped'])
+            self.assertEqual(self._h2_row(cfg.index_path)['corpus_state'], 'live')
 
     def test_byte_identical_rewrite_does_not_signal_restamp(self) -> None:
         # A no-op editor save (identical bytes) re-stamps the same values, so
@@ -496,12 +516,17 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):
             f.write_text(self._doc("2024-01-01"), encoding="utf-8")
             cfg = _make_config(repo)
             _seed(cfg)
+            nonce_before = _meta(cfg.index_path, 'rebuild_nonce')
 
             f.write_text(self._doc("2026-05-31", sealed=True), encoding="utf-8")
             indexer.delta_update_for_file(cfg, f)
 
-            # indexed_at moved (index considered fresh) AND the facet is current.
+            # Publication remains valid, its invalidation marker advances, and
+            # the surviving passage carries the current facets.
             self.assertIsNotNone(_meta(cfg.index_path, "indexed_at"))
+            nonce_after = _meta(cfg.index_path, 'rebuild_nonce')
+            self.assertIsNotNone(nonce_after)
+            self.assertNotEqual(nonce_after, nonce_before)
             after = self._h2_row(cfg.index_path)
             self.assertEqual(after["corpus_date"], "2026-05-31")
             self.assertEqual(after["corpus_state"], "sealed")

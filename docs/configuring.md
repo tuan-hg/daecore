@@ -70,7 +70,7 @@ and duplicate source names fail validation instead of being ignored.
 
 ## Workspace sources and discovery
 
-A workspace stanza accepts only `sources`, `ignore`, and `discovery`.
+A workspace stanza accepts only `sources`, `ignore`, `discovery`, and `archive`.
 Installation-wide model, index, daemon, retrieval, and setup settings are not
 valid inside a workspace stanza.
 
@@ -107,6 +107,51 @@ Source paths must remain inside the registered workspace root. There is no
 containment override. Overlapping declared sources are discouraged because
 incremental updates use first-match ownership; `daecore doctor` reports
 overlaps.
+
+### Archived documents
+
+Archiving keeps admitted documents indexed but leaves them out of ordinary
+recall. Exact folder components named `archive` or `archived`, ignoring case,
+mark their files as sealed. Names such as `archives`, `old`, `legacy`, or
+`history` do not. A sealed source or its `sealed_globs` also marks its files.
+
+Workspace archive policy applies to declared and automatically discovered
+sources alike:
+
+```toml
+[workspace."ws-example".archive]
+sealed_globs = ["docs/history/**"]
+live_globs = ["docs/archive/README.md"]
+```
+
+`live_globs` wins over every sealing rule, including a source marked `sealed`.
+It does not admit an ignored, excluded, or unsupported file. Patterns match
+the full workspace-relative path, are case-sensitive, and use `*`, `?`, and
+character classes; `*` can cross directory separators. Negation, absolute
+paths, and parent traversal are rejected. Each list permits at most 128
+patterns, each at most 1,024 characters. Omitted lists are empty.
+
+The parser also recognizes an explicit `status` in leading YAML/TOML front
+matter or an opening metadata header. Supported historical values are
+`archived`, `sealed`, `superseded`, `retired`, `withdrawn`, and `deprecated`.
+For Markdown, an optional H1 can precede plain or blockquoted metadata, and
+emphasis is accepted: `> **Status:** Archived`. An explicit status saying
+`Promoted; sealed as history` also qualifies; `Promoted` alone does not.
+An opening metadata block accepts `status`, `title`, `date`, `created`,
+`updated`, `owner`, `author`, `authors`, and `version`. Other fields such as
+`Example:` or `History:` end that block, so their contents cannot seal the document.
+
+Only the opening 80 lines and 8,192 characters are considered. Body sections,
+examples, code blocks, HTML, titles alone, ambiguous or malformed declarations,
+and incomplete metadata do not seal a file. A file's text cannot override an
+archive path or explicit configuration. JSON, JSON Lines, CSV and log contents
+are records, not publication declarations; their path and configuration rules
+still apply. Sealing neither creates historical copies nor prevents file edits.
+
+Policy edits use the existing workspace rebuild flow. File edits recalculate
+the state during indexing; removing the sealing conditions restores ordinary
+search eligibility. Previously published results remain in force until the
+replacement index is ready.
 
 ## Ignore policy
 

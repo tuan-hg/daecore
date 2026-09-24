@@ -63,6 +63,19 @@ def test_one_stanza_edit_targets_one_workspace() -> None:
     assert change.global_corpus_change is False
 
 
+def test_archive_rules_change_only_their_workspace_and_empty_defaults_do_not_rebuild():
+    table = '\n[workspace."ws-alpha".archive]\n'
+    original = _doc(BASE)
+    empty = _doc(BASE + table + 'sealed_globs = []\nlive_globs = []\n')
+    assert classify_change(original, empty, _registry('ws-alpha', 'ws-beta')).semantic_noop
+    changed = _doc(BASE + table + 'live_globs = ["docs/archive/README.md"]\n')
+    change = classify_change(original, changed, _registry('ws-alpha', 'ws-beta'))
+    assert change.changed_workspaces == ('ws-alpha',)
+    assert not change.global_corpus_change
+    assert not (change.staged_refresh or change.staged_restart or change.staged_setup)
+    assert changed.stanzas['ws-alpha'].archive.live_globs == ('docs/archive/README.md',)
+
+
 def test_source_routing_metadata_edit_targets_its_workspace() -> None:
     source = '''
 [[workspace."ws-alpha".sources]]

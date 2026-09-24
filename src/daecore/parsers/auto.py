@@ -19,7 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from daecore.document_formats import PLAINTEXT_DOCUMENT_SUFFIXES
+from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES, PLAINTEXT_DOCUMENT_SUFFIXES
+from daecore.documents.publication import document_is_sealed
 from daecore.parsers import (
     ChunkDict,
     ExtractionOutcome,
@@ -394,6 +395,12 @@ def parse_auto_outcome(
     # enrichment plugin: shape identity feeds deterministic facet stamping,
     # while score/evidence make uncertain dispatch inspectable. The trace is
     # never embedded, FTS-indexed, or BM25-scored.
+    suffix = filepath.suffix.lower()
+    document_sealed = (
+        document_is_sealed(inspection.head, markdown=suffix in MARKDOWN_DOCUMENT_SUFFIXES,
+                           complete_input=inspection.byte_count <= _HEAD_BYTES)
+        if suffix in MARKDOWN_DOCUMENT_SUFFIXES | PLAINTEXT_DOCUMENT_SUFFIXES else False
+    )
     for chunk in chunks:
         metadata = chunk.get('metadata')
         if not isinstance(metadata, dict):
@@ -406,6 +413,7 @@ def parse_auto_outcome(
             'margin': verdict.margin,
             'runner_up': verdict.runner_up,
             'evidence': list(verdict.evidence),
+            'document_sealed': document_sealed,
         }
         chunk['metadata'] = metadata
     return ParseOutcome(

@@ -89,7 +89,7 @@ def iter_workspace_chunk_windows(
                         raise ValueError("corpus projection requires a workspace id")
                     for chunk in chunks:
                         chunk["workspace_id"] = workspace_id
-                    projector.project_source(chunks, source)
+                    projector.project_source(chunks, source, archive=config.archive)
                 yield from logical_windows(chunks, max_groups=max_groups)
                 if on_completed is not None:
                     on_completed(source, path, outcome, chunks)

@@ -50,25 +50,28 @@ def test_stable_identity_helpers_separate_source_content_and_projection() -> Non
 
 
 @pytest.mark.parametrize(
-    ("source_path", "head", "source_sealed", "sealed_globs", "expected"),
+    ("source_path", "document_sealed", "source_sealed", "sealed_globs", "expected"),
     [
-        ("docs/archive/old.md", "# Old", False, (), ("sealed", "path_segment")),
-        ("docs/live.md", "Status: WITHDRAWN\n", False, (), ("sealed", "banner")),
-        ("docs/live.md", "# Live", True, (), ("sealed", "source")),
-        ("history/old.md", "# Old", False, ("history/**",), ("sealed", "source_glob")),
-        ("docs/promoted.md", "Status: PROMOTED\n", False, (), ("live", None)),
+        ("docs/archive/old.md", False, False, (), ("sealed", "path_segment")),
+        ("docs/Archived/old.md", False, False, (), ("sealed", "path_segment")),
+        ("docs/archives/current.md", False, False, (), ("live", None)),
+        ("docs/archive-notes.md", False, False, (), ("live", None)),
+        ("docs/live.md", True, False, (), ("sealed", "banner")),
+        ("docs/live.md", False, True, (), ("sealed", "source")),
+        ("history/old.md", False, False, ("history/**",), ("sealed", "source_glob")),
+        ("docs/promoted.md", False, False, (), ("live", None)),
     ],
 )
 def test_corpus_state_detection_is_deterministic(
     source_path: str,
-    head: str,
+    document_sealed: bool,
     source_sealed: bool,
     sealed_globs: tuple[str, ...],
     expected: tuple[str, str | None],
 ) -> None:
     assert detect_corpus_state(
         source_path,
-        head,
+        document_sealed=document_sealed,
         source_sealed=source_sealed,
         sealed_globs=sealed_globs,
     ) == expected
@@ -78,7 +81,7 @@ def test_project_sources_preserves_first_seen_group_order() -> None:
     calls: list[tuple[str, list[str]]] = []
 
     class _Projector:
-        def project_source(self, chunks, source):
+        def project_source(self, chunks, source, **policy):
             calls.append((source.name, [chunk["content"] for chunk in chunks]))
             return list(chunks)
 
