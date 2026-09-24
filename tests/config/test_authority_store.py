@@ -14,7 +14,7 @@ from pathlib import Path
 from daecore.config.authority_store import (
     StableSaveDetector,
     read_recovery_copy,
-    restore_active_from_recovery,
+    restore_validated_authority,
     stamp,
     update_recovery_copy,
 )
@@ -119,6 +119,30 @@ def test_absence_needs_two_polls(tmp_path: Path) -> None:
     assert detector.observe(target) == ('stable-absent', None)
 
 
+def test_transient_middle_read_is_not_returned_as_the_confirmed_payload(tmp_path, monkeypatch):
+    target = tmp_path / 'daecore.toml'
+    payload = b'schema_version = 2\n'
+    target.write_bytes(payload)
+    detector = StableSaveDetector()
+    assert detector.observe(target) == ('settling', None)
+    original = Path.read_bytes
+    reads = 0
+
+    def transient_read(self):
+        nonlocal reads
+        if self == target:
+            reads += 1
+            # The file returns to its original bytes before confirmation.
+            if reads == 2:
+                return b'schema_version = 999\n'
+        return original(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'read_bytes', transient_read)
+        assert detector.observe(target) == ('settling', None)
+    assert detector.observe(target) == ('stable-change', payload)
+
+
 def test_never_present_file_is_unchanged_after_baseline(tmp_path: Path) -> None:
     target = tmp_path / 'daecore.toml'
     detector = StableSaveDetector()
@@ -137,10 +161,11 @@ def test_recovery_copy_round_trips_exact_bytes(tmp_path: Path) -> None:
     assert read_recovery_copy(recovery) == payload + b'# more\n'
 
 
-def test_restore_active_from_recovery(tmp_path: Path) -> None:
+def test_restore_validated_authority_never_overwrites_an_active_file(tmp_path: Path) -> None:
     active = tmp_path / 'daecore.toml'
-    recovery = tmp_path / 'daecore.toml.last-valid'
-    assert restore_active_from_recovery(active, recovery) is False   # nothing to restore
-    update_recovery_copy(b'schema_version = 2\n', recovery)
-    assert restore_active_from_recovery(active, recovery) is True
-    assert active.read_bytes() == b'schema_version = 2\n'
+    payload = b'# validated bytes\nschema_version = 2\n'
+    assert restore_validated_authority(active, payload) is True
+    assert active.read_bytes() == payload
+    active.write_bytes(payload + b'# saved by user\n')
+    assert restore_validated_authority(active, payload) is False
+    assert active.read_bytes() == payload + b'# saved by user\n'

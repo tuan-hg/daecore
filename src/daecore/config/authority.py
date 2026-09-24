@@ -306,7 +306,7 @@ def parse_authority_document(
         raise _fail(source, f'invalid TOML: {exc}') from exc
 
     schema_version = data.get('schema_version')
-    if schema_version != AUTHORITY_SCHEMA_VERSION:
+    if type(schema_version) is not int or schema_version != AUTHORITY_SCHEMA_VERSION:
         raise _fail(
             source,
             f'schema_version = {AUTHORITY_SCHEMA_VERSION} is required '
@@ -354,7 +354,7 @@ def parse_authority_document(
         if not isinstance(workspace_table, dict):
             raise _fail(source, '[workspace] must hold per-workspace tables')
         for key, value in workspace_table.items():
-            if not WORKSPACE_ID_RE.match(key):
+            if not WORKSPACE_ID_RE.fullmatch(key):
                 raise _fail(
                     source,
                     f'[workspace."{key}"] is not a workspace id; stanza keys '

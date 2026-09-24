@@ -96,7 +96,7 @@ def _parse_source(
     # `source.name` is a durable provenance and diagnostics identifier. Reject
     # spaces, punctuation, and mixed case so serialized source labels remain
     # portable and safe in logs, metadata, and derived cache keys.
-    if not isinstance(name, str) or not _SOURCE_NAME_RE.match(name):
+    if not isinstance(name, str) or not _SOURCE_NAME_RE.fullmatch(name):
         raise ConfigError(
             f"{where}.name {name!r} must match {_SOURCE_NAME_RE.pattern} "
             f"(starts with a lowercase letter, then letters/digits/underscores; "
@@ -561,7 +561,7 @@ def _build_config(
         schema_version = data.get(
             "schema_version", SOURCE_CONFIG_SCHEMA_VERSION,
         )
-        if schema_version != SOURCE_CONFIG_SCHEMA_VERSION:
+        if type(schema_version) is not int or schema_version != SOURCE_CONFIG_SCHEMA_VERSION:
             raise ConfigError(
                 f"workspace source input schema_version={schema_version} but "
                 f"version {SOURCE_CONFIG_SCHEMA_VERSION} is required; the live "

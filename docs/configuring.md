@@ -46,7 +46,11 @@ patterns = ["node_modules/", "dist/", "tests/"]
 cascade = true
 
 [workspace."ws-example".ignore]
-patterns = ["docs/archive/", "!docs/archive/INDEX.md"]
+patterns = ["docs/private/", "!tests/knowledge-fixtures/"]
+
+[workspace."ws-example".archive]
+sealed_globs = ["docs/history/**"]
+live_globs = ["docs/archive/README.md"]
 
 [[workspace."ws-example".sources]]
 name = "operator_notes"
@@ -67,6 +71,19 @@ them without rewriting operator intent.
 The schema is closed and strictly typed. Unknown tables, misspelled keys,
 quoted numbers, wrong scalar types, unknown workspace IDs, missing stanzas,
 and duplicate source names fail validation instead of being ignored.
+
+Save as UTF-8 without BOM and keep `schema_version` as the integer `2`.
+Edit the stanza that `daecore absorb` created instead of copying the example
+ID into a live file. TOML keys stay inside the most recent table header;
+place installation settings in their named top-level tables, not inside a
+workspace or source table. Each table must be declared only once.
+
+On Windows, use forward slashes (`"C:/notes"`) or literal strings
+(`'C:\notes'`); backslashes inside double quotes introduce TOML escapes.
+Ignoring a path prevents discovery. Use archive rules to retain a document
+as history, and a `live_globs` exception to keep an admitted document in
+ordinary search. Existing authored files are not rewritten when the shipped
+template improves; new settings remain optional.
 
 ## Workspace sources and discovery
 
@@ -258,7 +275,7 @@ torn in-place writes do not apply.
 | Change | Response |
 |---|---|
 | Comment, formatting, or explicit-default-only change | No rebuild; recovery copy and audit receipt update. |
-| One workspace's sources, ignore, or discovery policy | Automatic cache-aware rebuild of that workspace. |
+| One workspace's sources, ignore, discovery, or archive policy | Automatic cache-aware rebuild of that workspace. |
 | Global ignore or several workspace policies | One cache-aware all-workspace generation build. |
 | Index path | Staged until plain `daecore refresh`. Refresh automatically selects the required all-workspace cold build. |
 | Process-stable table | Staged until `daecore restart` when the daemon is running. |
@@ -292,8 +309,10 @@ and consented native-memory mirroring continue; Daecore's mirror lifecycle
 never mutates or deletes the live host files. Fixing and saving the file clears
 the pause automatically, and corpus edits observed during the pause remain
 queued for the repaired policy. A deleted authority is restored byte-for-byte
-from `daecore.toml.last-valid` when possible; if both copies are missing,
-corpus synchronization fails closed.
+from the validated bytes of `daecore.toml.last-valid` when possible. Recovery
+preserves a file recreated by an editor while the backup is being checked;
+that new save goes through normal validation. If neither a valid active file
+nor a valid recovery copy is available, corpus synchronization fails closed.
 
 Use plain `daecore refresh` for a requested hard configuration swap. The
 command chooses the minimum correct rebuild and internally goes all-workspace

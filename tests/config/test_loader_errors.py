@@ -99,6 +99,8 @@ class ConfigErrorBranchTests(ConfigLoaderTestBase):
     def test_each_invalid_config_raises_config_error(self) -> None:
         cases = {
             'schema_mismatch': 'schema_version = 99\n[[sources]]\nname="a"\npath="d"\n',
+            'float_schema': _MINIMAL.replace('schema_version = 1', 'schema_version = 1.0'),
+            'bool_schema': _MINIMAL.replace('schema_version = 1', 'schema_version = true'),
             'no_sources': 'schema_version = 1\n',
             'duplicate_name': (
                 'schema_version=1\n[[sources]]\nname="a"\npath="x"\n'

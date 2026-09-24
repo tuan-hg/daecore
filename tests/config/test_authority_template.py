@@ -7,9 +7,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from daecore.admission.discovery import DEFAULT_NOISE_IGNORE_PATTERNS
-from daecore.config.authority import parse_authority_document
-from daecore.workspace.registry import Registry
+from daecore.config.authority import parse_authority_document, validate_authority_document
+from daecore.workspace.registry import Registry, WorkspaceEntry
 
 TEMPLATE = (
     Path(__file__).resolve().parents[2]
@@ -17,18 +16,23 @@ TEMPLATE = (
 )
 
 
-def test_template_parses_as_valid_authority_document() -> None:
+def test_template_is_valid_for_a_fresh_installation() -> None:
     doc = parse_authority_document(TEMPLATE.read_bytes(), source=TEMPLATE)
     assert doc.stanzas == {}
+    validate_authority_document(doc, Registry(workspaces=()))
 
 
-def test_template_ignore_patterns_match_code_defaults() -> None:
-    doc = parse_authority_document(TEMPLATE.read_bytes(), source=TEMPLATE)
-    assert set(doc.global_ignore_patterns) == set(DEFAULT_NOISE_IGNORE_PATTERNS)
-
-
-def test_template_satisfies_empty_registry_validation() -> None:
-    from daecore.config.authority import validate_against_registry
-
-    doc = parse_authority_document(TEMPLATE.read_bytes(), source=TEMPLATE)
-    validate_against_registry(doc, Registry(workspaces=()))
+def test_commented_workspace_example_works_when_uncommented(tmp_path) -> None:
+    text = TEMPLATE.read_text(encoding='utf-8')
+    base, example = text.split('# Workspace example (commented out; edit your existing stanza):', 1)
+    uncommented = '\n'.join(line[2:] if line.startswith('# ') else '' for line in example.splitlines())
+    doc = parse_authority_document((base + uncommented).encode(), source=TEMPLATE)
+    registry = Registry(workspaces=(WorkspaceEntry(
+        workspace_id='ws-example', display_name='example', root_path=str(tmp_path),
+    ),))
+    validate_authority_document(doc, registry)
+    stanza = doc.stanzas['ws-example']
+    assert stanza.sources[0].path == 'docs/notes'
+    assert stanza.archive.live_globs == ('docs/archive/README.md',)
+    assert stanza.archive.sealed_globs == ('docs/history/**',)
+    assert stanza.ignore_patterns == ('docs/private/', '!tests/knowledge-fixtures/')

@@ -102,9 +102,23 @@ def test_schema_version_one_is_explicitly_unsupported() -> None:
         parse_authority_document(b"schema_version = 1\n", source=None)
 
 
-def test_workspace_key_must_be_workspace_id() -> None:
-    payload = b'schema_version = 2\n[workspace.myrepo]\n'
-    with pytest.raises(AuthorityConfigError, match="myrepo"):
+@pytest.mark.parametrize('value', ['2.0', '"2"', 'true'])
+def test_schema_version_requires_an_integer(value):
+    with pytest.raises(AuthorityConfigError, match='schema_version'):
+        parse_authority_document(f'schema_version = {value}\n'.encode(), source=None)
+
+
+@pytest.mark.parametrize('key', ['myrepo', 'ws-alpha\n'])
+def test_workspace_key_must_be_workspace_id(key) -> None:
+    payload = f'schema_version = 2\n[workspace.{json.dumps(key)}]\n'.encode()
+    with pytest.raises(AuthorityConfigError, match='workspace id') as error:
+        parse_authority_document(payload, source=None)
+    assert key in str(error.value)
+
+
+def test_source_name_cannot_end_with_a_newline():
+    payload = b'schema_version = 2\n[[workspace."ws-alpha".sources]]\nname = "docs\\n"\npath = "docs"\n'
+    with pytest.raises(AuthorityConfigError, match='sources\\[0\\].name'):
         parse_authority_document(payload, source=None)
 
 

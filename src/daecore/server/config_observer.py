@@ -46,7 +46,7 @@ from daecore.config.authority import (
 from daecore.config.authority_store import (
     StableSaveDetector,
     read_recovery_copy,
-    restore_active_from_recovery,
+    restore_validated_authority,
     stamp,
     update_recovery_copy,
 )
@@ -342,12 +342,13 @@ class ConfigObserver:
                     except Exception:  # noqa: BLE001 - invalid recovery is unavailable
                         doc = None
                 if doc is not None:
-                    if not restore_active_from_recovery(
-                        self._active_path, self._recovery_path,
+                    if not restore_validated_authority(
+                        self._active_path, payload,
                     ):
-                        doc = None
-                    else:
-                        restored_stamp = stamp(self._active_path)
+                        # A hand editor recreated it while recovery was being
+                        # validated. Normal observation owns those new bytes.
+                        return
+                    restored_stamp = stamp(self._active_path)
         except (OSError, TimeoutError) as exc:
             self._pause(REASON_CUSTODY, exc, _REQUIRED_ACTION_CUSTODY)
             return

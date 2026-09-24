@@ -877,6 +877,44 @@ def test_observer_custody_uses_the_shared_configuration_writer_boundary(
     assert recorder.scoped == ['ws-a']
 
 
+@pytest.mark.parametrize('race', ['backup-changed', 'active-recreated'])
+def test_restore_uses_validated_bytes_and_preserves_a_concurrent_save(_home, monkeypatch, race):
+    from daecore.server import config_observer
+
+    _register('ws-a', 'ws-b')
+    payload = _authority_bytes(top_level='# validated backup')
+    observer = _observer(_Recorder())
+    _settle(observer)
+    active = home() / 'daecore.toml'
+    recovery = home() / 'daecore.toml.last-valid'
+    assert recovery.read_bytes() == payload
+    active.unlink()
+    concurrent = payload + b'# concurrent edit\n'
+    validate = config_observer.validate_authority_document
+    edited = False
+
+    def edit_after_validation(doc, registry):
+        nonlocal edited
+        validate(doc, registry)
+        if edited:
+            return
+        edited = True
+        if race == 'backup-changed':
+            recovery.write_bytes(b'not valid TOML')
+        else:
+            active.write_bytes(concurrent)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(config_observer, 'validate_authority_document', edit_after_validation)
+        observer._handle_absent()
+    assert active.read_bytes() == (payload if race == 'backup-changed' else concurrent)
+    assert read_corpus_pause(scope='*') is None
+    if race == 'active-recreated':
+        assert 'config_restored' not in _kinds()
+        _settle(observer)
+        assert recovery.read_bytes() == concurrent
+
+
 def test_restore_write_failure_latches_custody_instead_of_escaping(
     _home, monkeypatch,
 ):
@@ -897,7 +935,7 @@ def test_restore_write_failure_latches_custody_instead_of_escaping(
 
     monkeypatch.setattr(
         config_observer,
-        'restore_active_from_recovery',
+        'restore_validated_authority',
         fail_restore,
     )
 

@@ -18,7 +18,7 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore._atomic_file import atomic_write_bytes
+from daecore._atomic_file import atomic_write_bytes, publish_bytes
 
 
 @dataclass(frozen=True)
@@ -135,7 +135,7 @@ class StableSaveDetector:
             self._pending = None
             return ('settling', None)
         confirm = stamp(path)
-        if confirm != current:
+        if confirm != current or hashlib.sha256(payload).hexdigest() != current.content_sha256:
             # A writer landed between the read and the confirming stat —
             # the payload cannot be trusted as a complete save.
             self._pending = confirm
@@ -166,16 +166,11 @@ def read_recovery_copy(recovery_path: Path) -> bytes | None:
         return None
 
 
-def restore_active_from_recovery(active_path: Path, recovery_path: Path) -> bool:
-    """Atomically restore the active file from the recovery copy's bytes.
+def restore_validated_authority(active_path: Path, payload: bytes) -> bool:
+    """Restore exactly the validated recovery bytes if the active file is absent.
 
-    The caller is responsible for validating the recovery payload FIRST
-    (full parse plus registry cross-check) — this function only moves bytes.
-    Returns ``False`` when no recovery copy exists.
+    The caller owns parsing and registry validation. Do not reread the backup
+    after that decision, or replace an active file a hand editor has recreated.
+    False means a concurrent creator won; publication errors remain errors.
     """
-    payload = read_recovery_copy(recovery_path)
-    if payload is None:
-        return False
-    if not atomic_write_bytes(active_path, payload):
-        raise OSError(f'could not restore configuration authority {active_path}')
-    return True
+    return publish_bytes(active_path, payload, overwrite=False)
