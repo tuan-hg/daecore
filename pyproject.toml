@@ -304,6 +304,10 @@ ignore = ["E501"]  # line-length handled separately
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# pytest's default list also skips every directory named "build", which
+# silently left tests/indexing/build out of directory and full-suite runs.
+# These are the remaining defaults.
+norecursedirs = ["*.egg", ".*", "_darcs", "CVS", "dist", "node_modules", "venv", "{arch}"]
 python_files = ["test_*.py"]
 python_classes = ["*Tests", "Test*"]
 markers = [

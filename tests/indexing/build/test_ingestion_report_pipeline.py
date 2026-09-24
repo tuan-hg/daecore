@@ -130,9 +130,10 @@ def test_workspace_window_includes_configured_auto_sources(tmp_path) -> None:
         on_parsed=lambda *args: parsed.append(args),
     ))
 
-    assert windows == []
     assert len(parsed) == 1
     assert parsed[0][0] is source
     assert parsed[0][1] == source_file
-    assert parsed[0][2].disposition == "empty"
-    assert parsed[0][3] == []
+    assert parsed[0][2].disposition == "parsed"
+    assert [chunk["section_path"] for chunk in parsed[0][3]] == ["## Guide"]
+    assert [[chunk["section_path"] for chunk in window] for window in windows] == [["## Guide"]]
+    assert "Useful guidance." in windows[0][0]["content"]
