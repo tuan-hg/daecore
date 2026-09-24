@@ -1,7 +1,7 @@
-"""Shared text, outlines and written links for source documents.
+"""Shared outlines, written links and citation locators for source documents.
 
-Format-specific structure is independent of search-passage chunking. Plain
-text has one whole-file entry. These definitions read no store or filesystem.
+Locators preserve what was cited and compare indexed text when read. These
+rules are independent of search-passage chunking and read no store or filesystem.
 """
 
 from daecore.documents.links import (
@@ -14,6 +14,17 @@ from daecore.documents.links import (
     heading_key,
     link_target,
     written_links,
+)
+from daecore.documents.locators import (
+    CitationStatus,
+    DocumentLocator,
+    LocatorError,
+    LocatorReading,
+    locate_citation,
+    locate_records_file,
+    locator_from_binding,
+    passage_span,
+    read_locator,
 )
 from daecore.documents.outline import (
     AnchorKind,
@@ -39,12 +50,16 @@ __all__ = [
     'PROSE_PATHS_QUALIFIED',
     'RESOLVER_CONTRACT_VERSION',
     'AnchorKind',
+    'CitationStatus',
     'DocumentFormat',
+    'DocumentLocator',
     'DocumentOutline',
     'HeadingLocator',
     'HeadingMatch',
     'LinkForm',
     'LinkKind',
+    'LocatorError',
+    'LocatorReading',
     'OutlineAnchor',
     'OutlineEntry',
     'SlugCounter',
@@ -57,8 +72,13 @@ __all__ = [
     'github_slug',
     'heading_key',
     'link_target',
+    'locate_citation',
+    'locate_records_file',
+    'locator_from_binding',
     'match_heading',
     'normalize_document_text',
     'outline_document',
+    'passage_span',
+    'read_locator',
     'written_links',
 ]

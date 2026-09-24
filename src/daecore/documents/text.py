@@ -96,6 +96,19 @@ class TextPositions:
         """Zero-based line holding a character offset."""
         return bisect_right(self._char_starts, offset) - 1
 
+    def byte_to_char(self, offset: int) -> int:
+        """Character position of a UTF-8 boundary, decoding at most one block."""
+        if offset < 0 or offset > self.byte_length:
+            raise ValueError('byte offset lies outside the text')
+        if self._ascii:
+            return offset
+        if offset == self.byte_length:
+            return self.char_length
+        block = bisect_right(self._byte_blocks, offset) - 1
+        start = block * _POSITION_BLOCK_CHARS
+        raw = self.text[start:start + _POSITION_BLOCK_CHARS].encode('utf-8')
+        return start + len(raw[:offset - self._byte_blocks[block]].decode('utf-8'))
+
 
 __all__ = [
     'RESOLVER_CONTRACT_VERSION',

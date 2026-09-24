@@ -1,0 +1,209 @@
+"""Reading a citation locator against its document as indexed now: current, modified or stale."""
+
+from __future__ import annotations
+
+import hashlib
+
+import pytest
+
+from daecore.documents import locate_citation, locate_records_file, outline_document, read_locator
+
+GUIDE = (
+    'Opening words.\n\n'
+    '# Guide\n\nThe guide explains the install.\n\n'
+    '## Install\n\nRun the installer once.\n\n'
+    '### Checks\n\nVerify the checksum.\n\n'
+    '## Upgrade\n\nRun the upgrade later.\n'
+)
+INSTALL = ('Guide', 'Install')
+
+
+def _cite(**kwargs):
+    return locate_citation(outline_document(GUIDE, markdown=True), scope='ws-a', path='docs/guide.md', **kwargs)
+
+
+def _read(locator, text):
+    return read_locator(locator, outline_document(text, markdown=True), b'')
+
+
+@pytest.mark.parametrize('kwargs', [
+    {'quote': 'Verify the checksum.'}, {'near': 'Run the upgrade later.'}, {'near': 'Opening words.'},
+    {'entry': 2}, {},
+])
+def test_an_unchanged_document_keeps_every_citation_current(kwargs) -> None:
+    assert _read(_cite(**kwargs), GUIDE).status == 'current'
+
+
+@pytest.mark.parametrize('edit', [
+    ('Run the upgrade later.', 'Upgrade whenever convenient.'),
+    ('The guide explains the install.', 'The guide covers everything.'),
+    ('Opening words.', 'Different opening.'),
+])
+def test_an_edit_outside_the_cited_scope_leaves_the_citation_current(edit) -> None:
+    """A sibling section, the parent section's own text and the text before
+    the first heading are all outside the Install section."""
+    edited = GUIDE.replace(*edit)
+    for kwargs in ({'quote': 'Run the installer once.'}, {'near': 'Run the installer once.'}, {'entry': 2}):
+        reading = _read(_cite(**kwargs), edited)
+        assert (reading.status, reading.heading) == ('current', INSTALL)
+
+
+def test_an_edit_beside_the_quoted_words_modifies_and_removing_them_stales() -> None:
+    quoted = _cite(quote='Run the installer once.')
+    assert _read(quoted, GUIDE.replace('once.', 'once. Then reboot.')).status == 'modified'
+    assert _read(quoted, GUIDE.replace('Run the installer once.', 'Run the setup tool.')).status == 'stale'
+
+
+def test_a_subsection_edit_modifies_a_heading_citation_but_not_the_section_of_a_passage() -> None:
+    edited = GUIDE.replace('Verify the checksum.', 'Verify the signature.')
+    assert _read(_cite(entry=2), edited).status == 'modified'
+    assert _read(_cite(near='Run the installer once.'), edited).status == 'current'
+
+
+@pytest.mark.parametrize('quoted', [False, True])
+def test_a_passage_spanning_sections_tracks_every_section_it_contains(quoted) -> None:
+    passage = 'Run the installer once.\n\n### Checks\n\nVerify the checksum.'
+    citation = _cite(**({'quote': passage} if quoted else {'near': passage}))
+    assert citation.cited == 'subtree'
+    assert _read(citation, GUIDE).status == 'current'
+    assert _read(citation, GUIDE.replace('Verify the checksum.', 'Verify the signature.')).status == (
+        'stale' if quoted else 'modified'
+    )
+    # An edit beside the surviving quote in its child section also changes support.
+    assert _read(citation, GUIDE.replace('Verify the checksum.', 'Verify the checksum. Then reboot.')).status == 'modified'
+    assert _read(citation, GUIDE.replace('Run the upgrade later.', 'Run it next week.')).status == 'current'
+
+
+def test_a_passage_crossing_top_level_sections_covers_the_file() -> None:
+    text = '# First\n\nFirst words.\n\n# Second\n\nSecond words.\n'
+    passage = 'First words.\n\n# Second\n\nSecond words.'
+    citation = locate_citation(outline_document(text, markdown=True), scope='ws-a', path='a.md', near=passage)
+    assert citation.cited == 'file'
+    assert _read(citation, text.replace('Second words.', 'Other words.')).status == 'modified'
+
+
+def test_a_renamed_heading_keeps_its_citations_and_reads_show_the_new_title() -> None:
+    renamed = GUIDE.replace('## Install', '## Installation')
+    for kwargs in ({'quote': 'Run the installer once.'}, {'near': 'Run the installer once.'}, {'entry': 2}):
+        reading = _read(_cite(**kwargs), renamed)
+        assert (reading.status, reading.heading) == ('current', ('Guide', 'Installation'))
+
+
+def test_a_section_moved_within_the_file_is_found_where_it_went() -> None:
+    moved = (
+        'Opening words.\n\n# Guide\n\nThe guide explains the install.\n\n'
+        '## Upgrade\n\nRun the upgrade later.\n\n'
+        '## Install\n\nRun the installer once.\n\n### Checks\n\nVerify the checksum.\n'
+    )
+    quoted = _read(_cite(quote='Run the installer once.'), moved)
+    assert (quoted.status, quoted.heading) == ('current', INSTALL)
+    assert moved.encode()[quoted.span[0]:quoted.span[1]] == b'Run the installer once.'
+
+
+def test_rewrapped_quoted_words_are_still_found() -> None:
+    text = '# Notes\n\nThe index must be rebuilt\nbefore every deploy.\n'
+    quoted = locate_citation(
+        outline_document(text, markdown=True), scope='ws-a', path='docs/notes.md',
+        quote='rebuilt\nbefore every deploy.',
+    )
+    reading = _read(quoted, '# Notes\n\nThe index must be rebuilt before every deploy.\n')
+    assert (reading.status, reading.heading) == ('current', ('Notes',))
+
+
+def test_a_copy_of_the_quoted_words_elsewhere_is_told_apart_by_their_section() -> None:
+    copied = GUIDE + '\n## Appendix\n\nRun the installer once.\n'
+    reading = _read(_cite(quote='Run the installer once.'), copied)
+    assert (reading.status, reading.heading) == ('current', INSTALL)
+
+
+def test_words_whose_place_cannot_be_told_are_modified_not_stale() -> None:
+    """The cited section is gone and two new sections hold the words: they
+    still exist, but which copy the citation meant is unconfirmed."""
+    split = (
+        'Opening words.\n\n# Guide\n\nThe guide explains the install.\n\n'
+        '## Setup A\n\nRun the installer once.\n\n## Setup B\n\nRun the installer once.\n'
+    )
+    reading = _read(_cite(quote='Run the installer once.'), split)
+    assert (reading.status, reading.heading, reading.span) == ('modified', None, None)
+
+
+def test_a_cited_heading_that_is_gone_is_stale() -> None:
+    removed = GUIDE.replace('\n\n## Upgrade\n\nRun the upgrade later.\n', '\n')
+    assert _read(_cite(entry=4), removed).status == 'stale'
+
+
+def test_a_whole_file_citation_is_modified_by_any_edit_but_not_by_whitespace() -> None:
+    whole = _cite()
+    assert _read(whole, GUIDE.replace('later', 'soon')).status == 'modified'
+    assert _read(whole, GUIDE.replace('\n\n## Upgrade', '\n\n\n## Upgrade')).status == 'current'
+
+
+def test_a_records_file_is_judged_by_its_bytes() -> None:
+    digest = hashlib.sha256(b'{"id": 1}\n').digest()
+    whole = locate_records_file(scope='ws-a', path='data/r.jsonl', input_digest=digest, quote=None)
+    assert read_locator(whole, None, digest).status == 'current'
+    assert read_locator(whole, None, hashlib.sha256(b'{"id": 2}\n').digest()).status == 'modified'
+    # A text file that became a records file keeps no words to find.
+    assert read_locator(_cite(quote='Verify the checksum.'), None, digest).status == 'stale'
+    across = _cite(quote='Opening words.\n\n# Guide')
+    assert across.cited == 'file'
+    assert read_locator(across, None, digest).status == 'stale'
+
+
+def test_overlapping_rewrapped_quotes_have_no_confirmed_location():
+    document = outline_document('a a', markdown=False)
+    locator = locate_citation(document, scope='ws-a', path='a.txt', quote='a a')
+    reading = read_locator(locator, outline_document('a\na\na', markdown=False), b'')
+    assert (reading.status, reading.heading, reading.span, reading.entry) == ('modified', None, None, None)
+
+
+def test_repeated_quotes_keep_context_search_bounded_and_find_a_late_match():
+    class CountedText(str):
+        copied = 0
+
+        def __getitem__(self, key):
+            value = super().__getitem__(key)
+            if isinstance(key, slice):
+                type(self).copied += len(value)
+            return value
+
+    original = '# Gone\n\nleft evidence right\n'
+    locator = locate_citation(outline_document(original, markdown=True), scope='ws-a', path='a.md', quote='evidence')
+    text = CountedText(('other evidence context\n' * 4000) + original)
+    document = outline_document(text, markdown=False)
+    CountedText.copied = 0
+    reading = read_locator(locator, document, b'')
+    assert reading.status == 'modified'
+    expected = text.rindex('evidence')
+    assert reading.span == (expected, expected + len('evidence'))
+    assert CountedText.copied <= 4 * len(text)
+
+
+def test_a_rewrapped_copy_counts_beside_an_exact_one() -> None:
+    """Quoted words are found as written and re-wrapped alike, so an exact copy
+    never hides a re-wrapped one that neither section nor context tells apart."""
+    quoted = locate_citation(
+        outline_document('# A\n\nEvidence words.\n', markdown=True), scope='ws-a', path='docs/a.md',
+        quote='Evidence words.',
+    )
+    reading = _read(quoted, '# B\n\nEvidence words.\n\n# C\n\nEvidence\nwords.\n')
+    assert (reading.status, reading.heading, reading.span) == ('modified', None, None)
+    # The same file, unchanged, still tells its own copies apart by their context.
+    unchanged = '# N\n\nEvidence words.\nEvidence\nwords.\n'
+    cited = locate_citation(
+        outline_document(unchanged, markdown=True), scope='ws-a', path='docs/n.md', quote='Evidence words.',
+    )
+    assert _read(cited, unchanged).status == 'current'
+
+
+def test_a_heading_joined_into_the_text_above_modifies_the_section_it_joined() -> None:
+    """Every word of the file is kept, but the cited section's own text now
+    holds the former heading and its paragraph."""
+    text = '# A\n\nEvidence.\n\n# B\n\nOther.\n'
+    outline = outline_document(text, markdown=True)
+    joined = text.replace('\n\n# B', ' # B')
+    for kwargs in ({'quote': 'Evidence.'}, {'near': 'Evidence.'}):
+        cited = locate_citation(outline, scope='ws-a', path='docs/a.md', **kwargs)
+        assert _read(cited, joined).status == 'modified', kwargs
+    whole = locate_citation(outline, scope='ws-a', path='docs/a.md')
+    assert _read(whole, joined).status == 'current'

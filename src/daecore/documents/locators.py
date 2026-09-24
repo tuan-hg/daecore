@@ -1,0 +1,541 @@
+"""Citation locators: what a citation remembers of the document words it cites.
+
+A locator is written once, when an agent cites a document, and is never
+rewritten. It names the document by its scope -- a workspace, or the consent
+unit a mirrored note file was imported under -- and its path; the heading
+holding the cited words, with the fingerprints that find it again after a
+rename or a move within the file; the quoted words with a short context on
+either side; and the fingerprints of the whole file and of the cited scope, so
+a later read can tell whether the words or their surroundings changed.
+
+The cited scope is the own text of the section holding the quoted words. A
+citation of a heading without a quote covers that section with its
+subsections, and a citation of a file without a quote covers the whole file.
+A citation of a recalled passage covers the smallest section or subtree
+containing all its words, or the file when it crosses top-level sections.
+A section's scope is its text without its
+heading line, so renaming a heading changes where the words are, not what
+they say.
+
+Reading a locator against the document as indexed now tells what happened to
+the cited text: nothing (``current``); the words or the cited heading are
+still there but other text in the cited scope changed (``modified``); or the
+words, the section or the file are gone (``stale``). A status describes
+indexed text only; it never says the memory is true.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from heapq import merge
+from itertools import chain, islice
+from typing import Any, Literal
+
+from daecore.documents.outline import DocumentOutline, HeadingLocator, OutlineEntry, match_heading
+from daecore.documents.text import TextPositions
+
+CitedScope = Literal['section', 'subtree', 'file']
+CitationStatus = Literal['current', 'modified', 'stale']
+
+CONTEXT_CHARS = 32
+"""Characters of context kept before and after a quote."""
+
+_WORD = re.compile(r'\S+')
+
+
+class LocatorError(ValueError):
+    """Cited words cannot be placed in the document; ``code`` is stable."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentLocator:
+    """Where one citation points inside one document, as it was when cited."""
+
+    scope: str
+    path: str
+    heading: HeadingLocator | None
+    quote: str | None
+    prefix: str | None
+    suffix: str | None
+    span: tuple[int, int] | None
+    cited: CitedScope
+    file_fingerprint: bytes
+    scope_fingerprint: bytes
+
+    def to_binding(self) -> dict[str, Any]:
+        """The locator as a citation stores it."""
+        heading = None
+        if self.heading is not None:
+            heading = {
+                'path': list(self.heading.path),
+                'duplicate': self.heading.duplicate,
+                'slug': self.heading.slug,
+                'own_fingerprint': _hex(self.heading.own_fingerprint),
+                'body_fingerprint': _hex(self.heading.body_fingerprint),
+                'ordinal': self.heading.ordinal,
+                'heading_count': self.heading.heading_count,
+            }
+        return {
+            'scope': self.scope,
+            'path': self.path,
+            'heading': heading,
+            'prefix': self.prefix,
+            'suffix': self.suffix,
+            'cited': self.cited,
+            'file_fingerprint': self.file_fingerprint.hex(),
+            'scope_fingerprint': self.scope_fingerprint.hex(),
+        }
+
+    @property
+    def durable_identity(self) -> str:
+        """What names the cited words across rebuilds: the document, and the
+        section holding a quote or the cited heading; the quoted words join
+        them in the edge. Fingerprints and positions are not part of it, so
+        re-citing the same words after an unrelated edit is the same citation,
+        while the same words in two sections are two citations."""
+        where = '' if self.heading is None else '\x1f'.join(self.heading.path) + f'\n{self.heading.duplicate}'
+        if self.quote is not None:
+            anchor = f'quote\n{where}'
+        elif self.heading is not None:
+            anchor = f'{self.cited}\n{where}'
+        else:
+            # The whole file, or the text before its first heading.
+            anchor = self.cited
+        return f'document\nscope={self.scope}\npath={self.path}\n{anchor}'
+
+
+LOCATOR_FIELDS = frozenset({
+    'scope', 'path', 'heading', 'prefix', 'suffix', 'cited', 'file_fingerprint', 'scope_fingerprint',
+})
+_HEADING_FIELDS = frozenset({
+    'path', 'duplicate', 'slug', 'own_fingerprint', 'body_fingerprint', 'ordinal', 'heading_count',
+})
+_DIGEST = re.compile(r'[0-9a-f]{64}\Z')
+
+
+def _digest(value: Any, name: str) -> bytes:
+    if not isinstance(value, str) or _DIGEST.match(value) is None:
+        raise ValueError(f'locator {name} must be a 64-character hexadecimal digest')
+    return bytes.fromhex(value)
+
+
+def _text(value: Any, name: str, *, optional: bool) -> str | None:
+    if value is None and optional:
+        return None
+    if type(value) is not str or not value:
+        raise ValueError(f'locator {name} must be non-empty text')
+    return value
+
+
+def _count(value: Any, name: str) -> int:
+    if type(value) is not int or value < 0:
+        raise ValueError(f'locator {name} must be a non-negative integer')
+    return value
+
+
+def locator_from_binding(
+    binding: Any, *, quote: str | None, span: list[int] | None,
+) -> DocumentLocator:
+    """Read a stored locator back, refusing any shape a locator never has.
+
+    The quote and its byte span live beside the locator in the citation entry.
+    """
+    if not isinstance(binding, dict) or set(binding) != LOCATOR_FIELDS:
+        raise ValueError('document locator must contain exactly ' + ', '.join(sorted(LOCATOR_FIELDS)))
+    cited = binding['cited']
+    if cited not in ('section', 'subtree', 'file'):
+        raise ValueError('locator cited scope must be section, subtree or file')
+    heading = binding['heading']
+    heading_locator = None
+    if heading is not None:
+        if not isinstance(heading, dict) or set(heading) != _HEADING_FIELDS:
+            raise ValueError('locator heading must contain exactly ' + ', '.join(sorted(_HEADING_FIELDS)))
+        titles = heading['path']
+        if not isinstance(titles, list) or not titles or any(type(title) is not str for title in titles):
+            raise ValueError('locator heading path must be a non-empty list of titles')
+        # A heading of punctuation or symbols alone has an empty slug.
+        slug = heading['slug']
+        if slug is not None and type(slug) is not str:
+            raise ValueError('locator heading slug must be text or null')
+        heading_locator = HeadingLocator(
+            path=tuple(titles),
+            duplicate=_count(heading['duplicate'], 'heading duplicate'),
+            own_fingerprint=_digest(heading['own_fingerprint'], 'heading own fingerprint'),
+            body_fingerprint=_digest(heading['body_fingerprint'], 'heading body fingerprint'),
+            ordinal=_count(heading['ordinal'], 'heading ordinal'),
+            heading_count=_count(heading['heading_count'], 'heading count'),
+            slug=slug,
+        )
+        if not 1 <= heading_locator.ordinal <= heading_locator.heading_count:
+            raise ValueError('locator heading ordinal must name one of the recorded headings')
+        if heading_locator.duplicate >= heading_locator.heading_count:
+            raise ValueError('locator heading duplicate must be less than the heading count')
+    # A section needs neither: the text before the first heading has no heading.
+    if cited == 'file' and heading_locator is not None:
+        raise ValueError('a file-scoped locator has no heading')
+    if cited == 'subtree' and heading_locator is None:
+        raise ValueError('a subtree-scoped locator cites a heading')
+    prefix = _text(binding['prefix'], 'prefix', optional=True)
+    suffix = _text(binding['suffix'], 'suffix', optional=True)
+    if quote is None and (prefix is not None or suffix is not None):
+        raise ValueError('quote context requires a quote')
+    return DocumentLocator(
+        scope=_text(binding['scope'], 'scope', optional=False),
+        path=_text(binding['path'], 'path', optional=False),
+        heading=heading_locator,
+        quote=quote,
+        prefix=prefix,
+        suffix=suffix,
+        span=tuple(span) if span is not None else None,
+        cited=cited,
+        file_fingerprint=_digest(binding['file_fingerprint'], 'file fingerprint'),
+        scope_fingerprint=_digest(binding['scope_fingerprint'], 'scope fingerprint'),
+    )
+
+
+def _hex(value: bytes | None) -> str | None:
+    return value.hex() if value is not None else None
+
+
+def _heading_locator(outline: DocumentOutline, entry: OutlineEntry) -> HeadingLocator | None:
+    if entry.ordinal == 0:
+        return None
+    return HeadingLocator(
+        path=entry.path,
+        duplicate=entry.duplicate,
+        own_fingerprint=entry.own_fingerprint,
+        body_fingerprint=entry.body_fingerprint,
+        ordinal=entry.ordinal,
+        heading_count=len(outline.headings),
+        slug=entry.slug,
+    )
+
+
+def _holding(outline: DocumentOutline, byte_offset: int) -> OutlineEntry:
+    """The outline entry whose own text holds a byte offset."""
+    holder = outline.entries[0]
+    for entry in outline.headings:
+        if entry.start <= byte_offset:
+            holder = entry
+        else:
+            break
+    return holder
+
+
+def _occurrences(text: str, quote: str, start: int = 0, end: int | None = None) -> Iterator[int]:
+    """Every position ``quote`` starts at in ``text[start:end]``, overlapping ones included."""
+    if not quote:
+        return
+    position = text.find(quote, start, end)
+    while position >= 0:
+        yield position
+        position = text.find(quote, position + 1, end)
+
+
+def _word_spans(text: str, words: str) -> Iterator[tuple[int, int]]:
+    """Whitespace-tolerant matches, including overlapping occurrences."""
+    tokens = _WORD.findall(words)
+    if not tokens:
+        return
+    pattern = re.compile(r'(?=(' + r'\s+'.join(re.escape(token) for token in tokens) + '))')
+    for match in pattern.finditer(text):
+        yield match.span(1)
+
+
+def _passage_spans(text: str, words: str) -> list[tuple[int, int]]:
+    """Place all a passage's words, ignoring whitespace; two matches establish ambiguity.
+
+    A file's first passage keeps the byte-order mark its normalized text drops.
+    """
+    return list(islice(_word_spans(text, words.lstrip().removeprefix('\ufeff')), 2))
+
+
+def _covering(outline: DocumentOutline, start: int, end: int) -> tuple[OutlineEntry, CitedScope]:
+    """The smallest existing scope containing a complete UTF-8 byte span."""
+    entry = _holding(outline, start)
+    if end <= entry.own_end:
+        return entry, 'section'
+    while end > entry.subtree_end:
+        entry = outline.entries[entry.parent or 0]
+    return entry, 'subtree' if entry.ordinal else 'file'
+
+
+def _scope_fingerprint(entry: OutlineEntry, cited: CitedScope) -> bytes:
+    return entry.body_fingerprint if cited == 'section' else entry.subtree_fingerprint
+
+
+def _char_range(positions: TextPositions, entry: OutlineEntry, *, subtree: bool) -> tuple[int, int]:
+    """The character range of an entry's own text, or of its subtree."""
+    end_byte = entry.subtree_end if subtree else entry.own_end
+    return positions.byte_to_char(entry.start), positions.byte_to_char(end_byte)
+
+
+def locate_citation(
+    outline: DocumentOutline,
+    *,
+    scope: str,
+    path: str,
+    quote: str | None = None,
+    entry: int | None = None,
+    near: str | None = None,
+) -> DocumentLocator:
+    """Build the locator for one citation into one document.
+
+    ``entry`` names a cited heading by outline ordinal (0 is the whole file);
+    ``near`` is the full own text of a recalled passage, which places the cited
+    scope for a quoteless citation and settles a quote the file repeats.
+    A quote must occur exactly once in the file, or exactly once in the cited
+    heading's subtree or the complete passage; otherwise it is refused.
+    """
+    text = outline.text
+    positions = TextPositions(text)
+    region_entry: OutlineEntry | None = None
+    region_span: tuple[int, int] | None = None
+    cited: CitedScope = 'section'
+    if entry is not None:
+        if not 0 <= entry < len(outline.entries):
+            raise LocatorError('citation_target_unavailable', 'the cited heading is not in the document')
+        region_entry = outline.entries[entry]
+        cited = 'subtree' if entry else 'file'
+    elif near is not None:
+        spans = _passage_spans(text, near)
+        if len(spans) == 1:
+            region_span = spans[0]
+            region_entry, cited = _covering(outline, *(positions.char_to_byte(p) for p in region_span))
+        elif quote is None:
+            raise LocatorError(
+                'citation_target_unavailable' if not spans else 'ambiguous_quote',
+                'the cited passage no longer matches the indexed document text'
+                if not spans else 'the cited passage occurs more than once in the document; quote the words cited',
+            )
+    file_fingerprint = outline.entries[0].subtree_fingerprint
+    if quote is not None:
+        found = list(islice(_occurrences(text, quote), 2))
+        if len(found) > 1 and region_entry is not None:
+            start, end = region_span or _char_range(positions, region_entry, subtree=True)
+            found = list(islice(_occurrences(text, quote, start, end), 2))
+        if not found:
+            raise LocatorError('quote_not_found', 'target_quote does not occur in the cited document')
+        if len(found) > 1:
+            raise LocatorError(
+                'ambiguous_quote',
+                'target_quote occurs more than once in the cited document; quote a unique passage',
+            )
+        char_start = found[0]
+        char_end = char_start + len(quote)
+        byte_start = positions.char_to_byte(char_start)
+        byte_end = positions.char_to_byte(char_end)
+        holder, cited = _covering(outline, byte_start, byte_end)
+        own_start, own_end = _char_range(positions, holder, subtree=cited != 'section')
+        return DocumentLocator(
+            scope=scope,
+            path=path,
+            heading=_heading_locator(outline, holder),
+            quote=quote,
+            prefix=text[max(own_start, char_start - CONTEXT_CHARS):char_start] or None,
+            suffix=text[char_end:min(own_end, char_end + CONTEXT_CHARS)] or None,
+            span=(byte_start, byte_end),
+            cited=cited,
+            file_fingerprint=file_fingerprint,
+            scope_fingerprint=_scope_fingerprint(holder, cited),
+        )
+    if region_entry is None or cited == 'file':
+        return DocumentLocator(
+            scope=scope, path=path, heading=None, quote=None, prefix=None, suffix=None,
+            span=None, cited='file', file_fingerprint=file_fingerprint,
+            scope_fingerprint=file_fingerprint,
+        )
+    return DocumentLocator(
+        scope=scope,
+        path=path,
+        heading=_heading_locator(outline, region_entry),
+        quote=None,
+        prefix=None,
+        suffix=None,
+        span=None,
+        cited=cited,
+        file_fingerprint=file_fingerprint,
+        scope_fingerprint=_scope_fingerprint(region_entry, cited),
+    )
+
+
+def passage_span(outline: DocumentOutline, words: str) -> tuple[int, int] | None:
+    """The byte range a passage's words take in the document, however their
+    whitespace was laid out; None unless they occur there exactly once."""
+    text = outline.text
+    matches = _passage_spans(text, words)
+    if len(matches) != 1:
+        return None
+    positions = TextPositions(text)
+    return positions.char_to_byte(matches[0][0]), positions.char_to_byte(matches[0][1])
+
+
+def locate_records_file(
+    *, scope: str, path: str, input_digest: bytes, quote: str | None,
+) -> DocumentLocator:
+    """Build the locator for one citation into a records file.
+
+    A JSON, JSON Lines, CSV or log file keeps no document text, so it is cited
+    whole, fingerprinted by the bytes it was parsed from, and never quoted.
+    """
+    if quote is not None:
+        raise LocatorError(
+            'invalid_citation',
+            'a records file keeps no document text to quote; cite it without target_quote',
+        )
+    return DocumentLocator(
+        scope=scope, path=path, heading=None, quote=None, prefix=None, suffix=None,
+        span=None, cited='file', file_fingerprint=input_digest, scope_fingerprint=input_digest,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class LocatorReading:
+    """What a stored locator finds in its document as indexed now.
+
+    ``heading`` is the heading of the section holding the cited words, or the
+    cited heading, as titled now (None for the text before the first heading
+    or the whole file), and ``entry`` its outline ordinal, which tells headings
+    of the same title apart (0 for the text before the first heading, None for
+    the whole file); ``span`` is where quoted words lie now. None of them is
+    known when the citation is stale or its words' place is unconfirmed.
+    """
+
+    status: CitationStatus
+    heading: tuple[str, ...] | None = None
+    span: tuple[int, int] | None = None
+    entry: int | None = None
+
+
+_GONE = LocatorReading('stale')
+_AMBIGUOUS = (-1, -1)
+
+
+def _quote_spans(text: str, quote: str) -> Iterator[tuple[int, int]]:
+    """Every place the quoted words are: exactly as written, and with the
+    whitespace between them laid out differently, as a re-wrapped paragraph has."""
+    exact = ((start, start + len(quote)) for start in _occurrences(text, quote))
+    previous = None
+    for span in merge(exact, _word_spans(text, quote)):
+        if span != previous:
+            yield span
+            previous = span
+
+
+def _context_fits(text: str, span: tuple[int, int], locator: DocumentLocator) -> bool:
+    return (
+        (locator.prefix is None or text.endswith(locator.prefix, 0, span[0]))
+        and (locator.suffix is None or text.startswith(locator.suffix, span[1]))
+    )
+
+
+def _place_quote(
+    outline: DocumentOutline, positions: TextPositions, locator: DocumentLocator,
+) -> tuple[int, int] | None:
+    """Where the quoted words are now, as a character span: the section they
+    were in decides among several copies, then the context kept beside them.
+    None when they are gone; ``_AMBIGUOUS`` when neither tells the copies apart."""
+    text = outline.text
+    found = _quote_spans(text, locator.quote or '')
+    first = next(found, None)
+    if first is None:
+        return None
+    second = next(found, None)
+    if second is None:
+        return first
+    region = outline.entries[0] if locator.heading is None else match_heading(outline, locator.heading).entry
+    bounds = _char_range(positions, region, subtree=locator.cited != 'section') if region is not None else None
+    inside: list[tuple[int, int]] = []
+    fitting: list[tuple[int, int]] = []
+    inside_fitting: list[tuple[int, int]] = []
+    # Scan every copy so a late context match can still win. Two retained
+    # candidates suffice for each decision, regardless of the number of matches.
+    for span in chain((first, second), found):
+        in_region = bounds is not None and bounds[0] <= span[0] and span[1] <= bounds[1]
+        if in_region and len(inside) < 2:
+            inside.append(span)
+        if _context_fits(text, span, locator):
+            if len(fitting) < 2:
+                fitting.append(span)
+            if in_region and len(inside_fitting) < 2:
+                inside_fitting.append(span)
+    if len(inside) == 1:
+        return inside[0]
+    if inside:
+        fitting = inside_fitting
+    return fitting[0] if len(fitting) == 1 else _AMBIGUOUS
+
+
+def read_locator(
+    locator: DocumentLocator, outline: DocumentOutline | None, input_digest: bytes,
+) -> LocatorReading:
+    """Judge a stored locator against its document as indexed now.
+
+    ``outline`` is the text document's outline, or None for a records file,
+    which is judged by the bytes it was parsed from. An edit outside the
+    cited scope, the parent section's own text included, leaves the citation
+    current; a renamed heading whose words remain is found by those words.
+    Only a whole-file citation is judged by the file's words; every other
+    citation by its section's, so an edit that keeps every word but moves a
+    heading still changes the sections it touched. Quoted words that now occur
+    more than once, where neither their section nor their context tells which
+    copy was cited, stay current only while the cited section is unchanged;
+    otherwise they still exist but their place is unconfirmed, so the citation
+    reads as modified.
+    """
+    if outline is None:
+        if locator.cited != 'file' or locator.quote is not None:
+            return _GONE
+        return LocatorReading('current' if input_digest == locator.file_fingerprint else 'modified')
+    text = outline.text
+    if locator.quote is not None:
+        positions = TextPositions(text)
+        placed = _place_quote(outline, positions, locator)
+        if placed is None:
+            return _GONE
+        if placed == _AMBIGUOUS:
+            region = outline.entries[0] if locator.heading is None else match_heading(outline, locator.heading).entry
+            if region is not None and _scope_fingerprint(region, locator.cited) == locator.scope_fingerprint:
+                return LocatorReading('current', region.path or None, entry=region.ordinal)
+            return LocatorReading('modified')
+        byte_start, byte_end = positions.char_to_byte(placed[0]), positions.char_to_byte(placed[1])
+        holder, cited = _covering(outline, byte_start, byte_end)
+        current = _scope_fingerprint(holder, cited) == locator.scope_fingerprint
+        return LocatorReading(
+            'current' if current else 'modified', holder.path or None, (byte_start, byte_end), holder.ordinal,
+        )
+    if locator.cited == 'file':
+        return LocatorReading('current' if outline.entries[0].subtree_fingerprint == locator.file_fingerprint else 'modified')
+    if locator.heading is None:
+        entry = outline.entries[0]
+    else:
+        match = match_heading(outline, locator.heading)
+        if match.entry is None:
+            return LocatorReading('modified') if match.ambiguous else _GONE
+        entry = match.entry
+    scope = entry.subtree_fingerprint if locator.cited == 'subtree' else entry.body_fingerprint
+    return LocatorReading(
+        'current' if scope == locator.scope_fingerprint else 'modified', entry.path or None, entry=entry.ordinal,
+    )
+
+
+__all__ = [
+    'CONTEXT_CHARS',
+    'LOCATOR_FIELDS',
+    'CitationStatus',
+    'CitedScope',
+    'DocumentLocator',
+    'LocatorError',
+    'LocatorReading',
+    'locate_citation',
+    'locate_records_file',
+    'locator_from_binding',
+    'passage_span',
+    'read_locator',
+]

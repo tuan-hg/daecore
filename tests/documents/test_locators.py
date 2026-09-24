@@ -1,0 +1,192 @@
+"""Citation locators: where cited words sit in a document, written once when cited."""
+
+from __future__ import annotations
+
+import pytest
+
+from daecore.documents import outline_document
+from daecore.documents.locators import (
+    LocatorError,
+    locate_citation,
+    locator_from_binding,
+    passage_span,
+)
+
+GUIDE = (
+    'Opening words before any heading.\n\n'
+    '# Guide\n\nThe guide explains the install.\n\n'
+    '## Install\n\nRun the installer once. Repeated words.\n\n'
+    '### Checks\n\nVerify the checksum. Repeated words.\n\n'
+    '## Upgrade\n\nRun the upgrade later.\n'
+)
+
+
+@pytest.fixture(scope='module')
+def outline():
+    return outline_document(GUIDE, markdown=True)
+
+
+def _locate(outline, **kwargs):
+    return locate_citation(outline, scope='ws-a', path='docs/guide.md', **kwargs)
+
+
+def test_a_unique_quote_is_placed_in_the_section_holding_it(outline) -> None:
+    locator = _locate(outline, quote='Verify the checksum.')
+    encoded = GUIDE.encode('utf-8')
+
+    assert locator.heading.path == ('Guide', 'Install', 'Checks')
+    assert locator.cited == 'section'
+    assert encoded[locator.span[0]:locator.span[1]] == b'Verify the checksum.'
+    checks = next(entry for entry in outline.headings if entry.title == 'Checks')
+    # The section's words without its heading line: a rename moves them, never changes them.
+    assert locator.scope_fingerprint == checks.body_fingerprint != checks.own_fingerprint
+    # Context stays inside the section's own text.
+    assert locator.prefix.endswith('### Checks\n\n')
+    assert locator.suffix == ' Repeated words.\n\n'
+
+
+@pytest.mark.parametrize(('hint', 'expected'), [
+    ({'entry': 3}, ('Guide', 'Install', 'Checks')),
+    ({'near': 'Run the installer once. Repeated words.'}, ('Guide', 'Install')),
+])
+def test_a_repeated_quote_is_placed_by_the_cited_heading_or_passage(outline, hint, expected) -> None:
+    assert _locate(outline, quote='Repeated words.', **hint).heading.path == expected
+
+
+@pytest.mark.parametrize(('kwargs', 'code'), [
+    ({'quote': 'Repeated words.'}, 'ambiguous_quote'),
+    ({'quote': 'Not in the guide.'}, 'quote_not_found'),
+    ({'near': 'Words the guide never had.'}, 'citation_target_unavailable'),
+    ({'entry': 9}, 'citation_target_unavailable'),
+])
+def test_words_that_cannot_be_placed_are_refused(outline, kwargs, code) -> None:
+    with pytest.raises(LocatorError) as refused:
+        _locate(outline, **kwargs)
+    assert refused.value.code == code
+
+
+def test_overlapping_rewrapped_passages_are_not_placed_as_unique():
+    document = outline_document('a\na\na', markdown=False)
+    assert passage_span(document, 'a a') is None
+    with pytest.raises(LocatorError) as refused:
+        _locate(document, near='a a')
+    assert refused.value.code == 'ambiguous_quote'
+
+
+def test_a_repeated_quote_is_narrowed_to_the_whole_recalled_passage(outline) -> None:
+    passage = 'Run the installer once. Repeated words.\n\n### Checks\n\nVerify the checksum.'
+    located = _locate(outline, near=passage, quote='Verify the checksum.')
+    assert located.heading.path == ('Guide', 'Install', 'Checks')
+
+    text = GUIDE + '\n## Appendix\n\nVerify the checksum.\n'
+    located = _locate(outline_document(text, markdown=True), near=passage, quote='Verify the checksum.')
+    assert located.heading.path == ('Guide', 'Install', 'Checks')
+
+
+def test_passages_with_the_same_opening_words_are_placed_by_their_full_text() -> None:
+    prefix = ' '.join(f'word{number}' for number in range(16))
+    text = f'# First\n\n{prefix} first ending.\n\n# Second\n\n{prefix} second ending.\n'
+    located = _locate(outline_document(text, markdown=True), near=f'{prefix} second ending.')
+    assert located.heading.path == ('Second',)
+
+
+def test_quoteless_citations_cover_a_heading_subtree_a_passage_section_or_the_file(outline) -> None:
+    install = next(entry for entry in outline.headings if entry.title == 'Install')
+
+    heading = _locate(outline, entry=install.ordinal)
+    assert (heading.cited, heading.heading.path) == ('subtree', ('Guide', 'Install'))
+    assert heading.scope_fingerprint == install.subtree_fingerprint
+
+    passage = _locate(outline, near='Run the upgrade later.')
+    assert (passage.cited, passage.heading.path) == ('section', ('Guide', 'Upgrade'))
+
+    preamble = _locate(outline, near='Opening words before any heading.')
+    assert (preamble.cited, preamble.heading) == ('section', None)
+    assert preamble.scope_fingerprint == outline.entries[0].body_fingerprint
+
+    for whole in (_locate(outline), _locate(outline, entry=0)):
+        assert (whole.cited, whole.heading, whole.quote) == ('file', None, None)
+        assert whole.scope_fingerprint == whole.file_fingerprint
+
+
+def test_a_first_passage_that_kept_the_byte_order_mark_still_finds_its_section() -> None:
+    # The document text drops a file's byte-order mark; its first passage keeps it.
+    document = outline_document('# Windows File\n\nWritten with CRLF line endings.\n', markdown=True)
+    located = locate_citation(
+        document, scope='ws-a', path='docs/windows.md',
+        near='\ufeff# Windows File\n\nWritten with CRLF line endings.',
+    )
+    assert (located.cited, located.heading.path) == ('section', ('Windows File',))
+
+
+def test_a_locator_round_trips_through_its_stored_binding(outline) -> None:
+    plain = outline_document('A file with no headings.\n\nIts second paragraph.\n', markdown=True)
+    for locator in (
+        _locate(outline, quote='Verify the checksum.'),
+        _locate(outline, quote='Opening words'),
+        _locate(outline, entry=2),
+        _locate(outline, near='Run the upgrade later.'),
+        # The text before the first heading is a section without a heading.
+        _locate(outline, near='Opening words before any heading.'),
+        locate_citation(plain, scope='ws-a', path='docs/plain.md', near='Its second paragraph.'),
+        _locate(outline),
+    ):
+        span = list(locator.span) if locator.span is not None else None
+        assert locator_from_binding(locator.to_binding(), quote=locator.quote, span=span) == locator
+
+
+@pytest.mark.parametrize('mutate', [
+    lambda binding: binding.pop('scope'),
+    lambda binding: binding.update(extra=1),
+    lambda binding: binding.update(cited='chapter'),
+    lambda binding: binding.update(file_fingerprint='zz'),
+    lambda binding: binding['heading'].update(path=[]),
+    lambda binding: binding.update(cited='file'),
+    lambda binding: binding.update(heading=None),
+    lambda binding: binding['heading'].update(ordinal=0),
+    lambda binding: binding['heading'].update(ordinal=binding['heading']['heading_count'] + 1),
+    lambda binding: binding['heading'].update(duplicate=binding['heading']['heading_count']),
+])
+def test_a_malformed_stored_locator_is_refused(outline, mutate) -> None:
+    binding = _locate(outline, entry=2).to_binding()
+    mutate(binding)
+    with pytest.raises(ValueError):
+        locator_from_binding(binding, quote=None, span=None)
+
+
+def test_the_same_words_in_two_sections_are_two_citations() -> None:
+    document = outline_document('# A\n\nShared words.\n\n# B\n\nIntro.\n\n## B1\n\nShared words.\n', markdown=True)
+
+    def cite(entry):
+        return locate_citation(document, scope='ws-a', path='docs/twice.md', quote='Shared words.', entry=entry)
+
+    in_a, in_b1 = cite(1), cite(3)
+    assert (in_a.heading.path, in_b1.heading.path) == (('A',), ('B', 'B1'))
+    assert in_a.durable_identity != in_b1.durable_identity
+    # One occurrence reached through a heading above its section is the same citation.
+    assert cite(2).durable_identity == in_b1.durable_identity
+
+
+@pytest.mark.parametrize('heading', ['# !!!', '# \U0001f680'])
+def test_a_heading_without_slug_characters_can_be_cited(heading) -> None:
+    document = outline_document(f'{heading}\n\nEvidence.\n', markdown=True)
+    assert document.entries[1].slug == ''
+    for locator in (
+        locate_citation(document, scope='ws-a', path='docs/bare.md', quote='Evidence.'),
+        locate_citation(document, scope='ws-a', path='docs/bare.md', entry=1),
+    ):
+        span = list(locator.span) if locator.span is not None else None
+        assert locator_from_binding(locator.to_binding(), quote=locator.quote, span=span) == locator
+
+
+def test_the_durable_identity_ignores_fingerprints_and_positions(outline) -> None:
+    before = _locate(outline, quote='Verify the checksum.')
+    edited = outline_document(GUIDE.replace('Run the upgrade later.', 'Upgrade whenever.'), markdown=True)
+    after = locate_citation(edited, scope='ws-a', path='docs/guide.md', quote='Verify the checksum.')
+
+    assert before.file_fingerprint != after.file_fingerprint
+    assert before.durable_identity == after.durable_identity
+    assert _locate(outline, entry=2).durable_identity != _locate(outline, entry=3).durable_identity
+    # The text before the first heading is not the whole file.
+    preamble = _locate(outline, near='Opening words before any heading.')
+    assert preamble.durable_identity != _locate(outline).durable_identity

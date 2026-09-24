@@ -32,7 +32,7 @@ class _MeasuredText(str):
 
 @pytest.mark.parametrize('unit', ['a', 'é🙂', 'a\né🙂\n'])
 def test_positions_keep_exact_bytes_without_reencoding_long_prefixes(unit):
-    plain = unit * 16_384
+    plain = unit * 16_384 + unit[:1]  # Include a partial final UTF-8 checkpoint block.
     encoded = [0]
     text = _MeasuredText(plain, encoded)
     positions = TextPositions(text)
@@ -42,13 +42,21 @@ def test_positions_keep_exact_bytes_without_reencoding_long_prefixes(unit):
     offsets += list(reversed(offsets))
     encoded[0] = 0
     assert [positions.char_to_byte(offset) for offset in offsets] == [expected[offset] for offset in offsets]
+    assert [positions.byte_to_char(expected[offset]) for offset in offsets] == offsets
     assert encoded[0] <= len(plain) + 2048 * len(offsets)
     for invalid in (-1, len(plain) + 1):
         with pytest.raises(ValueError, match='outside the text'):
             positions.char_to_byte(invalid)
+    for invalid in (-1, positions.byte_length + 1):
+        with pytest.raises(ValueError, match='outside the text'):
+            positions.byte_to_char(invalid)
+    if unit != 'a':
+        with pytest.raises(ValueError):
+            positions.byte_to_char(expected[plain.index('é')] + 1)
 
 
 def test_empty_positions_include_the_end():
     positions = TextPositions('')
     assert positions.line_count == 1
     assert positions.char_to_byte(0) == positions.line_char(1) == positions.byte_length == 0
+    assert positions.byte_to_char(0) == 0
