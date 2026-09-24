@@ -620,9 +620,9 @@ def _workspace_inventory_paths(config: Config) -> list[Path]:
 def _is_corpus_event_candidate(path: Path) -> bool:
     """Cheap parser-surface filter before workspace, ignore, or index reads."""
 
-    from daecore.parsers.auto import AUTO_PARSER_SUFFIXES
+    from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
 
-    return path.suffix.lower() in AUTO_PARSER_SUFFIXES
+    return path.suffix.lower() in PARSER_DOCUMENT_SUFFIXES
 
 
 def _path_within_or_equal(path: str | Path, root: str | Path) -> bool:

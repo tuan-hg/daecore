@@ -301,6 +301,8 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'retrieval.chunking-contract',
             'src/daecore/chunking/contract.py:GEOMETRY_VERSION':
                 'retrieval.chunking-geometry',
+            'src/daecore/documents/text.py:RESOLVER_CONTRACT_VERSION':
+                'retrieval.document-resolver-contract',
             'src/daecore/memory/index_projection.py:PROJECTION_CONTRACT_VERSION':
                 'memory.projection-contract',
             'src/daecore/memory/index_projection.py:MEMORY_GEOMETRY_VERSION':

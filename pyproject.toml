@@ -83,6 +83,8 @@ dependencies = [
     # install/refresh progress) use Rich. MCP tools and hooks must keep
     # stdout plain JSON/text and import Rich only on human CLI paths.
     "rich>=13.7",
+    # Document outlines and links use this parser's token and source-span rules.
+    "markdown-it-py==4.2.0",
     # `daecore setup` deps. tomlkit handles round-trip parsing of Codex
     # `config.toml`; pyyaml handles `--plan setup.yaml`; questionary
     # drives the interactive TUI (falls back to plain stdin if absent).

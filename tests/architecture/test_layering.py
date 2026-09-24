@@ -35,7 +35,7 @@ ROOT_LEAVES = _census.ROOT_LEAVES
 
 # Leaves other leaves may import at module level. Each must itself import no
 # daecore code at all, so leaf-to-leaf edges cannot form a cycle.
-LEAF_IMPORTABLE_LEAVES = {"relay"}
+LEAF_IMPORTABLE_LEAVES = {"document_formats", "relay"}
 
 # package -> non-leaf packages it may import at module level. Every entry is
 # justified by a live edge (the reverse check enforces it); the comment names
@@ -226,7 +226,7 @@ class LayeringContractTests(unittest.TestCase):
                 shared = {
                     f"daecore.{name}"
                     for name in LEAF_IMPORTABLE_LEAVES
-                    if name != leaf
+                    if leaf not in LEAF_IMPORTABLE_LEAVES
                 }
                 imports = {
                     target for target in _daecore_imports(path)

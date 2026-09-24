@@ -15,6 +15,14 @@ PLAINTEXT_DOCUMENT_SUFFIXES: frozenset[str] = frozenset({
     ".txt",
 })
 
+# Formats with an explicit parser dispatch contract. Structured records remain
+# declared-source only; parser support does not imply automatic discovery.
+PARSER_DOCUMENT_SUFFIXES: frozenset[str] = frozenset(
+    MARKDOWN_DOCUMENT_SUFFIXES
+    | PLAINTEXT_DOCUMENT_SUFFIXES
+    | {".log", ".jsonl", ".ndjson", ".csv", ".json"}
+)
+
 CONVENTION_DOCUMENT_SUFFIXES: frozenset[str] = frozenset(
     MARKDOWN_DOCUMENT_SUFFIXES
     | PLAINTEXT_DOCUMENT_SUFFIXES
@@ -37,5 +45,6 @@ __all__ = [
     "CONVENTION_DOCUMENT_SUFFIXES",
     "EVALUATION_REPORT_SUFFIXES",
     "MARKDOWN_DOCUMENT_SUFFIXES",
+    "PARSER_DOCUMENT_SUFFIXES",
     "PLAINTEXT_DOCUMENT_SUFFIXES",
 ]

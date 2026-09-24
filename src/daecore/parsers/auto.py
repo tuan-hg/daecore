@@ -19,10 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from daecore.document_formats import (
-    MARKDOWN_DOCUMENT_SUFFIXES,
-    PLAINTEXT_DOCUMENT_SUFFIXES,
-)
+from daecore.document_formats import PLAINTEXT_DOCUMENT_SUFFIXES
 from daecore.parsers import (
     ChunkDict,
     ExtractionOutcome,
@@ -39,16 +36,6 @@ Shape = Literal[
     'dated_entries', 'dated_incidents', 'titled_sections', 'sections',
     'jsonl_records', 'csv_records', 'json_document', 'plaintext_blocks', 'unknown',
 ]
-
-# Formats with an explicit, tested dispatch contract. This is broader than
-# convention discovery: NDJSON, CSV, and ordinary JSON are intentionally
-# declared-source only so alternate streams, package/config JSON, and bulk
-# datasets are not swept accidentally.
-AUTO_PARSER_SUFFIXES: frozenset[str] = frozenset(
-    MARKDOWN_DOCUMENT_SUFFIXES
-    | PLAINTEXT_DOCUMENT_SUFFIXES
-    | {'.log', '.jsonl', '.ndjson', '.csv', '.json'}
-)
 
 # Confidence bands by the top-2 RELATIVE detection margin (see `detect_shape`):
 # CONFIDENT (margin ≥ τ_high), LOW (τ_low ≤ margin < τ_high), and ABSTAIN

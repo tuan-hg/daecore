@@ -3,7 +3,8 @@ from __future__ import annotations
 import pytest
 
 from daecore.admission.discovery import consider_discovery_file
-from daecore.parsers.auto import AUTO_PARSER_SUFFIXES, detect_shape
+from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
+from daecore.parsers.auto import detect_shape
 
 
 @pytest.mark.parametrize("suffix", [".adoc", ".markdown", ".mdx", ".org", ".rst"])
@@ -16,7 +17,7 @@ def test_document_formats_are_discoverable_and_parseable(tmp_path, suffix):
 
     assert exclusion is None
     assert candidate is not None
-    assert suffix in AUTO_PARSER_SUFFIXES
+    assert suffix in PARSER_DOCUMENT_SUFFIXES
 
 
 @pytest.mark.parametrize("suffix", [".adoc", ".org", ".rst"])

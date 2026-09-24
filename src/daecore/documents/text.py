@@ -1,0 +1,106 @@
+"""The normalized text every document position and fingerprint refers to.
+
+Indexing keeps one normalized text per text document. Outlines, written links
+and citation locators all measure positions in it as UTF-8 byte offsets, so a
+range computed when a file is indexed still names the same words when it is
+read. The text is exactly what the parser read -- UTF-8 with replacement
+characters and universal newlines -- less a leading byte-order mark.
+
+Fingerprints compare words, not layout: whitespace runs count as one space and
+the ends are trimmed, so reflowing or re-indenting a paragraph changes no
+fingerprint while any change to its words does.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from bisect import bisect_right
+
+RESOLVER_CONTRACT_VERSION = 1
+"""Version of the document rules: text normalization, byte positions, outline,
+slug and anchor rules, fingerprints, written-link extraction and link
+resolution. A change rebuilds derived document data; stored citations are never
+rewritten."""
+
+_BYTE_ORDER_MARK = '\ufeff'
+_WHITESPACE_RUN = re.compile(r'\s+')
+_POSITION_BLOCK_CHARS = 1024
+
+
+def normalize_document_text(text: str) -> str:
+    """Line endings as LF and no leading byte-order mark; nothing else changes."""
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    return text[1:] if text.startswith(_BYTE_ORDER_MARK) else text
+
+
+def document_words(text: str) -> str:
+    """A span's words: whitespace runs collapsed to one space, ends trimmed."""
+    return _WHITESPACE_RUN.sub(' ', text).strip()
+
+
+def fingerprint(text: str) -> bytes:
+    """The 32-byte digest of a span's words."""
+    return hashlib.sha256(
+        b'document-words\n' + document_words(text).encode('utf-8'),
+    ).digest()
+
+
+class TextPositions:
+    """Line starts and bounded UTF-8 offset lookups for one normalized text.
+
+    Lines end only at LF, the one line ending a normalized text has; Python's
+    ``splitlines`` would also break at form feeds and Unicode separators that a
+    Markdown parser treats as ordinary characters.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        char_starts = [0]
+        for line in text.split('\n')[:-1]:
+            char_starts.append(char_starts[-1] + len(line) + 1)
+        self._char_starts = char_starts
+        self.char_length = len(text)
+        self._ascii = text.isascii()
+        self._byte_blocks = [0]
+        if not self._ascii:
+            # Sparse checkpoints also bound backward and overlapping lookups;
+            # a last-position cache alone would rescan their whole line.
+            for start in range(0, len(text), _POSITION_BLOCK_CHARS):
+                self._byte_blocks.append(
+                    self._byte_blocks[-1] + len(text[start:start + _POSITION_BLOCK_CHARS].encode('utf-8')),
+                )
+        self.byte_length = self.char_length if self._ascii else self._byte_blocks[-1]
+
+    @property
+    def line_count(self) -> int:
+        return len(self._char_starts)
+
+    def line_char(self, line: int) -> int:
+        """Character offset where a zero-based line starts; past the end is the end."""
+        if line >= len(self._char_starts):
+            return self.char_length
+        return self._char_starts[line]
+
+    def char_to_byte(self, offset: int) -> int:
+        """UTF-8 byte offset of a character offset."""
+        if offset < 0 or offset > self.char_length:
+            raise ValueError('character offset lies outside the text')
+        if self._ascii:
+            return offset
+        block = offset // _POSITION_BLOCK_CHARS
+        start = block * _POSITION_BLOCK_CHARS
+        return self._byte_blocks[block] + len(self.text[start:offset].encode('utf-8'))
+
+    def line_of(self, offset: int) -> int:
+        """Zero-based line holding a character offset."""
+        return bisect_right(self._char_starts, offset) - 1
+
+
+__all__ = [
+    'RESOLVER_CONTRACT_VERSION',
+    'TextPositions',
+    'document_words',
+    'fingerprint',
+    'normalize_document_text',
+]
