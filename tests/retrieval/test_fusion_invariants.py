@@ -225,13 +225,12 @@ class ToResultContractTests(unittest.TestCase):
             'content_blob_id', 'atom_identity', 'passage_content_hash',
             'correction_revision_identity', 'geometry_version', 'parent_id',
             'parent_qrel_target_id', 'passage_ordinal', 'passage_count',
-            # Memory provenance — nullable additions.
-            'zone', 'valid_at', 'invalid_at',
+            # Memory validity — nullable.
+            'invalid_at',
             # Origin workspace for relevance-first scoped recall (nullable).
             'workspace_id',
             # Per-document temporal stamp — nullable, surfaced for timeline order.
             'corpus_date',
-            'served_from', 'served_to',
         }
         self.assertEqual(set(result.keys()), expected_keys)
 

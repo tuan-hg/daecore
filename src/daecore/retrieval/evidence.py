@@ -5,7 +5,7 @@ import hashlib
 import math
 from typing import Any
 
-EVIDENCE_SCHEMA_VERSION = 3
+EVIDENCE_SCHEMA_VERSION = 4
 
 
 def content_hash(text: str | None) -> str:
@@ -49,16 +49,6 @@ def _coordinate_vector(result: dict[str, Any]) -> dict[str, Any]:
         value = result.get(name)
         if value is not None:
             vector[name] = value
-    zone = result.get('zone')
-    if zone:
-        vector['zone'] = zone
-    valid_at = result.get('valid_at')
-    invalid_at = result.get('invalid_at')
-    if valid_at or invalid_at:
-        vector['valid_interval'] = {
-            'valid_at': valid_at,
-            'invalid_at': invalid_at,
-        }
     return vector
 
 
@@ -131,16 +121,10 @@ def _format_coordinates(coordinates: dict[str, Any]) -> str:
     if origin:
         subtype = coordinates.get('origin_subtype')
         parts.append(f"origin={origin}{'.' + str(subtype) if subtype else ''}")
-    for name in ('attention', 'corpus_state', 'zone'):
+    for name in ('attention', 'corpus_state'):
         value = coordinates.get(name)
         if value:
             parts.append(f'{name}={value}')
-    interval = coordinates.get('valid_interval') or {}
-    if interval.get('valid_at') or interval.get('invalid_at'):
-        parts.append(
-            f"valid=[{interval.get('valid_at') or ''}.."
-            f"{interval.get('invalid_at') or ''}]"
-        )
     return (' ' + ' '.join(parts)) if parts else ''
 
 

@@ -53,7 +53,8 @@ def _memory_query(query: str, words: list[str], mode: str) -> str:
 
 
 def _window_sql(timestamp, identity, lower, upper, after, direction):
-    clauses, params = [f'{timestamp} IS NOT NULL'], []
+    # Every source passage and memory record has a timeline position.
+    clauses, params = ['1'], []
     for bound, comparison in ((lower, '>='), (upper, '<=')):
         if bound is not None:
             clauses.append(f'{timestamp} {comparison} ?')
@@ -77,11 +78,13 @@ def _corpus_candidates(searcher, selection, matched, lower, upper, after, direct
     # Complete word/date eligibility is evaluated on compact metadata.
     # Only the selected candidates read passage bodies and file provenance.
     rows = conn.execute(
-        f'WITH page AS MATERIALIZED (SELECT c.id, {timestamp} AS timeline_at '
+        f'WITH page AS MATERIALIZED (SELECT c.id, {timestamp} AS timeline_at, '
+        'c.timeline_basis, c.timeline_precision '
         'FROM daecore_matches(?) m CROSS JOIN search_occurrences c ON c.atom_id=m.atom_id '
         f'WHERE ({allowed.sql}) AND ({window}) '
         f'ORDER BY timeline_at {order}, c.id {order} LIMIT ?) '
-        'SELECT c.id, c.content_ref, c.source_path, c.section_path, c.workspace_id, page.timeline_at '
+        'SELECT c.id, c.content_ref, c.source_path, c.section_path, c.workspace_id, page.timeline_at, '
+        'page.timeline_basis, page.timeline_precision '
         'FROM page JOIN chunks c ON c.id=page.id '
         f'ORDER BY page.timeline_at {order}, page.id {order}',
         (matched, *allowed.parameters, *params, limit),
@@ -89,7 +92,7 @@ def _corpus_candidates(searcher, selection, matched, lower, upper, after, direct
     return [{'reference': row['id'], 'text': row['content'], 'kind': 'source_projection',
              'source_path': row['source_path'], 'section_path': row['section_path'],
              'workspace_id': row['workspace_id'], 'timeline_at': row['timeline_at'],
-             'time_basis': 'corpus_date', 'time_precision': 'day'}
+             'time_basis': row['timeline_basis'], 'time_precision': row['timeline_precision']}
             for row in hydrate_text_rows(conn, rows)]
 
 

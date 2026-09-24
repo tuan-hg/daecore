@@ -33,21 +33,22 @@ def _corpus_activity(conn, workspace_ids, after):
     # continuation.
     resume, resume_params = '', []
     if after is not None:
-        resume = 'AND (c.observed_at,c.id)<(?,?) '
+        resume = 'AND (c.updated_at,c.id)<(?,?) '
         resume_params = list(after)
     for workspace in workspace_ids:
         allowed = ChunkSelection.corpus() & ChunkSelection.workspaces((workspace,))
+        # A source's activity is when its current revision was first seen.
         rows.extend(conn.execute(
             'WITH page AS MATERIALIZED ('
-            'SELECT c.id, c.observed_at AS activity_at FROM search_occurrences c '
-            f'WHERE ({allowed.sql}) AND c.observed_at IS NOT NULL '
+            'SELECT c.id, c.updated_at AS activity_at FROM search_occurrences c '
+            f'WHERE ({allowed.sql}) '
             f'{resume}'
             'AND NOT EXISTS (SELECT 1 FROM chunk_search_atoms prior '
             'WHERE prior.source_uid_bytes=c.source_uid_bytes '
             'AND (prior.passage_ordinal,prior.chunk_id)<(c.passage_ordinal,c.id) '
             "AND prior.memory_id IS NULL AND prior.corpus_state='live' "
-            'AND prior.invalid_at IS NULL AND prior.served_to IS NULL) '
-            'ORDER BY c.observed_at DESC, c.id DESC LIMIT ?) '
+            'AND prior.invalid_at IS NULL) '
+            'ORDER BY c.updated_at DESC, c.id DESC LIMIT ?) '
             'SELECT c.id, c.source_uid, c.source_path, c.workspace_id, c.content_ref, page.activity_at '
             'FROM page JOIN chunks c ON c.id=page.id',
             (*allowed.parameters, *resume_params, ACTIVITY_LIMIT + 1),

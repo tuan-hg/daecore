@@ -7,7 +7,7 @@ def membership_connection(corpus=(), memory=(), sealed=()):
     conn = sqlite3.connect(':memory:')
     conn.execute(
         'CREATE TABLE chunks(id TEXT, memory_id TEXT, corpus_state TEXT, '
-        'invalid_at TEXT, served_to TEXT, workspace_id TEXT)',
+        'invalid_at TEXT, workspace_id TEXT)',
     )
     conn.execute('CREATE VIEW search_occurrences AS SELECT * FROM chunks')
     for rowid in set(corpus) | set(memory) | set(sealed):

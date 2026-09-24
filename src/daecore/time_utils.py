@@ -7,9 +7,16 @@ records without importing this package.
 """
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 
 from daecore.relay import parse_time
+
+# An ISO 8601 date and time that names its offset, at the start of a value.
+_LEADING_TIMESTAMP = re.compile(
+    r'\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)? ?'
+    r'(?:[Zz]|[+-]\d{2}(?::?\d{2})?)(?![\w:.+-])'
+)
 
 
 def utc_now() -> datetime:
@@ -18,6 +25,41 @@ def utc_now() -> datetime:
 
 def format_time(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace('+00:00', 'Z')
+
+
+def utc_instant(value: str | None) -> str | None:
+    """A written time that names its offset, as a UTC ISO-8601 instant.
+
+    A source's timestamp is converted here before any day is taken from it.
+    A time without an offset cannot be placed on the UTC axis, and one whose
+    conversion leaves the representable years is not an instant either.
+    Keep fractional seconds at the parser's microsecond resolution.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = parse_time(value.strip())
+    except OverflowError:
+        return None
+    if parsed is None:
+        return None
+    return format_time(parsed)
+
+
+def leading_instant(value: str | None) -> str | None:
+    """The UTC instant of the offset-naming timestamp a written value starts with.
+
+    Whatever follows the timestamp -- a comment, a word -- is ignored, so a
+    written time reaches UTC before any day is taken from the value.
+    """
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    instant = utc_instant(value)
+    if instant is not None:
+        return instant
+    stamp = _LEADING_TIMESTAMP.match(value)
+    return utc_instant(stamp.group(0)) if stamp is not None else None
 
 
 def sortable_time(value: str | None) -> str | None:
@@ -37,4 +79,4 @@ def sortable_time(value: str | None) -> str | None:
         return None
 
 
-__all__ = ['format_time', 'parse_time', 'sortable_time', 'utc_now']
+__all__ = ['format_time', 'leading_instant', 'parse_time', 'sortable_time', 'utc_instant', 'utc_now']

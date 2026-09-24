@@ -86,14 +86,14 @@ def test_a_generation_stamped_with_the_previous_schema_version_is_rebuilt_from_s
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
             return indexer.build_global_index(cfg, load_registry())
 
-    revision_columns = "source_uid, revision_occurrence_id, observed_at, served_from"
+    revision_columns = "source_uid, revision_occurrence_id, updated_at"
     _build()
     before = read_pointer(cfg.index_path)
     assert before is not None
     conn = storage.open_db(cfg.index_path)
     try:
         previous = {tuple(row) for row in conn.execute(
-            f"SELECT {revision_columns} FROM chunks WHERE memory_id IS NULL AND served_to IS NULL")}
+            f"SELECT {revision_columns} FROM chunks WHERE memory_id IS NULL")}
         counts = _chunks_by_workspace(cfg.index_path)
         storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION - 1))
         conn.commit()
@@ -113,7 +113,7 @@ def test_a_generation_stamped_with_the_previous_schema_version_is_rebuilt_from_s
     try:
         assert storage.get_meta(conn, "schema_version") == str(storage.SCHEMA_VERSION)
         current = {tuple(row) for row in conn.execute(
-            f"SELECT {revision_columns} FROM chunks WHERE memory_id IS NULL AND served_to IS NULL")}
+            f"SELECT {revision_columns} FROM chunks WHERE memory_id IS NULL")}
     finally:
         conn.close()
     assert _chunks_by_workspace(cfg.index_path) == counts

@@ -566,8 +566,7 @@ def run_candidate_pipeline(
             ).isoformat().replace("+00:00", "Z")
             projector = CorpusProjector(
                 projection_version=PROJECTION_VERSION,
-                observed_at=projection_time,
-                served_from=projection_time,
+                updated_at=projection_time,
                 previous_revisions=(
                     read_previous_source_revisions(serving)
                     if serving is not None

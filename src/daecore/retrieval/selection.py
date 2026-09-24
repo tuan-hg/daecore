@@ -108,12 +108,12 @@ class ChunkSelection:
 
     @classmethod
     def memory(cls) -> ChunkSelection:
-        return cls('c.memory_id IS NOT NULL AND c.invalid_at IS NULL AND c.served_to IS NULL',
+        return cls('c.memory_id IS NOT NULL AND c.invalid_at IS NULL',
                    (), frozenset({MEMORY_SCOPE}))
 
     @classmethod
     def corpus(cls, *, state: str | None = 'live', content_types=()) -> ChunkSelection:
-        result = cls('c.memory_id IS NULL AND c.invalid_at IS NULL AND c.served_to IS NULL',
+        result = cls('c.memory_id IS NULL AND c.invalid_at IS NULL',
                      (), frozenset({CORPUS_SCOPES}))
         if state is not None:
             result &= cls('c.corpus_state=?', (state,))

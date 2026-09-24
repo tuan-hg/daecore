@@ -10,7 +10,7 @@ from daecore.storage.schema import CHUNK_COLUMNS, digest_column
 from daecore.storage.search_atoms import chunk_vector_relation
 
 # Columns that legitimately differ between two independent builds of the same
-# content: occurrence identities fold the build's own served_from boundary into
+# content: occurrence identities fold the revision's first-seen time into
 # their hashes (stored as digest bytes), the temporal stamps read the build
 # clock, and the row epochs are write times. Everything else on the current
 # chunks schema must match.
@@ -18,11 +18,9 @@ _VOLATILE_COLUMNS = frozenset({
     digest_column("qrel_target_id"),
     digest_column("parent_qrel_target_id"),
     digest_column("revision_occurrence_id"),
-    "valid_at",
-    "observed_at",
-    "served_from",
-    "created_at",
     "updated_at",
+    "created_at",
+    "written_at",
 })
 
 _CHUNK_COLUMNS = tuple(

@@ -20,8 +20,8 @@ def parse_frontmatter(text: str | None) -> dict[str, str]:
     present. Regex-only (no YAML dep) — matches the builtin parser's frontmatter
     style. ``type`` assigns the chunk's facet label (consumed by
     facet-filtered recall and facet-weighted ranking); ``date`` and
-    ``updated`` feed the corpus-date resolver (lowercasing a YYYY-MM-DD
-    value is a no-op).
+    ``updated`` feed the corpus-date resolver, which reads a lowercased
+    timestamp unchanged (RFC 3339 allows a lower-case ``t`` and ``z``).
     """
     if not text:
         return {}

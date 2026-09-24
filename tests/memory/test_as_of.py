@@ -146,8 +146,7 @@ def test_corrupt_history_keeps_other_selected_evidence_and_reports_the_gap(backe
 @pytest.mark.parametrize('at', [T0, T1, T2])
 def test_corpus_only_history_discloses_the_gap_without_opening_memory(at):
     item = {'memory_id': corp_ref('source'), 'chunk_id': corp_ref('source'),
-            'channel': 'corpus', 'kind': 'source_projection', 'text': 'exact source',
-            'served_from': T0.isoformat(), 'served_to': T2.isoformat()}
+            'channel': 'corpus', 'kind': 'source_projection', 'text': 'exact source'}
     def factory():
         pytest.fail('corpus-only history must not open a canonical store')
     items, outside = resolve_selected_as_of((item,), at, factory)
@@ -157,8 +156,7 @@ def test_corpus_only_history_discloses_the_gap_without_opening_memory(at):
 
 def test_out_of_period_sidecar_does_not_renumber_surviving_slots(backend, thread):
     outside = {'memory_id': corp_ref('later'), 'chunk_id': corp_ref('later'),
-               'channel': 'corpus', 'kind': 'source_projection', 'text': 'not yet written',
-               'served_from': T2.isoformat()}
+               'channel': 'corpus', 'kind': 'source_projection', 'text': 'not yet written'}
     items, omitted = _resolve([outside, _selected(thread[-1])], T1, backend)
     assert len(omitted) == 1 and items[0]['rank'] == 2
     bundle = compose_context_bundle('query', items, selection={'status': 'historical', 'depth': 1})

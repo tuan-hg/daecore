@@ -263,8 +263,7 @@ class ReembedOnlyTests(unittest.TestCase):
             conn.execute(
                 f"UPDATE chunks SET memory_id='{mem_ref('1')}', "
                 "correction_revision_identity='rev-1', "
-                "corpus_state=NULL, corpus_state_reason=NULL, coverage_state=NULL, "
-                "coverage_gap_evidence=NULL, clock_confidence=NULL "
+                "corpus_state=NULL, corpus_state_reason=NULL "
                 "WHERE source_path='lessons/1.md'"
             )
             storage.set_meta(conn, 'embedder_model', embedder_model)

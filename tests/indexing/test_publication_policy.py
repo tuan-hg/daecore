@@ -26,7 +26,7 @@ def test_parser_hands_file_publication_state_to_every_projected_passage(tmp_path
         chunk['workspace_id'] = 'ws-test'
     original = [chunk['content'] for chunk in outcome.chunks]
     source = SourceConfig(name='docs', path='.')
-    projector = CorpusProjector(projection_version='corpus-projection.v1', observed_at='2026-09-24T00:00:00Z', served_from='2026-09-24T00:00:00Z')
+    projector = CorpusProjector(projection_version='corpus-projection.v1', updated_at='2026-09-24T00:00:00Z')
     projected = projector.project_source(outcome.chunks, source)
     assert {chunk['corpus_state'] for chunk in projected} == {expected}
     assert [chunk['content'] for chunk in projected] == original
@@ -48,7 +48,7 @@ def test_full_build_source_reader_applies_workspace_exceptions(tmp_path):
     source = SourceConfig(name='docs', path='archived')
     config = SimpleNamespace(repo_root=tmp_path, sources=(source,), workspace_id='ws-test',
                              archive=ArchiveConfig(live_globs=('archived/guide.md',)))
-    projector = CorpusProjector(projection_version='corpus-projection.v1', observed_at='2026-09-24T00:00:00Z', served_from='2026-09-24T00:00:00Z')
+    projector = CorpusProjector(projection_version='corpus-projection.v1', updated_at='2026-09-24T00:00:00Z')
     windows = list(iter_workspace_chunk_windows(config, max_groups=10, projector=projector, source_plan=[(source, [path])]))
     assert windows
     assert {chunk['corpus_state'] for window in windows for chunk in window} == {'live'}

@@ -325,7 +325,7 @@ def _partition_rows(
 def _hydrate_stamped_parent(conn: sqlite3.Connection, parent_id: str) -> dict | None:
     row = conn.execute(
         "SELECT id, content_type, content_types, facet_confidence, corpus_date, "
-        "facet_posteriors, classifier_version, tau_version, zone "
+        "facet_posteriors, classifier_version, tau_version "
         "FROM chunk_parents WHERE id = ? AND content_type IS NOT NULL",
         (parent_id,),
     ).fetchone()
@@ -339,7 +339,6 @@ def _hydrate_stamped_parent(conn: sqlite3.Connection, parent_id: str) -> dict | 
         "facet_posteriors": storage.decode_posteriors(row["facet_posteriors"]),
         "classifier_version": row["classifier_version"],
         "tau_version": row["tau_version"],
-        "zone": row["zone"],
     }
 
 
@@ -359,7 +358,6 @@ def _stamp_row(
         facet_posteriors=row.get("facet_posteriors"),
         classifier_version=row.get("classifier_version"),
         tau_version=row.get("tau_version"),
-        zone=row.get("zone"),
         now_epoch=now_epoch,
         table=table,
     )

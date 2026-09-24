@@ -56,6 +56,7 @@ from daecore.parsers import (
     relpath,
     resolve_source_path,
 )
+from daecore.time_utils import leading_instant
 
 # ----------------------------------------------------------------------------
 # Helpers shared by parsers
@@ -673,13 +674,14 @@ def parse_titled_sections(
     # Accept both YAML (`date: 2026-05-06`) and TOML (`date = "2026-05-06"`)
     # frontmatter syntax, mirroring _resolve_title's `[:=]` + optional-quote
     # handling so a `+++` doc keeps its date instead of silently dropping it.
+    # The whole value is kept so a timestamp reaches UTC before its day is taken.
     date_match = re.search(
-        rf'^{re.escape(date_field)}\s*[:=]\s*["\']?(\d{{4}}-\d{{2}}-\d{{2}})',
+        rf'^{re.escape(date_field)}\s*[:=]\s*["\']?(\d{{4}}-\d{{2}}-\d{{2}}[^"\'\n]*)',
         content, re.M,
     )
     if not date_match and date_from_filename:
         date_match = re.match(r'(\d{4}-\d{2}-\d{2})', Path(filepath).stem)
-    date = date_match.group(1) if date_match else None
+    date = _written_date(date_match.group(1)) if date_match else None
 
     return _build_section_chunks(
         content=content,
@@ -714,13 +716,17 @@ def _jsonl_extract(record: dict, keys: tuple[str, ...]) -> str | None:
     return None
 
 
-def _jsonl_normalize_date(raw: str | None) -> str | None:
-    """Trim ISO-8601 timestamps to YYYY-MM-DD (daecore date field is date-only).
+def _written_date(raw: str | None) -> str | None:
+    """A passage's written time: the UTC instant of a timestamp that names its
+    offset, else the value's leading YYYY-MM-DD.
 
     Returns None on unparseable input; the field is optional.
     """
     if not raw or not isinstance(raw, str):
         return None
+    instant = leading_instant(raw)
+    if instant is not None:
+        return instant
     if len(raw) >= 10 and raw[4] == '-' and raw[7] == '-':
         return raw[:10]
     return None
@@ -831,7 +837,7 @@ def parse_jsonl_records_outcome(
                     skipped_records += 1
                     continue
 
-                date = _jsonl_normalize_date(_jsonl_extract(record, _JSONL_DATE_KEYS))
+                date = _written_date(_jsonl_extract(record, _JSONL_DATE_KEYS))
                 title = _jsonl_extract(record, _JSONL_TITLE_KEYS)
                 entry_type = _jsonl_extract(record, _JSONL_TYPE_KEYS)
 
@@ -1311,7 +1317,7 @@ def parse_json_document_outcome(
         if not parts:
             continue
         record = value if isinstance(value, dict) else {}
-        date = _jsonl_normalize_date(_jsonl_extract(record, _JSONL_DATE_KEYS))
+        date = _written_date(_jsonl_extract(record, _JSONL_DATE_KEYS))
         title = _jsonl_extract(record, _JSON_DOCUMENT_TITLE_KEYS) or Path(filepath).stem
         entry_type = _jsonl_extract(record, _JSONL_TYPE_KEYS)
         for index, rendered in enumerate(parts, start=1):

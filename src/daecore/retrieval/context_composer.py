@@ -257,7 +257,7 @@ def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
     # order stay the upstream retrieval order rather than channel order.
     for key in ('fused_rank', 'hybrid_rank', 'score_kind', 'rerank_score',
                 'search_text_id', 'provenance', 'provenance_count', 'created_at',
-                'revised_at', 'usefulness_probability', 'selection_confident', 'served_from', 'served_to',
+                'revised_at', 'usefulness_probability', 'selection_confident',
                 'corroboration_count'):
         if result.get(key) is not None:
             item[key] = result[key]

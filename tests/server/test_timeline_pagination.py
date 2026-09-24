@@ -68,9 +68,13 @@ def test_every_match_is_pageable_in_both_directions_without_model_calls(timeline
             cursor = result['cursor']
             if cursor is None:
                 break
-        assert len(output) == 84
-        assert len({item['reference'] for item in output}) == 84
+        # A passage with no date of its own is placed when its revision was
+        # first seen, so no matching document is left off the timeline.
+        assert len(output) == 85
+        assert len({item['reference'] for item in output}) == 85
         assert {r.id for r in records} <= {item['reference'] for item in output}
+        assert [(item['time_basis'], item['time_precision']) for item in output
+                if item.get('source_path') == 'undated.md'] == [('updated_at', 'instant')]
         orders.append([item['reference'] for item in output])
     assert orders[0] == list(reversed(orders[1]))
 
@@ -87,6 +91,35 @@ def test_date_bounds_include_the_whole_day_and_report_the_date_basis(timeline):
     assert {(item['time_basis'], item['time_precision']) for item in result['items']} == {
         ('corpus_date', 'day'), ('created_at', 'instant')}
     assert all(item['timeline_at'].startswith('2026-09-02T') for item in result['items'])
+
+
+@pytest.mark.parametrize('fraction', ['', '.999999'])
+def test_a_source_written_late_west_of_utc_is_found_on_its_utc_day(timeline, tmp_path, fraction):
+    from daecore import storage
+    from daecore.parsers import builtin
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    searcher, _, _, page = timeline
+    source = tmp_path / 'late.md'
+    source.write_bytes(
+        (f'---\ntitle: Late note\ndate: 2026-09-22T23:30:00{fraction}-07:00\n---\n\n'
+         '## Anchor\n\nAn anchor note written late in the evening west of UTC.\n').encode()
+    )
+    [passage] = [chunk for chunk in builtin.parse_titled_sections(source, 'docs', {}, tmp_path)
+                 if chunk.get('section_path') == '## Anchor']
+    chunk = project_chunks([make_chunk(
+        passage['content'], source='docs', source_path='late.md',
+        section_path=passage['section_path'], workspace_id='a', date=passage['date'],
+    )], source_name='docs')[0]
+    # The document date agrees; the passage's own date is what the timeline reads first.
+    chunk['corpus_date'] = f'2026-09-23T06:30:00{fraction}Z'
+    storage.insert_chunk(searcher.conn, chunk=chunk, embedding=(1.0, 0.0, 0.0), now_epoch=1)
+    searcher.conn.commit()
+
+    [item] = page(from_date='2026-09-23', to_date='2026-09-23')['items']
+    assert (item['timeline_at'], item['time_basis'], item['time_precision']) == (
+        f'2026-09-23T06:30:00{fraction or ".000000"}Z', 'date', 'instant')
+    assert page(from_date='2026-09-22', to_date='2026-09-22')['items'] == []
 
 
 def test_one_unreadable_memory_does_not_hide_other_timeline_evidence(timeline):

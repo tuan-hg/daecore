@@ -125,6 +125,22 @@ def test_each_workspace_is_compared_against_its_own_rows(
     assert indexer._reembed_content_drift(shared_index) is None
 
 
+def test_an_index_of_another_schema_is_drift_that_names_its_schema(
+    shared_index, monkeypatch,
+):
+    from daecore.schema_versions import INDEX_SCHEMA_VERSION
+
+    _register(monkeypatch, 'ws-a', 'ws-b', files={
+        'ws-a': _present(ROWS['ws-a']),
+        'ws-b': _present(ROWS['ws-b']),
+    })
+    _write_meta(shared_index.index_path, 'schema_version', '25')
+
+    assert indexer._reembed_content_drift(shared_index) == (
+        f'the served index uses index schema 25, not {INDEX_SCHEMA_VERSION}'
+    )
+
+
 def test_a_source_removed_from_one_workspace_is_counted_once(
     shared_index, monkeypatch,
 ):

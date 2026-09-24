@@ -25,7 +25,7 @@ FACET_COLUMNS = {
 }
 COORDINATE_COLUMNS = {
     'origin', 'origin_subtype', 'corpus_state',
-    'memory_id', 'zone', 'valid_at', 'invalid_at',
+    'memory_id', 'invalid_at', 'corpus_date', 'updated_at',
 }
 DISSOLVED_COLUMNS = {
     'lifecycle_state', 'authority', 'action_vector', 'memory_class',
@@ -35,6 +35,11 @@ DISSOLVED_COLUMNS = {
     # the moment the deadline passes. The index carries `memory_id`; the
     # state is read from the record.
     'attention',
+    # Retired source-time and never-read axes: git owns source history, a
+    # revision's first-seen time is `updated_at`, and a source's directory is
+    # already in its path.
+    'zone', 'valid_at', 'observed_at', 'served_from', 'served_to', 'source_authored_at',
+    'edit_episode_id', 'coverage_state', 'clock_confidence', 'provisional',
 }
 _DIM = 4
 _TEST_KEY = b'k' * 32
@@ -66,8 +71,7 @@ def _project(chunks):
     stamp = datetime.now(UTC).isoformat().replace('+00:00', 'Z')
     CorpusProjector(
         projection_version=PROJECTION_VERSION,
-        observed_at=stamp,
-        served_from=stamp,
+        updated_at=stamp,
     ).project_source(chunks, SourceConfig(name='lessons', path='docs'))
     return chunks
 

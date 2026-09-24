@@ -130,26 +130,11 @@ CHUNK_COLUMNS = (
     "origin_subtype",
     "corpus_state",
     "corpus_state_reason",
-    "zone",
-    "valid_at",
     "invalid_at",
     "corpus_date",
-    "source_authored_at",
-    "observed_at",
-    "served_from",
-    "served_to",
-    "edit_episode_id",
-    "edit_episode_policy_id",
-    "edit_episode_last_change_at",
-    "edit_episode_closed_at",
-    "edit_episode_close_reason",
-    "edit_episode_successor_id",
-    "coverage_state",
-    "coverage_gap_evidence",
-    "clock_confidence",
-    "provisional",
-    "created_at",
     "updated_at",
+    "created_at",
+    "written_at",
 )
 assert set(CHUNK_DIGEST_STORAGE) <= set(CHUNK_COLUMNS)
 
@@ -166,7 +151,6 @@ FACET_STAMP_COLUMNS = (
     "facet_posteriors",
     "classifier_version",
     "tau_version",
-    "zone",
 )
 
 
@@ -360,30 +344,15 @@ CREATE TABLE {existence}{table} (
     origin_subtype               TEXT,
     corpus_state                 TEXT CHECK (corpus_state IN ('live', 'sealed')),
     corpus_state_reason          TEXT,
-    zone                         TEXT,
-    valid_at                     TEXT,
     invalid_at                   TEXT,
+    -- The document's own date: a day, or a UTC instant where one exists.
     corpus_date                  TEXT,
-    source_authored_at           TEXT,
-    observed_at                  TEXT NOT NULL,
-    served_from                  TEXT NOT NULL,
-    served_to                    TEXT,
-    edit_episode_id              TEXT,
-    edit_episode_policy_id       TEXT,
-    edit_episode_last_change_at  TEXT,
-    edit_episode_closed_at       TEXT,
-    edit_episode_close_reason    TEXT,
-    edit_episode_successor_id    TEXT,
-    coverage_state               TEXT CHECK (
-        coverage_state IN ('complete', 'gap', 'unknown')
-    ),
-    coverage_gap_evidence        TEXT,
-    clock_confidence             TEXT CHECK (
-        clock_confidence IN ('high', 'low', 'unknown')
-    ),
-    provisional                  INTEGER NOT NULL CHECK (provisional IN (0, 1)),
+    -- When this revision of a source was first seen (a memory row: when the
+    -- record was written); carried forward while the source is unchanged.
+    updated_at                   TEXT NOT NULL,
+    -- Epoch seconds when this row was first inserted and last written.
     created_at                   INTEGER NOT NULL,
-    updated_at                   INTEGER NOT NULL,
+    written_at                   INTEGER NOT NULL,
     CHECK (
         (origin = 'declared' AND origin_subtype IS NULL)
         OR (origin = 'discovered' AND origin_subtype IN ('cascade', 'convention'))
@@ -402,20 +371,13 @@ CREATE TABLE {existence}{table} (
     ),
     CHECK (
         (memory_id IS NULL AND corpus_state IS NOT NULL
-         AND correction_revision_identity IS NULL AND coverage_state IS NOT NULL
-         AND clock_confidence IS NOT NULL)
+         AND correction_revision_identity IS NULL)
         OR (memory_id IS NOT NULL AND corpus_state IS NULL
-            AND correction_revision_identity IS NOT NULL AND coverage_state IS NULL
-            AND clock_confidence IS NULL)
+            AND correction_revision_identity IS NOT NULL)
     ),
     CHECK (
         (memory_id IS NULL AND ({_PARENT_CHECK}))
         OR (memory_id IS NOT NULL AND parent_id = id)
-    ),
-    CHECK (
-        (coverage_state = 'complete' AND coverage_gap_evidence IS NULL)
-        OR (coverage_state IN ('gap', 'unknown') AND coverage_gap_evidence IS NOT NULL)
-        OR coverage_state IS NULL
     )
 )
 """

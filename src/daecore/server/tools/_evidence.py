@@ -23,10 +23,10 @@ from daecore.memory.citations import CitationError, CitationInput
 from daecore.server.lifecycle import get_context
 
 # The currency every corpus read applies: not a memory projection, not
-# withdrawn, not superseded by a later generation, and not sealed.
+# withdrawn, and not sealed.
 _CURRENT_OCCURRENCE_SQL = (
     'SELECT rowid, * FROM chunks WHERE id = ? AND memory_id IS NULL '
-    "AND invalid_at IS NULL AND served_to IS NULL AND corpus_state = 'live' LIMIT 1"
+    "AND invalid_at IS NULL AND corpus_state = 'live' LIMIT 1"
 )
 
 

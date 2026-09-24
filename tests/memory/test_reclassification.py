@@ -235,8 +235,7 @@ def _seed_corpus_chunk(
     }
     CorpusProjector(
         projection_version=PROJECTION_IDENTITY_SCHEMA,
-        observed_at="2026-07-22T00:00:00+00:00",
-        served_from="2026-07-22T00:00:00+00:00",
+        updated_at="2026-07-22T00:00:00+00:00",
     ).project_source([chunk], SourceConfig(name="docs", path="docs"))
     conn = storage.open_db(config.index_path)
     try:
@@ -448,7 +447,6 @@ def test_all_workspace_corpus_restamp_uses_each_workspace_config(tmp_path, monke
                 facet_posteriors={"constraint": 0.91},
                 classifier_version=_Classifier.version,
                 tau_version=_Classifier.tau_version,
-                zone="docs",
             )
 
     monkeypatch.setattr(

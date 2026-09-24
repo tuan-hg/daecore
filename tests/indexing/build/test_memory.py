@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from contextlib import closing
+from datetime import timedelta
+
 import numpy as np
 import pytest
 
@@ -33,6 +36,52 @@ class _Embedder:
         del batch_size, parallel
         self.calls.append(list(texts))
         return iter(np.asarray(_vector(0.8), dtype=np.float32) for _ in texts)
+
+
+@pytest.mark.parametrize('dormant_days', [-1, 30])
+def test_fully_cached_memory_projection_keeps_exact_packed_vectors_without_a_model(tmp_path, dormant_days):
+    from daecore.retrieval.selection import ChunkSelection
+    from daecore.time_utils import utc_now
+
+    with closing(storage.open_db(tmp_path / 'served.db')) as serving, \
+            closing(storage.open_db(tmp_path / 'candidate.db')) as candidate:
+        storage.init_schema(serving, embed_dim=DIM)
+        storage.init_schema(candidate, embed_dim=DIM)
+        record = _record('a sparse cached vector')
+        record.dormant_at = utc_now() + timedelta(days=dormant_days)
+        vector = np.zeros(DIM, dtype=np.float32)
+        vector[1], vector[7] = 0.1, -0.05
+        storage.upsert_memory_chunk(serving, chunk=record_to_chunk(record), embedding=vector, now_epoch=1)
+        serving.commit()
+        metrics = project_memory_records(
+            candidate, serving=serving, record_batches=[[record]], embedder=None,
+            embed_batch_size=4, now_epoch=2,
+        )
+        assert (metrics.projected, metrics.reused, metrics.embedded) == (1, 1, 0)
+        assert ChunkSelection.memory().count(candidate) == 1
+        (reference,) = candidate.execute('SELECT embedding_ref FROM vec_chunks').fetchone()
+        assert candidate.payloads.read([reference])[0] == storage.pack_embedding(vector)
+
+
+def test_memory_projection_packs_misses_without_materializing_python_float_lists(tmp_path):
+    class PackedArray(np.ndarray):
+        def tolist(self):
+            raise AssertionError('embedding must remain packed')
+
+    vector = np.asarray(_vector(0.4), dtype=np.float32).view(PackedArray)
+
+    class Embedder:
+        def embed(self, texts, **_options):
+            return iter(vector for _ in texts)
+
+    with closing(storage.open_db(tmp_path / 'candidate.db')) as candidate:
+        storage.init_schema(candidate, embed_dim=DIM)
+        project_memory_records(
+            candidate, serving=None, record_batches=[[_record('packed miss')]], embedder=Embedder(),
+            embed_batch_size=4, now_epoch=2,
+        )
+        (reference,) = candidate.execute('SELECT embedding_ref FROM vec_chunks').fetchone()
+        assert candidate.payloads.read([reference])[0] == storage.pack_embedding(vector)
 
 
 def test_memory_projection_reuses_packed_serving_vectors_in_bounded_batches(tmp_path):

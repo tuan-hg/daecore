@@ -1,13 +1,16 @@
 """Per-document temporal stamp resolution for the corpus index.
 
-A document's `corpus_date` is an ISO-8601 date string (or None) derived once
-at ingest and stamped onto every chunk of that document. It orders corpus hits
-in the timeline view. Resolution order (first non-None wins) reflects
+A document's `corpus_date` is derived once at ingest and stamped onto every
+chunk of that document: a day (``YYYY-MM-DD``) where only a day is known, or a
+UTC instant (with fractional seconds when present) where a timestamp exists. A
+timestamp is converted to UTC before any day is taken from it, so a commit made
+late in the evening west of UTC belongs to the next UTC day. It orders corpus
+hits in the timeline view. Resolution order (first non-None wins) reflects
 descending author intent:
 
   1. frontmatter `date:` (or `updated:`) — explicit, authored.
   2. an in-body supersession/update marker near the document head.
-  3. the file's last git commit date — a filesystem-level fallback.
+  3. the file's last git commit instant — a filesystem-level fallback.
 
 `corpus_date` is temporal metadata only: it is deliberately NOT part of the
 index signature / facet reproducibility, so a git-derived date changing across
@@ -22,11 +25,11 @@ import subprocess
 from pathlib import Path
 
 from daecore.subprocesses import no_window_kwargs
+from daecore.time_utils import leading_instant, utc_instant
 
-# Anchored YYYY-MM-DD. Used to validate frontmatter/marker values and to slice
-# the date out of a git ISO-8601 committer timestamp (which leads with the
-# date). Not a full calendar check — a structurally-valid date is enough for
-# ordering, and a malformed one resolves to the next tier rather than raising.
+# Anchored YYYY-MM-DD. Used to take the day out of a frontmatter or marker value
+# that names no offset. Not a full calendar check — a structurally-valid date is
+# enough for ordering; the timeline treats an impossible day as no date.
 _ISO_DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 
 # In-body marker: an explicit `superseded`/`updated`-prefixed date only. Kept
@@ -58,15 +61,20 @@ _REPO_DATES_CACHE: dict[tuple[str, str], dict[str, str] | None] = {}
 
 
 def _normalize_iso_date(raw: str | None) -> str | None:
-    """First structurally-valid YYYY-MM-DD inside `raw`, else None.
+    """The UTC instant of a timestamp that names its offset, else its day, else None.
 
-    Tolerates a trailing time component (an author writing a full timestamp)
-    by taking only the leading date; rejects anything without a date shape.
+    An author's full timestamp keeps its time; a bare date or a time with no
+    offset keeps only its leading day; anything without a date shape is None.
     """
     if not raw or not isinstance(raw, str):
         return None
+    instant = leading_instant(raw)
+    if instant is not None:
+        return instant
     m = _ISO_DATE_RE.search(raw)
-    return m.group(1) if m else None
+    if m is None:
+        return None
+    return leading_instant(raw[m.start():]) or m.group(1)
 
 
 def _date_from_frontmatter(frontmatter: dict[str, str] | None) -> str | None:
@@ -90,7 +98,7 @@ def _date_from_body(content: str | None) -> str | None:
     if not content:
         return None
     m = _BODY_MARKER_RE.search(content)
-    return m.group(1) if m else None
+    return (leading_instant(content[m.start(1):]) or m.group(1)) if m else None
 
 
 def _git_head(root: Path) -> str | None:
@@ -127,7 +135,7 @@ def _git_head(root: Path) -> str | None:
 
 
 def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
-    """One full-history `git log --name-only` walk -> {posix relpath: date}.
+    """One full-history `git log --name-only` walk -> {posix relpath: UTC instant}.
 
     Newest-first, so the first commit listing a path is its last-touch date
     (`setdefault`). `core.quotepath=false` keeps non-ASCII names raw so keys
@@ -158,7 +166,7 @@ def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
     current: str | None = None
     for line in walk.stdout.splitlines():
         if line.startswith("\x01"):
-            current = _normalize_iso_date(line[1:])
+            current = utc_instant(line[1:])
         elif line and current:
             dates.setdefault(line, current)
     _REPO_DATES_CACHE[key] = dates
@@ -179,11 +187,11 @@ def _git_commit_date_single(source_path: str, root: Path) -> str | None:
         )
     except Exception:
         return None
-    return _normalize_iso_date(result.stdout.strip())
+    return utc_instant(result.stdout.strip())
 
 
 def _git_commit_date(source_path: str | None, repo_root: Path | str | None) -> str | None:
-    """Last git commit date for `source_path`, or None — never raises.
+    """Last git commit instant for `source_path`, in UTC, or None — never raises.
 
     Served from a per-(repo, HEAD) date map built by ONE bounded history walk,
     so a full rebuild over an undated corpus costs two subprocesses total
@@ -211,11 +219,11 @@ def resolve_corpus_date(
     *,
     repo_root: Path | str | None = None,
 ) -> str | None:
-    """Resolve a document's ISO-8601 `corpus_date`, or None.
+    """Resolve a document's `corpus_date` (a day or a UTC instant), or None.
 
     First non-None of: frontmatter `date:`/`updated:` > in-body
     supersession/update marker (searched in `content`, expected to be the
-    document head) > last git commit date. `content` must be the file head
+    document head) > last git commit instant. `content` must be the file head
     text, not a parsed section body, so the body-marker tier sees real markers.
     """
     return (

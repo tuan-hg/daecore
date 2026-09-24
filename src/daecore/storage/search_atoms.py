@@ -26,11 +26,53 @@ DENSE_BLOCK_ROWS = 2048
 # The fields read by ChunkSelection. Keep the hot membership scan separate
 # from the much wider provenance row, with one transactional projection.
 _ELIGIBILITY_FIELDS = (
-    'memory_id', 'invalid_at', 'served_to', 'corpus_state',
+    'memory_id', 'invalid_at', 'corpus_state',
     'content_types', 'workspace_id', 'source',
 )
-_OCCURRENCE_FIELDS = (*_ELIGIBILITY_FIELDS, 'corpus_date', 'observed_at', 'source_uid_bytes', 'passage_ordinal')
+_OCCURRENCE_FIELDS = (
+    *_ELIGIBILITY_FIELDS, 'date', 'corpus_date', 'updated_at', 'source_uid_bytes', 'passage_ordinal',
+)
 _OCCURRENCE_TYPES = {'source_uid_bytes': 'BLOB', 'passage_ordinal': 'INTEGER'}
+
+
+def _is_day_sql(column: str) -> str:
+    return (f"(length({column}) = 10 AND substr({column}, 1, 4) >= '0001' "
+            f"AND date({column}, '+0 days') = {column})")
+
+
+def _is_instant_sql(column: str) -> str:
+    # Validate whole seconds separately: SQLite rounds fractions to milliseconds,
+    # which can move .999999 into the next second. Our canonical parser emits
+    # either whole seconds or six fractional digits, and ordering retains them.
+    seconds = f"substr({column}, 1, 19) || 'Z'"
+    return (
+        f"(substr({column}, 1, 4) >= '0001' AND substr({column}, -1) = 'Z' "
+        f"AND (length({column}) = 20 OR "
+        f"(length({column}) = 27 AND substr({column}, 20, 1) = '.' "
+        f"AND substr({column}, 21, 6) NOT GLOB '*[^0-9]*')) "
+        f"AND strftime('%Y-%m-%dT%H:%M:%SZ', {seconds}, '+0 days') = ({seconds}))"
+    )
+
+
+def _timeline_choice_sql(day: str, instant: str, otherwise: str) -> str:
+    """One CASE over the timeline's sources: the passage's own date, then the
+    document's date, then when the current revision was first seen."""
+    arms = []
+    for column in ('date', 'corpus_date'):
+        arms.append(f'WHEN {_is_day_sql(column)} THEN {day.format(column=column)}')
+        arms.append(f'WHEN {_is_instant_sql(column)} THEN {instant.format(column=column)}')
+    return f"CASE {' '.join(arms)} ELSE {otherwise} END"
+
+
+# Every occurrence has a timeline position. A day sorts at its UTC midnight; a
+# written text that is neither a day nor a UTC instant is not a date at all.
+_TIMELINE_AT_SQL = _timeline_choice_sql(
+    "{column} || 'T00:00:00.000000Z'",
+    "CASE WHEN length({column}) = 20 THEN substr({column}, 1, 19) || '.000000Z' ELSE {column} END",
+    'updated_at',
+)
+_TIMELINE_BASIS_SQL = _timeline_choice_sql("'{column}'", "'{column}'", "'updated_at'")
+_TIMELINE_PRECISION_SQL = _timeline_choice_sql("'day'", "'instant'", "'instant'")
 
 _VECTOR_VIEW_DDL = """CREATE VIEW IF NOT EXISTS chunk_vectors AS
     SELECT chunks.rowid AS rowid, vec_chunks.embedding_ref AS embedding_ref
@@ -71,7 +113,7 @@ def _scope_sql(alias: str) -> str:
 
 def _searchable_sql(alias: str) -> str:
     """An occurrence that dense discovery may return: current memory or live corpus."""
-    return (f'{alias}.invalid_at IS NULL AND {alias}.served_to IS NULL AND '
+    return (f'{alias}.invalid_at IS NULL AND '
             f"({alias}.memory_id IS NOT NULL OR {alias}.corpus_state='live')")
 
 
@@ -185,9 +227,8 @@ _VECTOR_TRIGGERS = (
 # Ranking and eligibility changes invalidate a query. Build progress, health,
 # usage counters and other operational metadata do not change its snapshot.
 _CHUNK_QUERY_FIELDS = (
-    'content_ref', *_ELIGIBILITY_FIELDS,
-    'served_from', 'valid_at', 'correction_revision_identity',
-    'corpus_date', 'observed_at',
+    'content_ref', *_ELIGIBILITY_FIELDS, 'correction_revision_identity',
+    'date', 'corpus_date', 'updated_at',
 )
 
 _DDL = (
@@ -213,21 +254,20 @@ _DDL = (
         chunk_id TEXT NOT NULL UNIQUE REFERENCES chunks(id),
         atom_id INTEGER NOT NULL REFERENCES search_atoms(atom_id),
         {', '.join(f'{field} {_OCCURRENCE_TYPES.get(field, "TEXT")}' for field in _OCCURRENCE_FIELDS)},
-        timeline_at TEXT GENERATED ALWAYS AS (
-            CASE WHEN length(corpus_date)=10 AND date(corpus_date, '+0 days')=corpus_date
-            THEN corpus_date || 'T00:00:00.000000Z' END
-        ) STORED,
+        timeline_at TEXT GENERATED ALWAYS AS ({_TIMELINE_AT_SQL}) STORED,
+        timeline_basis TEXT GENERATED ALWAYS AS ({_TIMELINE_BASIS_SQL}) STORED,
+        timeline_precision TEXT GENERATED ALWAYS AS ({_TIMELINE_PRECISION_SQL}) STORED,
         PRIMARY KEY (atom_id, chunk_id)
     ) WITHOUT ROWID""",
     """CREATE INDEX IF NOT EXISTS search_occurrence_timeline
         ON chunk_search_atoms(workspace_id, timeline_at, chunk_id)""",
     """CREATE INDEX IF NOT EXISTS search_occurrence_activity
-        ON chunk_search_atoms(workspace_id, observed_at DESC, chunk_id DESC)""",
+        ON chunk_search_atoms(workspace_id, updated_at DESC, chunk_id DESC)""",
     """CREATE INDEX IF NOT EXISTS search_occurrence_source
         ON chunk_search_atoms(source_uid_bytes, passage_ordinal, chunk_id)""",
     f"""CREATE VIEW IF NOT EXISTS search_occurrences AS
         SELECT r.atom_id, r.chunk_id AS id, {', '.join('r.' + field for field in _OCCURRENCE_FIELDS)},
-            r.timeline_at
+            r.timeline_at, r.timeline_basis, r.timeline_precision
         FROM chunk_search_atoms r""",
     _VECTOR_VIEW_DDL,
     f"""CREATE TRIGGER IF NOT EXISTS search_atoms_insert AFTER INSERT ON search_atoms

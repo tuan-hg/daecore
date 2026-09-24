@@ -373,8 +373,8 @@ def _chunk_row_values(
     row["content_types"] = encode_content_types(row.get("content_types"))
     row["facet_posteriors"] = encode_posteriors(row.get("facet_posteriors"))
     row["created_at"] = int(row.get("created_at") or now_epoch)
-    row["updated_at"] = now_epoch
-    row['observed_at'] = sortable_time(row.get('observed_at'))
+    row["written_at"] = now_epoch
+    row['updated_at'] = sortable_time(row.get('updated_at'))
     required = {
         "qrel_target_id",
         "source_uid",
@@ -393,9 +393,7 @@ def _chunk_row_values(
         "source",
         "content",
         "origin",
-        "observed_at",
-        "served_from",
-        "provisional",
+        "updated_at",
     }
     if not deferred_facets:
         # content_types travels with content_type: the current DDL has no
@@ -593,7 +591,6 @@ def update_chunk_classifier_stamp(
     facet_posteriors: dict[str, float] | None,
     classifier_version: str | None,
     tau_version: str | None,
-    zone: str | None,
     now_epoch: int,
     table: str = "chunks",
 ) -> None:
@@ -616,8 +613,7 @@ def update_chunk_classifier_stamp(
             facet_posteriors = ?,
             classifier_version = ?,
             tau_version = ?,
-            zone = ?,
-            updated_at = ?
+            written_at = ?
         WHERE id = ? AND memory_id IS NULL
         """,
         (
@@ -628,7 +624,6 @@ def update_chunk_classifier_stamp(
             encode_posteriors(facet_posteriors),
             classifier_version,
             tau_version,
-            zone,
             now_epoch,
             chunk_id_val,
         ),

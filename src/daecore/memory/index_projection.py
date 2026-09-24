@@ -28,7 +28,7 @@ from daecore.storage.schema import (
     PROJECTION_VERSION,
     memory_projection_identity,
 )
-from daecore.time_utils import format_time, sortable_time, utc_now
+from daecore.time_utils import format_time, sortable_time
 
 # Increment when canonical memory records project to materially different
 # retrieval rows under otherwise identical record and model artifacts.
@@ -43,18 +43,16 @@ def index_content_types(record: MemoryRecord) -> list[str]:
     return validate_content_types(record.content_types)
 
 
-def record_to_chunk(
-    record: MemoryRecord,
-    *,
-    served_from: str | None = None,
-) -> dict[str, Any]:
-    """Build one current-schema retrieval row for a memory revision."""
+def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
+    """Build one current-schema retrieval row for a memory revision.
+
+    The row is a pure function of the record, so a readback can compare a
+    stored projection with the canonical record field by field.
+    """
 
     kinds = index_content_types(record)
     posteriors = record.facet_posteriors or None
     primary = primary_content_type(kinds)
-    observed = record.created_at
-    served = served_from or format_time(utc_now())
     identity = memory_projection_identity(
         memory_id=record.id,
         correction_revision_identity=str(record.correction_revision_identity),
@@ -91,25 +89,9 @@ def record_to_chunk(
         'origin_subtype': record.origin_subtype,
         'corpus_state': None,
         'corpus_state_reason': None,
-        # Source zones belong to corpus chunks, not canonical memory.
-        'zone': None,
-        'valid_at': format_time(record.created_at),
         'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
         'corpus_date': None,
-        'source_authored_at': None,
-        'observed_at': sortable_time(format_time(observed)),
-        'served_from': served,
-        'served_to': None,
-        'edit_episode_id': None,
-        'edit_episode_policy_id': None,
-        'edit_episode_last_change_at': None,
-        'edit_episode_closed_at': None,
-        'edit_episode_close_reason': None,
-        'edit_episode_successor_id': None,
-        'coverage_state': None,
-        'coverage_gap_evidence': None,
-        'clock_confidence': None,
-        'provisional': 0,
+        'updated_at': sortable_time(format_time(record.created_at)),
     }
 
 
@@ -157,7 +139,7 @@ def _projection_matches(record: MemoryRecord, row: dict | None, *, dimensions: i
 
     if not np.isfinite(storage.unpack_embedding(vector)).all():
         return False
-    expected = record_to_chunk(record, served_from=row['served_from'])
+    expected = record_to_chunk(record)
     for field, value in expected.items():
         actual = row.get(field)
         if field in {'metadata', 'facet_posteriors', 'content_types'} and actual is not None:
@@ -347,75 +329,9 @@ def converge_projection(
     return {'memory_records': len(expected), 'completed_obligations': completed, 'vector_sha256': digest.hexdigest()}
 
 
-def project_all_records(
-    conn,
-    records: list[MemoryRecord],
-    embed_fn: Callable[[list[str]], Any],
-    *,
-    embedding_cache: dict[str, bytes | list[float]] | None = None,
-) -> int:
-    """Project every projectable record — the full re-projection used after
-    a corpus rebuild and by reconcile paths. Terminal-state records (already
-    dead at the runtime axis) are skipped; lifecycle-terminal records are
-    projected and filtered at query time like corpus chunks. Returns the row
-    count written. Caller commits.
-
-    `embedding_cache` maps raw record content -> a prior embedding (from the
-    pre-rebuild index). A record whose content is in the cache reuses that
-    vector and is NOT re-embedded; only genuine cache misses reach `embed_fn`.
-    The key is the raw content, so two records with identical text share one
-    vector (identical text always embeds identically) and a content edit is a
-    cache miss by construction. When every record hits, `embed_fn` is never
-    called — the caller can keep the embedder load lazy and skip it entirely.
-    The cache is the caller's to invalidate on an embedder-model change (it
-    passes an empty map then), mirroring the corpus embedding cache.
-    """
-    served_from = format_time(utc_now())
-    from daecore.memory.coordinates import Origin
-    from daecore.memory.native_import import consent_state
-    from daecore.sync.consent import imported_record_is_eligible
-
-    consent = (
-        consent_state()
-        if any(record.origin is Origin.IMPORTED for record in records)
-        else {}
-    )
-    live = [
-        record
-        for record in records
-        if record.is_current and imported_record_is_eligible(record, consent)
-    ]
-    if not live:
-        return 0
-    cache = embedding_cache or {}
-    miss_records = [r for r in live if r.content not in cache]
-    miss_map: dict[str, bytes] = {}
-    if miss_records:
-        embeddings = embed_fn([r.content for r in miss_records])
-        # strict: a short embed batch must fail loudly here, not mispair
-        # vectors against the wrong record contents downstream.
-        for r, emb in zip(miss_records, embeddings, strict=True):
-            miss_map[r.content] = storage.pack_embedding(emb)
-    now_epoch = int(time.time())
-    count = 0
-    for record in live:
-        vec = cache.get(record.content)
-        if vec is None:
-            vec = miss_map[record.content]
-        storage.upsert_memory_chunk(
-            conn, chunk=record_to_chunk(record, served_from=served_from), embedding=vec,
-            now_epoch=now_epoch,
-        )
-        count += 1
-    return count
-
-
-
-
 __all__ = [
     'converge_projection',
     'index_content_types',
-    'project_all_records',
     'project_record',
     'record_to_chunk',
     'remove_record',

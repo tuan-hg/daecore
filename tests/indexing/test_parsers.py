@@ -290,6 +290,59 @@ class MarkdownH1H2Tests(unittest.TestCase):
             chunks = builtin.parse_titled_sections(f, 'decisions', {}, Path(tmp))
         self.assertEqual(chunks[0]['date'], '2026-05-05')
 
+    def test_a_frontmatter_timestamp_dates_passages_at_its_utc_instant(self):
+        # Written late in the evening west of UTC: its local day would place
+        # the note a day early on the timeline.
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'late.md'
+            f.write_bytes(
+                b'---\ntitle: Late note\ndate: 2026-09-22T23:30:00-07:00\n---\n\n'
+                b'## Context\n\nContext body that should be its own chunk.\n'
+            )
+            chunks = builtin.parse_titled_sections(f, 'decisions', {}, Path(tmp))
+        self.assertEqual({c['date'] for c in chunks}, {'2026-09-23T06:30:00Z'})
+
+    def test_a_comment_after_a_frontmatter_timestamp_keeps_its_utc_instant(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'commented.md'
+            f.write_bytes(
+                b'---\ntitle: Commented note\ndate: 2026-09-22T23:30:00-07:00 # draft\n---\n\n'
+                b'## Context\n\nContext body that should be its own chunk.\n'
+            )
+            chunks = builtin.parse_titled_sections(f, 'decisions', {}, Path(tmp))
+        self.assertEqual({c['date'] for c in chunks}, {'2026-09-23T06:30:00Z'})
+
+    def test_a_frontmatter_time_without_an_offset_keeps_its_day(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'local.md'
+            f.write_bytes(
+                b'---\ntitle: Local note\ndate: 2026-09-22T23:30:00\n---\n\n'
+                b'## Context\n\nContext body that should be its own chunk.\n'
+            )
+            chunks = builtin.parse_titled_sections(f, 'decisions', {}, Path(tmp))
+        self.assertEqual({c['date'] for c in chunks}, {'2026-09-22'})
+
+
+class RecordTimeTests(unittest.TestCase):
+    def test_a_record_time_is_converted_to_utc_before_its_day_is_taken(self):
+        records = [
+            b'{"ts": "2026-09-22T23:30:00.123456-07:00", "issue": "written late west of UTC"}',
+            b'{"date": "2026-09-22", "issue": "names only its day"}',
+            b'{"created_at": "2026-09-22T23:30:00", "issue": "a time with no offset"}',
+        ]
+        for suffix, data, parser in [
+            ('jsonl', b'\n'.join(records), builtin.parse_jsonl_records),
+            ('json', b'[' + b','.join(records) + b']', builtin.parse_json_document),
+        ]:
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as tmp:
+                f = Path(tmp) / ('records.' + suffix)
+                f.write_bytes(data)
+                chunks = parser(f, 'errors', {}, Path(tmp))
+                self.assertEqual(
+                    [c['date'] for c in chunks],
+                    ['2026-09-23T06:30:00.123456Z', '2026-09-22', '2026-09-22'],
+                )
+
 
 class UnifiedTitlePrecedenceTests(unittest.TestCase):
     """Both section extractors resolve a doc title the same way — frontmatter

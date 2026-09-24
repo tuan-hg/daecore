@@ -663,7 +663,7 @@ def _refresh_install_plan_currentness(
             indexed_at = _indexed_at_threshold(conn)
             rows = conn.execute(
                 "SELECT DISTINCT source_path FROM chunks "
-                "WHERE memory_id IS NULL AND served_to IS NULL "
+                "WHERE memory_id IS NULL "
                 "AND invalid_at IS NULL AND workspace_id = ? "
                 "AND source_path IS NOT NULL AND source_path <> ''",
                 (plan.workspace_id,),

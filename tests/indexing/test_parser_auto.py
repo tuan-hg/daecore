@@ -283,8 +283,8 @@ class JsonlRecordsTests(unittest.TestCase):
             )
             chunks = builtin.parse_jsonl_records(f, 'events', {}, Path(tmp))
         self.assertEqual(len(chunks), 2)
-        # ISO timestamp trimmed to YYYY-MM-DD on the date field.
-        self.assertEqual(chunks[0]['date'], '2026-04-22')
+        # A timestamp that names its offset keeps its UTC instant on the date field.
+        self.assertEqual(chunks[0]['date'], '2026-04-22T14:33:00Z')
         self.assertEqual(chunks[0]['title'], 'Alert spam from noisy threshold')
         # Rendered text uses `key: value` lines, not raw JSON.
         self.assertIn('service: queue-monitor', chunks[0]['content'])
@@ -349,13 +349,13 @@ class JsonlRecordsTests(unittest.TestCase):
         self.assertEqual(chunks[0]['content'], 'x: 1')
         self.assertEqual(chunks[0]['section_path'], 'record_1')
 
-    def test_iso_timestamp_normalized_to_date(self):
+    def test_iso_timestamp_keeps_its_fractional_utc_instant(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(tmp, 't.jsonl',
-                '{"created_at": "2026-05-13T12:30:45.123Z", "summary": "Record with full ISO timestamp to be trimmed"}\n'
+                '{"created_at": "2026-05-13T12:30:45.123Z", "summary": "Record with a full ISO timestamp"}\n'
             )
             chunks = builtin.parse_jsonl_records(f, 's', {}, Path(tmp))
-        self.assertEqual(chunks[0]['date'], '2026-05-13')
+        self.assertEqual(chunks[0]['date'], '2026-05-13T12:30:45.123000Z')
 
     def test_section_path_indexes_records(self):
         with tempfile.TemporaryDirectory() as tmp:

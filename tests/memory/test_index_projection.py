@@ -39,9 +39,9 @@ def test_projection_convergence_clears_obsolete_memory_metadata_without_reembedd
     vector = [0.125] * storage.infer_embed_dim(config.embedder_model)
     with closing(storage.open_db(config.index_path)) as conn:
         storage.upsert_memory_chunk(conn, chunk=record_to_chunk(record), embedding=vector, now_epoch=1)
-        conn.execute('UPDATE chunks SET metadata=?, zone=? WHERE memory_id=?',
+        conn.execute('UPDATE chunks SET metadata=? WHERE memory_id=?',
                      (json.dumps({'tags': ['obsolete'], 'annotations': [{'content': 'An obsolete attachment copy.'}]}),
-                      'obsolete.memory.zone', record.id))
+                      record.id))
         conn.commit()
 
     def unexpected_embedding(_texts):
@@ -58,8 +58,8 @@ def test_projection_convergence_clears_obsolete_memory_metadata_without_reembedd
             assert converge_projection(config, store, fence=SimpleNamespace(operation_context=context),
                                        embed_fn=unexpected_embedding)['completed_obligations'] == 0
     with closing(storage.open_db_readonly(config.index_path)) as conn:
-        row = conn.execute('SELECT metadata, zone FROM chunks WHERE memory_id=?', (record.id,)).fetchone()
-        assert row['metadata'] is None and row['zone'] is None
+        row = conn.execute('SELECT metadata FROM chunks WHERE memory_id=?', (record.id,)).fetchone()
+        assert row['metadata'] is None
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

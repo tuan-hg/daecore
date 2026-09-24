@@ -266,10 +266,7 @@ class TestWorkspaceEligibility:
                    SET memory_id = '{mem_ref("scoped-recall-stamp")}',
                        correction_revision_identity = 'rev-test',
                        corpus_state = NULL,
-                       corpus_state_reason = NULL,
-                       coverage_state = NULL,
-                       coverage_gap_evidence = NULL,
-                       clock_confidence = NULL
+                       corpus_state_reason = NULL
                    WHERE workspace_id = 'ws-b'"""
             )
             conn.commit()

@@ -167,19 +167,19 @@ _PROBE_TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
     """Exercise lexical and uncached dense retrieval without serving or telemetry."""
     # Sample the population dense discovery serves: live corpus occurrences
-    # that are neither invalidated nor superseded. Sealed or retired copies
-    # have no sign-code partition row and must not be scored.
+    # that are not invalidated. Sealed copies have no sign-code partition row
+    # and must not be scored.
     rows = connection.execute(
         "SELECT a.atom_id, a.text_sha256, v.embedding_ref, "
         "(SELECT c.workspace_id FROM chunk_search_atoms r "
         "JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id "
         "AND c.memory_id IS NULL AND c.corpus_state='live' "
-        "AND c.invalid_at IS NULL AND c.served_to IS NULL ORDER BY c.id LIMIT 1) "
+        "AND c.invalid_at IS NULL ORDER BY c.id LIMIT 1) "
         "FROM search_atoms a JOIN vec_chunks v ON v.rowid=a.atom_id "
         "WHERE EXISTS (SELECT 1 FROM chunk_search_atoms r "
         "JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id "
         "AND c.memory_id IS NULL AND c.corpus_state='live' "
-        "AND c.invalid_at IS NULL AND c.served_to IS NULL) ORDER BY a.atom_id LIMIT 64"
+        "AND c.invalid_at IS NULL) ORDER BY a.atom_id LIMIT 64"
     ).fetchall()
     if not rows:
         return 0, 0

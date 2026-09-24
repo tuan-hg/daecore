@@ -136,16 +136,15 @@ def _facet_snapshot(db_path: Path) -> dict[str, tuple]:
     Compares the full chunk identity AND every deterministic facet/coordinate
     column the searcher consults — not just chunk counts — so a delta that
     lands the right rows with the wrong stamps still fails the parity
-    assertion. Occurrence identities and build-clock stamps (observed_at,
-    served_from, revision_occurrence_id, ...) legitimately differ between a
-    delta-updated index and a fresh full build, so they stay out of the
-    snapshot.
+    assertion. Occurrence identities and build-clock stamps (updated_at,
+    revision_occurrence_id, ...) legitimately differ between a delta-updated
+    index and a fresh full build, so they stay out of the snapshot.
     """
     conn = storage.open_db(str(db_path))
     try:
         rows = conn.execute(
             "SELECT id, content_ref, content_type, origin, origin_subtype, "
-            "corpus_state, facet_confidence, zone, corpus_date FROM chunks"
+            "corpus_state, facet_confidence, corpus_date FROM chunks"
         ).fetchall()
         from daecore.storage.index_payloads import hydrate_text_rows
 
@@ -156,7 +155,7 @@ def _facet_snapshot(db_path: Path) -> dict[str, tuple]:
         r["id"]: (
             r["content"], r["content_type"], r["origin"],
             r["origin_subtype"], r["corpus_state"], r["facet_confidence"],
-            r["zone"], r["corpus_date"],
+            r["corpus_date"],
         )
         for r in rows
     }

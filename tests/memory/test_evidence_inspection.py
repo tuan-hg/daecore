@@ -372,13 +372,18 @@ def test_corpus_inspection_returns_exact_occurrence_and_context(_index_conn):
     assert 'the source owns any history' in payload['lineage_note']
 
 
-@pytest.mark.parametrize(('epoch', 'expected'), [(0, '1970-01-01T00:00:00Z'),
-                                               (1735689600, '2025-01-01T00:00:00Z'), (None, None)])
-def test_corpus_inspection_exposes_epoch_metadata_as_iso_instants(_index_conn, epoch, expected):
+@pytest.mark.parametrize(('epoch', 'first_seen', 'expected'), [
+    (0, '1970-01-01T00:00:00.000000Z', '1970-01-01T00:00:00Z'),
+    (1735689600, '2025-01-01T00:00:00.000000Z', '2025-01-01T00:00:00Z'),
+    (None, None, None),
+])
+def test_corpus_inspection_exposes_its_times_as_iso_instants(_index_conn, epoch, first_seen, expected):
+    # created_at is the row's epoch insert time; updated_at is when the
+    # source's current revision was first seen, stored at fixed precision.
     record_id = corp_ref('epoch-metadata')
     conn = _index_conn([{'id': record_id, 'content': 'A source occurrence.', 'source': 'docs',
                         'source_path': 'dated.md', 'section_path': 'Dated', 'origin': 'declared',
-                        'created_at': epoch, 'updated_at': epoch}])
+                        'created_at': epoch, 'updated_at': first_seen}])
     occurrence = inspect_evidence(record_id, index_conn=conn)['occurrence']
     assert occurrence['created_at'] == occurrence['updated_at'] == expected
 

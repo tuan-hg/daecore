@@ -36,8 +36,7 @@ class PreviousSourceRevision:
     source_uid: str
     content_revision_id: str
     revision_occurrence_id: str
-    observed_at: str
-    served_from: str
+    updated_at: str
 
 
 def detect_corpus_state(
@@ -74,22 +73,32 @@ def detect_corpus_state(
 
 
 def read_previous_source_revisions(conn) -> dict[str, PreviousSourceRevision]:
-    """Read one internally consistent current revision per logical source."""
+    """Read one internally consistent current revision per logical source.
+
+    The served generation may still be the installed previous layout, which
+    names the same first-seen instant ``observed_at`` and keeps withdrawn
+    revisions behind ``served_to``. Either layout carries an unchanged source's
+    revision and first-seen time into the rebuild, so a schema change never
+    reports the whole corpus as newly changed.
+    """
 
     # Inspect the readable columns, including generated identities. Rebuilds
     # preserve revision history independently of its physical storage layout.
     columns = {
         str(row[1]) for row in conn.execute("PRAGMA table_xinfo(chunks)").fetchall()
     }
-    required = {"source_uid", "content_revision_id", "revision_occurrence_id",
-                "observed_at", "served_from", "memory_id", "served_to"}
-    if not required <= columns:
+    identities = {"source_uid", "content_revision_id", "revision_occurrence_id", "memory_id"}
+    if identities | {"updated_at", "written_at"} <= columns:
+        first_seen, current = "updated_at", ""
+    elif identities | {"observed_at", "served_to"} <= columns:
+        first_seen, current = "observed_at", " AND served_to IS NULL"
+    else:
         return {}
     revisions: dict[str, PreviousSourceRevision] = {}
     rows = conn.execute(
         "SELECT DISTINCT source_uid, content_revision_id, "
-        "revision_occurrence_id, observed_at, served_from "
-        "FROM chunks WHERE memory_id IS NULL AND served_to IS NULL"
+        f"revision_occurrence_id, {first_seen} "
+        f"FROM chunks WHERE memory_id IS NULL{current}"
     ).fetchall()
     for row in rows:
         revision = PreviousSourceRevision(*(str(value) for value in row))
@@ -109,17 +118,15 @@ class CorpusProjector:
         self,
         *,
         projection_version: str,
-        observed_at: str,
-        served_from: str,
+        updated_at: str,
         previous_revisions: dict[str, PreviousSourceRevision] | None = None,
     ) -> None:
         if not projection_version.strip():
             raise ValueError("projection_version must not be empty")
-        if not observed_at.strip() or not served_from.strip():
-            raise ValueError("projection timestamps must not be empty")
+        if not updated_at.strip():
+            raise ValueError("the projection time must not be empty")
         self._projection_version = projection_version
-        self._observed_at = observed_at
-        self._served_from = served_from
+        self._updated_at = updated_at
         self._previous = dict(previous_revisions or {})
 
     def project_source(self, chunks: list[dict], source, *, archive: ArchiveConfig = _DEFAULT_ARCHIVE) -> list[dict]:
@@ -145,12 +152,12 @@ class CorpusProjector:
             workspace_id=workspace_id,
             source_path=source_path,
             normalized_source_content=normalized,
-            occurrence_boundary=self._served_from,
+            occurrence_boundary=self._updated_at,
         )
         previous = self._previous.get(source_uid)
-        # One verdict drives revision identity AND both timestamps: they must
-        # never disagree, or an unchanged source gets restamped (or a changed
-        # one keeps stale observed_at/served_from).
+        # One verdict drives revision identity AND its first-seen time: they
+        # must never disagree, or an unchanged source gets restamped (or a
+        # changed one keeps a stale time).
         unchanged_revision = (
             previous is not None
             and previous.content_revision_id == tentative.content_revision_id
@@ -165,8 +172,7 @@ class CorpusProjector:
             if unchanged_revision
             else tentative
         )
-        observed_at = previous.observed_at if unchanged_revision else self._observed_at
-        served_from = previous.served_from if unchanged_revision else self._served_from
+        updated_at = previous.updated_at if unchanged_revision else self._updated_at
 
         corpus_state, state_reason = detect_corpus_state(
             source_path,
@@ -185,7 +191,6 @@ class CorpusProjector:
             section_ordinals[section] = ordinal + 1
             atom_identity = stable_atom_identity(source_uid, section, ordinal)
             content_hash = passage_content_hash(str(chunk.get("content") or ""))
-            source_authored_at = chunk.get("corpus_date") or chunk.get("date")
             chunk.update(
                 qrel_target_id=stable_qrel_target_id(
                     source_uid=source_uid,
@@ -205,21 +210,7 @@ class CorpusProjector:
                 corpus_state=corpus_state,
                 corpus_state_reason=state_reason,
                 correction_revision_identity=None,
-                valid_at=chunk.get("valid_at") or source_authored_at or observed_at,
-                source_authored_at=source_authored_at,
-                observed_at=observed_at,
-                served_from=served_from,
-                served_to=None,
-                edit_episode_id=None,
-                edit_episode_policy_id="edit-episode-v1-30m",
-                edit_episode_last_change_at=None,
-                edit_episode_closed_at=None,
-                edit_episode_close_reason=None,
-                edit_episode_successor_id=None,
-                coverage_state="complete",
-                coverage_gap_evidence=None,
-                clock_confidence="low" if source_authored_at else "unknown",
-                provisional=0,
+                updated_at=updated_at,
             )
         return chunks
 

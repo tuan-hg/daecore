@@ -52,8 +52,7 @@ def project_chunks(
     stamp = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     CorpusProjector(
         projection_version=PROJECTION_VERSION,
-        observed_at=stamp,
-        served_from=stamp,
+        updated_at=stamp,
     ).project_source(chunks, SourceConfig(name=source_name, path=source_path))
     return chunks
 

@@ -371,7 +371,6 @@ def _restamp_corpus_chunks(
                 facet_posteriors=row.get('facet_posteriors'),
                 classifier_version=row.get('classifier_version'),
                 tau_version=row.get('tau_version'),
-                zone=row.get('zone'),
                 now_epoch=now_epoch,
                 table=table,
             )

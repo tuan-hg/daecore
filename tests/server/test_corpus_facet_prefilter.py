@@ -17,20 +17,19 @@ def facet_searcher():
     conn.row_factory = sqlite3.Row
     conn.execute(
         "CREATE TABLE chunks ("
-        "memory_id TEXT, served_to TEXT, invalid_at TEXT, "
+        "memory_id TEXT, invalid_at TEXT, "
         "content_types TEXT NOT NULL, corpus_state TEXT)"
     )
     rows = [
-        (None, None, None, json.dumps(["trap", "mechanism"]), "live"),
-        (None, None, None, json.dumps(["decision"]), "live"),
-        (None, None, None, json.dumps(["trap"]), "sealed"),
-        (mem_ref("1"), None, None, json.dumps(["trap"]), None),
-        (None, None, "2026-01-01", json.dumps(["trap"]), "live"),
-        (None, "2026-01-02", None, json.dumps(["trap"]), "live"),
+        (None, None, json.dumps(["trap", "mechanism"]), "live"),
+        (None, None, json.dumps(["decision"]), "live"),
+        (None, None, json.dumps(["trap"]), "sealed"),
+        (mem_ref("1"), None, json.dumps(["trap"]), None),
+        (None, "2026-01-01", json.dumps(["trap"]), "live"),
     ]
     conn.executemany(
-        "INSERT INTO chunks(memory_id, served_to, invalid_at, content_types, corpus_state) "
-        "VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO chunks(memory_id, invalid_at, content_types, corpus_state) "
+        "VALUES (?, ?, ?, ?)",
         rows,
     )
     searcher = SemanticSearcher.__new__(SemanticSearcher)
@@ -70,8 +69,8 @@ def test_corpus_state_is_an_independent_optional_filter(facet_searcher) -> None:
 def test_membership_reads_committed_index_changes(facet_searcher) -> None:
     assert _members(facet_searcher, ["decision"]) == {2}
     facet_searcher.conn.execute(
-        "INSERT INTO chunks(memory_id, served_to, invalid_at, content_types, corpus_state) "
-        "VALUES (NULL, NULL, NULL, ?, 'live')",
+        "INSERT INTO chunks(memory_id, invalid_at, content_types, corpus_state) "
+        "VALUES (NULL, NULL, ?, 'live')",
         (json.dumps(["decision"]),),
     )
-    assert _members(facet_searcher, ["decision"]) == {2, 7}
+    assert _members(facet_searcher, ["decision"]) == {2, 6}

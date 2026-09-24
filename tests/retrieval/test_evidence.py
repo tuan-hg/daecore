@@ -93,10 +93,8 @@ def test_coordinates_surface_attribution_and_only_finite_top_posteriors() -> Non
     assert coordinates['origin'] == 'imported'
     assert coordinates['governance'] == 'mirrored'
     assert coordinates['attention'] == 'dormant'
-    assert coordinates['valid_interval'] == {
-        'valid_at': '2026-01-01',
-        'invalid_at': None,
-    }
+    # Retired axes never surface: source zones and a copied validity interval.
+    assert not {'zone', 'valid_interval'} & set(coordinates)
     assert coordinates['facet_posteriors'] == {
         'decision': 0.82,
         'trap': 0.4,

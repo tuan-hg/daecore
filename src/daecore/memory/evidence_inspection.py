@@ -460,10 +460,10 @@ def _row_get(row, key):
 def _row_epoch_time(row, key) -> str | None:
     """An index row's epoch-second column as the ISO instant every tool emits.
 
-    `chunks.created_at`/`updated_at` are INTEGER epoch seconds while the
-    canonical record columns are formatted strings. Both reach the caller
-    under the same key, so the integer is converted here rather than making
-    one inspection payload carry two shapes for one field name.
+    `chunks.created_at` is INTEGER epoch seconds while the canonical record
+    columns are formatted strings. Both reach the caller under the same key,
+    so the integer is converted here rather than making one inspection
+    payload carry two shapes for one field name.
     """
     value = _row_get(row, key)
     if value is None:
@@ -471,6 +471,17 @@ def _row_epoch_time(row, key) -> str | None:
     try:
         return format_time(datetime.fromtimestamp(int(value), tz=UTC))
     except (OSError, OverflowError, TypeError, ValueError):
+        return None
+
+
+def _row_instant(row, key) -> str | None:
+    """An index row's fixed-precision instant in the shape every tool emits."""
+    value = _row_get(row, key)
+    if not value:
+        return None
+    try:
+        return format_time(datetime.fromisoformat(str(value)))
+    except ValueError:
         return None
 
 
@@ -583,16 +594,13 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
             'governance': row_governance,
             'workspace_id': _row_get(row, 'workspace_id'),
             'corpus_state': _row_get(row, 'corpus_state'),
-            'zone': _row_get(row, 'zone'),
+            # The passage's own date and its document's date, each a day or a
+            # UTC instant; when this text was first indexed; and when the
+            # source's current revision was first seen.
+            'date': _row_get(row, 'date'),
             'corpus_date': _row_get(row, 'corpus_date'),
             'created_at': _row_epoch_time(row, 'created_at'),
-            'updated_at': _row_epoch_time(row, 'updated_at'),
-            'observed_at': _row_get(row, 'observed_at'),
-            'source_authored_at': _row_get(row, 'source_authored_at'),
-            'served_from': _row_get(row, 'served_from'),
-            'served_to': _row_get(row, 'served_to'),
-            'valid_at': _row_get(row, 'valid_at'),
-            'invalid_at': _row_get(row, 'invalid_at'),
+            'updated_at': _row_instant(row, 'updated_at'),
             'content_type': _row_get(row, 'content_type'),
             'content_types': decode_content_types(_row_get(row, 'content_types')),
             'facet_posteriors': decode_posteriors(_row_get(row, 'facet_posteriors')),

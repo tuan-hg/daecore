@@ -1620,18 +1620,6 @@ def _doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tu
     return fm, head
 
 
-def _zone_for_source_path(source_path: str | None) -> str | None:
-    """Coarse spatial coordinate for a corpus chunk: the top-level directory
-    segment of its repo-relative source path (a root-level file yields None —
-    no directory means no zone signal)."""
-    if not source_path:
-        return None
-    posix = source_path.replace("\\", "/").strip("/")
-    if "/" not in posix:
-        return None
-    return posix.split("/", 1)[0] or None
-
-
 def _section_text(group: list[dict]) -> str:
     """Reassembled text of one logical section (fragments joined in part
     order — `group_logical_sections` already sorted them)."""
@@ -1925,7 +1913,6 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
                 classifier_version,
                 tau_version,
             )
-        zone = _zone_for_source_path(group[0].get('source_path'))
         for c in group:
             c['content_type'] = content_type
             c['content_types'] = list(content_types) if content_types else None
@@ -1933,7 +1920,6 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
             c['facet_posteriors'] = dict(facet_posteriors) if facet_posteriors else None
             c['classifier_version'] = classifier_version
             c['tau_version'] = tau_version
-            c['zone'] = zone
             c['corpus_date'] = corpus_date
 
 
@@ -2263,9 +2249,14 @@ def _reembed_content_drift_reason(config: Config) -> str | None:
     except Exception as exc:
         return f"the served index cannot be read ({exc})"
     try:
+        from daecore.schema_versions import INDEX_SCHEMA_VERSION
+
+        version = storage.get_meta(conn, "schema_version")
+        if version != str(INDEX_SCHEMA_VERSION):
+            return f"the served index uses index schema {version}, not {INDEX_SCHEMA_VERSION}"
         threshold = _indexed_at_threshold(conn)
         rows = conn.execute(
-            "SELECT COALESCE(workspace_id, ''), source_path, MAX(updated_at) "
+            "SELECT COALESCE(workspace_id, ''), source_path, MAX(written_at) "
             "FROM chunks WHERE memory_id IS NULL "
             "AND source_path IS NOT NULL AND source_path <> '' "
             "GROUP BY 1, 2"
@@ -2275,9 +2266,9 @@ def _reembed_content_drift_reason(config: Config) -> str | None:
     if rows and threshold is None:
         return "the index freshness watermark cannot be read"
     indexed: dict[str, dict[str, float]] = {}
-    for workspace_id, source_path, updated_at in rows:
+    for workspace_id, source_path, written_at in rows:
         indexed.setdefault(str(workspace_id), {})[str(source_path)] = float(
-            updated_at or 0
+            written_at or 0
         )
     if "" in indexed:
         return f"{len(indexed[''])} indexed source file(s) belong to no workspace"
@@ -2810,8 +2801,7 @@ def delta_update_for_file(
             projection_time = datetime.now(UTC).isoformat().replace("+00:00", "Z")
             CorpusProjector(
                 projection_version=PROJECTION_VERSION,
-                observed_at=projection_time,
-                served_from=projection_time,
+                updated_at=projection_time,
                 previous_revisions=read_previous_source_revisions(conn),
             ).project_source(canonical_chunks, source, archive=config.archive)
             if geometry is None:
@@ -5479,8 +5469,7 @@ def _build_workspace_rows_into(
         project_sources(
             CorpusProjector(
                 projection_version=PROJECTION_VERSION,
-                observed_at=projection_time,
-                served_from=projection_time,
+                updated_at=projection_time,
                 previous_revisions=read_previous_source_revisions(conn),
             ),
             raw,

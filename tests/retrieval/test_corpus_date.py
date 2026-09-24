@@ -105,6 +105,57 @@ class TestBodyMarkerTier:
         assert cd._date_from_body("plain text, no dated marker") is None
 
 
+class TestTimestamps:
+    def test_an_update_marker_keeps_its_utc_instant(self):
+        assert cd.resolve_corpus_date(
+            'docs/x.md', '> **Updated**: 2026-09-22T23:30:00.123456-07:00 # reviewed\nBody.',
+            {}, repo_root=None,
+        ) == '2026-09-23T06:30:00.123456Z'
+
+    def test_a_commit_late_in_the_evening_west_of_utc_belongs_to_the_next_utc_day(self, monkeypatch):
+        monkeypatch.setattr(cd.subprocess, "run", _fake_git("\x012026-09-22T23:30:00-07:00\ndocs/x.md\n"))
+        assert cd._git_commit_date("docs/x.md", "/fake/repo") == "2026-09-23T06:30:00Z"
+
+    def test_the_per_file_fallback_reports_the_same_utc_instant(self, monkeypatch):
+        def fake_run(cmd, **kwargs):
+            if "rev-parse" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="true\nabc123\n", stderr="")
+            if "--name-only" in cmd:
+                raise subprocess.TimeoutExpired(cmd, 1)
+            return subprocess.CompletedProcess(cmd, 0, stdout="2026-09-22T23:30:00-07:00\n", stderr="")
+
+        monkeypatch.setattr(cd.subprocess, "run", fake_run)
+        assert cd._git_commit_date("docs/x.md", "/fake/repo") == "2026-09-23T06:30:00Z"
+
+    @pytest.mark.parametrize(("written", "expected"), [
+        ("2026-09-22T10:00:00+02:00", "2026-09-22T08:00:00Z"),
+        ("2026-09-22T10:00:00Z", "2026-09-22T10:00:00Z"),
+        # Words around a timestamp do not keep it from UTC.
+        ("2026-09-22T10:00:00+02:00 # draft", "2026-09-22T08:00:00Z"),
+        ("updated 2026-09-22T10:00:00+02:00", "2026-09-22T08:00:00Z"),
+        # No offset: the instant cannot be placed in UTC, so only the day stands.
+        ("2026-09-22 10:00", "2026-09-22"),
+        ("2026-09-22", "2026-09-22"),
+    ])
+    def test_a_frontmatter_timestamp_keeps_its_instant_only_when_it_names_its_offset(
+        self, written, expected,
+    ):
+        assert cd.resolve_corpus_date("docs/x.md", "", {"date": written}, repo_root=None) == expected
+
+    def test_a_utc_timestamp_keeps_its_instant_through_the_frontmatter_reader(self):
+        from daecore.retrieval.facet_classifier import parse_frontmatter
+
+        head = "---\ndate: 2026-09-22T23:30:00Z\n---\nbody\n"
+        assert cd.resolve_corpus_date(
+            "docs/x.md", head, parse_frontmatter(head), repo_root=None,
+        ) == "2026-09-22T23:30:00Z"
+
+    def test_a_timestamp_outside_the_representable_years_keeps_only_its_day(self):
+        assert cd.resolve_corpus_date(
+            "docs/x.md", "", {"date": "0001-01-01T00:00:00+01:00"}, repo_root=None,
+        ) == "0001-01-01"
+
+
 class TestGitTier:
     def test_git_date_via_monkeypatched_subprocess(self, monkeypatch):
         calls = []
@@ -124,8 +175,8 @@ class TestGitTier:
         out = cd.resolve_corpus_date(
             "docs/x.md", "no fm, no marker", {}, repo_root="/fake/repo",
         )
-        # Only the date portion of the committer ISO timestamp is taken.
-        assert out == "2026-04-15"
+        # A commit names its full instant; it is kept, in UTC.
+        assert out == "2026-04-15T13:22:01Z"
         # The git tier actually ran (both probe + batched walk).
         assert any("rev-parse" in command for command, _kwargs in calls)
         assert any("log" in command for command, _kwargs in calls)
@@ -190,7 +241,7 @@ class TestPrecedenceOrder:
         # git only:
         assert cd.resolve_corpus_date(
             "docs/x.md", "plain", {}, repo_root="/repo",
-        ) == "2000-01-01"
+        ) == "2000-01-01T00:00:00Z"
         # body beats git:
         assert cd.resolve_corpus_date(
             "docs/x.md", body, {}, repo_root="/repo",

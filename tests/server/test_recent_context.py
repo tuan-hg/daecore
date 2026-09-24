@@ -36,7 +36,7 @@ def _source(searcher, path, text, at, *, workspace='a'):
     from daecore import storage
 
     chunk = project_chunks([make_chunk(text, source_path=path, workspace_id=workspace)])[0]
-    chunk['observed_at'] = at.isoformat().replace('+00:00', 'Z')
+    chunk['updated_at'] = at.isoformat().replace('+00:00', 'Z')
     rowid = storage.insert_chunk(searcher.conn, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)
     searcher.conn.commit()
     return rowid
