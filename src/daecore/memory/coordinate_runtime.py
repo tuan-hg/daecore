@@ -30,9 +30,23 @@ SOURCE_ID_KEY = '_daecore_source_id'
 """The permanent local identity of that source, independent of its provider key."""
 
 
+HEADER_LENGTH_KEY = '_daecore_header_length'
+"""Metadata key carrying the length of the title and heading frame the parser
+prepended to a mirrored passage; absent when there is none."""
+
+
 def is_native_source_id(value: object) -> bool:
     """Whether a persisted value has the shape of a local source identity."""
     return isinstance(value, str) and _SOURCE_ID.fullmatch(value) is not None
+
+
+def mirrored_header_length(record) -> int:
+    """How many leading characters of a mirrored passage are the title and
+    heading frame its parser prepended; 0 for any other record."""
+    if record.origin is not Origin.IMPORTED:
+        return 0
+    frame = (record.metadata or {}).get(HEADER_LENGTH_KEY)
+    return frame if type(frame) is int and 0 < frame <= len(record.content) else 0
 
 
 def authored_origin(producer: str | None) -> tuple[str, str]:
@@ -69,6 +83,8 @@ def correction_rights(*, origin: str) -> tuple[bool, bool, bool]:
 
 
 __all__ = [
+    "HEADER_LENGTH_KEY",
+    "mirrored_header_length",
     "IMPORTED_SOURCE_UID_KEY",
     "SOURCE_ID_KEY",
     "SOURCE_ID_PREFIX",

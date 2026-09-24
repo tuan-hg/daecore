@@ -103,7 +103,8 @@ ALLOWED: dict[str, set[str]] = {
     # documented cycle. Both halves import leaf-ward at runtime; breaking the
     # cycle needs the facet constants extracted, tracked as future work.
     # operations: guarded store writers require admitted operation authority.
-    "memory": {"assurance", "inference", "operations", "storage", "workspace"},
+    # chunking: native parsing shares the pure structural header-boundary validator.
+    "memory": {"assurance", "chunking", "inference", "operations", "storage", "workspace"},
     # Event continuity publishes its own bounded assurance provider.
     "observability": {"assurance"},
     # resource_posture reads the inference memory probe (accelerator) and the

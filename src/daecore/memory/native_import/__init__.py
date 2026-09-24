@@ -103,6 +103,8 @@ class NativeMemoryChunk:
     date: str | None = None
     parser_type: str | None = None
     parser_source_path: str | None = None
+    # Length of the title and heading frame the parser prepended to ``content``.
+    header_length: int = 0
 
 
 @dataclass(frozen=True)

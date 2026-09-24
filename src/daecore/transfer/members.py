@@ -46,6 +46,7 @@ HOST_FIELDS = frozenset({
     '_daecore_chunk_hash',
     '_daecore_chunk_index',
     '_daecore_content_hash',
+    '_daecore_header_length',
     '_daecore_imported_at',
     '_daecore_source_written_at',
     '_daecore_imported_prefix',

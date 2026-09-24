@@ -2,13 +2,31 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from daecore.chunking.structural import MAX_SECTION_CHARS
+from daecore.chunking.structural import MAX_SECTION_CHARS, TextPart
 from daecore.memory.native_import.mapping import NATIVE_PARSER_OPTIONS
 from daecore.parsers.auto import parse_auto
 from daecore.parsers.builtin import _pack_paragraphs
+
+
+@pytest.mark.parametrize(('frame', 'expected'), [(9, 7), (0, 0), (None, None), (False, None), (99, None), ('9', None)])
+def test_native_mapping_adjusts_real_boundaries_and_rejects_invalid_ones(tmp_path, monkeypatch, frame, expected):
+    from daecore.memory.native_import.mapping import _parse_native_chunks
+
+    raw = ' \nTitle\n\nBody  '
+    monkeypatch.setattr('daecore.parsers.auto.parse_auto', lambda *_: [{'content': raw, 'header_length': frame}])
+    source = SimpleNamespace(provenance='native', path=tmp_path)
+    item = SimpleNamespace(path=tmp_path / 'note.md')
+    if expected is None:
+        with pytest.raises(ValueError, match='header length'):
+            _parse_native_chunks(source, item, raw)
+    else:
+        [chunk] = _parse_native_chunks(source, item, raw)
+        assert chunk.content == 'Title\n\nBody'
+        assert chunk.header_length == expected
 
 _FRONTMATTER = (
     '---\n'
@@ -36,7 +54,7 @@ def _write_memory_file(root: Path, paragraphs: int = 20) -> Path:
 def test_pack_paragraphs_never_starts_a_part_mid_paragraph() -> None:
     paragraphs = [_paragraph(index, 700) for index in range(12)]
     body = '\n\n'.join(paragraphs)
-    parts = _pack_paragraphs(body, 2_000)
+    parts = [part.text for part in _pack_paragraphs(TextPart(body), 2_000)]
     assert len(parts) > 1
     assert all(len(part) <= 2_000 for part in parts)
     starts = {paragraph[:40] for paragraph in paragraphs}
@@ -47,7 +65,7 @@ def test_pack_paragraphs_never_starts_a_part_mid_paragraph() -> None:
 
 def test_pack_paragraphs_returns_a_fitting_body_untouched() -> None:
     body = 'one short paragraph.\n\nand another.'
-    assert _pack_paragraphs(body, 2_000) == [body]
+    assert _pack_paragraphs(TextPart(body), 2_000) == [TextPart(body)]
 
 
 def test_pack_paragraphs_keeps_a_fenced_block_whole() -> None:
@@ -60,7 +78,7 @@ def test_pack_paragraphs_keeps_a_fenced_block_whole() -> None:
     intro = ('Intro sentence about the fence. ' * 6).strip()
     outro = ('Outro sentence after the fence. ' * 6).strip()
     body = f'{intro}\n\n{fence}\n\n{outro}'
-    parts = _pack_paragraphs(body, len(fence) + 20)
+    parts = [part.text for part in _pack_paragraphs(TextPart(body), len(fence) + 20)]
     assert len(parts) == 3
     assert parts[1] == fence
     assert all(part.count('```') % 2 == 0 for part in parts)
@@ -68,7 +86,7 @@ def test_pack_paragraphs_keeps_a_fenced_block_whole() -> None:
 
 def test_pack_paragraphs_keeps_indentation_when_a_code_paragraph_opens_a_part() -> None:
     body = 'A' * 100 + '\n\n    indented = True\n    return indented'
-    assert _pack_paragraphs(body, 110) == [
+    assert [part.text for part in _pack_paragraphs(TextPart(body), 110)] == [
         'A' * 100, '    indented = True\n    return indented',
     ]
 
@@ -79,7 +97,7 @@ def test_pack_paragraphs_frames_a_fence_longer_than_the_budget() -> None:
     fence = '```text\n' + '\n\n'.join(
         f'line {index} ' + 'x' * 60 for index in range(60)
     ) + '\n```'
-    parts = _pack_paragraphs('lead paragraph.\n\n' + fence, 1_000)
+    parts = [part.text for part in _pack_paragraphs(TextPart('lead paragraph.\n\n' + fence), 1_000)]
     assert len(parts) > 2
     assert all(len(part) <= 1_000 for part in parts)
     assert all(part.count('```') % 2 == 0 for part in parts[1:])

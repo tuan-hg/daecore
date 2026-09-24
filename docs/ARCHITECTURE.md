@@ -253,6 +253,8 @@ retrieval     retrieval ─→ memory, inference, storage, config, parsers,
                            observability
               parsers  ─→ chunking     (structural atoms feed the passage
                                         geometry)
+              memory   ─→ chunking     (native passages share the pure
+                                        header-boundary validator)
               chunking ─→ storage      (geometry identity anchors to
                                         storage.schema hash primitives)
               admission ─→ config      (discovery and admission share one
@@ -513,7 +515,7 @@ Each index generation contains these coordinated tables:
 
 | Table | Role |
 |---|---|
-| `chunks` | exact content references and provenance (source, source_path, section_path, date, type, title) |
+| `chunks` | exact content references and provenance (source, source_path, section_path, date, type, title), and the character offset where a passage starts after parser-added headings |
 | `search_atoms` | one stable identity per exact passage text |
 | `chunk_search_atoms` | occurrence membership, eligibility and indexed source dates |
 | `lexical_*` | Keyword page references and live term statistics, committed with source changes |
@@ -529,7 +531,8 @@ missing current column, or retired column refuses both retrieval lanes.
 Within the current layout, an unavailable FTS or vector component can visibly
 degrade to the remaining healthy lane. `daecore refresh --all` builds a new
 encrypted current-schema generation and atomically flips the serving pointer.
-Schema 25 stores text, vectors and native keyword pages once in a shared,
+Schema 26 adds the parser header length to passage metadata. It stores text,
+vectors and native keyword pages once in a shared,
 encrypted catalog beside the generation files, and holds each SHA-256 identity
 as 32 bytes behind a virtual column that reads as the familiar lowercase hex.
 Each generation retains its own searchable metadata. Payloads are durable

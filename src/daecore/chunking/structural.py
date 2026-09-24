@@ -10,6 +10,59 @@ MAX_SECTION_CHARS = 6000
 SECTION_SPLIT_OVERLAP_CHARS = 200
 
 
+def validate_header_length(content: str, value: object = 0) -> int:
+    """Require an exact character boundary within the text it describes."""
+    if type(value) is not int or not 0 <= value <= len(content):
+        raise ValueError('chunk header length must be an integer within its content')
+    return value
+
+
+@dataclass(frozen=True)
+class TextPart:
+    """Split text and its known leading parser frame, in character coordinates.
+
+    Boundaries follow cuts made by the splitter, never a search for header words.
+    Added structural markers belong to that frame only while they lead frame text.
+    """
+
+    text: str
+    header_length: int = 0
+
+    def slice(self, start: int, end: int | None = None) -> TextPart:
+        text = self.text[start:end]
+        return TextPart(text, min(max(self.header_length - start, 0), len(text)))
+
+    def stripped(self, chars: str | None = None) -> TextPart:
+        start = len(self.text) - len(self.text.lstrip(chars))
+        return self.slice(start, len(self.text.rstrip(chars)))
+
+    def lines(self) -> list[TextPart]:
+        lines = []
+        start = 0
+        for raw in self.text.splitlines(keepends=True):
+            # splitlines knows every supported newline, including Unicode ones.
+            lines.append(self.slice(start, start + len(raw.splitlines()[0])))
+            start += len(raw)
+        return lines
+
+    def framed(self, prefix: str = '', suffix: str = '') -> TextPart:
+        text = prefix + self.text + suffix
+        header = self.header_length + len(prefix) if self.header_length else 0
+        if self.header_length and self.header_length == len(self.text):
+            header += len(suffix)
+        return TextPart(text, header)
+
+    @staticmethod
+    def join(parts: list[TextPart], separator: str) -> TextPart:
+        header = 0
+        if any(part.header_length for part in parts):
+            for index, part in enumerate(parts):
+                header += (len(separator) if index else 0) + part.header_length
+                if part.header_length < len(part.text):
+                    break
+        return TextPart(separator.join(part.text for part in parts), header)
+
+
 def overlap_for_budget(max_chars: int) -> int:
     """Retain context without letting overlap dominate a small window."""
 
@@ -190,20 +243,26 @@ def atomic_at(idx: int, spans: list[AtomicSpan]) -> AtomicSpan | None:
 
 def split_labeled_value(value: str, max_chars: int, label: str) -> list[str]:
     """Hard-segment an indivisible value with local ``segment i/n`` identity."""
+    return [part.text for part in _split_labeled_parts(TextPart(value), max_chars, label)]
+
+
+def _split_labeled_parts(value: TextPart, max_chars: int, label: str) -> list[TextPart]:
     if max_chars < len(label) + 16:
         raise ValueError("segment label leaves no content budget")
-    total = max(2, (len(value) + max_chars - 1) // max_chars)
+    total = max(2, (len(value.text) + max_chars - 1) // max_chars)
     for _ in range(12):
         marker = f"{label} segment {total}/{total}"
         content_budget = max_chars - len(marker) - 1
         if content_budget < 1:
             raise ValueError("segment marker leaves no content budget")
-        raw_parts = split_plain_value(value, content_budget)
+        raw_parts = split_plain_value(value.text, content_budget)
         if len(raw_parts) == total:
-            return [
-                f"{label} segment {index}/{total}\n{part}"
-                for index, part in enumerate(raw_parts, start=1)
-            ]
+            parts = []
+            start = 0
+            for index, part in enumerate(raw_parts, start=1):
+                parts.append(value.slice(start, start + len(part)).framed(f"{label} segment {index}/{total}\n"))
+                start += len(part)
+            return parts
         total = len(raw_parts)
     raise AssertionError("segment count did not converge")
 
@@ -241,14 +300,21 @@ def _is_table_separator(line: str) -> bool:
 
 def _markdown_table_cells(row: str) -> list[str]:
     """Split a leading-pipe Markdown row without treating inline-code pipes as cells."""
-    text = row.strip()
-    if text.startswith("|"):
-        text = text[1:]
-    if text.endswith("|") and not _is_escaped(text, len(text) - 1):
-        text = text[:-1]
+    return [cell.text for cell in _table_cells(TextPart(row))]
 
-    cells: list[str] = []
-    current: list[str] = []
+
+def _table_cells(row: TextPart) -> list[TextPart]:
+    row = row.stripped()
+    text = row.text
+    if text.startswith("|"):
+        row = row.slice(1)
+        text = row.text
+    if text.endswith("|") and not _is_escaped(text, len(text) - 1):
+        row = row.slice(0, -1)
+        text = row.text
+
+    cells: list[TextPart] = []
+    start = 0
     code_run = 0
     index = 0
     while index < len(text):
@@ -262,16 +328,13 @@ def _markdown_table_cells(row: str) -> list[str]:
                 code_run = run
             elif run == code_run:
                 code_run = 0
-            current.append(text[index:end])
             index = end
             continue
         if char == "|" and code_run == 0 and not _is_escaped(text, index):
-            cells.append("".join(current).strip())
-            current = []
-        else:
-            current.append(char)
+            cells.append(row.slice(start, index).stripped())
+            start = index + 1
         index += 1
-    cells.append("".join(current).strip())
+    cells.append(row.slice(start).stripped())
     return cells
 
 
@@ -284,13 +347,14 @@ def _escape_table_cell_fragment(value: str) -> str:
     return "".join(out)
 
 
-def _split_table_cell_value(value: str, max_rendered_chars: int) -> list[str]:
+def _split_table_cell_value(part: TextPart, max_rendered_chars: int) -> list[TextPart]:
     """Split a cell so Markdown escaping cannot push a fragment over budget."""
     if max_rendered_chars < 1:
         raise ValueError("table cell split budget must be positive")
+    value = part.text
     if not value:
-        return [""]
-    parts: list[str] = []
+        return [part]
+    parts: list[TextPart] = []
     start = 0
     index = 0
     rendered_chars = 0
@@ -301,36 +365,41 @@ def _split_table_cell_value(value: str, max_rendered_chars: int) -> list[str]:
         atom = value[index:atom_end]
         atom_chars = len(_escape_table_cell_fragment(atom))
         if rendered_chars and rendered_chars + atom_chars > max_rendered_chars:
-            parts.append(value[start:index])
+            parts.append(part.slice(start, index))
             start = index
             rendered_chars = 0
         rendered_chars += atom_chars
         index = atom_end
-    parts.append(value[start:])
+    parts.append(part.slice(start))
     return parts
 
 
-def _render_table_cell_row(cell_count: int, cell_index: int, value: str) -> str:
+def _render_table_cell_row(cell_count: int, cell_index: int, value: TextPart) -> TextPart:
     cells = [""] * max(1, cell_count)
-    cells[cell_index] = _escape_table_cell_fragment(value)
-    return "| " + " | ".join(cells) + " |"
+    cells[cell_index] = _escape_table_cell_fragment(value.text)
+    text = "| " + " | ".join(cells) + " |"
+    header = 0
+    if value.header_length:
+        header = (len(text) if value.header_length == len(value.text) else
+                  2 + 3 * cell_index + len(_escape_table_cell_fragment(value.text[:value.header_length])))
+    return TextPart(text, header)
 
 
 def _split_giant_table_row(
-    row: str,
+    row: TextPart,
     row_number: int,
     payload_budget: int,
     header_cell_count: int,
-) -> list[str]:
+) -> list[TextPart]:
     """Render every giant-row continuation as a complete labelled table row."""
-    cells = _markdown_table_cells(row)
+    cells = _table_cells(row)
     cell_count = max(header_cell_count, len(cells), 1)
-    units: list[str] = []
+    units: list[TextPart] = []
     for cell_index, value in enumerate(cells):
-        if not value:
+        if not value.text:
             continue
-        empty_row = _render_table_cell_row(cell_count, cell_index, "")
-        value_budget = payload_budget - len(empty_row) - _marker_reserve(
+        empty_row = _render_table_cell_row(cell_count, cell_index, TextPart(''))
+        value_budget = payload_budget - len(empty_row.text) - _marker_reserve(
             payload_budget,
             ceiling=112,
         )
@@ -338,7 +407,7 @@ def _split_giant_table_row(
             # Repeating a row with thousands of cells can consume the entire
             # envelope before any value is rendered. Preserve the original row
             # as bounded labelled text rather than aborting the document build.
-            return split_labeled_value(
+            return _split_labeled_parts(
                 row,
                 payload_budget,
                 f"table row {row_number}",
@@ -354,33 +423,33 @@ def _split_giant_table_row(
                 cell_index,
                 part,
             )
-            unit = f"{marker}\n{rendered_row}"
-            if len(unit) > payload_budget:
+            unit = rendered_row.framed(f"{marker}\n")
+            if len(unit.text) > payload_budget:
                 raise AssertionError("table row continuation exceeds payload budget")
             units.append(unit)
     if units:
         return units
     # An all-empty giant row is pathological but still gets bounded identity.
-    return split_labeled_value(row, payload_budget, f"table row {row_number}")
+    return _split_labeled_parts(row, payload_budget, f"table row {row_number}")
 
 
-def _split_table_block(block: str, max_chars: int) -> list[str]:
+def _split_table_block(block: TextPart, max_chars: int) -> list[TextPart]:
     """Split a giant table, repeating its header and separator per part."""
-    lines = [line.rstrip("\r\n") for line in block.splitlines()]
+    lines = block.lines()
     if len(lines) < 2:
-        return split_labeled_value(block, max_chars, "table")
-    frame = f"{lines[0]}\n{lines[1]}"
-    payload_budget = max_chars - len(frame) - _marker_reserve(max_chars)
+        return _split_labeled_parts(block, max_chars, "table")
+    frame = TextPart.join(lines[:2], '\n')
+    payload_budget = max_chars - len(frame.text) - _marker_reserve(max_chars)
     largest_row_label = f"table row {max(1, len(lines) - 2)}"
     if payload_budget < len(largest_row_label) + 16:
         # A frame that cannot fit cannot be repeated. Keep the output bounded
         # and locally identified instead of emitting an impossible envelope.
-        return split_labeled_value(block, max_chars, "table")
+        return _split_labeled_parts(block, max_chars, "table")
 
-    units: list[tuple[int, str]] = []
-    header_cell_count = len(_markdown_table_cells(lines[0]))
+    units: list[tuple[int, TextPart]] = []
+    header_cell_count = len(_markdown_table_cells(lines[0].text))
     for row_number, row in enumerate(lines[2:], start=1):
-        if len(row) <= payload_budget:
+        if len(row.text) <= payload_budget:
             units.append((row_number, row))
             continue
         units.extend(
@@ -395,97 +464,98 @@ def _split_table_block(block: str, max_chars: int) -> list[str]:
     if not units:
         return [frame]
 
-    groups: list[list[tuple[int, str]]] = []
-    current: list[tuple[int, str]] = []
+    groups: list[list[tuple[int, TextPart]]] = []
+    current: list[tuple[int, TextPart]] = []
     current_chars = 0
     for unit in units:
         separator = 1 if current else 0
-        if current and current_chars + separator + len(unit[1]) > payload_budget:
+        if current and current_chars + separator + len(unit[1].text) > payload_budget:
             groups.append(current)
             current = []
             current_chars = 0
             separator = 0
         current.append(unit)
-        current_chars += separator + len(unit[1])
+        current_chars += separator + len(unit[1].text)
     if current:
         groups.append(current)
 
-    parts: list[str] = []
+    parts: list[TextPart] = []
     total = len(groups)
     for index, group in enumerate(groups, start=1):
         marker = f"<!-- table segment {index}/{total} rows {group[0][0]}-{group[-1][0]} -->"
-        rendered = f"{frame}\n{marker}\n" + "\n".join(text for _row, text in group)
-        if len(rendered) > max_chars:
+        payload = TextPart.join([part for _row, part in group], '\n').framed(f'{marker}\n')
+        rendered = TextPart.join([frame, payload], '\n')
+        if len(rendered.text) > max_chars:
             raise AssertionError("table continuation exceeds final envelope")
         parts.append(rendered)
     return parts
 
 
 def _split_fence_block(
-    block: str,
+    block: TextPart,
     max_chars: int,
     span: AtomicSpan,
-) -> list[str]:
+    opener: TextPart,
+) -> list[TextPart]:
     """Split a giant fence and re-open/close its original marker per part."""
-    lines = [line.rstrip("\r\n") for line in block.splitlines()]
-    opener = span.opener or (lines[0] if lines else span.marker)
+    lines = block.lines()
     closer = f"{span.container}{span.marker}"
     payload = lines[1:-1] if span.closed and len(lines) > 1 else lines[1:]
     payload_budget = (
-        max_chars - len(opener) - len(closer) - _marker_reserve(max_chars)
+        max_chars - len(opener.text) - len(closer) - _marker_reserve(max_chars)
     )
     if payload_budget < 1:
-        return split_labeled_value(block, max_chars, "fence frame")
+        return _split_labeled_parts(block, max_chars, "fence frame")
 
-    units: list[tuple[int, str]] = []
+    units: list[tuple[int, TextPart]] = []
     for line_number, line in enumerate(payload, start=1):
-        if span.container and not line.startswith(span.container):
-            return split_labeled_value(block, max_chars, "fence frame")
-        if len(line) <= payload_budget:
+        if span.container and not line.text.startswith(span.container):
+            return _split_labeled_parts(block, max_chars, "fence frame")
+        if len(line.text) <= payload_budget:
             units.append((line_number, line))
             continue
-        container = span.container if line.startswith(span.container) else ""
-        content = line[len(container) :]
+        container = span.container if line.text.startswith(span.container) else ""
+        content = line.slice(len(container))
         content_budget = payload_budget - len(container)
         if content_budget < len(f"fence line {line_number}") + 16:
-            return split_labeled_value(block, max_chars, "fence frame")
+            return _split_labeled_parts(block, max_chars, "fence frame")
         units.extend(
-            (line_number, f"{container}{part}")
-            for part in split_labeled_value(
+            (line_number, part.framed(container))
+            for part in _split_labeled_parts(
                 content,
                 content_budget,
                 f"fence line {line_number}",
             )
         )
     if not units:
-        rendered = f"<!-- fence segment 1/1 lines 0-0 -->\n{opener}\n{closer}"
-        if len(rendered) > max_chars:
+        rendered = opener.framed('<!-- fence segment 1/1 lines 0-0 -->\n', f'\n{closer}')
+        if len(rendered.text) > max_chars:
             raise AssertionError("empty fence exceeds final envelope")
         return [rendered]
 
-    groups: list[list[tuple[int, str]]] = []
-    current: list[tuple[int, str]] = []
+    groups: list[list[tuple[int, TextPart]]] = []
+    current: list[tuple[int, TextPart]] = []
     current_chars = 0
     for unit in units:
         separator = 1 if current else 0
-        if current and current_chars + separator + len(unit[1]) > payload_budget:
+        if current and current_chars + separator + len(unit[1].text) > payload_budget:
             groups.append(current)
             current = []
             current_chars = 0
             separator = 0
         current.append(unit)
-        current_chars += separator + len(unit[1])
+        current_chars += separator + len(unit[1].text)
     if current:
         groups.append(current)
 
-    parts: list[str] = []
+    parts: list[TextPart] = []
     total = len(groups)
     for index, group in enumerate(groups, start=1):
         marker = f"<!-- fence segment {index}/{total} lines {group[0][0]}-{group[-1][0]} -->"
-        rendered = (
-            f"{marker}\n{opener}\n" + "\n".join(text for _line, text in group) + f"\n{closer}"
+        rendered = TextPart.join([opener, *(part for _line, part in group)], '\n').framed(
+            f'{marker}\n', f'\n{closer}',
         )
-        if len(rendered) > max_chars:
+        if len(rendered.text) > max_chars:
             raise AssertionError("fence continuation exceeds final envelope")
         parts.append(rendered)
     return parts
@@ -522,46 +592,60 @@ def split_long_body(
     repeated in every bounded continuation. An unterminated fence is bounded,
     synthetically closed, and then ordinary Markdown detection resumes.
     """
+    return [part.text for part in split_body_parts(
+        TextPart(body), max_chars=max_chars, _line_number_offset=_line_number_offset,
+    )]
+
+
+def split_body_parts(
+    part: TextPart,
+    *,
+    max_chars: int = MAX_SECTION_CHARS,
+    _line_number_offset: int = 0,
+) -> list[TextPart]:
+    """Apply the same structural cuts while transporting a known header boundary."""
+    body = part.text
     if max_chars < 64:
         raise ValueError("chunk body budget is too small")
     if len(body) <= max_chars:
-        return [body]
+        return [part]
     spans = atomic_spans(body)
 
     oversized_spans = [
         span for span in spans if span.end - span.start > max_chars or not span.closed
     ]
     if oversized_spans:
-        parts: list[str] = []
+        parts: list[TextPart] = []
         cursor = 0
         line_number_offset = _line_number_offset
         for oversized in oversized_spans:
-            prefix = body[cursor : oversized.start]
-            if prefix.strip():
+            prefix = part.slice(cursor, oversized.start)
+            if prefix.text.strip():
                 parts.extend(
-                    split_long_body(
+                    split_body_parts(
                         prefix,
                         max_chars=max_chars,
                         _line_number_offset=line_number_offset,
                     )
                 )
-            atom = body[oversized.start : oversized.end]
+            atom = part.slice(oversized.start, oversized.end)
             if oversized.kind == "table":
                 parts.extend(_split_table_block(atom, max_chars))
             else:
-                parts.extend(_split_fence_block(atom, max_chars, oversized))
+                opener = part.slice(oversized.start, oversized.start + len(oversized.opener))
+                parts.extend(_split_fence_block(atom, max_chars, oversized, opener))
             line_number_offset += body[cursor : oversized.end].count("\n")
             cursor = oversized.end
-        suffix = body[cursor:]
-        if suffix.strip():
+        suffix = part.slice(cursor)
+        if suffix.text.strip():
             parts.extend(
-                split_long_body(
+                split_body_parts(
                     suffix,
                     max_chars=max_chars,
                     _line_number_offset=line_number_offset,
                 )
             )
-        return [part for part in parts if part.strip()]
+        return [part for part in parts if part.text.strip()]
 
     oversized_lines = _oversized_lines(body, max_chars, spans)
     if oversized_lines:
@@ -569,10 +653,10 @@ def split_long_body(
         cursor = 0
         line_number_offset = _line_number_offset
         for start, end, line_number, line in oversized_lines:
-            prefix = body[cursor:start]
-            if prefix.strip():
+            prefix = part.slice(cursor, start)
+            if prefix.text.strip():
                 parts.extend(
-                    split_long_body(
+                    split_body_parts(
                         prefix,
                         max_chars=max_chars,
                         _line_number_offset=line_number_offset,
@@ -580,18 +664,18 @@ def split_long_body(
                 )
             absolute_line_number = _line_number_offset + line_number
             parts.extend(
-                split_labeled_value(
-                    line,
+                _split_labeled_parts(
+                    part.slice(start, start + len(line)),
                     max_chars,
                     f"line {absolute_line_number}",
                 )
             )
             line_number_offset += body[cursor:end].count("\n")
             cursor = end
-        suffix = body[cursor:]
-        if suffix.strip():
+        suffix = part.slice(cursor)
+        if suffix.text.strip():
             parts.extend(
-                split_long_body(
+                split_body_parts(
                     suffix,
                     max_chars=max_chars,
                     _line_number_offset=line_number_offset,
@@ -600,9 +684,9 @@ def split_long_body(
         # Labeled hard segments do not overlap. Preserve their edge
         # characters exactly; trimming each part can delete whitespace from
         # the middle of the reconstructed source line.
-        return [part for part in parts if part.strip()]
+        return [part for part in parts if part.text.strip()]
 
-    parts: list[str] = []
+    parts: list[TextPart] = []
     pos = 0
     n = len(body)
     while pos < n:
@@ -621,7 +705,7 @@ def split_long_body(
                     if cut > pos and atomic_at(cut + len(needle), spans) is None:
                         end = cut + len(needle)
                         break
-        parts.append(body[pos:end].strip())
+        parts.append(part.slice(pos, end).stripped())
         if end >= n:
             break
         # Advance. If the cut lands exactly at an atomic's start, begin the next chunk
@@ -634,10 +718,13 @@ def split_long_body(
             nxt = max(end - overlap_for_budget(max_chars), pos + 1)
             landed = atomic_at(nxt, spans)
             pos = landed.end if landed is not None and landed.end <= end else nxt
-    return [p for p in parts if p]
+    return [p for p in parts if p.text]
 
 
 __all__ = [
+    "TextPart",
+    "split_body_parts",
+    "validate_header_length",
     "AtomicSpan",
     "MAX_SECTION_CHARS",
     "SECTION_SPLIT_OVERLAP_CHARS",

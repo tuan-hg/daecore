@@ -1,6 +1,8 @@
 """Persistent payload-schema versions shared across package boundaries."""
 
-# Index schema 25 keeps searchable metadata in encrypted generation descriptors.
+# Index schema 26 records the length of the title and heading frame that a
+# parser prepends to each passage. Searchable metadata remains in encrypted
+# generation descriptors.
 # Text, compact vectors and keyword pages share immutable encrypted payloads
 # protected by retained generations and readers. Canonical chunks keep their IDs.
 # SHA-256 identities are stored as 32 bytes and read as hex through virtual
@@ -17,7 +19,7 @@
 # value in its manifest and the destination refuses any other before a member
 # is decoded.
 
-INDEX_SCHEMA_VERSION = 25
+INDEX_SCHEMA_VERSION = 26
 MEMORY_SCHEMA_VERSION = 12
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

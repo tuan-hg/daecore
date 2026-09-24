@@ -109,6 +109,8 @@ def test_workspace_windows_apply_canonical_geometry_after_parser_evidence(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
+    from daecore.config.schema import ArchiveConfig
+
     source_file = tmp_path / "notes.txt"
     source_file.write_text("abcdefghijk", encoding="utf-8")
     source = SimpleNamespace(name="notes", parser="auto")
@@ -117,13 +119,15 @@ def test_workspace_windows_apply_canonical_geometry_after_parser_evidence(
         sources=(source,),
         discovery_content_snapshot_store=None,
         workspace_id="ws-test",
+        archive=ArchiveConfig(),
     )
     parsed = []
     projected = []
 
     class _Projector:
         @staticmethod
-        def project_source(chunks, _source):
+        def project_source(chunks, _source, *, archive):
+            assert archive is config.archive
             projected.extend(dict(chunk) for chunk in chunks)
 
     monkeypatch.setattr(build_source, "_planned_paths", lambda *_: (source_file,))

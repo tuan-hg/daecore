@@ -12,7 +12,11 @@ from daecore.chunking.contract import (
     GEOMETRY_VERSION,
 )
 from daecore.chunking.identity import canonical_parent_id, passage_id
-from daecore.chunking.structural import split_long_body
+from daecore.chunking.structural import (
+    TextPart,
+    split_body_parts,
+    validate_header_length,
+)
 from daecore.storage.schema import passage_content_hash, stable_qrel_target_id
 
 _FRAMED_RECORD_SUFFIXES = frozenset({".csv", ".json", ".jsonl", ".ndjson"})
@@ -54,18 +58,20 @@ def _largest_fitting_prefix(
 
 
 def _split_to_token_limit(
-    text: str,
+    part: TextPart,
     *,
     counter: TotalTokenCounter,
     max_total_tokens: int,
-) -> list[str]:
+) -> list[TextPart]:
+    text = part.text
     if not text:
         return []
-    parts: list[str] = []
+    parts: list[TextPart] = []
     remaining = text
+    start = 0
     while remaining:
         if counter.count_total(remaining) <= max_total_tokens:
-            parts.append(remaining)
+            parts.append(part.slice(start))
             break
         end = _largest_fitting_prefix(
             remaining,
@@ -74,21 +80,10 @@ def _split_to_token_limit(
         )
         if end < 1:
             raise ValueError("one character exceeds the passage token envelope")
-        parts.append(remaining[:end])
+        parts.append(part.slice(start, start + end))
+        start += end
         remaining = remaining[end:]
     return parts
-
-
-def split_structured_text_to_char_limit(
-    text: str,
-    *,
-    max_chars: int,
-) -> list[str]:
-    """Split around semantic boundaries while retaining complete source coverage."""
-
-    if max_chars < 64:
-        raise ValueError("structured character budget must be at least 64")
-    return split_long_body(text, max_chars=max_chars)
 
 
 def split_structured_text_to_token_limit(
@@ -98,9 +93,21 @@ def split_structured_text_to_token_limit(
     max_total_tokens: int,
 ) -> list[str]:
     """Fit structural passages to the exact single-passage token envelope."""
+    return [part.text for part in _split_to_token_parts(
+        TextPart(text), counter=counter, max_total_tokens=max_total_tokens,
+    )]
+
+
+def _split_to_token_parts(
+    part: TextPart,
+    *,
+    counter: TotalTokenCounter,
+    max_total_tokens: int,
+) -> list[TextPart]:
+    text = part.text
 
     if not text or counter.count_total(text) <= max_total_tokens:
-        return [text] if text else []
+        return [part] if text else []
     initial_budget = _largest_fitting_prefix(
         text,
         counter=counter,
@@ -108,7 +115,7 @@ def split_structured_text_to_token_limit(
     )
     if initial_budget < 64:
         return _split_to_token_limit(
-            text,
+            part,
             counter=counter,
             max_total_tokens=max_total_tokens,
         )
@@ -117,11 +124,11 @@ def split_structured_text_to_token_limit(
         if budget < 64:
             break
         try:
-            parts = split_structured_text_to_char_limit(text, max_chars=budget)
+            parts = split_body_parts(part, max_chars=budget)
         except ValueError:
             parts = []
         if parts:
-            observed = [counter.count_total(part) for part in parts]
+            observed = [counter.count_total(item.text) for item in parts]
             maximum = max(observed)
             if maximum <= max_total_tokens:
                 return parts
@@ -168,10 +175,10 @@ def _is_detached_parser_frame(text: str) -> bool:
     return True
 
 
-def _drop_detached_parser_frames(parts: list[str]) -> list[str]:
+def _drop_detached_parser_frames(parts: list[TextPart]) -> list[TextPart]:
     """Remove parser-generated labels detached from their bounded payload."""
 
-    payload_parts = [part for part in parts if not _is_detached_parser_frame(part)]
+    payload_parts = [part for part in parts if not _is_detached_parser_frame(part.text)]
     return payload_parts or parts
 
 
@@ -199,21 +206,23 @@ class HybridChunkGeometry:
         for source in chunks:
             chunk = dict(source)
             content = str(chunk.get("content") or "")
+            header_length = validate_header_length(content, chunk.get("header_length", 0))
             suffix = PurePosixPath(str(chunk.get("source_path") or "")).suffix.lower()
             parts = (
-                split_structured_text_to_token_limit(
-                    content,
+                _split_to_token_parts(
+                    TextPart(content, header_length),
                     counter=self.counter,
                     max_total_tokens=self.max_total_tokens,
                 )
                 if suffix in BOUNDED_CANONICAL_SUFFIXES
-                else [content]
+                else [TextPart(content, header_length)]
             )
             if suffix in _FRAMED_RECORD_SUFFIXES:
                 parts = _drop_detached_parser_frames(parts)
             for ordinal, part in enumerate(parts, start=1):
                 row = dict(chunk)
-                row["content"] = part
+                row["content"] = part.text
+                row["header_length"] = part.header_length
                 if len(parts) > 1:
                     base = str(chunk.get("section_path") or "chunk")
                     row["section_path"] = f"{base} (token geometry {ordinal}/{len(parts)})"
@@ -231,11 +240,12 @@ class HybridChunkGeometry:
         for source in canonical_chunks:
             parent = dict(source)
             content = str(parent.get("content") or "")
+            header_length = validate_header_length(content, parent.get("header_length", 0))
             parent_section = str(parent.get("section_path") or "") or None
             parent_hash = passage_content_hash(content)
             parent_qrel = str(parent.get("qrel_target_id") or "")
-            parts = split_structured_text_to_token_limit(
-                content,
+            parts = _split_to_token_parts(
+                TextPart(content, header_length),
                 counter=self.counter,
                 max_total_tokens=self.max_total_tokens,
             )
@@ -263,7 +273,8 @@ class HybridChunkGeometry:
                 if len(parts) > 1:
                     base = parent_section or "chunk"
                     section_path = f"{base} (passage {ordinal + 1}/{len(parts)})"
-                content_hash = passage_content_hash(part)
+                content_hash = passage_content_hash(part.text)
+                row["header_length"] = part.header_length
                 row.update(
                     id=(
                         passage_id(
@@ -274,7 +285,7 @@ class HybridChunkGeometry:
                         if len(parts) > 1
                         else parent_id
                     ),
-                    content=part,
+                    content=part.text,
                     section_path=section_path,
                     parent_id=parent_id,
                     parent_content_hash=parent_hash,
@@ -305,6 +316,5 @@ __all__ = [
     "HybridChunkGeometry",
     "PassageProjection",
     "TotalTokenCounter",
-    "split_structured_text_to_char_limit",
     "split_structured_text_to_token_limit",
 ]

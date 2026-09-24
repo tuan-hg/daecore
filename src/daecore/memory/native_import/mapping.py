@@ -8,8 +8,10 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from daecore.chunking.structural import validate_header_length
 from daecore.evidence_identity import EvidenceKind, derive
 from daecore.memory.coordinate_runtime import (
+    HEADER_LENGTH_KEY,
     IMPORTED_AT_KEY,
     IMPORTED_SOURCE_UID_KEY,
     SOURCE_ID_KEY,
@@ -189,7 +191,12 @@ def _parse_native_chunks(
         return chunks
     count = len(usable)
     for index, raw_chunk in enumerate(usable):
-        chunk_content = str(raw_chunk.get('content') or '').strip()
+        raw_content = str(raw_chunk.get('content') or '')
+        chunk_content = raw_content.strip()
+        # Apply the same whitespace removal to the recorded character boundary.
+        leading = len(raw_content) - len(raw_content.lstrip())
+        frame = validate_header_length(raw_content, raw_chunk.get('header_length', 0))
+        header_length = min(max(frame - leading, 0), len(chunk_content))
         chunks.append(_pkg.NativeMemoryChunk(
             content=chunk_content,
             index=index,
@@ -202,6 +209,7 @@ def _parse_native_chunks(
             date=_str_or_none(raw_chunk.get('date')),
             parser_type=_str_or_none(raw_chunk.get('type')),
             parser_source_path=_str_or_none(raw_chunk.get('source_path')),
+            header_length=header_length,
         ))
     return chunks
 
@@ -295,6 +303,7 @@ def _import_chunk(
         bytes_unchanged
         and existing.metadata.get('_daecore_content_hash') == content_hash
         and existing.metadata.get('_daecore_source_path') == source_path
+        and existing.metadata.get(HEADER_LENGTH_KEY, 0) == chunk.header_length
         and existing.workspace_id == source.workspace_id
     ):
         report.skipped_unchanged += 1
@@ -341,6 +350,8 @@ def _import_chunk(
         metadata['_daecore_parser_date'] = chunk.date
     if chunk.parser_type:
         metadata['_daecore_parser_type'] = chunk.parser_type
+    if chunk.header_length:
+        metadata[HEADER_LENGTH_KEY] = chunk.header_length
     primary = primary_content_type(routing_types) or ContentType.OBSERVATION.value
     now = datetime.now(tz=UTC)
     # Imported records are mirrored projections: the external source owns

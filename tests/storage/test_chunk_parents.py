@@ -10,6 +10,62 @@ from daecore.retrieval.searcher import SemanticSearcher
 from daecore.storage.schema import stable_qrel_target_id
 
 
+@pytest.mark.parametrize('table', ['chunks', 'chunk_parents'])
+@pytest.mark.parametrize('offset', [None, False, True, '', '3', 0.0, 1.5, [], {}, -1, 100])
+def test_invalid_header_boundaries_cannot_enter_storage(tmp_path, table, offset):
+    from tests._helpers.chunk_geometry import character_geometry
+    from tests._helpers.chunks import projected_chunk
+
+    conn = storage.open_db(tmp_path / 'invalid.db')
+    try:
+        storage.init_schema(conn, embed_dim=3)
+        projection = character_geometry(8).project([projected_chunk('Header\n\nBody words.')])
+        if table == 'chunks':
+            chunk = dict(projection.passages[0])
+            write = storage.stage_chunk
+        else:
+            chunk = dict(projection.overflow_parents[0])
+            write = storage.stage_chunk_parent
+        chunk['header_length'] = offset
+        with pytest.raises(ValueError, match='header length'):
+            write(conn, chunk=chunk, now_epoch=1)
+        assert conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_parent_and_child_header_offsets_survive_storage_and_refresh(tmp_path):
+    from daecore.storage.index_payloads import hydrate_text_rows
+    from tests._helpers.chunk_geometry import character_geometry
+    from tests._helpers.chunks import projected_chunk
+
+    chunk = projected_chunk('HEADbodyhere', header_length=4)
+    projection = character_geometry(8).project([chunk])
+    conn = storage.open_db(tmp_path / 'headers.db')
+    try:
+        storage.init_schema(conn, embed_dim=3)
+        [parent] = projection.overflow_parents
+        storage.stage_chunk_parent(conn, chunk=parent, now_epoch=1)
+        for row in projection.passages:
+            storage.stage_chunk(conn, chunk=row, now_epoch=1)
+        assert conn.execute('SELECT header_length FROM chunk_parents').fetchone()[0] == 4
+        rows = hydrate_text_rows(conn, conn.execute('SELECT * FROM chunks ORDER BY passage_ordinal').fetchall())
+        assert [row['content'][row['header_length']:] for row in rows] == ['body', 'here']
+        first = dict(projection.passages[0])
+        first.pop('header_length')
+        storage.refresh_chunk_projection(conn, first['id'], chunk=first, now_epoch=2)
+        assert conn.execute('SELECT header_length FROM chunks WHERE id=?', (first['id'],)).fetchone()[0] == 0
+        storage.refresh_chunk_projection(conn, first['id'], chunk=projection.passages[0], now_epoch=3)
+        assert conn.execute('SELECT header_length FROM chunks WHERE id=?', (first['id'],)).fetchone()[0] == 4
+        from daecore_core.sqlcipher.dbapi2 import IntegrityError
+
+        for table in ('chunks', 'chunk_parents'):
+            with pytest.raises(IntegrityError, match='CHECK constraint failed'):
+                conn.execute(f'UPDATE {table} SET header_length=1.5')
+    finally:
+        conn.close()
+
+
 def test_sibling_passage_ordinals_have_distinct_qrel_identities() -> None:
     shared = {
         "source_uid": "a" * 64,

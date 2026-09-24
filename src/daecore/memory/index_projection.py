@@ -21,6 +21,7 @@ from collections.abc import Callable
 from typing import Any
 
 from daecore import storage
+from daecore.memory.coordinate_runtime import mirrored_header_length
 from daecore.memory.coordinates import primary_content_type
 from daecore.memory.schema import MemoryRecord, validate_content_types
 from daecore.storage.schema import (
@@ -72,6 +73,7 @@ def record_to_chunk(
         'memory_id': record.id,
         'correction_revision_identity': record.correction_revision_identity,
         'content': record.content,
+        'header_length': mirrored_header_length(record),
         'source': 'memory',
         'source_path': f'memory://{record.id}',
         'section_path': None,

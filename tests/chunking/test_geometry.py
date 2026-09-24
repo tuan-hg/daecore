@@ -5,10 +5,8 @@ from dataclasses import dataclass
 import pytest
 
 from daecore.chunking import CompositeTotalTokenCounter, HybridChunkGeometry
-from daecore.chunking.geometry import (
-    split_structured_text_to_char_limit,
-    split_structured_text_to_token_limit,
-)
+from daecore.chunking.geometry import split_structured_text_to_token_limit
+from daecore.chunking.structural import split_long_body
 
 
 @dataclass(frozen=True)
@@ -57,6 +55,71 @@ def test_canonical_geometry_bounds_structured_shapes_but_preserves_markdown() ->
 
     assert [row["content"] for row in structured] == ["abcdefgh", "ijk"]
     assert [row["content"] for row in markdown] == ["abcdefghijk"]
+
+
+@pytest.mark.parametrize('stage', ['canonicalize', 'project'])
+@pytest.mark.parametrize('offset', [None, False, True, '', '3', 0.0, 1.5, [], {}, -1, 100])
+def test_geometry_rejects_invalid_header_boundaries_before_splitting(stage, offset):
+    geometry = HybridChunkGeometry(counter=_CharacterCounter(), max_total_tokens=8)
+    chunk = _projected_chunk(content='Header\n\nBody words.', source_path='guide.txt')
+    chunk['header_length'] = offset
+    with pytest.raises(ValueError, match='header length'):
+        getattr(geometry, stage)([chunk])
+
+
+@pytest.mark.parametrize('stage', ['canonicalize', 'project'])
+@pytest.mark.parametrize(('content', 'header_length', 'limit', 'expected_bodies'), [
+    ('HEADsameHEADbody', 4, 8, ['same', 'HEADbody']),
+    ('LONGHEADERbody', 10, 8, ['', 'body']),
+    ('🧭Title\n\n🧭Title is body', 8, 8, ['', '🧭Title i', 's body']),
+])
+def test_exact_cuts_keep_partial_headers_and_never_hide_repeated_body_words(
+    stage, content, header_length, limit, expected_bodies,
+):
+    geometry = HybridChunkGeometry(counter=_CharacterCounter(), max_total_tokens=limit)
+    chunk = _projected_chunk(content=content, source_path='guide.txt')
+    chunk['header_length'] = header_length
+    result = getattr(geometry, stage)([chunk])
+    rows = result if stage == 'canonicalize' else result.passages
+    assert [row['content'][row['header_length']:] for row in rows] == expected_bodies
+    assert ''.join(row['content'] for row in rows) == content
+
+
+def test_overlapping_structural_cuts_track_even_header_only_fragments():
+    frame = 'Guide\n\n## Heading\n\n'
+    body = 'Actual body sentence with real facts.\n' * 10
+    geometry = HybridChunkGeometry(counter=_CharacterCounter(), max_total_tokens=128)
+    chunk = _projected_chunk(content=frame + body, source_path='guide.md')
+    chunk['header_length'] = len(frame)
+    result = geometry.project([chunk])
+    assert len(result.passages) > 3
+    assert [row['content'][row['header_length']:] for row in result.passages[:3]] == ['', '', '']
+    bodies = [row['content'][row['header_length']:] for row in result.passages]
+    assert any('Actual body sentence' in part for part in bodies)
+    assert all('Heading' not in part and 'Guide' not in part for part in bodies)
+    assert result.overflow_parents[0]['header_length'] == len(frame)
+
+
+@pytest.mark.parametrize('shape', ['line', 'fence', 'table'])
+def test_structural_rendering_transports_header_coordinates(shape):
+    from daecore.chunking.structural import TextPart, split_body_parts
+
+    prefix = 'HEADER ' * 20
+    body = '§BODY has real words. ' * 20
+    if shape == 'fence':
+        prefix = '```text\n' + prefix + '\n'
+        text = prefix + body + '\n```'
+    elif shape == 'table':
+        prefix = '| name | value |\n| --- | --- |\n| ' + prefix
+        text = prefix + body + ' | end |\n'
+    else:
+        text = prefix + body
+    parts = split_body_parts(TextPart(text, len(prefix)), max_chars=180)
+    assert len(parts) > 1
+    assert all(0 <= part.header_length <= len(part.text) <= 180 for part in parts)
+    assert ''.join(part.text[part.header_length:] for part in parts).count('§') == 20
+    assert all('§' not in part.text[:part.header_length] for part in parts)
+    assert any(part.header_length for part in parts)
 
 
 @pytest.mark.parametrize("suffix", ["json", "jsonl", "ndjson", "csv"])
@@ -147,7 +210,7 @@ def test_projection_rejects_a_counter_that_cannot_fit_one_character() -> None:
 def test_small_structural_budget_keeps_overlap_bounded() -> None:
     text = "x" * 6000
 
-    parts = split_structured_text_to_char_limit(text, max_chars=64)
+    parts = split_long_body(text, max_chars=64)
 
     assert len(parts) < 150
     assert all(len(part) <= 64 for part in parts)
@@ -165,7 +228,7 @@ def test_structural_frame_that_cannot_repeat_falls_back_to_bounded_text(
     body: str,
     label: str,
 ) -> None:
-    parts = split_structured_text_to_char_limit(body, max_chars=80)
+    parts = split_long_body(body, max_chars=80)
 
     assert len(parts) > 1
     assert all(len(part) <= 80 for part in parts)
@@ -211,7 +274,7 @@ def test_unpiped_gfm_table_repeats_header_and_separator() -> None:
         f"item-{index} | {'x' * 24}" for index in range(8)
     )
 
-    parts = split_structured_text_to_char_limit(table, max_chars=170)
+    parts = split_long_body(table, max_chars=170)
 
     assert len(parts) > 1
     assert all(len(part) <= 170 for part in parts)
@@ -223,7 +286,7 @@ def test_blockquoted_fence_children_keep_the_quote_and_balanced_fence() -> None:
         f"> value_{index} = '{'x' * 20}'" for index in range(8)
     ) + "\n> ```"
 
-    parts = split_structured_text_to_char_limit(body, max_chars=170)
+    parts = split_long_body(body, max_chars=170)
 
     assert len(parts) > 1
     assert all(len(part) <= 170 for part in parts)

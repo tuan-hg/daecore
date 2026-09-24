@@ -28,6 +28,8 @@ from typing import Any
 
 from daecore.chunking.structural import (
     MAX_SECTION_CHARS,
+    TextPart,
+    split_body_parts,
 )
 from daecore.chunking.structural import (
     atomic_at as _atomic_at,
@@ -129,6 +131,7 @@ def _iter_section_leaves(content: str, *, level: int = 2, prefix: tuple = ()):
 def _append_sized_chunks(
     chunks: list[ChunkDict], *, source: str, source_path: str, content: str,
     section_path: str | None = None,
+    header_length: int = 0,
     **extra,
 ) -> None:
     """Append `content` as one chunk, or several cap-sized parts (with a
@@ -137,13 +140,14 @@ def _append_sized_chunks(
     Bullet- and record-shaped extractors emit one chunk per entry; without this,
     an oversized bullet or record becomes a single chunk that silently truncates
     at the embedder's window. Mirrors the section chunker's `(part N/M)` scheme.
+    ``header_length`` follows the splitter's exact cuts, including partial frames.
     """
     if len(content) <= MAX_SECTION_CHARS:
         chunks.append(_to_chunk(
             source=source, source_path=source_path, content=content,
-            section_path=section_path, **extra))
+            section_path=section_path, header_length=header_length, **extra))
         return
-    parts = _split_long_body(content)
+    parts = split_body_parts(TextPart(content, header_length))
     for idx, part in enumerate(parts):
         if len(parts) > 1:
             sp = (
@@ -153,36 +157,39 @@ def _append_sized_chunks(
             )
         else:
             sp = section_path
-        if len(part) > MAX_SECTION_CHARS:
+        if len(part.text) > MAX_SECTION_CHARS:
             raise AssertionError('sized chunk exceeds final envelope')
         chunks.append(_to_chunk(
-            source=source, source_path=source_path, content=part,
-            section_path=sp, **extra))
+            source=source, source_path=source_path, content=part.text,
+            section_path=sp,
+            header_length=part.header_length,
+            **extra))
 
 
 _PARAGRAPH_BREAK_RE = re.compile(r'\r?\n[ \t]*\r?\n')
 
 
-def _paragraphs(body: str) -> list[str]:
+def _paragraphs(part: TextPart) -> list[TextPart]:
     """Whole paragraphs of ``body``: the text between blank lines, where a
     blank line inside a fenced block or a table belongs to that block and is
     no boundary. Leading indentation survives, so an indented code paragraph
     is still code when it opens a part."""
+    body = part.text
     spans = _atomic_spans(body)
-    units: list[str] = []
+    units: list[TextPart] = []
     start = 0
     for match in _PARAGRAPH_BREAK_RE.finditer(body):
         # The break's last newline sits inside a fence for a blank line within
         # the block and outside it for the blank line after the closing line.
         if _atomic_at(match.end() - 1, spans) is not None:
             continue
-        units.append(body[start:match.start()])
+        units.append(part.slice(start, match.start()))
         start = match.end()
-    units.append(body[start:])
-    return [unit.strip('\r\n') for unit in units if unit.strip()]
+    units.append(part.slice(start))
+    return [unit.stripped('\r\n') for unit in units if unit.text.strip()]
 
 
-def _pack_paragraphs(body: str, max_chars: int) -> list[str]:
+def _pack_paragraphs(body: TextPart, max_chars: int) -> list[TextPart]:
     """Pack whole paragraphs into ≤max_chars parts; never start one mid-word.
 
     The windowed splitter cuts at a sentence boundary but starts its next
@@ -194,27 +201,27 @@ def _pack_paragraphs(body: str, max_chars: int) -> list[str]:
     an oversized block in every part and is the one place a mid-sentence
     start can remain.
     """
-    if len(body) <= max_chars:
+    if len(body.text) <= max_chars:
         return [body]
-    parts: list[str] = []
-    current: list[str] = []
+    parts: list[TextPart] = []
+    current: list[TextPart] = []
     current_len = 0
     for paragraph in _paragraphs(body):
         pieces = (
             [paragraph]
-            if len(paragraph) <= max_chars
-            else _split_long_body(paragraph, max_chars=max_chars)
+            if len(paragraph.text) <= max_chars
+            else split_body_parts(paragraph, max_chars=max_chars)
         )
         for piece in pieces:
             join_cost = 2 if current else 0
-            if current and current_len + join_cost + len(piece) > max_chars:
-                parts.append('\n\n'.join(current))
+            if current and current_len + join_cost + len(piece.text) > max_chars:
+                parts.append(TextPart.join(current, '\n\n'))
                 current, current_len = [], 0
                 join_cost = 0
             current.append(piece)
-            current_len += join_cost + len(piece)
+            current_len += join_cost + len(piece.text)
     if current:
-        parts.append('\n\n'.join(current))
+        parts.append(TextPart.join(current, '\n\n'))
     return parts
 
 
@@ -264,10 +271,10 @@ def _build_section_chunks(
         if any(len(body) >= 30 for _, body in _iter_section_leaves(stripped)):
             content = stripped
 
-    def _split(text: str, budget: int) -> list[str]:
+    def _split(text: TextPart, budget: int) -> list[TextPart]:
         if paragraph_pack:
             return _pack_paragraphs(text, budget)
-        return _split_long_body(text, max_chars=budget)
+        return split_body_parts(text, max_chars=budget)
 
     for path, body in _iter_section_leaves(content):
         if not body:
@@ -292,27 +299,30 @@ def _build_section_chunks(
 
         # Preserve the existing split exactly when its final emitted text fits.
         # Only a proven final-envelope overflow pays the smaller body budget.
-        bodies = _split(body, MAX_SECTION_CHARS)
+        bodies = _split(TextPart(body), MAX_SECTION_CHARS)
         if prefix and any(
-            len(prefix) + join_cost + len(part) > MAX_SECTION_CHARS
+            len(prefix) + join_cost + len(part.text) > MAX_SECTION_CHARS
             for part in bodies
         ):
             body_budget = MAX_SECTION_CHARS - len(prefix) - join_cost
             if body_budget >= 64:
-                bodies = _split(body, body_budget)
+                bodies = _split(TextPart(body), body_budget)
             else:
                 # A pathological title/breadcrumb can consume the whole
                 # envelope. Segment the assembled text rather than emitting an
                 # over-budget chunk; repeating that frame would be impossible.
-                bodies = _split(f'{prefix}\n\n{body}', MAX_SECTION_CHARS)
+                bodies = _split(TextPart(f'{prefix}\n\n{body}', len(prefix) + 2), MAX_SECTION_CHARS)
                 prefix = ''
                 prefix_parts = []
         for part_idx, body_part in enumerate(bodies):
             text_parts = list(prefix_parts)
-            text_parts.append(body_part)
+            text_parts.append(body_part.text)
             text = '\n\n'.join(text_parts)
             if len(text) > MAX_SECTION_CHARS:
                 raise AssertionError('section chunk exceeds final envelope')
+            # The frame is the title or lead and heading lines joined ahead of
+            # the body; recall shows a file's frame once, not on every passage.
+            header_length = len(text) - len(body_part.text) + body_part.header_length
             base = ' > '.join(path) if path else None
             if len(bodies) > 1:
                 section_path = (
@@ -328,6 +338,7 @@ def _build_section_chunks(
                 date=date,
                 title=title,
                 section_path=section_path,
+                header_length=header_length,
             ))
     if not chunks and strip_document_head:
         # Stripping the head left no section body. Rebuild from
@@ -576,15 +587,18 @@ def parse_dated_incidents(
         if current_title is not None:
             content = f"{current_title}\n**{label}:** {body}"
             section_path = f'## {date_label} — {current_title} :: {label}'
+            header_length = len(current_title) + 1
         else:
             content = f"**{label}:** {body}"
             section_path = f'## {date_label} :: {label}'
+            header_length = 0
         _append_sized_chunks(
             chunks,
             source=source_name,
             source_path=rel,
             content=content,
             section_path=section_path,
+            header_length=header_length,
             date=current_date,
             title=current_title,
         )

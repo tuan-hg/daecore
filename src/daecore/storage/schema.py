@@ -112,6 +112,7 @@ CHUNK_COLUMNS = (
     "section_path",
     "content_ref_bytes",
     "content_length",
+    "header_length",
     "date",
     "type",
     "title",
@@ -324,6 +325,11 @@ CREATE TABLE {existence}{table} (
     section_path                 TEXT,
     {_digest_column_ddl("content_ref")},
     content_length               INTEGER NOT NULL CHECK(content_length>=0),
+    -- The frame (title, description, heading lines) the parser prepended to
+    -- the passage; the passage's own text starts at this character offset.
+    header_length                INTEGER NOT NULL CHECK(
+        typeof(header_length) = 'integer' AND header_length >= 0 AND header_length <= content_length
+    ),
     date                         TEXT,
     type                         TEXT,
     title                        TEXT,

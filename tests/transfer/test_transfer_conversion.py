@@ -747,9 +747,11 @@ def test_a_second_move_cannot_reintroduce_forgotten_converted_memory(homes, tmp_
 def test_the_old_machines_own_state_never_reaches_the_destination(homes) -> None:
     """A withdrawal event carries the old device's paths; conversion drops them."""
     from daecore.memory.schema import memory_id
-    from daecore.transfer.members import HOST_FIELDS, host_fields_in
+    from daecore.transfer.members import host_fields_in
 
     seeded = homes.seed_source()
+    source_records = homes.read_store(homes.source, homes.source_user)['records']
+    assert any(record.metadata.get('_daecore_header_length', 0) > 0 for record in source_records.values())
     (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
     homes.withdraw_source_native_record(native_id)
     homes.prepare_destination()
@@ -778,9 +780,9 @@ def test_the_old_machines_own_state_never_reaches_the_destination(homes) -> None
         [record.to_dict() for record in destination['records'].values()],
         [event.to_dict() for event in destination['event_list']],
     ])
-    assert 'C:/old-device' not in blob
+    assert 'old-device' not in blob
     assert CODEX_CONSENT_KEY not in blob
-    assert HOST_FIELDS
+    assert '_daecore_header_length' not in blob
 
 
 def test_a_withheld_native_does_not_validate_events_that_cannot_travel(homes) -> None:

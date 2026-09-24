@@ -1351,6 +1351,82 @@ def test_import_uses_universal_parser_chunks(tmp_path, monkeypatch):
     assert records[0].metadata['_daecore_source_uid'].startswith('native:')
     assert 'Native Memory' in records[0].content
     assert '## Second' in records[1].content
+    from daecore.memory.index_projection import record_to_chunk
+
+    for record, heading, body in zip(records, ('## First', '## Second'), ('Alpha', 'Beta'), strict=True):
+        frame = record.metadata['_daecore_header_length']
+        assert record.content[:frame] == f'Native Memory\n\n{heading}\n\n'
+        assert record.content[frame:].startswith(body)
+        assert record_to_chunk(record)['header_length'] == frame
+    from dataclasses import replace
+
+    from tests._helpers.records import make_record
+
+    first = records[0]
+    for frame in (None, False, '3', -1, len(first.content) + 1):
+        older = replace(first, metadata={**first.metadata, '_daecore_header_length': frame})
+        assert record_to_chunk(older)['header_length'] == 0
+    older = replace(first, metadata={key: value for key, value in first.metadata.items()
+                                     if key != '_daecore_header_length'})
+    assert record_to_chunk(older)['header_length'] == 0
+    authored = make_record('All of this authored memory is its own text.')
+    authored.metadata = {'_daecore_header_length': len(authored.content)}
+    assert record_to_chunk(authored)['header_length'] == 0
+
+
+def _import_two_sections(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text(
+        '# Native Memory\n\n## First\nAlpha context for the first section.\n\n'
+        '## Second\nBeta context for the second section.',
+        encoding='utf-8',
+    )
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source])
+    return fake_home, cfg
+
+
+def test_a_resync_adds_the_header_boundary_without_reclassifying(tmp_path, monkeypatch):
+    fake_home, cfg = _import_two_sections(tmp_path, monkeypatch)
+    store = MemoryStore(cfg)
+    before = store.list_records(include_inactive=True)
+    stripped = []
+    for record in before:
+        metadata = dict(record.metadata)
+        metadata.pop('_daecore_header_length')
+        record.metadata = metadata
+        stripped.append(record)
+    set_exact_record_state(store, stripped)
+
+    calls = []
+
+    class NoInference:
+        def classify(self, content):
+            calls.append(content)
+            raise AssertionError('unchanged text must keep its classification')
+
+    report = import_native_memory_sources(
+        cfg, [discover_native_memory_sources(fake_home)[0]], classifier=NoInference(),
+    )
+
+    after = {record.id: record for record in MemoryStore(cfg).list_records(include_inactive=True)}
+    assert report.records_updated == 2
+    assert calls == []
+    for record in before:
+        refreshed = after[record.id]
+        assert refreshed.incarnation_id == record.incarnation_id
+        assert refreshed.content == record.content
+        assert refreshed.content_types == record.content_types
+        assert refreshed.correction_revision_identity == record.correction_revision_identity
+        assert refreshed.metadata['_daecore_header_length'] > 0
+    again = import_native_memory_sources(
+        cfg, [discover_native_memory_sources(fake_home)[0]], classifier=NoInference(),
+    )
+    assert again.skipped_unchanged == 2 and again.records_updated == 0 and calls == []
 
 
 def test_marker_like_import_is_admitted_without_mediation(tmp_path, monkeypatch):

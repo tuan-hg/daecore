@@ -347,6 +347,7 @@ def _chunk_row_values(
     caller stamps before staging and keeps the strict check.
     """
     from daecore.chunking.contract import GEOMETRY_VERSION
+    from daecore.chunking.structural import validate_header_length
     from daecore.time_utils import sortable_time
 
     row = dict(chunk)
@@ -356,6 +357,7 @@ def _chunk_row_values(
 
     row['content_ref'] = exact_text_sha256(row['content'])
     row['content_length'] = len(row['content'])
+    row['header_length'] = validate_header_length(row['content'], row.get('header_length', 0))
     row["id"] = chunk_id_value
     row.setdefault("geometry_version", GEOMETRY_VERSION)
     row.setdefault("parent_id", chunk_id_value)
